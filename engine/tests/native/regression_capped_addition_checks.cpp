@@ -428,7 +428,7 @@ void check_phase_bulk_relative_permittivity() {
         // A lone Cp takes the forward path and a grouped Cp the heat-capacity adjoint, so the Cp
         // reference is the same group in reverse order.
         const auto reversed = differentiate_group(model, {&apparent_cp, &epsilon}, center, coordinates);
-        CHECK(reversed.size() == 2);
+        CHECK(reversed.size() == 2 && reversed[0].status == ObservationStatus::Available && reversed[0].value.size() == active.size());
         const PredictionGradient* separate[] = {&gradient, &reversed[0]};
         const char* quantities[] = {"bulk_relative_permittivity", "apparent_cp"};
         for (std::size_t o = 0; o < grouped.size(); ++o) {
