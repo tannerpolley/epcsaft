@@ -6,6 +6,7 @@
 #include "core/retained.hpp"
 #include "properties/helmholtz_model.hpp"
 
+#include <functional>
 #include <cstddef>
 #include <exception>
 #include <chrono>
@@ -552,6 +553,10 @@ struct CompiledSystem final {
     EPC_API std::vector<double> constraint_hessian_at(
         const PhasePoint& prepared, const std::vector<double>& constraint_multipliers, bool physical = false
     ) const;
+    // Interleaved Hessian–thermal tangent and gradient of the enthalpy plus weighted rows.
+    EPC_API std::vector<double> enthalpy_adjoint(const PhasePoint&, const ReferenceCalorics&,
+        const std::vector<std::size_t>&, const std::vector<double>&,
+        const std::function<std::vector<double>(const std::vector<double>&)>&) const;
     // Row and physical Taylor coefficients through `order` (at most 3; 2 in a critical cell) along the state
     // coefficients `state` (state[0] is the prepared point) and the control direction.
     EPC_API RowSeries row_series(

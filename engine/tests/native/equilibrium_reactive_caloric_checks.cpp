@@ -2,6 +2,7 @@
 #include "caloric_specification_shared.hpp"
 #include "binary128_support.hpp"
 #include "equilibrium_support.hpp"
+#include "heat_capacity_adjoint_checks.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -988,6 +989,77 @@ inline void mixed_record_conflict() {
     }
 }
 
+// #232 N2. A single paired batch must retain the forward source-law result
+// while its represented EOS direction uses the adjoint.
+inline void heat_capacity_n2(const Case& c, const HelmholtzModel& anchored, const Direction& source) {
+    using Kind = SolvedStateObservableKind;
+    const std::vector<Observable> observables{{Kind::EquilibriumIsobaricHeatCapacity}, {Kind::PhaseMolarDensity}};
+    const auto verify = [&](const CompiledSystem& compiled, const EquilibriumResult& state, bool complete) {
+        auto theta = zero(c);
+        theta.active_parameters[0] = 1.0;
+        core::Capture capture(true);
+        const auto batch = solved_state_first_actions(compiled, state, observables, {theta, source});
+        std::vector<std::string> causes;
+        for (const auto& event : capture.trace().events)
+            if (std::string_view(event.name) == "heat_capacity_adjoint") causes.push_back(event.reason);
+        for (const auto& cause : causes) std::printf("N2 dispatch %s\n", cause.c_str());
+        CHECK((causes == std::vector<std::string>{"admitted", "unrepresented controls"}));
+        const auto& cp = batch[0].results[0];
+        const auto& carried = batch[1].results[0];
+        const auto same = [](const auto& a, const auto& b) {
+            return a.has_value() == b.has_value() && (!a || core::bitwise_equal(*a, *b));
+        };
+        CHECK(cp.value && same(cp.value, carried.value));
+        CHECK(batch[0].diagnostics.linear_solves == 3);
+        if (complete) CHECK(carried.status == SolvedStateActionStatus::ReferenceUnavailable && !carried.action);
+        for (std::size_t i = 0; i < observables.size(); ++i) {
+            const auto control = solved_state_first_actions(compiled, state, {observables[i]}, {source});
+            const auto& a = batch[1].results[i];
+            const auto& f = control[0].results[0];
+            CHECK(a.status == f.status && a.order == f.order && a.unit == f.unit &&
+                  a.diagnostic_message == f.diagnostic_message &&
+                  same(a.value, f.value) && same(a.action, f.action) && same(a.numerical_error, f.numerical_error));
+        }
+        std::printf("N2 source bitwise %s %a %a\n", solved_state_status_name(carried.status),
+                    carried.value.value_or(NAN), carried.action.value_or(NAN));
+        heat_capacity_checks::paired(compiled, state, theta, "admitted");
+    };
+
+    for (double T : {255.0, 260.0, 265.0}) for (double P : {2.8e6, 3.0e6, 3.2e6}) {
+        auto problem = c.problem;
+        problem.temperature = FreeValue::fixed(T);
+        problem.pressure = FreeValue::fixed(P);
+        const auto compiled = compile_problem(anchored, problem);
+        const auto state = solve_compiled(compiled);
+        if (!state.has_state()) {
+            std::printf("N2 scan %.17g %.17g no state %.17g %s\n", T, P, state.residual_norm(), state.message.c_str());
+            continue;
+        }
+        ReferenceJets jets;
+        jets.temperature_order = 3;
+        jets.request_every_parameter(anchored);
+        const auto calorics = reference_calorics(compiled, T, P, jets);
+        for (const auto& entry : calorics.gibbs)
+            if (entry.column.status != SolvedStateActionStatus::Available)
+                std::printf("N2 scan %.17g %.17g parameter %d order %zu %s\n", T, P,
+                            entry.parameter ? int(*entry.parameter) : -1, entry.temperature_order, entry.column.message.c_str());
+        if (calorics.status == SolvedStateActionStatus::Available && !calorics.thermal_boundary &&
+            std::all_of(calorics.gibbs.begin(), calorics.gibbs.end(), [](const auto& entry) {
+                return (entry.parameter && *entry.parameter != 0) || entry.column.status == SolvedStateActionStatus::Available;
+            })) {
+            verify(compiled, state, true);
+            return;
+        }
+    }
+    const auto f1 = input(false, false);
+    const HelmholtzModel model(f1.parameters, f1.active, f1.records);
+    const auto compiled = compile_problem(model, f1.problem);
+    const auto state = solve_compiled(compiled);
+    CHECK(state.has_state());
+    std::printf("N2 center F1 %s %.17g %.17g\n", f1.name.c_str(), *state.temperature, *state.pressure);
+    verify(compiled, state, false);
+}
+
 inline void dependency_checks() {
     partial_ion_records();
     mixed_record_conflict();
@@ -1039,6 +1111,28 @@ inline void dependency_checks() {
             CHECK(action.results[2].status == SolvedStateActionStatus::Available);
             CHECK(action.results[3].status == SolvedStateActionStatus::Available && action.results[3].action);
             CHECK(std::abs(*action.results[3].action) > 1e-11);
+            // The supplied species records determine the thermal enthalpy action, but
+            // their completion cannot follow this independent reaction-law direction.
+            using Kind = SolvedStateObservableKind;
+            const std::vector<Observable> group{{Kind::EquilibriumIsobaricHeatCapacity},
+                {Kind::PhaseMolarDensity}, {Kind::PhaseMoleFraction, 0, 0}, {Kind::PhaseMoleFraction, 0, 1}};
+            heat_capacity_n2(c, anchored, source);
+            const auto batches = solved_state_first_actions(complete, state, group, {zero_direction, source});
+            CHECK(batches[0].results[0].status == SolvedStateActionStatus::Available);
+            CHECK(batches[1].results[0].status == SolvedStateActionStatus::ReferenceUnavailable);
+            CHECK(batches[0].results[0].value == batches[1].results[0].value && !batches[1].results[0].action);
+            for (std::size_t j = 1; j < group.size(); ++j)
+                CHECK(batches[1].results[j].status == SolvedStateActionStatus::Available && batches[1].results[j].action);
+            for (const auto& batch : batches) {
+                const auto& d = batch.diagnostics;
+                std::printf("apparent-cp-batch %zu %zu %zu %zu %zu %zu %a %a %a %a\n",
+                    d.equation_count, d.state_dimension, d.maximum_energy_order, d.state_factorizations, d.linear_solves,
+                    d.rank.value_or(0), d.condition_estimate.value_or(NAN), d.maximum_linear_residual.value_or(NAN),
+                    d.central_residual.value_or(NAN), d.central_floor.value_or(NAN));
+                for (const auto& item : batch.results)
+                    std::printf("apparent-cp-item %zu %s %a %a %s\n", item.order, solved_state_status_name(item.status),
+                        item.value.value_or(NAN), item.action.value_or(NAN), item.diagnostic_message.value_or("").c_str());
+            }
         }
     }
     auto endpoint_records = c.records;

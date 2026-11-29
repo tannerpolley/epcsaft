@@ -2404,6 +2404,91 @@ RowSeries CompiledSystem::row_series(
     return result;
 }
 
+std::vector<double> CompiledSystem::enthalpy_adjoint(const PhasePoint& prepared, const ReferenceCalorics& calorics,
+    const std::vector<std::size_t>& parameters, const std::vector<double>& thermal,
+    const std::function<std::vector<double>(const std::vector<double>&)>& multipliers) const {
+    const auto standard = standard_term(*this, prepared.temperature, prepared.pressure, 2, false, true, parameters);
+    auto geometry = record_geometry(*this, prepared, standard);
+    const auto base = geometry.Forward(0, controls(*this, prepared));
+    if (!all_finite(base)) return {};
+    const auto tangent = geometry.Forward(1, thermal);
+    if (!all_finite(tangent)) return {};
+
+    using AD = CppAD::AD<double>;
+    const std::size_t components = n_feed.size(), width = control_width(), stride = width + 2;
+    const std::size_t phase_outputs = stride * problem.phases.size();
+    std::vector<AD> y(base.begin(), base.end()), mu(rows.size(), AD(0.0));
+    CppAD::Independent(y, mu);
+    std::vector<AD> outputs(1 + phase_outputs, AD(0.0));
+    for (std::size_t row = 0; row < rows.size(); ++row)
+        outputs[0] += mu[row] * y[phase_outputs + row];
+    for (std::size_t phase = 0; phase < problem.phases.size(); ++phase) {
+        const std::size_t at = phase * stride;
+        const auto& support = problem.phases[phase].support;
+        const auto& eos = prepared.derivative[phase];
+        const AD T = y[at], V = y[at + 1], N = y[at + width], NR = N * GAS_CONSTANT_J_PER_MOL_K;
+        std::vector<AD> x(y.begin() + at + 2, y.begin() + at + 2 + components), dtheta(width - 2 - components);
+        for (const auto a : parameters) dtheta[a] = y[at + 2 + components + a] - base[at + 2 + components + a];
+        outputs[0] += N * anchored_ideal(calorics, support, x, V, T, T - base[at], AD(0.0), dtheta).enthalpy;
+        auto u = outputs.begin() + 1 + at;
+        u[0] = -NR * T * T;
+        u[1] = -NR * T * V;
+        for (std::size_t row = 0; row < rows.size(); ++row) {
+            if (rows[row].phase != phase || rows[row].held_column) continue;
+            if (rows[row].kind == RowKind::Chemical) u[2 + rows[row].index] += mu[row];
+            if (rows[row].kind == RowKind::Pressure) u[1] -= mu[row] * V;
+        }
+        for (std::size_t i = 0; i < width; ++i) {
+            AD gradient = eos.gradient[i];
+            for (std::size_t j = 0; j < width; ++j)
+                gradient += eos.hessian[i * width + j] * (y[at + j] - base[at + j]);
+            outputs[0] += u[i] * gradient;
+        }
+    }
+    CppAD::ADFun<double> enthalpy(y, outputs);
+    std::vector<double> weight(outputs.size(), 0.0);
+    weight[0] = 1.0;
+    const auto lambda = multipliers(geometry.Reverse(1, enthalpy.Reverse(1, weight)));
+    if (!all_finite(lambda)) return {};
+    enthalpy.new_dynamic(lambda);
+    const auto value = enthalpy.Forward(0, base);
+    if (!all_finite(value) || !all_finite(enthalpy.Forward(1, tangent))) return {};
+    auto reverse = enthalpy.Reverse(2, weight);
+
+    for (std::size_t phase = 0; phase < problem.phases.size(); ++phase) {
+        const std::size_t at = phase * stride;
+        const auto& x = prepared.composition[phase];
+        const double total = std::accumulate(x.begin(), x.end(), 0.0);
+        std::vector<std::size_t> coordinates{0, 1};
+        for (const auto i : problem.phases[phase].support) coordinates.push_back(2 + i);
+        for (const auto a : parameters) coordinates.push_back(2 + components + a);
+        double thermal_norm = 0.0, u_norm = 0.0;
+        for (const auto i : coordinates) {
+            const double scale = i < 2 ? base[at + i] : i < 2 + components ? total : std::max(1.0, std::abs(base[at + i]));
+            thermal_norm = std::max(thermal_norm, std::abs(tangent[at + i]) / scale);
+            u_norm = std::max(u_norm, std::abs(value[1 + at + i]) / scale);
+        }
+        if (u_norm == 0.0 || thermal_norm == 0.0) continue;
+        const double alpha = thermal_norm / u_norm;
+        std::vector<double> plus(width, 0.0), minus(width, 0.0);
+        for (const auto i : coordinates) {
+            const double u = alpha * value[1 + at + i];
+            plus[i] = tangent[at + i] + u;
+            minus[i] = tangent[at + i] - u;
+        }
+        if (!all_finite(plus) || !all_finite(minus)) return {};
+        const auto gradient = [&](const auto& along) {
+            return model->repeated_direction_energy_gradient(prepared.temperature, prepared.volume[phase], x, along, coordinates);
+        };
+        const auto a = gradient(plus), b = gradient(minus);
+        if (a.status != PropertyActionStatus::Available || b.status != PropertyActionStatus::Available) return {};
+        for (std::size_t i = 0; i < coordinates.size(); ++i)
+            reverse[2 * (at + coordinates[i]) + 1] += (a.gradient[i] - b.gradient[i]) / (4.0 * alpha);
+    }
+    for (std::size_t i = 0; i < reverse.size(); i += 2) std::swap(reverse[i], reverse[i + 1]);
+    return geometry.Reverse(2, reverse);
+}
+
 std::vector<double> CompiledSystem::constraint_hessian_at(
     const PhasePoint& prepared, const std::vector<double>& constraint_multipliers, bool physical
 ) const {

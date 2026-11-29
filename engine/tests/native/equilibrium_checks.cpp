@@ -117,6 +117,7 @@ void cheap();
 void cp_f1(bool ionic_case, bool fixed);
 void cp_f2();
 void cp_f3();
+void cp_restricted_support();
 void run(bool ionic, bool fixed);
 void unreactive();
 void boundary(bool nonidentical, bool free_temperature, bool fixed);
@@ -207,6 +208,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.reference-caloric-identities", "reference-caloric-identities", "Automatic_fast"}, reactive_caloric_checks::cheap, "S2"},
         {{"native.equilibrium.reactive-caloric-F2", "reactive-caloric-F2", "Explicit"}, reactive_caloric_checks::cp_f2, "reactive-cp"},
         {{"native.equilibrium.reactive-cp-F1", "reactive-cp-F1", "Explicit"}, [] {for(bool ionic:{false,true}) for(bool fixed:{false,true}) reactive_caloric_checks::cp_f1(ionic,fixed);}, "reactive-cp"},
+        {{"native.equilibrium.reactive-cp-restricted-support", "reactive-cp-restricted-support", "Explicit"}, reactive_caloric_checks::cp_restricted_support, "reactive-cp"},
         {{"native.equilibrium.reactive-cp-F3", "reactive-cp-F3", "Explicit"}, reactive_caloric_checks::cp_f3, "reactive-cp"},
         {{"native.equilibrium.reactive-caloric-ph-ps", "reactive-caloric-ph-ps", "Explicit"}, reactive_caloric_checks::caloric_ph_ps::run, "caloric-specification"},
 #if defined(__linux__)
