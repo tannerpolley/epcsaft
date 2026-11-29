@@ -21,6 +21,7 @@ void cp_f1(bool ionic_case,bool fixed) {
     const auto compiled=compile_problem(model,c.problem);const auto solved=solve_compiled(compiled);CHECK(solved.success);
     const auto q=quantities(c.problem.feed.values.size());const std::size_t H=index(q,"H");
     auto ds=directions(c);const auto thermal=ds.front().value;
+    heat_capacity_checks::paired(compiled, solved, ds[ionic_case ? 4 : 3].value, "admitted");
     auto mixed=ds[0];mixed.name="2T+P+feed+epsilon+source";mixed.value=add(ds[0].value,ds[0].value);
     for(std::size_t k=1;k<ds.size();++k) mixed.value=add(mixed.value,ds[k].value);
     ds.push_back(mixed);
@@ -47,6 +48,7 @@ void cp_f3() {
     const auto c=input(false,false,true);HelmholtzModel model(c.parameters,c.active,c.records);
     const auto compiled=compile_problem(model,c.problem);const auto solved=solve_compiled(compiled);CHECK(solved.success);
     std::vector<double> x=solved.mole_fractions;const auto ds=directions(c);
+    heat_capacity_checks::paired(compiled, solved, ds[3].value, "calorics unavailable");
     for(const auto k:{0U,1U,3U}) {
         const auto batch=cp_batch(compiled,solved,ds[k].value);
         PressureActionDirection physical{ds[k].value.temperature_k,ds[k].value.pressure_pa,{0,0},{}};

@@ -329,6 +329,8 @@ inline constexpr Tolerance EQUILIBRIUM_ACTION_BACKWARD_ERROR{"EQUILIBRIUM_ACTION
 inline constexpr Tolerance EQUILIBRIUM_ACTION_FORWARD_ERROR{"EQUILIBRIUM_ACTION_FORWARD_ERROR", 1.0e-6,
     Category::AlgorithmTolerance, "first-order relative forward-error bound 2 cond_inf(J) eta of each Taylor "
     "coefficient; owner decision 2026-09-23 (#87)"};
+inline constexpr Tolerance EQUILIBRIUM_HEAT_CAPACITY_ADJOINT_ERROR_FACTOR{"EQUILIBRIUM_HEAT_CAPACITY_ADJOINT_ERROR_FACTOR",
+    1.0, Category::AlgorithmTolerance, "provisional unit factor for heat-capacity adjoint calibration"};
 inline constexpr Tolerance COUNTERCURRENT_LINK_TOLERANCE{"COUNTERCURRENT_LINK_TOLERANCE", 0.0,
     Category::AlgorithmTolerance, "caller supplies the maximum admitted inlet and outlet discrepancy in mol; no default"};
 

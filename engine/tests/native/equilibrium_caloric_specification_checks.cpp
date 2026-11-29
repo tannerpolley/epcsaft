@@ -2,6 +2,7 @@
 #include "equilibrium_checks_shared.hpp"
 #include "caloric_specification_inputs.hpp"
 #include "caloric_specification_shared.hpp"
+#include "heat_capacity_adjoint_checks.hpp"
 #include <cstdlib>
 #include <filesystem>
 namespace caloric_specification_checks {
@@ -505,11 +506,19 @@ void apparent_heat_capacity() {
     };
     const auto driven=[&](const HelmholtzModel& model,double T,SolvedStateObservableKind kind) {
         auto q=tp;q.temperature=FreeValue::fixed(T);const auto c=compile_problem(model,q);const auto x=solve_equilibrium(model,q);CHECK(x.has_state());
+        if (kind == SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity) {
+            auto motion = direction(c);
+            motion.active_parameters[0] = 1.0;
+            heat_capacity_checks::paired(c, x, motion, "calorics unavailable");
+        }
         return *read(c,x,kind,{direction(c)}).value;
     };
     constexpr auto Cp=SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity,H=SolvedStateObservableKind::SystemEnthalpy;
     const auto tp_compiled = compile_problem(m, tp);
     const auto tp_solved = solve_equilibrium(m, tp);
+    auto motion = direction(tp_compiled);
+    motion.active_parameters[0] = 1.0;
+    heat_capacity_checks::paired(tp_compiled, tp_solved, motion, "calorics unavailable");
     const auto cp_action = [&](const auto& state, auto& center) {
         auto motion = direction(tp_compiled);
         motion.active_parameters[0] = 1.0;

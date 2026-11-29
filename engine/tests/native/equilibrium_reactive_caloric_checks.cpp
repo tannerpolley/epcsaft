@@ -2,6 +2,7 @@
 #include "caloric_specification_shared.hpp"
 #include "binary128_support.hpp"
 #include "equilibrium_support.hpp"
+#include "heat_capacity_adjoint_checks.hpp"
 
 #include <chrono>
 #include <cstring>
@@ -1044,6 +1045,31 @@ inline void dependency_checks() {
             using Kind = SolvedStateObservableKind;
             const std::vector<Observable> group{{Kind::EquilibriumIsobaricHeatCapacity},
                 {Kind::PhaseMolarDensity}, {Kind::PhaseMoleFraction, 0, 0}, {Kind::PhaseMoleFraction, 0, 1}};
+            auto theta = zero_direction;
+            theta.active_parameters[0] = 1.0;
+            ReferenceJets heat_capacity_jets;
+            heat_capacity_jets.temperature_order = 3;
+            heat_capacity_jets.request_every_parameter(anchored);
+            const auto calorics = reference_calorics(complete, *state.temperature, *state.pressure, heat_capacity_jets);
+            for (const auto& entry : calorics.gibbs)
+                std::printf("N2 Gibbs parameter %d temperature order %zu %s %s\n",
+                    entry.parameter ? int(*entry.parameter) : -1, entry.temperature_order,
+                    solved_state_status_name(entry.column.status), entry.column.message.c_str());
+            {
+                core::Capture capture(true);
+                const auto pair = solved_state_first_actions(complete, state, {group[0], group[1]}, {theta, source});
+                std::vector<std::string> causes;
+                for (const auto& event : capture.trace().events)
+                    if (std::string_view(event.name) == "heat_capacity_adjoint") causes.push_back(event.reason);
+                for (const auto& cause : causes) std::printf("N2 dispatch %s\n", cause.c_str());
+                CHECK(pair[0].results[0].value && pair[1].results[0].value
+                      && core::bitwise_equal(*pair[0].results[0].value, *pair[1].results[0].value));
+                CHECK(pair[1].results[0].status == SolvedStateActionStatus::ReferenceUnavailable
+                      && !pair[1].results[0].action);
+                CHECK((causes == std::vector<std::string>{"admitted", "unrepresented controls"}));
+                CHECK(pair[0].diagnostics.linear_solves == 3);
+                heat_capacity_checks::paired(complete, state, theta, "admitted");
+            }
             const auto batches = solved_state_first_actions(complete, state, group, {zero_direction, source});
             CHECK(batches[0].results[0].status == SolvedStateActionStatus::Available);
             CHECK(batches[1].results[0].status == SolvedStateActionStatus::ReferenceUnavailable);
