@@ -21,7 +21,32 @@ void cp_f1(bool ionic_case,bool fixed) {
     const auto compiled=compile_problem(model,c.problem);const auto solved=solve_compiled(compiled);CHECK(solved.success);
     const auto q=quantities(c.problem.feed.values.size());const std::size_t H=index(q,"H");
     auto ds=directions(c);const auto thermal=ds.front().value;
-    heat_capacity_checks::paired(compiled, solved, ds[ionic_case ? 4 : 3].value, "admitted");
+    const auto& parameter = ds[ionic_case ? 4 : 3];
+    std::function<long double()> oracle;
+#if defined(__linux__)
+    oracle = [&] {
+        std::unique_ptr<WideNeutral> neutral;
+        std::unique_ptr<WideIonic> ionic;
+        if (c.ionic) ionic = std::make_unique<WideIonic>(c.parameters, c.records, c.problem, solved.mole_fractions[1]);
+        else neutral = std::make_unique<WideNeutral>(c);
+        std::array<Wide, 6> extrapolated{};
+        Wide previous = 0;
+        for (std::size_t k = 0; k < extrapolated.size(); ++k) {
+            const auto mixed = difference(c, {ds.front(), parameter}, std::ldexp(1.0, -int(k)), {q[H]}, solved,
+                                          neutral.get(), ionic.get());
+            extrapolated[k] = mixed.value.front();
+            previous = extrapolated[0];
+            for (std::size_t j = k; j > 0; --j) {
+                const Wide scale = std::ldexp(1.0, 2 * int(k - j + 1));
+                extrapolated[j-1] = (scale * extrapolated[j] - extrapolated[j-1]) / (scale - 1);
+            }
+            std::cout << "F1 oracle " << c.name << ' ' << k << ' ' << mixed.value.front() << ' ' << extrapolated[0] << '\n';
+        }
+        CHECK(CppAD::abs(extrapolated[0] - previous) <= Wide(1e-14) * CppAD::abs(extrapolated[0]));
+        return static_cast<long double>(extrapolated[0]);
+    };
+#endif
+    heat_capacity_checks::paired(compiled, solved, parameter.value, "admitted", oracle);
     auto mixed=ds[0];mixed.name="2T+P+feed+epsilon+source";mixed.value=add(ds[0].value,ds[0].value);
     for(std::size_t k=1;k<ds.size();++k) mixed.value=add(mixed.value,ds[k].value);
     ds.push_back(mixed);
@@ -59,6 +84,36 @@ void cp_f3() {
         cp_record("F3/U/apparent-Cp/value/"+ds[k].name,*batch.results[0].value,*p.results[0].value,1e-7+1e-10*std::abs(*p.results[0].value),"");
         cp_record("F3/U/apparent-Cp/"+ds[k].name,*batch.results[0].action,*p.results[0].action,1e-7+1e-10*std::abs(*p.results[0].action),"");
     }
+}
+// #232 A6. The third EOS component remains outside the liquid support.
+void cp_restricted_support() {
+    auto c = input(false, false);
+    c.parameters = properties_support::neutral_ternary();
+    c.parameters.segment_count[0] = c.parameters.segment_count[1];
+    c.parameters.sigma_constant[0] = c.parameters.sigma_constant[1];
+    c.parameters.dispersion_energy_over_k[0] = c.parameters.dispersion_energy_over_k[1];
+    c.parameters.molar_mass_kg_per_mol[0] = c.parameters.molar_mass_kg_per_mol[1];
+    c.records.component_intervals.push_back(c.records.component_intervals[0]);
+    c.problem.feed.values.push_back(0.0);
+    c.problem.reactions[0].stoichiometry.push_back(0.0);
+    c.problem.source_reference->solute_molality_ratios.push_back(1.0);
+    c.problem.phases[0].support = {0, 1};
+    c.problem.phases[0].support_declared = true;
+    const HelmholtzModel model(c.parameters, c.active, c.records);
+    const auto compiled = compile_problem(model, c.problem);
+    CHECK(!compiled.reference_diagnostics.empty());
+    const auto solved = solve_compiled(compiled);
+    CHECK(solved.has_state() && solved.mole_fractions[2] == 0.0);
+    auto direction = zero(c);
+    direction.active_parameters = {1.0, 1.0};
+    direction.feed_amounts_mol[0] = 1.0;
+    heat_capacity_checks::paired(compiled, solved, direction, "admitted");
+    using Kind = SolvedStateObservableKind;
+    const auto absent = solved_state_first_actions(compiled, solved,
+        {{Kind::EquilibriumIsobaricHeatCapacity}, {Kind::PhaseMoleFraction, 0, 2}}, {direction}).front().results[1];
+    CHECK(absent.status == SolvedStateActionStatus::Available && absent.value && absent.action &&
+          *absent.value == 0.0 && *absent.action == 0.0);
+    std::printf("A6 absent component value/action %a %a\n", *absent.value, *absent.action);
 }
 inline std::vector<std::pair<double,double>> cp_gauss(std::size_t n) {
     std::vector<std::pair<double,double>> result;
