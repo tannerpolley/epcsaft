@@ -45,6 +45,10 @@ void cp_f1(bool ionic_case,bool fixed) {
         CHECK(CppAD::abs(extrapolated[0] - previous) <= Wide(1e-14) * CppAD::abs(extrapolated[0]));
         return static_cast<long double>(extrapolated[0]);
     };
+#else
+    // Retained values of the Linux binary128 oracle above (finest rung) for these fixed fixtures.
+    if (c.name == "I-sys") oracle = [] { return -0.000499166265131564895813150761139765763L; };
+    if (c.name == "I-fix") oracle = [] { return -0.000499166291698073293016700614886791079L; };
 #endif
     heat_capacity_checks::paired(compiled, solved, parameter.value, "admitted", oracle);
     auto mixed=ds[0];mixed.name="2T+P+feed+epsilon+source";mixed.value=add(ds[0].value,ds[0].value);

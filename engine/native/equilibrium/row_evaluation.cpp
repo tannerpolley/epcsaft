@@ -2452,7 +2452,7 @@ std::vector<double> CompiledSystem::enthalpy_adjoint(const PhasePoint& prepared,
     if (!all_finite(lambda)) return {};
     enthalpy.new_dynamic(lambda);
     const auto value = enthalpy.Forward(0, base);
-    enthalpy.Forward(1, tangent);
+    if (!all_finite(value) || !all_finite(enthalpy.Forward(1, tangent))) return {};
     auto reverse = enthalpy.Reverse(2, weight);
 
     for (std::size_t phase = 0; phase < problem.phases.size(); ++phase) {

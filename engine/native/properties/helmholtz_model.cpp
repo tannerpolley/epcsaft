@@ -386,7 +386,8 @@ struct ActionContext final {
                 tape.implicit_taylor(coefficients, entry.order, factorization, &solves, &forward_sweeps,
                     &path.residual, &path.outputs, nullptr, nullptr, association);
             coefficient_residual = std::max(coefficient_residual, path.residual);
-            entry.outputs = shared_paths ? path.outputs : std::move(local.outputs);
+            if (shared_paths) entry.outputs = path.outputs;
+            else entry.outputs.swap(local.outputs);
         }
         planning = false;
     }
@@ -2120,10 +2121,10 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
         prepared->norm = norm;
     }
     for (double& v : motion) v /= norm;
-    const auto signature = predicate_signature(temperature, composition);
     // A zero dispersion energy can give sqrt(epsilon_i epsilon_j) a singular Taylor denominator.
     const auto& dispersion = parameters_.dispersion_energy_over_k;
     const bool signed_insertion = error || std::find(dispersion.begin(), dispersion.end(), 0.0) != dispersion.end();
+    const auto signature = signed_insertion ? predicate_signature(temperature, composition) : detail::PredicateSignature{};
     auto& reference_tape = reference_tapes_[width != 2 + components];
     if (infinite_dilution) {
         if (!reuse) {

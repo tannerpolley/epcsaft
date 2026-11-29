@@ -409,18 +409,27 @@ void check_phase_bulk_relative_permittivity() {
             core::Capture capture(true);
             auto result = differentiate_group(model, {&epsilon, &apparent_cp}, center, coordinates);
             std::vector<double> widths;
+            std::size_t admitted = 0;
             const auto& trace = capture.trace();
-            for (const auto& event : trace.events)
+            for (const auto& event : trace.events) {
+                if (std::string_view(event.name) == "heat_capacity_adjoint" && event.reason == "admitted") ++admitted;
                 if (std::string_view(event.name) == "results" &&
                     std::string_view(trace.spans.at(event.span).name) == "solved_state_first_actions")
                     widths.push_back(event.values.at(0));
-            CHECK(widths.size() == 2 * active.size() + 1);
-            CHECK(static_cast<std::size_t>(std::count(widths.begin(), widths.end(), 1.0)) == active.size() + 1);
+            }
+            // An admitted Cp direction takes the adjoint in place of its width-one mixed forward call.
+            CHECK(admitted > 0 && admitted <= active.size());
+            CHECK(widths.size() == 2 * active.size() + 1 - admitted);
+            CHECK(static_cast<std::size_t>(std::count(widths.begin(), widths.end(), 1.0)) == active.size() + 1 - admitted);
             CHECK(static_cast<std::size_t>(std::count(widths.begin(), widths.end(), 2.0)) == active.size());
             return result;
         }();
         CHECK(grouped.size() == 2);
-        const PredictionGradient* separate[] = {&gradient, &cp_gradient};
+        // A lone Cp takes the forward path and a grouped Cp the heat-capacity adjoint, so the Cp
+        // reference is the same group in reverse order.
+        const auto reversed = differentiate_group(model, {&apparent_cp, &epsilon}, center, coordinates);
+        CHECK(reversed.size() == 2);
+        const PredictionGradient* separate[] = {&gradient, &reversed[0]};
         const char* quantities[] = {"bulk_relative_permittivity", "apparent_cp"};
         for (std::size_t o = 0; o < grouped.size(); ++o) {
             CHECK(grouped[o].status == ObservationStatus::Available && grouped[o].value.size() == active.size());
