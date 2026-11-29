@@ -456,7 +456,7 @@ struct Center final : EquilibratedRows {
 
 struct FirstCoefficient final {
     std::vector<double> state;
-    double right_norm, solution_norm;
+    double right_norm, solution_norm, backward_error;
     std::size_t energy_order;
 };
 
@@ -517,7 +517,7 @@ Path follow(const CompiledSystem& compiled, const Center& center, const std::vec
         ++diagnostics.linear_solves;
         if (!solution.allFinite()) { path.status = SolvedStateActionStatus::NonfiniteJacobian; return path; }
         for (std::size_t row = 0; row < n; ++row) state[k][row] = solution(static_cast<Eigen::Index>(row));
-        if (retain && k == 1) *retain = {state[k], right_norm[k], solution_norm[k], series.maximum_energy_order};
+        if (retain && k == 1) *retain = {state[k], right_norm[k], solution_norm[k], 0.0, series.maximum_energy_order};
     }
     if (!rows_through(state, order, path.series)) return path;
     if (compiled.has_caloric_condition() && std::any_of(path.series.temperature.begin() + 1,
@@ -535,6 +535,7 @@ Path follow(const CompiledSystem& compiled, const Center& center, const std::vec
         double residual = 0.0;
         for (std::size_t row = 0; row < n; ++row) residual = std::max(residual, std::abs(center.row(static_cast<Eigen::Index>(row)) * path.series.rows[k][row]));
         residual = backward_error(residual, center.norm(), solution_norm[k], right_norm[k]);
+        if (retain && k == 1) retain->backward_error = residual;
         const auto status = linear_solve_status(residual, *diagnostics.condition_estimate);
         if (status == SolvedStateActionStatus::NonfiniteJacobian) { path.status = status; return path; }
         diagnostics.maximum_linear_residual = std::max(diagnostics.maximum_linear_residual.value_or(0.0), residual);
@@ -1073,7 +1074,7 @@ static SolvedStateActionBatch evaluate_action(
         const auto* replaced = !enthalpy_target && thermal_result && thermal_result->status == SolvedStateActionStatus::Available
             && thermal_result->action ? &request.observables : nullptr;
         auto ordinary = mixed_only ? SolvedStateActionBatch{} :
-            evaluate_action(compiled, central, enthalpy, shared, scope, covering, prepared, parameter_union, nullptr, batch_parameters, replaced);
+            evaluate_action(compiled, central, enthalpy, shared, scope, covering, prepared, parameter_union, first_coefficients, batch_parameters, replaced);
         SolvedStateActionDirection thermal{enthalpy_target ? 0.0 : 1.0, 0.0, std::vector<double>(compiled.n_feed.size()),
                                            std::vector<double>(model.active_parameters().size())};
         if (enthalpy_target) thermal.enthalpy_j = feed * GAS_CONSTANT_J_PER_MOL_K * central.temperature.value_or(1.0);
@@ -1082,7 +1083,7 @@ static SolvedStateActionBatch evaluate_action(
         const bool new_thermal = center_available && !shared->thermal_enthalpy;
         const auto &direction = request.directions.front();
         if (new_thermal)
-            shared->thermal_enthalpy = evaluate_action(compiled, central, {{{kind}}, {thermal}}, shared, scope, covering, prepared, parameter_union);
+            shared->thermal_enthalpy = evaluate_action(compiled, central, {{{kind}}, {thermal}}, shared, scope, covering, prepared, parameter_union, first_coefficients);
         const auto mixed = center_available ? evaluate_action(compiled, central, {{{kind}}, {thermal, direction}}, shared, scope, covering, prepared)
                                   : SolvedStateActionBatch{};
         if (mixed_only) {
@@ -1698,9 +1699,13 @@ std::vector<SolvedStateActionBatch> solved_state_first_actions(
                 if (auto& positions = parameters[group(d)]; d.active_parameters[a] != 0.0 && (positions.empty() || positions.back() != a))
                     positions.push_back(a);
     const bool batch_parameters = std::any_of(directions.begin(), directions.end(), moves_eos_parameters);
+    FirstCoefficients first_coefficients;
+    const bool retain_tangents = observables.size() > 1 && std::any_of(observables.begin(), observables.end(), [](const auto& o) {
+        return o.kind == SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity;
+    });
     for (const auto& request : requests)
         batches.push_back(evaluate_action(classified ? *classified : compiled, central, request, shared, scope,
-            cover, nullptr, parameters[group(request.directions.front())], nullptr, batch_parameters));
+            cover, nullptr, parameters[group(request.directions.front())], retain_tangents ? &first_coefficients : nullptr, batch_parameters));
     if (retain && !reuse && shared && !shared->preparation_failed)
         if (auto owner = compiled.model->weak_from_this().lock())
             *caloric = std::make_shared<const SolvedStateCaloricCenter>(SolvedStateCaloricCenter{
