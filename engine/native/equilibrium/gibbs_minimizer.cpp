@@ -2344,7 +2344,7 @@ std::optional<std::vector<double>> speciated_start(const CompiledSystem& compile
     }
 }
 
-std::optional<std::vector<double>> incipient_liquid_start(
+std::optional<std::vector<double>> zero_pinned_liquid_start(
     const CompiledSystem& compiled, core::Scope& scope, const DriverLimits* limits, StageWork& stages
 ) {
     const auto& problem = compiled.problem;
@@ -2662,8 +2662,8 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
         return refine_selected_endpoint(compiled, std::move(endpoint), scope, remaining);
     };
     const bool prescribed = compiled.problem.prescribed_liquid_composition.has_value();
-    auto incipient_liquid = start || original || warm ? std::nullopt : incipient_liquid_start(compiled, scope, limits, stages);
-    auto seeded = start || original || incipient_liquid ? std::nullopt : speciated_start(compiled, limits, stages, true);
+    auto liquid_start = start || original || warm ? std::nullopt : zero_pinned_liquid_start(compiled, scope, limits, stages);
+    auto seeded = start || original || liquid_start ? std::nullopt : speciated_start(compiled, limits, stages, true);
     if (prescribed && use_start) seeded = start_point(compiled, *start, compiled.generic_point());
     EquilibriumResult result;
     std::optional<core::Convergence> limit_record;
@@ -2691,8 +2691,8 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
         if (original) initial = *original;
         else if (attempt == 0) {
             initial = std::move(*seeded);
-        } else if (incipient_liquid) {
-            initial = std::move(*incipient_liquid);
+        } else if (liquid_start) {
+            initial = std::move(*liquid_start);
         } else {
             try { initial = use_start && !prescribed ? compiled.generic_point() : boundary_start(cold ? *cold : compiled, !copied, limits, &stages); }
             catch (const std::bad_alloc&) { throw; }
