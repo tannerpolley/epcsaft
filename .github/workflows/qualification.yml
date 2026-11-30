@@ -13,16 +13,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: conda-qualification-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   qualification:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["win-64","osx-64","osx-arm64"]' || format('["{0}"]', inputs.platform)) }}
+        platform: ${{ fromJSON(inputs.platform && format('["{0}"]', inputs.platform) || '["win-64","osx-64","osx-arm64"]') }}
     runs-on: ${{ fromJSON('{"win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
     timeout-minutes: 150
     env:
-      EPCSAFT_QUALIFICATION_TIMING: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      EPCSAFT_QUALIFICATION_TIMING: '0'
       PYTHON_VERSION: ${{ inputs.python || '3.13' }}
       IPOPT_PROBE_EVIDENCE: ${{ github.workspace }}${{ matrix.platform == 'win-64' && '\' || '/' }}evidence
       PYTHON_VARIANT: ${{ fromJSON('{"3.12":"3.12.* *_cpython","3.13":"3.13.* *_cp313","3.14":"3.14.* *_cp314"}')[inputs.python || '3.13'] }}
@@ -33,17 +37,19 @@ jobs:
           persist-credentials: false
       - name: Prepare qualification recipe
         shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
         run: |
           python=python3
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
-          candidate=()
-          if [[ "$EVENT" == pull_request ]]; then
-            git archive --prefix=epcsaft/ -o candidate.tar.gz HEAD
-            candidate=(candidate.tar.gz "$(git rev-parse HEAD)")
-          fi
-          "$python" packaging/conda-forge/qualification/recipe.py "${candidate[@]}"
+          git archive --prefix=epcsaft/ -o candidate.tar.gz HEAD
+          "$python" packaging/conda-forge/qualification/recipe.py candidate.tar.gz "$(git rev-parse HEAD)"
+          echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
+      - name: Restore rattler downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/rattler-cache/pkgs
+            ${{ runner.temp }}/rattler-cache/repodata
+          key: rattler-0.79.0-${{ matrix.platform }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('packaging/conda-forge/recipe.yaml', 'packaging/conda-forge/variants*.yaml', 'packaging/conda-forge/qualification/recipe.py') }}
       - name: Restore non-commercial test packets
         shell: bash
         run: bash data/tools/restore_feos.sh

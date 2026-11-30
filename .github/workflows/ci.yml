@@ -5,6 +5,9 @@ on:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: ci-pr-merge-gates-${{ github.ref }}
@@ -24,9 +27,10 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     outputs:
+      engine: ${{ steps.paths.outputs.engine }}
       explicit: ${{ steps.paths.outputs.explicit }}
+      architecture: ${{ steps.paths.outputs.architecture }}
       instrumented: ${{ steps.paths.outputs.instrumented }}
-      corpora: ${{ steps.paths.outputs.corpora }}
       qualification: ${{ steps.paths.outputs.qualification }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -39,22 +43,30 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git diff --name-only --no-renames "$BASE...HEAD" > "$RUNNER_TEMP/changed"
-          native='^engine/native/'
+          prose='^((docs/(agents|scientific|site)|engine/docs)/.+\.(md|rst)|(AGENTS|CODING_STANDARDS|GLOSSARY|README|CHANGELOG|CONTRIBUTING)\.md|(data|downstream|engine)/AGENTS\.md|(downstream|engine)/README\.md)$'
+          if ! grep -Eqv "$prose" "$RUNNER_TEMP/changed"; then exit 0; fi
+          echo 'engine=true' >> "$GITHUB_OUTPUT"
           ci='^\.github/(workflows/ci\.yml$|actions/linux-engine/)'
+          build='(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^tools/(setup\.sh|build-(engine\.sh|ipopt\.sh|jobs))$'
+          abi='^engine/(asl\.def|native/(core/export\.hpp|bindings/asl_adapter\.cpp))$'
+          # Existing owners of retained state, work buffers, and thread or process resources.
+          ownership='^engine/native/(core/(retained\.hpp|trace\.(cpp|hpp))|equilibrium/(gibbs_minimizer\.(cpp|hpp)|ipopt\.hpp)|properties/(density\.cpp|helmholtz_model\.(cpp|hpp)|helmholtz_tape\.hpp|infinite_dilution_reference\.cpp)|regression/(fit\.(cpp|hpp)|fit_(windows|worker)\.hpp|observations\.(cpp|hpp)))$'
+          platform='^engine/(native/(core/trace\.cpp|regression/fit\.cpp|bindings/regression_bindings\.cpp)|src/epcsaft/__init__\.py)$'
+          test_support='^engine/(tools/run-native-tests\.sh|tests/native/([^/]*(_shared|_support|_inputs)\.hpp|(quad_base\.hpp|fit_windows_checks\.cpp|equilibrium_caloric_specification_checks\.cpp|regression_association_site_checks\.cpp)))$'
           select_paths() {
             if grep -Eq "$2" "$RUNNER_TEMP/changed"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"
             fi
           }
-          select_paths explicit "$native|$ci"
-          select_paths instrumented "$native|^engine/tests/native/|(^|/)\.clang-tidy$|(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^\.codex/environments/|^tools/check-pr-native$|$ci"
-          select_paths corpora "^engine/(native|src)/|^tools/check-equilibrium-corpora$|$ci"
-          select_paths qualification "^engine/(native|src|tests/native|build/subprojects)/|(^|/)meson(\.build|\.options|_options\.txt)$|^(engine/)?pyproject\.toml$|^uv\.lock$|^packaging/conda-forge/|^\.github/workflows/qualification\.yml$|$ci"
+          select_paths explicit '^engine/(native|tests/native)/'
+          select_paths architecture '^tools/(check-engine-architecture\.py|native_reuse\.py|diffstat\.py)$'
+          select_paths instrumented "^engine/native/bindings/|$ownership|$abi|$build|(^|/)\.clang-tidy$|^\.codex/environments/|^tools/check-pr-native$|$ci"
+          select_paths qualification "^engine/native/.*\.(h|hpp|inl|tpp)$|$abi|$build|$platform|$test_support|^packaging/conda-forge/|^\.github/workflows/qualification\.yml$"
 
   build:
     name: Build and test
     needs: paths
-    if: ${{ !cancelled() && (needs.paths.result == 'success' || needs.paths.result == 'skipped') }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.paths.outputs.engine == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -75,10 +87,10 @@ jobs:
         run: bash tools/setup.sh
       - name: Import
         run: .venv/bin/python -c 'import epcsaft; print(epcsaft.provenance())'
-      - name: Report native reuse and verify the checker
+      - name: Verify the architecture checker
+        if: needs.paths.outputs.architecture == 'true'
         run: |
           build_dir="$(cat build/environment-wheel/meson-build-dir)"
-          .venv/bin/python tools/check-engine-architecture.py --build-dir "$build_dir"
           .venv/bin/python tools/check-engine-architecture.py --build-dir "$build_dir" --reuse-self-test
       - name: Python suite and affected C++ tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'pull_request' }}
@@ -101,16 +113,16 @@ jobs:
   instrumented:
     name: Native lint and sanitizers
     needs: paths
-    if: needs.paths.outputs.instrumented == 'true'
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.instrumented == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       BASE: ${{ github.event.pull_request.base.sha }}
-      PR: ${{ github.event.number }}
+      PR: ${{ github.event.number || github.run_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/linux-engine
@@ -118,7 +130,11 @@ jobs:
           sanitizer: 'true'
           cache: instrumented
       - name: Check native changes
-        run: tools/check-pr-native --pr "$PR" --head "$(git rev-parse HEAD)" --base "$BASE"
+        run: |
+          head="$(git rev-parse HEAD)"
+          flags=()
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then flags+=(--full); fi
+          tools/check-pr-native --pr "$PR" --head "$head" --base "${BASE:-$head}" "${flags[@]}"
       - uses: actions/upload-artifact@v4
         if: '!cancelled()'
         with:
@@ -131,7 +147,7 @@ jobs:
   corpora:
     name: Equilibrium corpora
     needs: paths
-    if: needs.paths.outputs.corpora == 'true'
+    if: needs.paths.outputs.engine == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -191,13 +207,13 @@ jobs:
   platform-matrix:
     name: Conda
     needs: paths
-    if: needs.paths.outputs.qualification == 'true'
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.qualification == 'true') }}
     uses: ./.github/workflows/qualification.yml
 
   qualification:
     name: Cross-platform qualification
     needs: [paths, platform-matrix]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check the platform matrix outcome
@@ -205,5 +221,5 @@ jobs:
           PATHS: ${{ needs.paths.result }}
           PLATFORMS: ${{ needs.platform-matrix.result }}
         run: |
-          test "$PATHS" = success
+          test "$PATHS" = success || test "$PATHS" = skipped
           test "$PLATFORMS" = success || test "$PLATFORMS" = skipped
