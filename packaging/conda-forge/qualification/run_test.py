@@ -47,12 +47,14 @@ run('installed-additional',[sys.executable,r/'collect-additional.py',r,out/'inst
 for file in (out/'installed-additional').iterdir():
  if file.is_file():shutil.copy2(file,out/file.name)
 run('source-reference-comparison',[sys.executable,r/'source-reference-compare.py',out])
-run('timing-summary',[sys.executable,r/'summarize-timing.py',out])
+timing = os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1'
+if timing:
+ run('timing-summary',[sys.executable,r/'summarize-timing.py',out])
 shutil.copytree(r/'comparison-source/build/development-additional',out/'development-additional')
 source=r/'comparison-source'
 os.environ['EPCSAFT_SOURCE_ROOT']=str(source)
 commands = ['check-equilibrium-corpora']
-if os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1':
+if timing:
     commands.append('time-key-solves')
 for command in commands:
  installed=out/('installed-'+command)
