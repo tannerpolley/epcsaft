@@ -2446,6 +2446,7 @@ EquilibriumResult solve_equilibrium(const HelmholtzModel& model, const Equilibri
 EquilibriumResult solve_equilibrium_retaining_compiled(const HelmholtzModel& model, const EquilibriumProblem& request,
     std::optional<CompiledSystem>& compiled, const std::optional<EquilibriumResult>& start,
     const std::vector<std::string>& component_ids, const CompiledSystem* prepared) {
+    throw std::logic_error("CI probe #351: native equilibrium assertion");
     core::Scope scope("solve_equilibrium");  // compilation belongs to the solve's span
     EquilibriumAttemptReporting reporting;
     if (!request.discovery || request.prescribed_liquid_composition) {
