@@ -5,6 +5,7 @@
 #include "core/numerical_policy.hpp"
 #include "core/physical_constants.hpp"
 #include "core/trace.hpp"
+#include "core/x87_precision.hpp"
 #include "properties/helmholtz_tape.hpp"
 
 #include <algorithm>
@@ -20,6 +21,8 @@
 #include <stdexcept>
 #include <sstream>
 #include <string>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace epcsaft {
@@ -1629,6 +1632,8 @@ HelmholtzDerivativeValues<Base> HelmholtzModel::isothermal(Base temperature, Bas
     const std::vector<Base>& amounts, const std::vector<double>* sites,
     const AssociationJacobian* prepared, Eigen::MatrixXd* site_sensitivity,
     const AssociationAction* association) const {
+    [[maybe_unused]] const std::conditional_t<std::is_same_v<Base, WiderScalar>,
+        core::ScopedX87Precision, std::monostate> precision;
     std::vector<double> declared;
     for (const auto& amount : amounts) declared.push_back(static_cast<double>(amount));
     validate_point(double(temperature), double(volume), declared);

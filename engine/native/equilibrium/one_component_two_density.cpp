@@ -101,8 +101,11 @@ bool one_component_two_density_eligible(const CompiledSystem& c) {
         && c.problem.phases[1].support == std::vector<std::size_t>{0};
 }
 
+namespace {
+
 // EqID one_component_two_density: eliminate normalization, feed, P and the common chemical multiplier.
-OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem& c, const std::vector<double>& u, std::optional<core::Convergence>* first, const PhasePoint* layout, std::optional<double> log_coefficient) {
+OneComponentTwoDensityPoint evaluate_one_component_two_density_point(const CompiledSystem& c, const std::vector<double>& u,
+    std::optional<core::Convergence>* first, const PhasePoint* layout, std::optional<double> log_coefficient) {
     if (u.size() != 2 || !std::all_of(u.begin(), u.end(), [](double v) { return std::isfinite(v); }))
         throw std::invalid_argument("nonfinite pure log densities");
     const auto liquid = c.problem.phases[0].kind == PhaseKind::Liquid ? 0U : 1U, vapor = 1U - liquid;
@@ -145,6 +148,14 @@ OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem
     return out;
 }
 
+}  // namespace
+
+OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem& c, const std::vector<double>& u,
+    std::optional<core::Convergence>* first, const PhasePoint* layout, std::optional<double> log_coefficient) {
+    [[maybe_unused]] const core::ScopedX87Precision precision;
+    return evaluate_one_component_two_density_point(c, u, first, layout, log_coefficient);
+}
+
 EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, const std::vector<double>& initial,
     const EquilibriumResult& structural, core::Scope& scope, const DriverLimits* limits) {
     [[maybe_unused]] const core::ScopedX87Precision precision;
@@ -179,7 +190,7 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
                 if (!limits->spend(limits->evaluations, limits->evaluation_cap)) throw std::runtime_error("one-component two-density evaluation budget");
             }
             ++result.evaluations;
-            auto point = one_component_two_density_point(c, logs, &result.first_numerical_failure, layout ? &*layout : nullptr, log_c);
+            auto point = evaluate_one_component_two_density_point(c, logs, &result.first_numerical_failure, layout ? &*layout : nullptr, log_c);
             if (!layout) layout = point.phase;
             return point;
         };
