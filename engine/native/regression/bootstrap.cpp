@@ -1,5 +1,7 @@
 #include "regression/bootstrap.hpp"
 
+#include "core/trace.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -9,6 +11,7 @@
 namespace epcsaft::regression {
 
 Multiplicities bootstrap_multiplicities(std::size_t groups, std::size_t draws, std::uint64_t seed) {
+    core::Scope scope("bootstrap_multiplicities");
     if (!groups || !draws) throw std::invalid_argument("bootstrap needs positive group and draw counts");
     std::mt19937_64 random(seed);
     const auto bound = static_cast<std::uint64_t>(groups);
