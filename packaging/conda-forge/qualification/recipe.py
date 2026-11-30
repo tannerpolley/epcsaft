@@ -6,6 +6,7 @@ Usage: recipe.py [ARCHIVE REVISION]. A candidate archive replaces the release so
 become the recorded source identity, and rattler-build refuses an archive that does not match that SHA-256.
 """
 import hashlib
+import os
 import sys
 from pathlib import Path
 
@@ -17,11 +18,18 @@ if len(sys.argv) == 3:
     sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
     candidate = [('  source_sha256: ${{ release_sha256 }}\n', f'  source_sha256: {sha256}\n'),
                  ('  - url: https://github.com/tannerpolley/epcsaft/releases/download/v${{ version }}/epcsaft-${{ version }}.tar.gz\n',
-                  f'  - path: {archive}\n'),
+                  f'  - path: "{archive.as_posix()}"\n'),
                  ('EPCSAFT_SOURCE_REVISION: v${{ version }}\n', f'EPCSAFT_SOURCE_REVISION: {revision}\n')]
 elif len(sys.argv) != 1:
     raise SystemExit('usage: recipe.py [ARCHIVE REVISION]')
+timing = os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1')
+if timing not in {'0', '1'}:
+    raise SystemExit('EPCSAFT_QUALIFICATION_TIMING must be 0 or 1')
 for old, new in candidate + [
+    ('          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}',
+     '          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}\n'
+     '          IPOPT_PROBE_EVIDENCE: ${{ env.get("IPOPT_PROBE_EVIDENCE", default="") }}\n'
+     f'          EPCSAFT_QUALIFICATION_TIMING: "{timing}"'),
     ('        file: ${{ "build-native.bat" if win else "build-native.sh" }}',
      '          EPCSAFT_QUALIFICATION: "1"\n'
      '        file: ${{ "build-native.bat" if win else "build-native.sh" }}'),
@@ -36,12 +44,13 @@ for old, new in candidate + [
           file: qualification/run_test.py
           env:
             IPOPT_PROBE_EVIDENCE: ${{ env.get("IPOPT_PROBE_EVIDENCE", default="qualification-evidence") }}
+            EPCSAFT_QUALIFICATION_TIMING: "@TIMING@"
         requirements:
           run: [pytest, pyomo, numpy, scipy, pandas, idaes-pse]
         files:
           source:
             - qualification-runtime/
-'''),
+'''.replace('@TIMING@', timing)),
 ]:
     if text.count(old) != 1:
         raise SystemExit(f'recipe.yaml no longer has exactly one {old!r}')

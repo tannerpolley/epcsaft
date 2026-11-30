@@ -62,7 +62,7 @@ system library upgrade, remove `build/engine-meson/shared` and rerun setup.
 jobs by available memory and the active CPU allowance. Use `EPCSAFT_BUILD_JOBS` to
 request a lower maximum. New Engine Ninja trees allow one link at a time.
 
-The lead's batch checks (`check-pr-native`) additionally require `clang-18`,
+The instrumented checks (`check-pr-native`) additionally require `clang-18`,
 `clang++-18`, `clang-tidy-18`, `run-clang-tidy-18`, `file` and `nm`. The line budgets
 need `clang-format-18` and the locked `.venv` Ruff, so run `bash tools/setup.sh --native` first.
 The native reuse check uses `clang++-18` and `libclang1-18` to read production
@@ -72,18 +72,11 @@ Setup and status also work from an extracted source tree.
 
 The [Gates](../docs/agents/workflow.md#gates) table owns check selection. Run
 `bash tools/check-affected.sh [base]` for local source checks and affected C++ cases.
-Use `--all` from a source archive. The lead uses
-`bash tools/check-affected.sh --python <previous-qualified-sha>` at the downstream wheel
-batch to run the Python suite, verify the private native archive and ASL exports, and
-compare the type stubs with the installed extension. The lead runs `check-pr-native`
-once on the frozen batch candidate, then builds the delivery wheel after the applicable
-batch checks pass.
-
-Pull requests and pushes to `main` run only `.github/workflows/ci.yml`: build,
-import, the conda-forge smoke case and Ruff. Every other check, including the
-documentation build with notebook execution, runs on demand; the
-[contributing guide](../docs/site/contributing.md#automatic-and-on-demand-checks)
-lists which.
+Use `--all` from a source archive and `--python` to include the full Python suite
+and linked-image checks. GitHub Actions runs the merge checks in the Gates table.
+Windows and macOS conda qualification runs on release tags and by manual dispatch.
+The [contributing guide](../docs/site/contributing.md#automatic-and-on-demand-checks)
+describes automatic and on-demand workflows.
 
 Develop and debug on native programs alone: `tools/native-run` rebuilds one program
 in the checkout's Meson build directory and runs it, whole or for one case, without

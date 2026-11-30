@@ -1,7 +1,9 @@
 from pathlib import Path
 import os,subprocess,sys,shutil,json
 r=Path('qualification-runtime').resolve();out=Path(os.environ['IPOPT_PROBE_EVIDENCE']).resolve()/'engine';out.mkdir(parents=True,exist_ok=True)
-os.environ.update(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',EPCSAFT_HSL_LIBRARY='',EPCSAFT_IPOPT_OPTIONS_FILE='')
+os.environ.update(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',EPCSAFT_HSL_LIBRARY='')
+# The Engine uses the presence of an options-file override to disable default recovery.
+os.environ.pop('EPCSAFT_IPOPT_OPTIONS_FILE', None)
 sys.path.insert(0,str(r))
 from platform_names import DARWIN,EXCLUDED,EXE,PACKAGE,WINDOWS,library_environment
 programs=library_environment(PACKAGE)
@@ -47,11 +49,16 @@ run('installed-additional',[sys.executable,r/'collect-additional.py',r,out/'inst
 for file in (out/'installed-additional').iterdir():
  if file.is_file():shutil.copy2(file,out/file.name)
 run('source-reference-comparison',[sys.executable,r/'source-reference-compare.py',out])
-run('timing-summary',[sys.executable,r/'summarize-timing.py',out])
+timing = os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1'
+if timing:
+ run('timing-summary',[sys.executable,r/'summarize-timing.py',out])
 shutil.copytree(r/'comparison-source/build/development-additional',out/'development-additional')
 source=r/'comparison-source'
 os.environ['EPCSAFT_SOURCE_ROOT']=str(source)
-for command in ['check-equilibrium-corpora','time-key-solves']:
+commands = ['check-equilibrium-corpora']
+if timing:
+    commands.append('time-key-solves')
+for command in commands:
  installed=out/('installed-'+command)
  args=['--fit'] if command=='time-key-solves' else []
  for suffix in ['', '-repeat'] if command == 'check-equilibrium-corpora' else ['']:

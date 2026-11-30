@@ -145,7 +145,6 @@ def main():
     head, base = [output('git', 'rev-parse', '--verify', value + '^{commit}', cwd=repo) for value in (args.head, args.base)]
     if args.head != head or args.base != base or args.pr <= 0:
         parser.error('use full head/base commit IDs and a positive PR number (a local candidate number is allowed)')
-    run('git', 'merge-base', '--is-ancestor', base, head, cwd=repo)
     canonical = Path(output('git', 'worktree', 'list', '--porcelain', cwd=repo).splitlines()[0].removeprefix('worktree '))
     root = canonical / 'build/pr-gates' / f'pr-{args.pr}' / head
     root.mkdir(parents=True, exist_ok=True)

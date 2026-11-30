@@ -29,15 +29,12 @@ gallery notebook afresh, and then notebook execution errors fail the build.
 
 ## Automatic and on-demand checks
 
-Every pull request and push to `main` runs one quick GitHub Actions job,
-`.github/workflows/ci.yml`, on Ubuntu 24.04: it builds the Engine with
-`tools/setup.sh`, imports it, runs the methane/ethane bubble-point smoke case
-`packaging/conda-forge/run_test.py` and Ruff over `engine/src` and
-`engine/tests`. Everything else runs on demand. The documentation workflow,
+GitHub Actions runs the machine-independent merge checks listed in
+[Gates](../agents/workflow.md#gates). Windows and macOS conda qualification
+runs on release tags and by manual dispatch. The documentation workflow,
 `.github/workflows/docs.yml`, runs when dispatched by hand or when a release is
-published; it executes every gallery notebook and, in the public repository,
-publishes this site. The checks above, native qualification, corpora, timing
-and analysis reproductions run locally.
+published. It executes every gallery notebook and, in the public repository,
+publishes this site. Timing and analysis reproductions run locally.
 
 ## Document the source-owned meaning
 
