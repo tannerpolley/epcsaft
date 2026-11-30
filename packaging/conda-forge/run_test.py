@@ -159,6 +159,10 @@ assert epcsaft.__version__ == version("epcsaft")
 packet_root = Path(epcsaft.__file__).resolve().parent / "data" / "packets"
 hexane = epcsaft.Parameters.from_packets(packet_root, [("feos-gross-sadowski-2001/1", ["hexane"])])
 assert hexane.component_ids == ("hexane",)
+water = epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-N")
+assert [(row.packet, row.component_id, row.loadable) for row in water] == [
+    ("feos-gross-sadowski-2002/1", "water", True)
+], water.message
 for name in ("feos-gross-sadowski-2001", "feos-gross-sadowski-2002"):
     packet = packet_root / name / "1"
     assert (packet / "packet.toml").is_file()
