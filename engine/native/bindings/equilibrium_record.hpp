@@ -203,28 +203,31 @@ template <class C> std::vector<double*> ideal_anchors(C& c) {
     if constexpr (std::is_same_v<C, IdealPolynomial> || std::is_same_v<C, IdealDIPPR107>) return {&c.reference_temperature, &c.reference_enthalpy, &c.reference_entropy};
     return {};
 }
+template <class A> void ideal_intervals(A& a, std::vector<IdealInterval>& intervals) {
+    list(a, intervals, [&a](IdealInterval& item) {
+        a.number(item.lower); a.number(item.upper); a.whole(item.lower_inclusive, 1); a.whole(item.upper_inclusive, 1);
+        a.number(item.correlation.source_pressure);
+        // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): the reader overwrites tag.
+        std::string tag = ideal_tags[item.correlation.form.index()];
+        a.text(tag);
+        const auto form = std::find(ideal_tags.begin(), ideal_tags.end(), tag) - ideal_tags.begin();
+        if (form == 5) throw std::invalid_argument("unknown ASL thermochemistry form " + tag);
+        if constexpr (!std::is_same_v<A, AslRecordWriter>) item.correlation.form = ideal_forms[form];
+        std::visit([&a](auto& c) {
+            list(a, c.coefficients, numbers(a));
+            const auto anchors = ideal_anchors(c);
+            std::size_t n = anchors.size();
+            a.whole(n);
+            if (n != anchors.size()) throw std::invalid_argument("invalid ASL interval");
+            for (double* value : anchors) a.number(*value);
+        }, item.correlation.form);
+    });
+}
 // The presence flag, then the standard pressure and each component's intervals.
 template <class A> void thermochemistry(A& a, std::optional<ThermochemistryRecord>& t) {
     optional(a, t, [&a](ThermochemistryRecord& record) {
         a.tag("standard_pressure"); a.number(record.standard_pressure); a.tag("component_intervals");
-        list(a, record.component_intervals, [&a](std::vector<IdealInterval>& intervals) { list(a, intervals, [&a](IdealInterval& item) {
-            a.number(item.lower); a.number(item.upper); a.whole(item.lower_inclusive, 1); a.whole(item.upper_inclusive, 1);
-            a.number(item.correlation.source_pressure);
-            // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): the reader overwrites tag.
-            std::string tag = ideal_tags[item.correlation.form.index()];
-            a.text(tag);
-            const auto form = std::find(ideal_tags.begin(), ideal_tags.end(), tag) - ideal_tags.begin();
-            if (form == 5) throw std::invalid_argument("unknown ASL thermochemistry form " + tag);
-            if constexpr (!std::is_same_v<A, AslRecordWriter>) item.correlation.form = ideal_forms[form];
-            std::visit([&a](auto& c) {
-                list(a, c.coefficients, numbers(a));
-                const auto anchors = ideal_anchors(c);
-                std::size_t n = anchors.size();
-                a.whole(n);
-                if (n != anchors.size()) throw std::invalid_argument("invalid ASL interval");
-                for (double* value : anchors) a.number(*value);
-            }, item.correlation.form);
-        }); });
+        list(a, record.component_intervals, [&a](auto& intervals) { ideal_intervals(a, intervals); });
     });
 }
 
@@ -244,14 +247,16 @@ template <class A> void solid_rows(A& a, std::vector<SolidSpec>& solids, std::op
         if (std::is_same_v<A, AslRecordWriter> && !r.correlation) throw std::invalid_argument("ASL solid rows require a ln K(T) law");
         reaction(a, r);
         if (!r.correlation) throw std::invalid_argument("ASL solid rows require a ln K(T) law");
-        solid = {r.name, r.stoichiometry, r.equilibrium_constant, r.correlation, r.reference, solid.molar_volume_m3_per_mol, {}};
+        if constexpr (!std::is_same_v<A, AslRecordWriter>)
+            solid = {r.name, r.stoichiometry, r.equilibrium_constant, r.correlation, r.reference, 0.0, {}};
         a.number(solid.molar_volume_m3_per_mol);
+        if (!reference) ideal_intervals(a, solid.calorics);
     }
 }
 
 template <class A> void equilibrium_record(A& a, ParameterDocument& d, std::vector<ActiveParameter>& active,
     std::optional<ThermochemistryRecord>& t, EquilibriumProblem& p, ContinuationOptions& options, AslFeedMap& map) {
-    a.tag("epcsaft.asl.equilibrium.v8");
+    a.tag("epcsaft.asl.equilibrium.v9");
     document(a, d);
     a.tag("temperature"); a.number(p.temperature.value); a.tag("pressure"); a.number(p.pressure.value);
     std::string feed = "amounts";

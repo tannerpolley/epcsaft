@@ -7,7 +7,7 @@ import hashlib
 import itertools
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ from epcsaft import (
     _core,
     regression,
 )
+from epcsaft.eos import solid_calorics
 from epcsaft.equilibrium import (
     Amounts, Free, Molalities, NeutralReference, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial, ReactionReference,
     ReferenceSourceBasis, Solid,
@@ -357,14 +358,20 @@ def nominally_unloaded_mea_liquid() -> tuple[Any, Problem]:
 # Halite in water, Held 2014 strategy 2: Clarke and Glew 1985 (doi:10.1063/1.555730) Table 34 dissolution constants
 # at 25 C (Gibbs energy, enthalpy in J/mol; heat capacity in J/(mol K)); halite molar volume 27.1 cm3/mol from
 # PHREEQC pitzer.dat (phreeqpython 1.6.2).
-HALITE_T, HALITE_P = 298.15, 101325.0
+_HALITE_PACKET = json.loads(parameters_json("nist-janaf-1998-halite", 1).read_text())
+assert (_HALITE_PACKET["schema"], _HALITE_PACKET["schema_version"]) == ("pure-solid-caloric-records", 1)
+_HALITE = _HALITE_PACKET["solids"][0]
+_DISSOLUTION = _HALITE["dissolution"]
+HALITE_T, HALITE_P = _DISSOLUTION["T_ref_K"], _DISSOLUTION["reference_pressure_Pa"]
 HALITE_SPECIES = ("water", "sodium-cation", "chloride-anion")
-_DG, _DH, _DCP = -9038.7, 3858.4, -134.03
-HALITE_LN_K = -_DG / (R * HALITE_T)
+_DG, _DH, _DCP = (float(_DISSOLUTION[k]) for k in ("delta_G_J_per_mol", "delta_H_J_per_mol", "delta_Cp_J_per_mol_K"))
+HALITE_LN_K: float = -_DG / (R * HALITE_T)
 _B = -(_DH - HALITE_T * _DCP) / R
-HALITE_LAW = ReactionLogPolynomial(HALITE_LN_K - _B / HALITE_T, _B, _DCP / R, 0.0, HALITE_T, 288.15, 308.15,
-                                   "molality-infinite-dilution")
-HALITE_V_SOLID = 27.1e-6
+_HALITE_LOWER, _HALITE_UPPER = _DISSOLUTION["valid_K"]
+HALITE_LAW = ReactionLogPolynomial(HALITE_LN_K - _B / HALITE_T, _B, _DCP / R, 0.0, HALITE_T,
+                                   _HALITE_LOWER, _HALITE_UPPER, _DISSOLUTION["source_basis"])
+HALITE_CALORICS = solid_calorics(_HALITE["intervals"], _HALITE["standard_pressure_Pa"])
+HALITE_V_SOLID = _HALITE["molar_volume_m3_per_mol"]
 HALITE_PARAMETERS = (
     ("component/sodium-cation/dispersion_energy_over_k", ActiveParameter(ParameterFamily.DispersionEnergyOverK, (1,)), 230.0),
     ("component/chloride-anion/segment_diameter", ActiveParameter(ParameterFamily.SigmaConstant, (2,)), 2.756),
@@ -372,25 +379,39 @@ HALITE_PARAMETERS = (
 WATER_MOLAR_MASS = 18.01528e-3  # kg/mol
 
 
-def held_parameters(shift: tuple[str, float] = ("", 0.0)) -> Parameters:
-    """The Held 2014 set with one document coefficient shifted by an absolute amount."""
+def held_parameters(shift: tuple[str, float] | Mapping[str, float] = ("", 0.0)) -> Parameters:
+    """The Held 2014 set with document coefficients shifted by absolute amounts."""
     document = json.loads(parameters_json("held-2014-strategy2", 1).read_text())
+    shifts = dict([shift]) if isinstance(shift, tuple) else shift
     for record in (*document["components"], *document["pairs"]):
         for item in record["coefficients"]:
-            item["value"]["magnitude"] += shift[1] if item["identity"] == shift[0] else 0.0
+            item["value"]["magnitude"] += shifts.get(item["identity"], 0.0)
     return Parameters.from_mapping(document, components=list(HALITE_SPECIES))
 
 
-def held(shift: tuple[str, float] = ("", 0.0), active: tuple[ActiveParameter, ...] = ()) -> Mixture:
-    return Mixture(held_parameters(shift), active_parameters=list(active))
+def held(shift: tuple[str, float] | Mapping[str, float] = ("", 0.0), active: tuple[ActiveParameter, ...] = (),
+         thermochemistry: ThermochemistryRecord | None = None) -> Mixture:
+    return Mixture(held_parameters(shift), active_parameters=list(active), thermochemistry=thermochemistry)
+
+
+def halite_water_record() -> ThermochemistryRecord:
+    path = Path(__file__).resolve().parents[1] / "data/reference/mea-zero-inventory/ideal-calorics.json"
+    record = json.loads(path.read_text())
+    pressure = record["reference_pressure_pa"]
+    water = record["components"]["water"]
+    form = IdealShomate(water["coefficients"], water["formation_enthalpy_j_per_mol"])
+    lo, hi = water["range_k"]
+    interval = IdealInterval(lo, hi, True, True, IdealCorrelation(form, pressure))
+    return ThermochemistryRecord(pressure, [[interval], [], []])
 
 
 def halite_in_water(molality: float, amount: Free | Pinned = Free(), temperature: float = HALITE_T,
-                   pressure: float = HALITE_P, correlation: ReactionLogPolynomial = HALITE_LAW) -> Problem:
+                   pressure: float = HALITE_P, correlation: ReactionLogPolynomial = HALITE_LAW,
+                   calorics: Sequence[IdealInterval] = ()) -> Problem:
     """One liquid beside halite, Na+ and Cl- at `molality` in 1 kg water; the solid reference pressure is HALITE_P."""
-    halite = Solid("halite", formula={"sodium-cation": 1.0, "chloride-anion": 1.0}, correlation=correlation,
+    halite = Solid(_HALITE["solid_id"], formula=_HALITE["formula"], correlation=correlation,
                    reference=ReactionReference(ReferenceSourceBasis.CommonMolalityInfiniteDilution, HALITE_P),
-                   molar_volume_m3_per_mol=HALITE_V_SOLID, amount=amount)
+                   molar_volume_m3_per_mol=HALITE_V_SOLID, amount=amount, calorics=calorics)
     return Problem(T=temperature, P=pressure, phases=[Phase("L", kind="liquid")], solids=[halite],
                    feed=Molalities({"sodium-cation": molality, "chloride-anion": molality}, solvent=("water",),
                                    solvent_mass_kg=1.0),

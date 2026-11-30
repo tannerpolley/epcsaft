@@ -406,7 +406,7 @@ def failure_probe(name):
     if not cold:
         r.asl(F0)
     if name == "version":
-        args[6] = r.record.replace("equilibrium.v8", "equilibrium.v7")
+        args[6] = r.record.replace("equilibrium.v9", "equilibrium.v8")
     elif name == "truncated":
         args[6] = r.record[:-1]
     elif name == "feed_map":

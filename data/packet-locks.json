@@ -263,6 +263,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "nist-janaf-1998-halite",
+      "packet_version": "1",
+      "packet_path": "data/packets/nist-janaf-1998-halite/1",
+      "packet_fingerprint": "f32dfdd92308fa76a4d441997c73b740707a91e85dc98c1709be211d8a061ff9",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "zuber-2014-electrolyte-permittivity",
       "packet_version": "1",
       "packet_path": "data/packets/zuber-2014-electrolyte-permittivity/1",

@@ -64,8 +64,11 @@ meaning.
 - Pure solids at fixed T and P.
 - One pure neutral solvent with a charge-neutral dilution path.
 - The Newton attempts are excluded.
-- Discovery, stability trials, continuation, fit observations, ASL records, PH/PS,
+- Discovery, stability trials, continuation, caloric fit observations, PH/PS,
   critical, envelope and azeotrope conditions are refused with solids.
+- The v9 ASL equilibrium record admits declared-present pure solids beside one liquid.
+  Native TP system enthalpy uses `solid_standard_calorics` when each present solid
+  carries a record. See [#355](https://github.com/tannerpolley/epcsaft/issues/355).
 - Solid solutions and kinetics stay outside the Engine.
 - Each mineral and parameter set needs its own qualification, which belongs to
   the issue that adopts it.

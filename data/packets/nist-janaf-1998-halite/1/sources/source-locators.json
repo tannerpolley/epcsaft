@@ -1,0 +1,17 @@
+{
+  "chase-1998": {
+    "url": "https://webbook.nist.gov/cgi/cbook.cgi?ID=C7647145&Mask=2&Units=SI",
+    "retrieved_on": "2026-11-30",
+    "sha256": "71f691a4dd375807f632da055f315507ee6e7924702aa456884639a319b5966d"
+  },
+  "clarke-glew-1985": {
+    "url": "https://srd.nist.gov/jpcrdreprint/1.555730.pdf",
+    "retrieved_on": "2026-11-30",
+    "sha256": "8cf5eaf542bfa07acce004a82bf389682ed50e5e3208c1fec498e6c66e72b14e"
+  },
+  "phreeqc-pitzer": {
+    "url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat",
+    "retrieved_on": "2026-11-30",
+    "sha256": "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba"
+  }
+}

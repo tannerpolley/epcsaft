@@ -407,11 +407,11 @@ saturation row or n_s = 0, so the classified declaration is square. A
 `Pinned(0)` solid adds no coordinate and reports SI_s only. Solids require fixed
 T and P and a neutral reference; PH/PS, critical, envelope, azeotrope, pinned
 free-intensive cells, discovery, stability trials, continuation, and caloric and
-stability fit observations refuse them. The ASL equilibrium record (v8) carries
+stability fit observations refuse them. The ASL equilibrium record (v9) carries
 declared-present free solids with a ln K(T) law beside one liquid and returns
-their amounts; a solid's onset (n_s = 0 at the solved state) is
-`PhaseBoundaryNotDifferentiable`, and the system enthalpy is refused while a
-solid is present, since a solid has no caloric record. The ASL
+their amounts and the system enthalpy when each present solid has a caloric record.
+A solid's onset (n_s = 0 at the solved state) is
+`PhaseBoundaryNotDifferentiable`. The ASL
 property record supplies each declared solid's
 ℓ_s = ln K_s^ρ(T, P°) + V_s(P − P°)/RT − Δν ln(P/(RT ρ°)), ρ° = 1 mol/m³, the right side of
 Σ_i ν_{s,i}(ln x_i + ln φ_i) = ℓ_s for a present solid, with exact (T, P, θ) derivatives. Composition, amount-ratio,
