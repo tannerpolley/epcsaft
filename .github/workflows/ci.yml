@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: qualification-native-assertion-${{ github.ref }}
+  group: ci-pr-merge-gates-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -54,7 +54,7 @@ jobs:
   build:
     name: Build and test
     needs: paths
-    if: false
+    if: always() && (needs.paths.result == 'success' || needs.paths.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -101,7 +101,7 @@ jobs:
   instrumented:
     name: Native lint and sanitizers
     needs: paths
-    if: false
+    if: needs.paths.outputs.instrumented == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -131,7 +131,7 @@ jobs:
   corpora:
     name: Equilibrium corpora
     needs: paths
-    if: false
+    if: needs.paths.outputs.corpora == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
