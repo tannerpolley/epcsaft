@@ -107,13 +107,6 @@ if grep -Eq '^engine/(native/|tests/native/|build/subprojects/|meson\.build)' <<
         || grep -Eq '^engine/tests/native/((equilibrium|boundary)_|.*\.hpp$)' <<<"$(grep -Ev '/(properties|regression)_checks_shared\.hpp$' <<<"$paths")"; then
         slow_tests+=('equilibrium/Automatic*' boundary)
     fi
-    # The Explicit cases run here only when the code they verify changes.
-    if grep -Eq '^engine/(native/equilibrium/(implicit_sensitivity\.cpp|request_compile\.cpp|row_evaluation\.cpp|problem\.hpp)|native/properties/(thermochemistry\.|infinite_dilution_reference\.cpp)|native/regression/observations\.(cpp|hpp)|tests/native/((equilibrium_)?reactive_|quad_base\.hpp|binary128_support\.hpp))' <<<"$paths"; then
-        slow_tests+=('equilibrium/Explicit/reactive-*' 'regression/Explicit/reactive-cp')
-    fi
-    if grep -Eq '^engine/(native/equilibrium/(phase_boundary|implicit_sensitivity)\.cpp|tests/native/(equilibrium_critical_envelope_checks\.cpp|caloric_specification_shared\.hpp))' <<<"$paths"; then
-        slow_tests+=('equilibrium/Explicit/envelope-*')
-    fi
     if [[ " $owners " =~ \ engine\.(core|contributions|properties|equilibrium|regression)\  ]] \
         || grep -Eq '^engine/tests/native/(regression_|.*\.hpp$)' <<<"$(grep -Ev '/(equilibrium|properties)_checks_shared\.hpp$' <<<"$paths")"; then
         slow_tests+=(regression_fit)
@@ -125,7 +118,7 @@ mkdir -p build/test-results
 # JUnit goes to a temporary file first, so a reader never sees a partial report.
 xml=build/test-results/pytest.xml
 if [[ "$python_batch" == true ]]; then
-    timed pytest env -C engine ../.venv/bin/python -m pytest -q --junitxml="../$xml.tmp" || failed=1
+    timed pytest env -C engine ../.venv/bin/python -m pytest -q -m 'not release and not application' --junitxml="../$xml.tmp" || failed=1
     mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     # The committed native fixture is generated from these inputs through the extension built here (#62).
     if grep -Eq '^(tools/fixtures/mea-f1(-identity)?\.json(\.gz)?|engine/src/epcsaft/parameters\.py|engine/tests/native/fixtures/mea_capped_addition\.(py|inc))$' <<<"$paths" || [[ "${1:-}" == --all ]]; then
@@ -138,8 +131,13 @@ fi
 architecture_build="$(<build/environment-wheel/meson-build-dir)"
 tools/locked-ninja -C "$architecture_build" pcsaft_superancillary_table.hpp
 (
-    timed native-default bash engine/tools/run-native-tests.sh
+    default_status=0
+    timed native-default bash engine/tools/run-native-tests.sh || default_status=$?
+    if [[ "$python_batch" == true && -f build/test-results/native.xml ]]; then
+        cp build/test-results/native.xml build/test-results/native-default.xml
+    fi
     ((${#slow_tests[@]} == 0)) || timed native-slow bash engine/tools/run-native-tests.sh "${slow_tests[@]}"
+    exit "$default_status"
 ) &
 native_pid=$!
 

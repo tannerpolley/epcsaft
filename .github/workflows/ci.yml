@@ -94,6 +94,14 @@ jobs:
       - name: Explicit C++ tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && needs.paths.outputs.explicit == 'true' }}
         run: bash engine/tools/run-native-tests.sh 'equilibrium/Explicit/*' 'regression/Explicit/*'
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        with:
+          name: pr-test-results
+          path: |
+            build/test-results/pytest.xml
+            build/test-results/native-default.xml
+          retention-days: 14
       # The conda build installs these two packets into the package; the smoke case checks them there.
       - name: Smoke case
         run: |

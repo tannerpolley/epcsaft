@@ -296,6 +296,7 @@ _MEA_FEED = [1e-05, 1e-05, 8e-05, 1e-05, 0.00011, 1e-05]  # ion amounts [mol] af
      [2.0195659951573153e-06, 0.015800147213209173, 0.8689944151250493, 0.06414532316923494, 0.03227317187141063,
       0.00569706237942454, 0.013087228408673619, 8.297500114780182e-11, 6.321840276008174e-07]),
 ])
+@pytest.mark.application
 def test_reacting_liquid_cold_start_recovers_manufactured_speciation(
     evidence: Any, label: str, temperature: float, carbon_dioxide: float, guess: list[float], speciation: list[float]
 ) -> None:
@@ -350,6 +351,7 @@ def test_trace_curvature_below_rounding_does_not_decide_stability(pressure: floa
     assert first.mole_fractions == second.mole_fractions and first.mole_fractions[0] < 1e-12
 
 
+@pytest.mark.application
 def test_mea_liquid_reaches_carbon_dioxide_root_below_the_cutoff() -> None:
     """#266: packet-3 MEA liquid at loading 1e-6, 318.15 K and 8877.7929 Pa has neutral CO2 at x = 1.1e-21, below
     EQUILIBRIUM_BOX_FLOOR. Every full polish step contracted the raw rows but was rejected by that cutoff; the
@@ -437,6 +439,7 @@ def test_mea_liquid_vapor_continuation_stops_at_its_turning_point(temperature: f
     assert abs(last - fold) <= abs(last - before), (before, last, fold)
 
 
+@pytest.mark.application
 def test_nominally_unloaded_mea_resolves_trace_ion_stationarity(evidence: Any) -> None:
     """#261: 7 mol MEA/kg water at CO2 loading 1e-5, 353.15 K and 101325 Pa (engine/data/reference/
     mea-nominally-unloaded, Amine-Thermodynamics #124 record). CO2 (4.9e-13) and H3O+ (1.6e-12) lie far below
@@ -484,6 +487,7 @@ def test_nominally_unloaded_mea_resolves_trace_ion_stationarity(evidence: Any) -
         model.state(298.15, rho=cold.molar_densities[p], x=cold.phase_mole_fractions(p))
 
 
+@pytest.mark.application
 def test_reference_mea_cold_guess_finds_liquid_vapor_branch() -> None:
     """The reference declaration with a declared liquid + vapor pair at 353.15 K and loading 0.358, where the
     branch through the 45 kPa state turns at its fold, 40,867 Pa. The shipped liquid guess carries H3O+ 1.1e-11 and

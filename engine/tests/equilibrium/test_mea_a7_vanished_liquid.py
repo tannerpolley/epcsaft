@@ -117,6 +117,7 @@ def test_a7_dew_point(a7: tuple[Mixture, list[Reaction], NeutralReference], evid
     (333.15, 1769.9085637165463, 0.2, 0),
     (393.15, 17550.205504126272, 0.1, 0),
 ])
+@pytest.mark.application
 def test_a7_phase_disappearance(T: float, P: float, loading: float, vanished: int, solve: Flash, evidence: Any) -> None:
     case = a7_flash(T, P, loading)
     result = solve(case, "cold")
@@ -139,7 +140,7 @@ def test_a7_phase_disappearance(T: float, P: float, loading: float, vanished: in
 
 @pytest.mark.parametrize(("T", "P", "start_P", "liquid_mol"), [
     (393.15, 65526.81171601749, None, 0.1174),
-    (353.15, 8381.817631074895, 25145.45289322468, 0.2652),
+    pytest.param(353.15, 8381.817631074895, 25145.45289322468, 0.2652, marks=pytest.mark.application),
 ])
 def test_a7_liquid_split_after_disappearance(
     T: float, P: float, start_P: float | None, liquid_mol: float, solve: Flash, evidence: Any,
@@ -247,7 +248,8 @@ def test_a7_vanished_liquid_split(row: str, solve: Flash, evidence: Any) -> None
 
 
 @pytest.mark.parametrize(("row", "start"), [
-    (row, start) for row, case in CASES.items() if "split" not in case for start in case["vanished"]
+    pytest.param(row, start, marks=() if (row, start) == ("15", "cold") else pytest.mark.application)
+    for row, case in CASES.items() if "split" not in case for start in case["vanished"]
 ])
 def test_a7_vanished_liquid_trials(row: str, start: str, solve: Flash, evidence: Any) -> None:
     case = CASES[row]
