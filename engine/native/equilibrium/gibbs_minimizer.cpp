@@ -2344,6 +2344,82 @@ std::optional<std::vector<double>> speciated_start(const CompiledSystem& compile
     }
 }
 
+std::optional<std::vector<double>> zero_pinned_liquid_start(
+    const CompiledSystem& compiled, core::Scope& scope, const DriverLimits* limits, StageWork& stages
+) {
+    const auto& problem = compiled.problem;
+    if (!compiled.has_reaction || problem.temperature.free || !problem.pressure.free || !problem.pressure.absent
+        || problem.phases.size() != 2 || problem.volume_m3 || problem.envelope || !problem.solids.empty())
+        return std::nullopt;
+    for (const auto& phase : problem.phases)
+        if (!phase.composition_guess.empty() || phase.packing_guess) return std::nullopt;
+    const std::size_t l = problem.phases.front().kind == PhaseKind::Liquid ? 0 : 1, v = 1 - l;
+    const auto& liquid = problem.phases[l];
+    const auto& vapor = problem.phases[v];
+    if (liquid.kind != PhaseKind::Liquid || !liquid.is_zero_pinned()
+        || vapor.kind != PhaseKind::Vapor || !vapor.is_free()) return std::nullopt;
+
+    // With zero liquid, B_v n_v = B_v n_feed uniquely gives n_v = n_feed on this support.
+    const auto& y = compiled.feed_composition;
+    const auto fed = std::count_if(y.begin(), y.end(), [](double x) { return x > 0.0; });
+    if (static_cast<std::size_t>(fed) != vapor.support.size() || compiled.B.size() < vapor.support.size())
+        return std::nullopt;
+    Eigen::MatrixXd inventory(compiled.B.size(), vapor.support.size());
+    for (std::size_t j = 0; j < vapor.support.size(); ++j) {
+        const auto i = vapor.support[j];
+        if (!(y[i] > 0.0) || std::find(liquid.support.begin(), liquid.support.end(), i) == liquid.support.end())
+            return std::nullopt;
+        for (std::size_t k = 0; k < compiled.B.size(); ++k) inventory(k, j) = compiled.B[k][i];
+    }
+    if (inventory.fullPivLu().rank() != inventory.cols()) return std::nullopt;
+
+    const auto& model = *compiled.model;
+    const double t = compiled.seed_temperature(), p = compiled.seed_pressure();
+    auto source = problem;
+    source.pressure = FreeValue::fixed(p);
+    source.phases = {liquid};
+    source.phases.front().amount = AmountSpec::free();
+    const auto refuse = [&](const char* cause) {
+        core::retain_failure(stages.first_numerical_failure, cause, "reacting dew start");
+        scope.probe("reacting_dew_start", {}, 0, cause);
+        return std::nullopt;
+    };
+    try {
+        const auto solved = try_solve_compiled(compile_problem(model, source), std::nullopt, nullptr, limits);
+        stages.add(solved);
+        if (solved.failure) std::rethrow_exception(solved.failure);
+        if (!solved.has_state()) return refuse(solved.message.c_str());
+        if (core::CalculationWork::stop_at("reacting dew start")) return std::nullopt;
+        if (limits) limits->check();
+        const auto root = declared_root(model, t, p, y, PhaseKind::Vapor);
+        core::retain_first(stages.first_numerical_failure, root.first_numerical_failure);
+        const auto& x = solved.mole_fractions;
+        const double eta_l = model.packing_fraction_coefficient(t, x) * solved.molar_densities.front();
+        const double eta_v = model.packing_fraction_coefficient(t, y) * root.molar_density;
+        if (!admitted_packing_fraction(eta_l) || !admitted_packing_fraction(eta_v) || eta_l <= eta_v)
+            return refuse("reacting dew start requires liquid packing above vapor packing on the declared branches");
+        auto point = compiled.generic_point();
+        for (std::size_t j = 0; j < liquid.support.size(); ++j) {
+            const double fraction = x[liquid.support[j]];
+            if (!(fraction > 0.0)) return refuse("single-liquid source lost a dew liquid species");
+            point[compiled.shape[l].x[j]] = std::log(fraction);
+        }
+        for (std::size_t j = 0; j < vapor.support.size(); ++j)
+            point[compiled.shape[v].x[j]] = std::log(y[vapor.support[j]]);
+        point[*compiled.shape[v].amount] = compiled.feed_total;
+        point[compiled.shape[l].volume] = std::log(eta_l);
+        point[compiled.shape[v].volume] = std::log(eta_v);
+        scope.probe("reacting_dew_start", {p, solved.molar_densities.front(), root.molar_density,
+            static_cast<double>(solved.iterations)});
+        return point;
+    } catch (const std::bad_alloc&) { throw; }
+    catch (const std::exception& error) {
+        core::retain_failure(stages.first_numerical_failure, error, "reacting dew start");
+        scope.probe("reacting_dew_start", {}, 0, error.what());
+        return std::nullopt;
+    }
+}
+
 }  // namespace
 
 TopologyCheck check_topology(const CompiledSystem& compiled, const std::vector<double>& full) {
@@ -2588,7 +2664,8 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
         return refine_selected_endpoint(compiled, std::move(endpoint), scope, remaining);
     };
     const bool prescribed = compiled.problem.prescribed_liquid_composition.has_value();
-    auto seeded = start.has_value() || original ? std::nullopt : speciated_start(compiled, limits, stages, true);
+    auto liquid_start = start || original || warm ? std::nullopt : zero_pinned_liquid_start(compiled, scope, limits, stages);
+    auto seeded = start || original || liquid_start ? std::nullopt : speciated_start(compiled, limits, stages, true);
     if (prescribed && use_start) seeded = start_point(compiled, *start, compiled.generic_point());
     EquilibriumResult result;
     std::optional<core::Convergence> limit_record;
@@ -2616,6 +2693,8 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
         if (original) initial = *original;
         else if (attempt == 0) {
             initial = std::move(*seeded);
+        } else if (liquid_start) {
+            initial = std::move(*liquid_start);
         } else {
             try { initial = use_start && !prescribed ? compiled.generic_point() : boundary_start(cold ? *cold : compiled, !copied, limits, &stages); }
             catch (const std::bad_alloc&) { throw; }
