@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-linux-route-proof-${{ github.ref }}
+  group: ci-pr-merge-gates-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -42,8 +42,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          git diff --name-only --no-renames HEAD^ HEAD > "$RUNNER_TEMP/changed"
-          cat "$RUNNER_TEMP/changed"
+          git diff --name-only --no-renames "$BASE...HEAD" > "$RUNNER_TEMP/changed"
           prose='^((docs/(agents|scientific|site)|engine/docs)/.+\.(md|rst)|(AGENTS|CODING_STANDARDS|GLOSSARY|README|CHANGELOG|CONTRIBUTING)\.md|(data|downstream|engine)/AGENTS\.md|(downstream|engine)/README\.md)$'
           if ! grep -Eqv "$prose" "$RUNNER_TEMP/changed"; then exit 0; fi
           echo 'engine=true' >> "$GITHUB_OUTPUT"
@@ -144,33 +143,6 @@ jobs:
           path: |
             build/pr-gates/pr-*/*/results/
             build/pr-gates/pr-*/*/passed-*.json
-
-  trace-base:
-    name: MEA trace base diagnosis
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      CC: ccache gcc
-      CXX: ccache g++
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        with:
-          cache: release
-      - name: Run the native MEA trace case on the exact PR base
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git diff HEAD^ HEAD -- engine/tests/native/equilibrium_tpd_checks.cpp > "$RUNNER_TEMP/trace-print.patch"
-          git worktree add --detach "$RUNNER_TEMP/trace-base" "$BASE"
-          cd "$RUNNER_TEMP/trace-base"
-          git apply "$RUNNER_TEMP/trace-print.patch"
-          bash tools/setup.sh --native
-          bash engine/tools/run-native-tests.sh 'equilibrium/Automatic_fast/mea-packet3-trace-root'
 
   corpora:
     name: Equilibrium corpora

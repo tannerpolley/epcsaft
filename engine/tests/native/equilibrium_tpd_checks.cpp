@@ -2755,10 +2755,6 @@ void check_mea_packet3_trace_root() {
         0x1.5ad161ca1f735p+6, -0x1.9ce57ed48a7eap-1, -0x1.e00b9bee0eb5ep+7,
         -0x1.bd3e6f792993cp+7, -0x1.7ac53de9042f8p+8, -0x1.04f8d2d310b8p+6
     };
-    CHECK(state.coordinates.size() == baseline.size());
-    for (std::size_t i = 0; i < baseline.size(); ++i)
-        std::printf("trace coordinate %zu candidate=%a reference=%a difference=%.9g\n",
-                    i, state.coordinates[i], baseline[i], state.coordinates[i] - baseline[i]);
     CHECK(core::bitwise_equal(state.coordinates, baseline));
 }
 
