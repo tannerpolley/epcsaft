@@ -66,7 +66,8 @@ the neutral analysis in `benchmarks/2026-idaes-asl-adapter/README.md` owns that
 qualification. Its equilibrium functions transport E5 phase-component amounts and the system enthalpy
 with exact first/second temperature, pressure, feed and active EOS-parameter actions on a declared two-liquid or liquid-vapor branch,
 or on one liquid beside declared-present pure solids, whose amounts they also return. With a present solid the amount
-values and actions are available and the system enthalpy is not, since a solid has no caloric record.
+values and actions are available. System enthalpy includes each present solid when it carries a caloric record.
+The Engine uses the solid record and its dissolution law to complete the neutral dissolved-species combination.
 The Khudaida analysis in `benchmarks/2026-khudaida-idaes-settler/README.md` owns
 the nonreactive qualification. Its pressure-property function transports pressure-chart
 density, total enthalpy and component `ln(phi_i)` with exact first/second

@@ -176,7 +176,7 @@ void register_equilibrium(nb::module_& module) {
     nb::class_<SolidSpec>(module, "SolidSpec")
         .def(nb::init<>())
         EPCSAFT_READWRITE(SolidSpec, name, stoichiometry, equilibrium_constant, correlation, reference,
-            molar_volume_m3_per_mol, amount);
+            molar_volume_m3_per_mol, amount, calorics);
     nb::enum_<DiscoveryMode>(module, "DiscoveryMode")
         EPCSAFT_VALUES(DiscoveryMode, Full, Fast, FastTested);
     nb::class_<PreparedSuppliedTrials>(module, "PreparedSuppliedTrials")
@@ -450,7 +450,8 @@ void register_equilibrium(nb::module_& module) {
              nb::arg("reaction_coefficients") = std::vector<std::array<double, 4>>{},
              nb::arg("enthalpy_j") = 0.0, nb::arg("entropy_j_per_k") = 0.0, nb::arg("volume_m3") = 0.0, nb::arg("internal_energy_j") = 0.0)
         EPCSAFT_READONLY(SolvedStateActionDirection, temperature_k, pressure_pa, feed_amounts_mol, active_parameters,
-            reaction_coefficients, enthalpy_j, entropy_j_per_k, volume_m3, internal_energy_j);
+            reaction_coefficients, enthalpy_j, entropy_j_per_k, volume_m3, internal_energy_j)
+        .def_rw("solid_log_k", &SolvedStateActionDirection::solid_log_k);
     nb::class_<SolvedStateActionRequest>(module, "SolvedStateActionRequest")
         .def(nb::init<std::vector<SolvedStateObservable>, std::vector<SolvedStateActionDirection>>(), nb::arg("observables"), nb::arg("directions"))
         EPCSAFT_READONLY(SolvedStateActionRequest, observables, directions);

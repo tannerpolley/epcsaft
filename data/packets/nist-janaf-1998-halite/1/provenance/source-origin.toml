@@ -1,0 +1,21 @@
+schema_version = 1
+provenance_kind = "derived-record-provenance-v1"
+transformations = [
+  "Transcribe the solid Shomate coefficients and range in their source units.",
+  "Transcribe the Clarke and Glew standard dissolution properties in SI with the adopted law interval.",
+  "Convert the PHREEQC halite molar volume from cubic centimetres to cubic metres per mole."
+]
+
+[[sources]]
+source_id = "halite-source-locators"
+retained_path = "data/packets/nist-janaf-1998-halite/1/sources/source-locators.json"
+role = "Source URLs, retrieval dates and raw response hashes for the transcribed record."
+sha256 = "d5ef1effd4b2f84d5aef7706ae708a0f8a9dd214029e569c36c4951dde547dc6"
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "a0ba3d01eac9d50b1ea33b70af783196582e8b3170a835b1b1ef75305d502255"
+
+[[records]]
+retained_path = "sources/source-locators.json"
+sha256 = "d5ef1effd4b2f84d5aef7706ae708a0f8a9dd214029e569c36c4951dde547dc6"

@@ -33,10 +33,17 @@ INPUT_FIELDS(ReactionLogPolynomial, a, b, c, d, reference_temperature, temperatu
 INPUT_FIELDS(ReactionReference, reference_pressure, source_basis)
 INPUT_FIELDS(ReactionSpec, name, stoichiometry, equilibrium_constant, affinity, correlation, reference)
 INPUT_FIELDS(AmountSpec, kind, fraction)
-INPUT_FIELDS(SolidSpec, name, stoichiometry, equilibrium_constant, correlation, reference, molar_volume, amount)
+INPUT_FIELDS(SolidSpec, name, stoichiometry, equilibrium_constant, correlation, reference, molar_volume, amount, calorics)
 INPUT_FIELDS(NeutralReferenceDeclaration, solvent, molality_ratios, standard_molality, species_reference)
 INPUT_FIELDS(CriticalDeclaration, density_guess, mode_guess)
 INPUT_FIELDS(AffineLoading, initial, direction, lower, upper, seed, pressure)
+INPUT_FIELDS(IdealInterval, lo, hi, include_lo, include_hi, correlation)
+INPUT_FIELDS(IdealCorrelation, form, pressure)
+INPUT_FIELDS(IdealPolynomial, coefficients, temperature, enthalpy, entropy)
+INPUT_FIELDS(IdealDIPPR107, coefficients, temperature, enthalpy, entropy)
+INPUT_FIELDS(IdealShomate, coefficients, enthalpy)
+INPUT_FIELDS(IdealNASA7, coefficients)
+INPUT_FIELDS(IdealNASA9, coefficients)
 #undef INPUT_FIELDS
 
 auto input_fields(const PhaseSpec& p) {
@@ -53,6 +60,9 @@ struct InputEquality final {
     template<class T> static std::enable_if_t<std::is_enum_v<T> || std::is_integral_v<T>, bool> same(T a, T b) { return a == b; }
     template<class T> static auto same(const T& a, const T& b) -> decltype(input_fields(a), bool()) {
         return same(input_fields(a), input_fields(b));
+    }
+    template<class... T> static bool same(const std::variant<T...>& a, const std::variant<T...>& b) {
+        return a.index() == b.index() && std::visit([&](const auto& x) { return same(x, std::get<std::decay_t<decltype(x)>>(b)); }, a);
     }
     template<class T> static bool same(const std::optional<T>& a, const std::optional<T>& b) {
         return bool(a) == bool(b) && (!a || same(*a, *b));

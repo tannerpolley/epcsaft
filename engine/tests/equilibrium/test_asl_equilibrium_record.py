@@ -291,7 +291,7 @@ def test_vapor_support_refusals() -> None:
     callback = PropertyExternalFunction(library=str(asl_library()), function=FUNCTION)
     for edited, cause in ((text.replace(vapor, "1:V,5:vapor,1:4,1:0,1:1,1:2,1:3,"), contract),
                           (text.replace("1:L,6:liquid,", "1:L,5:vapor,"), contract),
-                          (text.replace("equilibrium.v8", "equilibrium.v7"), "")):
+                          (text.replace("equilibrium.v9", "equilibrium.v8"), "")):
         with pytest.raises(RuntimeError, match="epcsaft_equilibrium:.*" + cause):
             callback.evaluate([MEA_T, MEA_P, *U0, edited, "0", "3"])
 

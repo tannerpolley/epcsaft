@@ -2406,6 +2406,8 @@ class SolidSpec:
     """Source convention and pressure used for native solid-standard conversion."""
     molar_volume_m3_per_mol: float
     """Solid molar volume in m^3/mol for its pressure correction."""
+    calorics: list[IdealInterval]
+    """Pure solid caloric intervals at their source pressures."""
     amount: AmountSpec
     """Free solid amount or Pinned(0) absent solid; other pinned fractions are not admitted."""
     def __init__(self) -> None:
@@ -3960,6 +3962,8 @@ class SolvedStateActionDirection:
     """Total-volume target direction in m³; zero if no volume target is declared."""
     entropy_j_per_k: float
     """Increment of the extensive entropy target in J/K."""
+    solid_log_k: list[float]
+    """Source ln K increments per declared solid at fixed T, or empty."""
     def __init__(self, temperature_k: float, pressure_pa: float, feed_amounts_mol: Sequence[float],
                  active_parameters: Sequence[float], reaction_coefficients: Sequence[Sequence[float]] = ...,
                  enthalpy_j: float = ..., entropy_j_per_k: float = ..., volume_m3: float = ..., internal_energy_j: float = ...) -> None:
