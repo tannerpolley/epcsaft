@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.reaction-relaxed-search", "reaction-relaxed-search", "Automatic_fast"}, check_reaction_relaxed_search},
         {{"native.equilibrium.reaction-relaxed-pz-row", "reaction-relaxed-pz-row", "Application"}, check_reaction_relaxed_pz_row},
         {{"native.equilibrium.mea-census-state-3", "mea-census-state-3", "Application"}, check_mea_census_state_3},
-        {{"native.equilibrium.mea-trace-ion-discovery", "mea-trace-ion-discovery", "Application"}, check_mea_trace_ion_discovery},
+        {{"native.equilibrium.mea-trace-ion-discovery", "mea-trace-ion-discovery", "Automatic_fast"}, check_mea_trace_ion_discovery},
         {{"native.equilibrium.reference-parameter-coverage", "reference-parameter-coverage", "Automatic_fast"}, check_reference_parameter_coverage},
         {{"native.equilibrium.phase-addition-omitted-species", "phase-addition-omitted-species", "Automatic_fast"}, check_phase_addition_omitted_species},
         {{"native.equilibrium.mea-discovery-omitted-species", "mea-discovery-omitted-species", "Automatic_fast"}, check_mea_discovery_omitted_species},
@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.reactive-cp-F1", "reactive-cp-F1", "Explicit"}, [] {for(bool ionic:{false,true}) for(bool fixed:{false,true}) reactive_caloric_checks::cp_f1(ionic,fixed);}, "reactive-cp"},
         {{"native.equilibrium.reactive-cp-restricted-support", "reactive-cp-restricted-support", "Explicit"}, reactive_caloric_checks::cp_restricted_support, "reactive-cp"},
         {{"native.equilibrium.reactive-cp-F3", "reactive-cp-F3", "Explicit"}, reactive_caloric_checks::cp_f3, "reactive-cp"},
-        {{"native.equilibrium.reactive-caloric-ph-ps", "reactive-caloric-ph-ps", "Application"}, reactive_caloric_checks::caloric_ph_ps::run, "caloric-specification"},
+        {{"native.equilibrium.reactive-caloric-ph-ps", "reactive-caloric-ph-ps", "Explicit"}, reactive_caloric_checks::caloric_ph_ps::run, "caloric-specification"},
 #if defined(__linux__)
         {{"native.equilibrium.reactive-caloric-E-sys", "reactive-caloric-E-sys", "Explicit"}, [] {reactive_caloric_checks::run(false,false);}, "reactive-caloric"},
         {{"native.equilibrium.reactive-caloric-E-fix", "reactive-caloric-E-fix", "Explicit"}, [] {reactive_caloric_checks::run(false,true);}, "reactive-caloric"},
