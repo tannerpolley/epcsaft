@@ -55,25 +55,10 @@ jobs:
           version: '0.11.28'
           python-version: '3.13'
           enable-cache: false
-      - name: Provision external IDAES build tools
+      - name: Provision external IDAES tools
+        uses: ./.github/actions/idaes-tools
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          export IDAES_DATA="$RUNNER_TEMP/epcsaft-docs-idaes"
-          printf 'IDAES_DATA=%s\nPYOMO_CONFIG_DIR=%s\n' "$IDAES_DATA" "$IDAES_DATA" >> "$GITHUB_ENV"
-          # These upstream executables contain HSL. Keep all bytes and notices outside
-          # the checkout, Engine builds, documentation payloads and shared caches.
-          mkdir -p "$IDAES_DATA/bin" "$IDAES_DATA/downloads"
-          nice -n 10 gh release download 3.4.2 --repo IDAES/idaes-ext \
-            --pattern idaes-solvers-ubuntu2204-x86_64.tar.gz \
-            --pattern idaes-lib-ubuntu2204-x86_64.tar.gz --dir "$IDAES_DATA/downloads"
-          cd "$IDAES_DATA/downloads"
-          sha256sum --check <<'SHA256'
-          f370fa258cc457cd84fd9fe4298bde55dfc03374b607e68aa4d38f24ad9730e5  idaes-solvers-ubuntu2204-x86_64.tar.gz
-          341470b4b0b9d67758cfde6f3246ed3a3d08000e2306908186435262d5751184  idaes-lib-ubuntu2204-x86_64.tar.gz
-          SHA256
-          nice -n 10 tar -xzf idaes-solvers-ubuntu2204-x86_64.tar.gz -C "$IDAES_DATA/bin"
-          nice -n 10 tar -xzf idaes-lib-ubuntu2204-x86_64.tar.gz -C "$IDAES_DATA/bin"
       - name: Restore FeOs packets omitted from source archives
         run: bash data/tools/restore_feos.sh
       - name: Build site

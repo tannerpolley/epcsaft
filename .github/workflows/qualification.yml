@@ -6,7 +6,7 @@ on:
     inputs:
       platform:
         type: choice
-        options: [win-64, osx-64, osx-arm64]
+        options: [win-64, osx-64, osx-arm64, linux-64]
       python:
         type: choice
         options: ['3.12', '3.13', '3.14']
@@ -42,6 +42,10 @@ jobs:
         run: bash tools/setup.sh
       - name: Restore non-commercial test packets
         run: bash data/tools/restore_feos.sh
+      - name: Provision external IDAES tools
+        uses: ./.github/actions/idaes-tools
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Python tests
         run: |
           mkdir -p build/test-results
@@ -57,6 +61,7 @@ jobs:
           retention-days: 14
 
   qualification:
+    if: inputs.platform != 'linux-64'
     strategy:
       fail-fast: false
       matrix:
