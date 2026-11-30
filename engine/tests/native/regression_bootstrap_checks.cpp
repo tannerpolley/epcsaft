@@ -155,7 +155,7 @@ void check_bootstrap_weighted_fit() {
     auto request = weighted_location();
     const auto base = fit(request);
     const auto start = base.optimizer;
-    const auto draw = location_draws[1];
+    const auto& draw = location_draws[1];
     const auto estimate = bootstrap_fit(request, base, {draw}, {.5});
     for (std::size_t i = 0; i < draw.size(); ++i) request.weights[i] *= draw[i];
     same_fit(estimate.records[0].starts[0], fit_sequence(request, {start}, 100, 1200)[0]);
