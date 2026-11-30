@@ -72,27 +72,20 @@ subprocess.run([str(dev),'-m','pip','wheel','./engine','--wheel-dir',str(wheel_d
 wheel, = wheel_dir.glob('epcsaft-*.whl')
 subprocess.run([str(dev),'-m','pip','install','--no-deps',str(wheel)],check=True)
 os.environ['EPCSAFT_SOURCE_ROOT'] = str(Path.cwd())
-collections=[]
-commands = ['check-equilibrium-corpora']
-if os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1':
-    commands.append('time-key-solves')
-for command in commands:
- args=['--fit'] if command=='time-key-solves' else []
- for suffix in ['', '-repeat'] if command == 'check-equilibrium-corpora' else ['']:
-  collected=Path('build/qualification')/('development-'+command+suffix)
-  code=subprocess.run([str(dev),'tools/'+command,'--collect-only','--out',str(collected),*args]).returncode
-  collections.append(dict(command=command,suffix=suffix,returncode=code))
-  if collected.exists():shutil.copytree(collected,source/'build'/collected.name)
-subprocess.run(['ninja','-C','engine/build-development','-j',jobs, *['qualification-939-'+driver+EXE for driver in ['r2-qualify','r2-frozen','timing-qualify','timing-frozen','timing-pure-reference']]],check=True)
-try:
- code=subprocess.run([str(dev),'packaging/conda-forge/qualification/collect-additional.py',str(Path('engine/build-development').resolve()),str(Path('build/qualification/development-additional').resolve())]).returncode
- collections.append(dict(command='development-additional',suffix='',returncode=code))
- (r/'development-collections.json').write_text(json.dumps(collections,indent=2))
-finally:
- evidence = os.environ.get('IPOPT_PROBE_EVIDENCE')
- records = Path('build/qualification')
- if evidence and records.is_dir():
-  shutil.copytree(records,Path(evidence)/'engine'/'development',dirs_exist_ok=True,
-                  ignore=shutil.ignore_patterns('qualification-939-*'))
-shutil.copytree('build/qualification/development-additional',source/'build/development-additional')
-shutil.copy2('packaging/conda-forge/qualification/collect-additional.py',r/'collect-additional.py')
+q = Path('packaging/conda-forge/qualification')
+subprocess.run([str(dev), str(q/'issue-365-probes.py'), 'development', str(Path.cwd())], check=True)
+b = Path('engine/build-development')
+subprocess.run(['ninja', '-C', str(b), '-j', jobs, 'qualification-939-r2-qualify'+EXE], check=True)
+shutil.copy2(b/('qualification-939-r2-qualify'+EXE), r)
+shutil.copy2(q/'issue-365-probes.py', r)
+# Copy only the three Netlib libraries to override dyld for the paired run.
+netlib = r/'probe-netlib'
+netlib.mkdir()
+record_dir = Path(os.environ['PREFIX'])/'conda-meta'
+for lib in ('libblas', 'liblapack', 'libcblas'):
+    record, = record_dir.glob(lib+'-*-*netlib.json')
+    shutil.copy2(record, netlib)
+    for name in json.loads(record.read_text())['files']:
+        file = Path(os.environ['PREFIX'])/name
+        if file.suffix == '.dylib':
+            shutil.copy2(file, netlib)

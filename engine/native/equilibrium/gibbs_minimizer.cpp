@@ -1744,6 +1744,8 @@ Retry retry_after(Attempt kind, bool reaction, bool non_error, bool fatal, Ipopt
     TopologyEvent topology, core::Stop stop, Candidate candidate) {
     if (kind == Attempt::Newton || kind == Attempt::PhysicalAmounts) return Retry::None;
     if (reaction && !fatal && status == Ipopt::LOCAL_INFEASIBILITY && topology == TopologyEvent::None) return Retry::Source;
+    if (reaction && !fatal && status == Ipopt::ERROR_IN_STEP_COMPUTATION
+        && topology == TopologyEvent::PhaseDisappeared && std::getenv("EPCSAFT_PROBE_STEP_ERROR_RETRY")) return Retry::PhysicalAmounts;
     if (reaction) return non_error && ((status == Ipopt::RESTORATION_FAILURE && stop == core::Stop::stalled) || topology == TopologyEvent::PhaseDisappeared || stop == core::Stop::budget_exhausted)
         ? Retry::PhysicalAmounts : Retry::None;
     return !fatal && topology != TopologyEvent::PhaseDisappeared && (status == Ipopt::LOCAL_INFEASIBILITY || status == Ipopt::MAXITER_EXCEEDED
