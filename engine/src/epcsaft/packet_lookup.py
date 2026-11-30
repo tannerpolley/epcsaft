@@ -18,7 +18,7 @@ _ELEMENTS = set(
     "Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr "
     "Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og".split()
 )
-_FORMULA = re.compile(r"(?:[A-Z][a-z]?\d*)+(?:\^?\d*[+-]|[+-]\d+)?")
+_FORMULA = re.compile(r"((?:[A-Z][a-z]?\d*)+)(?:\^?(\d*[+-])|([+-]\d+))?")
 
 
 class PacketMatch(NamedTuple):
@@ -40,13 +40,13 @@ class PacketMatch(NamedTuple):
     synonyms : tuple of str
         Curated synonyms or packet aliases when no species row joins.
     charge, packet_charge : float or None
-        Species charge and the packet's declared charge, in elementary-charge
-        units. For a component without a curated row, charge uses packet_charge.
+        Curated species charge and the packet's declared charge, respectively,
+        in elementary-charge units. Each is None if unavailable from its source.
     intended_use, description : str or None
         Packet's intended use and the version description.
     sources : tuple of tuple
-        Citation and DOI pairs for sources cited by the component and its
-        correlations. Missing DOIs are None.
+        Citation and DOI pairs from component, correlation, pair and association
+        topology records naming the component. Missing DOIs are None.
     loadable : bool
         Whether Parameters.from_packets admits this single-component selection.
     load_refusal : str or None
@@ -88,27 +88,18 @@ def installed_packet_root() -> Path:
     return Path(__file__).resolve().parent / "data" / "packets"
 
 
-def _is_formula(label: str) -> bool:
-    return bool(_FORMULA.fullmatch(label)) and all(symbol in _ELEMENTS for symbol in re.findall(r"[A-Z][a-z]?", label))
-
-
-def _key(label: str) -> str:
+def _key(label: str, charge: float | None = None) -> str:
     label = "".join(label.split())
-    return label if _is_formula(label) else label.casefold()
-
-
-def _formula_keys(formula: str, charge: float | None) -> tuple[str, ...]:
-    formula = "".join(formula.split())
-    if not charge:
-        return (formula,)
-    sign = "+" if charge > 0 else "-"
-    count = f"{abs(charge):g}" if abs(charge) != 1 else ""
-    suffixes = (count + sign, sign + count)
-    for suffix in suffixes:
-        if formula.endswith(suffix):
-            formula = formula.removesuffix(suffix).removesuffix("^")
-            break
-    return tuple(formula + suffix for suffix in suffixes)
+    match = _FORMULA.fullmatch(label)
+    if not match or any(symbol not in _ELEMENTS for symbol in re.findall(r"[A-Z][a-z]?", label)):
+        return label.casefold()
+    formula, suffix, sign_first = match.groups()
+    if sign_first:
+        suffix = sign_first[1:] + sign_first[0]
+    if suffix is None and charge:
+        count = f"{abs(charge):g}" if abs(charge) != 1 else ""
+        suffix = count + ("+" if charge > 0 else "-")
+    return formula + (suffix or "")
 
 
 def _source_ids(value: Any) -> Iterator[str]:
@@ -128,9 +119,9 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
     Parameters
     ----------
     query : str
-        Exact name, synonym, formula, CAS number, InChIKey or packet identifier
-        for a component. Whitespace is ignored. Formula keys retain case and
-        charge. Names and whole InChIKeys are case-insensitive.
+        Exact name, synonym, formula, CAS number, InChIKey, InChI string or
+        component identifier. Whitespace is ignored. Formula keys retain case
+        and charge. Names and whole InChIKeys are case-insensitive.
     root : str or pathlib.Path, optional
         Packet root. Defaults to the directory returned by installed_packet_root.
 
@@ -149,9 +140,8 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
     directory = installed_packet_root() if root is None else Path(root)
     if not directory.is_dir():
         raise FileNotFoundError(f"No packet directory at {directory}. Pass root= with the path to a packet directory.")
-    table = directory.parent / "packet-index.json"
     try:
-        index = json.loads(table.read_text(encoding="utf-8"))
+        index = json.loads((directory.parent / "packet-index.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         index = None
     species = index["species"] if index is not None else []
@@ -160,6 +150,7 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
     by_cas = {row["cas"]: row for row in species if row["cas"]}
     matches = []
     known = set()
+    has_extended_catalog = False
     query_key = _key(query)
     versions = (path for path in directory.glob("*/*") if path.is_dir() and path.name.isdecimal())
     for version in sorted(versions, key=lambda path: (path.parent.name, int(path.name))):
@@ -168,13 +159,17 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
             document = json.loads(path.read_text(encoding="utf-8"))
             if document.get("schema") != "epcsaft.parameters":
                 continue
+            has_extended_catalog |= version.parent.name in {"feos-esper-2023", "feos-rehner-2023"}
+            topology = document.get("topology", {})
+            related = (document.get("correlations", ()), document.get("pairs", ()),
+                       *(topology.get(key, ()) for key in ("sites", "edges", "no_cross_association")))
             for record in document["components"]:
                 component = record["component_id"]
                 identifier = record.get("identifier", {})
                 cas = record.get("cas") or identifier.get("cas")
                 row = by_id.get(component) or by_cas.get(cas, {})
                 packet_charge = record.get("fixed", {}).get("charge_number", {}).get("value", {}).get("magnitude")
-                charge = row.get("charge", packet_charge)
+                charge = row.get("charge")
                 name = row.get("name") or record.get("name") or identifier.get("name") or component
                 synonyms = tuple(row.get("synonyms", record.get("aliases", ())))
                 packet_formula = record.get("formula") or identifier.get("formula")
@@ -184,22 +179,16 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
                 labels = (
                     component, name, *synonyms, record.get("name"), *record.get("aliases", ()),
                     cas, row.get("cas"), identifier.get("name"), identifier.get("iupac_name"),
-                    identifier.get("inchi"), inchikey, iupac_name,
+                    identifier.get("inchi"), inchikey, iupac_name, packet_formula, formula,
                 )
-                keys = set()
-                for label in filter(None, labels):
-                    key = _key(label)
-                    keys.add(key)
-                    if ("+" in key or "-" in key) and _is_formula(key):
-                        keys.update(_formula_keys(key, charge))
-                for value in filter(None, (packet_formula, formula)):
-                    keys.update(_formula_keys(value, charge))
+                formula_charge = charge if row else packet_charge
+                keys = {_key(label, formula_charge) for label in labels if label}
                 known.update(keys)
                 if not query_key or query_key not in keys:
                     continue
                 manifest = version / "packet.toml"
                 description = tomllib.loads(manifest.read_text(encoding="utf-8")).get("description") if manifest.is_file() else None
-                records = [record, *(r for r in document.get("correlations", ()) if component in _named(r))]
+                records = [record, *(item for group in related for item in group if component in _named(item))]
                 source_ids = set(_source_ids(records))
                 sources = tuple(
                     (source["citation"], source.get("doi"))
@@ -224,6 +213,8 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
         if close := get_close_matches(query_key, sorted(known), n=5):
             message += f" Closest identifiers: {', '.join(close)}."
         message += " Matching is exact on name, synonym, formula, CAS number or InChIKey; electrolytes are stored as their ions."
+        if has_extended_catalog:
+            message += " Species found only in the Esper or Rehner packets are searchable by name, CAS number or InChI string."
     if index is None:
         message += " The packet index is absent; only packet-carried identifiers were searched."
     return PacketMatches(matches, message)

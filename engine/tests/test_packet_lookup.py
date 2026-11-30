@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 import epcsaft
+from epcsaft.packet_lookup import PacketMatches
 
 ROOT = Path(__file__).resolve().parents[2] / "data" / "packets"
 WATER_KEY = "XLYOFNOQVPJJNP-UHFFFAOYSA-N"
@@ -116,10 +117,20 @@ CALCIUM = {
     ("held-cameretti-sadowski-2008/4", "calcium-cation", True),
     ("iron-iii-chloride-fixed-geometry/1", "calcium-cation", False),
 }
+SULFATE = {
+    ("figiel-yu-held-2025/2", "sulfate-anion", False),
+    ("figiel-yu-held-2025/3", "sulfate-anion", True),
+    ("figiel-yu-held-2025/4", "sulfate-anion", True),
+    ("held-cameretti-sadowski-2008/2", "sulfate-anion", False),
+    ("held-cameretti-sadowski-2008/3", "sulfate-anion", True),
+    ("held-cameretti-sadowski-2008/4", "sulfate-anion", True),
+}
+ESPER_PRESENT = (ROOT / "feos-esper-2023/1/parameters/parameters.json").is_file()
+REHNER_PRESENT = (ROOT / "feos-rehner-2023/1/parameters/parameters.json").is_file()
 
 
 def _assert_matches(
-    found: epcsaft.PacketMatches, expected: set[tuple[str, str, bool]], restored_id: str | None = None
+    found: PacketMatches, expected: set[tuple[str, str, bool]], restored_id: str | None = None
 ) -> None:
     expected = expected.copy()
     if restored_id is not None:
@@ -180,6 +191,11 @@ def test_calcium_formula(query: str) -> None:
     _assert_matches(epcsaft.find_packets(query, ROOT), CALCIUM)
 
 
+def test_sulfate_formula() -> None:
+    for query in ("SO4^2-", "SO42-", "SO4-2"):
+        _assert_matches(epcsaft.find_packets(query, ROOT), SULFATE)
+
+
 def test_water_component_selection() -> None:
     _assert_matches(
         epcsaft.find_packets("water_2B", ROOT),
@@ -194,6 +210,29 @@ def test_held_2008_water_sources() -> None:
     assert "10.1016/j.cherd.2014.05.017" not in dois
     assert row.intended_use == "Held 2008 water and 29 ions, fully dissociated aqueous electrolytes at 298.15 K and 1 bar."
     assert (row.charge, row.packet_charge, row.loadable, row.load_refusal) == (0, 0, True, None)
+
+
+def test_mea_water_pair_source() -> None:
+    row = next(row for row in epcsaft.find_packets("MEA", ROOT) if row.packet == "mea-co2-h2o-nine-species-estimation/2")
+    assert ("Project-authored ePC-SAFT parameter fit result.", None) in row.sources
+
+
+def test_khudaida_ethanol_association_source() -> None:
+    row = next(row for row in epcsaft.find_packets("ethanol", ROOT) if row.packet == "khudaida-2026-figure-2-electrolyte-lle/6")
+    assert "10.1021/ie010954d" in {doi for _, doi in row.sources}
+
+
+@pytest.mark.skipif(not ESPER_PRESENT, reason="Esper packet is not restored")
+def test_esper_species_charge() -> None:
+    (row,) = epcsaft.find_packets("(z)-1-chloro-2,3,3,3-tetrafluoropropene", ROOT)
+    assert row.packet == "feos-esper-2023/1"
+    assert (row.charge, row.packet_charge) == (None, 0)
+
+
+def test_esper_rehner_identifier_message() -> None:
+    found = epcsaft.find_packets("unobtainium", ROOT)
+    assert not found
+    assert ("searchable by name, CAS number or InChI string" in found.message) == (ESPER_PRESENT or REHNER_PRESENT)
 
 
 def test_historical_load_refusal() -> None:
