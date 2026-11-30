@@ -9,6 +9,7 @@
 
 #include "core/numerical_policy.hpp"
 #include "core/physical_constants.hpp"
+#include "core/x87_precision.hpp"
 
 #include <Eigen/Dense>
 
@@ -504,6 +505,7 @@ Candidate stability_candidate(const CompiledSystem& c, const EquilibriumResult& 
 
 double repair_effect(const CompiledSystem &c, const PhasePoint &at, const PhasePoint &corrected,
                      const std::vector<double> &plane, Quantities &diagnostics, const std::string &prefix) {
+    [[maybe_unused]] const core::ScopedX87Precision precision;
     const auto &m = *c.model;
     long double allowance = 0;
     size_t ns = c.n_feed.size();
@@ -717,6 +719,7 @@ GibbsDifference conserved_split_difference(const CompiledSystem &c, const GibbsD
         const auto &s = parent.report;
         const auto &split_standard = split_report.standard_over_rt;
         const size_t ns = c.n_feed.size();
+        [[maybe_unused]] const core::ScopedX87Precision precision;
         long double reference_error = 0;
         for (size_t i = 0; i < ns; ++i)
             reference_error += std::abs(er.composition.back()[i]) * std::abs((long double)split_standard[i] - s.standard_over_rt[i]);
@@ -2045,6 +2048,7 @@ StabilityGridResult stability_grid(const CompiledSystem& c, const EquilibriumRes
         return finish();
     }
     if (!attempts) { out.raw.message = "no feasible grid composition"; return finish(); }
+    [[maybe_unused]] const core::ScopedX87Precision precision;
     const auto scale = denominator * multiple;
     const auto fraction = [scale](Integer numerator) { return static_cast<double>(WiderScalar(numerator) / WiderScalar(scale)); };
     const auto up = [](double x) { return std::nextafter(x, INFINITY); };

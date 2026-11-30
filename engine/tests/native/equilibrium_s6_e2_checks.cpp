@@ -1,6 +1,7 @@
 // S6-S16, C1, C3, F5 and E2: solve, reuse, availability and thermal-solve checks.
 #include "equilibrium_checks_shared.hpp"
 #include "one_component_two_density_inputs.hpp"
+#include <cfloat>
 #include <cstring>
 
 namespace equilibrium_checks {
@@ -995,6 +996,39 @@ void check_e2_thermal() {
                 recording_support::field("order", std::vector<double>(order.begin(), order.end()))}));
     }
     CHECK(isomerisation_ok);
+}
+
+void check_saturation_x87_precision() {
+#if (defined(__i386__) || defined(__x86_64__)) && (defined(__GNUC__) || defined(__clang__)) && LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const HelmholtzModel propane(caloric_specification_checks::propane_parameters());
+    auto problem = equilibrium_support::bubble_at(375.139);
+    problem.feed.values = {1};
+
+    unsigned short control;
+    asm volatile("fnstcw %0" : "=m"(control));
+    struct RestoreControl {
+        unsigned short word;
+        ~RestoreControl() { asm volatile("fldcw %0" : : "m"(word) : "memory"); }
+    } restore{control};
+    // Match the precision field left by fpinit_ASL.
+    const auto binary64 = static_cast<unsigned short>((control & ~0x0300) | 0x0200);
+    asm volatile("fldcw %0" : : "m"(binary64) : "memory");
+    const auto result = solve_equilibrium(propane, problem);
+    unsigned short returned;
+    asm volatile("fnstcw %0" : "=m"(returned));
+    const auto endpoint = std::find_if(result.rank_records.begin(), result.rank_records.end(),
+        [](const auto& record) { return record.basis == "log_density"; });
+    CHECK(endpoint != result.rank_records.end());
+    const auto& estimate = endpoint->observation;
+    std::printf("propane_x87,%.17g,%zu,%.17g,%.17g,0x%04x,0x%04x\n", problem.temperature.value,
+        estimate.precision_bits, estimate.error, policy::TWO_DENSITY_FORWARD_ERROR.value,
+        static_cast<unsigned>(binary64), static_cast<unsigned>(returned));
+    CHECK(returned == binary64);
+    CHECK(result.success && estimate.available && estimate.point_kind == "endpoint");
+    CHECK(estimate.error < policy::TWO_DENSITY_FORWARD_ERROR.value);
+#endif
 }
 
 // Exact elimination and extensive homogeneity, checked against complete Helmholtz derivatives.

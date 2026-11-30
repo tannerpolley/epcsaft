@@ -5,6 +5,7 @@
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
 #include "core/numerical_policy.hpp"
+#include "core/x87_precision.hpp"
 #include "equilibrium/stoichiometry.hpp"
 
 #include <Eigen/Dense>
@@ -2073,6 +2074,7 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
 EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result, const std::vector<WiderScalar>& internal, const DriverLimits* limits) {
     if (result.has_state() && !same_result_origin(c, result))
         throw std::invalid_argument("numerical estimate result does not match the compiled system");
+    [[maybe_unused]] const core::ScopedX87Precision precision;
     return numerical_estimates(c, result, internal, static_cast<const PhasePointValues<WiderScalar>*>(nullptr), false, limits, core::CalculationWork::active_limit());
 }
 

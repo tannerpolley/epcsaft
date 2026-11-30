@@ -2,6 +2,7 @@
 #include "core/physical_constants.hpp"
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
+#include "core/x87_precision.hpp"
 
 #include <Eigen/Dense>
 
@@ -146,6 +147,7 @@ OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem
 
 EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, const std::vector<double>& initial,
     const EquilibriumResult& structural, core::Scope& scope, const DriverLimits* limits) {
+    [[maybe_unused]] const core::ScopedX87Precision precision;
     core::AssociationObservations observations;
     auto result = structural;
     result.message = "one-component two-density initialization";
