@@ -21,9 +21,13 @@ for driver in drivers:
  exe=out/('qualification-939-'+driver+EXE);shutil.copy2(b/exe.name,exe)
  name='software-'+driver[3:] if driver.startswith('r2-') else driver
  args=[exe] if driver.endswith('pure-reference') else [exe,q/'near-inputs.txt',out/(driver+'-events.csv')]
- with (out/(name+'.log')).open('w') as log, (out/(name+'-identity.log')).open('w') as identity:
-  subprocess.run(list(map(str,args)),stdout=log,stderr=identity,check=True,cwd=out)
+ stderr=out/(name+'-identity.log')
+ with (out/(name+'.log')).open('w') as log, stderr.open('w') as identity:
+  result=subprocess.run(list(map(str,args)),stdout=log,stderr=identity,cwd=out)
  if name.startswith('software-'):shutil.copy2(out/(name+'.log'),out/(name+'.csv'))
+ if result.returncode:
+  print(stderr.read_text(errors='replace'),file=sys.stderr,flush=True)
+  result.check_returncode()
 if timing:
  subprocess.run([sys.executable,q/'summarize-timing.py',out],check=True,stdout=subprocess.DEVNULL)
 shutil.copy2(q/'compare-endpoints.py',out/'compare-endpoints.py')

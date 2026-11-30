@@ -28,6 +28,7 @@ if timing not in {'0', '1'}:
 for old, new in candidate + [
     ('          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}',
      '          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}\n'
+     '          IPOPT_PROBE_EVIDENCE: ${{ env.get("IPOPT_PROBE_EVIDENCE", default="") }}\n'
      f'          EPCSAFT_QUALIFICATION_TIMING: "{timing}"'),
     ('        file: ${{ "build-native.bat" if win else "build-native.sh" }}',
      '          EPCSAFT_QUALIFICATION: "1"\n'

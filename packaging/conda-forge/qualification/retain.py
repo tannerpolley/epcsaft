@@ -83,9 +83,16 @@ for command in commands:
   code=subprocess.run([str(dev),'tools/'+command,'--collect-only','--out',str(collected),*args]).returncode
   collections.append(dict(command=command,suffix=suffix,returncode=code))
   if collected.exists():shutil.copytree(collected,source/'build'/collected.name)
-(r/'development-collections.json').write_text(json.dumps(collections,indent=2))
-
 subprocess.run(['ninja','-C','engine/build-development','-j',jobs, *['qualification-939-'+driver+EXE for driver in ['r2-qualify','r2-frozen','timing-qualify','timing-frozen','timing-pure-reference']]],check=True)
-subprocess.run([str(dev),'packaging/conda-forge/qualification/collect-additional.py',str(Path('engine/build-development').resolve()),str(Path('build/qualification/development-additional').resolve())],check=True)
+try:
+ code=subprocess.run([str(dev),'packaging/conda-forge/qualification/collect-additional.py',str(Path('engine/build-development').resolve()),str(Path('build/qualification/development-additional').resolve())]).returncode
+ collections.append(dict(command='development-additional',suffix='',returncode=code))
+ (r/'development-collections.json').write_text(json.dumps(collections,indent=2))
+finally:
+ evidence = os.environ.get('IPOPT_PROBE_EVIDENCE')
+ records = Path('build/qualification')
+ if evidence and records.is_dir():
+  shutil.copytree(records,Path(evidence)/'engine'/'development',dirs_exist_ok=True,
+                  ignore=shutil.ignore_patterns('qualification-939-*'))
 shutil.copytree('build/qualification/development-additional',source/'build/development-additional')
 shutil.copy2('packaging/conda-forge/qualification/collect-additional.py',r/'collect-additional.py')
