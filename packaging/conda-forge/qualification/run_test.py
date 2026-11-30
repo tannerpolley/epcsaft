@@ -1,7 +1,9 @@
 from pathlib import Path
 import os,subprocess,sys,shutil,json
 r=Path('qualification-runtime').resolve();out=Path(os.environ['IPOPT_PROBE_EVIDENCE']).resolve()/'engine';out.mkdir(parents=True,exist_ok=True)
-os.environ.update(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',EPCSAFT_HSL_LIBRARY='',EPCSAFT_IPOPT_OPTIONS_FILE='')
+os.environ.update(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',EPCSAFT_HSL_LIBRARY='')
+# The Engine uses the presence of an options-file override to disable default recovery.
+os.environ.pop('EPCSAFT_IPOPT_OPTIONS_FILE', None)
 sys.path.insert(0,str(r))
 from platform_names import DARWIN,EXCLUDED,EXE,PACKAGE,WINDOWS,library_environment
 programs=library_environment(PACKAGE)
