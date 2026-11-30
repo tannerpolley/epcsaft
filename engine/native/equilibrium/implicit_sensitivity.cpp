@@ -1831,7 +1831,10 @@ std::vector<SolvedStateActionBatch> solved_state_first_actions(
 ) {
     core::Scope scope("solved_state_first_actions");
     if (directions.empty()) throw std::invalid_argument("solved-state action order");
-    if (!central.has_state()) return std::vector(directions.size(), action_batch(compiled, observables, 1));
+    if (!central.has_state()) {
+        if (caloric) caloric->reset();
+        return std::vector(directions.size(), action_batch(compiled, observables, 1));
+    }
     std::vector<SolvedStateActionRequest> requests;
     requests.reserve(directions.size());
     CaloricNeed cover{};  // the center's first reference request covers every direction, a zero one as moving
@@ -1844,7 +1847,7 @@ std::vector<SolvedStateActionBatch> solved_state_first_actions(
     const bool retain = caloric && central.declaration && central.model_identity == compiled.model->identity() && observables.size() == 1
         && (observables.front().kind == SolvedStateObservableKind::SystemEnthalpy
             || observables.front().kind == SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity);
-    const bool reuse = retain && central.success && central.has_state() && *caloric && (*caloric)->model->identity() == compiled.model->identity()
+    const bool reuse = retain && *caloric && (*caloric)->model->identity() == compiled.model->identity()
         && (*caloric)->declaration == central.declaration && (*caloric)->kind == observables.front().kind
         && core::bitwise_equal((*caloric)->value.center.prepared.point, central.coordinates);
     if (reuse) shared = (*caloric)->value;
