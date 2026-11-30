@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-gates-${{ github.ref }}
+  group: ci-merge-gates-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
