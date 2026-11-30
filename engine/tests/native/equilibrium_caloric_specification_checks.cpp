@@ -43,13 +43,20 @@ void roundtrips() {
     auto p=binary();const auto base=solve_equilibrium(m,p);CHECK(base.has_state());
     const auto missing = std::filesystem::current_path() / "build/issue-1164/missing-ipopt-options.opt";
     CHECK(!std::filesystem::exists(missing));
-    const char* setting = std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE");
+    const char* const options_file = "EPCSAFT_IPOPT_OPTIONS_FILE";
+    const auto set_options_file = [options_file](const char* value) {
+#ifdef _WIN32
+        return _putenv_s(options_file, value ? value : "");
+#else
+        return value ? setenv(options_file, value, 1) : unsetenv(options_file);
+#endif
+    };
+    const char* setting = std::getenv(options_file);
     const auto previous = setting ? std::optional<std::string>(setting) : std::nullopt;
-    CHECK(setenv("EPCSAFT_IPOPT_OPTIONS_FILE", missing.c_str(), 1) == 0);
+    CHECK(set_options_file(missing.string().c_str()) == 0);
     EquilibriumStart complete; complete.coordinates = base.coordinates;
     const auto failed = solve_equilibrium_starts(m, p, {complete}, {});
-    if (previous) CHECK(setenv("EPCSAFT_IPOPT_OPTIONS_FILE", previous->c_str(), 1) == 0);
-    else CHECK(unsetenv("EPCSAFT_IPOPT_OPTIONS_FILE") == 0);
+    CHECK(set_options_file(previous ? previous->c_str() : nullptr) == 0);
     CHECK(!failed.selected && failed.results[0]);
     const auto& diagnostic = *failed.results[0];
     const bool retained = diagnostic.diagnostic_options_file == missing.string()

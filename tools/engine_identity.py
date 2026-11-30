@@ -7,7 +7,7 @@ import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 NATIVE, ASL = (('{}.dll' if os.name == 'nt' else 'lib{}.dylib' if sys.platform == 'darwin' else 'lib{}.so').format(name)
@@ -240,12 +240,13 @@ def loaded_identity():
     options = build / "meson-info/intro-buildoptions.json" if build else None
     if version is None and build:
         version = json.loads((build / "meson-info/intro-projectinfo.json").read_text()).get("version")
+    url = urlparse(direct.get("url", ""))
+    wheel = Path(url2pathname(url.path)) if url.scheme == "file" and url.path.endswith(".whl") else None
     return {"prepared_stage": "editable" if direct.get("dir_info", {}).get("editable") else "prepared",
             "linear_solver": _core.linear_solver(),
             "interpreter": sys.executable, "python": sys.version, "version": version, "direct_url": direct,
-            "wheel": unquote(urlparse(direct.get("url", "")).path) if direct.get("url", "").endswith(".whl") else None,
-            "wheel_sha256": digest(unquote(urlparse(direct.get("url", "")).path))
-            if direct.get("url", "").endswith(".whl") and Path(unquote(urlparse(direct["url"]).path)).is_file() else None,
+            "wheel": str(wheel) if wheel else None,
+            "wheel_sha256": digest(wheel) if wheel and wheel.is_file() else None,
             "conda_package": [json.loads(p.read_text()) for p in (Path(sys.prefix) / "conda-meta").glob("epcsaft-*.json")],
             "loaded_dlls": [{"path": str(p), "sha256": digest(p), "file_id": [p.stat().st_dev, p.stat().st_ino]}
                             for p in modules if p.is_file() and any(n in p.name.lower() for n in ("epcsaft", "ipopt", "mumps", "openblas"))]

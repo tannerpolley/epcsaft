@@ -1,7 +1,7 @@
-# Manual double-check of the conda package (owner, 2026-10-30). It never runs on push,
-# pull requests or conda-forge; the shipped recipe keeps only the quick mandatory tests.
 name: qualification
 on:
+  push:
+    tags: ['v[0-9]*']
   workflow_dispatch:
     inputs:
       platform:
@@ -11,43 +11,71 @@ on:
         type: choice
         options: ['3.12', '3.13', '3.14']
         default: '3.13'
+permissions:
+  contents: read
+
+concurrency:
+  group: conda-qualification-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   qualification:
-    runs-on: ${{ fromJSON('{"win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[inputs.platform] }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platform && format('["{0}"]', inputs.platform) || '["win-64","osx-64","osx-arm64"]') }}
+    runs-on: ${{ fromJSON('{"win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
     timeout-minutes: 150
     env:
-      IPOPT_PROBE_EVIDENCE: ${{ github.workspace }}${{ inputs.platform == 'win-64' && '\' || '/' }}evidence
-      PYTHON_VARIANT: ${{ fromJSON('{"3.12":"3.12.* *_cpython","3.13":"3.13.* *_cp313","3.14":"3.14.* *_cp314"}')[inputs.python] }}
+      EPCSAFT_QUALIFICATION_TIMING: '0'
+      PYTHON_VERSION: ${{ inputs.python || '3.13' }}
+      IPOPT_PROBE_EVIDENCE: ${{ github.workspace }}${{ matrix.platform == 'win-64' && '\' || '/' }}evidence
+      PYTHON_VARIANT: ${{ fromJSON('{"3.12":"3.12.* *_cpython","3.13":"3.13.* *_cp313","3.14":"3.14.* *_cp314"}')[inputs.python || '3.13'] }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare qualification recipe
+        shell: bash
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          git archive --prefix=epcsaft/ -o candidate.tar.gz HEAD
+          "$python" packaging/conda-forge/qualification/recipe.py candidate.tar.gz "$(git rev-parse HEAD)"
+          echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
+      - name: Restore rattler downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/rattler-cache/pkgs
+            ${{ runner.temp }}/rattler-cache/repodata
+          key: rattler-0.79.0-${{ matrix.platform }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('packaging/conda-forge/recipe.yaml', 'packaging/conda-forge/variants*.yaml', 'packaging/conda-forge/qualification/recipe.py') }}
       - name: Restore non-commercial test packets
         shell: bash
         run: bash data/tools/restore_feos.sh
       - name: Build and qualify
-        if: inputs.platform == 'win-64'
+        if: matrix.platform == 'win-64'
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-pc-windows-msvc.exe -OutFile rattler-build.exe
-          python packaging/conda-forge/qualification/recipe.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./rattler-build.exe build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants-win-64.yaml --variant "python=$env:PYTHON_VARIANT" -c conda-forge --output-dir out
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build and qualify
-        if: inputs.platform != 'win-64'
+        if: matrix.platform != 'win-64'
         shell: bash
         run: |
           set -o pipefail
           curl -fsSL -o rattler-build "https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-$(uname -m | sed s/arm64/aarch64/)-apple-darwin"
           chmod +x rattler-build
-          python3 packaging/conda-forge/qualification/recipe.py
           mkdir -p evidence
-          ./rattler-build build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform ${{ inputs.platform }} \
-            --variant-config packaging/conda-forge/variants-${{ inputs.platform }}.yaml --variant "python=$PYTHON_VARIANT" -c conda-forge --output-dir out 2>&1 | tee evidence/build.log
+          ./rattler-build build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform ${{ matrix.platform }} \
+            --variant-config packaging/conda-forge/variants-${{ matrix.platform }}.yaml --variant "python=$PYTHON_VARIANT" -c conda-forge --output-dir out 2>&1 | tee evidence/build.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: qualification-${{ inputs.platform }}-py${{ inputs.python }}
+          name: qualification-${{ matrix.platform }}-py${{ env.PYTHON_VERSION }}
           path: |
             evidence
-            out/**/*.conda
+            out/${{ matrix.platform }}/*.conda
           retention-days: 14
