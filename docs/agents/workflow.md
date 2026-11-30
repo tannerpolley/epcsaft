@@ -85,7 +85,7 @@ path rules. Other changes run both Linux jobs in parallel.
 
 | Owner | When | Run |
 |---|---|---|
-| CI | Every Engine PR | Linux build and smoke import. `tools/check-affected.sh --python <PR-base>` runs the full Python suite, the linked architecture check, and the default and affected native tests. Native source and test changes also run the full Explicit suites. The architecture checker runs its self-test when its implementation or fixtures change |
+| CI | Every Engine PR | Linux build and smoke import. `tools/check-affected.sh --python <PR-base>` runs PR-tier Python tests, the linked architecture check, and the default and affected automatic native tests. Native source and test changes also run the full Explicit suites in one CI step. The architecture checker runs its self-test when its implementation or fixtures change |
 | CI | Every Engine PR | `tools/check-equilibrium-corpora` compares the PR base Engine with the PR head. Attribute changes in success, branch, inventory or values beyond the gate's allowance to the claimed change. Report differences within the allowance without attributing them. Reuse an existing sensitivity diagnosis of the same state and observable when applicable |
 | CI | PR changes to native lifetime and ownership, bindings, buffers, threading, ABI, compiler and build inputs, or the native gate and its CI. Nightly on `main` and manual dispatch on any ref | `tools/check-pr-native` runs clang-tidy and ASan/UBSan. PRs use their base SHA. Nightly and manual runs sweep every native unit |
 | Lead | Lead's batch, when it contains a change to Engine runtime code (`engine/native` or `engine/src`) | `tools/time-key-solves <prepared-A> <prepared-B> --pairs 1 --out build/<dir>` and an A=A control (two workers from A). Exit 0 is the gate. `tools/time-key-solves.md` owns its work-count, value and CPU limits. Falling counts pass and appear as `WORK CHANGE`. Use `--expect-change` only when a slice in the batch declares an intended change in native work. Report the printed A and B counts to the owner alongside the intended change and its slice. Every other count increase the option admits still needs its own explanation. The option preserves the existing value limits, CPU ceilings, and requirements for complete and repeatable evidence. If a batch comparison fails, narrow it down commit by commit using prepared environments for the revisions compared. |
@@ -94,9 +94,11 @@ path rules. Other changes run both Linux jobs in parallel.
 Run steps that share a Meson tree sequentially. Publish the downstream wheel
 after the applicable checks pass.
 
-Windows x86-64, macOS Intel and macOS Arm64 conda qualification belongs to the
-[release qualification workflow](../../.github/workflows/qualification.yml).
-It runs on pushes of `v[0-9]*` release tags and by manual dispatch.
+The [release qualification workflow](../../.github/workflows/qualification.yml)
+runs all three test tiers on Linux with the restored FeOs packets, alongside
+Windows x86-64, macOS Intel and macOS Arm64 conda qualification. It runs on
+pushes of `v[0-9]*` release tags and by manual dispatch. The Windows
+qualification job runs `fit_windows_processes` through its native executable.
 
 Native tests use `MALLOC_PERTURB_=0` (owner, #428); set a nonzero byte to restore
 random heap fill.

@@ -351,7 +351,6 @@ def test_trace_curvature_below_rounding_does_not_decide_stability(pressure: floa
     assert first.mole_fractions == second.mole_fractions and first.mole_fractions[0] < 1e-12
 
 
-@pytest.mark.application
 def test_mea_liquid_reaches_carbon_dioxide_root_below_the_cutoff() -> None:
     """#266: packet-3 MEA liquid at loading 1e-6, 318.15 K and 8877.7929 Pa has neutral CO2 at x = 1.1e-21, below
     EQUILIBRIUM_BOX_FLOOR. Every full polish step contracted the raw rows but was rejected by that cutoff; the
@@ -439,7 +438,6 @@ def test_mea_liquid_vapor_continuation_stops_at_its_turning_point(temperature: f
     assert abs(last - fold) <= abs(last - before), (before, last, fold)
 
 
-@pytest.mark.application
 def test_nominally_unloaded_mea_resolves_trace_ion_stationarity(evidence: Any) -> None:
     """#261: 7 mol MEA/kg water at CO2 loading 1e-5, 353.15 K and 101325 Pa (engine/data/reference/
     mea-nominally-unloaded, Amine-Thermodynamics #124 record). CO2 (4.9e-13) and H3O+ (1.6e-12) lie far below

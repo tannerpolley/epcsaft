@@ -60,6 +60,12 @@ Use Numerical Verification-Driven Development:
 
 ## Evidence
 
+- Keep one independent witness on every Engine PR for each property or
+  equilibrium category on each system class the Engine admits. Additional
+  cases may run on changes to the code they verify or in release qualification.
+  Keep a representative application check on PRs and run the remaining
+  application checks in release qualification. Keep a case on PRs when it is
+  the sole check of a general mechanism.
 - Homogeneous numerical rows are retained once in CSV/TSV; JSON stays compact
   and carries diagnostics, provenance, failures and claim limits.
 - Retained evidence applies to its stated inputs, domain and inspected snapshot.

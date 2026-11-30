@@ -109,7 +109,7 @@ if grep -Eq '^engine/(native/|tests/native/|build/subprojects/|meson\.build)' <<
     fi
     if [[ " $owners " =~ \ engine\.(core|contributions|properties|equilibrium|regression)\  ]] \
         || grep -Eq '^engine/tests/native/(regression_|.*\.hpp$)' <<<"$(grep -Ev '/(equilibrium|properties)_checks_shared\.hpp$' <<<"$paths")"; then
-        slow_tests+=(regression_fit)
+        slow_tests+=(regression_fit 'regression/Automatic_fast/*')
     fi
 fi
 
