@@ -2486,6 +2486,21 @@ void check_vanished_water_liquid_seed() {
     CHECK(declared->evidence == "no_resolved_descent");
 }
 
+void check_mea_dew_pressure() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+#include "fixtures/mea-census-state-3.inc"
+    problem.temperature = FreeValue::fixed(333.15);
+    problem.pressure = FreeValue::variable();
+    problem.feed.values = {0.1, 1.0, 7.929776437398854, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    problem.phases[0].amount = AmountSpec::pinned(0.0);
+    for (auto& ratio : problem.source_reference->solute_molality_ratios) ratio *= 8;
+    const auto result = solve_compiled(compile_problem(model, problem));
+    if (!result.has_state()) throw std::runtime_error(result.message);
+    // A7, round8-dew/dew-boundary.csv, at the reported 0.001 kPa resolution.
+    CHECK(std::round(*result.pressure) == 2212.0);
+}
+
 void check_mea_below_bubble_hold() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
