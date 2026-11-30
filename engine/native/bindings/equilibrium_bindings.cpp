@@ -295,7 +295,7 @@ void register_equilibrium(nb::module_& module) {
         .def_prop_ro("declaration", [](const EquilibriumResult& r) {
             return r.declaration ? std::optional(*r.declaration) : std::nullopt;
         })
-        .def("_belongs_to", &EquilibriumResult::belongs_to)
+        .def("_belongs_to", [](const EquilibriumResult& r, const HelmholtzModel& m) { return r.belongs_to(m); })
         .def_prop_ro("critical_search", [](const EquilibriumResult& r) { return r.critical_search ? nb::cast(*r.critical_search) : nb::none(); })
         .def_prop_ro("rejected_reduction", [](const EquilibriumResult& r) { return r.rejected_reduction ? nb::cast(*r.rejected_reduction) : nb::none(); })
         .def_prop_ro("recovery_stability", [](const EquilibriumResult& r) { return r.recovery_stability ? nb::cast(*r.recovery_stability) : nb::none(); })
