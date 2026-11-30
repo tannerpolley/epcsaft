@@ -5,6 +5,8 @@ namespace regression_checks {
 void check_bootstrap_location();
 void check_bootstrap_weighted_fit();
 void check_bootstrap_starts();
+void initialize_bootstrap_worker(int argc, char** argv);
+void check_bootstrap_prediction_refusal();
 void check_bootstrap_ranges();
 void check_bootstrap_undecided();
 void check_bootstrap_draws();
@@ -69,10 +71,12 @@ void check_held_species_observations();
 
 int main(int argc, char** argv) {
     using namespace regression_checks;
+    initialize_bootstrap_worker(argc, argv);
     return recording_support::run(argc, argv, {
         {{"native.regression.bootstrap-location", "bootstrap-location"}, check_bootstrap_location, "R2"},
         {{"native.regression.bootstrap-weighted-fit", "bootstrap-weighted-fit"}, check_bootstrap_weighted_fit, "R2"},
         {{"native.regression.bootstrap-starts", "bootstrap-starts"}, check_bootstrap_starts, "R2"},
+        {{"native.regression.bootstrap-prediction-refusal", "bootstrap-prediction-refusal"}, check_bootstrap_prediction_refusal, "R2"},
         {{"native.regression.bootstrap-ranges", "bootstrap-ranges"}, check_bootstrap_ranges, "R2"},
         {{"native.regression.bootstrap-undecided", "bootstrap-undecided"}, check_bootstrap_undecided, "R2"},
         {{"native.regression.bootstrap-draws", "bootstrap-draws"}, check_bootstrap_draws, "R2"},

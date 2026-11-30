@@ -2,10 +2,14 @@
 #include "regression/bootstrap.hpp"
 #include "core/bitwise_equal.hpp"
 
+#include <filesystem>
+
 epcsaft::Parameters water_isobutanol();
 
 namespace regression_checks {
 namespace {
+
+const char* worker_executable;
 
 FitRequest location(const std::vector<double>& y) {
     auto request = intercept_request(std::vector<double>(y.size(), 300.0), y, {});
@@ -61,6 +65,18 @@ void same_fit(const RefitStart& actual, const FitResult& expected) {
     std::cout << std::setprecision(17) << "point " << actual.optimizer.front() << " cost " << actual.cost
         << " iterations " << actual.iterations << '\n';
 }
+}
+
+void initialize_bootstrap_worker(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "--bootstrap-worker") {
+#ifdef _WIN32
+        if (argc != 7) std::exit(2);
+        serve_fit(static_cast<std::uintptr_t>(std::stoull(argv[2])));
+#else
+        serve_fit(0);
+#endif
+    }
+    worker_executable = argv[0];
 }
 
 void check_bootstrap_location() {
@@ -198,6 +214,14 @@ void check_bootstrap_ranges() {
     const auto one = refit_statistics({1, 2, 3, 4, 5, 6}, 7, {}, {.4});
     const auto two = refit_statistics({1, 2, 3, 4, 5}, 7, {}, {.4});
     CHECK(one.ranges[0].outer && !two.ranges[0].outer && two.ranges[0].refit);
+    std::vector<double> twenty(20);
+    std::iota(twenty.begin(), twenty.end(), 1.0);
+    const auto boundary = refit_statistics(twenty, 21, {}, {.9, std::nextafter(.9, 1.0)});
+    std::cout << std::setprecision(17) << "level 0.9, 21 draws, one missing, cutoff "
+        << boundary.ranges[0].missing_cutoff << ", outer "
+        << (boundary.ranges[0].outer ? "available" : "withheld") << '\n';
+    CHECK((boundary.ranges[0].outer == std::pair{1.0, 20.0}));
+    CHECK(!boundary.ranges[1].outer);
     BootstrapResult lost;
     lost.records.resize(7);
     FitResult base;
@@ -209,6 +233,46 @@ void check_bootstrap_ranges() {
     std::cout << "refit 1.75 3.25 outer 1 4; cutoff " << one.ranges[0].missing_cutoff
         << " one missing " << one.ranges[0].outer->first << ' ' << one.ranges[0].outer->second
         << "; two withheld; seven retained without estimates\n";
+}
+
+void check_bootstrap_prediction_refusal() {
+    auto request = density_fit();
+    const auto base = fit(request);
+    CHECK(base.status == "converged" && base.usable);
+    EquilibriumProblem problem;
+    problem.temperature = FreeValue::fixed(270.0);
+    problem.pressure = FreeValue::fixed(8.0e5);
+    problem.feed.kind = equilibrium::FeedKind::Amounts;
+    problem.feed.values = {.5, .5};
+    problem.phases = {equilibrium_support::phase("V", PhaseKind::Vapor, AmountSpec::free())};
+    problem.phases[0].composition_guess = {.5, .5};
+    auto declared = solved(ObservationKind::PhaseDensity, problem);
+    auto discovered = declared;
+    discovered.problem.discovery.emplace();
+    auto spinodal = declared;
+    spinodal.problem.spinodal.emplace();
+    const std::vector<Observation> predictions{declared, discovered, spinodal};
+    const auto serial = bootstrap_fit(request, base, {{1, 1}}, {.5}, {}, predictions);
+    const auto executable = std::filesystem::absolute(worker_executable).u8string();
+    struct FitHostReset { ~FitHostReset() { set_fit_host({}, &worker_executable); } } reset;
+    set_fit_host({{executable, "--bootstrap-worker"}}, &worker_executable);
+    const auto result = bootstrap_fit(request, base, {{1, 1}}, {.5}, {}, predictions);
+    const auto& record = result.records.at(0);
+    CHECK(record.process_id != 0 && record.outcome == RefitClass::Estimate);
+    CHECK(record.process_id != serial.records.at(0).process_id);
+    CHECK(result.base_predictions.at(0).observation_status == ObservationStatus::Available);
+    CHECK(record.predictions.at(0).observation_status == ObservationStatus::Available);
+    for (const auto& [row, cause] : {std::pair{1, "declared phases"}, {2, "without spinodal conditions"}}) {
+        const auto& host = result.base_predictions.at(row);
+        const auto& worker = record.predictions.at(row);
+        std::cout << "row " << row << ", worker " << record.process_id << ", base " << host.message
+            << ", refit " << worker.message << ", refit molar density " << std::setprecision(17)
+            << worker.value.value_or(NAN) << '\n';
+        CHECK(host.observation_status == ObservationStatus::InadmissibleTrial && !host.value);
+        CHECK(host.message.find(cause) != std::string::npos);
+        CHECK(worker.observation_status == host.observation_status && worker.message == host.message && !worker.value);
+        CHECK(result.predictions.at(row).missing == 1 && !result.predictions.at(row).ranges.at(0).refit);
+    }
 }
 
 void check_bootstrap_undecided() {
