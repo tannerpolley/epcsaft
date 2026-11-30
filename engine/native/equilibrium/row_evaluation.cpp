@@ -962,6 +962,7 @@ void admit_solid_declarations(const HelmholtzModel& model, const std::optional<N
     const auto& z = model.parameters().charge_number;
     for (const auto& solid : solids) {
         const auto refuse = [&](const std::string& cause) { return std::invalid_argument("solid " + solid.name + ": " + cause); };
+        if (!solid.calorics.empty()) validate_ideal_intervals(solid.calorics);
         const auto& v = solid.stoichiometry;
         if (v.size() != z.size() || std::all_of(v.begin(), v.end(), [](double x) { return x == 0.0; })
             || std::abs(std::inner_product(v.begin(), v.end(), z.begin(), 0.0)) > std::sqrt(std::numeric_limits<double>::epsilon()))
@@ -1020,7 +1021,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
     const auto &model = *compiled.model;
     const auto &problem = compiled.problem;
     const auto &record = model.thermochemistry();
-    const std::size_t components = model.parameters().component_count(), rows = problem.reactions.size();
+    const std::size_t components = model.parameters().component_count();
     const auto refuse = [&](SolvedStateActionStatus status, const std::string &message) {
         result.status = status;
         result.message = message;
@@ -1052,6 +1053,24 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         selected[i] = found->correlation;
         supplied_ion |= model.parameters().charge_number[i] != 0.0;
     }
+    auto laws = problem.reactions;
+    std::vector<std::string> labels;
+    for (std::size_t r = 0; r < laws.size(); ++r) labels.push_back("reaction " + reaction_name(laws[r], r));
+    std::vector<const IdealInterval*> solid_intervals;
+    std::vector<std::size_t> solid_rows;
+    for (std::size_t s = 0; s < problem.solids.size(); ++s) {
+        const auto& solid = problem.solids[s];
+        if (solid.calorics.empty()) continue;
+        const auto* interval = ideal_interval(solid.calorics, temperature);
+        if (!interval) return refuse(SolvedStateActionStatus::OutsideInterval, "record excludes temperature for solid " + solid.name);
+        result.thermal_boundary |= temperature == interval->lower || temperature == interval->upper;
+        solid_intervals.push_back(interval);
+        solid_rows.push_back(s);
+        laws.push_back(solid_law(solid));
+        labels.push_back("solid " + solid.name);
+    }
+    const auto rows = laws.size();
+    std::vector<AD> solid_enthalpy;
     // One exact correlation tape supplies record g_rho and reaction source g through the consumed order.
     CppAD::Independent(T);
     const AD rt = GAS_CONSTANT_J_PER_MOL_K * T[0];
@@ -1063,7 +1082,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         }
         output.push_back(g);
     }
-    for (const auto &reaction : problem.reactions) {
+    for (const auto &reaction : laws) {
         AD g = 0.0;
         if (reaction.affinity_j_per_mol)
             g = *reaction.affinity_j_per_mol;
@@ -1075,6 +1094,16 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         }
         output.push_back(g);
     }
+    // EqID: solid_standard_calorics
+    for (std::size_t i = 0; i < solid_rows.size(); ++i) {
+        const auto& solid = problem.solids[solid_rows[i]];
+        const auto& correlation = solid_intervals[i]->correlation;
+        const auto value = evaluate_ideal_correlation(correlation, T[0], correlation.source_pressure);
+        const AD h = value.h + solid.molar_volume_m3_per_mol * (*solid.reference->reference_pressure_pa - correlation.source_pressure);
+        output[components + problem.reactions.size() + i] += h - T[0] * value.s;
+        solid_enthalpy.push_back(h);
+    }
+    output.insert(output.end(), solid_enthalpy.begin(), solid_enthalpy.end());
     CppAD::ADFun<double> sources(T, output);
     std::vector<std::vector<double>> thermal(derivative_order + 1);
     double factorial = 1.0;
@@ -1085,12 +1114,16 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         for (auto &value : thermal[a])
             value *= factorial;
     }
+    result.solid_enthalpy.resize(problem.solids.size());
+    for (std::size_t i = 0; i < solid_rows.size(); ++i)
+        for (std::size_t a = 0; a <= std::min(derivative_order, std::size_t(2)); ++a)
+            result.solid_enthalpy[solid_rows[i]][a] = thermal[a][components + rows + i];
     Eigen::MatrixXd matrix(rows, derived.size());
     Eigen::VectorXd charge(derived.size());
     for (std::size_t j = 0; j < derived.size(); ++j) {
         charge(j) = model.parameters().charge_number[derived[j]];
         for (std::size_t r = 0; r < rows; ++r)
-            matrix(r, j) = problem.reactions[r].stoichiometry[derived[j]];
+            matrix(r, j) = laws[r].stoichiometry[derived[j]];
     }
     Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> decomposition;
     if (!derived.empty())
@@ -1122,15 +1155,15 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         for (std::size_t s = 0; s < rows; ++s) {
             result.reaction_defect[r][s] = r == s ? 1.0 : 0.0;
             for (std::size_t i = 0; i < components; ++i)
-                result.reaction_defect[r][s] -= problem.reactions[r].stoichiometry[i] * result.reaction_map[s][i];
+                result.reaction_defect[r][s] -= laws[r].stoichiometry[i] * result.reaction_map[s][i];
         }
     std::vector<std::vector<double>> nu;
     std::vector<ReactionReference> references;
     std::vector<std::size_t> reference_rows;
     for (std::size_t r = 0; r < rows; ++r)
-        if (problem.reactions[r].reference) {
-            nu.push_back(problem.reactions[r].stoichiometry);
-            references.push_back(*problem.reactions[r].reference);
+        if (laws[r].reference) {
+            nu.push_back(laws[r].stoichiometry);
+            references.push_back(*laws[r].reference);
             reference_rows.push_back(r);
         }
     auto diagnostics =
@@ -1141,7 +1174,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                                   std::min(derivative_order, std::size_t(2)),
                                   jets.parameters, derivative_order, nullptr, pair_coordinates);
     if (numerical_errors && !derived.empty()) for (std::size_t r = 0; r < diagnostics.size(); ++r) {
-        reference_errors(model, temperature, problem.reactions[reference_rows[r]].stoichiometry, diagnostics[r]);
+        reference_errors(model, temperature, laws[reference_rows[r]].stoichiometry, diagnostics[r]);
         if (!diagnostics[r].numerical_error_cause.empty()) result.numerical_error_cause = diagnostics[r].numerical_error_cause;
     }
     // Parameter slots by count c: none, one coordinate, a requested coordinate pair.
@@ -1175,7 +1208,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                         if (!has_upper || lower.state != ReferenceColumnState::Available) {
                             column.status = SolvedStateActionStatus::ReferenceUnavailable;
                             column.message = ReferenceUnavailable::label(
-                                "reaction " + reaction_name(problem.reactions[reference_rows[r]], reference_rows[r]) +
+                                labels[reference_rows[r]] +
                                 " C_" + std::to_string(has_upper ? a - 1 : a) + std::to_string(b) +
                                 (c ? " parameter " + std::to_string(*entry.parameter) : "") + ": " +
                                 *(has_upper ? lower : upper).cause);
@@ -1192,7 +1225,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                     for (std::size_t r = 0; r < rows; ++r)
                         for (std::size_t i = 0; i < components; ++i)
                             if (selected[i]) {
-                                const double term = problem.reactions[r].stoichiometry[i] * column.values[i];
+                                const double term = laws[r].stoichiometry[i] * column.values[i];
                                 right(r) -= term;
                                 scale(r) += std::abs(term);
                             }
@@ -1208,8 +1241,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                                 * std::max(1.0, scale(r) + (derived_weight(r) > 0.0 ? bound : 0.0));
                             if (!(std::abs(residual(r)) <= criterion)) {
                                 column.status = SolvedStateActionStatus::ReferenceUnavailable;
-                                column.message = "supplied records inconsistent with reaction " +
-                                                 reaction_name(problem.reactions[r], r)
+                                column.message = "supplied records inconsistent with " + labels[r]
                                     + "; residual " + core::optional_number(std::abs(residual(r)))
                                     + "; criterion " + core::optional_number(criterion);
                                 if (!derived.empty()) column.message += "; reference_completion rank " + std::to_string(decomposition.rank())

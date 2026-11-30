@@ -2877,7 +2877,7 @@ $$
 - Section: Reference thermochemistry / Declared derivations
 - Status: Exact derivation
 - Source: Gibbs-Helmholtz and Gibbs derivatives, using standard_pressure_density_conversion and the anchored Gibbs construction
-- Description: Supplied species records anchor density-standard Gibbs energy, enthalpy and entropy. Record-less species and every consumed derivative are completed through the same stoichiometric system. Its remaining null space, embedded into the full species vector with zeros on supplied-record coordinates, must lie in the full charge span, which cancels in electroneutral phases and neutral directions. The chemical rows' minimum-norm representative preserves affinities but cannot replace these caloric anchors.
+- Description: Supplied species records anchor density-standard Gibbs energy, enthalpy and entropy. Record-less species and every consumed derivative are completed through the same stoichiometric system. Its remaining null space, embedded into the full species vector with zeros on supplied-record coordinates, must lie in the full charge span, which cancels in electroneutral phases and neutral directions. The chemical rows' minimum-norm representative preserves affinities but cannot replace these caloric anchors. Each declared pure solid carrying calorics supplies a dissolution row with right side given by `solid_standard_calorics`, including a solid pinned at zero amount.
 - Change note: The completion checks consistency with supplied records on the selected smooth interval. Each raw derivative retains its own admission status. The bounded reference inventory is T/P order at most four and T/P order at most three with one EOS-coordinate derivative and at most two with two. Source coefficients are evaluated at the path temperature. Missing anchors, an undetermined neutral combination, or a singular chart cannot be supplied by a gauge. Numerical availability is qualified by the retained notebook, not by this equation definition.
 
 $$
@@ -2989,7 +2989,7 @@ $$
 - Status: Exact derivation
 - Source: Michelsen and Mollerup 2007, ch. 2, residual-plus-ideal decomposition at fixed (T, V, n)
 - Description: Enthalpy of a phase as the declared ideal reference part plus the residual part the residual EOS definition; reported on the P° basis of the declared thermochemistry. Unavailable without declared reference thermochemistry.
-- Change note: Required total-property definition; registration does not establish implementation.
+- Change note: System enthalpy sums the extensive fluid contributions and the pure-solid contributions $n_s h_s(T,P)$ from `solid_standard_calorics`.
 
 $$
 H=\sum_i n_i\,h^{\circ}_i(T)+H^{\mathrm{res}}(T,V,\mathbf{n}),\qquad H^{\mathrm{res}}=A^{\mathrm{res}}-T\left(\frac{\partial A^{\mathrm{res}}}{\partial T}\right)_{V,\mathbf{n}}+PV-nRT
@@ -3266,10 +3266,25 @@ $$
 - Status: Exact derivation
 - Source: dissolution S(s) = Σ_i ν_{s,i} A_i with Σ_i ν_{s,i} μ_i° − μ_s° = −RT ln K_s; the density-basis constant from `neutral_reaction_reference_transfer` at the source standard pressure P°
 - Description: Standard Gibbs energy of a pure stoichiometric solid at unit activity on its pure-solid standard state, with g_i the compiled fluid standard vector, ln K_s^ρ the sourced dissolution constant converted on the charge-neutral fluid-side stoichiometry at the declared reference pressure P°, and V_s the declared solid molar volume.
-- Change note: P° is required, so ∂g_s/∂P = V_s exactly at fixed T; a transfer at system pressure would add the dissolved ions' infinite-dilution partial molar volume. Only ln K_s is physical: a shift of g_i along the balance row space moves the objective by a constant. Solved-state actions carry ln K_s^ρ as its second-order Taylor term in T and the active EOS parameters about the solved state, so T, P and parameter actions reach order two; V_s(P − P°)/RT is exact. The ASL property record's solid row is ℓ_s = ln K_s^ρ(T, P°) + V_s(P − P°)/RT − Δν ln(P/(RTρ°)), ρ° = 1 mol/m³, so a present solid satisfies Σ_i ν_{s,i}(ln x_i + ln φ_i) = ℓ_s.
+- Change note: P° is required, so ∂g_s/∂P = V_s exactly at fixed T; a transfer at system pressure would add the dissolved ions' infinite-dilution partial molar volume. Only ln K_s is physical: a shift of g_i along the balance row space moves the objective by a constant. Solved-state actions carry ln K_s^ρ as its second-order Taylor term in T and the active EOS parameters about the solved state, so T, P and parameter actions reach order two; V_s(P − P°)/RT is exact. A declared solid caloric record anchors the neutral fluid combination through `solid_standard_calorics`. The ASL property record's solid row is ℓ_s = ln K_s^ρ(T, P°) + V_s(P − P°)/RT − Δν ln(P/(RTρ°)), ρ° = 1 mol/m³, so a present solid satisfies Σ_i ν_{s,i}(ln x_i + ln φ_i) = ℓ_s.
 
 $$
 g_s(T,P)=\sum_i\nu_{s,i}\,g_i(T)+RT\ln K_s^{\rho}(T,P^\circ)+V_s\,(P-P^\circ).
+$$
+
+## `solid_standard_calorics`
+
+- Section: Equilibrium pure stoichiometric solids
+- Status: Exact derivation
+- Source: Gibbs–Helmholtz with the constant-volume pressure correction in `solid_standard_gibbs`; Chase 1998, NIST-JANAF Thermochemical Tables, for halite at 1 bar.
+- Description: The record supplies solid enthalpy, entropy and isobaric heat capacity at its source pressure. The solid's dissolution constant anchors the neutral fluid density-standard Gibbs combination. The extensive solid enthalpy is its amount times its molar enthalpy at system pressure.
+- Change note: The record is evaluated at its source pressure on its owned temperature interval. The fixed source pressure of the dissolution constant sets the completion row, including when the solid amount is zero.
+
+$$
+g_s^\circ(T)=h_{\rm rec}(T)-Ts_{\rm rec}(T)+V_s(P^\circ-p_{\rm rec}),\qquad
+\sum_i\nu_{s,i}g_{\rho,i}^\circ(T)=g_s^\circ(T)-RT\ln K_s^\rho(T,P^\circ),\\
+h_s(T,P)=h_{\rm rec}(T)+V_s(P-p_{\rm rec}),\quad s_s(T,P)=s_{\rm rec}(T),\quad
+c_{p,s}(T)=c_{p,\rm rec}(T),\qquad H_{\rm sys}=\sum_p N_p h_p^{\rm tot}+\sum_s n_s h_s.
 $$
 
 ## `solid_saturation_index`

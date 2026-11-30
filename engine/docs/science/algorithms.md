@@ -4871,11 +4871,15 @@ actions. An action that moves T at order two or an EOS parameter adds, from the
 same `solid_log_k` owner, L'' + C_TT, ∂C_s/∂θ_a, ∂²C_s/∂T∂θ_a and ∂²C_s/∂θ_a∂θ_b
 over the moved coordinates, so the affinity subtracts the second-order Taylor
 term of ln K^ρ in (T, θ); a requested column the reference does not admit
-refuses with its cause. A system enthalpy (and apparent Cp through it) with a
-present solid is `MissingThermochemistry`: a solid has no caloric record. A source ln
-K_s direction shifts the solid's affinity linearly at fixed T and is
-parameter-bearing like a reaction-law direction; neighbor difference checks do
-not admit it.
+refuses with its cause. Each declared solid with a caloric record appends its
+dissolution row to the reference caloric completion. The row uses the same
+reference contractions through the order consumed by the action, including
+third Gibbs derivatives for second enthalpy actions in T, P or EOS parameters.
+The system enthalpy adds the extensive solid terms from
+`solid_standard_calorics`, with `MissingThermochemistry` for a present solid
+without a record. A source ln K_s direction shifts affinity at fixed T. It
+supplies amount actions, and system enthalpy returns `ReferenceUnavailable`
+because that direction carries no temperature slope.
 
 ### Cation-mixing coordinates
 

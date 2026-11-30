@@ -130,6 +130,7 @@ struct SolidSpec final {
     std::optional<ReactionReference> reference;
     double molar_volume_m3_per_mol = 0.0;
     AmountSpec amount;
+    std::vector<IdealInterval> calorics = {};
 };
 
 // A solid's source ln K law as a reaction record, for the shared law comparisons below.
@@ -1244,6 +1245,7 @@ struct ReferenceCalorics final {
         Column column; // raw derivatives of the record-anchored density-standard g, J/mol
     };
     std::vector<Derivative> gibbs;
+    std::vector<std::array<double, 3>> solid_enthalpy; // h at P°, cp and dcp/dT
     std::vector<std::vector<double>> reaction_map; // anchored inverse of nu_D by reaction
     std::vector<std::vector<double>> reaction_defect; // I - nu_D nu_D^+, admits combined source motions
     bool thermal_boundary = false;

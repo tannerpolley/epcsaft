@@ -590,18 +590,12 @@ PhaseMapValues<Base> phase_map(const HelmholtzModel& model, const PhaseSeriesVal
     return result;
 }
 
-Series system_enthalpy_series(const HelmholtzModel &, const RowSeries &, const std::vector<PhaseMap> &,
-                              const ReferenceCalorics *, SolvedStateActionResult *, SolvedStateActionDiagnostics *);
-
 Series standard_series(const ReferenceCalorics &, const RowSeries &, std::size_t, std::size_t, std::size_t,
                        std::size_t, std::size_t);
 
 Series observable_series(const HelmholtzModel &model, const SolvedStateObservable &observable, const RowSeries &series,
-                         const std::vector<PhaseMap> &maps, const ReferenceCalorics *calorics,
-                         SolvedStateActionResult *result, SolvedStateActionDiagnostics *diagnostics) {
+                         const std::vector<PhaseMap> &maps, const ReferenceCalorics *calorics) {
     switch (observable.kind) {
-    case SolvedStateObservableKind::SystemEnthalpy:
-        return system_enthalpy_series(model, series, maps, calorics, result, diagnostics);
     case SolvedStateObservableKind::SpeciesStandardMinusPlane: return series.standard_minus_plane.at(observable.component);
     case SolvedStateObservableKind::Temperature: return series.temperature;
     case SolvedStateObservableKind::Loading: return series.loading;
@@ -869,7 +863,7 @@ PropertyChain property_chain(const HelmholtzModel &model, const RowSeries &serie
                     for (std::size_t row = 0; row < calorics->reaction_defect.size(); ++row)
                         for (std::size_t k = 0; k <= order; ++k) {
                             double defect = 0.0, scale = 0.0;
-                            for (std::size_t r = 0; r < calorics->reaction_map.size(); ++r) {
+                            for (std::size_t r = 0; r < series.reaction_shift[0].size(); ++r) {
                                 const double rhs = R * series.temperature[0] * series.reaction_shift[j][r][k];
                                 defect += calorics->reaction_defect[row][r] * rhs;
                                 scale += std::abs(rhs);
@@ -878,7 +872,7 @@ PropertyChain property_chain(const HelmholtzModel &model, const RowSeries &serie
                                 throw CaloricUnavailable(SolvedStateActionStatus::ReferenceUnavailable,
                                     "source direction inconsistent with fixed record anchors: reaction " + std::to_string(row));
                         }
-                for (std::size_t r = 0; r < calorics->reaction_map.size(); ++r) {
+                for (std::size_t r = 0; r < series.reaction_shift[0].size(); ++r) {
                     Series amount(order + 1, 0.0);
                     for (std::size_t species = 0; species < components; ++species)
                         amount = combine(amount, map.mole_fraction[species], calorics->reaction_map[r][species]);
@@ -933,7 +927,7 @@ PropertyChain property_chain(const HelmholtzModel &model, const RowSeries &serie
 // Extensive enthalpy uses the same complete phase jets and Taylor product as all actions.
 Series system_enthalpy_series(const HelmholtzModel &model, const RowSeries &series,
                               const std::vector<PhaseMap> &maps, const ReferenceCalorics *calorics,
-                              SolvedStateActionResult *result, SolvedStateActionDiagnostics *diagnostics) {
+                              const std::vector<SolidSpec>& solids, SolvedStateActionResult *result, SolvedStateActionDiagnostics *diagnostics) {
     Series enthalpy(series.temperature.size(), 0.0);
     for (std::size_t phase = 0; phase < maps.size(); ++phase) {
         const auto &amount = maps[phase].amount;
@@ -946,6 +940,21 @@ Series system_enthalpy_series(const HelmholtzModel &model, const RowSeries &seri
         if (chain.status[0] != SolvedStateActionStatus::Available)
             throw CaloricUnavailable(chain.status[0], "phase[" + std::to_string(phase) + "]: " + chain.message[0]);
         enthalpy = combine(enthalpy, product(amount, chain.series[0]), 1.0);
+    }
+    for (std::size_t s = 0; s < solids.size(); ++s) {
+        const auto& amount = series.solid_amount[s];
+        if (std::all_of(amount.begin(), amount.end(), [](double v) { return v == 0.0; })) continue;
+        const auto& solid = solids[s];
+        if (calorics->status != SolvedStateActionStatus::Available)
+            throw CaloricUnavailable(calorics->status, calorics->message);
+        const auto& [h, cp, dcp] = calorics->solid_enthalpy[s];
+        auto heat = series.pressure;
+        heat[0] -= *solid.reference->reference_pressure_pa;
+        for (double& value : heat) value *= solid.molar_volume_m3_per_mol;
+        auto dt = series.temperature;
+        dt[0] = 0.0;
+        heat[0] += h;
+        enthalpy = combine(enthalpy, product(amount, combine(combine(heat, dt, cp), product(dt, dt), dcp / 2.0)), 1.0);
     }
     return enthalpy;
 }
@@ -1392,7 +1401,8 @@ static SolvedStateActionBatch evaluate_action(
     }
     const bool plane = std::any_of(request.observables.begin(), request.observables.end(), [](const auto& o) {
         return o.kind == SolvedStateObservableKind::SpeciesStandardMinusPlane; });
-    const bool reference_problem = !compiled.reference_diagnostics.empty() || compiled.anchored_calorics();
+    const bool reference_problem = !compiled.reference_diagnostics.empty() || compiled.anchored_calorics()
+        || std::any_of(problem.solids.begin(), problem.solids.end(), [](const auto& s) { return !s.calorics.empty(); });
     const ReferenceCalorics *calorics = nullptr;
     const auto other_caloric = [](const auto &o) {
         return o.kind == SolvedStateObservableKind::PhaseGibbsMolarVolume ||
@@ -1429,11 +1439,18 @@ static SolvedStateActionBatch evaluate_action(
             item.value.reset();
         item.diagnostic_message = std::move(message);
     };
-    // A present solid has no caloric record: the system enthalpy, and apparent Cp through it, is refused, never fluid-only.
     const auto observe = [&](SolvedStateActionResult& item, const RowSeries& series, const std::vector<PhaseMap>& maps) {
-        for (std::size_t s = 0; item.observable.kind == SolvedStateObservableKind::SystemEnthalpy && s < compiled.solids.size(); ++s)
-            if (compiled.solids[s].present)
-                throw CaloricUnavailable(SolvedStateActionStatus::MissingThermochemistry, "solid " + problem.solids[s].name + " has no enthalpy record");
+        if (item.observable.kind == SolvedStateObservableKind::SystemEnthalpy) {
+            for (std::size_t s = 0; s < compiled.solids.size(); ++s) {
+                if (compiled.solids[s].present && problem.solids[s].calorics.empty())
+                    throw CaloricUnavailable(SolvedStateActionStatus::MissingThermochemistry, "solid " + problem.solids[s].name + " has no enthalpy record");
+                if (series.temperature.size() > 1 && std::any_of(request.directions.begin(), request.directions.end(),
+                        [s](const auto& d) { return !d.solid_log_k.empty() && d.solid_log_k[s] != 0.0; }))
+                    throw CaloricUnavailable(SolvedStateActionStatus::ReferenceUnavailable, "solid " + problem.solids[s].name
+                        + " ln K direction carries no temperature slope; system enthalpy needs d(delta ln K_s)/dT");
+            }
+            return system_enthalpy_series(model, series, maps, calorics, problem.solids, &item, &batch.diagnostics);
+        }
         if (item.observable.kind == SolvedStateObservableKind::AssociationSiteFraction) {
             const auto phase = item.observable.phase;
             const auto site = *item.observable.site;
@@ -1445,7 +1462,7 @@ static SolvedStateActionBatch evaluate_action(
                     Eigen::Map<const Eigen::VectorXd>(point[1].data(), point[1].size())));
             return projected;
         }
-        return observable_series(model, item.observable, series, maps, calorics, &item, &batch.diagnostics);
+        return observable_series(model, item.observable, series, maps, calorics);
     };
     auto& property_rows = shared->property_rows;
     auto& property_lists = shared->property_lists;

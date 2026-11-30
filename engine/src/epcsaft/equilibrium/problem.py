@@ -522,6 +522,8 @@ class Solid:
         supply exactly one of this and ``correlation``.
     correlation : ReactionLogPolynomial or None
         Source natural-log K(T) law with temperature in K and valid interval.
+    calorics : sequence of IdealInterval
+        Pure solid caloric intervals at their source pressures.
     amount : Free or Pinned
         Free solid amount solved in mol of formula units, or ``Pinned(0.0)``
         for the absent-solid condition; other pins are refused natively.
@@ -541,6 +543,8 @@ class Solid:
     correlation: _core.ReactionLogPolynomial | None = None
     amount: Free | Pinned = field(default_factory=Free)
 
+    calorics: Sequence[_core.IdealInterval] = ()
+
     def _native(self, model: _Species) -> _core.SolidSpec:
         item = _core.SolidSpec()
         item.name = self.name
@@ -550,6 +554,7 @@ class Solid:
         item.reference = self.reference
         item.molar_volume_m3_per_mol = self.molar_volume_m3_per_mol
         item.amount = _amount_spec(self.amount, self.name)
+        item.calorics = list(self.calorics)
         return item
 
 

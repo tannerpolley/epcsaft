@@ -1,0 +1,262 @@
+"""Halite at 298–308.15 K on the Clarke–Glew dissolution and JANAF solid standards (#355)."""
+from __future__ import annotations
+
+from dataclasses import replace
+from functools import cache
+from hashlib import sha256
+from itertools import combinations_with_replacement
+from math import log
+from typing import Any
+
+import numpy as np
+import pytest
+
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R
+from epcsaft import Mixture, ParameterError, Parameters, Pure, ThermochemistryRecord, equilibrium as eq
+from epcsaft.eos import property_asl_record
+from tests.eos.test_asl_property_record import halite as property_halite
+from tests.equilibrium.test_asl_equilibrium_record import (
+    H_MATRIX, H_Q0, OPTIONS, callback_row, check_equilibrium_row, fgh, halite_problem, native,
+)
+from tests.native_inputs import (
+    HALITE_LAW, HALITE_P as P, HALITE_PARAMETERS, HALITE_T as T, WATER_MOLAR_MASS,
+    halite_calorics, halite_in_water, halite_water_record, held, same,
+)
+from tests.packets import parameters_json
+
+HALITE_CALORICS = halite_calorics()
+Kind, Status = eq.SolvedStateObservableKind, eq.SolvedStateActionStatus
+H, SI, SOLID = [eq.SolvedStateObservable(kind) for kind in (Kind.SystemEnthalpy, Kind.SolidSaturationIndex, Kind.SolidAmount)]
+SALT = eq.SolvedStateActionDirection(0.0, 0.0, [0.0, 1.0, 1.0], [])
+THERMAL = eq.SolvedStateActionDirection(1.0, 0.0, [0.0] * 3, [])
+SOLID_H = {(T, P): -411120.6768, (T, 1e6): -411096.3227,
+           (303.15, P): -410867.8856, (303.15, 1e6): -410843.5315}
+
+
+@cache
+def model() -> Mixture:
+    return held(thermochemistry=halite_water_record())
+
+
+def brine(m: float, precipitate: bool, t: float = T, p: float = P) -> eq.Problem:
+    return halite_in_water(m, eq.Free() if precipitate else eq.Pinned(0.0), t, p, calorics=HALITE_CALORICS)
+
+
+def solve(mixture: Mixture, target: eq.Problem) -> eq.EquilibriumResult:
+    state = eq.solve_equilibrium(mixture, target)
+    assert state.success, state.message
+    return state
+
+
+def actions(mixture: Mixture, target: eq.Problem, state: eq.EquilibriumResult,
+            observables: list[Any], *directions: Any) -> list[Any]:
+    zero = eq.SolvedStateActionDirection(0.0, 0.0, [0.0] * 3, [0.0] * len(mixture.active_parameter_values))
+    request = eq.SolvedStateActionRequest(observables, list(directions) or [zero])
+    return eq.solved_state_actions(eq.compile_problem(mixture, target), state, request).results
+
+
+def read(item: Any, action: bool = False) -> float:
+    value = item.action if action else item.value
+    assert item.status == Status.Available and value is not None, (item.status, item.diagnostic_message)
+    return float(value)
+
+
+def test_halite_shomate_at_source_pressure(evidence: Any) -> None:
+    """G1. Isolate the record evaluator from the dissolution law and the fluid EOS terms."""
+    record = ThermochemistryRecord(1e5, [HALITE_CALORICS])
+    parameters = Parameters.from_json(parameters_json("hda-pc-saft", 1), components=["toluene"])
+    evaluator = Pure(parameters, thermochemistry=record)
+    for t, expected in ((298.15, (50.501247, -0.412718, 72.109299)),
+                        (300.0, (50.543605, 93.053842, 72.421819)),
+                        (308.15, (50.724861, 505.728587, 73.779037)),
+                        (350.0, (51.548249, 2646.333884, 80.291631))):
+        state = evaluator.state(t, rho=1e5 / (R * t))
+        assert state.ideal_enthalpy is not None
+        actual = (state.ideal_isobaric_heat_capacity, state.ideal_enthalpy + 411120.3, state.ideal_entropy)
+        for quantity, value, reference in zip(("cp", "h_increment", "s"), actual, expected, strict=True):
+            same(evidence, f"G1/{quantity}", value, reference, atol=1e-6, rtol=0.0, T_K=t, P_Pa=1e5)
+
+
+@pytest.mark.parametrize(("t", "p"), SOLID_H)
+def test_saturated_salt_enthalpy_action(evidence: Any, t: float, p: float) -> None:
+    """G2. Added salt at fixed T, P and water inventory only increases solid amount."""
+    target = brine(7.0, True, t, p)
+    state = solve(model(), target)
+    assert state.solid_amounts[0] > 0.0
+    item, = actions(model(), target, state, [H], SALT)
+    same(evidence, "G2/h_s", read(item, action=True), SOLID_H[t, p], atol=0.005, rtol=0.0, T_K=t, P_Pa=p)
+
+
+@pytest.mark.parametrize(("t", "p"), SOLID_H)
+@pytest.mark.parametrize("m", (0.1, 1.0, 3.0, 6.0))
+def test_dissolution_enthalpy_from_saturation_index(evidence: Any, t: float, p: float, m: float) -> None:
+    """G3. Gibbs–Helmholtz on the neutral salt pair with halite pinned to zero."""
+    target = brine(m, False, t, p)
+    state = solve(model(), target)
+    dH, = actions(model(), target, state, [H], SALT)
+    dSI, = actions(model(), target, state, [SI], THERMAL)
+    q = read(dH, action=True) - SOLID_H[t, p]
+    expected = -R * t**2 * log(10.0) * read(dSI, action=True)
+    same(evidence, "G3/q", q, expected, atol=0.005, rtol=0.0, T_K=t, P_Pa=p, m_mol_per_kg=m)
+
+
+def test_precipitation_enthalpy_integrates_saturation_index(evidence: Any) -> None:
+    """G4. Verify the same-feed energy difference with saturation-index values alone."""
+    saturated, homogeneous = brine(7.0, True), brine(7.0, False)
+    stable, metastable = (solve(model(), target) for target in (saturated, homogeneous))
+    solid = stable.solid_amounts[0]
+    msat = 7.0 - solid
+    enthalpy = [read(actions(model(), target, state, [H])[0])
+                for target, state in ((saturated, stable), (homogeneous, metastable))]
+    balance = enthalpy[0] - enthalpy[1]
+    independent = {}
+    for count in (4, 8):
+        nodes, weights = np.polynomial.legendre.leggauss(count)
+        for step in (0.02, 0.01):
+            derivative = []
+            for node in nodes:
+                m = msat + solid / 2 * (1.0 + node)
+                plus, minus = [solve(model(), halite_in_water(m, eq.Pinned(0.0), T + sign * step)).solid_affinity_decades[0]
+                               for sign in (1, -1)]
+                derivative.append((plus - minus) / (2 * step))
+            independent[count, step] = R * T**2 * log(10.0) * solid / 2 * float(weights @ derivative)
+    evidence.observe("G4/streams", saturated_J=enthalpy[0], homogeneous_J=enthalpy[1], m_sat=msat, solid_mol=solid)
+    for (count, step), value in independent.items():
+        same(evidence, "G4/energy", balance, value, atol=0.01, rtol=0.0, nodes=count, step_K=step)
+    same(evidence, "G4/temperature_refinement", independent[8, 0.02], independent[8, 0.01], atol=0.01, rtol=0.0)
+    same(evidence, "G4/quadrature_refinement", independent[4, 0.01], independent[8, 0.01], atol=0.01, rtol=0.0)
+
+
+Q = np.array([T, P, 1.0 / WATER_MOLAR_MASS, 7.0, *(v for _, _, v in HALITE_PARAMETERS)])
+DIRECTIONS = [eq.SolvedStateActionDirection(d[0], d[1], [d[2], d[3], d[3]], d[4:].tolist()) for d in np.eye(7)]
+ZERO = eq.SolvedStateActionDirection(0.0, 0.0, [0.0] * 3, [0.0] * 3)
+STEPS = (1e-3, 1e3, 1e-5, 1e-5, *(1e-5 * max(1.0, abs(t)) for t in Q[4:]))
+
+
+def problem_at(q: np.ndarray, precipitate: bool) -> eq.Problem:
+    target = halite_problem(q, eq.Free() if precipitate else eq.Pinned(0.0))
+    target.solids = [replace(target.solids[0], calorics=HALITE_CALORICS)]
+    return target
+
+
+def active_model(q: np.ndarray) -> Mixture:
+    shifts = {name: float(v) - base for (name, _, base), v in zip(HALITE_PARAMETERS, q[4:], strict=True)}
+    return held(shifts, tuple(item for _, item, _ in HALITE_PARAMETERS), halite_water_record())
+
+
+def derivative(evidence: Any, order: int, indices: tuple[int, ...], exact: float, plus: float, minus: float,
+               h: float, precipitate: bool) -> bool:
+    difference = (plus - minus) / (2 * h)
+    limit = (1e-6 if order == 1 else 1e-5) * abs(exact) + 10 * np.finfo(float).eps * (abs(plus) + abs(minus)) / (2 * h)
+    evidence.compare("G5/central_difference", exact, difference, order=order, columns=indices, step=h,
+                     precipitate=precipitate, limit=limit)
+    return bool(abs(difference - exact) <= limit)
+
+
+@pytest.mark.parametrize("precipitate", (True, False))
+def test_halite_enthalpy_action_columns(evidence: Any, precipitate: bool) -> None:
+    """G5. Exact actions through second order, and third order on the two feed columns."""
+    q = Q.copy()
+    q[3] = 7.0 if precipitate else 3.0
+
+    def evaluator(point: np.ndarray) -> Any:
+        mixture, target = active_model(point), problem_at(point, precipitate)
+        state = solve(mixture, target)
+        compiled = eq.compile_problem(mixture, target)
+
+        @cache
+        def evaluate(indices: tuple[int, ...]) -> float:
+            request = eq.SolvedStateActionRequest([H], [DIRECTIONS[i] for i in indices] or [ZERO])
+            item, = eq.solved_state_actions(compiled, state, request).results
+            return read(item, action=bool(indices))
+        return evaluate
+
+    center = evaluator(q)
+    columns: list[tuple[int, ...]] = [(i,) for i in range(7)]
+    columns.extend(combinations_with_replacement(range(7), 2))
+    columns += list(combinations_with_replacement((2, 3), 3))
+    failed: list[tuple[int, ...]] = []
+    for j, step in enumerate(STEPS):
+        selected = [indices for indices in columns if indices[-1] == j]
+        matched = {indices: False for indices in selected}
+        for scale in (4.0, 1.0, 0.25):
+            h = step * scale
+            plus, minus = (evaluator(q + sign * h * np.eye(7)[j]) for sign in (1, -1))
+            for indices in selected:
+                low = indices[:-1]
+                passes = derivative(evidence, len(indices), indices, center(indices), plus(low), minus(low), h, precipitate)
+                matched[indices] |= passes
+        failed.extend(indices for indices in selected if not matched[indices])
+    assert not failed, failed
+
+
+def test_halite_enthalpy_callback_matches_engine(evidence: Any) -> None:
+    """G5, ASL. A regenerated v9 record retains all solved H outputs."""
+    mixture = active_model(Q)
+    text = eq.asl_record(mixture, problem_at(Q, True), OPTIONS, [0.0] * 3, H_MATRIX, list(Q[2:4]), 0, 0.0)
+    star = Q + np.array([0.2, 5000.0, 0.02, 0.01, 0.01, 0.001, 0.001])
+    for q in (Q, star):
+        expected, = native(active_model(q), q[2:4], problem_at(q, True), enthalpy=True, matrix=H_MATRIX)
+        values = [fgh(text, q, None, order, 3, 1)[0] for order in (0, 1)]
+        got = callback_row(text, q, None, 3, 1)
+        evidence.compare("G5/callback", got, expected, q=q.tolist())
+        assert values == [got[0]] * 2
+        check_equilibrium_row(got, expected, q)
+
+
+def test_solid_enthalpy_refusals_and_amounts(evidence: Any) -> None:
+    """G6. The row consistency rule and caloric admission leave the equilibrium amounts available."""
+    target = brine(7.0, True)
+    state = solve(model(), target)
+    baseline = actions(model(), target, state, [H, SOLID], SALT)
+    bare = halite_in_water(7.0)
+    missing, solid = actions(model(), bare, solve(model(), bare), [H, SOLID], SALT)
+    assert (missing.status, missing.value, missing.action) == (Status.MissingThermochemistry, None, None)
+    assert (solid.value.hex(), solid.action.hex()) == (baseline[1].value.hex(), baseline[1].action.hex())
+    cold = brine(7.0, True, 295.0)
+    outside, = actions(model(), cold, solve(model(), cold), [H])
+    assert outside.status == Status.OutsideInterval and "halite" in outside.diagnostic_message
+    copy = replace(target.solids[0], name="halite copy", amount=eq.Pinned(0.0))
+    target.solids = [target.solids[0], copy]
+    repeated, = actions(model(), target, solve(model(), target), [H])
+    assert read(repeated) == baseline[0].value
+    shifted = eq.ReactionLogPolynomial(HALITE_LAW.a + 0.01, HALITE_LAW.b, HALITE_LAW.c, HALITE_LAW.d,
+                                      T, HALITE_LAW.temperature_min, HALITE_LAW.temperature_max, HALITE_LAW.standard_state_id)
+    target.solids = [target.solids[0], replace(copy, correlation=shifted)]
+    inconsistent, = actions(model(), target, solve(model(), target), [H])
+    assert inconsistent.status == Status.ReferenceUnavailable
+    assert "supplied records inconsistent with solid" in inconsistent.diagnostic_message
+    assert "residual" in inconsistent.diagnostic_message and "criterion" in inconsistent.diagnostic_message
+    evidence.observe("G6/inconsistent", cause=inconsistent.diagnostic_message)
+
+    target = brine(7.0, True)
+    law_direction = eq.SolvedStateActionDirection(0.0, 0.0, [0.0] * 3, [])
+    law_direction.solid_log_k = [1.0]
+    enthalpy, solid = actions(model(), target, state, [H, SOLID], law_direction)
+    assert enthalpy.status == Status.ReferenceUnavailable and "carries no temperature slope" in enthalpy.diagnostic_message
+    assert enthalpy.value == baseline[0].value and enthalpy.action is None
+    assert read(solid, action=True) < 0.0
+
+    mixture = active_model(Q)
+    with pytest.raises(ParameterError, match="invalid ASL affine feed/phase contract"):
+        eq.asl_record(mixture, problem_at(Q, False), OPTIONS, [0.0] * 3, H_MATRIX, list(Q[2:4]), 0, 0.0)
+    text = eq.asl_record(mixture, problem_at(Q, True), OPTIONS, [0.0] * 3, H_MATRIX, list(Q[2:4]), 0, 0.0)
+    with pytest.raises(RuntimeError, match=r"phase_boundary_not_differentiable:system.enthalpy: solid halite is absent"):
+        fgh(text, [*Q[:3], 6.0, *Q[4:]], None, 1, 3, 1)
+
+
+def test_halite_calorics_archive(evidence: Any) -> None:
+    """G7. Equilibrium v8 is refused and property v5 serializes neither caloric interval variant."""
+    mixture, former, bare, reference = property_halite()
+    data = former.encode()
+    fingerprint = sha256(data).hexdigest()
+    evidence.observe("G7/property_archive", bytes=len(data), sha256=fingerprint)
+    assert len(data) == 4148
+    assert fingerprint == "f1240c2ff479eb8ecf0cadecb2b9a7891946e4ed82588b87447ab33e3d3d4151"
+    assert property_asl_record(mixture, solids=[replace(bare, calorics=HALITE_CALORICS)._native(mixture)],
+                               neutral_reference=reference._native(mixture)) == former
+    active = active_model(Q)
+    text = eq.asl_record(active, problem_at(Q, True), OPTIONS, [0.0] * 3, H_MATRIX, list(Q[2:4]), 0, 0.0)
+    assert "epcsaft.asl.equilibrium.v9" in text
+    with pytest.raises(RuntimeError, match="epcsaft_equilibrium:.*equilibrium.v9"):
+        fgh(text.replace("equilibrium.v9", "equilibrium.v8"), H_Q0, None, 0, 3, 1)

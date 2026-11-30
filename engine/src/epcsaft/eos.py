@@ -91,6 +91,19 @@ def property_asl_record(model: Mixture, require_phase_identity: bool | None = No
 
 
 
+def solid_calorics(intervals: Sequence[Mapping[str, Any]], source_pressure: float) -> list[_core.IdealInterval]:
+    """Map a source Shomate solid record to the native caloric intervals."""
+    result = []
+    for i, item in enumerate(intervals):
+        if item["form"] != "shomate":
+            raise ValueError("expected Shomate solid calorics")
+        coefficients = item["coefficients"]
+        form = _core.IdealShomate(coefficients, coefficients[-1] * 1000.0)
+        result.append(_core.IdealInterval(item["lower_K"], item["upper_K"], True, i == len(intervals) - 1,
+                                          _core.IdealCorrelation(form, source_pressure)))
+    return result
+
+
 class ThermochemistryPacket:
     """Load source-labelled ideal-gas thermochemistry once.
 
