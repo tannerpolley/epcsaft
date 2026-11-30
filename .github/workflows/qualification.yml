@@ -1,20 +1,6 @@
 name: qualification
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'engine/native/**'
-      - 'engine/src/**'
-      - 'engine/tests/native/**'
-      - '**/meson.build'
-      - '**/meson.options'
-      - '**/meson_options.txt'
-      - 'engine/build/subprojects/**'
-      - 'packaging/conda-forge/**'
-      - 'pyproject.toml'
-      - 'engine/pyproject.toml'
-      - 'uv.lock'
-      - '.github/workflows/qualification.yml'
+  workflow_call:
   workflow_dispatch:
     inputs:
       platform:

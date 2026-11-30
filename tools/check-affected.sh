@@ -33,7 +33,7 @@ else
     echo "check-affected base: $base_ref ($(git rev-parse --short "$base_ref"))"
     mapfile -t changed < <(
         {
-            git diff --name-only "$base_ref" HEAD
+            git diff --name-only --no-renames "$base_ref"...HEAD
             git diff --name-only
             git diff --cached --name-only
             git ls-files --others --exclude-standard

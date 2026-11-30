@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-gates-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -24,9 +24,10 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     outputs:
-      native: ${{ steps.paths.outputs.native }}
+      explicit: ${{ steps.paths.outputs.explicit }}
       instrumented: ${{ steps.paths.outputs.instrumented }}
       corpora: ${{ steps.paths.outputs.corpora }}
+      qualification: ${{ steps.paths.outputs.qualification }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -45,9 +46,10 @@ jobs:
               echo "$1=true" >> "$GITHUB_OUTPUT"
             fi
           }
-          select_paths native "$native"
+          select_paths explicit "$native|$ci"
           select_paths instrumented "$native|^engine/tests/native/|(^|/)\.clang-tidy$|(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^\.codex/environments/|^tools/check-pr-native$|$ci"
           select_paths corpora "^engine/(native|src)/|^tools/check-equilibrium-corpora$|$ci"
+          select_paths qualification "^engine/(native|src|tests/native|build/subprojects)/|(^|/)meson(\.build|\.options|_options\.txt)$|^(engine/)?pyproject\.toml$|^uv\.lock$|^packaging/conda-forge/|^\.github/workflows/qualification\.yml$|$ci"
 
   build:
     name: Build and test
@@ -79,10 +81,10 @@ jobs:
           .venv/bin/python tools/check-engine-architecture.py --build-dir "$build_dir"
           .venv/bin/python tools/check-engine-architecture.py --build-dir "$build_dir" --reuse-self-test
       - name: Python suite and affected C++ tests
-        if: '!cancelled() && steps.engine.outcome == ''success'''
+        if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'pull_request' }}
         run: bash tools/check-affected.sh --python "${BASE:-HEAD}"
       - name: Explicit C++ tests
-        if: '!cancelled() && steps.engine.outcome == ''success'' && needs.paths.outputs.native == ''true'''
+        if: ${{ !cancelled() && steps.engine.outcome == 'success' && needs.paths.outputs.explicit == 'true' }}
         run: bash engine/tools/run-native-tests.sh 'equilibrium/Explicit/*' 'regression/Explicit/*'
       # The conda build installs these two packets into the package; the smoke case checks them there.
       - name: Smoke case
@@ -92,6 +94,9 @@ jobs:
             cp -a "data/packets/$packet/1" "engine/src/epcsaft/data/packets/$packet/"
           done
           .venv/bin/python packaging/conda-forge/run_test.py
+      - name: Ruff
+        if: github.event_name == 'push'
+        run: env -C engine ../.venv/bin/ruff check src tests
 
   instrumented:
     name: Native lint and sanitizers
@@ -118,6 +123,7 @@ jobs:
         if: '!cancelled()'
         with:
           name: native-gate
+          retention-days: 14
           path: |
             build/pr-gates/pr-*/*/results/
             build/pr-gates/pr-*/*/passed-*.json
@@ -179,4 +185,25 @@ jobs:
         if: '!cancelled()'
         with:
           name: equilibrium-corpora
+          retention-days: 14
           path: build/pr-corpora/
+
+  platform-matrix:
+    name: Conda
+    needs: paths
+    if: needs.paths.outputs.qualification == 'true'
+    uses: ./.github/workflows/qualification.yml
+
+  qualification:
+    name: Cross-platform qualification
+    needs: [paths, platform-matrix]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the platform matrix outcome
+        env:
+          PATHS: ${{ needs.paths.result }}
+          PLATFORMS: ${{ needs.platform-matrix.result }}
+        run: |
+          test "$PATHS" = success
+          test "$PLATFORMS" = success || test "$PLATFORMS" = skipped
