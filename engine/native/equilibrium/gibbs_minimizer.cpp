@@ -2379,14 +2379,16 @@ std::optional<std::vector<double>> zero_pinned_liquid_start(
     source.pressure = FreeValue::fixed(p);
     source.phases = {liquid};
     source.phases.front().amount = AmountSpec::free();
+    const auto refuse = [&](const char* cause) {
+        core::retain_failure(stages.first_numerical_failure, cause, "reacting dew start");
+        scope.probe("reacting_dew_start", {}, 0, cause);
+        return std::nullopt;
+    };
     try {
         const auto solved = try_solve_compiled(compile_problem(model, source), std::nullopt, nullptr, limits);
         stages.add(solved);
         if (solved.failure) std::rethrow_exception(solved.failure);
-        if (!solved.has_state()) {
-            scope.probe("reacting_dew_start", {}, 0, solved.message.c_str());
-            return std::nullopt;
-        }
+        if (!solved.has_state()) return refuse(solved.message.c_str());
         if (core::CalculationWork::stop_at("reacting dew start")) return std::nullopt;
         if (limits) limits->check();
         const auto root = declared_root(model, t, p, y, PhaseKind::Vapor);
@@ -2395,11 +2397,11 @@ std::optional<std::vector<double>> zero_pinned_liquid_start(
         const double eta_l = model.packing_fraction_coefficient(t, x) * solved.molar_densities.front();
         const double eta_v = model.packing_fraction_coefficient(t, y) * root.molar_density;
         if (!admitted_packing_fraction(eta_l) || !admitted_packing_fraction(eta_v) || eta_l <= eta_v)
-            throw std::runtime_error("reacting dew start requires liquid packing above vapor packing on the declared branches");
+            return refuse("reacting dew start requires liquid packing above vapor packing on the declared branches");
         auto point = compiled.generic_point();
         for (std::size_t j = 0; j < liquid.support.size(); ++j) {
             const double fraction = x[liquid.support[j]];
-            if (!(fraction > 0.0)) throw std::runtime_error("single-liquid source lost a dew liquid species");
+            if (!(fraction > 0.0)) return refuse("single-liquid source lost a dew liquid species");
             point[compiled.shape[l].x[j]] = std::log(fraction);
         }
         for (std::size_t j = 0; j < vapor.support.size(); ++j)
