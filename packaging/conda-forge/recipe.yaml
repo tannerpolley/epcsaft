@@ -79,11 +79,6 @@ outputs:
       name: epcsaft
     inherit: epcsaft-native
     build:
-      dynamic_linking:
-        rpaths:
-          # build.sh sets both relative entries in search order.
-          - if: not linux
-            then: lib/
       skip:
         - target_platform not in ["linux-64", "win-64", "osx-64", "osx-arm64"]
         - not match(python, ">=3.12,<3.15")

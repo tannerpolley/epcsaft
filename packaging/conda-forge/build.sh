@@ -25,9 +25,13 @@ if [[ $target_platform == osx-* ]]; then
 else
     ipopt_library=libepcsaft_ipopt.so.3.14.20
     install -m755 "$IPOPT_PREFIX/lib/libipopt.so.3.14.20" "$SP_DIR/epcsaft/$ipopt_library"
-    patchelf --set-soname "$ipopt_library" --set-rpath '$ORIGIN:$ORIGIN/../../..' "$SP_DIR/epcsaft/$ipopt_library"
+    patchelf --set-soname "$ipopt_library" "$SP_DIR/epcsaft/$ipopt_library"
     for library in "$SP_DIR/epcsaft"/_core.*.so "$SP_DIR/epcsaft"/libepcsaft_{native,asl}.so; do
-        patchelf --replace-needed libipopt.so.3 "$ipopt_library" --set-rpath '$ORIGIN:$ORIGIN/../../..' "$library"
+        patchelf --replace-needed libipopt.so.3 "$ipopt_library" "$library"
+    done
+    # Rattler adds its prefix lib path after RPATH entries and before RUNPATH entries.
+    for library in "$SP_DIR/epcsaft"/*.so "$SP_DIR/epcsaft/$ipopt_library"; do
+        patchelf --force-rpath --set-rpath '$ORIGIN:$ORIGIN/../../..' "$library"
     done
 fi
 "$PYTHON" "$RECIPE_DIR/licenses.py"
