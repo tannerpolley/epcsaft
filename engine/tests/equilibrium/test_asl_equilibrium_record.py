@@ -554,7 +554,9 @@ def test_halite_columns_match_central_differences() -> None:
     one; dn_s/du_w = -m_s M_w and dn_s/du_NaCl = 1 (the saturated liquid does not move with the feed), so the u_NaCl
     Hessian row is zero and the liquid sodium row is the negative of the halite row elsewhere. The liquid water row is u_w
     exactly: its columns close that balance to 1e-14 of the largest halite entry of the same order. The u_NaCl Hessian column
-    is that analytic zero, so its differences carry only re-solve noise (25 ulp of the gradient): 1e-13 replaces 10 eps there."""
+    is that analytic zero, so its differences carry only re-solve noise (25 ulp of the gradient): 1e-13 replaces 10 eps there.
+    At fixed saturation the amounts are affine in u_water, so check the u_water diagonal against analytic zero.
+    Differencing this constant gradient at the smallest water step amplified the difference between re-solves."""
     _, text = halite()
     eps, q = float(np.finfo(float).eps), np.array(H_Q0)
     exact = [fgh(text, q, row, 2, 3, 1) for row in range(4)]
@@ -564,6 +566,7 @@ def test_halite_columns_match_central_differences() -> None:
     # Compare the analytic zero at the derivative reference's working precision.
     zero = 1e-10 * np.abs(exact[3][2]).max()
     assert max(np.abs(exact[1][2][3]).max(), np.abs(exact[3][2][3]).max()) <= zero
+    assert max(abs(row[2][2, 2]) for row in exact[1:]) <= zero
     floor = eps ** 2 * np.abs(exact[3][2]).max()  # the differences keep their own resolution; only the zero above is relaxed
     water = exact[0]
     # The two identities below hold exactly in the equations. The amount is the solved endpoint, which moves by ulps with
@@ -578,7 +581,8 @@ def test_halite_columns_match_central_differences() -> None:
             plus, minus = ([fgh(text, q + s * h * np.eye(7)[b], row, 1, 3, 1) for row in range(4)] for s in (1, -1))
             for row, (_, gradient, hessian) in enumerate(exact[1:], 1):
                 pairs = [(gradient[b], plus[row][0], minus[row][0], 1e-6)]
-                pairs += [(hessian[a, b], plus[row][1][a], minus[row][1][a], 1e-5) for a in range(7)]
+                pairs += [(hessian[a, b], plus[row][1][a], minus[row][1][a], 1e-5)
+                          for a in range(7) if (a, b) != (2, 2)]
                 noise = 1e-13 if b == 3 else 10 * eps
                 for exact_value, fp, fm, tau in pairs:
                     assert abs((fp - fm) / (2 * h) - exact_value) <= tau * abs(exact_value) + noise * (abs(fp) + abs(fm)) / (2 * h) + floor, (row, b, h)
