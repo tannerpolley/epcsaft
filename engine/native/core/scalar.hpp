@@ -1,5 +1,6 @@
 #pragma once
 #include "core/wider_scalar.hpp"
+#include "core/phase_jet.hpp"
 
 #include <cppad/cppad.hpp>
 
@@ -127,7 +128,8 @@ inline constexpr bool is_taylor<Taylor<N, Base>> = true;
 // The value at the centre of every nested series layer.
 template <typename Scalar>
 auto scalar_lead(const Scalar& value) {
-    if constexpr (is_taylor<Scalar>) return scalar_lead(value.c[0]);
+    if constexpr (is_phase_jet<Scalar>) return value.value;
+    else if constexpr (is_taylor<Scalar>) return scalar_lead(value.c[0]);
     else return value;
 }
 
@@ -136,6 +138,10 @@ template <typename Scalar>
 Scalar scalar_log1p(const Scalar& value) {
     if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::log1p(value);
     else if constexpr (is_taylor<Scalar>) return log_series(value, scalar_log1p(value.c[0]), 1.0);
+    else if constexpr (is_phase_jet<Scalar>) {
+        const auto d = 1.0 / (1.0 + value.value);
+        return value.compose(std::log1p(value.value), d, -d * d);
+    }
     else return CppAD::log1p(value);
 }
 
@@ -144,6 +150,10 @@ template <typename Scalar>
 Scalar scalar_expm1(const Scalar& value) {
     if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::expm1(value);
     else if constexpr (is_taylor<Scalar>) return exp_series(value, scalar_expm1(value.c[0]), 1.0);
+    else if constexpr (is_phase_jet<Scalar>) {
+        const auto d = std::exp(value.value);
+        return value.compose(std::expm1(value.value), d, d);
+    }
     else return CppAD::expm1(value);
 }
 
@@ -152,7 +162,7 @@ template <typename Scalar>
 Scalar scalar_select_less(const Scalar& left, const Scalar& right,
                           const Scalar& yes, const Scalar& no) {
     if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return left < right ? yes : no;
-    else if constexpr (is_taylor<Scalar>) return scalar_lead(left) < scalar_lead(right) ? yes : no;
+    else if constexpr (is_taylor<Scalar> || is_phase_jet<Scalar>) return scalar_lead(left) < scalar_lead(right) ? yes : no;
     else return CppAD::CondExpLt(left, right, yes, no);
 }
 
@@ -161,6 +171,10 @@ template <typename Scalar>
 Scalar scalar_log(const Scalar& value) {
     if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::log(value);
     else if constexpr (is_taylor<Scalar>) return log_series(value, scalar_log(value.c[0]), 0.0);
+    else if constexpr (is_phase_jet<Scalar>) {
+        const auto d = 1.0 / value.value;
+        return value.compose(std::log(value.value), d, -d * d);
+    }
     else return CppAD::log(value);
 }
 
@@ -169,6 +183,10 @@ template <typename Scalar>
 Scalar scalar_exp(const Scalar& value) {
     if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::exp(value);
     else if constexpr (is_taylor<Scalar>) return exp_series(value, scalar_exp(value.c[0]), 0.0);
+    else if constexpr (is_phase_jet<Scalar>) {
+        const auto d = std::exp(value.value);
+        return value.compose(d, d, d);
+    }
     else return CppAD::exp(value);
 }
 
@@ -177,6 +195,10 @@ template <typename Scalar>
 Scalar scalar_sqrt(const Scalar& value) {
     if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::sqrt(value);
     else if constexpr (is_taylor<Scalar>) return sqrt(value);
+    else if constexpr (is_phase_jet<Scalar>) {
+        const auto v = std::sqrt(value.value), d = 0.5 / v;
+        return value.compose(v, d, -0.5 * d / value.value);
+    }
     else return CppAD::sqrt(value);
 }
 

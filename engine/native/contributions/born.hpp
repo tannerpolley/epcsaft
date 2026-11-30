@@ -56,7 +56,7 @@ Scalar born_contribution(
         for (std::size_t component = 0; component < mole_fractions.size(); ++component)
             if (membership[component]) accumulate(component);
         // A solvent-free, ion-free phase uses the unexpanded Born shell for ion insertion.
-        if constexpr (std::is_arithmetic_v<Fixed> || std::is_same_v<Fixed, WiderScalar> || is_taylor<Fixed>) {
+        if constexpr (std::is_arithmetic_v<Fixed> || std::is_same_v<Fixed, WiderScalar> || is_taylor<Fixed> || is_phase_jet<Fixed>) {
             if (fraction_sum == Fixed(0.0)) weighted_solvation = fraction_sum = Fixed(1.0);
         } else {
             weighted_solvation = CppAD::CondExpEq(fraction_sum, Fixed(0.0), Fixed(1.0), weighted_solvation);

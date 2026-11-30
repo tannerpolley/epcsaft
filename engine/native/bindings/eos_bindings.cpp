@@ -1,5 +1,6 @@
 #include "properties/helmholtz_model.hpp"
 #include "domain_reports.hpp"
+#include "phase_hessian_probe.hpp"
 
 #include "equilibrium_record.hpp"
 #include "fields.hpp"
@@ -97,6 +98,9 @@ void register_thermal_inputs(nb::module_& module) {
 }  // namespace
 
 void register_eos(nb::module_& module) {
+    module.def("phase_hessian_bits", &epcsaft::bindings::phase_hessian_bits);
+    module.def("phase_hessian_price", &epcsaft::bindings::phase_hessian_price);
+    module.def("phase_hessian_verify", &epcsaft::bindings::phase_hessian_verify);
     using namespace epcsaft;
     using bindings::domain_point;
     using bindings::domain_result;

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+d=build/issue-360-B
+export EPCSAFT_BUILD_JOBS=6 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export PYTHONDONTWRITEBYTECODE=1
+exec 9>/tmp/epcsaft-timing-gate.lock
+flock -x 9
+label=$1
+mode=$2
+shift 2
+for case; do
+    output="$d/$label-$case.$mode"
+    {
+        date -u +%FT%TZ
+        echo "$label $case $mode"
+        free -g
+        uptime
+        ps -eo pid,psr,comm,pcpu,pmem --sort=-pcpu | head -13
+    } >>"$d/host.txt"
+    test "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -ge 8388608
+    if [[ $mode == stat ]]; then
+        [[ -p $d/ctl ]] || mkfifo "$d/ctl" "$d/ack"
+        taskset -c 1 perf stat -x, -D -1 --control "fifo:$d/ctl,$d/ack" \
+            -e instructions:u -o "$output.csv" -- \
+            .venv/bin/python tools/benchmarks/phase-hessian/probe.py "$case" "$mode" "$output.json" \
+            >"$output.log" 2>&1
+    elif [[ $mode == counts || $mode == trace ]]; then
+        EPCSAFT_PHASE_HESSIAN_ROWS="$output.tsv" taskset -c 1 .venv/bin/python \
+            tools/benchmarks/phase-hessian/probe.py "$case" "$mode" "$output.json" >"$output.log" 2>&1
+    else
+        taskset -c 1 .venv/bin/python tools/benchmarks/phase-hessian/probe.py \
+            "$case" "$mode" "$output.json" >"$output.log" 2>&1
+    fi
+done

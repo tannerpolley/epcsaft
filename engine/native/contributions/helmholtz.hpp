@@ -261,7 +261,7 @@ Scalar packing_fraction_from_geometry(
             throw std::invalid_argument("packing fraction outside the fluid domain");
     };
     if constexpr (std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>) refuse(molar_density, eta);
-    else if constexpr (is_taylor<Scalar>) {
+    else if constexpr (is_taylor<Scalar> || is_phase_jet<Scalar>) {
         // Analytic series may be centered at vacuum; ordinary physical states remain strictly positive.
         if (!(scalar_lead(molar_density) >= 0.0 && wide_math::isfinite(scalar_lead(molar_density))
             && scalar_lead(eta) < policy::CLOSE_PACKING_FRACTION.value))
@@ -476,7 +476,8 @@ Fixed pair_correction(const Fixed& temperature, const ParameterSet& parameters, 
 // True when a parameter value is nonzero or carries a derivative (an active tape coordinate, a series direction).
 template <typename Scalar>
 bool scalar_live(const Scalar& value) {
-    if constexpr (is_taylor<Scalar>) return std::any_of(value.c.begin(), value.c.end(), [](const auto& c) { return scalar_live(c); });
+    if constexpr (is_phase_jet<Scalar>) return value.live();
+    else if constexpr (is_taylor<Scalar>) return std::any_of(value.c.begin(), value.c.end(), [](const auto& c) { return scalar_live(c); });
     else if constexpr (std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>) return value != 0.0;
     else return CppAD::Variable(value) || CppAD::Value(value) != 0.0;
 }

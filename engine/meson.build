@@ -113,6 +113,7 @@ superancillary_table = custom_target('pcsaft_superancillary',
 )
 properties_sources = files(
   'native/properties/helmholtz_model.cpp',
+  'native/properties/phase_hessian_jet.cpp',
   'native/properties/density.cpp',
   'native/properties/infinite_dilution_reference.cpp',
   'native/properties/thermochemistry.cpp',
