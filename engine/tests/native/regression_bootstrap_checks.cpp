@@ -11,6 +11,14 @@ namespace {
 
 const char* worker_executable;
 
+struct BootstrapWorker {
+    BootstrapWorker() {
+        const auto executable = std::filesystem::absolute(worker_executable).u8string();
+        set_fit_host({{executable, "--bootstrap-worker"}}, &worker_executable);
+    }
+    ~BootstrapWorker() { set_fit_host({}, &worker_executable); }
+};
+
 FitRequest location(const std::vector<double>& y) {
     auto request = intercept_request(std::vector<double>(y.size(), 300.0), y, {});
     request.uncertainty.reset();
@@ -169,7 +177,8 @@ void check_bootstrap_weighted_fit() {
     PhaseSpec liquid; liquid.name = "L"; liquid.kind = PhaseKind::Liquid;
     liquid.support = {0, 1}; liquid.support_declared = true; liquid.composition_guess = {.6, .4};
     p.phases = {liquid};
-    const auto witness = predict(HelmholtzModel(with_stability.parameters), stability);
+    const HelmholtzModel model(with_stability.parameters);
+    const auto witness = predict(model, stability);
     CHECK(witness.value && *witness.value < 0.0);
     for (auto& row : with_stability.observations) {
         auto reaction = row.problem.reactions[0];
@@ -189,6 +198,22 @@ void check_bootstrap_weighted_fit() {
     CHECK(agree("bootstrap/stability/weighted-residual", "sqrt(w) times tpd/scale", "1", weight_residual,
         2.0 * *witness.value / stability.scale, witness.stability->uncertainty.value() * 2.0 / stability.scale,
         0.0, "water + isobutanol, w=4"));
+
+    auto prepared = stability;
+    prepared.stability_options.prepared_trials = prepare_supplied_trials(model, 293.15, {liquid});
+    CHECK(prepared.stability_options.prepared_trials);
+    BootstrapWorker worker;
+    const auto prediction = bootstrap_fit(with_stability, bounded, {{2, 0}}, {.5}, {}, {prepared});
+    const auto& draw_record = prediction.records.at(0);
+    CHECK(draw_record.process_id != retained.records.at(0).process_id && draw_record.outcome == RefitClass::Estimate);
+    const auto& host = prediction.base_predictions.at(0);
+    const auto& refit = draw_record.predictions.at(0);
+    std::cout << "prepared stability, worker " << draw_record.process_id << ", base " << host.message
+        << ", refit " << refit.message << ", refit value " << std::setprecision(17) << refit.value.value_or(NAN) << '\n';
+    CHECK(host.observation_status == ObservationStatus::InadmissibleTrial && !host.value);
+    CHECK(host.message.find("Full optimized stability trials") != std::string::npos);
+    CHECK(refit.observation_status == host.observation_status && refit.message == host.message && !refit.value);
+    CHECK(prediction.predictions.at(0).missing == 1 && !prediction.predictions.at(0).ranges.at(0).refit);
 }
 
 void check_bootstrap_starts() {
@@ -253,9 +278,7 @@ void check_bootstrap_prediction_refusal() {
     spinodal.problem.spinodal.emplace();
     const std::vector<Observation> predictions{declared, discovered, spinodal};
     const auto serial = bootstrap_fit(request, base, {{1, 1}}, {.5}, {}, predictions);
-    const auto executable = std::filesystem::absolute(worker_executable).u8string();
-    struct FitHostReset { ~FitHostReset() { set_fit_host({}, &worker_executable); } } reset;
-    set_fit_host({{executable, "--bootstrap-worker"}}, &worker_executable);
+    BootstrapWorker worker;
     const auto result = bootstrap_fit(request, base, {{1, 1}}, {.5}, {}, predictions);
     const auto& record = result.records.at(0);
     CHECK(record.process_id != 0 && record.outcome == RefitClass::Estimate);

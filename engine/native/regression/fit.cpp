@@ -206,9 +206,10 @@ void set_fit_host(FitHost host, const void* extension) {
 // every process publishes only when the whole evaluation succeeds.
 struct ObservationEvaluator::Impl final {
     Impl(FitRequest request, FitResult& result,
-              const std::vector<double>& sqrt_weights, std::optional<MeasurementChart> measurement = {})
+              const std::vector<double>& sqrt_weights, std::optional<MeasurementChart> measurement = {},
+              bool declarations_admitted = false)
         : needs_compiled_admission_(!measurement), request_([&] {
-            if (!measurement) {
+            if (!measurement && !declarations_admitted) {
                 const HelmholtzModel model(request.parameters, request.coordinates.active_parameters(), request.thermochemistry, request.controls.solver_options);
                 for (const auto& observation : request.observations) {
                     (void)validate_declaration(observation, model);
@@ -1403,7 +1404,12 @@ static FitResult fit_parameters(const FitRequest& request) {
     return result;
 }
 
-static void predict_fit(const FitRequest& request, const std::vector<Observation>& rows, FitResult& result, bool values_only = false) {
+// Refit messages carry either an admitted row or its host-side declaration refusal.
+using RefitPrediction = std::variant<Observation, PredictionUncertainty>;
+
+template<class Row>
+static void predict_fit(const FitRequest& request, const std::vector<Row>& rows, FitResult& result, bool values_only = false,
+    std::vector<RefitPrediction>* admission = nullptr) {
     const auto& covariance = result.covariance;
     // A published reconciliation is present for an absolute measurement model, including zero latent inputs.
     const auto scale = result.reconciliation ? std::optional{1.0} : covariance.variance_factor;
@@ -1412,20 +1418,33 @@ static void predict_fit(const FitRequest& request, const std::vector<Observation
         : covariance.optimizer.empty() ? C::Unavailable : !scale ? C::MissingVarianceFactor : C::Available;
     const bool sandwich = !values_only && !covariance.sandwich_optimizer.empty();
     const C refused = outcome == C::Available ? C::Unavailable : outcome;
-    for (auto row : rows) {
+    constexpr bool needs_declaration = std::is_same_v<Row, Observation>;
+    for (const auto& input : rows) {
         auto& out = result.prediction_uncertainty.emplace_back(PredictionUncertainty{outcome});
         if (!values_only && result.predictions.empty()) continue;
+        const Observation* declaration;
+        if constexpr (needs_declaration) declaration = &input;
+        else {
+            declaration = std::get_if<Observation>(&input);
+            if (!declaration) { out = std::get<PredictionUncertainty>(input); continue; }
+        }
+        auto row = *declaration;
         row.observed = 0.0; row.scale = 1.0; row.form = ResidualForm::Difference;
         FitRequest point{request.parameters, request.thermochemistry, request.coordinates, {std::move(row)}, {}, request.controls, request.holds};
         FitResult failures; ObservationEvaluation evaluation;
+        bool admitted = false;
         try {
-            auto declarations = request.observations;
-            declarations.push_back(point.observations.front());
-            for (const auto& coordinate : point.coordinates.coordinates)
-                if (coordinate.reaction) (void)admit_reaction_law(*coordinate.reaction, point.parameters.component_count(),
-                    declarations, point.thermochemistry);
+            if constexpr (needs_declaration) {
+                auto declarations = request.observations;
+                declarations.push_back(point.observations.front());
+                for (const auto& coordinate : point.coordinates.coordinates)
+                    if (coordinate.reaction) (void)admit_reaction_law(*coordinate.reaction, point.parameters.component_count(),
+                        declarations, point.thermochemistry);
+            }
             // The unit-weight difference above makes the optimizer residual derivative the prediction derivative.
-            ObservationEvaluator::Impl evaluator(std::move(point), failures, {1.0});
+            ObservationEvaluator::Impl evaluator(std::move(point), failures, {1.0}, {}, !needs_declaration);
+            admitted = true;
+            if (admission) admission->emplace_back(*declaration);
             if (evaluator.evaluate(result.optimizer, outcome == C::Available || sandwich, evaluation)) {
                 out = {outcome, {}, evaluation.predictions.front(), {}, ObservationStatus::Available};
                 if (outcome != C::Available && !sandwich) continue;
@@ -1446,6 +1465,7 @@ static void predict_fit(const FitRequest& request, const std::vector<Observation
             }
         } catch (const std::logic_error& error) {
             out = {refused, error.what(), {}, {}, ObservationStatus::InadmissibleTrial};
+            if (admission && !admitted) admission->emplace_back(out);
         }
     }
 }
@@ -1489,7 +1509,7 @@ std::vector<FitResult> fit_sequence(FitRequest request, const std::vector<std::v
 namespace {
 
 BootstrapRecord run_refit(FitRequest request, BootstrapRecord draw, const std::vector<std::size_t>& groups,
-    const std::vector<std::vector<double>>& starts, const std::vector<Observation>& prediction_rows) {
+    const std::vector<std::vector<double>>& starts, const std::vector<RefitPrediction>& prediction_rows) {
     draw.process_id = process_id();
     for (std::size_t i = 0; i < groups.size(); ++i) if (groups[i] < draw.multiplicities.size())
         request.weights[i] *= draw.multiplicities[groups[i]];
@@ -1531,7 +1551,7 @@ BootstrapRecord run_refit(FitRequest request, BootstrapRecord draw, const std::v
     FitRequest request;
     std::vector<std::size_t> groups;
     std::vector<std::vector<double>> starts;
-    std::vector<Observation> predictions;
+    std::vector<RefitPrediction> predictions;
     header(request, groups, starts, predictions);
     for (;;) {
         BootstrapRecord draw;
@@ -1541,7 +1561,7 @@ BootstrapRecord run_refit(FitRequest request, BootstrapRecord draw, const std::v
 }
 
 void refit_in_workers(const FitRequest& request, const std::vector<std::size_t>& groups,
-    const std::vector<std::vector<double>>& starts, const std::vector<Observation>& predictions,
+    const std::vector<std::vector<double>>& starts, const std::vector<RefitPrediction>& predictions,
     std::vector<BootstrapRecord>& records, std::size_t worker_count) {
     struct Slot { std::unique_ptr<Workers> worker; std::optional<std::size_t> draw; };
     std::vector<Slot> slots(std::min(worker_count, records.size()));
@@ -1626,13 +1646,14 @@ BootstrapResult bootstrap_fit(FitRequest request, const FitResult& base, const M
     }
     FitResult reference;
     reference.optimizer = base.optimizer;
-    predict_fit(request, prediction_rows, reference, true);
+    std::vector<RefitPrediction> admission;
+    predict_fit(request, prediction_rows, reference, true, &admission);
     result.base_predictions = std::move(reference.prediction_uncertainty);
     const auto workers = request.controls.workers > 0 ? static_cast<unsigned>(request.controls.workers) : processors();
     request.controls.workers = 1;
     if (fit_host.worker.empty() || core::current_trace()) {
-        for (auto& record : result.records) record = run_refit(request, std::move(record), groups, starts, prediction_rows);
-    } else refit_in_workers(request, groups, starts, prediction_rows, result.records, workers);
+        for (auto& record : result.records) record = run_refit(request, std::move(record), groups, starts, admission);
+    } else refit_in_workers(request, groups, starts, admission, result.records, workers);
     return summarize_bootstrap(std::move(result), base, levels);
 }
 

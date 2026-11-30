@@ -82,12 +82,11 @@ FIELDS(RefitStart, status, termination, message, usable, cost, seconds, projecte
     residual_evaluations, jacobian_evaluations, optimizer, physical, lower, upper, failure, stability)
 FIELDS(PredictionUncertainty, outcome, message, value, variance, status, sandwich_variance)
 FIELDS(BootstrapRecord, index, process, outcome, message, multiplicities, starts, selected, predictions)
-auto fields(equilibrium::SpinodalDeclaration& item) {
-    return std::tie(static_cast<equilibrium::CriticalDeclaration&>(item), item.density_nodes);
+// Admission refuses discovery and spinodal conditions before this transport.
+auto fields(equilibrium::EquilibriumProblem& item) {
+    auto& [origin, a, b, c, d, prescribed, e, f, g, h, discovery, j, k, volume_m3, internal_energy_j, spinodal, l, m, loading, n, o, solids] = item;
+    return std::tie(origin, a, b, c, d, prescribed, e, f, g, h, j, k, volume_m3, internal_energy_j, l, m, loading, n, o, solids);
 }
-// Prediction rows are admitted in the worker, so unsupported declarations must survive transport.
-FIELDS(equilibrium::EquilibriumProblem, origin, a, b, c, d, prescribed, e, f, g, h, discovery, j, k,
-    volume_m3, internal_energy_j, spinodal, l, m, loading, n, o, solids)
 // Saturation replies carry physical records and estimates; compiled caches and optimizer memory stay in the worker.
 FIELDS(equilibrium::NumericalEstimate, a, b, c, d, e)
 FIELDS(equilibrium::EquilibriumComparison, a, b, c, d, e)
