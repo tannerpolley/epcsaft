@@ -30,7 +30,8 @@ gallery notebook afresh, and then notebook execution errors fail the build.
 ## Automatic and on-demand checks
 
 GitHub Actions runs the machine-independent merge checks listed in
-[Gates](../agents/workflow.md#gates). The documentation workflow,
+[Gates](../agents/workflow.md#gates). Windows and macOS conda qualification
+runs on release tags and by manual dispatch. The documentation workflow,
 `.github/workflows/docs.yml`, runs when dispatched by hand or when a release is
 published. It executes every gallery notebook and, in the public repository,
 publishes this site. Timing and analysis reproductions run locally.

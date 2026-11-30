@@ -74,6 +74,7 @@ The [Gates](../docs/agents/workflow.md#gates) table owns check selection. Run
 `bash tools/check-affected.sh [base]` for local source checks and affected C++ cases.
 Use `--all` from a source archive and `--python` to include the full Python suite
 and linked-image checks. GitHub Actions runs the merge checks in the Gates table.
+Windows and macOS conda qualification runs on release tags and by manual dispatch.
 The [contributing guide](../docs/site/contributing.md#automatic-and-on-demand-checks)
 describes automatic and on-demand workflows.
 

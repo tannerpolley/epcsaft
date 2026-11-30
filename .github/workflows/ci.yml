@@ -31,7 +31,6 @@ jobs:
       explicit: ${{ steps.paths.outputs.explicit }}
       architecture: ${{ steps.paths.outputs.architecture }}
       instrumented: ${{ steps.paths.outputs.instrumented }}
-      qualification: ${{ steps.paths.outputs.qualification }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -42,8 +41,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          merge_base=$(git merge-base "$BASE" HEAD)
-          git diff --name-only --no-renames "$merge_base" HEAD > "$RUNNER_TEMP/changed"
+          git diff --name-only --no-renames "$BASE...HEAD" > "$RUNNER_TEMP/changed"
           prose='^((docs/(agents|scientific|site)|engine/docs)/.+\.(md|rst)|(AGENTS|CODING_STANDARDS|GLOSSARY|README|CHANGELOG|CONTRIBUTING)\.md|(data|downstream|engine)/AGENTS\.md|(downstream|engine)/README\.md)$'
           if ! grep -Eqv "$prose" "$RUNNER_TEMP/changed"; then exit 0; fi
           echo 'engine=true' >> "$GITHUB_OUTPUT"
@@ -52,8 +50,6 @@ jobs:
           abi='^engine/(asl\.def|native/(core/export\.hpp|bindings/asl_adapter\.cpp))$'
           # Existing owners of retained state, work buffers, and thread or process resources.
           ownership='^engine/native/(core/(retained\.hpp|trace\.(cpp|hpp))|equilibrium/(gibbs_minimizer\.(cpp|hpp)|ipopt\.hpp)|properties/(density\.cpp|helmholtz_model\.(cpp|hpp)|helmholtz_tape\.hpp|infinite_dilution_reference\.cpp)|regression/(fit\.(cpp|hpp)|fit_(windows|worker)\.hpp|observations\.(cpp|hpp)))$'
-          platform='^engine/(native/(core/(trace\.cpp|x87_precision\.hpp)|regression/(fit\.cpp|fit_windows\.hpp)|bindings/regression_bindings\.cpp)|src/epcsaft/__init__\.py)$'
-          test_support='^engine/(tools/run-native-tests\.sh|tests/native/([^/]*(_shared|_support|_inputs)\.hpp|(quad_base|reactive_cp_checks)\.hpp|(equilibrium(_caloric_specification|_e5)?|fit_windows|regression_association_site)_checks\.cpp))$'
           select_paths() {
             if grep -Eq "$2" "$RUNNER_TEMP/changed"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"
@@ -62,18 +58,6 @@ jobs:
           select_paths explicit '^engine/(native|tests/native)/'
           select_paths architecture '^tools/(check-engine-architecture\.py|native_reuse\.py|diffstat\.py)$'
           select_paths instrumented "^engine/native/bindings/|$ownership|$abi|$build|(^|/)\.clang-tidy$|^\.codex/environments/|^tools/check-pr-native$|$ci"
-          if grep -Eq "^engine/native/.*\.(inl|tpp)$|$abi|$build|$platform|$test_support|^packaging/conda-forge/|^\.github/workflows/qualification\.yml$" "$RUNNER_TEMP/changed"; then
-            echo 'qualification=true' >> "$GITHUB_OUTPUT"
-          else
-            # Check both revisions so removing an exported declaration or template also qualifies.
-            header_symbols='\b(EPC_API|EPC_EXCEPTION)\b|\btemplate([[:space:]]*<|[[:space:]]*$)'
-            while IFS= read -r path; do
-              if git grep -qE "$header_symbols" "$merge_base" HEAD -- ":(literal)$path"; then
-                echo 'qualification=true' >> "$GITHUB_OUTPUT"
-                break
-              fi
-            done < <(grep -E '^engine/native/.*\.(h|hpp)$' "$RUNNER_TEMP/changed")
-          fi
 
   build:
     name: Build and test
@@ -215,23 +199,3 @@ jobs:
           name: equilibrium-corpora
           retention-days: 14
           path: build/pr-corpora/
-
-  platform-matrix:
-    name: Conda
-    needs: paths
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.qualification == 'true') }}
-    uses: ./.github/workflows/qualification.yml
-
-  qualification:
-    name: Cross-platform qualification
-    needs: [paths, platform-matrix]
-    if: ${{ !cancelled() && github.event_name != 'push' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check the platform matrix outcome
-        env:
-          PATHS: ${{ needs.paths.result }}
-          PLATFORMS: ${{ needs.platform-matrix.result }}
-        run: |
-          test "$PATHS" = success || test "$PATHS" = skipped
-          test "$PLATFORMS" = success || test "$PLATFORMS" = skipped

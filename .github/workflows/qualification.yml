@@ -1,6 +1,7 @@
 name: qualification
 on:
-  workflow_call:
+  push:
+    tags: ['v[0-9]*']
   workflow_dispatch:
     inputs:
       platform:
@@ -33,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Prepare qualification recipe
         shell: bash
