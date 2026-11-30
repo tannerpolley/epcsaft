@@ -1,0 +1,83 @@
+name: Prepare the Linux Engine build
+description: Install native build prerequisites and restore the compiler caches.
+inputs:
+  sanitizer:
+    description: Install clang-tidy and the Clang sanitizer runtimes.
+    default: 'false'
+  cache:
+    description: Compiler cache namespace.
+    required: true
+outputs:
+  image:
+    description: Runner image identity.
+    value: ${{ steps.image.outputs.id }}
+runs:
+  using: composite
+  steps:
+    - id: dependencies
+      shell: bash
+      env:
+        SANITIZER: ${{ inputs.sanitizer }}
+      run: |
+        packages="build-essential ca-certificates ccache clang-18 clang-format-18 cmake libmumps-seq-dev gfortran file git libceres-dev libeigen3-dev ninja-build pkg-config time"
+        if [[ "$SANITIZER" == true ]]; then
+          packages+=" clang-tidy-18 libclang-rt-18-dev"
+        fi
+        echo "NATIVE_PACKAGES=$packages" >> "$GITHUB_ENV"
+    # The runner image variables are not in the env context, so read them in a step.
+    - id: image
+      shell: bash
+      run: echo "id=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+    - id: packages
+      shell: bash
+      run: echo "hash=$(printf '%s' "$NATIVE_PACKAGES" | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+    - name: Restore native package archives
+      id: apt-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/apt-archives/*.deb
+        key: apt-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ steps.packages.outputs.hash }}
+    - name: Install native prerequisites
+      shell: bash
+      run: |
+        cache_dir="$RUNNER_TEMP/apt-archives"
+        apt_archives=/var/cache/apt/archives
+        mkdir -p "$cache_dir"
+        # Keep APT's partial directory accessible to its unprivileged downloader.
+        find "$cache_dir" -maxdepth 1 -type f -name '*.deb' -exec sudo cp -t "$apt_archives" -- {} +
+        read -r -a packages <<< "$NATIVE_PACKAGES"
+        nice -n 10 sudo apt-get update -qq
+        nice -n 10 sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        dpkg-query -W -f='${Version}\n' libceres-dev | grep -E '^2\.2\.'
+        find "$apt_archives" -maxdepth 1 -type f -name '*.deb' -exec cp -t "$cache_dir" -- {} +
+    - name: Save native package archives
+      if: steps.apt-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/apt-archives/*.deb
+        key: ${{ steps.apt-cache.outputs.cache-primary-key }}
+    - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      with:
+        version: '0.11.28'
+        python-version: '3.13'
+        enable-cache: true
+        cache-dependency-glob: uv.lock
+        prune-cache: false
+    # tools/build-engine.sh keys the HiGHS prefix on the compilers, flags and Meson version and
+    # rebuilds on a mismatch, so a stale restore costs time, never correctness.
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: |
+          ~/.cache/epcsaft/highs-*
+          ~/.cache/epcsaft/ipopt-*
+        key: native-dependencies-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ inputs.cache }}-${{ hashFiles('engine/build/subprojects/highs.wrap', 'tools/build-engine.sh', 'tools/build-ipopt.sh') }}
+    - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ~/.cache/ccache
+        key: ccache-${{ steps.image.outputs.id }}-${{ inputs.cache }}-${{ github.sha }}
+        restore-keys: ccache-${{ steps.image.outputs.id }}-${{ inputs.cache }}-
+    - shell: bash
+      run: |
+        echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+        echo "CCACHE_NOHASHDIR=1" >> "$GITHUB_ENV"
+        echo "CCACHE_MAXSIZE=700M" >> "$GITHUB_ENV"

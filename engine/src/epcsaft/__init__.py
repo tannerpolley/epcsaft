@@ -19,7 +19,8 @@ __version__ = version("epcsaft")
 
 _dll_directories: list[object] = []
 if sys.platform == "win32":
-    for _directory in (Path(__file__).resolve().parent, Path(sys.prefix) / "Library" / "bin"):
+    _conda_directories = (Path(prefix) / "Library" / "bin" for prefix in dict.fromkeys((sys.prefix, sys.base_prefix)))
+    for _directory in (Path(__file__).resolve().parent, *_conda_directories):
         if _directory.is_dir():
             _dll_directories.append(os.add_dll_directory(str(_directory)))
 

@@ -1,10 +1,16 @@
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "one_component_two_density_inputs.hpp"
 #include "qualification_clock.hpp"
+#include <cstdlib>
 #include <iostream>
 #include <iomanip>
+#include <string_view>
 using namespace epcsaft; using namespace epcsaft::equilibrium;
 int main(int argc, char** argv) {
+ const char* timing_mode = std::getenv("EPCSAFT_QUALIFICATION_TIMING");
+ const bool timing = timing_mode == nullptr || std::string_view(timing_mode) == "1";
+ const int first_repetition = timing ? -3 : 0;
+ const int last_repetition = timing ? 7 : 0;
  auto ethane=properties_support::parameters(1);ethane.segment_count={1.6069};ethane.sigma_constant={3.5206};ethane.dispersion_energy_over_k={191.42};ethane.molar_mass_kg_per_mol={0.03007};
  std::cout<<std::setprecision(20)<<"case,region,repetition,calls,elapsed,process_cpu,value,coefficient,error,iterations,evaluations,hessians,bits,corrections,site_factorizations,site_solves,pressure_factorizations,pressure_solves,thermal_evaluations,recordings,directional_paths,forward_sweeps,fixed0,pressure0,pressure1,pressure_floor0,pressure_floor1,temperature_coefficient\n";
  for(const auto& [name,parameters,T]:std::vector<std::tuple<std::string,Parameters,double>>{
@@ -17,7 +23,7 @@ int main(int argc, char** argv) {
   auto compiled=compile_problem(model,pure_saturation_checks::saturation(T));
   std::cout<<name<<",construction,0,1,"<<construction.seconds()<<','<<construction.cpu_seconds()<<",nan,nan,nan,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable,unavailable\n";
   EquilibriumResult endpoint;
-  for(int repetition=-3;repetition<=7;++repetition)for(int control=0;control<2;++control) {
+  for(int repetition=first_repetition;repetition<=last_repetition;++repetition)for(int control=0;control<2;++control) {
    QualificationClock clock;std::size_t calls=0;
    do {endpoint=solve_saturation(compiled);++calls;}while(repetition>0 && clock.seconds()<1.0);
    const double elapsed=clock.seconds(),cpu=clock.cpu_seconds();
@@ -27,7 +33,7 @@ int main(int argc, char** argv) {
   const std::vector<double> logs{std::log(endpoint.molar_densities[0]),std::log(endpoint.molar_densities[1])};
   const auto prepared=one_component_two_density_point(compiled,logs);
   // This enclosing interval includes the shared Base=double reduction's wider accumulation.
-  for(int repetition=-3;repetition<=7;++repetition)for(int control=0;control<2;++control) {
+  for(int repetition=first_repetition;repetition<=last_repetition;++repetition)for(int control=0;control<2;++control) {
    QualificationClock clock;std::size_t calls=0;OneComponentTwoDensityPoint value;
    do {value=one_component_two_density_point(compiled,logs,nullptr,&prepared.phase,std::log(model.packing_fraction_coefficient(T,{1.0})));++calls;}while(repetition>0 && clock.seconds()<1.0);
    const double elapsed=clock.seconds(),cpu=clock.cpu_seconds();
@@ -36,7 +42,7 @@ int main(int argc, char** argv) {
   // Same pure-state insertion and thermal direction, paired with optional error capture.
   PressureActionDirection direction;direction.temperature=T;
   const double volume=name=="ethane-source" ? 1/model.state_at_pressure(T,3e6,{1.0},DensityBranch::Liquid).molar_density : 1/endpoint.molar_densities[0];
-  for(int repetition=-3;repetition<=7;++repetition)for(int control=0;control<2;++control)for(int arm=0;arm<2;++arm) {
+  for(int repetition=first_repetition;repetition<=last_repetition;++repetition)for(int control=0;control<2;++control)for(int arm=0;arm<2;++arm) {
    const bool capture=(arm+(repetition%2+2)%2)%2;ReferenceTaylorError error;ReferenceTaylor value;
    QualificationClock clock;std::size_t calls=0;
    do{value=model.reference_taylor(T,volume,{1.0},{1.0},direction,1,false,capture?&error:nullptr);++calls;}while(repetition>0 && clock.seconds()<1.0);
