@@ -28,7 +28,6 @@ from epcsaft import (
     _core,
     regression,
 )
-from epcsaft.eos import solid_calorics
 from epcsaft.equilibrium import (
     Amounts, Free, Molalities, NeutralReference, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial, ReactionReference,
     ReferenceSourceBasis, Solid,
@@ -370,7 +369,6 @@ _B = -(_DH - HALITE_T * _DCP) / R
 _HALITE_LOWER, _HALITE_UPPER = _DISSOLUTION["valid_K"]
 HALITE_LAW = ReactionLogPolynomial(HALITE_LN_K - _B / HALITE_T, _B, _DCP / R, 0.0, HALITE_T,
                                    _HALITE_LOWER, _HALITE_UPPER, _DISSOLUTION["source_basis"])
-HALITE_CALORICS = solid_calorics(_HALITE["intervals"], _HALITE["standard_pressure_Pa"])
 HALITE_V_SOLID = _HALITE["molar_volume_m3_per_mol"]
 HALITE_PARAMETERS = (
     ("component/sodium-cation/dispersion_energy_over_k", ActiveParameter(ParameterFamily.DispersionEnergyOverK, (1,)), 230.0),
@@ -394,6 +392,12 @@ def held(shift: tuple[str, float] | Mapping[str, float] = ("", 0.0), active: tup
     return Mixture(held_parameters(shift), active_parameters=list(active), thermochemistry=thermochemistry)
 
 
+def halite_calorics() -> list[IdealInterval]:
+    from epcsaft.eos import solid_calorics
+
+    return solid_calorics(_HALITE["intervals"], _HALITE["standard_pressure_Pa"])
+
+
 def halite_water_record() -> ThermochemistryRecord:
     path = Path(__file__).resolve().parents[1] / "data/reference/mea-zero-inventory/ideal-calorics.json"
     record = json.loads(path.read_text())
@@ -411,7 +415,9 @@ def halite_in_water(molality: float, amount: Free | Pinned = Free(), temperature
     """One liquid beside halite, Na+ and Cl- at `molality` in 1 kg water; the solid reference pressure is HALITE_P."""
     halite = Solid(_HALITE["solid_id"], formula=_HALITE["formula"], correlation=correlation,
                    reference=ReactionReference(ReferenceSourceBasis.CommonMolalityInfiniteDilution, HALITE_P),
-                   molar_volume_m3_per_mol=HALITE_V_SOLID, amount=amount, calorics=calorics)
+                   molar_volume_m3_per_mol=HALITE_V_SOLID, amount=amount)
+    if calorics:
+        halite.calorics = calorics
     return Problem(T=temperature, P=pressure, phases=[Phase("L", kind="liquid")], solids=[halite],
                    feed=Molalities({"sodium-cation": molality, "chloride-anion": molality}, solvent=("water",),
                                    solvent_mass_kg=1.0),

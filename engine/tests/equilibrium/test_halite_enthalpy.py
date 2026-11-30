@@ -19,11 +19,12 @@ from tests.equilibrium.test_asl_equilibrium_record import (
     H_MATRIX, H_Q0, OPTIONS, callback_row, check_equilibrium_row, fgh, halite_problem, native,
 )
 from tests.native_inputs import (
-    HALITE_CALORICS, HALITE_LAW, HALITE_P as P, HALITE_PARAMETERS, HALITE_T as T, WATER_MOLAR_MASS,
-    halite_in_water, halite_water_record, held, same,
+    HALITE_LAW, HALITE_P as P, HALITE_PARAMETERS, HALITE_T as T, WATER_MOLAR_MASS,
+    halite_calorics, halite_in_water, halite_water_record, held, same,
 )
 from tests.packets import parameters_json
 
+HALITE_CALORICS = halite_calorics()
 Kind, Status = eq.SolvedStateObservableKind, eq.SolvedStateActionStatus
 H, SI, SOLID = [eq.SolvedStateObservable(kind) for kind in (Kind.SystemEnthalpy, Kind.SolidSaturationIndex, Kind.SolidAmount)]
 SALT = eq.SolvedStateActionDirection(0.0, 0.0, [0.0, 1.0, 1.0], [])
