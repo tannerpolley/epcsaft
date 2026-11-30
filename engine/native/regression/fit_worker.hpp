@@ -71,6 +71,17 @@ FIELDS(MeasuredInput, a, b, c, d, e, f)
 FIELDS(MeasurementGroup, a, b, c, d)
 FIELDS(MeasurementUncertainty, a, b, c, d)
 FIELDS(MeasurementChart, a, b, c, d, e, f, g, h, i, j, k)
+FIELDS(CoordinateSet, coordinates)
+FIELDS(FitControls, options, iterations, seconds, workers)
+FIELDS(CheckGroup, name, rows, metric, maximum, mean, baseline, report_only)
+FIELDS(FitRequest, parameters, thermochemistry, coordinates, observations, weights, controls, holds, checks, baseline,
+    singular_vectors, minimax, uncertainty, start, groups)
+FIELDS(MinimaxRequest, targets, scales, q, tolerance, distance, margin)
+FIELDS(TrialFailure, trial, observation, optimizer, status, message, jacobian, actions, first, value, convergence)
+FIELDS(RefitStart, status, termination, message, usable, cost, seconds, projected_gradient, rank, iterations,
+    residual_evaluations, jacobian_evaluations, optimizer, physical, lower, upper, failure, stability)
+FIELDS(PredictionUncertainty, outcome, message, value, variance, status, sandwich_variance)
+FIELDS(BootstrapRecord, index, process, outcome, message, multiplicities, starts, selected, predictions)
 // Observation validation refuses discovery and spinodal conditions, so these are not sent.
 auto fields(equilibrium::EquilibriumProblem& item) {
     auto& [origin, a, b, c, d, prescribed, e, f, g, h, discovery, j, k, volume_m3, internal_energy_j, spinodal, l, m, loading, n, o, solids] = item;
@@ -211,11 +222,15 @@ template <class... T> void put(Channel fd, T... values) {
     std::memcpy(message.data(), &size, sizeof size);
     transfer(fd, message.data(), message.size(), true);
 }
-template <class... T> void get(Channel fd, T&... values) {
+std::string read_message(Channel fd) {
     std::size_t size = 0;
     transfer(fd, reinterpret_cast<char*>(&size), sizeof size, false);
     std::string message(size, '\0');
     transfer(fd, message.data(), size, false);
+    return message;
+}
+template <class... T> void get(Channel fd, T&... values) {
+    auto message = read_message(fd);
     Wire{message, false}(values...);
 }
 
@@ -232,6 +247,20 @@ struct Workers final {
         for (const int fd : sockets) close(fd);
         for (const pid_t process : processes)
             while (waitpid(process, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+    std::string exit_state() {
+        const auto pid = processes.back();
+        int status = 0;
+        pid_t waited;
+        do { waited = waitpid(pid, &status, WNOHANG); } while (waited < 0 && errno == EINTR);
+        if (waited == 0) {
+            kill(pid, SIGKILL);
+            do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+        }
+        processes.pop_back();
+        if (waited != pid) return "exit status unavailable";
+        if (WIFEXITED(status)) return "exit " + std::to_string(WEXITSTATUS(status));
+        return "signal " + std::to_string(WTERMSIG(status));
     }
     // One worker: its socket end as fd 0, the extension/native images as fd 3/4 and the standard streams. Its own
     // process group keeps terminal signals away: the fit, not its workers, answers an interrupt.
@@ -305,4 +334,9 @@ struct Workers final {
     }
 };
 unsigned processors() { return std::max(1u, std::thread::hardware_concurrency()); }
+unsigned long process_id() { return static_cast<unsigned long>(getpid()); }
+bool reply_ready(Channel fd) {
+    pollfd ready{fd, POLLIN, 0};
+    return poll(&ready, 1, 0) > 0;
+}
 #endif

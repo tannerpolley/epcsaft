@@ -134,6 +134,7 @@ regression_sources = files(
   'native/regression/coordinates.cpp',
   'native/regression/observations.cpp',
   'native/regression/fit.cpp',
+  'native/regression/bootstrap.cpp',
   'native/regression/minimax.cpp',
 )
 
@@ -339,6 +340,7 @@ regression_checks = executable(
         'tests/native/regression_f1_j1_checks.cpp',
         'tests/native/regression_j2_inventory_checks.cpp',
         'tests/native/regression_reaction_checks.cpp',
+        'tests/native/regression_bootstrap_checks.cpp',
         'tests/native/regression_measurement_checks.cpp',
         'tests/native/regression_stability_checks.cpp',
         'tests/native/regression_capped_addition_checks.cpp'),

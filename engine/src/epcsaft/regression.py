@@ -21,6 +21,7 @@ from ._core import (
     CoordinateTarget, Coordinate, CoordinateSet, FitControls, FitCovariance, FitResult, Observation, PredictionUncertainty, ObservationKind,
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
     MeasuredInputKind, MeasuredInput, MeasurementGroup, MeasurementUncertainty, InputReconciliation,
+    BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
 )
 from .eos import Mixture, Pure, ThermochemistryRecord, _branch
 from .equilibrium import StabilityOptions, Amounts, Discover, Free, Phase, Pinned, Problem
@@ -71,7 +72,8 @@ __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "Observ
            "predict", "log_linear", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
-           "measured_input", "measurement_group", "saturation_pressure_observation")
+           "measured_input", "measurement_group", "saturation_pressure_observation", "BootstrapRecord", "BootstrapResult",
+           "RefitRange", "RefitStart", "RefitStatistics", "bootstrap_multiplicities", "summarize_bootstrap")
 
 
 def measured_input(parameters: Parameters, kind: str, *, sigma: float, bounds: tuple[float, float],
@@ -890,7 +892,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, singular_vectors: bool | None = None,
         minimax: MinimaxRequest | None = None, uncertainty: MeasurementUncertainty | None = None,
-        prediction_rows: Sequence[Observation] | None = None) -> FitResult: ...
+        prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None) -> FitResult: ...
 
 
 @overload
@@ -901,7 +903,17 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         starts: Sequence[Sequence[float]], shared_iterations: int | None = None,
         shared_seconds: float | None = None, minimax: MinimaxRequest | None = None,
         uncertainty: MeasurementUncertainty | None = None,
-        prediction_rows: Sequence[Observation] | None = None) -> list[FitResult]: ...
+        prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None) -> list[FitResult]: ...
+
+
+@overload
+def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        weights: Sequence[float] | None = None, controls: FitControls,
+        thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
+        checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None,
+        starts: Sequence[Sequence[float]] | None = None, groups: Sequence[int],
+        bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]],
+        prediction_rows: Sequence[Observation] | None = None) -> BootstrapResult: ...
 
 
 def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
@@ -911,7 +923,9 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         starts: Sequence[Sequence[float]] | None = None, shared_iterations: int | None = None,
         shared_seconds: float | None = None, minimax: MinimaxRequest | None = None,
         uncertainty: MeasurementUncertainty | None = None,
-        prediction_rows: Sequence[Observation] | None = None) -> FitResult | list[FitResult]:
+        prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None,
+        bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None,
+) -> FitResult | list[FitResult] | BootstrapResult:
     """Fit physical parameters with native least squares or declared guarded minimax.
 
     Parameters
@@ -953,6 +967,16 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
     prediction_rows : sequence of Observation, optional
         Fixed-input predictions at the fitted point, with local parameter
         variance when available. Targets, residual forms and scales are ignored.
+    groups : sequence of int, optional
+        One experimental-unit label per observation, required for the group
+        sandwich and the bootstrap. Zero-weight and stability rows do not
+        enter the resampling population. Draw columns follow sorted labels.
+    bootstrap : tuple, optional
+        A fitted base result from these inputs, the multiplicity table, and
+        central range levels. Use ``bootstrap_multiplicities`` to draw a table.
+        Each supplied start gets the full controls budget. With no supplied
+        starts, every draw begins at the fitted base point. Observable ranges
+        propagate parameter variation at fixed inputs.
 
     Returns
     -------
@@ -979,11 +1003,14 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
     """
     if controls is None:
         raise ParameterError("fit requires controls: the iteration and time budgets are scientific inputs (ALG-FIT)")
+    if bootstrap is not None and (shared_iterations is not None or shared_seconds is not None):
+        raise ParameterError("bootstrap starts use the individual fit controls")
     return logged(
         _core.fit,
         parameters._native, thermochemistry, list(coordinates), list(observations), list(weights or ()), controls,
         list(holds or ()), list(checks or ()), None if baseline is None else baseline._native, bool(singular_vectors),
-        None if starts is None else [list(start) for start in starts], shared_iterations, shared_seconds, minimax, uncertainty, () if prediction_rows is None else prediction_rows)
+        None if starts is None else [list(start) for start in starts], shared_iterations, shared_seconds, minimax, uncertainty,
+        () if prediction_rows is None else prediction_rows, () if groups is None else groups, bootstrap)
 
 
 def fitted_parameters(start: Parameters, result: FitResult) -> Parameters:

@@ -104,6 +104,13 @@ struct Workers final {
         for (auto fd : sockets) CloseHandle(fd.pipe);
         for (auto& process : processes) WaitForSingleObject(process.handle, INFINITE);
     }
+    std::string exit_state() {
+        const auto process = processes.back().handle;
+        if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT) TerminateProcess(process, 1);
+        WaitForSingleObject(process, INFINITE);
+        DWORD status = 0;
+        return GetExitCodeProcess(process, &status) ? "exit " + std::to_string(status) : "exit status unavailable";
+    }
     void start() {
         if (!job.handle) {
             job = Handle(CreateJobObjectW(nullptr, nullptr));
@@ -173,3 +180,9 @@ struct Workers final {
     }
 };
 unsigned long processors() { return std::max(1ul, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)); }
+unsigned long process_id() { return GetCurrentProcessId(); }
+bool reply_ready(Channel fd) {
+    DWORD bytes = 0;
+    return !PeekNamedPipe(fd.pipe, nullptr, 0, nullptr, &bytes, nullptr) || bytes > 0
+        || WaitForSingleObject(fd.process, 0) == WAIT_OBJECT_0;
+}

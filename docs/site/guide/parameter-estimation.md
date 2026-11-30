@@ -91,10 +91,27 @@ optional variance. A rank-deficient fit, an empty covariance, or a missing
 common variance factor leaves the variance absent. The native property or
 derivative status carries its own cause, and a usable point value can survive
 a refusal. Rows use the fitted chart and solver options. A scalar reaction
-constant admits only coefficient A. The prediction targets,
-residual forms and scales have no effect on fitting or reporting. Future
-measurement scatter and interval coverage factors require a separate error
-model for the intended prediction.
+constant admits only coefficient A. The prediction targets, residual forms and scales have no effect on fitting or
+reporting.
+
+## Group resampling
+
+Pass `groups` to `fit` to obtain the local Gauss–Newton group sandwich and its
+fixed-input prediction variances wherever model covariance is available. Give
+each observation its experimental-unit label. To refit a retained table of group
+multiplicities, also pass `bootstrap=(base, multiplicities, levels)`, where
+`base` is the fit result for the same declarations. Columns follow the sorted
+labels of positive-weight data groups. `bootstrap_multiplicities(G, B, seed)`
+creates B draws. The result keeps all starts and draws, including those without
+usable estimates. Use `summarize_bootstrap` with the retained records to
+recompute the reduction over chunks of the same study.
+
+Compare the local standard errors, empirical refit range and outer range in
+[ALG-FIT](../theory/algorithms.md#group-sandwich-and-bootstrap-refits). Fixed-input
+observable ranges propagate changes in fitted parameters. A sampling
+interpretation requires exchangeable experimental groups, adequate group
+count and a regular estimator. Future measurement scatter needs a separate
+error model.
 
 ## Minimax and measurement reconciliation
 

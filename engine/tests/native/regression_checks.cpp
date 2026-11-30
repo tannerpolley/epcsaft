@@ -2,6 +2,12 @@
 
 // The case registry. Each case function is defined in one regression_*_checks.cpp unit.
 namespace regression_checks {
+void check_bootstrap_location();
+void check_bootstrap_weighted_fit();
+void check_bootstrap_starts();
+void check_bootstrap_ranges();
+void check_bootstrap_undecided();
+void check_bootstrap_draws();
 void check_addition_endpoint_admission();
 void check_addition_endpoint_cache();
 void check_supplied_trial_model();
@@ -64,6 +70,12 @@ void check_held_species_observations();
 int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
+        {{"native.regression.bootstrap-location", "bootstrap-location"}, check_bootstrap_location, "R2"},
+        {{"native.regression.bootstrap-weighted-fit", "bootstrap-weighted-fit"}, check_bootstrap_weighted_fit, "R2"},
+        {{"native.regression.bootstrap-starts", "bootstrap-starts"}, check_bootstrap_starts, "R2"},
+        {{"native.regression.bootstrap-ranges", "bootstrap-ranges"}, check_bootstrap_ranges, "R2"},
+        {{"native.regression.bootstrap-undecided", "bootstrap-undecided"}, check_bootstrap_undecided, "R2"},
+        {{"native.regression.bootstrap-draws", "bootstrap-draws"}, check_bootstrap_draws, "R2"},
         {{"native.regression.held-species-observations", "held-species-observations"}, check_held_species_observations},
         {{"native.regression.mdea-stability-acceptance", "mdea-stability-acceptance"}, check_mdea_stability_acceptance, "mdea-stability-acceptance"},
         {{"native.regression.equilibrium-estimate-admission", "equilibrium-estimate-admission"}, check_equilibrium_estimate_admission},
