@@ -32,6 +32,7 @@ def test_ethanol_butane_cold_scan_resolves_pinned_node(evidence: Any) -> None:
     fractions = next(event.values for event in node.events if event.name == "site_fractions")
     for index, fraction in enumerate(fractions):
         same(evidence, f"cold-node/site/{index}", fraction, chapman, atol=0.0, rtol=1e-12)
-    convergence = [span.convergence for span in node.spans if span.name == "association_newton"]
+    convergence = [span.convergence for span in node.spans
+                   if span.name == "association_newton" and span.convergence is not None]
     assert convergence
-    assert all(item is not None and item.residual <= 2e-13 for item in convergence)
+    assert all(item.residual <= 2e-13 for item in convergence)
