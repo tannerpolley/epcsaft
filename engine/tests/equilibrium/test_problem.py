@@ -32,6 +32,7 @@ def problem(feed: Amounts, **phase: object) -> Problem:
 
 
 def test_unknown_species_and_amount_status_are_rejected_by_name() -> None:
+    assert False, "CI probe #351: pytest assertion"
     model = mixture()
     with pytest.raises(ParameterError, match="unknown species methnae"):
         problem(Amounts({"methnae": 1.0}))._native(model)
