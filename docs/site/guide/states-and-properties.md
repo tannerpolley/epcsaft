@@ -48,9 +48,19 @@ also includes composition response and is a different observable.
 The Engine reads polynomial, Shomate, NASA7, NASA9 and DIPPR107 ideal thermal
 forms through declared intervals and reference constants. A
 `ThermochemistryRecord` follows the EOS component order and supplies its
-pressure standard. `ThermochemistryPacket` reads the supported NASA9 packet
-and selects named species into that order. The native reader converts the
-source gas constant to the Engine convention.
+pressure standard. `ThermochemistryPacket` reads NASA9 and centred-polynomial
+packets and selects named species into that order. Native preparation converts
+NASA9 coefficients from the source gas constant to the Engine convention.
+
+The [parameter index](https://github.com/tannerpolley/epcsaft/blob/main/data/docs/parameter-index.md#ideal-gas-thermal-records)
+lists NASA Glenn's 17 gases and the Zhang, Que and Chen MEA heat-capacity cubic.
+The MEA packet uses 283 < T < 1000 K and declares zero enthalpy and entropy at
+298.15 K and 1 bar for sensible-property balances with conserved MEA. The
+Engine fixture (`engine/tests/native_inputs.py`), MEA-Absorption-Column
+(`reactive_bundle.py`) and Amine-Thermodynamics define their own MEA references.
+Reaction enthalpy requires a formation basis. The published MDEA correlation
+requires a sum of Planck–Einstein terms. Burcat's piperazine record is cited
+for reference because its licence restricts redistribution for commercial use.
 
 Keep source interval endpoints and anchors. Gaps and ambiguous overlaps are
 refused; a piecewise endpoint with an available value need not have an

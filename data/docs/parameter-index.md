@@ -36,13 +36,15 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `khudaida-2026-figure-2-electrolyte-lle` | 7 | 5, 6, 7 | Khudaida 2026 Figure 2: water/ethanol/isobutanol/NaCl electrolyte LLE. |
 | `mea-co2-h2o-nine-species-estimation` | 5 | 2, 3, 4, 5 | CO2-MEA-water nine-species model under development; carries only reactions R4 and R5 and Born constants 0 (see engine/README.md, reaction sets). |
 | `mixed-chloride-water-observations` | 1 | 1 | Source observations and reference conversions for NaCl-MgCl2 and NaCl-CaCl2 water properties at 298.15 K; no model qualification or pointwise weights. |
-| `nasa-glenn-2002-hda-species` | 1 | 1 | NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar; thermochemistry, not PC-SAFT parameters. |
+| `nasa-glenn-2002-hda-species` | 1 | 1 | NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar. Superseded by `nasa-glenn-2002-ideal-gas/1`. |
+| `nasa-glenn-2002-ideal-gas` | 1 | 1 | NASA Glenn NASA9 ideal-gas records for 17 gases at 1 bar. |
 | `nasrifar-2010-mdea` | 1 | 1 | Nasrifar and Tafazzol 2010 molecular PC-SAFT: MDEA 3B and water 2B with neutral gases; no reactive or electrolyte calculation. |
 | `pahlavanzadeh-2013-mdea` | 1 | 1 | Pahlavanzadeh 2013 raw molecular MDEA/water association alternatives; Engine sigma-cubed differs from printed d-cubed; Figure 4 k_ij=0; no ideal chemistry. |
 | `robinson-covington-1968-kcl-cacl2-observations` | 1 | 1 | Robinson and Covington 1968 Table 1 KCl-CaCl2 isopiestic observations; starred measurements and pure-salt endpoints retained. |
 | `saad-padova-marcus-1980-nacl-kcl-cacl2-observations` | 1 | 1 | Observations, not parameters: isopiestic NaCl-KCl-CaCl2 osmotic coefficients at 298.15 K (Saad, Padova and Marcus 1980). |
 | `schick-2023-co2-thf` | 1 | 1 | Schick 2023 dry CO2-THF binary: published pure records and k_ij for full binary VLE replay of Table S10 (no water, salts or reactions). |
 | `yao-1992-licl-mgcl2-observations` | 1 | 1 | Yao 1992 Table 1 LiCl-MgCl2 isopiestic observations; printed typos and the illegible row remain flagged. |
+| `zhang-2011-mea-ideal-gas-cp` | 1 | 1 | Zhang 2011 Table 3 ideal-gas MEA heat capacity with a declared sensible-property zero. |
 | `zuber-2014-electrolyte-permittivity` | 1 | 1 | Zuber 2014 ion-specific dielectric suppression coefficients in water, methanol and ethanol. |
 
 ## Components
@@ -236,3 +238,32 @@ Current packet versions whose parameter files hold the component.
 | `water` | `ascani-2022-case-study-2-electrolyte-lle/3`, `dielectric-response-records/1`, `feos-gross-sadowski-2002/1`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-mixture-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `khudaida-2026-figure-2-electrolyte-lle/7`, `mea-co2-h2o-nine-species-estimation/5`, `nasrifar-2010-mdea/1` |
 | `water_2B` | `pahlavanzadeh-2013-mdea/1` |
 | `water_4C` | `pahlavanzadeh-2013-mdea/1` |
+
+## Ideal-gas thermal records
+
+Pass the packet's thermal JSON file to `ThermochemistryPacket`. A dash in the formation enthalpy column denotes a declared sensible-property reference.
+
+| species | packet | form | T (K) | p° (Pa) | ΔfH° at 298.15 K (kJ/mol) | source |
+|---|---|---|---|---|---|---|
+| `ammonia` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -45.940 | NASA/TP-2002-211556 Appendix D, NH3 gas record; tpis89; Gurvich,1989 pt1 p354 pt2 p219. Haar,1968. |
+| `benzene` | `nasa-glenn-2002-hda-species/1` | NASA9 | [200, 6000] | 100000 | 82.880 | NASA/TP-2002-211556 Appendix D, printed p. 100 (PDF p. 108), C6H6 gas record; g 8/00; TRC(10/86)w3200. Pliva,1982,1983,1984. Shimanouchi,1972. |
+| `benzene` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | 82.880 | NASA/TP-2002-211556 Appendix D, printed p. 100 (PDF p. 108), C6H6 gas record; g 8/00; TRC(10/86)w3200. Pliva,1982,1983,1984. Shimanouchi,1972. |
+| `butane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -125.790 | NASA/TP-2002-211556 Appendix D, C4H10,n-butane gas record; g12/00; Hf:TRC(10/85) w1350. Chen,1975. |
+| `carbon-dioxide` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 20000] | 100000 | -393.510 | NASA/TP-2002-211556 Appendix D, CO2 gas record; g 9/99; Gurvich,1991 pt1 p27 pt2 p24. |
+| `ethane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -83.852 | NASA/TP-2002-211556 Appendix D, C2H6 gas record; g 7/00; Ethane. Pamidimukkala,1982. |
+| `ethanol` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -234.950 | NASA/TP-2002-211556 Appendix D, C2H5OH gas record; g 8/88; Hf:TRC(6/87) w5030. Chao,1986. |
+| `hexane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -166.920 | NASA/TP-2002-211556 Appendix D, C6H14,n-hexane gas record; g 6/01; TRC(4/85) tuvw1440. |
+| `hydrogen` | `nasa-glenn-2002-hda-species/1` | NASA9 | [200, 20000] | 100000 | 0.000 | NASA/TP-2002-211556 Appendix D, printed p. 130 (PDF p. 138), H2 gas record; tpis78; Ref-Elm. Gurvich,1978 pt1 p103 pt2 p31. |
+| `hydrogen` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 20000] | 100000 | 0.000 | NASA/TP-2002-211556 Appendix D, printed p. 130 (PDF p. 138), H2 gas record; tpis78; Ref-Elm. Gurvich,1978 pt1 p103 pt2 p31. |
+| `isobutane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -134.990 | NASA/TP-2002-211556 Appendix D, C4H10,isobutane gas record; g 8/00; TRC(10/85) w1350. Chen,1975. |
+| `methane` | `nasa-glenn-2002-hda-species/1` | NASA9 | [200, 6000] | 100000 | -74.600 | NASA/TP-2002-211556 Appendix D, printed p. 83 (PDF p. 91), CH4 gas record; g 8/99; Gurvich,1991 pt1 p44 pt2 p36. |
+| `methane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -74.600 | NASA/TP-2002-211556 Appendix D, printed p. 83 (PDF p. 91), CH4 gas record; g 8/99; Gurvich,1991 pt1 p44 pt2 p36. |
+| `methanol` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -200.940 | NASA/TP-2002-211556 Appendix D, CH3OH gas record; g 7/00; Hf:TRC(6/87) w5030. Chen,1977. |
+| `monoethanolamine` | `zhang-2011-mea-ideal-gas-cp/1` | Polynomial | (283, 1000) | 100000 | — | Zhang, Que and Chen (2011), Table 3 (Aspen Databank) |
+| `nitrogen` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 20000] | 100000 | 0.000 | NASA/TP-2002-211556 Appendix D, N2 gas record; tpis78; Ref-Elm. Gurvich,1978 pt1 p280 pt2 p207. |
+| `oxygen` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 20000] | 100000 | 0.000 | NASA/TP-2002-211556 Appendix D, O2 gas record; tpis89; Ref-Elm. Gurvich,1989 pt1 p94 pt2 p9. |
+| `pentane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -146.760 | NASA/TP-2002-211556 Appendix D, C5H12,n-pentane gas record; n10/85; TRC(10/85) tuvw1350. |
+| `propane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -104.680 | NASA/TP-2002-211556 Appendix D, C3H8 gas record; g 2/00; Hf:TRC(10/85) w1350. Chao,1973. |
+| `toluene` | `nasa-glenn-2002-hda-species/1` | NASA9 | [200, 6000] | 100000 | 50.170 | NASA/TP-2002-211556 Appendix D, printed p. 101 (PDF p. 109), C7H8 gas record; g 1/93; Hf:TRC(4/98) w3510. Hitchcock,1975. Rudolph,1967. |
+| `toluene` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | 50.170 | NASA/TP-2002-211556 Appendix D, printed p. 101 (PDF p. 109), C7H8 gas record; g 1/93; Hf:TRC(4/98) w3510. Hitchcock,1975. Rudolph,1967. |
+| `water` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -241.826 | NASA/TP-2002-211556 Appendix D, H2O gas record; g 8/89; Hf:Cox,1989. Woolley,1987. TRC(10/88) tuv25. |

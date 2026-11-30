@@ -47,7 +47,9 @@ USES = {
     "schick-2023-co2-thf": "Schick 2023 dry CO2-THF binary: published pure records and k_ij for full binary VLE replay of Table S10 (no water, salts or reactions).",
     "saad-padova-marcus-1980-nacl-kcl-cacl2-observations": "Observations, not parameters: isopiestic NaCl-KCl-CaCl2 osmotic coefficients at 298.15 K (Saad, Padova and Marcus 1980).",
     "mixed-chloride-water-observations": "Source observations and reference conversions for NaCl-MgCl2 and NaCl-CaCl2 water properties at 298.15 K; no model qualification or pointwise weights.",
-    "nasa-glenn-2002-hda-species": "NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar; thermochemistry, not PC-SAFT parameters.",
+    "nasa-glenn-2002-hda-species": "NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar. Superseded by `nasa-glenn-2002-ideal-gas/1`.",
+    "nasa-glenn-2002-ideal-gas": "NASA Glenn NASA9 ideal-gas records for 17 gases at 1 bar.",
+    "zhang-2011-mea-ideal-gas-cp": "Zhang 2011 Table 3 ideal-gas MEA heat capacity with a declared sensible-property zero.",
     "zuber-2014-electrolyte-permittivity": "Zuber 2014 ion-specific dielectric suppression coefficients in water, methanol and ethanol.",
 }
 
@@ -77,12 +79,34 @@ print("components=[...])`. Sets that share components give different results; co
 print("observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intended use.\n")
 print("| packet | current | locked | intended use |\n|---|---|---|---|")
 holders: dict[str, list[str]] = defaultdict(list)
+thermal = []
 for packet_id in sorted(locked):
     versions = sorted(locked[packet_id], key=int)
     print(f"| `{packet_id}` | {versions[-1]} | {', '.join(versions)} | {USES[packet_id]} |")
-    for component in components(DATA / "packets" / packet_id / versions[-1]):
-        holders[component].append(f"`{packet_id}/{versions[-1]}`")
+    packet_ref = f"`{packet_id}/{versions[-1]}`"
+    packet = DATA / "packets" / packet_id / versions[-1]
+    for component in components(packet):
+        holders[component].append(packet_ref)
+    for filename, form in (("nasa9-records.json", "NASA9"), ("ideal-gas-cp-polynomial-records.json", "Polynomial")):
+        path = packet / "parameters" / filename
+        if not path.is_file():
+            continue
+        document = json.loads(path.read_text())
+        for species in document["species"]:
+            intervals = species.get("intervals", [species])
+            left, right = ("(", ")") if species.get("endpoint_inclusion") == "open" else ("[", "]")
+            temperature = f"{left}{intervals[0]['lower_K']:g}, {intervals[-1]['upper_K']:g}{right}"
+            pressure = f"{document['standard_pressure_Pa']:g}"
+            enthalpy = species.get("formation_enthalpy_298_15_J_per_mol")
+            formation = "—" if enthalpy is None else f"{enthalpy / 1000:.3f}"
+            source = "; ".join(species[key] for key in ("locator", "reference_date_code", "source_comment") if key in species)
+            thermal.append((f"`{species['species_id']}`", packet_ref, form, temperature, pressure, formation, source))
 print("\n## Components\n\nCurrent packet versions whose parameter files hold the component.\n")
 print("| component | packets |\n|---|---|")
 for component in sorted(holders):
     print(f"| `{component}` | {', '.join(holders[component])} |")
+print("\n## Ideal-gas thermal records\n")
+print("Pass the packet's thermal JSON file to `ThermochemistryPacket`. A dash in the formation enthalpy column denotes a declared sensible-property reference.\n")
+print("| species | packet | form | T (K) | p° (Pa) | ΔfH° at 298.15 K (kJ/mol) | source |\n|---|---|---|---|---|---|---|")
+for row in sorted(thermal):
+    print(f"| {' | '.join(row)} |")
