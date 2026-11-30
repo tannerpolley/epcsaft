@@ -3140,8 +3140,7 @@ and the correctly rounded `fma`, so the x87 precision control cannot change it (
 assumes round-to-nearest without flush-to-zero, like all double arithmetic): AMPL's
 ASL (`fpinit`, loaded by pynumero and ASL-hosted solvers) sets the x87 precision
 control to 53 bits, which reduced the former `long double` defect to double and
-cost the Lithium capacity-state action three digits. Saving and restoring
-the x87 control word instead would be x86- and glibc-specific. Each solved coefficient is
+cost the Lithium capacity-state action three digits. Each solved coefficient is
 re-evaluated; its normwise backward error
 eta_k = |R r_k| / (|A| |z_k| + |R b_k|) (infinity norms, Rigal–Gaches) must meet
 `EQUILIBRIUM_ACTION_BACKWARD_ERROR` (`linear_solve_residual`). This certifies
@@ -3324,14 +3323,18 @@ The existing diagnostic cache owns the solvent and selected pure-reference state
 Only explicit error requests and detailed endpoint capture run this calculation.
 
 The internal wider scalar is selected once in `engine/native/core/wider_scalar.hpp`.
-It is native `long double` on Linux. Windows uses Boost
-1.89 `cpp_bin_float_double_extended` with expression templates disabled, 64
-binary significand bits and its extended exponent range. Its `denorm_min()` is
+On x86 builds with GCC or Clang and an 80-bit `long double`, calculations that
+depend on its significand set the x87 precision field to 64 bits and restore the
+caller's control word when they finish. Builds without a native
+64-bit-significand `long double` use Boost 1.89 `cpp_bin_float_double_extended`
+with expression templates disabled, 64 binary significand bits and the extended
+exponent range. Its `denorm_min()` is
 the smallest normal value: the existing absolute underflow allowance uses that
 actual trait. Its representation and underflow behavior differ from x87, and
-its elementary functions are not promised correctly rounded. The Windows
-compensated product residual uses a binary temporary with 128 significand bits
-before one narrowing; Linux and ordinary double retain native `std::fma`.
+its elementary functions are not promised correctly rounded. For this Boost
+type, the compensated product residual uses a binary temporary with 128
+significand bits before one narrowing. The built-in floating-point types use
+`std::fma`.
 
 
 For a returned coefficient, wider result $x_w$ and absolute extraction/assembly

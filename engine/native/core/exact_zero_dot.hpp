@@ -1,5 +1,6 @@
 #pragma once
 #include "core/wider_scalar.hpp"
+#include "core/x87_precision.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,7 @@ inline bool exact_zero_dot(const std::vector<double>& left, const std::vector<do
         const int exponent = a_exponent + b_exponent - (std::fma(a, b, -0.5) < 0 ? 2 : 1);
         shift = std::max(shift, minimum_product_exponent - exponent);
     }
+    [[maybe_unused]] const ScopedX87Precision precision;
     // Wider exponent range also admits partial sums of finite products before cancellation.
     std::vector<WiderScalar> expansion;
     const auto add = [&](WiderScalar value) {

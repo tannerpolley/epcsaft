@@ -3,6 +3,7 @@
 #include "core/exact_zero_dot.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/trace.hpp"
+#include "core/x87_precision.hpp"
 
 #include <algorithm>
 #include <array>
@@ -157,6 +158,7 @@ void reference_errors(const HelmholtzModel& model, double temperature, const std
     const auto refuse = [&](std::string cause) { diagnostic.numerical_error = {NAN, NAN}; diagnostic.numerical_error_cause = std::move(cause); };
     try {
         if (!diagnostic.trace) return refuse("reference state unavailable");
+        [[maybe_unused]] const core::ScopedX87Precision precision;
         const auto& trace = *diagnostic.trace;
         diagnostic.numerical_error = {0.0, 0.0};
         std::array<WiderScalar, 2> replayed_sum{};
@@ -927,6 +929,7 @@ SolventActivity solvent_activity(const HelmholtzModel& model, double temperature
         result.status = PropertyActionStatus::DensityUnavailable; result.cause = "DensityUnavailable: mixture regularity"; return result;
     }
     // EqID: practical_osmotic_coefficient; extensive Helmholtz Euler identity at common pressure.
+    [[maybe_unused]] const core::ScopedX87Precision precision;
     WiderScalar chemical_difference = static_cast<WiderScalar>(state.residual_helmholtz) - pure.residual_helmholtz;
     chemical_difference += pressure / (GAS_CONSTANT_J_PER_MOL_K * temperature)
         * ((static_cast<WiderScalar>(pure.molar_density) - state.molar_density) / (state.molar_density * static_cast<WiderScalar>(pure.molar_density)));

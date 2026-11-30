@@ -6,6 +6,7 @@
 
 #include "core/numerical_policy.hpp"
 #include "core/physical_constants.hpp"
+#include "core/x87_precision.hpp"
 
 #include <IpIpoptApplication.hpp>
 
@@ -1684,6 +1685,7 @@ EquilibriumResult refine_selected_endpoint(const CompiledSystem& compiled, Equil
         diagnostic.reason = "extra precision unavailable"; return association_result(std::move(result), observations);
     }
     if (core::CalculationWork::stop_at("wide correction")) return association_result(std::move(result), observations);
+    [[maybe_unused]] const core::ScopedX87Precision precision;
     scope.probe("mixture_precision_activate", {*result.temperature, *result.pressure, radius});
     auto refined = result;
     refined.message.clear();

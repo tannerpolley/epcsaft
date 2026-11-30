@@ -2,6 +2,7 @@
 
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
+#include "core/x87_precision.hpp"
 #include "contributions/association.hpp"
 #include "contributions/born.hpp"
 #include "contributions/electrolyte.hpp"
@@ -2209,6 +2210,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
             result.volume[k] = prepared->path[k][1] * std::pow(norm, int(k));
         }
     } else {
+        [[maybe_unused]] const core::ScopedX87Precision precision;
         auto& tape = infinite_dilution ? *reference_tape : *tape_;
         tape.site_values = central.site_fractions;
         const std::size_t insertion_degree = order + 1, degree = 2 * order + 1;
