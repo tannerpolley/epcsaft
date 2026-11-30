@@ -61,6 +61,7 @@ from .eos import (  # noqa: E402
     ThermochemistryRecord,
     ThermochemistryStatus,
 )
+from .packet_lookup import find_packets, installed_packet_root  # noqa: E402
 from .parameters import DomainWarning, OutsideDomain, ParameterError, Parameters  # noqa: E402
 from .reference import Activity, Reference, SolventActivity  # noqa: E402
 from ._log import log as _log  # noqa: E402
@@ -74,11 +75,6 @@ Convergence = _core.Convergence
 ConvergenceError = _core.ConvergenceError
 tolerances = _core.tolerances
 DeclarationError = _core.DeclarationError
-
-
-def installed_packet_root() -> Path:
-    """Return the package's packet directory, which may be absent on source installs."""
-    return Path(__file__).resolve().parent / "data" / "packets"
 
 
 def trace(diagnostics: bool | None = None, ipopt_log: str | None = None, ipopt_print_level: int | None = None) -> _core.Capture:
@@ -199,6 +195,7 @@ __all__ = (
     "ThermochemistryStatus",
     "ReactionThermochemistry",
     "reaction_thermochemistry_density",
+    "find_packets",
     "installed_packet_root",
     "provenance",
     "tolerances",

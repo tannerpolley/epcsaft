@@ -103,6 +103,27 @@ Traceback (most recent call last):
 epcsaft._core.ParameterError: feos-gross-sadowski-2001/1 has no component propan; see components[].component_id in data/packets/feos-gross-sadowski-2001/1/parameters/parameters.json
 ```
 
+Use `epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-N")` to list
+the installed water parameterizations. For a checkout or extracted source
+release, call `epcsaft.find_packets("water", root="data/packets")`.
+Search by exact name, synonym, formula, CAS number or whole InChIKey.
+Names ignore case and whitespace. Formulas preserve element-symbol case and
+ionic charge, so `Ca2+` and `Ca+2` find calcium ions. Search individual ions
+for an electrolyte.
+
+Each row gives the packet version, component ID, source citations and
+intended use. `loadable` reports whether that component alone passes
+`Parameters.from_packets`, and `load_refusal` gives the loader's message for
+a historical document it cannot admit. A successful trial establishes
+single-component admission. Review the packet's description and fit domain
+before selecting a mixture. Pass the chosen version and component IDs
+explicitly to `Parameters.from_packets`.
+
+A result with no matches is empty, and its `message` may suggest close
+identifiers. With a packet root that lacks the adjacent `packet-index.json`,
+only identifiers carried in those packets are searchable. Pass an explicit
+root when the installation contains no bundled packets.
+
 For other packets, download the [matching source release](https://github.com/tannerpolley/epcsaft/releases)
 and pass its `data/packets` directory to `Parameters.from_packets`. The
 [NaCl quickstart](../quickstart.md#aqueous-nacl-activity) extracts one packet
