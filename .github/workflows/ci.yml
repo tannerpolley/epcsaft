@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-pr-merge-gates-${{ github.ref }}
+  group: ci-linux-route-confirmation-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -42,7 +42,8 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          git diff --name-only --no-renames "$BASE...HEAD" > "$RUNNER_TEMP/changed"
+          git diff --name-only --no-renames HEAD^ HEAD > "$RUNNER_TEMP/changed"
+          cat "$RUNNER_TEMP/changed"
           prose='^((docs/(agents|scientific|site)|engine/docs)/.+\.(md|rst)|(AGENTS|CODING_STANDARDS|GLOSSARY|README|CHANGELOG|CONTRIBUTING)\.md|(data|downstream|engine)/AGENTS\.md|(downstream|engine)/README\.md)$'
           if ! grep -Eqv "$prose" "$RUNNER_TEMP/changed"; then exit 0; fi
           echo 'engine=true' >> "$GITHUB_OUTPUT"
