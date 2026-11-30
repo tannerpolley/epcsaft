@@ -1216,6 +1216,56 @@ static std::string state_coordinates(double temperature, double density) {
     return out.str();
 }
 
+static void phase_hessian_forward(detail::HelmholtzTape& tape, std::vector<double>& hessian,
+    std::size_t size, const std::vector<std::size_t>& coordinates, const std::vector<double>& point,
+    const std::vector<double>& weights, const Eigen::MatrixXd& site_sensitivity,
+    std::vector<double>& work, SweepCounters& counters) {
+    const auto width = coordinates.size(), directions = width * (width + 1) / 2;
+    const auto sites = static_cast<std::size_t>(site_sensitivity.rows()), regular = point.size() - sites;
+    work.assign(point.size() * directions, 0.0);
+    // Affine directions in the occupied chart, extended by the implicit site tangent.
+    const auto seed = [&](std::size_t direction, std::size_t column) {
+        const auto coordinate = coordinates[column];
+        const double scale = coordinate == 1 ? point[1] : 1.0;
+        work[coordinate * directions + direction] = scale;
+        for (std::size_t s = 0; s < sites; ++s)
+            work[(regular + s) * directions + direction] += site_sensitivity(s, column) * scale;
+    };
+    for (std::size_t i = 0; i < width; ++i) seed(i, i);
+    std::size_t direction = width;
+    for (std::size_t i = 0; i < width; ++i) for (std::size_t j = 0; j < i; ++j) {
+        seed(direction, i);
+        seed(direction, j);
+        ++direction;
+    }
+    tape.function.Forward(1, directions, work);
+    ++counters.forward;
+    std::fill(work.begin(), work.end(), 0.0);
+    const auto second = tape.function.Forward(2, directions, work);
+    ++counters.forward;
+    // The site adjoint accounts for the second derivative of the eliminated site fractions.
+    const auto coefficient = [&](std::size_t k) {
+        double value = second[k];
+        for (std::size_t s = 0; s < sites; ++s)
+            value += weights[1 + s] * second[(1 + s) * directions + k];
+        return value;
+    };
+    std::vector<double> diagonal(width);
+    for (std::size_t i = 0; i < width; ++i) {
+        const auto coordinate = coordinates[i];
+        const double scale = coordinate == 1 ? point[1] : 1.0;
+        diagonal[i] = coefficient(i);
+        hessian[coordinate * size + coordinate] = 2.0 * diagonal[i] / (scale * scale);
+    }
+    direction = width;
+    for (std::size_t i = 0; i < width; ++i) for (std::size_t j = 0; j < i; ++j) {
+        const auto row = coordinates[i], column = coordinates[j];
+        const double scale = column == 1 ? point[1] : 1.0;
+        hessian[row * size + column] = hessian[column * size + row] =
+            (coefficient(direction++) - diagonal[i] - diagonal[j]) / scale;
+    }
+}
+
 HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     double temperature,
     double volume,
@@ -1236,9 +1286,10 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     const bool gradient = order == DerivativeOrder::Gradient || order == DerivativeOrder::FixedParameterGradient;
     const bool fixed_state = order == DerivativeOrder::FixedParameterStateHessian;
     const bool fixed_parameters = phase || fixed_state || order == DerivativeOrder::FixedParameterHessian || order == DerivativeOrder::FixedParameterGradient;
-    isothermal_hessian = isothermal_hessian && !blocks && (order == DerivativeOrder::IsothermalPhaseHessian || order == DerivativeOrder::IsothermalPhaseGradient)
-        && components == 2 && active_.empty() && !parameters_.ideal_gas
-        && parameters_.dipole_moment_debye.empty() && parameters_.quadrupole_moment_debye_angstrom.empty()
+    const bool declared_phase = isothermal_hessian && !blocks && active_.empty() && !parameters_.ideal_gas
+        && (order == DerivativeOrder::IsothermalPhaseHessian || order == DerivativeOrder::IsothermalPhaseGradient)
+        && parameters_.dipole_moment_debye.empty() && parameters_.quadrupole_moment_debye_angstrom.empty();
+    isothermal_hessian = declared_phase && components == 2
         && (parameters_.site_component.size() == 2 || parameters_.site_component.size() == 4)
         && std::all_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int z) { return z == 0; })
         && std::all_of(amounts.begin(), amounts.end(), [](double n) { return n > 0.0; });
@@ -1293,6 +1344,12 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     const bool reuse = completed && !scope.on() && !completed->complete_hessian
         && completed->site_fractions.size() == sites.size()
         && (sites.empty() || std::memcmp(completed->site_fractions.data(), sites.data(), sites.size() * sizeof(double)) == 0);
+    const bool forward_hessian = declared_phase && !isothermal_hessian && !reuse && !scope.on()
+        && parameters_.electrolyte_form.is(ElectrolyteForm::DebyeHuckelBorn)
+        && parameters_.permittivity_form.is(PermittivityForm::IonSuppression) && [&] {
+            const auto occupied = std::count_if(amounts.begin(), amounts.end(), [](double n) { return n > 0.0; });
+            return occupied == 3 || occupied == 5;
+        }();
     if (reuse) result.value = completed->value;
     else {
         if (ensure_tape(point, sites, signature, {}, 0.0, true)) scope.probe("recording", 1.0);
@@ -1335,7 +1392,7 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     auto& site_sensitivity = scratch.sensitivity;
     site_sensitivity.resize(sites_count, width);
     result.gradient.assign(result_size, 0.0);
-    if (gradient || phase_gradient || sites_count != 0) {
+    if (gradient || phase_gradient || sites_count != 0 || forward_hessian) {
         const auto raw_gradient = tape_->function.Reverse(1, weights);
         ++counters_.reverse;
         bool have_site_sensitivity = false;
@@ -1447,7 +1504,7 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
         result.gradient_floor = (diagonal.asDiagonal() * site_sensitivity).cwiseAbs().colwise().sum().maxCoeff() * site_residual;
     }
     if (retain_site_sensitivity) result.site_sensitivity = site_sensitivity;
-    const auto complete = [order, isothermal_hessian, blocks, site_residual](
+    const auto complete = [order, isothermal_hessian, forward_hessian, blocks, site_residual](
         const HelmholtzModel& model, HelmholtzDerivatives& out, bool defer, const auto& coordinates, const auto& point, const auto& weights,
         const auto& site_sensitivity, const AssociationJacobian* factorization, const AssociationAction* action) {
         const auto& sites = out.site_fractions;
@@ -1457,6 +1514,10 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
         if (isothermal_hessian) {
             if (out.hessian.empty())
                 out.hessian = model.isothermal(point[0], point[1], {point.begin() + 2, point.begin() + point_size}, &sites, factorization, nullptr, action).hessian;
+        } else if (forward_hessian && !scope.on()) {
+            out.hessian.assign(size * size, 0.0);
+            phase_hessian_forward(*model.tape_, out.hessian, size, coordinates, point, weights, site_sensitivity,
+                model.evaluation_->direction, model.counters_);
         } else {
             out.hessian.assign(size * size, 0.0);
             auto& direction = model.evaluation_->direction;
