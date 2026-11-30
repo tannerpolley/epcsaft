@@ -15,8 +15,11 @@ Examples
 0.0
 """
 
+from typing import Any, cast
+
 from .. import _core
 from .problem import (
+    _index,
     _Model,
     Amounts,
     asl_record,
@@ -107,6 +110,51 @@ def equilibrium_numerical_estimates(model: _Model | IdealMoleFraction, result: E
     return _core.equilibrium_numerical_estimates(model._model, result)
 
 
+def derivative(
+    model: _Model, result: EquilibriumResult,
+    of: str | tuple[str, str | int] | tuple[str, str | int, str | int] | SolvedStateObservable,
+    wrt: str | tuple[str, str | int] | SolvedStateActionDirection, *, compiled: _core.CompiledSystem | None = None,
+) -> SolvedStateActionResult:
+    """Read one exact first action using native observable and direction names.
+
+    Observable tuples add a phase name or ordinal and optionally a component
+    id or index. Solid observables take a solid ordinal. Direction tuples
+    select a feed component or active parameter index. A native observable
+    or direction can be passed directly. Named directions use unit increments.
+    By default, compile the declaration recorded by the solve.
+    """
+    if not result._belongs_to(native := model._model):
+        raise ValueError("equilibrium result belongs to a different model")
+    declaration = result.declaration
+    if compiled is None:
+        if declaration is None:
+            raise ValueError(f"equilibrium result has no recorded declaration: {result.message}")
+        compiled = compile_problem(model, declaration)
+    if not isinstance(of, SolvedStateObservable):
+        kind_name, *indices = (of,) if isinstance(of, str) else of
+        kind = getattr(_core.SolvedStateObservableKind, kind_name)
+        phase, component = indices + [0] * (2 - len(indices))
+        if isinstance(phase, str) and not kind_name.startswith("Solid"):
+            # Without a declaration, native admission refuses the state before using the phase ordinal.
+            phase = [spec.name for spec in declaration.phases].index(phase) if declaration is not None else 0
+        component = _index(model.component_ids, component) if isinstance(component, str) else component
+        of = SolvedStateObservable(kind, cast(int, phase), component)
+    if not isinstance(wrt, SolvedStateActionDirection):
+        feed, active = [0.0] * len(model.component_ids), [0.0] * len(native.active_parameter_values)
+        fields = dict(temperature_k=0.0, pressure_pa=0.0, feed_amounts_mol=feed, active_parameters=active)
+        if isinstance(wrt, str):
+            fields[wrt] = 1.0
+        else:
+            name, index = wrt
+            if name == "feed_amounts_mol" and isinstance(index, str):
+                index = _index(model.component_ids, index)
+            if not isinstance(index, int) or index < 0 or not isinstance(vector := fields[name], list):
+                raise ValueError(f"invalid {name} index {index!r}")
+            vector[index] = 1.0
+        wrt = SolvedStateActionDirection(**cast(dict[str, Any], fields))
+    return solved_state_first_actions(compiled, result, [of], [wrt])[0].results[0]
+
+
 __all__ = (
     "Quantity", "ComparisonMode", "NumericalEstimate", "ComparisonEligibility", "EquilibriumComparison",
     "EquilibriumNumericalEstimates", "compare_equilibrium_quantity", "equilibrium_numerical_estimates", "project_numerical_estimate",
@@ -177,4 +225,5 @@ __all__ = (
     "solved_state_actions",
     "solved_state_difference",
     "solved_state_first_actions",
+    "derivative",
 )

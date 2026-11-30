@@ -1,12 +1,28 @@
 # Solved-state derivatives
 
-Differentiate a named observable on a solved, regular branch. Compile the
-problem once, obtain an available central solution for that same declaration,
-then supply physical directions. The
+Differentiate a named observable on a solved, regular branch. The
 [water/isobutanol action notebook](../examples/water-isobutanol-solved-state-actions.ipynb)
 shows exact first and mixed actions and an independent finite-difference
 verification. The [action algorithm](../theory/algorithms.md#alg-actions)
 defines the implicit chains and availability conditions.
+
+## Take one derivative
+
+Pass the fluid model that solved the equilibrium and the returned state.
+For propane saturation, the action below is the saturation-pressure
+derivative in Pa/K.
+
+```python
+action = eq.derivative(propane, saturation, "Pressure", "temperature_k")
+```
+
+Use native observable names, with phase and component selectors for
+quantities such as `("PhaseMoleFraction", "V", "methane")`. A direction
+such as `("feed_amounts_mol", "methane")` changes one feed component by
+one mol. Use `compiled=` to reuse a compiled problem. By default the call
+compiles the declaration recorded with the result, including when phase
+discovery chose the final phase set. Read `action.status` before using
+`action.action`. Use the batch calls below for gradients and higher orders.
 
 ## Prepare one central problem
 

@@ -87,6 +87,8 @@ epcsaft.equilibrium.problem
 
 .. autoapifunction:: epcsaft.equilibrium.problem.solve_equilibrium
 
+.. autoapifunction:: epcsaft.equilibrium.derivative
+
 .. autoapifunction:: epcsaft.equilibrium.problem.compile_problem
 
 .. autoapifunction:: epcsaft.equilibrium.problem.continue_equilibrium
@@ -155,6 +157,7 @@ Re-exported names
 * ``epcsaft.equilibrium.SolvedStateObservableKind`` → :py:obj:`epcsaft._core.SolvedStateObservableKind`
 * ``epcsaft.equilibrium.EOS_STANDARD_STATE_ID`` → :py:obj:`epcsaft._core.EOS_STANDARD_STATE_ID`
 * ``epcsaft.equilibrium.solved_state_first_actions`` → :py:obj:`epcsaft._core.solved_state_first_actions`
+* ``epcsaft.equilibrium.derivative`` → :py:obj:`epcsaft.equilibrium.derivative`
 * ``epcsaft.equilibrium.asl_record`` → :py:obj:`epcsaft.equilibrium.problem.asl_record`
 * ``epcsaft.equilibrium.cooling_onset`` → :py:obj:`epcsaft._core.cooling_onset`
 * ``epcsaft.equilibrium.stability_test`` → :py:obj:`epcsaft._core.stability_test`

@@ -3476,6 +3476,10 @@ class Attempt:
 
 
 class EquilibriumResult:
+    declaration: EquilibriumProblem | None
+    """Detached copy of the recorded declaration, if the solve recorded one."""
+    def _belongs_to(self, model: HelmholtzModel) -> bool: ...
+
     held_species: list[HeldSpecies]
     attempt: Attempt
     domain_violations: list[OutsideDomain] | None

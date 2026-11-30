@@ -899,7 +899,7 @@ bool retain_limit(std::optional<core::Convergence>& first, const core::Convergen
 }
 
 bool same_result_origin(const CompiledSystem& compiled, const EquilibriumResult& result) {
-    const bool model = compiled.model ? !result.ideal_identity && result.model_identity == compiled.model->identity()
+    const bool model = compiled.model ? !result.ideal_identity && result.belongs_to(*compiled.model)
         : compiled.ideal && !result.model_identity && result.ideal_identity == compiled.ideal->identity();
     return model && result.declaration && (compiled.problem.prescribed_liquid_composition
         ? same_solved_problem(*result.declaration, public_declaration(compiled))
