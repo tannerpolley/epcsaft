@@ -54,7 +54,7 @@ jobs:
   build:
     name: Build and test
     needs: paths
-    if: always() && (needs.paths.result == 'success' || needs.paths.result == 'skipped')
+    if: ${{ !cancelled() && (needs.paths.result == 'success' || needs.paths.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:

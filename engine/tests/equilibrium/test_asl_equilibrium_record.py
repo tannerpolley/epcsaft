@@ -549,8 +549,8 @@ def test_halite_saturation_condition() -> None:
 
 def test_halite_columns_match_central_differences() -> None:
     """H3, H4, verification only: T at {4, 1, 0.25} 1e-3 K, P at {4, 1, 0.25} 1e3 Pa, u at {4, 1, 0.25} 1e-5 mol and theta at
-    {4, 1, 0.25} 1e-5 max(1, |theta|). Every gradient entry (tau 1e-6) and every Hessian entry against the difference of the
-    exact gradient (tau 1e-5) meet |D - A| <= tau |A| + 10 eps (|f+| + |f-|)/2h. The halite column is the design's native
+    {4, 1, 0.25} 1e-5 max(1, |theta|). The gradient (tau 1e-6) and Hessian (tau 1e-5) differences meet
+    |D - A| <= tau |A| + 10 eps (|f+| + |f-|)/2h. The halite column is the design's native
     one; dn_s/du_w = -m_s M_w and dn_s/du_NaCl = 1 (the saturated liquid does not move with the feed), so the u_NaCl
     Hessian row is zero and the liquid sodium row is the negative of the halite row elsewhere. The liquid water row is u_w
     exactly: its columns close that balance to 1e-14 of the largest halite entry of the same order. The u_NaCl Hessian column
