@@ -70,5 +70,5 @@ jobs:
           name: qualification-${{ matrix.platform }}-py${{ env.PYTHON_VERSION }}
           path: |
             evidence
-            out/**/*.conda
+            out/${{ matrix.platform }}/*.conda
           retention-days: 14
