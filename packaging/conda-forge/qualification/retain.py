@@ -63,11 +63,15 @@ identity=dict(revision=os.environ['EPCSAFT_SOURCE_REVISION'],sha256=os.environ['
 Path('source-identity.json').write_text(json.dumps(identity))
 (source/'source-identity.json').write_text(json.dumps(identity))
 subprocess.run([sys.executable,'-m','venv','--system-site-packages','development'],check=True)
-# absolute, not resolved: a Unix venv interpreter is a symlink to the base interpreter.
+# Keep the venv executable path for the independently built development wheel.
 dev=(Path('development')/VENV_PYTHON).absolute()
-subprocess.run([str(dev),'-m','pip','install','-e','./engine','--no-deps','--no-build-isolation',
+wheel_dir = Path('development-wheel').resolve()
+subprocess.run([str(dev),'-m','pip','wheel','./engine','--wheel-dir',str(wheel_dir),'--no-deps','--no-build-isolation',
  '--config-settings=build-dir='+str(Path('engine/build-development').resolve()),
  '--config-settings=setup-args=--wrap-mode=nodownload',f'--config-settings=compile-args=-j{jobs}'],check=True)
+wheel, = wheel_dir.glob('epcsaft-*.whl')
+subprocess.run([str(dev),'-m','pip','install','--no-deps',str(wheel)],check=True)
+os.environ['EPCSAFT_SOURCE_ROOT'] = str(Path.cwd())
 collections=[]
 commands = ['check-equilibrium-corpora']
 if os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1':
