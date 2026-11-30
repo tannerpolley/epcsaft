@@ -135,7 +135,8 @@ def derivative(
         kind = _core.SolvedStateObservableKind[kind_name]
         phase, component = indices + [0] * (2 - len(indices))
         if isinstance(phase, str) and not kind_name.startswith("Solid"):
-            phase = [spec.name for spec in getattr(declaration, "phases", ())].index(phase)
+            # Without a declaration, native admission refuses the state before using the phase ordinal.
+            phase = [spec.name for spec in declaration.phases].index(phase) if declaration is not None else 0
         component = _index(model.component_ids, component) if isinstance(component, str) else component
         of = SolvedStateObservable(kind, cast(int, phase), component)
     if not isinstance(wrt, SolvedStateActionDirection):
