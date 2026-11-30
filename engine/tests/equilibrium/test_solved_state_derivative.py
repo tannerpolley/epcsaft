@@ -1,0 +1,194 @@
+"""Issue 320 numerical verification of named first derivatives on a solved equilibrium."""
+
+import pytest
+
+from epcsaft import Mixture, Parameters, Pure, _core, equilibrium as eq, regression
+from tests.native_inputs import decode, mea_cp
+from tests.packets import PACKETS
+
+Kind = eq.SolvedStateObservableKind
+Status = eq.SolvedStateActionStatus
+Observable = eq.SolvedStateObservable
+Direction = eq.SolvedStateActionDirection
+
+
+def propane() -> Pure:
+    return Pure(Parameters.from_packets(PACKETS, [("feos-gross-sadowski-2001/1", ["propane"])]))
+
+
+def methane_ethane(*components: str) -> Mixture:
+    return Mixture(Parameters.from_packets(PACKETS, [("gross-2001-methane-ethane/3", list(components))]))
+
+
+def flash_problem(P: float = 3.75e6) -> eq.Problem:
+    return eq.Problem(T=250.0, P=P, feed=eq.Amounts({"methane": 0.3, "ethane": 0.7}),
+                      phases=[eq.Phase("L", kind="liquid"), eq.Phase("V", kind="vapor")])
+
+
+def verify(
+    case: int, model: Mixture | Pure, state: eq.EquilibriumResult, compiled: _core.CompiledSystem,
+    of: str | tuple[str, str] | tuple[str, str, str], wrt: str | tuple[str, str],
+    observable: eq.SolvedStateObservable, direction: eq.SolvedStateActionDirection, reference: float,
+) -> None:
+    native = eq.solved_state_first_actions(compiled, state, [observable], [direction])[0].results[0]
+    supplied = eq.derivative(model, state, of, wrt, compiled=compiled)
+    default = eq.derivative(model, state, of, wrt)
+    assert state.success, state.message
+    assert default.action is not None, default.diagnostic_message
+    print(f"#{case} action={default.action!r} reference={reference!r} relative_error={abs(default.action/reference - 1)!r} "
+          f"compiled_action={supplied.action!r} native_action={native.action!r} unit={native.unit!r} "
+          f"value={default.value!r} status={default.status}")
+    assert default.status == supplied.status == native.status == Status.Available
+    assert default.action == pytest.approx(reference, rel=1e-6, abs=0.0)
+    if case != 7:
+        assert (supplied.action, supplied.value, supplied.unit, supplied.order, supplied.diagnostic_message) == (
+            native.action, native.value, native.unit, native.order, native.diagnostic_message)
+        assert default.action == pytest.approx(native.action, rel=1e-9, abs=0.0)
+
+
+def difference(compiled: _core.CompiledSystem, state: eq.EquilibriumResult, observable: eq.SolvedStateObservable,
+               direction: eq.SolvedStateActionDirection, step: float) -> float:
+    [check] = eq.solved_state_difference(compiled, state, [observable], direction, step, 1e-6, 10.0)
+    print(f"difference {check.label} step={step!r} exact={check.exact!r} finite_difference={check.difference!r} "
+          f"roundoff={check.roundoff!r} status={check.status}")
+    assert check.status == "passed", check.cause
+    return check.difference
+
+
+def test_propane_saturation_pressure_temperature_derivative() -> None:
+    model = propane()
+    problem = model.saturation(300.0)
+    state, compiled = eq.solve_equilibrium(model, problem), eq.compile_problem(model, problem)
+    assert state.pressure == pytest.approx(998660.90, abs=0.01)
+    observable, direction = Observable(Kind.Pressure), Direction(1.0, 0.0, [0.0], [])
+    verify(1, model, state, compiled, "Pressure", "temperature_k", observable, direction,
+           difference(compiled, state, observable, direction, 1e-3))
+
+
+def test_methane_ethane_flash_and_discovery_derivatives() -> None:
+    model = methane_ethane("methane", "ethane")
+    problem = flash_problem()
+    assert problem.feed is not None
+    state = eq.tp_flash(model, T=250.0, P=3.75e6, feed=problem.feed)
+    compiled = eq.compile_problem(model, problem)
+    x, y = (state.phase_mole_fractions(i)[0] for i in (0, 1))
+    lever = (1 - x) / (y - x)
+    print(f"lever-rule methane mole fractions x_L={x!r} y_V={y!r}")
+    feed = Direction(0.0, 0.0, [1.0, 0.0], [])
+    verify(2, model, state, compiled, ("PhaseAmount", "V"), ("feed_amounts_mol", "methane"),
+           Observable(Kind.PhaseAmount, 1), feed, lever)
+    observable, warm = Observable(Kind.PhaseMoleFraction, 1, 0), Direction(1.0, 0.0, [0.0, 0.0], [])
+    verify(3, model, state, compiled, ("PhaseMoleFraction", "V", "methane"), "temperature_k", observable, warm,
+           difference(compiled, state, observable, warm, 1e-3))
+    discovered = eq.solve_equilibrium(model, eq.Problem(T=250.0, P=3.75e6, feed=problem.feed, phases=eq.Discover()))
+    assert discovered.declaration is not None
+    assert [phase.name for phase in discovered.declaration.phases] == ["L1", "L2"]
+    verify(7, model, discovered, eq.compile_problem(model, discovered.declaration), ("PhaseAmount", "L2"),
+           ("feed_amounts_mol", "methane"), Observable(Kind.PhaseAmount, 1), feed, lever)
+
+
+def test_reacting_mea_carbamate_and_enthalpy_derivatives() -> None:
+    data = mea_cp()
+    model = Mixture(Parameters.from_mapping(data["parameters"]), thermochemistry=decode(data["thermochemistry"]))
+    problem = decode(data["observations"][0]["fields"]["problem"])
+    problem.temperature, problem.pressure = _core.FreeValue.fixed(298.15), _core.FreeValue.fixed(1e5)
+    state, compiled = eq.solve_equilibrium(model, problem), eq.compile_problem(model, problem)
+    n = len(model.component_ids)
+    observable = Observable(Kind.PhaseMoleFraction, 0, model.component_ids.index("carbamate-anion"))
+    of = ("PhaseMoleFraction", "L", "carbamate-anion")
+    co2 = [float(i == "carbon-dioxide") for i in model.component_ids]
+    warm, feed = Direction(1.0, 0.0, [0.0] * n, []), Direction(0.0, 0.0, co2, [])
+    verify(4, model, state, compiled, of, ("feed_amounts_mol", "carbon-dioxide"), observable, feed,
+           difference(compiled, state, observable, feed, 1e-4))
+    verify(5, model, state, compiled, of, "temperature_k", observable, warm,
+           difference(compiled, state, observable, warm, 1e-3))
+    observable = Observable(Kind.SystemEnthalpy)
+    enthalpies = []
+    for temperature in (298.149, 298.151):
+        neighbor = decode(data["observations"][0]["fields"]["problem"])
+        neighbor.temperature, neighbor.pressure = _core.FreeValue.fixed(temperature), _core.FreeValue.fixed(1e5)
+        solved, system = eq.solve_equilibrium(model, neighbor), eq.compile_problem(model, neighbor)
+        read = eq.solved_state_first_actions(system, solved, [observable], [Direction(0.0, 0.0, [0.0] * n, [])])[0].results[0]
+        print(f"enthalpy neighbor T={temperature!r} H={read.value!r} status={read.status}")
+        assert solved.success and read.status == Status.Available and read.value is not None
+        enthalpies.append(read.value)
+    verify(6, model, state, compiled, "SystemEnthalpy", "temperature_k", observable, warm,
+           (enthalpies[1] - enthalpies[0]) / (298.151 - 298.149))
+
+
+def test_native_observable_and_active_parameter_index() -> None:
+    base = propane()
+    active = regression.active_parameter(base.parameters, "dispersion_energy_over_k", "propane")
+    model = Pure(base.parameters, active_parameters=[active])
+    state = eq.solve_equilibrium(model, model.saturation(300.0))
+    observable = Observable(Kind.Pressure)
+    direction = Direction(0.0, 0.0, [0.0], [1.0])
+    named = eq.derivative(model, state, observable, ("active_parameters", 0))
+    native = eq.derivative(model, state, observable, direction)
+    print(f"active dispersion_energy_over_k action={named.action!r} native_direction={native.action!r}")
+    assert named.action == native.action and named.action is not None and named.action < 0.0
+
+
+def test_result_model_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
+    model, reversed_model = methane_ethane("methane", "ethane"), methane_ethane("ethane", "methane")
+    problem = flash_problem()
+    state, compiled = eq.solve_equilibrium(model, problem), eq.compile_problem(model, problem)
+
+    def native_action(*args: object) -> None:
+        pytest.fail("native action called with the wrong model")
+
+    monkeypatch.setattr(eq, "solved_state_first_actions", native_action)
+    with pytest.raises(ValueError, match="different model") as refusal:
+        eq.derivative(reversed_model, state, ("PhaseAmount", "V"), ("feed_amounts_mol", "methane"), compiled=compiled)
+    print(refusal.value)
+    with pytest.raises(ValueError, match="different model"):
+        eq.derivative(reversed_model, state, "unknown_kind", "unknown_direction")
+
+
+def test_central_refusal_precedes_compiled_origin() -> None:
+    model, wrong_model = methane_ethane("methane", "ethane"), propane()
+    refused = eq.solve_equilibrium(model, flash_problem(1e5))
+    assert refused.convergence.cause == "phases_coalesced" and refused.declaration is not None
+    foreign = eq.compile_problem(wrong_model, wrong_model.saturation(300.0))
+    for system in (None, foreign):
+        result = eq.derivative(model, refused, ("PhaseAmount", "V"), "temperature_k", compiled=system)
+        print(f"coalescence foreign={system is not None} status={result.status} value={result.value} action={result.action}")
+        assert (result.status, result.value, result.action) == (Status.CentralSolveUnavailable, None, None)
+    with pytest.raises(ValueError, match="different model"):
+        eq.derivative(wrong_model, refused, ("PhaseAmount", "V"), "temperature_k", compiled=foreign)
+    solved = eq.solve_equilibrium(model, flash_problem())
+    with pytest.raises(ValueError, match="central result does not match the compiled system") as refusal:
+        eq.derivative(model, solved, ("PhaseAmount", "V"), "temperature_k", compiled=foreign)
+    print(refusal.value)
+
+
+def test_missing_discovery_declaration() -> None:
+    model = methane_ethane("methane", "ethane")
+    discovered = eq.solve_equilibrium(model, eq.Problem(T=190.0, P=1e6, feed=eq.Amounts({"methane": 0.5, "ethane": 0.5}),
+        phases=eq.Discover(mode="fast", declaration_budget=0)))
+    assert discovered.declaration is None and "declaration budget exhausted" in discovered.message
+    with pytest.raises(ValueError, match="no recorded declaration.*declaration budget exhausted") as refusal:
+        eq.derivative(model, discovered, "Pressure", "temperature_k")
+    supplied = eq.derivative(model, discovered, "Pressure", "temperature_k", compiled=eq.compile_problem(model, flash_problem()))
+    print(f"{refusal.value}; supplied={supplied.status} value={supplied.value} action={supplied.action}")
+    assert (supplied.status, supplied.value, supplied.action) == (Status.CentralSolveUnavailable, None, None)
+
+
+def test_detached_declaration_and_propane_refusals() -> None:
+    model = propane()
+    state = eq.solve_equilibrium(model, model.saturation(300.0))
+    declaration = state.declaration
+    assert declaration is not None
+    declaration.temperature = _core.FreeValue.fixed(310.0)
+    assert state.declaration is not None and state.declaration.temperature.value == 300.0
+    missing = eq.derivative(model, state, "SystemEnthalpy", "temperature_k")
+    print(f"missing thermochemistry status={missing.status} value={missing.value} action={missing.action}")
+    assert missing.status == Status.MissingThermochemistry and missing.action is None
+    with pytest.raises(ValueError, match="free pressure is a solved output") as refusal:
+        eq.derivative(model, state, "Pressure", "pressure_pa")
+    print(refusal.value)
+    for of, wrt in (("bad_kind", "temperature_k"), (("PhaseAmount", "bad_phase"), "temperature_k"),
+                    (("PhaseMoleFraction", 0, "bad_component"), "temperature_k"), ("Pressure", "bad_direction")):
+        with pytest.raises((KeyError, TypeError, ValueError), match="bad_") as unknown:
+            eq.derivative(model, state, of, wrt)
+        print(unknown.value)

@@ -902,6 +902,8 @@ struct EquilibriumResult final {
     // A numerical failure after the driver began, with its work record; solve_compiled rethrows it, refuse clears it.
     std::exception_ptr failure;
 
+    bool belongs_to(const HelmholtzModel& model) const noexcept { return model_identity == model.identity(); }
+
     bool has_state() const noexcept {
         return success && temperature && pressure
             && !mole_fractions.empty() && (!amounts.empty()

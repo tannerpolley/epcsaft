@@ -10,6 +10,7 @@ Every native enum provides name (the symbolic string) and value (the native
 integer code). These introspection properties have no physical unit. Individual
 enum declarations link here rather than duplicating this convention.
 """
+from enum import Enum
 from typing import Any, Mapping, Optional, Sequence, Union, overload
 
 GAS_CONSTANT_J_PER_MOL_K: float
@@ -3476,6 +3477,10 @@ class Attempt:
 
 
 class EquilibriumResult:
+    declaration: EquilibriumProblem | None
+    """Detached copy of the recorded declaration, if the solve recorded one."""
+    def _belongs_to(self, model: HelmholtzModel) -> bool: ...
+
     held_species: list[HeldSpecies]
     attempt: Attempt
     domain_violations: list[OutsideDomain] | None
@@ -3851,54 +3856,54 @@ def continue_equilibrium(model: HelmholtzModel, request: ContinuationRequest) ->
     ...
 
 
-class SolvedStateObservableKind:
+class SolvedStateObservableKind(Enum):
     """Quantity extracted from the admitted equilibrium state.
 
     Notes
     -----
     Native enum name/value properties follow the module convention in epcsaft._core.
     """
-    Temperature: SolvedStateObservableKind
+    Temperature = ...
     """System temperature, K."""
-    Pressure: SolvedStateObservableKind
+    Pressure = ...
     """System pressure, Pa."""
-    PhaseAmount: SolvedStateObservableKind
+    PhaseAmount = ...
     """Fluid phase amount, mol on the absolute feed basis."""
-    PhaseComponentAmount: SolvedStateObservableKind
+    PhaseComponentAmount = ...
     """Component amount in one phase, mol."""
-    PhaseMoleFraction: SolvedStateObservableKind
+    PhaseMoleFraction = ...
     """Component mole fraction in one phase, dimensionless."""
-    PhaseVolume: SolvedStateObservableKind
+    PhaseVolume = ...
     """Fluid phase volume, m^3."""
-    PhaseMolarDensity: SolvedStateObservableKind
+    PhaseMolarDensity = ...
     """Fluid molar density, mol/m^3."""
-    PhasePackingFraction: SolvedStateObservableKind
+    PhasePackingFraction = ...
     """Phase packing fraction, dimensionless."""
-    PhasePressure: SolvedStateObservableKind
+    PhasePressure = ...
     """EOS phase pressure, Pa."""
-    PhaseResidualChemicalPotentialOverRt: SolvedStateObservableKind
+    PhaseResidualChemicalPotentialOverRt = ...
     """Component residual chemical potential divided by RT, dimensionless."""
-    PhaseProperty: SolvedStateObservableKind
+    PhaseProperty = ...
     """Selected homogeneous molar property in PropertyObservable units; log fugacity is not
     admitted by this solved-state consumer.
     """
-    PhaseLogActivity: SolvedStateObservableKind
+    PhaseLogActivity = ...
     """ln[(rho*x_i/(1 mol/m^3))*exp(mu_res_i/(RT))], dimensionless on EOS_STANDARD_STATE_ID;
     excludes an added source-standard term.
     """
-    PhaseGibbsMolarVolume: SolvedStateObservableKind
+    PhaseGibbsMolarVolume = ...
     """Gibbs-conjugate phase molar volume, m^3/mol; includes admitted source-standard pressure
     dependence.
     """
-    SystemEnthalpy: SolvedStateObservableKind
+    SystemEnthalpy = ...
     """Extensive system enthalpy, J on the absolute feed basis."""
-    EquilibriumIsobaricHeatCapacity: SolvedStateObservableKind
+    EquilibriumIsobaricHeatCapacity = ...
     """Reacting equilibrium isobaric heat capacity normalized by feed mol, J/(mol K); not
     frozen-composition Cp.
     """
-    SolidAmount: SolvedStateObservableKind
+    SolidAmount = ...
     """Solid amount in mol; phase selects the solid ordinal."""
-    SolidSaturationIndex: SolvedStateObservableKind
+    SolidSaturationIndex = ...
     """Solid saturation index in log10 decades; phase selects the solid ordinal."""
 
 class SolvedStateObservable:

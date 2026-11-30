@@ -2751,6 +2751,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         }
         report_work(record->work, work);
         EquilibriumResult result = best; result.discovery = record;
+        result.model_identity = model.identity();
         if (fast) {
             record->termination = success ? (best.phase_count == 2 ? "admitted_two_phase" : "no_admitted_split") : "incomplete";
             result.message = success ? (best.phase_count == 2 ? "locally admitted two-phase state; post-flash stability unsearched"

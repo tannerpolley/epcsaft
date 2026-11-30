@@ -356,6 +356,8 @@ takes native flat slots. In `solved_state_actions`, k directions (k ≤ 3) give 
 derivative of order k, D^k y[d1, …, dk]: two directions give ∂²y/∂a∂b, not a gradient.
 `solved_state_first_actions` returns one first-order batch per direction, sharing one
 center and one factorization; that is the gradient.
+For one derivative, `eq.derivative(model, result, "Pressure", "temperature_k")`
+uses a unit temperature increment and returns the native action record.
 
 ```python
 import math

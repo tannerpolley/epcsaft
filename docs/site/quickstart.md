@@ -23,6 +23,8 @@ At 300 K, solve for the liquid–vapor saturation pressure in Pa. Check
 >>> assert saturation.success
 >>> print(f"{saturation.pressure:.2f} Pa")
 998660.90 Pa
+>>> print(f"{eq.derivative(propane, saturation, 'Pressure', 'temperature_k').action:.2f} Pa/K")
+25109.19 Pa/K
 ```
 
 At 300 K and 100 kPa, the same propane model has no ideal-gas thermal

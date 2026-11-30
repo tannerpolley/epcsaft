@@ -292,6 +292,10 @@ void register_equilibrium(nb::module_& module) {
     nb::enum_<Attempt>(module, "Attempt") EPCSAFT_VALUES(Attempt, Cold, Warm, Newton, PhysicalAmounts);
     nb::class_<EquilibriumResult>(module, "EquilibriumResult", "Phases in declared order; K, Pa, mol, mol/m^3; per-phase-per-component lists are phase-major in component_ids order.", nb::dynamic_attr())
         EPCSAFT_DOMAIN_VIOLATIONS
+        .def_prop_ro("declaration", [](const EquilibriumResult& r) {
+            return r.declaration ? std::optional(*r.declaration) : std::nullopt;
+        })
+        .def("_belongs_to", &EquilibriumResult::belongs_to)
         .def_prop_ro("critical_search", [](const EquilibriumResult& r) { return r.critical_search ? nb::cast(*r.critical_search) : nb::none(); })
         .def_prop_ro("rejected_reduction", [](const EquilibriumResult& r) { return r.rejected_reduction ? nb::cast(*r.rejected_reduction) : nb::none(); })
         .def_prop_ro("recovery_stability", [](const EquilibriumResult& r) { return r.recovery_stability ? nb::cast(*r.recovery_stability) : nb::none(); })

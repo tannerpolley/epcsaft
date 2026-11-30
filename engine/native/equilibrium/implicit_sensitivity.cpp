@@ -1130,6 +1130,20 @@ std::string solved_state_observable_id(const SolvedStateObservable& observable) 
     return "unknown";
 }
 
+static SolvedStateActionBatch action_batch(const CompiledSystem& compiled, const std::vector<SolvedStateObservable>& observables, std::size_t order) {
+    SolvedStateActionBatch batch;
+    batch.diagnostics.equation_count = compiled.rows.size();
+    batch.diagnostics.state_dimension = compiled.unknown_count();
+    for (const auto& observable : observables) {
+        SolvedStateActionResult item;
+        item.observable = observable;
+        item.unit = observable_unit(observable);
+        item.order = order;
+        batch.results.push_back(std::move(item));
+    }
+    return batch;
+}
+
 static SolvedStateActionBatch evaluate_action(
     const CompiledSystem& compiled, const EquilibriumResult& central,
     const SolvedStateActionRequest& request, std::optional<ActionCenter>& shared, core::Scope& scope,
@@ -1278,16 +1292,7 @@ static SolvedStateActionBatch evaluate_action(
     const std::size_t source_offset = compiled.control_width();
     const std::size_t width = compiled.extended_control_width();
     const std::size_t order = request.directions.size();
-    SolvedStateActionBatch batch;
-    batch.diagnostics.equation_count = compiled.rows.size();
-    batch.diagnostics.state_dimension = compiled.unknown_count();
-    for (const auto& observable : request.observables) {
-        SolvedStateActionResult item;
-        item.observable = observable;
-        item.unit = observable_unit(observable);
-        item.order = order;
-        batch.results.push_back(std::move(item));
-    }
+    auto batch = action_batch(compiled, request.observables, order);
     // Every result starts CentralSolveUnavailable (the struct default).
     if (!central.success || !central.has_state() || !all_numeric(central.coordinates)) return batch;
     const bool plane_uncertainty = std::any_of(request.observables.begin(), request.observables.end(),
@@ -1826,6 +1831,7 @@ std::vector<SolvedStateActionBatch> solved_state_first_actions(
 ) {
     core::Scope scope("solved_state_first_actions");
     if (directions.empty()) throw std::invalid_argument("solved-state action order");
+    if (!central.has_state()) return std::vector(directions.size(), action_batch(compiled, observables, 1));
     std::vector<SolvedStateActionRequest> requests;
     requests.reserve(directions.size());
     CaloricNeed cover{};  // the center's first reference request covers every direction, a zero one as moving
