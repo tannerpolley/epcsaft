@@ -1,0 +1,35 @@
+schema_version = 2
+packet_id = "zhang-2011-mea-ideal-gas-cp"
+packet_version = "1"
+title = "Zhang, Que and Chen ideal-gas heat capacity of monoethanolamine"
+description = "The Aspen Databank ideal-gas Cp cubic from Table 3, with open bounds 283 < T < 1000 K. The packet declares h = s = 0 at 298.15 K and 1 bar for sensible-property calculations with conserved MEA. A formation basis is required for reaction enthalpy."
+license_or_use_basis = "Four published factual heat-capacity coefficients with attribution to Zhang, Que and Chen (2011), Table 3, and to the Aspen Databank."
+tolerance_rationale = "The source reports no uncertainty. The Cp verification limit of 0.01 J/(mol K) is one unit of the values rounded from the published cubic. Zhang minus the Hatefi (2019), Table 4.5, G4 estimate differs by +5.0 J/(mol K) at 298.15 K and by -7.3 J/(mol K) at the 1000 K upper limit. The sources give no uncertainty that covers these differences."
+
+[[sources]]
+source_id = "zhang-que-chen-2011"
+citation = "Zhang, Y.; Que, H.; Chen, C.-C. Thermodynamic modeling for CO2 absorption in aqueous MEA solution with electrolyte NRTL model. Fluid Phase Equilibria 311 (2011), 67–75."
+url = "https://doi.org/10.1016/j.fluid.2011.08.025"
+use_basis = "Table 3 supplies the Aspen Databank Cp cubic only. Table 2 lists formation enthalpy (-206.70 kJ/mol) and formation Gibbs energy (-103.30 kJ/mol). Both are reference information and excluded from this sensible-property record."
+
+[[sources]]
+source_id = "hatefi-2019"
+citation = "Hatefi, N. MSc thesis, University of Guelph, 2019, Table 4.5."
+use_basis = "Independent G4 ideal-gas heat-capacity estimate cited for comparison with Zhang's cubic."
+
+[[domains]]
+domain_id = "mea-ideal-gas-283-1000-k"
+kind = "source-interval"
+temperature_min = 283.0
+temperature_max = 1000.0
+temperature_unit = "kelvin"
+description = "Ideal-gas MEA from 283 K to 1000 K, excluding both endpoints. Declared standard pressure 1 bar."
+
+[[files]]
+path = "parameters/ideal-gas-cp-polynomial-records.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "5977e565f920475182630b524de1795364178d36c57dce66f5aae25e197b8043"
+source_refs = ["zhang-que-chen-2011"]
+domain_refs = ["mea-ideal-gas-283-1000-k"]
+units_basis = "Source coefficients use J/(kmol K) and ascending powers of T in K. data/tools/import_zhang_2011_mea.py converts to J/(mol K) and ascending powers of T - 298.15 K in exact decimal arithmetic before serialization. Enthalpy is in J/mol, entropy in J/(mol K), and standard pressure in Pa."

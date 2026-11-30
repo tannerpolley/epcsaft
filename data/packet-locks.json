@@ -263,6 +263,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "nasa-glenn-2002-ideal-gas",
+      "packet_version": "1",
+      "packet_path": "data/packets/nasa-glenn-2002-ideal-gas/1",
+      "packet_fingerprint": "007e574e0e7df1c7c12138f58f9057112692e3b37ec1832f57c107d88b879adc",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "zuber-2014-electrolyte-permittivity",
       "packet_version": "1",
       "packet_path": "data/packets/zuber-2014-electrolyte-permittivity/1",
@@ -407,6 +414,13 @@
       "packet_version": "1",
       "packet_path": "data/packets/iron-iii-chloride-fixed-geometry/1",
       "packet_fingerprint": "d32d58608fb6efda5268275ae825dc61028a53bf3328764c9bef8586de4570f9",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "zhang-2011-mea-ideal-gas-cp",
+      "packet_version": "1",
+      "packet_path": "data/packets/zhang-2011-mea-ideal-gas-cp/1",
+      "packet_fingerprint": "9e6a70f7d3bd554167dd7c7afee9987b461005d116ec340946b7c6f76255f545",
       "materialization": "byte-for-byte"
     }
   ]
