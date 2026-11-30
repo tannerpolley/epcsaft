@@ -1,4 +1,5 @@
 // Species activities and ln Q at a returned equilibrium state.
+
 #include "equilibrium/stoichiometry.hpp"
 
 #include <cmath>
