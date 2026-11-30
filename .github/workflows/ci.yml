@@ -13,58 +13,63 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  EPCSAFT_IPOPT_LINEAR_SOLVER: mumps
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+  MKL_NUM_THREADS: '1'
+
 jobs:
-  build:
+  paths:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      EPCSAFT_IPOPT_LINEAR_SOLVER: mumps
-      NATIVE_PACKAGES: >-
-        build-essential ca-certificates clang-18 clang-format-18 cmake libmumps-seq-dev gfortran
-        file git libceres-dev libeigen3-dev ninja-build pkg-config time
+    outputs:
+      native: ${{ steps.paths.outputs.native }}
+      instrumented: ${{ steps.paths.outputs.instrumented }}
+      corpora: ${{ steps.paths.outputs.corpora }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      # The runner image variables are not in the env context, so read them in a step.
-      - id: image
-        run: echo "id=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - id: packages
-        run: echo "hash=$(printf '%s' "$NATIVE_PACKAGES" | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - name: Restore native package archives
-        id: apt-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ${{ runner.temp }}/apt-archives/*.deb
-          key: apt-${{ runner.arch }}-${{ steps.image.outputs.id }}-${{ steps.packages.outputs.hash }}
-      - name: Install native prerequisites
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          cache_dir="$RUNNER_TEMP/apt-archives"
-          apt_archives=/var/cache/apt/archives
-          mkdir -p "$cache_dir"
-          # Keep APT's partial directory accessible to its unprivileged downloader.
-          find "$cache_dir" -maxdepth 1 -type f -name '*.deb' -exec sudo cp -t "$apt_archives" -- {} +
-          read -r -a packages <<< "$NATIVE_PACKAGES"
-          nice -n 10 sudo apt-get update -qq
-          nice -n 10 sudo apt-get install -y --no-install-recommends "${packages[@]}"
-          dpkg-query -W -f='${Version}\n' libceres-dev | grep -E '^2\.2\.'
-          find "$apt_archives" -maxdepth 1 -type f -name '*.deb' -exec cp -t "$cache_dir" -- {} +
-      - name: Save native package archives
-        if: steps.apt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+          git diff --name-only --no-renames "$BASE...HEAD" > "$RUNNER_TEMP/changed"
+          native='^engine/native/'
+          ci='^\.github/(workflows/ci\.yml$|actions/linux-engine/)'
+          select_paths() {
+            if grep -Eq "$2" "$RUNNER_TEMP/changed"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          select_paths native "$native"
+          select_paths instrumented "$native|^engine/tests/native/|(^|/)\.clang-tidy$|(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^\.codex/environments/|^tools/check-pr-native$|$ci"
+          select_paths corpora "^engine/(native|src)/|^tools/check-equilibrium-corpora$|$ci"
+
+  build:
+    name: Build and test
+    needs: paths
+    if: always() && (needs.paths.result == 'success' || needs.paths.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      CC: ccache gcc
+      CXX: ccache g++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ steps.apt-cache.outputs.cache-primary-key }}
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/linux-engine
         with:
-          version: '0.11.28'
-          python-version: '3.13'
-          enable-cache: false
-      # tools/build-engine.sh keys the HiGHS prefix on the compilers, flags and Meson version and
-      # rebuilds on a mismatch, so a stale restore costs time, never correctness.
-      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/.cache/epcsaft/highs-*
-          key: highs-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ hashFiles('engine/build/subprojects/highs.wrap', 'tools/build-engine.sh') }}
+          cache: release
       - name: Build Engine
+        id: engine
         run: bash tools/setup.sh
       - name: Import
         run: .venv/bin/python -c 'import epcsaft; print(epcsaft.provenance())'
@@ -73,14 +78,105 @@ jobs:
           build_dir="$(cat build/environment-wheel/meson-build-dir)"
           .venv/bin/python tools/check-engine-architecture.py --build-dir "$build_dir"
           .venv/bin/python tools/check-engine-architecture.py --build-dir "$build_dir" --reuse-self-test
+      - name: Python suite and affected C++ tests
+        if: '!cancelled() && steps.engine.outcome == ''success'''
+        run: bash tools/check-affected.sh --python "${BASE:-HEAD}"
+      - name: Explicit C++ tests
+        if: '!cancelled() && steps.engine.outcome == ''success'' && needs.paths.outputs.native == ''true'''
+        run: bash engine/tools/run-native-tests.sh 'equilibrium/Explicit/*' 'regression/Explicit/*'
       # The conda build installs these two packets into the package; the smoke case checks them there.
-      - name: Install the shipped packets
+      - name: Smoke case
         run: |
           for packet in feos-gross-sadowski-2001 feos-gross-sadowski-2002; do
             mkdir -p "engine/src/epcsaft/data/packets/$packet"
             cp -a "data/packets/$packet/1" "engine/src/epcsaft/data/packets/$packet/"
           done
-      - name: Smoke case
-        run: .venv/bin/python packaging/conda-forge/run_test.py
-      - name: Ruff
-        run: env -C engine ../.venv/bin/ruff check src tests
+          .venv/bin/python packaging/conda-forge/run_test.py
+
+  instrumented:
+    name: Native lint and sanitizers
+    needs: paths
+    if: needs.paths.outputs.instrumented == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+      PR: ${{ github.event.number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/linux-engine
+        with:
+          sanitizer: 'true'
+          cache: instrumented
+      - name: Check native changes
+        run: tools/check-pr-native --pr "$PR" --head "$(git rev-parse HEAD)" --base "$BASE"
+      - uses: actions/upload-artifact@v4
+        if: '!cancelled()'
+        with:
+          name: native-gate
+          path: |
+            build/pr-gates/pr-*/*/results/
+            build/pr-gates/pr-*/*/passed-*.json
+
+  corpora:
+    name: Equilibrium corpora
+    needs: paths
+    if: needs.paths.outputs.corpora == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+      CC: ccache gcc
+      CXX: ccache g++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/linux-engine
+        id: dependencies
+        with:
+          cache: release
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: base-wheel
+        with:
+          path: ${{ runner.temp }}/base-wheel/*.whl
+          key: equilibrium-base-wheel-${{ steps.dependencies.outputs.image }}-${{ env.BASE }}
+      - name: Prepare the base Engine
+        env:
+          CACHE_HIT: ${{ steps.base-wheel.outputs.cache-hit }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          cd "$RUNNER_TEMP/base"
+          if [[ "$CACHE_HIT" != true ]]; then
+            bash tools/setup.sh --wheel "$RUNNER_TEMP/base-wheel"
+          else
+            uv sync --python 3.13 --locked --all-packages --no-install-workspace
+          fi
+          uv pip install --python .venv/bin/python --no-deps "$RUNNER_TEMP"/base-wheel/*.whl
+          # The wheel has no editable source path. Identify its checkout for A only.
+          printf '#!/usr/bin/env bash\nexport EPCSAFT_SOURCE_ROOT=%q\nexec %q "$@"\n' \
+            "$PWD" "$PWD/.venv/bin/python" > "$RUNNER_TEMP/base-python"
+          chmod +x "$RUNNER_TEMP/base-python"
+          "$RUNNER_TEMP/base-python" tools/engine_identity.py
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.base-wheel.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/base-wheel/*.whl
+          key: ${{ steps.base-wheel.outputs.cache-primary-key }}
+      - name: Prepare the head Engine
+        run: bash tools/setup.sh --install-wheel
+      - name: Compare base with head
+        env:
+          EPCSAFT_SOURCE_ROOT: ${{ github.workspace }}
+        run: tools/check-equilibrium-corpora "$RUNNER_TEMP/base-python" .venv/bin/python --out build/pr-corpora
+      - uses: actions/upload-artifact@v4
+        if: '!cancelled()'
+        with:
+          name: equilibrium-corpora
+          path: build/pr-corpora/

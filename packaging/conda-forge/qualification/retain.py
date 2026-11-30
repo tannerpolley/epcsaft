@@ -69,7 +69,10 @@ subprocess.run([str(dev),'-m','pip','install','-e','./engine','--no-deps','--no-
  '--config-settings=build-dir='+str(Path('engine/build-development').resolve()),
  '--config-settings=setup-args=--wrap-mode=nodownload',f'--config-settings=compile-args=-j{jobs}'],check=True)
 collections=[]
-for command in ['check-equilibrium-corpora','time-key-solves']:
+commands = ['check-equilibrium-corpora']
+if os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1':
+    commands.append('time-key-solves')
+for command in commands:
  args=['--fit'] if command=='time-key-solves' else []
  for suffix in ['', '-repeat'] if command == 'check-equilibrium-corpora' else ['']:
   collected=Path('build/qualification')/('development-'+command+suffix)

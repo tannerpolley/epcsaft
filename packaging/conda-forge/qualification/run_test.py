@@ -51,7 +51,10 @@ run('timing-summary',[sys.executable,r/'summarize-timing.py',out])
 shutil.copytree(r/'comparison-source/build/development-additional',out/'development-additional')
 source=r/'comparison-source'
 os.environ['EPCSAFT_SOURCE_ROOT']=str(source)
-for command in ['check-equilibrium-corpora','time-key-solves']:
+commands = ['check-equilibrium-corpora']
+if os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1':
+    commands.append('time-key-solves')
+for command in commands:
  installed=out/('installed-'+command)
  args=['--fit'] if command=='time-key-solves' else []
  for suffix in ['', '-repeat'] if command == 'check-equilibrium-corpora' else ['']:

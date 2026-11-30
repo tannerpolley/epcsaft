@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# The native gate: native setup, readiness, the source rules and the default native suites on every change, plus the
-# checks the changed paths select; then the remaining gates of docs/agents/workflow.md "Gates" those paths need.
+# Source checks and native tests, with additional checks selected by changed paths.
 #   check-affected.sh [base]   paths changed since base (default: the merge base with origin/main) plus uncommitted
 #   check-affected.sh --all    no Git history and no path selection (source archives, the container check)
-#   check-affected.sh --python [base|--all]   the lead's batch: editable extension, Python suite, linked-image rules (#58)
+#   check-affected.sh --python [base|--all]   editable extension, Python suite, linked-image rules (#58)
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,7 +57,7 @@ for path in "${changed[@]}"; do
 done
 ((${#notebooks[@]} == 0)) || timed notebook-numbers python3 tools/check-notebook-numbers.py --base "$base_ref" "${notebooks[@]}"
 
-# Setup first: the budget count formats Python with the locked .venv Ruff. Only the batch builds the extension.
+# Setup first: the budget count formats Python with the locked .venv Ruff. Only --python builds the extension.
 setup_args=(--native)
 [[ "$python_batch" == false ]] || setup_args=()
 timed setup bash tools/setup.sh "${setup_args[@]}"
@@ -128,7 +127,7 @@ xml=build/test-results/pytest.xml
 if [[ "$python_batch" == true ]]; then
     timed pytest env -C engine ../.venv/bin/python -m pytest -q --junitxml="../$xml.tmp" || failed=1
     mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
-    # The committed native fixture is generated from these inputs through the extension this batch built (#62).
+    # The committed native fixture is generated from these inputs through the extension built here (#62).
     if grep -Eq '^(tools/fixtures/mea-f1(-identity)?\.json(\.gz)?|engine/src/epcsaft/parameters\.py|engine/tests/native/fixtures/mea_capped_addition\.(py|inc))$' <<<"$paths" || [[ "${1:-}" == --all ]]; then
         timed mea-fixture-drift bash -c '.venv/bin/python engine/tests/native/fixtures/mea_capped_addition.py \
             "$(.venv/bin/python -c "import epcsaft._core as c; print(c.__file__)")" build/mea_capped_addition.inc &&
@@ -157,18 +156,4 @@ if [[ "${1:-}" == --all ]]; then
     exit 0
 fi
 echo "native gate passed (base $base_ref)"
-# One reader of docs/agents/workflow.md "Gates": the remaining rows these paths select.
-gates=()
-[[ " $owners " =~ \ engine\.(core|contributions|properties|equilibrium)\  ]] \
-    && gates+=("lead's batch: tools/check-equilibrium-corpora <prepared-A> <prepared-B> --out build/<dir>")
-[[ " $owners " =~ \ engine\.(equilibrium|regression)\  ]] \
-    && gates+=("bash engine/tools/run-native-tests.sh 'equilibrium/Explicit/*' 'regression/Explicit/*'")
-if grep -Eq '^engine/(native|src)/' <<<"$paths"; then
-    gates+=("lead's batch: tools/time-key-solves <prepared-A> <prepared-B> --pairs 1 --out build/<dir>, and an A=A control (two workers from A)"
-        "lead's batch, if fit scheduling, caching, optimizer work, observation composition or derivatives, reference computations, equilibrium solve work or density algorithms changed: add --fit --control <A=A-summary.json> (A=A run with --fit from the previous qualified batch environment)")
-fi
-grep -Eq '^engine/.*\.(cpp|hpp|h)$' <<<"$paths" \
-    && gates+=("lead's batch: agent-heavy tools/check-pr-native --pr N --head <full-sha> --base <previous-qualified-sha>")
-[[ "$python_batch" == true ]] || echo "lead's batch: bash tools/check-affected.sh --python <previous-qualified-sha> (Python suite, linked-image rules)"
-echo "remaining gates (docs/agents/workflow.md \"Gates\"):"
-((${#gates[@]})) && printf '  %s\n' "${gates[@]}" || echo "  none"
+echo 'All merge gates and their owners: docs/agents/workflow.md "Gates"'
