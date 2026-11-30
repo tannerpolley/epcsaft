@@ -48,6 +48,7 @@ USES = {
     "saad-padova-marcus-1980-nacl-kcl-cacl2-observations": "Observations, not parameters: isopiestic NaCl-KCl-CaCl2 osmotic coefficients at 298.15 K (Saad, Padova and Marcus 1980).",
     "mixed-chloride-water-observations": "Source observations and reference conversions for NaCl-MgCl2 and NaCl-CaCl2 water properties at 298.15 K; no model qualification or pointwise weights.",
     "nasa-glenn-2002-hda-species": "NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar; thermochemistry, not PC-SAFT parameters.",
+    "nist-janaf-1998-halite": "Crystalline halite calorics at 1 bar, Clarke–Glew dissolution properties and the PHREEQC molar volume for NaCl precipitation energy balances.",
     "zuber-2014-electrolyte-permittivity": "Zuber 2014 ion-specific dielectric suppression coefficients in water, methanol and ethanol.",
 }
 
