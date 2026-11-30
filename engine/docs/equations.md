@@ -3157,6 +3157,57 @@ $$
 =-\frac{s_j\left(H_{\sigma_i}+0.88H_{d_{\mathrm{packing},i}}+0.88H_{d_{\mathrm{DH},i}}\right)}{H_{d_{\mathrm{Born},i}}}.
 $$
 
+## `group_bootstrap_weighted_objective`
+
+- Section: Parameter regression / Group resampling
+- Status: Exact derivation
+- Source: Efron and Tibshirani 1993, §9.5, [An Introduction to the Bootstrap](https://doi.org/10.1201/9780429246593).
+- Description: The dimensionless group multiplicity scales the existing row weight. Each stability penalty keeps its base weight and every zero-weight row remains zero.
+- Change note: Coordinates, holds and solver controls are inherited from the base fit.
+
+$$
+u_b^*=\operatorname*{argmin}_{\ell\le u\le h}\frac12
+\left[\sum_{i\in\text{data}}m_{b,g(i)}w_i r_i(u)^2+
+\sum_{i\in\text{stability}}w_i r_i(u)^2\right].
+$$
+
+## `gauss_newton_group_sandwich`
+
+- Section: Parameter regression / Group resampling
+- Status: Implementation convention
+- Source: [White 1980](https://doi.org/10.2307/1912934) and [Liang and Zeger 1986](https://doi.org/10.1093/biomet/73.1.13), with the Gauss–Newton normal matrix for the bread.
+- Description: Use the fit's weighted residuals and weighted Jacobian at the settled point. Sum scores within each positive-weight data group before taking outer products. D is the evaluated physical coordinate map and j is the exact optimizer derivative of a fixed-input observable.
+- Change note: The exact least-squares Hessian is A + K. A local sampling interpretation requires independent exchangeable groups and negligible residual curvature on the scale of A. Linear residuals make K zero. Small residuals relative to model curvature or a correctly specified mean with regular zero-mean errors can make K negligible. Under systematic mean-model discrepancy K can persist as groups accumulate. The first-action fit does not evaluate K.
+
+$$
+A=\widetilde J^\mathsf T\widetilde J,\qquad
+s_g=\sum_{i\in g}\widetilde J_i^\mathsf T\widetilde r_i,\qquad
+C_R=A^{-1}\left(\sum_g s_gs_g^\mathsf T\right)A^{-1},
+\qquad C_{R,\mathrm{phys}}=D C_R D^\mathsf T,
+\qquad \operatorname{var}_R(y)=j C_R j^\mathsf T,\qquad
+K=\sum_i w_i r_i\nabla^2 r_i,\qquad
+\lVert A^{-1/2}K A^{-1/2}\rVert\ll1.
+$$
+
+## `group_bootstrap_refit_range`
+
+- Section: Parameter regression / Group resampling
+- Status: Exact derivation
+- Source: [Hyndman and Fan 1996, definition 7](https://robjhyndman.com/papers/sample_quantiles.pdf), applied to the observed estimates and to extremal completions of the table.
+- Description: Let Q_N(t) interpolate the sorted estimates at one-based position 1+(N-1)t. A table of B draws has M missing and N=B-M estimates. Predictions have their own missing count.
+- Change note: The lower outer end puts all missing values below the estimates and the upper end puts them above. Both ends are withheld if z is negative. At an integer position only its endpoint value is used. At N=0 both ranges and the moments are withheld.
+
+$$
+\begin{aligned}
+p &= \alpha/2,\qquad z=(B-1)p-M,\qquad k=\lfloor z\rfloor,\qquad f=z-k,\\
+\mathrm{refit} &=\left[Q_N(p),Q_N(1-p)\right],\quad N>0,\\
+\mathrm{outer} &=\left[
+ (1-f)x_{(1+k)}+f x_{(2+k)},\;
+ (1-f)x_{(N-k)}+f x_{(N-k-1)}
+\right],\quad z\ge0,\ N>0.
+\end{aligned}
+$$
+
 ## `extensive_enthalpy_specification`
 
 - Section: Equilibrium caloric specifications

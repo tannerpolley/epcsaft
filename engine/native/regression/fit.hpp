@@ -111,6 +111,7 @@ struct FitRequest final {
     std::optional<MeasurementUncertainty> uncertainty{};
     // Engine-internal (fit_sequence): optimizer start; only enthalpy-shift entries are read (see fit_start).
     std::optional<std::vector<double>> start{};
+    std::vector<std::size_t> groups{};  // declared labels, one per observation
 };
 
 // One rejected trial: the observation that failed, its typed cause and the optimizer point. A
@@ -153,6 +154,8 @@ struct FitCovariance final {
     std::vector<double> optimizer;  // U x U, symmetric
     std::vector<double> physical;   // R x R, symmetric
     std::optional<double> variance_factor;  // sum(w r^2) / (n_w - rank) over the n_w rows with w > 0
+    std::vector<double> sandwich_optimizer, sandwich_physical;
+    std::vector<std::optional<double>> sandwich_se_ratio;
 };
 
 struct StabilityTransition final {
@@ -192,6 +195,7 @@ struct PredictionUncertainty final {
     std::string message{};
     std::optional<double> value{}, variance{};
     ObservationStatus observation_status = ObservationStatus::NotEvaluated;
+    std::optional<double> sandwich_variance{};
 };
 
 struct FitResult final {

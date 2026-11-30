@@ -3815,6 +3815,57 @@ is no proof of infeasibility. Singular vectors and the projected weighted
 gradient describe local conditioning; dependent-target uncertainty, profiles,
 parameter Hessians and physical validation are not supplied.
 
+### Group sandwich and bootstrap refits
+
+The caller declares one group label per observation for either method.
+Identical solver inputs do not establish a shared experiment. Positive-weight
+data rows define the groups. At an available model covariance the fit uses the
+same normal inverse and evaluated coordinate map to form the
+[Gauss–Newton group sandwich](../equations.md#gauss_newton_group_sandwich).
+It uses no common variance or small-sample factor. The reported
+sandwich-to-model standard-error ratio is descriptive. Both estimates use
+the same Gauss–Newton curvature. Their agreement cannot qualify nonlinear
+residual curvature or bounded uncertainty.
+
+For the [group bootstrap objective](../equations.md#group_bootstrap_weighted_objective),
+multiplicities multiply the base weights of positive-weight data rows. The
+native generator draws G independent uniform group indices per replicate from
+`std::mt19937_64` using rejection before taking the remainder. The caller can
+supply the retained multiplicity table directly. Columns follow the ascending
+labels of eligible groups. Measurement reconciliation and minimax refuse
+this weighting.
+
+A refit starts at the supplied base optimum or runs every declared start with
+the full per-start controls. Starts use the same parameter and observation
+transformation as a fit sequence. The lowest-cost usable converged full-rank
+start is selected, with the lower index on an exact tie. The result keeps
+each attempt, the selected index, the two active-bound sides and draw order.
+A draw without an estimate counts once as missing. Among mixed outcomes a
+limit takes precedence over a converged unusable point, followed by a
+rank-deficient point when present and finally no candidate.
+
+The Python host uses the same exec-started workers in whole-refit mode.
+Each worker runs a fit with inner workers set to one and owns the model,
+compiled state and differentiation slot on its serving thread. Results are
+placed by draw index. Worker loss retains the draw and process exit state.
+A native host or active trace capture executes the same refits serially.
+
+The native reduction publishes [type-7 refit and outer ranges](../equations.md#group_bootstrap_refit_range),
+moments and sample covariance. Bound mass is the fraction of all draws with
+a selected point on each side. Fixed-input predictions use the selected
+point without columns. Parameter and prediction means, sample standard
+deviations, bias and ranges use their available values. Joint prediction
+covariance uses draws with every declared prediction available and reports
+that count. A refused prediction has its own cause and contributes to the
+missing count for its row.
+
+A sampling interpretation requires exchangeable independent groups with
+shared influences contained within groups. Too few groups, bound mass,
+different selected optima or table values from a smoothing procedure warrant
+reporting empirical refit sensitivity. Refit ranges propagate parameter
+variation. They carry no claim about future observations or achieved
+coverage. [Andrews 2000](https://doi.org/10.1111/1468-0262.00114)
+
 ## ALG-TERMINATION
 
 ### Composition bounds in cold attempts

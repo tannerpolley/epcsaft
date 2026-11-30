@@ -10,6 +10,18 @@ Source: [practical osmotic coefficient](engine/docs/equations.md#practical_osmot
 Parameter estimation that treats measured inputs as unknown true inputs and penalizes their deviations, together with output deviations, using declared measurement uncertainties.
 Source: Zavala (2008), thesis chapter 4, §4.2, Eq. (4.2), printed p. 53; [measurement objective](engine/docs/equations.md#errors_in_variables_objective).
 
+**Group bootstrap**:
+Refit the same estimator after resampling declared groups with replacement. The multiplicity of a group scales every eligible row weight in it.
+Source: Efron and Tibshirani (1993), §9.5, [group bootstrap objective](engine/docs/equations.md#group_bootstrap_weighted_objective).
+
+**Gauss–Newton group sandwich**:
+Local covariance formed from the outer products of summed group scores and the inverse weighted normal matrix on both sides.
+Source: White (1980), Liang and Zeger (1986), and the [Gauss–Newton approximation](engine/docs/equations.md#gauss_newton_group_sandwich).
+
+**Outer refit range**:
+The extreme type-7 percentile ends over all completions of a table with missing refits. Both ends are withheld when the missing count exceeds the finite-end cutoff.
+Source: Hyndman and Fan (1996), definition 7, and the [outer range derivation](engine/docs/equations.md#group_bootstrap_refit_range).
+
 **Reconciled input**:
 An estimated physical input consistent with the model and the declared measurement-error objective; its correction is measured from the supplied input value.
 Source: Zavala (2008), thesis chapter 4, §4.2, Eq. (4.2), printed p. 53; [measurement objective](engine/docs/equations.md#errors_in_variables_objective).

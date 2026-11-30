@@ -5122,6 +5122,13 @@ class FitCovariance:
     """Optional sum(weight*r^2)/(objective_row_count-rank) for an unknown common residual variance;
     absent with known measurement sigmas/covariance or insufficient degrees of freedom.
     """
+    sandwich_optimizer: list[float]
+    """Flattened optimizer covariance from the Gauss–Newton group sandwich."""
+    sandwich_physical: list[float]
+    """Flattened group sandwich covariance in the physical chart."""
+    sandwich_se_ratio: list[float | None]
+    """Ratio of sandwich to model standard error per physical row when defined."""
+
 
 class MinimaxRequest:
     """Explicit constrained estimate of the largest absolute decadic target error.
@@ -5416,6 +5423,7 @@ class PredictionUncertainty:
 
     value: float | None
     variance: float | None
+    sandwich_variance: float | None
     status: str
     """Fit covariance availability or propagation refusal."""
     observation_status: ObservationStatus
@@ -5460,6 +5468,7 @@ class FitResult:
     """Dimensionless model coordinates in declaration order; fitted input corrections are published
     separately in reconciliation.corrections.
     """
+    termination: str
     status: str
     """Native estimator termination classification; a finite candidate can be usable after reaching
     a limit.
@@ -5573,13 +5582,82 @@ def differentiate(model: HelmholtzModel, observation: Observation) -> Prediction
     Columns are prediction partials, not weighted residual columns. The native property/reference/solved-state owner supplies them.
     """
     ...
+class RefitStart:
+    """Numerical evidence for one attempted start."""
+    status: str
+    termination: str
+    message: str
+    usable: bool
+    cost: float
+    seconds: float
+    projected_gradient_norm: float
+    rank: int
+    iterations: int
+    residual_evaluations: int
+    jacobian_evaluations: int
+    optimizer: list[float]
+    physical: list[float]
+    active_lower: list[int]
+    active_upper: list[int]
+    first_failure: TrialFailure | None
+    stability_weighted_residuals: list[tuple[int, float]]
+
+class BootstrapRecord:
+    """Retained multiplicities, starts and predictions for a draw."""
+    index: int
+    process_id: int
+    status: str
+    message: str
+    multiplicities: list[int]
+    starts: list[RefitStart]
+    selected_start: int | None
+    predictions: list[PredictionUncertainty]
+
+class RefitRange:
+    """Central type-7 range and extremal completion in the quantity's units."""
+    level: float
+    missing_cutoff: float
+    refit: tuple[float, float] | None
+    outer: tuple[float, float] | None
+
+class RefitStatistics:
+    """Statistics of a physical parameter or fixed-input observable."""
+    missing: int
+    mean: float | None
+    standard_deviation: float | None
+    bias: float | None
+    ranges: list[RefitRange]
+
+class BootstrapResult:
+    """Ordered draw records and native group-bootstrap reduction."""
+    start_rule: str
+    group_count: int
+    group_labels: list[int]
+    missing: int
+    records: list[BootstrapRecord]
+    selected_counts: list[int]
+    lower_mass: list[float]
+    upper_mass: list[float]
+    physical: list[RefitStatistics]
+    predictions: list[RefitStatistics]
+    physical_covariance: list[float]
+    prediction_covariance: list[float]
+    complete_predictions: int
+    base_predictions: list[PredictionUncertainty]
+
+def bootstrap_multiplicities(groups: int, draws: int, seed: int) -> list[list[int]]: ...
+def summarize_bootstrap(source: BootstrapResult, base: FitResult, records: Sequence[BootstrapRecord],
+                        levels: Sequence[float]) -> BootstrapResult: ...
+
 def fit(parameters: Parameters, thermochemistry: Optional[ThermochemistryRecord], coordinates: Sequence[Coordinate],
         observations: Sequence[Observation], weights: Sequence[float], controls: FitControls, holds: Sequence[HydrationHold] = ...,
         checks: Sequence[CheckGroup] = ..., baseline: Parameters | None = ..., singular_vectors: bool = ...,
         starts: Optional[Sequence[Sequence[float]]] = None, iterations: Optional[int] = None,
         seconds: Optional[float] = None, minimax: MinimaxRequest | None = ...,
         uncertainty: MeasurementUncertainty | None = ...,
-        prediction_rows: Sequence[Observation] = ...) -> Union[FitResult, list[FitResult]]:
+        prediction_rows: Sequence[Observation] = ..., groups: Sequence[int] = ...,
+        bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None
+        ) -> FitResult | list[FitResult] | BootstrapResult:
     """Estimate bounded parameters with native least squares or explicitly requested minimax.
 
     Parameters

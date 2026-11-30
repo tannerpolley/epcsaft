@@ -96,7 +96,10 @@ accuracy.
 ## Estimation and process qualification
 
 Least-squares covariance is local and conditional on the supplied error model,
-rank and bounds. A local minimax result has separate feasibility and
+rank and bounds. The group sandwich also requires a defensible group declaration
+and negligible residual curvature for a sampling interpretation. Refits report
+empirical ranges with missing counts and bound mass. Confidence coverage and
+future measurement scatter require separate justification. A local minimax result has separate feasibility and
 stationarity diagnostics and no covariance or global-optimality claim.
 Measurement reconciliation uses the explicitly declared measurement groups
 and uncertainty model. See [fitting](theory/algorithms.md#alg-fit) and

@@ -1,4 +1,5 @@
 #include "regression/fit.hpp"
+#include "regression/bootstrap.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 
 #include "core/trace.hpp"
@@ -13,6 +14,7 @@
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 #include <numeric>
 
@@ -214,7 +216,8 @@ m._serve_fit(channel)
         EPCSAFT_READONLY(TrialFailure, trial, observation, optimizer, status, message, jacobian, parameter_actions, first_numerical_failure, central_value, convergence);
     nb::class_<FitCovariance>(module, "FitCovariance")
         EPCSAFT_READONLY(FitCovariance, assumption, rank, singular_values, left_vectors, right_vectors,
-            projected_gradient_norm, objective_rows, active_bounds, optimizer, physical, variance_factor)
+            projected_gradient_norm, objective_rows, active_bounds, optimizer, physical, variance_factor,
+            sandwich_optimizer, sandwich_physical, sandwich_se_ratio)
         .def_prop_ro("status", &covariance_status<FitCovariance>) EPCSAFT_REPR(FitCovariance, "status", "assumption", "rank", "projected_gradient_norm", "variance_factor");
     nb::enum_<MeasuredInputKind>(module, "MeasuredInputKind")
         EPCSAFT_VALUES(MeasuredInputKind, Temperature, Pressure, MoleFraction, Molality);
@@ -241,15 +244,40 @@ m._serve_fit(channel)
         EPCSAFT_READONLY(StabilityTransition, observation, previous_optimizer, optimizer, previous_trial, trial,
             previous_classification, classification, kind);
     nb::class_<PredictionUncertainty>(module, "PredictionUncertainty")
-        EPCSAFT_READONLY(PredictionUncertainty, value, variance, observation_status, message)
+        EPCSAFT_READONLY(PredictionUncertainty, value, variance, observation_status, message, sandwich_variance)
         .def_prop_ro("status", &covariance_status<PredictionUncertainty>);
     nb::class_<FitResult>(module, "FitResult")
         EPCSAFT_SOLVER_OPTIONS(FitResult, ALL_SCOPE)
-        EPCSAFT_READONLY(FitResult, stability_transitions, stability_predictions, data_cost, stability_cost, saturation_predictions, minimax, status, chart, checks, acceptance, optimizer, message, usable, physical,
+        EPCSAFT_READONLY(FitResult, stability_transitions, stability_predictions, data_cost, stability_cost, saturation_predictions, minimax, status, termination, chart, checks, acceptance, optimizer, message, usable, physical,
             parameters, predictions, residuals, weighted_residuals, physical_jacobian, optimizer_jacobian, statuses,
             failures, iterations, residual_evaluations, jacobian_evaluations, trial_failures, iteration_seconds,
             iteration_costs, initial_cost, final_cost, covariance, prediction_uncertainty, reconciliation, rank_records, first_numerical_failure)
         EPCSAFT_REPR(FitResult, "status", "usable", "final_cost", "iterations", "physical");
+    nb::class_<RefitStart>(module, "RefitStart")
+        EPCSAFT_READONLY(RefitStart, status, termination, message, usable, cost, seconds, projected_gradient_norm, rank,
+            iterations, residual_evaluations, jacobian_evaluations, optimizer, physical, active_lower,
+            active_upper, first_failure, stability_weighted_residuals);
+    nb::class_<BootstrapRecord>(module, "BootstrapRecord")
+        EPCSAFT_READONLY(BootstrapRecord, index, process_id, message, multiplicities, starts, selected_start, predictions)
+        .def_prop_ro("status", [](const BootstrapRecord& record) { return refit_class(record.outcome); });
+    nb::class_<RefitRange>(module, "RefitRange")
+        EPCSAFT_READONLY(RefitRange, level, missing_cutoff, refit, outer);
+    nb::class_<RefitStatistics>(module, "RefitStatistics")
+        EPCSAFT_READONLY(RefitStatistics, missing, mean, standard_deviation, bias, ranges);
+    nb::class_<BootstrapResult>(module, "BootstrapResult")
+        .def_prop_ro("group_count", &BootstrapResult::group_count)
+        EPCSAFT_READONLY(BootstrapResult, start_rule, group_labels, missing, records, selected_counts,
+            lower_mass, upper_mass, physical, predictions, physical_covariance, prediction_covariance,
+            complete_predictions, base_predictions);
+    module.def("bootstrap_multiplicities", &bootstrap_multiplicities, nb::arg("groups"), nb::arg("draws"), nb::arg("seed"));
+    module.def("summarize_bootstrap", [](const BootstrapResult& source, const FitResult& base,
+        std::vector<BootstrapRecord> records, const std::vector<double>& levels) {
+        BootstrapResult result;
+        result.start_rule = source.start_rule; result.group_labels = source.group_labels;
+        result.selected_counts.resize(source.selected_counts.size()); result.base_predictions = source.base_predictions;
+        result.records = std::move(records);
+        return summarize_bootstrap(std::move(result), base, levels);
+    }, nb::arg("source"), nb::arg("base"), nb::arg("records"), nb::arg("levels"));
     module.def("predict", [](const HelmholtzModel& model, const Observation& observation,
             std::shared_ptr<const equilibrium::PreparedSuppliedTrials> supplied, std::vector<std::string> component_ids,
             const Prediction* start, const equilibrium::EquilibriumWorkLimits* limits) {
@@ -267,19 +295,28 @@ m._serve_fit(channel)
                          std::vector<double> weights, const FitControls& controls, std::vector<HydrationHold> holds,
                          std::vector<CheckGroup> checks, std::optional<Parameters> baseline, bool singular_vectors,
                          const std::optional<std::vector<std::vector<double>>>& starts, std::optional<int> iterations, std::optional<double> seconds,
-                         std::optional<MinimaxRequest> minimax, std::optional<MeasurementUncertainty> uncertainty, std::vector<Observation> prediction_rows) {
+                         std::optional<MinimaxRequest> minimax, std::optional<MeasurementUncertainty> uncertainty, std::vector<Observation> prediction_rows,
+                         std::vector<std::size_t> groups,
+                         const std::optional<std::tuple<const FitResult*, Multiplicities, std::vector<double>>>& bootstrap) {
         return fit_entry([&]() -> nb::object {
             core::Scope scope("fit");
             FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations),
                         std::move(weights), controls, std::move(holds), std::move(checks), std::move(baseline), singular_vectors,
                         std::move(minimax), std::move(uncertainty)};
+            request.groups = std::move(groups);
+            if (bootstrap) {
+                const auto& [base, draws, levels] = *bootstrap;
+                if (!base) throw std::invalid_argument("bootstrap needs a fitted base result");
+                return nb::cast(bootstrap_fit(std::move(request), *base, draws, levels, starts, prediction_rows));
+            }
             return starts ? nb::cast(fit_sequence(request, *starts, iterations.value_or(controls.maximum_iterations), seconds.value_or(controls.maximum_elapsed_time_seconds), prediction_rows)) : nb::cast(fit(request, prediction_rows));
         });
     }, nb::arg("parameters"), nb::arg("thermochemistry"), nb::arg("coordinates"), nb::arg("observations"),
        nb::arg("weights"), nb::arg("controls"), nb::arg("holds") = std::vector<HydrationHold>{},
        nb::arg("checks") = std::vector<CheckGroup>{}, nb::arg("baseline") = std::nullopt, nb::arg("singular_vectors") = false,
        nb::arg("starts") = std::nullopt, nb::arg("iterations") = std::nullopt, nb::arg("seconds") = std::nullopt,
-       nb::arg("minimax") = std::nullopt, nb::arg("uncertainty") = std::nullopt, nb::arg("prediction_rows") = std::vector<Observation>{});
+       nb::arg("minimax") = std::nullopt, nb::arg("uncertainty") = std::nullopt, nb::arg("prediction_rows") = std::vector<Observation>{},
+       nb::arg("groups") = std::vector<std::size_t>{}, nb::arg("bootstrap") = std::nullopt);
     module.def("observations_at", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         const std::vector<double>& errors, std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options) {
