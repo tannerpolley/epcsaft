@@ -132,7 +132,7 @@ def derivative(
         compiled = compile_problem(model, declaration)
     if not isinstance(of, SolvedStateObservable):
         kind_name, *indices = (of,) if isinstance(of, str) else of
-        kind = _core.SolvedStateObservableKind[kind_name]
+        kind = getattr(_core.SolvedStateObservableKind, kind_name)
         phase, component = indices + [0] * (2 - len(indices))
         if isinstance(phase, str) and not kind_name.startswith("Solid"):
             # Without a declaration, native admission refuses the state before using the phase ordinal.

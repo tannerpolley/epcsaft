@@ -190,6 +190,6 @@ def test_detached_declaration_and_propane_refusals() -> None:
     print(refusal.value)
     for of, wrt in (("bad_kind", "temperature_k"), (("PhaseAmount", "bad_phase"), "temperature_k"),
                     (("PhaseMoleFraction", 0, "bad_component"), "temperature_k"), ("Pressure", "bad_direction")):
-        with pytest.raises((KeyError, TypeError, ValueError), match="bad_") as unknown:
+        with pytest.raises((AttributeError, KeyError, TypeError, ValueError), match="bad_") as unknown:
             eq.derivative(model, state, of, wrt)
         print(unknown.value)
