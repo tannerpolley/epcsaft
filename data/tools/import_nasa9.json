@@ -1,0 +1,22 @@
+{
+  "source_sha256": "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363",
+  "species": {
+    "hydrogen": {"name": "H2", "appendix_page": 130},
+    "methane": {"name": "CH4", "appendix_page": 83},
+    "benzene": {"name": "C6H6", "appendix_page": 100, "appendix_lower_K": 200},
+    "toluene": {"name": "C7H8", "appendix_page": 101, "appendix_lower_K": 200},
+    "water": {"name": "H2O"},
+    "carbon-dioxide": {"name": "CO2"},
+    "nitrogen": {"name": "N2"},
+    "oxygen": {"name": "O2"},
+    "ammonia": {"name": "NH3"},
+    "methanol": {"name": "CH3OH"},
+    "ethanol": {"name": "C2H5OH", "appendix_lower_K": 200},
+    "ethane": {"name": "C2H6", "appendix_lower_K": 200},
+    "propane": {"name": "C3H8", "appendix_lower_K": 200},
+    "butane": {"name": "C4H10,n-butane", "appendix_lower_K": 200},
+    "isobutane": {"name": "C4H10,isobutane", "appendix_lower_K": 200},
+    "pentane": {"name": "C5H12,n-pentane", "appendix_lower_K": 200},
+    "hexane": {"name": "C6H14,n-hexane", "appendix_lower_K": 200}
+  }
+}

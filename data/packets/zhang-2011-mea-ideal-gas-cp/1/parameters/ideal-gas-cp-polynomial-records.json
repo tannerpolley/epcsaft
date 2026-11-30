@@ -1,0 +1,34 @@
+{
+  "schema": "ideal-gas-cp-polynomial-records",
+  "schema_version": 1,
+  "source_id": "zhang-que-chen-2011",
+  "standard_pressure_Pa": 100000.0,
+  "coefficient_order": "ascending-centred-powers",
+  "species": [
+    {
+      "species_id": "monoethanolamine",
+      "phase": "gas",
+      "locator": "Zhang, Que and Chen (2011), Table 3 (Aspen Databank)",
+      "source_coefficients": [
+        "1.3207E+04",
+        "2.8158E+02",
+        "-1.5130E-01",
+        "3.1287E-05"
+      ],
+      "source_coefficient_basis": "J/(kmol K), ascending powers of T in K",
+      "coefficients": [
+        84.5397194929342,
+        0.1997034355292725,
+        -0.00012331534285,
+        3.1287e-08
+      ],
+      "lower_K": 283.0,
+      "upper_K": 1000.0,
+      "endpoint_inclusion": "open",
+      "reference_temperature_K": 298.15,
+      "reference_enthalpy_J_per_mol": 0.0,
+      "reference_entropy_J_per_mol_K": 0.0,
+      "reference_basis": "Declared sensible enthalpy and entropy zero at 298.15 K and 1 bar"
+    }
+  ]
+}

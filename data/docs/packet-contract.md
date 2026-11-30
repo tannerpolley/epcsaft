@@ -22,6 +22,14 @@ locking. A packet may hold several species that share a source product and
 license boundary; split packets when source identity, versioning or use basis
 differs.
 
+`data/packet-index.json` keeps species identifiers and packet intended-use
+text alongside the packets. Each species row maps locked component IDs to a
+Hill formula, charge, and available names and registry identifiers. The
+validation command checks that packet-carried identities agree with the table
+and checks CAS, charge and InChIKey against the pinned `chemicals` development
+database. The chlorate InChIKey comes from [PubChem CID 104770](https://pubchem.ncbi.nlm.nih.gov/compound/104770).
+Parameter values, observations and units remain in the packets.
+
 Full papers, broad extraction corpora, rejected experiments, and exploratory
 notebooks are outside Data. Generated results and plots remain in
 their owning analysis set.
@@ -114,7 +122,7 @@ materialization = "byte-for-byte"
 ```
 
 The fingerprint is the raw 64-hex `packet_fingerprint` value emitted after
-`packet` by `python3 tools/validate_packets.py` (the CLI also prints the
+`packet` by `.venv/bin/python data/tools/validate_packets.py` from the repository root (the CLI also prints the
 display-only `sha256:` prefix). A consumer may add its campaign or runtime
 purpose and the exact materialization destination, but must not omit the
 repository-relative path or fingerprint. `materialization` is

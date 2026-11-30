@@ -608,8 +608,10 @@ def validate_repository(root: Path = ROOT) -> list[str]:
 def main() -> int:
     errors = validate_repository()
     index = subprocess.run([sys.executable, ROOT / "tools" / "parameter_index.py"], capture_output=True, text=True)
-    if index.returncode or index.stdout != (ROOT / "docs" / "parameter-index.md").read_text():
-        errors.append(f"data/docs/parameter-index.md is stale: rerun data/tools/parameter_index.py {index.stderr}".strip())
+    if index.returncode:
+        errors.append(f"parameter index validation failed: {index.stderr.strip()}")
+    elif index.stdout != (ROOT / "docs" / "parameter-index.md").read_text():
+        errors.append("data/docs/parameter-index.md is stale: rerun data/tools/parameter_index.py with the checkout's .venv")
     if errors:
         for error in errors:
             print(f"ERROR: {error}")

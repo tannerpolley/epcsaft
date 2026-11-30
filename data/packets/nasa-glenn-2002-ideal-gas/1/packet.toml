@@ -1,0 +1,88 @@
+schema_version = 2
+packet_id = "nasa-glenn-2002-ideal-gas"
+packet_version = "1"
+title = "NASA Glenn NASA9 ideal-gas records for 17 gases"
+description = "Nine-coefficient NASA Glenn records for water, carbon dioxide, nitrogen, oxygen, ammonia, methanol, ethanol, hydrogen, methane, ethane, propane, butane, isobutane, pentane, hexane, benzene and toluene at R = 8.314510 J/(mol K) and 1 bar. Each record retains its intervals, molar mass, formation enthalpy at 298.15 K and H(298.15 K) - H(0)."
+license_or_use_basis = "The pinned NASA CEA distribution is Apache 2.0. Its licence, NOTICE and a verbatim 17-record excerpt accompany the coefficients. NASA/TP-2002-211556 is cited separately."
+tolerance_rationale = "The Engine check uses one last printed unit in Table B1 at 298.15 K for Cp, H and S (0.001 J/(mol K) for Cp and S, 1 J/mol for H). The same limits check continuity at joined source intervals. These are numerical verification limits."
+
+[[sources]]
+source_id = "mcbride-zehe-gordon-2002"
+citation = "McBride, B. J.; Zehe, M. J.; Gordon, S. NASA Glenn Coefficients for Calculating Thermodynamic Properties of Individual Species. NASA/TP-2002-211556, NASA Glenn Research Center, September 2002."
+url = "https://ntrs.nasa.gov/api/citations/20020085330/downloads/20020085330.pdf"
+retrieved_on = "2026-09-25"
+file_sha256 = "0ab4154b0fdeac29581f8d047a4cb6836c138c0b41da8f28990ef7d3e2756765"
+use_basis = "Authoritative publication of the coefficient records (Appendix D) and of R = 8.314510 J/(mol K) and p0 = 1 bar (Symbols list); interval bounds are taken from this edition."
+
+[[sources]]
+source_id = "nasa-cea-thermo-inp"
+citation = "NASA Glenn CEA thermodynamic database data/thermo.inp (header dated 9/8/2021), github.com/nasa/cea commit 985fd33368b2334c4162a586c499e0ab41d12bd3."
+url = "https://raw.githubusercontent.com/nasa/cea/985fd33368b2334c4162a586c499e0ab41d12bd3/data/thermo.inp"
+retrieved_on = "2026-09-25"
+file_sha256 = "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"
+license_url = "https://raw.githubusercontent.com/nasa/cea/985fd33368b2334c4162a586c499e0ab41d12bd3/LICENSE.txt"
+license_sha256 = "a60026be9384468d074c19425e552f1bb4a6f507f805e55a96fad586716168ed"
+notice_url = "https://raw.githubusercontent.com/nasa/cea/985fd33368b2334c4162a586c499e0ab41d12bd3/NOTICE.txt"
+notice_sha256 = "03b64364559d540d97615c31675a69e8eb1965e30de8859a2f8c5c9a38ecb55e"
+use_basis = "The pinned CEA coefficients match Appendix D. CEA 2021 raises the first-interval lower bound from 200 K to 300 K for benzene, toluene, ethanol, ethane, propane, butane, isobutane, pentane and hexane. The packet uses Appendix D bounds and retains the CEA lower bounds beside them."
+
+[[domains]]
+domain_id = "nasa9-gas-200-6000-k"
+kind = "source-interval"
+temperature_min = 200.0
+temperature_max = 6000.0
+temperature_unit = "kelvin"
+description = "All 17 gases have 200-1000 K and 1000-6000 K intervals at 1 bar."
+
+[[domains]]
+domain_id = "nasa9-gas-6000-20000-k"
+kind = "source-interval"
+temperature_min = 6000.0
+temperature_max = 20000.0
+temperature_unit = "kelvin"
+description = "Hydrogen, carbon dioxide, nitrogen and oxygen each have a third interval from 6000 to 20000 K at 1 bar."
+
+[[files]]
+path = "parameters/nasa9-records.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "6891a7daeeaa392a5b107fe23ce20808930b444dca29d7e167cd432599e05f27"
+source_refs = ["mcbride-zehe-gordon-2002", "nasa-cea-thermo-inp"]
+domain_refs = ["nasa9-gas-200-6000-k", "nasa9-gas-6000-20000-k"]
+units_basis = "Temperatures in kelvin; coefficients a1-a7, b1, b2 are dimensionless in the source Kelvin convention for cp/R, h/(RT) and s/R with R = 8.314510 J/(mol K); molar mass in g/mol; formation enthalpy and H(298.15)-H(0) in J/mol; standard pressure in Pa."
+
+[[files]]
+path = "sources/cea-thermo-inp-excerpt.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "5a4d9a219e7fe464a4a78b4a9624cf5c327112468a9650373343142a3be7fe05"
+source_refs = ["nasa-cea-thermo-inp"]
+domain_refs = ["nasa9-gas-200-6000-k", "nasa9-gas-6000-20000-k"]
+units_basis = "Byte-exact excerpt of the 17 gas records (NASA fixed-width format: K, g/mol, J/mol, Fortran D-exponent coefficients) from the pinned thermo.inp."
+
+[[files]]
+path = "sources/LICENSE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "a60026be9384468d074c19425e552f1bb4a6f507f805e55a96fad586716168ed"
+source_refs = ["nasa-cea-thermo-inp"]
+domain_refs = ["nasa9-gas-200-6000-k", "nasa9-gas-6000-20000-k"]
+units_basis = "Non-numeric attribution, licence terms and source provenance."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "03b64364559d540d97615c31675a69e8eb1965e30de8859a2f8c5c9a38ecb55e"
+source_refs = ["nasa-cea-thermo-inp"]
+domain_refs = ["nasa9-gas-200-6000-k", "nasa9-gas-6000-20000-k"]
+units_basis = "Non-numeric attribution, licence terms and source provenance."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "6b453e11b599e7445ad8b3df81642965bbeb0f99c52cede1ed20d6de1ed931ad"
+source_refs = ["nasa-cea-thermo-inp"]
+domain_refs = ["nasa9-gas-200-6000-k", "nasa9-gas-6000-20000-k"]
+units_basis = "Non-numeric attribution, licence terms and source provenance."

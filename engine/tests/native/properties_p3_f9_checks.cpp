@@ -1,5 +1,6 @@
 // P3, Issue26, energy and Born actions, F8, F9, reference limits and residual cv.
 #include "equilibrium_support.hpp"
+#include "core/bitwise_equal.hpp"
 #include "properties_checks_shared.hpp"
 #include "regression/fit.hpp"
 #include "surface/parameter_builder.hpp"
@@ -1766,6 +1767,70 @@ void phase_hessian_producer() {
     };
     CHECK(std::isfinite(owned_gradient.gradient.at(1)) && owned_gradient.hessian.empty());
     CHECK(refuses(owned_gradient.complete_hessian));
+}
+
+void isothermal_phase_hessian() {
+    using namespace epcsaft;
+    const HelmholtzModel model(properties_support::nine_species());
+    constexpr double temperature = 318.15;
+    struct Point {
+        std::size_t occupied_width;
+        double volume;
+        std::vector<double> amounts;
+        const char* trace_ions = nullptr;
+    };
+    // The width-4 and width-10 points come from the #360 B MEA flash.
+    for (const auto& [occupied_width, volume, amounts, trace_ions] : std::vector<Point>{
+        {4, 1.0 / 2.244181378057523, {0.9959611222423302, 0.004038877719488047, 3.818175748914909e-11, 0, 0, 0, 0, 0, 0}},
+        {6, 1.0 / 40000.0, {0.850, 0.080, 0.010, 0.030, 0.030, 0, 0, 0, 0}},
+        {6, 2.5e-5, {0.91, 0.08, 0.01, 1e-24, 1e-24, 0, 0, 0, 0}, "/ions-1e-24"},
+        {6, 2.5e-5, {0.91, 0.08, 0.01, 1e-30, 1e-30, 0, 0, 0, 0}, "/ions-1e-30"},
+        {10, 1.0 / 48155.79787930154, {0.7367007453843413, 0.06886454654154225, 1.851533967449117e-15,
+            0.1219783795623116, 3.659288688189287e-06, 9.793717016700109e-08,
+            0.04952280282088023, 3.7588518587111475e-07, 0.022929392579878655}},
+    }) {
+        const auto incumbent = model.evaluate(temperature, volume, amounts, DerivativeOrder::IsothermalPhaseHessian);
+        auto deferred = model.evaluate(temperature, volume, amounts, DerivativeOrder::IsothermalPhaseGradient, true);
+        CHECK(deferred.hessian.empty() && deferred.complete_hessian);
+        const auto gradient = deferred.gradient, sites = deferred.site_fractions;
+        const double value = deferred.value, floor = deferred.gradient_floor;
+        model.reset_counters();
+        deferred.complete_hessian(model, deferred);
+        const auto sweeps = model.counters();
+        CHECK(sweeps.hessian_calls == 1);
+        const auto reverse = occupied_width == 10 || trace_ions ? occupied_width : 0;
+        CHECK(sweeps.reverse == reverse);
+        CHECK(sweeps.forward == reverse + (occupied_width == 10 ? 0 : 2));
+        const auto direct = model.evaluate(temperature, volume, amounts, DerivativeOrder::IsothermalPhaseHessian, true);
+        CHECK(core::bitwise_equal(value, deferred.value) && core::bitwise_equal(value, direct.value));
+        CHECK(core::bitwise_equal(gradient, deferred.gradient) && core::bitwise_equal(gradient, direct.gradient));
+        CHECK(core::bitwise_equal(sites, deferred.site_fractions) && core::bitwise_equal(sites, direct.site_fractions));
+        CHECK(core::bitwise_equal(floor, deferred.gradient_floor) && core::bitwise_equal(floor, direct.gradient_floor));
+        CHECK(core::bitwise_equal(deferred.hessian, direct.hessian));
+        CHECK(core::bitwise_equal(deferred.volume_second_derivative, direct.volume_second_derivative));
+        if (reverse) CHECK(core::bitwise_equal(incumbent.hessian, direct.hessian));
+        const auto inputs = recording_support::fields({recording_support::field("T_K", temperature),
+            recording_support::field("V_m3", volume), recording_support::field("n_mol", amounts)});
+        auto id = "width-" + std::to_string(occupied_width);
+        if (trace_ions) id += trace_ions;
+        const auto size = direct.gradient.size();
+        for (std::size_t i = 0; i < size; ++i) {
+            double contraction = 0.0, scale = 0.0;
+            for (std::size_t j = 0; j < size; ++j) {
+                const auto index = i * size + j;
+                const double entry = direct.hessian.at(index);
+                recording_support::compare(id + "/hessian/" + std::to_string(index),
+                    "residual Helmholtz Hessian", "coordinate basis", entry, incumbent.hessian.at(index),
+                    recording_support::Rule::SymmetricClose, 1e-12, 1e-10, "reverse Hessian sweep", inputs);
+                const double term = entry * (j == 0 ? 0.0 : j == 1 ? volume : amounts[j - 2]);
+                contraction += term;
+                scale += std::abs(term);
+            }
+            recording_support::compare(id + "/euler/" + std::to_string(i),
+                "Euler Hessian contraction", "coordinate basis", contraction, 0.0,
+                recording_support::Rule::Absolute, std::max(1e-12, 1e-10 * scale), 0.0, "degree-one homogeneity", inputs);
+        }
+    }
 }
 
 void pressure_state_model() {

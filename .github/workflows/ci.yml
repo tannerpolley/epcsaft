@@ -101,6 +101,7 @@ jobs:
             mkdir -p "engine/src/epcsaft/data/packets/$packet"
             cp -a "data/packets/$packet/1" "engine/src/epcsaft/data/packets/$packet/"
           done
+          cp data/packet-index.json engine/src/epcsaft/data/
           .venv/bin/python packaging/conda-forge/run_test.py
       - name: Ruff
         if: github.event_name == 'push'

@@ -7,6 +7,7 @@ jobs=$("$PYTHON" "$RECIPE_DIR/build-jobs.py" bindings-ninja)
     --config-settings=setup-args=-Depcsaft_build=bindings \
     --config-settings=compile-args=-j"$jobs"
 mkdir -p "$SP_DIR/epcsaft/data/packets"
+cp "$SRC_DIR/data/packet-index.json" "$SP_DIR/epcsaft/data/"
 for packet in feos-gross-sadowski-2001 feos-gross-sadowski-2002; do
     mkdir -p "$SP_DIR/epcsaft/data/packets/$packet"
     cp -a "$SRC_DIR/data/packets/$packet/1" "$SP_DIR/epcsaft/data/packets/$packet/"

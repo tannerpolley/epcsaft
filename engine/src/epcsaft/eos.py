@@ -105,7 +105,7 @@ def solid_calorics(intervals: Sequence[Mapping[str, Any]], source_pressure: floa
 
 
 class ThermochemistryPacket:
-    """Load and prepare source NASA9 ideal-gas thermochemistry once.
+    """Load source-labelled ideal-gas thermochemistry once.
 
     Attributes
     ----------
@@ -116,22 +116,25 @@ class ThermochemistryPacket:
     -----
     Input temperatures are K and standard pressure is Pa. Native preparation
     rescales the nine NASA9 coefficients by the source gas constant divided by
-    the Engine gas constant (both J/(mol K)). Intervals are lower-inclusive and
-    upper-exclusive except for the last interval, whose upper end is included.
+    the Engine gas constant (both J/(mol K)). NASA9 intervals are lower-inclusive
+    and upper-exclusive except for the last interval, whose upper end is included.
+    Dimensional heat-capacity polynomials retain open bounds and explicit anchors.
     ``select`` only copies and reorders the prepared records (ALG-CALORICS).
     """
 
     __slots__ = ("species_ids", "_record")
 
     def __init__(self, path: str | Path) -> None:
-        """Read a NASA9 record file and prepare it in the Engine's gas-constant basis.
+        """Read a NASA9 or centred-polynomial record file.
 
         Parameters
         ----------
         path : str or pathlib.Path
-            JSON file with ``nasa-glenn-nasa9-records`` version 1 and coefficient
-            order ``a1 a2 a3 a4 a5 a6 a7 b1 b2``. Interval bounds use K, standard
-            pressure Pa, and the source gas constant J/(mol K).
+            Version 1 JSON file. ``nasa-glenn-nasa9-records`` uses coefficient
+            order ``a1 a2 a3 a4 a5 a6 a7 b1 b2`` and a source gas constant
+            in J/(mol K). ``ideal-gas-cp-polynomial-records`` uses dimensional
+            molar Cp coefficients in ascending powers of T minus the reference
+            temperature. Interval bounds use K and standard pressure Pa.
 
         Raises
         ------
@@ -145,12 +148,22 @@ class ThermochemistryPacket:
         """
         document = json.loads(Path(path).read_text())
         form = (document.get("schema"), document.get("schema_version"), document.get("coefficient_order"))
-        if form != ("nasa-glenn-nasa9-records", 1, "a1 a2 a3 a4 a5 a6 a7 b1 b2".split()):
+        polynomial = form == ("ideal-gas-cp-polynomial-records", 1, "ascending-centred-powers")
+        if not polynomial and form != ("nasa-glenn-nasa9-records", 1, "a1 a2 a3 a4 a5 a6 a7 b1 b2".split()):
             raise ParameterError("unsupported thermochemistry packet form or version")
         p0, species = document["standard_pressure_Pa"], document["species"]
         self.species_ids: tuple[str, ...] = tuple(item["species_id"] for item in species)
         if len(set(self.species_ids)) != len(self.species_ids):
             raise ParameterError("duplicate thermochemistry species")
+
+        if polynomial:
+            intervals = []
+            for item in species:
+                cp = IdealPolynomial(item["coefficients"], item["reference_temperature_K"],
+                                     item["reference_enthalpy_J_per_mol"], item["reference_entropy_J_per_mol_K"])
+                intervals.append([IdealInterval(item["lower_K"], item["upper_K"], False, False, IdealCorrelation(cp, p0))])
+            self._record = ThermochemistryRecord(p0, intervals)
+            return
 
         def interval(i: Any, last: bool) -> IdealInterval:
             return IdealInterval(i["lower_K"], i["upper_K"], True, last, IdealCorrelation(IdealNASA9(i["coefficients"]), p0))
@@ -170,7 +183,7 @@ class ThermochemistryPacket:
         Returns
         -------
         record : ThermochemistryRecord
-            Prepared NASA9 intervals, retaining K bounds and standard pressure in Pa.
+            Ideal-gas intervals with bounds in K and standard pressure in Pa.
 
         Raises
         ------

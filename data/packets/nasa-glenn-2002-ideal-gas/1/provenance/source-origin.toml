@@ -1,0 +1,43 @@
+provenance_kind = "source-record-provenance-v1"
+schema_version = 1
+transformations = ["data/tools/import_nasa9.py selects 17 gas records from the pinned CEA file, transcribes the numbers, and uses the Appendix D lower bounds where they differ."]
+
+[[records]]
+retained_path = "parameters/nasa9-records.json"
+sha256 = "6891a7daeeaa392a5b107fe23ce20808930b444dca29d7e167cd432599e05f27"
+origin_repository = "nasa/cea"
+origin_commit = "985fd33368b2334c4162a586c499e0ab41d12bd3"
+origin_tree = "774f713b8b3289abab18e4e46b3e9c2464d5f5cd"
+origin_path = "data/thermo.inp"
+origin_sha256 = "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"
+recipe = "Run data/tools/import_nasa9.py using the pinned thermo.inp and Appendix D bounds from data/tools/import_nasa9.json."
+
+[[records]]
+retained_path = "sources/cea-thermo-inp-excerpt.txt"
+sha256 = "5a4d9a219e7fe464a4a78b4a9624cf5c327112468a9650373343142a3be7fe05"
+origin_repository = "nasa/cea"
+origin_commit = "985fd33368b2334c4162a586c499e0ab41d12bd3"
+origin_tree = "774f713b8b3289abab18e4e46b3e9c2464d5f5cd"
+origin_path = "data/thermo.inp"
+origin_sha256 = "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"
+recipe = "Concatenate the 17 source records in packet order, including their original line endings."
+
+[[records]]
+retained_path = "sources/LICENSE.txt"
+sha256 = "a60026be9384468d074c19425e552f1bb4a6f507f805e55a96fad586716168ed"
+origin_repository = "nasa/cea"
+origin_commit = "985fd33368b2334c4162a586c499e0ab41d12bd3"
+origin_tree = "774f713b8b3289abab18e4e46b3e9c2464d5f5cd"
+origin_path = "LICENSE.txt"
+origin_sha256 = "a60026be9384468d074c19425e552f1bb4a6f507f805e55a96fad586716168ed"
+recipe = "Copy the pinned upstream file verbatim, including its original end-of-file bytes."
+
+[[records]]
+retained_path = "sources/NOTICE.txt"
+sha256 = "03b64364559d540d97615c31675a69e8eb1965e30de8859a2f8c5c9a38ecb55e"
+origin_repository = "nasa/cea"
+origin_commit = "985fd33368b2334c4162a586c499e0ab41d12bd3"
+origin_tree = "774f713b8b3289abab18e4e46b3e9c2464d5f5cd"
+origin_path = "NOTICE.txt"
+origin_sha256 = "03b64364559d540d97615c31675a69e8eb1965e30de8859a2f8c5c9a38ecb55e"
+recipe = "Copy the pinned upstream file verbatim, including its original end-of-file bytes."

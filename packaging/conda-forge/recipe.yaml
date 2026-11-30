@@ -144,6 +144,7 @@ outputs:
             file: check_blas.py
           requirements:
             run: [binutils]
+      # The water InChIKey lookup exercises the installed packets and packet-index.json.
       - script:
           file: run_test.py
 
