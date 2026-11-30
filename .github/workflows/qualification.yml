@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: conda-qualification-${{ github.workflow }}-${{ github.ref }}
+  group: conda-qualification-assertion-verified-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
