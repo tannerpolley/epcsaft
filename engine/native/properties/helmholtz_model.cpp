@@ -1216,12 +1216,13 @@ static std::string state_coordinates(double temperature, double density) {
     return out.str();
 }
 
-static void phase_hessian_forward(detail::HelmholtzTape& tape, std::vector<double>& hessian,
+static bool phase_hessian_forward(detail::HelmholtzTape& tape, std::vector<double>& hessian,
     std::size_t size, const std::vector<std::size_t>& coordinates, const std::vector<double>& point,
     const std::vector<double>& weights, const Eigen::MatrixXd& site_sensitivity,
     std::vector<double>& work, SweepCounters& counters) {
     const auto width = coordinates.size(), directions = width * (width + 1) / 2;
     const auto sites = static_cast<std::size_t>(site_sensitivity.rows()), regular = point.size() - sites;
+    hessian.assign(size * size, 0.0);
     work.assign(point.size() * directions, 0.0);
     // Affine directions in the occupied chart, extended by the implicit site tangent.
     const auto seed = [&](std::size_t direction, std::size_t column) {
@@ -1261,9 +1262,15 @@ static void phase_hessian_forward(detail::HelmholtzTape& tape, std::vector<doubl
     for (std::size_t i = 0; i < width; ++i) for (std::size_t j = 0; j < i; ++j) {
         const auto row = coordinates[i], column = coordinates[j];
         const double scale = column == 1 ? point[1] : 1.0;
-        hessian[row * size + column] = hessian[column * size + row] =
-            (coefficient(direction++) - diagonal[i] - diagonal[j]) / scale;
+        const double combined = coefficient(direction++);
+        const double mixed = (combined - diagonal[i] - diagonal[j]) / scale;
+        // Compare the polarization roundoff scale against the #360 entry allowance.
+        const double roundoff = std::numeric_limits<double>::epsilon() *
+            (std::abs(combined) + std::abs(diagonal[i]) + std::abs(diagonal[j])) / scale;
+        if (!std::isfinite(mixed) || !(roundoff <= std::max(1e-12, 1e-10 * std::abs(mixed)))) return false;
+        hessian[row * size + column] = hessian[column * size + row] = mixed;
     }
+    return true;
 }
 
 HelmholtzDerivatives HelmholtzModel::evaluate_locked(
@@ -1344,7 +1351,7 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     const bool reuse = completed && !scope.on() && !completed->complete_hessian
         && completed->site_fractions.size() == sites.size()
         && (sites.empty() || std::memcmp(completed->site_fractions.data(), sites.data(), sites.size() * sizeof(double)) == 0);
-    const bool forward_hessian = declared_phase && !isothermal_hessian && !reuse && !scope.on()
+    const bool forward_hessian = declared_phase && !scope.on()
         && parameters_.electrolyte_form.is(ElectrolyteForm::DebyeHuckelBorn)
         && parameters_.permittivity_form.is(PermittivityForm::IonSuppression) && [&] {
             const auto occupied = std::count_if(amounts.begin(), amounts.end(), [](double n) { return n > 0.0; });
@@ -1514,11 +1521,9 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
         if (isothermal_hessian) {
             if (out.hessian.empty())
                 out.hessian = model.isothermal(point[0], point[1], {point.begin() + 2, point.begin() + point_size}, &sites, factorization, nullptr, action).hessian;
-        } else if (forward_hessian && !scope.on()) {
-            out.hessian.assign(size * size, 0.0);
+        } else if (!(forward_hessian && !scope.on() &&
             phase_hessian_forward(*model.tape_, out.hessian, size, coordinates, point, weights, site_sensitivity,
-                model.evaluation_->direction, model.counters_);
-        } else {
+                model.evaluation_->direction, model.counters_))) {
             out.hessian.assign(size * size, 0.0);
             auto& direction = model.evaluation_->direction;
             direction.assign(point.size(), 0.0);
