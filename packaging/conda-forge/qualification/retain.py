@@ -63,22 +63,36 @@ identity=dict(revision=os.environ['EPCSAFT_SOURCE_REVISION'],sha256=os.environ['
 Path('source-identity.json').write_text(json.dumps(identity))
 (source/'source-identity.json').write_text(json.dumps(identity))
 subprocess.run([sys.executable,'-m','venv','--system-site-packages','development'],check=True)
-# absolute, not resolved: a Unix venv interpreter is a symlink to the base interpreter.
+# Keep the venv executable path for the independently built development wheel.
 dev=(Path('development')/VENV_PYTHON).absolute()
-subprocess.run([str(dev),'-m','pip','install','-e','./engine','--no-deps','--no-build-isolation',
+wheel_dir = Path('development-wheel').resolve()
+subprocess.run([str(dev),'-m','pip','wheel','./engine','--wheel-dir',str(wheel_dir),'--no-deps','--no-build-isolation',
  '--config-settings=build-dir='+str(Path('engine/build-development').resolve()),
  '--config-settings=setup-args=--wrap-mode=nodownload',f'--config-settings=compile-args=-j{jobs}'],check=True)
+wheel, = wheel_dir.glob('epcsaft-*.whl')
+subprocess.run([str(dev),'-m','pip','install','--no-deps',str(wheel)],check=True)
+os.environ['EPCSAFT_SOURCE_ROOT'] = str(Path.cwd())
 collections=[]
-for command in ['check-equilibrium-corpora','time-key-solves']:
+commands = ['check-equilibrium-corpora']
+if os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1':
+    commands.append('time-key-solves')
+for command in commands:
  args=['--fit'] if command=='time-key-solves' else []
  for suffix in ['', '-repeat'] if command == 'check-equilibrium-corpora' else ['']:
   collected=Path('build/qualification')/('development-'+command+suffix)
   code=subprocess.run([str(dev),'tools/'+command,'--collect-only','--out',str(collected),*args]).returncode
   collections.append(dict(command=command,suffix=suffix,returncode=code))
   if collected.exists():shutil.copytree(collected,source/'build'/collected.name)
-(r/'development-collections.json').write_text(json.dumps(collections,indent=2))
-
 subprocess.run(['ninja','-C','engine/build-development','-j',jobs, *['qualification-939-'+driver+EXE for driver in ['r2-qualify','r2-frozen','timing-qualify','timing-frozen','timing-pure-reference']]],check=True)
-subprocess.run([str(dev),'packaging/conda-forge/qualification/collect-additional.py',str(Path('engine/build-development').resolve()),str(Path('build/qualification/development-additional').resolve())],check=True)
+try:
+ code=subprocess.run([str(dev),'packaging/conda-forge/qualification/collect-additional.py',str(Path('engine/build-development').resolve()),str(Path('build/qualification/development-additional').resolve())]).returncode
+ collections.append(dict(command='development-additional',suffix='',returncode=code))
+ (r/'development-collections.json').write_text(json.dumps(collections,indent=2))
+finally:
+ evidence = os.environ.get('IPOPT_PROBE_EVIDENCE')
+ records = Path('build/qualification')
+ if evidence and records.is_dir():
+  shutil.copytree(records,Path(evidence)/'engine'/'development',dirs_exist_ok=True,
+                  ignore=shutil.ignore_patterns('qualification-939-*'))
 shutil.copytree('build/qualification/development-additional',source/'build/development-additional')
 shutil.copy2('packaging/conda-forge/qualification/collect-additional.py',r/'collect-additional.py')
