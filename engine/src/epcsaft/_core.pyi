@@ -1861,6 +1861,12 @@ class HelmholtzModel:
         One through three directions form the mixed contraction; none returns values only. All action units equal the observable unit. LogFugacityCoefficient is refused on this chart; see ALG-ACTIONS.
         """
         ...
+    def pressure_first_actions(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
+                               branch: DensityBranch, observables: Sequence[PropertyObservable],
+                               directions: Sequence[PressureActionDirection],
+                               anchor_density: float | None = None) -> list[PropertyActionBatch]:
+        """Return one first-action batch per direction at the shared pressure root."""
+        ...
     def pressure_action_difference(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
                                    branch: DensityBranch, observables: Sequence[PropertyObservable],
                                    direction: PressureActionDirection, step: float, tau: float,

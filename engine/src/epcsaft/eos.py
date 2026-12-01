@@ -603,6 +603,24 @@ class Mixture:
             anchor.molar_density if anchor else None,
         )
 
+    def pressure_first_actions(
+        self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
+        observables: Sequence[PropertyObservable], directions: Sequence[PressureActionDirection],
+        anchor: State | None = None,
+    ) -> list[PropertyActionBatch]:
+        """Evaluate independent first actions at one pressure-closed state.
+
+        Inputs and units follow ``pressure_actions``. Supply one or more directions.
+        Each direction returns one batch in input order, with the same values,
+        actions and availability as a singleton ``pressure_actions`` request.
+        """
+        if len(self.component_ids) == 1:
+            directions = [PressureActionDirection(d.temperature, d.pressure, d.composition or (0.0,), d.parameter) for d in directions]
+        return self._model.pressure_first_actions(
+            T, P, self._composition(x), _branch(phase), observables, directions,
+            anchor.molar_density if anchor else None,
+        )
+
     def pressure_action_difference(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
         observables: Sequence[PropertyObservable], direction: PressureActionDirection,
