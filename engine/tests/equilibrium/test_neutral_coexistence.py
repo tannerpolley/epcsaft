@@ -31,8 +31,9 @@ def package_rows(directory: Path, suffix: str) -> list[dict[str, str]]:
     return rows
 
 
-def cross_model(case: str, components: tuple[str, ...] | None = None, **kwargs: Any) -> Mixture | Pure:
-    spec = INPUTS["models"][case]
+def cross_model(case: str, components: tuple[str, ...] | None = None, *,
+                inputs: dict[str, Any] = INPUTS, **kwargs: Any) -> Mixture | Pure:
+    spec = inputs["models"][case]
     names = components or tuple(c["id"] for c in spec["components"])
     document = SCRIPTS["document"](spec, {"case": case})
     parameters = Parameters.from_mapping(document, components=names)
