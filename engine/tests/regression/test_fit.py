@@ -223,6 +223,76 @@ def test_minimax_point_without_fit_budgets(evidence: Any) -> None:
         scaled_values=m.values, jacobian=m.jacobian, frozen_maximum=frozen.maximum)
 
 
+def test_minimax_density_guard(evidence: Any) -> None:
+    """The lower absolute density limit binds as packing diameter increases."""
+    p = aqueous_electrolyte()
+    temperature, pressure, molality = 298.15, 1e5, 4.0
+    ions, stoichiometry = ("s1", "s2"), (1, 1)
+    solvent = 1.0 / p.molar_masses[0]
+    total = solvent + 2 * molality
+    x = {"s0": solvent / total, "s1": molality / total, "s2": molality / total}
+    chart = [regression.coordinate(p, [("packing_diameter", "s1", 1)],
+                                   origin=2.484416, scale=1.0, bounds=(2.6, 4.0))]
+
+    def gamma(model: Mixture) -> float:
+        reference = model.reference(temperature, pressure, solvent_fractions=(1, 0, 0),
+                                    ions=ions, stoichiometry=stoichiometry)
+        return reference.activity(molality).mean_ionic_molality_scale
+
+    truth = regression.evaluate_coordinates(p, chart, [1.0], ())
+    target = gamma(Mixture(Parameters(truth.parameters, p.component_ids, p.site_ids)))
+    reference = Mixture(p).state(temperature, P=pressure, x=x, phase="liquid").molar_density
+    start = regression.evaluate_coordinates(p, chart, [0.125], ())
+    p = Parameters(start.parameters, p.component_ids, p.site_ids)
+    rows = [regression.electrolyte(p, "mean_ionic_activity_coefficient", temperature, pressure, {"s0": 1.0},
+                ions=ions, stoichiometry=stoichiometry, molality=molality, observed=target, form="log_ratio"),
+            regression.density(p, temperature, pressure, x, phase="liquid", observed=reference,
+                               form="log_ratio", mass_basis=False)]
+
+    def fit(allowance: float | None) -> Any:
+        spec = regression.MinimaxRequest()
+        spec.targets = [0]
+        spec.q, spec.tolerance, spec.activity_distance, spec.margin = .02, 1e-10, 1e-6, .1
+        checks = []
+        if allowance is not None:
+            guard = regression.CheckGroup()
+            guard.name, guard.rows = "density", [1]
+            guard.metric = regression.CheckMetric.AbsoluteDifference
+            guard.maximum = allowance * reference
+            spec.group_scales = [guard.maximum]
+            checks.append(guard)
+        return regression.fit(p, chart, rows, checks=checks, minimax=spec, controls=budget(), weights=[1.0, 0.0])
+
+    fits = {}
+    for name, allowance in (("unguarded", None), ("loose", 0.25), ("binding", 0.01)):
+        fitted = fit(allowance)
+        result = fitted.minimax
+        assert result is not None, fitted.message
+        model = Mixture(Parameters(fitted.parameters, p.component_ids, p.site_ids))
+        state = model.state(temperature, P=pressure, x=x, phase="liquid")
+        density = state.molar_density
+        error = math.log10(gamma(model) / target)
+        evidence.observe(f"minimax/density/{name}", density_mol_m3=density, reference_mol_m3=reference,
+            allowance=allowance, signed_density_error=density / reference - 1, optimizer=fitted.optimizer,
+            T_K=temperature, P_Pa=pressure, molality_mol_kg=molality, pressure_error_Pa=state.pressure - pressure,
+            activity_error_decade=error, t_decade=result.t, scaled_primal=result.primal,
+            scaled_stationarity=result.stationarity, acceptance=fitted.acceptance)
+        fits[name] = fitted, density, error
+        assert fitted.usable and result.feasible and result.stationary
+
+    unguarded, unguarded_density, unguarded_error = fits["unguarded"]
+    loose, loose_density, loose_error = fits["loose"]
+    binding, binding_density, binding_error = fits["binding"]
+    assert loose.acceptance == binding.acceptance == "pass"
+    assert loose.optimizer == pytest.approx(unguarded.optimizer, abs=1e-7)
+    assert loose_density == pytest.approx(unguarded_density, rel=1e-8)
+    assert loose_error == pytest.approx(unguarded_error, abs=1e-8)
+    assert unguarded_density < 0.98 * reference
+    assert binding_density / reference == pytest.approx(0.99, abs=1e-7, rel=0.0)
+    assert abs(binding_density - reference) <= 0.01 * reference
+    assert abs(binding_error) > abs(unguarded_error) + 0.001
+
+
 def test_addition_enthalpy_composes_its_endpoint_states(evidence: Any) -> None:
     """A nonreacting addition row equals (N_f h_f - N_i h_i)/n_add - h_feed read from the public states."""
     p = parameters((ETHANE, (30.07, 1.6069, 3.5206, 220.0)), pairs=[("k_ij", (0, 1), 0.0)])

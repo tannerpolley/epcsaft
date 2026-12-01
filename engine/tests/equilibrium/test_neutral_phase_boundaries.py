@@ -1,4 +1,5 @@
 """Matched model comparisons for neutral phase boundaries and their derivatives."""
+import json
 import math
 from typing import Any
 
@@ -7,9 +8,12 @@ import pytest
 from epcsaft import Mixture, Parameters, Pure
 from epcsaft import equilibrium as eq
 from tests.eos.test_neutral_properties import STATE_FIELDS, compare_fixed, new_rows, neutral_model
-from tests.equilibrium.test_neutral_coexistence import SOLVED, fugacity_closure, record_solved, stability
+from tests.equilibrium.test_neutral_coexistence import CROSS, SOLVED, cross_model, fugacity_closure, record_solved, stability
 from tests.native_inputs import same
 from tests.packets import parameters_json
+
+ESTERIFICATION = json.loads((CROSS / "inputs/grob-hasse-esterification.json").read_text())
+ESTERIFICATION_REQUEST, = ESTERIFICATION["requests"]
 
 
 @pytest.mark.parametrize("case", ("water", "ethanol", "C5"))
@@ -146,34 +150,58 @@ def test_ethanol_butane_critical_locus(evidence: Any) -> None:
             same(evidence, f'{name}/{row["package"]}/{row["quantity"]}', value, float(row["value"]), 0., SOLVED)
 
 
-@pytest.mark.parametrize("case, operation, state_id, pressure, first", (
-    ("C2", "fixed", "C2-0.5-common-liquid", 1414326.6655443707, .5),
-    ("acetone_propanal", "liquid", "acetone_propanal-liquid-300.0", 1e5, .4),
+@pytest.mark.parametrize("case, operation, state_id, pressure", (
+    ("C2", "fixed", "C2-0.5-common-liquid", 1414326.6655443707),
+    ("acetone_propanal", "liquid", "acetone_propanal-liquid-300.0", 1e5),
+    tuple(ESTERIFICATION_REQUEST[key] for key in ("case", "operation", "id", "P")),
 ))
 def test_neutral_exchange_at_package_fugacities(
-    case: str, operation: str, state_id: str, pressure: float, first: float, evidence: Any,
+    case: str, operation: str, state_id: str, pressure: float, evidence: Any,
 ) -> None:
-    model = Mixture(neutral_model(case).parameters)
     rows = new_rows(case, operation)[state_id]
-    T = float(rows[0]["temperature_K"])
-    if operation == "liquid":
+    anchor = [r for r in rows if r["package"] == "Clapeyron"]
+    labels: tuple[str, ...]
+    if operation == "lle":
+        model = cross_model(case, inputs=ESTERIFICATION)
+        T = ESTERIFICATION_REQUEST["T"]
+        labels = ("water-rich", "water-poor")
+        feed = ESTERIFICATION_REQUEST["feed"]
+        nu = ESTERIFICATION_REQUEST["stoichiometry"]
+        guesses = ESTERIFICATION_REQUEST["guesses"]
+        anchor = [r for r in anchor if r["phase"] == labels[0]]
+        fractions = {int(r["component"]): float(r["value"]) for r in anchor if r["quantity"] == "x"}
+        x = tuple(fractions[i] for i in range(len(nu)))
+    else:
+        model = Mixture(neutral_model(case).parameters)
+        T = float(rows[0]["temperature_K"])
+        labels, feed, nu, guesses = ("liquid",), (1., 0.), (-1., 1.), ((.7, .3),)
         x = tuple(map(float, rows[0]["x"].split()))
+    if operation == "liquid":
         state = model.state(T, P=pressure, x=x, phase="liquid")
         for row in rows:
             value = getattr(state, STATE_FIELDS.get(row["quantity"], row["quantity"]))
             if row["component"]:
                 value = None if value is None else value[int(row["component"])]
             compare_fixed(evidence, row, value)
-    lnphi = {int(r["component"]): float(r["value"]) for r in rows if r["quantity"] == "lnphi" and r["package"] == "Clapeyron"}
-    K = ((1-first) / first) * math.exp(lnphi[1] - lnphi[0])
-    a, b = model.component_ids
+    lnphi = {int(r["component"]): float(r["value"]) for r in anchor if r["quantity"] == "lnphi"}
+    # The stoichiometric sum is zero, so the common P/(RT) factor cancels.
+    K = math.exp(sum(n * (math.log(xi) + lnphi[i]) for i, (n, xi) in enumerate(zip(nu, x, strict=True))))
+    ids = model.component_ids
     problem = eq.Problem(T=T, P=pressure,
-                         phases=[eq.Phase("L", kind="liquid", composition_guess=(.7, .3))],
-                         feed=eq.Amounts({a: 1., b: 0.}),
-                         reactions=[eq.Reaction({a: -1., b: 1.}, equilibrium_constant=K)])
+                         phases=[eq.Phase(label, kind="liquid", composition_guess=guess)
+                                 for label, guess in zip(labels, guesses, strict=True)],
+                         feed=eq.Amounts(dict(zip(ids, feed, strict=True))),
+                         reactions=[eq.Reaction(dict(zip(ids, nu, strict=True)), equilibrium_constant=K)])
     result = eq.solve_equilibrium(model, problem)
     assert result.success and result.requested_tolerance_met, (result.message, result.classified_residuals)
-    same(evidence, f"{case}/reaction/x_{a}", result.phase_mole_fractions(0)[0], first, 0., SOLVED, K=K, lnphi=lnphi)
+    if operation == "lle":
+        coexistence = [r for r in rows if r["quantity"] in {"rho", "x"}]
+        assert {r["package"] for r in coexistence} == {"Clapeyron", "FeOs"}
+        assert all(amount > 0. for amount in result.amounts)
+        assert math.dist(result.phase_mole_fractions(0), result.phase_mole_fractions(1)) > 1e-2
+        record_solved(evidence, state_id, result, labels, coexistence)
+    else:
+        same(evidence, f"{case}/reaction/x_{ids[0]}", result.phase_mole_fractions(0)[0], x[0], 0., SOLVED, K=K, lnphi=lnphi)
 
 
 @pytest.mark.release

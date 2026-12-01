@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 from epcsaft import Parameters, Pure, Mixture, regression as r
 from epcsaft.equilibrium import MoleFractions, Free, Phase, Problem, bubble_point
@@ -26,10 +27,28 @@ def document(spec, req):
         if not c.get('kappa_ab'): continue
         for site in ('a','b'): d['topology']['sites'].append(dict(component_id=cid,site_id=site,multiplicity=1))
         d['topology']['edges'].append(dict(endpoint_a=dict(component_id=cid,site_id='a'),endpoint_b=dict(component_id=cid,site_id='b'),source=dict(kind='explicit'),energy_over_k=dict(identity=f'assoc/{cid}/energy',value=dict(magnitude=c['epsilon_ab'],unit='kelvin')),volume=dict(identity=f'assoc/{cid}/volume',value=dict(magnitude=c['kappa_ab'],unit='dimensionless'))))
-    a,b = [c['id'] for c in spec['components']]
-    d['pairs'] = [dict(component_id_a=a,component_id_b=b,coefficients=[dict(identity=f'pair/{a}/{b}/k',family='k_ij',value=dict(magnitude=spec['k'],unit='dimensionless'))])]
+    names = [c['id'] for c in spec['components']]
+    pairs = spec.get('pairs', [(0, 1, spec['k'])] if 'k' in spec else [])
+    for i, j, k in pairs:
+        a, b = names[i], names[j]
+        d['pairs'].append(dict(component_id_a=a, component_id_b=b, coefficients=[
+            dict(identity=f'pair/{a}/{b}/k', family='k_ij', value=dict(magnitude=k, unit='dimensionless'))]))
     if case == 'C4':
+        a, b = names
         for first,second in [(a,b),(b,a)]: d['topology']['edges'].append(dict(endpoint_a=dict(component_id=first,site_id='a'),endpoint_b=dict(component_id=second,site_id='b'),source=dict(kind='combining-rule',rule_id='wolbach-sandler',inputs=dict(energy_over_k=[f'assoc/{a}/energy',f'assoc/{b}/energy'],volume=[f'assoc/{a}/volume',f'assoc/{b}/volume']))))
+    for i, j, energy, volume in spec.get('wolbach_sandler', []):
+        a, b = names[i], names[j]
+        sigma_i, sigma_j = (spec['components'][index]['sigma'] for index in (i, j))
+        # Wolbach–Sandler uses geometric sigma. Explicit edges use arithmetic sigma.
+        kappa = volume * (math.sqrt(sigma_i * sigma_j) / (0.5 * (sigma_i + sigma_j))) ** 3
+        for donor, acceptor in ((a, b), (b, a)):
+            edge = f'assoc/{donor}/a/{acceptor}/b'
+            d['topology']['edges'].append(dict(
+                endpoint_a=dict(component_id=donor, site_id='a'),
+                endpoint_b=dict(component_id=acceptor, site_id='b'),
+                source=dict(kind='explicit'),
+                energy_over_k=dict(identity=f'{edge}/energy', value=dict(magnitude=energy, unit='kelvin')),
+                volume=dict(identity=f'{edge}/volume', value=dict(magnitude=kappa, unit='dimensionless'))))
     return d
 
 
