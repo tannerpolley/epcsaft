@@ -3189,9 +3189,11 @@ Precedence is input validation; central solve and classified rows; support,
 chart and topology; finite, rank and linear residual; the selected P4
 dependency; a completed nonfinite value. A zero direction returns an exact zero
 after admission, and a fixed T or P keeps its identity action. Feed directions
-must annihilate the preserved vanished-inventory restrictions. A direction that
-changes them reports `support_change` or `ionic_insertion`, preserving central
-values and independently available directions. Fixed-face EOS and reaction
+with an exact nonzero charge dot product report `ionic_insertion` by EqID:
+`phase_electroneutrality`. Feed directions must also annihilate the preserved
+vanished-inventory restrictions. A direction that changes them reports
+`support_change` or `ionic_insertion`, preserving central values and
+independently available directions. Fixed-face EOS and reaction
 columns use the unchanged full reference completion; removed amount/fraction
 actions are literal zero. Continuation recompiles or reports a support event
 when the inventory face changes.
