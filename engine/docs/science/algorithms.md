@@ -2916,8 +2916,9 @@ return `NoWitness` and the extensive Gibbs decrease exceeds the same admission
 margin. Charge the parent solve and any liquid restart to the declaration
 budget and the trial minimizations to the shared trial budget. Keep the vapor
 candidate and the cause of refusal if a witness, unresolved trial or budget
-exhaustion prevents admission. In other disappearance cases without a recipient,
-report unresolved removal.
+exhaustion prevents admission. Retain any row-qualified lower-G liquid–vapor
+restart in the discovery declaration history. In other disappearance cases
+without a recipient, report unresolved removal.
 
 For r=rank B, simultaneous phases cannot exceed r. The caller declaration-solve
 budget defaults to **2r** and counts every initial invocation, seeded fallback,

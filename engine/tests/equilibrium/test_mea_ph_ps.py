@@ -9,7 +9,7 @@ import pytest
 
 import epcsaft
 from epcsaft import _core as c
-from tests.native_inputs import decode, mea_cp
+from tests.native_inputs import decode, mea_cp, same
 
 DATA = mea_cp()
 MODEL = c.HelmholtzModel(epcsaft.Parameters.from_mapping(DATA["parameters"])._native, [], decode(DATA["thermochemistry"]))
@@ -66,3 +66,34 @@ def test_mea_ph_ps(T: float, h: bool) -> None:
     print(f"MEA {'PH' if h else 'PS'} {T} K: T error {abs(r.temperature - T) / T:.3g}, rows "
           f"{max(map(abs, r.classified_residuals)):.3g}, dT {action!r}, 1/(N_f c_P,eq) form {expected!r}, error {abs(action / expected - 1):.3g}")
     assert action == pytest.approx(expected, rel=1e-6)
+
+
+def test_reacting_liquid_disappearance(evidence: Any) -> None:
+    p = problem(393.15)
+    p.pressure = c.FreeValue.fixed(20_000.0)
+    p.phases = []
+    p.topology_declared = False
+    options = c.StabilityOptions()
+    p.discovery = options
+
+    vapor = c.solve_equilibrium(MODEL, p)
+    assert vapor.success and vapor.phase_count == 1, vapor.message
+    assert vapor.declaration.phases[0].kind == c.PhaseKind.Vapor
+    assert vapor.convergence.residual <= 1e-10
+    same(evidence, "reacting-liquid-disappearance/G-over-RT", vapor.objective, -1623.3987752965754,
+         atol=0.0, rtol=1e-10, reference_method="declared vapor on frozen standards")
+    same(evidence, "reacting-liquid-disappearance/vapor-density", vapor.molar_densities[0], 6.127246253791415,
+         atol=0.0, rtol=1e-10, reference_method="declared vapor on frozen standards")
+    assert max(abs(vapor.amounts[0] * x - n) for x, n in zip(vapor.mole_fractions, p.feed.values, strict=True)) <= 1e-10 * vapor.amounts[0]
+    assert sum(report.descent == "no_witness" for report in vapor.discovery.rounds) == 2
+
+    options.trial_budget = int(vapor.discovery.work["trial_invocations"]) - 1
+    p.discovery = options
+    limited = c.solve_equilibrium(MODEL, p)
+    assert not limited.success and limited.discovery.candidate.success
+    assert limited.discovery.candidate.declaration.phases[0].kind == c.PhaseKind.Liquid
+    searched = limited.discovery.rounds[-1]
+    assert not searched.completed and searched.descent == "undecided"
+    assert "trial budget exhausted" in limited.message
+    assert any(state.success and state.phase_count == 1 and state.declaration.phases[0].kind == c.PhaseKind.Vapor
+               for state in limited.discovery.declarations)

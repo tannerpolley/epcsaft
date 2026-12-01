@@ -2688,6 +2688,10 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
     const std::size_t budget = options.declaration_budget.value_or(2 * rank);
     std::size_t calls = 0;
     std::vector<std::pair<PhaseSpec, std::vector<double>>> removed;
+    const auto keep_attempt = [&](const EquilibriumResult& state, std::string role, std::vector<double> point) {
+        record->declarations.push_back(state); record->declaration_roles.push_back(std::move(role));
+        record->declaration_attempt_coordinates.push_back(std::move(point));
+    };
     auto invoke = [&](const CompiledSystem& c, std::vector<double> seed, const std::string& role,
                       std::vector<double>& attempt) {
         EquilibriumResult result;
@@ -2699,7 +2703,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         StageWork newton_work;
         bool newton_accepted = false;
         const auto before = calls;
-        std::vector<double> retry_attempt;
+        std::vector<double> retry_point;
         std::optional<std::size_t> primary_removal;
         try {
             if (seed.empty()) seed = boundary_start(c, true, nullptr, &newton_work);
@@ -2715,17 +2719,16 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 invoked = true;
                 audit = result = run_driver(c, seed, audit, scope, &attempt, nullptr, Attempt::Cold, {}, false, false, Retry::None);
                 auto retried = fast ? result : recover_physical_amounts(c, result, result.retry == Retry::PhysicalAmounts, scope, &seed, nullptr,
-                    &retry_attempt, true, &calls, budget, &invoked, Work::Invocation);
+                    &retry_point, true, &calls, budget, &invoked, Work::Invocation);
                 if (calls != before) {
                     if (!retried.success && !attempt.empty() && result.topology_event != TopologyEvent::None
-                        && (retry_attempt.empty() || retried.topology_event == TopologyEvent::None))
+                        && (retry_point.empty() || retried.topology_event == TopologyEvent::None))
                         primary_removal = record->declarations.size();
                     count_driver(record->work, result, "declaration_invocations");
                     StageWork(newton_work).report(result);
-                    record->declarations.push_back(result); record->declaration_roles.push_back(role);
-                    record->declaration_attempt_coordinates.push_back(attempt);
+                    keep_attempt(result, role, attempt);
                     result = std::move(retried);
-                    if (!primary_removal && !retry_attempt.empty()) attempt = retry_attempt;
+                    if (!primary_removal && !retry_point.empty()) attempt = retry_point;
                 }
                 if (result.success && calls == before) {
                     const auto branch = check_density_branches(c, result, {}, true, scope);
@@ -2739,8 +2742,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         if (invoked) count_driver(record->work, result, "declaration_invocations");
         else if (!newton_accepted) ++record->work["declaration_initialization_failures"];
         if (!newton_accepted && calls == before) std::move(newton_work).report(result);
-        record->declarations.push_back(result); record->declaration_roles.push_back(role + (calls != before ? "-physical-mol" : ""));
-        record->declaration_attempt_coordinates.push_back(calls != before ? retry_attempt : attempt);
+        keep_attempt(result, calls == before ? role : role + "-physical-mol", calls == before ? attempt : retry_point);
         if (primary_removal) return record->declarations[*primary_removal];
         return result;
     };
@@ -2924,6 +2926,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                         const auto& liquid = retain_round(test_snapshot(vapor, parent, liquid_options, removed,
                             &record->unsearched, &trial_limits, false, nullptr, nullptr, &reservoir));
                         record->work["declaration_invocations"] += declaration_limits.attempts - calls;
+                        if (restart.success) keep_attempt(restart, "liquid-restart", restart.coordinates);
                         if (liquid.descent() != StabilityDescent::NoWitness)
                             return finish(false, declaration_limits.refused == DriverLimits::Limit::attempts
                                 ? "search-incomplete: declaration budget exhausted during vapor reservoir check"
