@@ -1,0 +1,39 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+validation_commit = "7aaba3338aad0f2362aef8c99601a79ebbb69714"
+transformations = ["Use the MgCl2 σ = 20 Å document as the base. Copy the calcium component and its pair records from the CaCl2 σ = 5 Å document. Preserve coefficients, units, provenance, and common Held strategy-2 records."]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "81a9b76a36934b7a5c6b4c8daf251b90db6be90ad49b829fef72cceda4c75cc3"
+
+[[sources]]
+source_id = "held-2014-strategy2-2"
+role = "Frozen background model for the two guarded minimax fits"
+retained_path = "data/packets/held-2014-strategy2/2/parameters/parameters.json"
+sha256 = "cd2412073d306b89193da263f8207d96f8c50e5a710f2ca177be7d1d21f54297"
+
+[[validation_inputs]]
+repository = "tannerpolley/epcsaft-dev"
+retained_path = "fits/2026-held-2014-chloride-density/results/minimax/parameters/MgCl2/sigma-20-ascending.json"
+sha256 = "f5e4e3e9eb12554cd90e2219f8116fb0e88b7bdf4286f7c07dbcbe657c3ba775"
+
+[[validation_inputs]]
+repository = "tannerpolley/epcsaft-dev"
+retained_path = "fits/2026-held-2014-chloride-density/results/minimax/parameters/CaCl2/sigma-5-held.json"
+sha256 = "3d804ddea5362c11e4a904b84c3b1f6ec8d67f27e35d0b35b45e7678cf365345"
+
+[[validation_inputs]]
+repository = "tannerpolley/epcsaft-dev"
+retained_path = "fits/2026-held-2014-chloride-density/results/minimax/provenance.json"
+sha256 = "9d1b5d021c6e0247d8f056c72caff007ce603d243aa8a66cfc07e7deed07cce3"
+
+[[validation_inputs]]
+repository = "tannerpolley/epcsaft-dev"
+retained_path = "fits/2026-held-2014-chloride-density/results/minimax/summary-MgCl2.csv"
+sha256 = "2449abdeb16c2e761d3cc8711a23bd5cd765149d6f730a0ab87feb69c174c95d"
+
+[[validation_inputs]]
+repository = "tannerpolley/epcsaft-dev"
+retained_path = "fits/2026-held-2014-chloride-density/results/minimax/summary-CaCl2.csv"
+sha256 = "e51980ca15c9e3a349d78211768c05276a51893f57832e844f47027720de39b6"
