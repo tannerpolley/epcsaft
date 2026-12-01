@@ -1012,19 +1012,29 @@ FitCovarianceStatus covariance(FitResult& result, const FitRequest& request, std
 }
 
 void validate_checks(const FitRequest& request) {
+    enum class CheckUnit { Dimensionless, Energy, MassDensity, MolarDensity };
     for (const auto& group : request.checks) {
         require(!group.rows.empty() && (group.maximum || group.mean || group.report_only), "check group rules");
         for (const auto threshold : {group.maximum, group.mean})
             require(!threshold || (std::isfinite(*threshold) && *threshold >= 0.0), "check threshold");
         require(!group.baseline || request.baseline.has_value(), "missing baseline parameters");
-        std::optional<bool> energy;
+        std::optional<CheckUnit> unit;
         for (const auto row : group.rows) {
             require(row < request.observations.size(), "check row index");
-            const auto kind = request.observations[row].kind;
-            require(electrolyte_observation(kind), "check requires an electrolyte observation");
-            const bool current = kind == ObservationKind::SolvationGibbsEnergy || kind == ObservationKind::TransferGibbsEnergy;
-            require(group.metric != CheckMetric::AbsoluteDifference || !energy || *energy == current, "mixed check units");
-            energy = current;
+            const auto& observation = request.observations[row];
+            const auto kind = observation.kind;
+            require(electrolyte_observation(kind) || kind == ObservationKind::Density,
+                "check requires an electrolyte or density observation");
+            if (kind == ObservationKind::Density)
+                require(group.metric == CheckMetric::AbsoluteDifference, "density check requires absolute difference");
+            if (group.metric != CheckMetric::AbsoluteDifference) continue;
+            auto current = CheckUnit::Dimensionless;
+            if (kind == ObservationKind::SolvationGibbsEnergy || kind == ObservationKind::TransferGibbsEnergy)
+                current = CheckUnit::Energy;
+            if (kind == ObservationKind::Density)
+                current = observation.mass_basis ? CheckUnit::MassDensity : CheckUnit::MolarDensity;
+            require(!unit || *unit == current, "mixed check units");
+            unit = current;
         }
     }
 }
