@@ -1,0 +1,27 @@
+schema_version = 1
+provenance_kind = "derived-record-provenance-v1"
+transformations = ["Retain the NIST Shomate interval and the PHREEQC molar volume from packet version 1.", "Fit ln K = a + b/T + c ln(T/T_ref) + d T + e/T^2 to eight Clarke–Glew Table 34 Gibbs energy and enthalpy rows by linear least squares weighted by inverse source variance."]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "4981b60d6914d570e7f27d9ca6614ccd8f6602d8988eca09f964122a4e5ed0c7"
+
+[[records]]
+retained_path = "sources/clarke-glew-1985-table34.csv"
+sha256 = "6e3d15d3fee6e3f5c69be8cfb4ad36d5a1dfddd156f8fb820fab9689420a5e46"
+
+[[records]]
+retained_path = "sources/source-locators.json"
+sha256 = "d5ef1effd4b2f84d5aef7706ae708a0f8a9dd214029e569c36c4951dde547dc6"
+
+[[sources]]
+source_id = "halite-calorics"
+retained_path = "data/packets/nist-janaf-1998-halite/1/parameters/parameters.json"
+role = "Solid Shomate coefficients, molar volume and standard-state basis."
+sha256 = "a0ba3d01eac9d50b1ea33b70af783196582e8b3170a835b1b1ef75305d502255"
+
+[[sources]]
+source_id = "halite-source-locators"
+retained_path = "data/packets/nist-janaf-1998-halite/1/sources/source-locators.json"
+role = "Source URLs, retrieval dates and raw response hashes."
+sha256 = "d5ef1effd4b2f84d5aef7706ae708a0f8a9dd214029e569c36c4951dde547dc6"

@@ -270,6 +270,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "nist-janaf-1998-halite",
+      "packet_version": "2",
+      "packet_path": "data/packets/nist-janaf-1998-halite/2",
+      "packet_fingerprint": "aeff0135d39c7b27aaf35995800ae07116fd4b1ef0e88f29086e0f93d08f27e3",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "nasa-glenn-2002-ideal-gas",
       "packet_version": "1",
       "packet_path": "data/packets/nasa-glenn-2002-ideal-gas/1",
@@ -428,6 +435,13 @@
       "packet_version": "1",
       "packet_path": "data/packets/zhang-2011-mea-ideal-gas-cp/1",
       "packet_fingerprint": "9e6a70f7d3bd554167dd7c7afee9987b461005d116ec340946b7c6f76255f545",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "held-2014-nacl-temperature-refit",
+      "packet_version": "1",
+      "packet_path": "data/packets/held-2014-nacl-temperature-refit/1",
+      "packet_fingerprint": "80de3dd106a4dc210c400e57c35922cdcb98d0ea4f77aac0b3afbc48eddf609f",
       "materialization": "byte-for-byte"
     }
   ]

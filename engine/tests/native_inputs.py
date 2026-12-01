@@ -370,6 +370,24 @@ _HALITE_LOWER, _HALITE_UPPER = _DISSOLUTION["valid_K"]
 HALITE_LAW = ReactionLogPolynomial(HALITE_LN_K - _B / HALITE_T, _B, _DCP / R, 0.0, HALITE_T,
                                    _HALITE_LOWER, _HALITE_UPPER, _DISSOLUTION["source_basis"])
 HALITE_V_SOLID = _HALITE["molar_volume_m3_per_mol"]
+
+
+def halite_solid() -> Solid:
+    packet = json.loads(parameters_json("nist-janaf-1998-halite", 2).read_text())
+    assert (packet["schema"], packet["schema_version"]) == ("pure-solid-caloric-records", 2)
+    solid = packet["solids"][0]
+    dissolution = solid["dissolution"]
+    assert dissolution["form"] == "reaction_constant_ln_polynomial"
+    lower, upper = dissolution["valid_K"]
+    law = ReactionLogPolynomial(**dissolution["coefficients"], reference_temperature=dissolution["T_ref_K"],
+                                temperature_min=lower, temperature_max=upper,
+                                standard_state_id=dissolution["source_basis"])
+    return Solid(solid["solid_id"], formula=solid["formula"], correlation=law,
+                 reference=ReactionReference(ReferenceSourceBasis.CommonMolalityInfiniteDilution,
+                                             dissolution["reference_pressure_Pa"]),
+                 molar_volume_m3_per_mol=solid["molar_volume_m3_per_mol"])
+
+
 HALITE_PARAMETERS = (
     ("component/sodium-cation/dispersion_energy_over_k", ActiveParameter(ParameterFamily.DispersionEnergyOverK, (1,)), 230.0),
     ("component/chloride-anion/segment_diameter", ActiveParameter(ParameterFamily.SigmaConstant, (2,)), 2.756),
