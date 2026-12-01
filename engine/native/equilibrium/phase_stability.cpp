@@ -995,11 +995,13 @@ struct Reservoir {
     const std::vector<double>& retry;
     EquilibriumResult& restart;
     Eigen::MatrixXd transfer;
+    const DriverLimits* declaration_limits = nullptr;
 };
 
 // Factor the scaled vapor columns once. Factoring against all species gives the
 // withdrawal map and its transpose maps the vapor chemical potentials to the plane.
-void reservoir_plane(Reservoir& r, const CompiledSystem& vapor, const Candidate& candidate, StabilityReport& report) {
+void reservoir_plane(Reservoir& r, const CompiledSystem& vapor, const EquilibriumResult& solved,
+    const Candidate& candidate, StabilityReport& report) {
     const auto& c = r.system;
     const auto& support = vapor.problem.phases.front().support;
     Eigen::MatrixXd B(c.rank, c.n_feed.size()), V(c.rank, support.size());
@@ -1033,8 +1035,8 @@ void reservoir_plane(Reservoir& r, const CompiledSystem& vapor, const Candidate&
     for (auto i : support) q["reservoir_plane_residual_over_rt"] = std::max(q["reservoir_plane_residual_over_rt"], std::abs(plane[i] - mu[i]));
     if (!(q["reservoir_plane_residual_over_rt"] <= c.problem.solver_options.value(policy::row)))
         throw std::invalid_argument("vapor reservoir plane residual exceeds row criterion");
-    auto amount = candidate.physical.composition[0];
-    for (auto& n : amount) n *= candidate.physical.amount[0];
+    auto amount = solved.mole_fractions;
+    for (auto& n : amount) n *= solved.amounts[0];
     auto balance = matvec(c.B, amount);
     q["reservoir_inventory_error_mol"] = largest_difference(balance, c.balance);
     q["amount_mol"] = candidate.physical.amount[0];
@@ -1425,7 +1427,8 @@ void dominant_charge_pair_midpoint(std::vector<double>& x, const std::vector<std
 StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResult& result,
     const StabilityOptions& requested, const std::vector<std::pair<PhaseSpec, std::vector<double>>>& removed,
     std::vector<std::string>* unsearched = nullptr, const DriverLimits* limits = nullptr, bool diagnostics = false,
-    std::optional<GibbsDifferenceReference>* reference = nullptr, DriverLimits* recovery = nullptr, Reservoir* reservoir = nullptr) {
+    std::optional<GibbsDifferenceReference>* reference = nullptr, DriverLimits* recovery = nullptr,
+    Reservoir* reservoir = nullptr, bool retain_unavailable_supports = false) {
     auto options = requested;
     if (options.prepared_trials) {
         const auto& set = *options.prepared_trials;
@@ -1445,13 +1448,19 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
     if (options.evaluate_supplied_trials && !options.trials && !options.prepared_trials)
         throw std::invalid_argument("supplied trial evaluation requires explicit trials");
     std::set<std::size_t> outside;
-    const auto supports = stability_supports(reservoir ? reservoir->system : c, options, options.evaluate_supplied_trials ? &outside : nullptr);
+    const auto supports = stability_supports(reservoir ? reservoir->system : c, options,
+        options.evaluate_supplied_trials || retain_unavailable_supports ? &outside : nullptr);
     if (options.evaluate_supplied_trials) report.trials.reserve(supports.size());
     const auto& z = c.model->parameters().charge_number;
     check_standard_uncertainty(options, z.size());
     const auto candidate = stability_candidate(c, result, report, reservoir ? limits : nullptr,
         reservoir ? &*reservoir->system.fixed_standard : nullptr);
-    if (reservoir) reservoir_plane(*reservoir, c, candidate, report);
+    if (reservoir) try { reservoir_plane(*reservoir, c, result, candidate, report); }
+    catch (const std::invalid_argument& error) {
+        report.message = error.what();
+        report_work(report.work, work);
+        return report;
+    }
     const auto& at = candidate.physical;
     const auto& form = c.model->parameters().permittivity_form;
     std::vector<double> shift = report.standard_over_rt;
@@ -1612,7 +1621,8 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
             }
             StabilityTrial trial; trial.phase = phase; trial.seed = seed_name; trial.evidence = "unresolved";
             if (outside.count(k)) {
-                trial.evidence = "not_applicable"; trial.message = "stability support outside fed/reaction union";
+                if (!retain_unavailable_supports) trial.evidence = "not_applicable";
+                trial.message = "stability support outside fed/reaction union";
                 report.trials.push_back(std::move(trial));
                 continue;
             }
@@ -1855,6 +1865,11 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                         trial.message += "; reaction-relaxed split: " + d.cause;
                     } else classify_split(c, report, trial, d);
                 } else if (reservoir && trial.resolved_descent) {
+                    const auto* declarations = reservoir->declaration_limits;
+                    if (declarations && declarations->attempts >= declarations->attempt_cap) {
+                        declarations->deny(DriverLimits::Limit::attempts);
+                        throw BudgetExhausted("declaration budget exhausted before vanished-liquid restart");
+                    }
                     auto coordinates = trial.split_coordinates;
                     if (reservoir->liquid == 0)
                         std::rotate(coordinates.begin(), coordinates.end() - phase.support.size() - 2, coordinates.end());
@@ -1862,7 +1877,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                     core::Scope restart("vanished_liquid_restart");
                     auto audit = structural_result(declared, restart);
                     auto seed = add_multipliers(declared, coordinates, &audit);
-                    auto split = continue_compiled(declared, {}, restart, limits, {}, false, audit, {}, std::move(seed),
+                    auto split = continue_compiled(declared, {}, restart, declarations ? declarations : limits, {}, false, audit, {}, std::move(seed),
                         {}, false, {.positive_liquid_restart = true});
                     count_driver(report.work, split, "vanished_liquid_restarts");
                     const auto unresolved = "; positive-amount restart unresolved: " + split.message;  // split may move below
@@ -2387,35 +2402,39 @@ bool reservoir_applicable(const CompiledSystem& input, std::size_t phase) {
         && std::any_of(phases[phase].support.begin(), phases[phase].support.end(), [&](auto i) { return z[i] != 0; });
 }
 
+static CompiledSystem surviving_declaration(const CompiledSystem& input, std::size_t phase, bool use_reservoir) {
+    auto declaration = input.problem;
+    declaration.phases.erase(declaration.phases.begin() + static_cast<std::ptrdiff_t>(phase));
+    if (use_reservoir) {
+        const auto& z = input.model->parameters().charge_number;
+        const auto& support = declaration.phases[0].support;
+        if (!std::all_of(support.begin(), support.end(), [&](auto i) { return z[i] == 0; }))
+            throw std::invalid_argument("charged vapor reservoir unresolved");
+        for (const auto& reaction : declaration.reactions)
+            if (std::count_if(reaction.stoichiometry.begin(), reaction.stoichiometry.end(), [](double v) { return v != 0.0; })
+                == std::count_if(support.begin(), support.end(), [&](auto i) { return reaction.stoichiometry[i] != 0.0; }))
+                throw std::invalid_argument("retained vapor reactions unresolved");
+        for (std::size_t i = 0; i < input.n_feed.size(); ++i)
+            if (input.n_feed[i] > 0.0 && std::find(support.begin(), support.end(), i) == support.end())
+                throw std::invalid_argument("feed outside neutral vapor support; vapor inventory reconstruction unresolved");
+        declaration.reactions.clear();
+        declaration.source_reference.reset();
+        declaration.standard_gibbs_j_per_mol = input.standard_gibbs;
+    }
+    return compile_problem(*input.model, declaration);
+}
+
 // ALG-STABILITY: can the declared vanished phase appear? The parent is the declaration without it, accepted only on
 // success; one explicit trial of its kind and declared support, its existing seeds, every solve charged to `limits`.
 StabilityReport vanished_phase_stability(const CompiledSystem& input, std::size_t phase, const DriverLimits& limits,
     const std::vector<double>& first, EquilibriumResult& result) {
-    auto declaration = input.problem;
-    const auto vanished = declaration.phases[phase];
-    declaration.phases.erase(declaration.phases.begin() + static_cast<std::ptrdiff_t>(phase));
+    const auto& vanished = input.problem.phases[phase];
     const std::string kind = vanished.kind == PhaseKind::Vapor ? "vapor" : "liquid";
     StabilityReport report;
     EquilibriumResult parent, restart;
-    const auto& z = input.model->parameters().charge_number;
     const bool use_reservoir = reservoir_applicable(input, phase);
     try {
-        if (use_reservoir) {
-            const auto& support = declaration.phases[0].support;
-            if (!std::all_of(support.begin(), support.end(), [&](auto i) { return z[i] == 0; }))
-                throw std::invalid_argument("charged vapor reservoir unresolved");
-            for (const auto& reaction : declaration.reactions)
-                if (std::count_if(reaction.stoichiometry.begin(), reaction.stoichiometry.end(), [](double v) { return v != 0.0; })
-                    == std::count_if(support.begin(), support.end(), [&](auto i) { return reaction.stoichiometry[i] != 0.0; }))
-                    throw std::invalid_argument("retained vapor reactions unresolved");
-            for (std::size_t i = 0; i < input.n_feed.size(); ++i)
-                if (input.n_feed[i] > 0.0 && std::find(support.begin(), support.end(), i) == support.end())
-                    throw std::invalid_argument("feed outside neutral vapor support; vapor inventory reconstruction unresolved");
-            declaration.reactions.clear();
-            declaration.source_reference.reset();
-            declaration.standard_gibbs_j_per_mol = input.standard_gibbs;
-        }
-        const auto compiled = compile_problem(*input.model, declaration);
+        const auto compiled = surviving_declaration(input, phase, use_reservoir);
         parent = try_solve_compiled(compiled, std::nullopt, nullptr, &limits, {}, !use_reservoir);
         if (!parent.success) throw std::runtime_error(parent.message);
         StabilityOptions options;
@@ -2669,6 +2688,10 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
     const std::size_t budget = options.declaration_budget.value_or(2 * rank);
     std::size_t calls = 0;
     std::vector<std::pair<PhaseSpec, std::vector<double>>> removed;
+    const auto keep_attempt = [&](const EquilibriumResult& state, std::string role, std::vector<double> point) {
+        record->declarations.push_back(state); record->declaration_roles.push_back(std::move(role));
+        record->declaration_attempt_coordinates.push_back(std::move(point));
+    };
     auto invoke = [&](const CompiledSystem& c, std::vector<double> seed, const std::string& role,
                       std::vector<double>& attempt) {
         EquilibriumResult result;
@@ -2680,7 +2703,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         StageWork newton_work;
         bool newton_accepted = false;
         const auto before = calls;
-        std::vector<double> retry_attempt;
+        std::vector<double> retry_point;
         std::optional<std::size_t> primary_removal;
         try {
             if (seed.empty()) seed = boundary_start(c, true, nullptr, &newton_work);
@@ -2696,17 +2719,16 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 invoked = true;
                 audit = result = run_driver(c, seed, audit, scope, &attempt, nullptr, Attempt::Cold, {}, false, false, Retry::None);
                 auto retried = fast ? result : recover_physical_amounts(c, result, result.retry == Retry::PhysicalAmounts, scope, &seed, nullptr,
-                    &retry_attempt, true, &calls, budget, &invoked, Work::Invocation);
+                    &retry_point, true, &calls, budget, &invoked, Work::Invocation);
                 if (calls != before) {
                     if (!retried.success && !attempt.empty() && result.topology_event != TopologyEvent::None
-                        && (retry_attempt.empty() || retried.topology_event == TopologyEvent::None))
+                        && (retry_point.empty() || retried.topology_event == TopologyEvent::None))
                         primary_removal = record->declarations.size();
                     count_driver(record->work, result, "declaration_invocations");
                     StageWork(newton_work).report(result);
-                    record->declarations.push_back(result); record->declaration_roles.push_back(role);
-                    record->declaration_attempt_coordinates.push_back(attempt);
+                    keep_attempt(result, role, attempt);
                     result = std::move(retried);
-                    if (!primary_removal && !retry_attempt.empty()) attempt = retry_attempt;
+                    if (!primary_removal && !retry_point.empty()) attempt = retry_point;
                 }
                 if (result.success && calls == before) {
                     const auto branch = check_density_branches(c, result, {}, true, scope);
@@ -2720,8 +2742,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         if (invoked) count_driver(record->work, result, "declaration_invocations");
         else if (!newton_accepted) ++record->work["declaration_initialization_failures"];
         if (!newton_accepted && calls == before) std::move(newton_work).report(result);
-        record->declarations.push_back(result); record->declaration_roles.push_back(role + (calls != before ? "-physical-mol" : ""));
-        record->declaration_attempt_coordinates.push_back(calls != before ? retry_attempt : attempt);
+        keep_attempt(result, calls == before ? role : role + "-physical-mol", calls == before ? attempt : retry_point);
         if (primary_removal) return record->declarations[*primary_removal];
         return result;
     };
@@ -2764,18 +2785,24 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         if (fast) record->unsearched.push_back("entire trial search (positive-neutral-base, near-pure Liquid/Vapor, ideal-gas Vapor starts)");
         return finish(false, fast && budget == 0 ? "declaration budget exhausted" : "discovery has no accepted initial candidate");
     }
-    bool checking = false;  // fast-tested: one more round on the admitted endpoint with Full's trial set
-    for (std::size_t round = 0; round < 2 * rank + 1; ++round) {
+    const auto remaining_trials = [&] {
         auto trial_options = options;
-        if (fast) trial_options.mode = checking ? DiscoveryMode::Full : DiscoveryMode::Fast;
         if (options.trial_budget) {
             const auto used = static_cast<std::size_t>(record->work["trial_invocations"]);
             trial_options.trial_budget = used < *options.trial_budget ? *options.trial_budget - used : 0;
         }
-        auto report = test_snapshot(best_compiled, best, trial_options, removed, fast ? &record->unsearched : nullptr);
+        return trial_options;
+    };
+    const auto retain_round = [&](StabilityReport report) -> StabilityReport& {
         for (const auto& [name, value] : report.work) record->work[name] += value;
         record->rounds.push_back(std::move(report));
-        auto& current = record->rounds.back();
+        return record->rounds.back();
+    };
+    bool checking = false;  // fast-tested: one more round on the admitted endpoint with Full's trial set
+    for (std::size_t round = 0; round < 2 * rank + 1; ++round) {
+        auto trial_options = remaining_trials();
+        if (fast) trial_options.mode = checking ? DiscoveryMode::Full : DiscoveryMode::Fast;
+        auto& current = retain_round(test_snapshot(best_compiled, best, trial_options, removed, fast ? &record->unsearched : nullptr));
         if (!fast && !current.completed) return finish(false, current.message);
         std::vector<std::size_t> descending;
         for (std::size_t i = 0; i < current.trials.size(); ++i) if (current.trials[i].resolved_descent) {
@@ -2813,6 +2840,9 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         if (best.phase_count >= rank) return finish(false, "resolved descent at balance-rank phase limit; replacement deferred");
         if (!fast) std::stable_sort(descending.begin(), descending.end(), [&](auto i, auto j) {
             return current.trials[i].quantities.at("donor_slope_over_rt") < current.trials[j].quantities.at("donor_slope_over_rt"); });
+        double error_estimate = 0.0;
+        for (std::size_t p = 0; p < current.present_phases.size(); ++p)
+            error_estimate += best.amounts[p] * energy_estimate(current.present_phases[p]);
         bool added = false;
         std::vector<PhaseAddition> attempted_additions;
         for (auto i : descending) {
@@ -2871,6 +2901,59 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 const auto event = check_topology(system, attempt);
                 const auto dropped = event.phase.value_or(event.pair ? event.pair->second : 0);
                 removed.emplace_back(system.problem.phases[dropped], before.composition[dropped]);
+                if (event.event == TopologyEvent::PhaseDisappeared && reservoir_applicable(system, dropped)
+                    && std::none_of(system.problem.phases[1 - dropped].support.begin(), system.problem.phases[1 - dropped].support.end(),
+                        [&](auto j) { return z[j] != 0; })) {
+                    trial.quantities["addition_gibbs_estimate_over_rt_mol"] = error_estimate;
+                    try {
+                        auto vapor = surviving_declaration(system, dropped, true);
+                        std::vector<double> vapor_attempt;
+                        auto parent = invoke(vapor, {}, "vapor-reservoir", vapor_attempt);
+                        if (!parent.success || !(parent.convergence.residual <= row_tolerance))
+                            return finish(false, "vapor reservoir declaration unresolved: " + parent.message);
+
+                        const auto& vanished = removed.back().first;
+                        auto liquid_options = remaining_trials();
+                        liquid_options.trials = std::vector<PhaseSpec>{vanished};
+                        DriverLimits trial_limits{std::numeric_limits<std::size_t>::max(), std::chrono::steady_clock::time_point::max()};
+                        auto declaration_limits = trial_limits;
+                        declaration_limits.attempt_cap = budget;
+                        declaration_limits.attempts = calls;
+                        EquilibriumResult restart;
+                        const std::vector<double> distinct = before.composition[dropped] == result.vanished_composition
+                            ? std::vector<double>{} : result.vanished_composition;
+                        Reservoir reservoir{system, dropped, distinct, restart, {}, &declaration_limits};
+                        const auto& liquid = retain_round(test_snapshot(vapor, parent, liquid_options, removed,
+                            &record->unsearched, &trial_limits, false, nullptr, nullptr, &reservoir));
+                        record->work["declaration_invocations"] += declaration_limits.attempts - calls;
+                        if (restart.success) keep_attempt(restart, "liquid-restart", restart.coordinates);
+                        if (liquid.descent() != StabilityDescent::NoWitness)
+                            return finish(false, declaration_limits.refused == DriverLimits::Limit::attempts
+                                ? "search-incomplete: declaration budget exhausted during vapor reservoir check"
+                                : "vapor reservoir liquid check: " + liquid.message);
+
+                        auto remaining = remaining_trials();
+                        remaining.trials = stability_supports(compiled, options);
+                        auto& families = *remaining.trials;
+                        families.erase(std::remove_if(families.begin(), families.end(), [&](const auto& p) {
+                            return p.kind == vanished.kind && p.support == vanished.support;
+                        }), families.end());
+                        if (!families.empty()) {
+                            const auto& checked = retain_round(test_snapshot(vapor, parent, remaining, removed,
+                                nullptr, nullptr, false, nullptr, nullptr, nullptr, true));
+                            if (checked.descent() != StabilityDescent::NoWitness)
+                                return finish(false, "vapor reservoir neutral check: " + checked.message);
+                        }
+                        if (!(parent.objective < best.objective - error_estimate))
+                            return finish(false, "vapor reservoir Gibbs decrease does not exceed the admission margin");
+                        best = std::move(parent);
+                        best_compiled = std::move(vapor);
+                        return finish(true, "");
+                    } catch (const std::bad_alloc&) { throw; }
+                    catch (const std::exception& error) {
+                        return finish(false, "vapor reservoir removal unresolved: " + std::string(error.what()));
+                    }
+                }
                 try {
                     auto [reduced, seed] = remove_discovery_phase(system, attempt, &record->work);
                     system = compile_problem(model, reduced); attempt.clear();
@@ -2895,9 +2978,6 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 }
                 if (!cause.empty()) { trial.message += "; addition: " + cause; continue; }
             }
-            double error_estimate = 0.0;
-            for (std::size_t p = 0; p < current.present_phases.size(); ++p)
-                error_estimate += best.amounts[p] * energy_estimate(current.present_phases[p]);
             trial.quantities["addition_gibbs_estimate_over_rt_mol"] = error_estimate;
             if (!(result.objective < best.objective - error_estimate)) continue;
             best = std::move(result); best_compiled = std::move(system); added = true; break;
