@@ -296,7 +296,6 @@ _MEA_FEED = [1e-05, 1e-05, 8e-05, 1e-05, 0.00011, 1e-05]  # ion amounts [mol] af
      [2.0195659951573153e-06, 0.015800147213209173, 0.8689944151250493, 0.06414532316923494, 0.03227317187141063,
       0.00569706237942454, 0.013087228408673619, 8.297500114780182e-11, 6.321840276008174e-07]),
 ])
-@pytest.mark.application
 def test_reacting_liquid_cold_start_recovers_manufactured_speciation(
     evidence: Any, label: str, temperature: float, carbon_dioxide: float, guess: list[float], speciation: list[float]
 ) -> None:
@@ -485,7 +484,6 @@ def test_nominally_unloaded_mea_resolves_trace_ion_stationarity(evidence: Any) -
         model.state(298.15, rho=cold.molar_densities[p], x=cold.phase_mole_fractions(p))
 
 
-@pytest.mark.application
 def test_reference_mea_cold_guess_finds_liquid_vapor_branch() -> None:
     """The reference declaration with a declared liquid + vapor pair at 353.15 K and loading 0.358, where the
     branch through the 45 kPa state turns at its fold, 40,867 Pa. The shipped liquid guess carries H3O+ 1.1e-11 and

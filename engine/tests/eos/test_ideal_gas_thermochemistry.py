@@ -151,7 +151,6 @@ def test_zhang_table_3_cp(mea: ThermochemistryRecord, evidence: Any, temperature
     assert cp == pytest.approx(expected, abs=0.01, rel=0)
 
 
-@pytest.mark.application
 def test_mea_sensible_reference(mea: ThermochemistryRecord, evidence: Any) -> None:
     _, h, s = ideal_values(pure(mea), T0)
     evidence.compare("MEA reference/p", mea.standard_pressure, P0, temperature_K=T0)
@@ -172,7 +171,6 @@ def test_mea_sensible_enthalpy_increment(mea: ThermochemistryRecord, evidence: A
 
 
 @pytest.mark.parametrize("temperature", [283.0, 1000.0])
-@pytest.mark.application
 def test_zhang_table_3_open_bounds(mea: ThermochemistryRecord, temperature: float) -> None:
     state = pure(mea).state(temperature, rho=P0 / (R * temperature))
     assert state.thermochemistry_status == ThermochemistryStatus.OutsideInterval

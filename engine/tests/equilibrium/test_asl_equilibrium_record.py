@@ -347,7 +347,6 @@ def test_reference_continuation_fallback() -> None:
         assert callback_row(text, q, row, C) == pytest.approx(want[row], rel=1e-8, abs=1e-10), row
 
 
-@pytest.mark.application
 def test_reference_record_equals_direct_engine() -> None:
     """R1: compare the values, gradients and packed Hessians to direct solves at the anchor and perturbed states."""
     model, target = reference_mea()
@@ -376,7 +375,6 @@ def central_differences(rows: list[int | None], feed_step: float) -> None:
                     assert abs((fp - fm) / (2 * h) - exact_value) <= tau * abs(exact_value) + 10 * eps * (abs(fp) + abs(fm)) / (2 * h), (rows[k], b, h)
 
 
-@pytest.mark.application
 def test_reference_columns_match_central_differences() -> None:
     """R2: every amount row with feed steps 1e-5 u_j x {16, 4, 1} mol; at 2.5e-6 u_water the re-solve noise in the P
     action (1e-13 relative) exceeds the 10 eps allowance on the small P-u_water entries."""
@@ -416,7 +414,6 @@ def test_reference_temperature_pressure_ipopt_round_trip(tmp_path: Path, monkeyp
 H_ANCHOR = float.fromhex("-0x1.28afb4ecf2405p+21")  # -2430454.6156964325 J, the direct native SystemEnthalpy at R_Q0
 
 
-@pytest.mark.application
 def test_reference_enthalpy_equals_direct_engine() -> None:
     """E1: compare system enthalpy (J) and its actions to direct solves at the anchor and perturbed states.
     Each order returns the same stored value."""

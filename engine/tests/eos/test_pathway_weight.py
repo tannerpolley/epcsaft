@@ -98,7 +98,6 @@ def test_declared_blend_reports_its_weight_and_reaches_the_single_site_limit() -
     assert abs(limit.residual_helmholtz - single.residual_helmholtz) <= 1e-10 * abs(single.residual_helmholtz)
 
 
-@pytest.mark.application
 def test_declared_blend_matches_the_native_declaration_at_l() -> None:
     """The same blend declared natively (properties_checks PathwayWeight, exact rows of F3/L/caught) at state L."""
     temperature, density, x = L_STATE
