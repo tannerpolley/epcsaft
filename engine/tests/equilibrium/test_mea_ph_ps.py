@@ -78,22 +78,26 @@ def test_reacting_liquid_disappearance(evidence: Any) -> None:
 
     vapor = c.solve_equilibrium(MODEL, p)
     assert vapor.success and vapor.phase_count == 1, vapor.message
-    assert vapor.declaration.phases[0].kind == c.PhaseKind.Vapor
+    assert vapor.declaration is not None and vapor.declaration.phases[0].kind == c.PhaseKind.Vapor
     assert vapor.convergence.residual <= 1e-10
     same(evidence, "reacting-liquid-disappearance/G-over-RT", vapor.objective, -1623.3987752965754,
          atol=0.0, rtol=1e-10, reference_method="declared vapor on frozen standards")
     same(evidence, "reacting-liquid-disappearance/vapor-density", vapor.molar_densities[0], 6.127246253791415,
          atol=0.0, rtol=1e-10, reference_method="declared vapor on frozen standards")
     assert max(abs(vapor.amounts[0] * x - n) for x, n in zip(vapor.mole_fractions, p.feed.values, strict=True)) <= 1e-10 * vapor.amounts[0]
-    assert sum(report.descent == "no_witness" for report in vapor.discovery.rounds) == 2
+    discovery = vapor.discovery
+    assert discovery is not None
+    assert sum(report.descent == "no_witness" for report in discovery.rounds) == 2
 
-    options.trial_budget = int(vapor.discovery.work["trial_invocations"]) - 1
+    options.trial_budget = int(discovery.work["trial_invocations"]) - 1
     p.discovery = options
     limited = c.solve_equilibrium(MODEL, p)
-    assert not limited.success and limited.discovery.candidate.success
-    assert limited.discovery.candidate.declaration.phases[0].kind == c.PhaseKind.Liquid
-    searched = limited.discovery.rounds[-1]
+    partial = limited.discovery
+    assert not limited.success and partial is not None and partial.candidate.success
+    candidate = partial.candidate.declaration
+    assert candidate is not None and candidate.phases[0].kind == c.PhaseKind.Liquid
+    searched = partial.rounds[-1]
     assert not searched.completed and searched.descent == "undecided"
     assert "trial budget exhausted" in limited.message
-    assert any(state.success and state.phase_count == 1 and state.declaration.phases[0].kind == c.PhaseKind.Vapor
-               for state in limited.discovery.declarations)
+    assert any(state.success and state.phase_count == 1 and state.declaration is not None
+               and state.declaration.phases[0].kind == c.PhaseKind.Vapor for state in partial.declarations)
