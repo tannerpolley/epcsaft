@@ -10,8 +10,10 @@ from epcsaft import GAS_CONSTANT_J_PER_MOL_K, Mixture, Parameters, Stop
 from tests.native_inputs import packet_metadata, same
 from tests.packets import parameters_json
 
-# Figiel, Yu & Held 2025 SI S2: retained NaBr candidates require AARD < 10%.
-SOURCE_ADEQUACY_AARD = 0.10
+# Issue #372, lead decision A, adopts the Figiel, Yu & Held 2025 SI S2 screening value.
+# The limit is 10% mean absolute relative deviation in molality-scale γ± per aqueous
+# 1:1 salt against Hamer–Wu at 298.15 K through 2 mol/kg.
+HAMER_WU_GAMMA_AARD_LIMIT = 0.10
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 HAMER_WU_PACKET = REPOSITORY_ROOT / "data/packets/hamer-wu-1972-aqueous-alkali-halides/1"
@@ -201,7 +203,7 @@ def test_aqueous_activity_reproduces_source_rows(evidence: Any) -> None:
         evidence.compare(
             f"activity_aard/{salt}",
             model=aard,
-            reference=SOURCE_ADEQUACY_AARD,
+            reference=HAMER_WU_GAMMA_AARD_LIMIT,
             unit="1",
             inputs={
                 **invocation,
@@ -214,7 +216,7 @@ def test_aqueous_activity_reproduces_source_rows(evidence: Any) -> None:
             comparison_group_id=f"activity/{salt}/aard",
             point_id="aggregate",
         )
-        assert aard <= SOURCE_ADEQUACY_AARD, f"{salt}: {deviations}"
+        assert aard <= HAMER_WU_GAMMA_AARD_LIMIT, f"{salt}: {deviations}"
 
 
 def test_published_model_curve_reproduces_source(evidence: Any) -> None:

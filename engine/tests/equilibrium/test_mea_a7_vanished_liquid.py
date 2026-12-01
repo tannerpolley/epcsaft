@@ -19,7 +19,8 @@ REFERENCE = Path(__file__).resolve().parents[2] / "data" / "reference" / "mea-a7
 DECLARATIONS = json.loads((REFERENCE / "vanished-liquid.json").read_text())
 CASES = DECLARATIONS["rows"]
 Flash = Callable[[dict[str, Any], str | _core.EquilibriumResult], _core.EquilibriumResult]
-ROW_CRITERION = 1e-10
+EQUILIBRIUM_ROW_RESIDUAL = 1e-10
+STATE_EQUIVALENCE_TOLERANCE = 1e-10
 TOLERANCES = {t.name: t.value for t in _core.tolerances()}
 
 
@@ -61,7 +62,7 @@ def solve(a7: tuple[Mixture, list[Reaction], NeutralReference]) -> Flash:
             T=T, P=P, feed=Amounts(dict(zip(MEA[:3], feed, strict=True))),
             phases=[Phase("L", kind="liquid", support=MEA, composition_guess=x),
                     Phase("V", kind="vapor", support=MEA[:3], composition_guess=y)],
-            reactions=reactions, neutral_reference=reference, topology_declared=True, row_tolerance=ROW_CRITERION),
+            reactions=reactions, neutral_reference=reference, topology_declared=True, row_tolerance=EQUILIBRIUM_ROW_RESIDUAL),
             start=None if isinstance(start, str) else start)
 
     return flash
@@ -77,7 +78,7 @@ def test_a7_dew_point(a7: tuple[Mixture, list[Reaction], NeutralReference], evid
     problem = Problem(T=353.15, P=Free(), feed=Amounts(dict(zip(MEA[:3], feed, strict=True))),
         phases=[Phase("L", kind="liquid", support=MEA, amount=Pinned(0.0)),
                 Phase("V", kind="vapor", support=MEA[:3])],
-        reactions=reactions, neutral_reference=reference, row_tolerance=ROW_CRITERION)
+        reactions=reactions, neutral_reference=reference, row_tolerance=EQUILIBRIUM_ROW_RESIDUAL)
     compiled = compile_problem(model, problem)
     assert compiled.jacobian_rank == len(compiled.coordinate_labels()) == 20
     # Rounded pressure and liquid composition from the neighboring 0.2-loading dew state.
@@ -92,9 +93,9 @@ def test_a7_dew_point(a7: tuple[Mixture, list[Reaction], NeutralReference], evid
     liquid_amount, vapor_amount = result.amounts
     assert liquid_amount == 0.0
     for x, n in zip(result.mole_fractions[9:12], feed, strict=True):
-        assert abs(vapor_amount * x - n) <= ROW_CRITERION * sum(feed)
+        assert abs(vapor_amount * x - n) <= EQUILIBRIUM_ROW_RESIDUAL * sum(feed)
     charge = math.fsum(x * z for x, z in zip(result.mole_fractions[:9], [0, 0, 0, 1, -1, -1, -2, 1, -1], strict=True))
-    assert abs(charge) <= ROW_CRITERION
+    assert abs(charge) <= EQUILIBRIUM_ROW_RESIDUAL
     pressure = SolvedStateObservable(SolvedStateObservableKind.Pressure)
     for species, expected in (("carbon-dioxide", SolvedStateActionStatus.Available),
                               ("protonated-monoethanolamine", SolvedStateActionStatus.IonicInsertion)):
@@ -129,7 +130,7 @@ def test_a7_phase_disappearance(T: float, P: float, loading: float, vanished: in
     assert result.topology_event == _core.TopologyEvent.PhaseDisappeared and result.topology_phase == vanished
     assert report is not None and report.completed and report.no_descent_in_trial_set
     (survivor,) = report.present_phases
-    assert survivor["volume_m3_per_mol"] > 0 and abs(survivor["pressure_row"]) <= ROW_CRITERION
+    assert survivor["volume_m3_per_mol"] > 0 and abs(survivor["pressure_row"]) <= EQUILIBRIUM_ROW_RESIDUAL
     if vanished == 0:
         closed_vapor(report, case)
     scored = [t.quantities for t in report.trials if t.evidence != "returned_to_parent"]
@@ -177,11 +178,11 @@ def test_a7_seeded_optimizer_error(solve: Flash, tmp_path: Path, monkeypatch: py
 def closed_vapor(report: _core.StabilityReport, case: dict[str, Any]) -> dict[str, float]:
     (vapor,) = report.present_phases
     assert vapor["volume_m3_per_mol"] > 0.0
-    assert vapor["amount_mol"] == pytest.approx(sum(case["inputs"][2:]), rel=ROW_CRITERION)
-    assert abs(vapor["pressure_row"]) <= ROW_CRITERION
+    assert vapor["amount_mol"] == pytest.approx(sum(case["inputs"][2:]), rel=EQUILIBRIUM_ROW_RESIDUAL)
+    assert abs(vapor["pressure_row"]) <= EQUILIBRIUM_ROW_RESIDUAL
     assert abs(vapor["charge_residual"]) <= TOLERANCES["COMPOSITION_SUM_TOLERANCE"]
     assert vapor["reservoir_inventory_error_mol"] <= TOLERANCES["ADDITION_MATERIAL_BALANCE"] * vapor["amount_mol"]
-    assert vapor["reservoir_plane_residual_over_rt"] <= ROW_CRITERION
+    assert vapor["reservoir_plane_residual_over_rt"] <= EQUILIBRIUM_ROW_RESIDUAL
     return vapor
 
 
@@ -200,7 +201,7 @@ def test_a7_vanished_liquid_split(row: str, solve: Flash, evidence: Any) -> None
     states = {start: solve(case, start) for start in ("cold", "seeded")}
     for start, result in states.items():
         assert result.success and result.requested_tolerance_met, (row, start, result.message)
-        assert result.convergence.residual <= ROW_CRITERION
+        assert result.convergence.residual <= EQUILIBRIUM_ROW_RESIDUAL
     (losing_start,) = case["vanished"]
     recovered = states[losing_start]
     sibling = states["seeded" if losing_start == "cold" else "cold"]
@@ -209,8 +210,8 @@ def test_a7_vanished_liquid_split(row: str, solve: Flash, evidence: Any) -> None
         ("densities_mol_m3", recovered.molar_densities, sibling.molar_densities),
         ("x", recovered.mole_fractions, sibling.mole_fractions),
     ):
-        assert actual == pytest.approx(independent, rel=ROW_CRITERION, abs=ROW_CRITERION)
-        assert independent == pytest.approx(reference[name], rel=ROW_CRITERION, abs=ROW_CRITERION)
+        assert actual == pytest.approx(independent, rel=STATE_EQUIVALENCE_TOLERANCE, abs=STATE_EQUIVALENCE_TOLERANCE)
+        assert independent == pytest.approx(reference[name], rel=STATE_EQUIVALENCE_TOLERANCE, abs=STATE_EQUIVALENCE_TOLERANCE)
     report = recovered.vanished_phase_stability
     assert report is not None
     vapor = closed_vapor(report, case)
@@ -222,7 +223,7 @@ def test_a7_vanished_liquid_split(row: str, solve: Flash, evidence: Any) -> None
     assert "component_error_mol" not in transfer
     assert transfer["moiety_error_mol"] <= TOLERANCES["ADDITION_MATERIAL_BALANCE"] * vapor["amount_mol"]
     assert transfer["delta_g_over_rt"] < -transfer["error_estimate_over_rt"]
-    assert q["restart_residual"] <= ROW_CRITERION
+    assert q["restart_residual"] <= EQUILIBRIUM_ROW_RESIDUAL
     assert q["restart_liquid_amount_mol"] == recovered.amounts[0]
     error = q["restart_error_over_rt_mol"]
     assert q["restart_delta_g_over_rt_mol"] < -error

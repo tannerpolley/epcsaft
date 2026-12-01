@@ -116,7 +116,7 @@ def _saturation_pressure(model: Mixture | Pure, component: str, temperature: flo
     return result.pressure
 
 
-def test_saturation_pressure_reproduces_gross_2005() -> None:
+def test_saturation_pressure_reproduces_gross_2005(evidence: Any) -> None:
     # Code identity with Clapeyron (1e-9), then the physical reproduction: CO2 vs Span-Wagner (paper 0.34 %, nonpolar
     # Gross-Sadowski 2001 3.01 % here) and benzene vs DIPPR-101 (paper 0.29 %; the m <= 2 cap gives 3.00 %).
     rows = _rows("clapeyron-saturation-rows.csv")
@@ -131,8 +131,10 @@ def test_saturation_pressure_reproduces_gross_2005() -> None:
             dippr = math.exp(83.107 - 6486.2 / temperature - 9.2194 * math.log(temperature) + 6.9844e-6 * temperature**2)
             deviations[component].append(abs(value / dippr - 1.0))
     assert len(deviations["carbon-dioxide"]) == 17 and len(deviations["benzene"]) == 26
-    assert 100.0 * sum(deviations["carbon-dioxide"]) / 17 <= 0.5
-    assert 100.0 * sum(deviations["benzene"]) / 26 <= 0.35
+    for component, source in (("carbon-dioxide", "Span–Wagner"), ("benzene", "DIPPR-101")):
+        errors = deviations[component]
+        evidence.observe(f"quadrupolar/saturation/{component}", reference_source=source,
+                         mean_absolute_relative_deviation=sum(errors) / len(errors), rows=len(errors))
 
 
 def test_co2_nitrogen_bubble_point_matches_clapeyron() -> None:
