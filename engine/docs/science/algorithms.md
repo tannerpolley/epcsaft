@@ -358,10 +358,11 @@ For untraced declared-origin isothermal requests with Debye–Hückel and Born,
 ion-suppression permittivity and occupied width four or six (including volume),
 the tape Hessian uses batched first- and second-order forward sweeps. The
 directions are the volume-scaled and unit amount directions and their pairwise
-sums, extended by the implicit site tangent. Contract the second Taylor
-coefficients with the energy and site adjoint weights, then use polarization to
-recover the symmetric Hessian. Direct evaluation and deferred completion use
-the same Hessian calculation and preserve the gradient from the reverse sweep.
+sums, extended by the implicit site tangent. Multiply the second Taylor
+coefficients by the corresponding energy and site adjoint weights and sum the
+products. Use polarization to recover the symmetric Hessian. Direct evaluation
+and deferred completion use the same Hessian calculation and preserve the
+gradient from the reverse sweep.
 
 ### Declared pathway blocks
 
@@ -3189,9 +3190,11 @@ Precedence is input validation; central solve and classified rows; support,
 chart and topology; finite, rank and linear residual; the selected P4
 dependency; a completed nonfinite value. A zero direction returns an exact zero
 after admission, and a fixed T or P keeps its identity action. Feed directions
-must annihilate the preserved vanished-inventory restrictions. A direction that
-changes them reports `support_change` or `ionic_insertion`, preserving central
-values and independently available directions. Fixed-face EOS and reaction
+with an exact nonzero charge dot product report `ionic_insertion` by EqID:
+`phase_electroneutrality`. Feed directions must also annihilate the preserved
+vanished-inventory restrictions. A direction that changes them reports
+`support_change` or `ionic_insertion`, preserving central values and
+independently available directions. Fixed-face EOS and reaction
 columns use the unchanged full reference completion; removed amount/fraction
 actions are literal zero. Continuation recompiles or reports a support event
 when the inventory face changes.

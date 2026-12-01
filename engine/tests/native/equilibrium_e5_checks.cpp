@@ -1139,6 +1139,37 @@ void check_e5_electrolyte() {
             recording_support::field("message", batch.results[2].diagnostic_message.value_or("absent"))}));
     residual_only.observables.pop_back();
     qualify(residual_only, "e5-5");
+
+    // Form an interior VLE feed from one mole of each phase at the aqueous NaCl bubble pressure.
+    auto split = residual_only.problem;
+    split.pressure = FreeValue::variable(1e5);
+    split.phases.push_back(equilibrium_support::phase("V", PhaseKind::Vapor, AmountSpec::pinned(0.0)));
+    split.phases[1].support = {0};
+    const auto bubble = epcsaft::equilibrium::solve_equilibrium(model, split);
+    CHECK(bubble.success && bubble.pressure);
+    split.pressure = FreeValue::fixed(*bubble.pressure);
+    split.feed.values[0] += 1.0;
+    split.phases[1].amount = AmountSpec::free();
+    const auto compiled = epcsaft::equilibrium::compile_problem(model, split);
+    const auto solved = epcsaft::equilibrium::solve_compiled(compiled);
+    CHECK(solved.success && solved.amounts[0] > 0.0 && solved.amounts[1] > 0.0);
+    CHECK(compiled.inventory_restrictions.empty() && compiled.removed_species.empty());
+    const auto batches = epcsaft::equilibrium::solved_state_first_actions(compiled, solved,
+        {obs(Kind::PhaseComponentAmount, 0, 1)}, {direction(0.0, 0.0, {0, 1, 1}), direction(0.0, 0.0, {0, 1, 0})});
+    const auto& salt = batches[0].results.front();
+    const auto& ion = batches[1].results.front();
+    // All sodium stays in the liquid, so its amount derivative for the salt direction is one.
+    record_bool("e5-5/vle/neutral-salt-feed",
+        salt.status == SolvedStateActionStatus::Available && salt.action && std::abs(*salt.action - 1.0) <= 1e-10,
+        recording_support::fields({recording_support::field("pressure_Pa", *solved.pressure),
+            recording_support::field("amounts_mol", solved.amounts), recording_support::field("mole_fractions", solved.mole_fractions),
+            recording_support::field("status", status_field(batches[0], 0)),
+            recording_support::field("sodium_action", epcsaft::core::optional_number(salt.action))}));
+    record_bool("e5-5/vle/single-ion-feed",
+        ion.status == SolvedStateActionStatus::IonicInsertion && !ion.action && ion.value && ion.value == salt.value,
+        recording_support::fields({recording_support::field("status", status_field(batches[1], 0)),
+            recording_support::field("sodium_amount_mol", epcsaft::core::optional_number(ion.value)),
+            recording_support::field("sodium_action", epcsaft::core::optional_number(ion.action))}));
 }
 
 void check_e5_roots() {
