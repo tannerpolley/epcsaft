@@ -1,0 +1,83 @@
+schema_version = 2
+packet_id = "nist-janaf-1998-halite"
+packet_version = "2"
+title = "Halite standard-state calorics and dissolution"
+description = "Crystalline NaCl Shomate record, constant molar volume and a five-coefficient Clarke–Glew Table 34 dissolution law on the infinite-dilution molality standard."
+license_or_use_basis = "Scientific use of individual published numeric values. The source HTML page, article and database are identified by URL and hash."
+tolerance_rationale = "Across the eight fit rows, maximum errors are 0.09 J/mol for Gibbs energy (within the 3.6–4.3 J/mol source standard errors) and 6.1 J/mol for enthalpy (within the 10 J/mol engineering limit). Adjacent Table 34 rows outside the interval exceed the enthalpy limit."
+
+[[sources]]
+source_id = "chase-1998"
+citation = "Chase, M. W., Jr. NIST-JANAF Thermochemical Tables, 4th ed., JPCRD Monograph 9 (1998)."
+url = "https://webbook.nist.gov/cgi/cbook.cgi?ID=C7647145&Mask=2&Units=SI"
+retrieved_on = "2026-11-30"
+file_sha256 = "71f691a4dd375807f632da055f315507ee6e7924702aa456884639a319b5966d"
+use_basis = "NIST Standard Reference Data Program, SRD 69. Factual coefficients from the solid-phase Shomate table."
+
+[[sources]]
+source_id = "clarke-glew-1985"
+citation = "Clarke, E. C. W. and Glew, D. N. J. Phys. Chem. Ref. Data 14, 489 (1985), Table 34."
+url = "https://srd.nist.gov/jpcrdreprint/1.555730.pdf"
+retrieved_on = "2026-11-30"
+file_sha256 = "8cf5eaf542bfa07acce004a82bf389682ed50e5e3208c1fec498e6c66e72b14e"
+use_basis = "Factual standard properties of solution on the molality infinite-dilution basis."
+
+[[sources]]
+source_id = "phreeqc-pitzer"
+citation = "USGS PHREEQC, database/pitzer.dat, PHASES, Halite, -Vm."
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat"
+retrieved_on = "2026-11-30"
+file_sha256 = "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba"
+use_basis = "The halite molar volume in cubic centimetres per mole."
+
+[[domains]]
+domain_id = "halite-shomate"
+kind = "source-interval"
+temperature_min = 298.0
+temperature_max = 1073.0
+temperature_unit = "kelvin"
+description = "Crystalline halite at 1 bar."
+
+[[domains]]
+domain_id = "halite-dissolution"
+kind = "source-interval"
+temperature_min = 298.15
+temperature_max = 353.15
+temperature_unit = "kelvin"
+description = "Adopted interval of the five-coefficient dissolution law at 101325 Pa."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "4981b60d6914d570e7f27d9ca6614ccd8f6602d8988eca09f964122a4e5ed0c7"
+source_refs = ["chase-1998", "clarke-glew-1985", "phreeqc-pitzer"]
+domain_refs = ["halite-shomate", "halite-dissolution"]
+units_basis = "ReactionLogPolynomial coefficients a–e in 1, K, 1, K^-1, K^2. Temperature in K, pressure in Pa, volume in m³/mol, Shomate coefficients in NIST units."
+
+[[files]]
+path = "sources/clarke-glew-1985-table34.csv"
+role = "source"
+media_type = "text/csv"
+sha256 = "6e3d15d3fee6e3f5c69be8cfb4ad36d5a1dfddd156f8fb820fab9689420a5e46"
+source_refs = ["clarke-glew-1985"]
+domain_refs = ["halite-dissolution"]
+units_basis = "Temperatures in K, Gibbs energy and enthalpy in J/mol, heat capacity in J/(mol K), with source standard errors."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "d5ef1effd4b2f84d5aef7706ae708a0f8a9dd214029e569c36c4951dde547dc6"
+source_refs = ["chase-1998", "clarke-glew-1985", "phreeqc-pitzer"]
+domain_refs = ["halite-shomate", "halite-dissolution"]
+units_basis = "Source identifiers and hashes."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "2f6a1d3ff22bc7bc8d059cf48dbd1f9a6dbee68795771a78ad6552369673b32d"
+source_refs = ["chase-1998", "clarke-glew-1985", "phreeqc-pitzer"]
+domain_refs = ["halite-shomate", "halite-dissolution"]
+units_basis = "Source transcription and fit method, with SHA-256 hashes."

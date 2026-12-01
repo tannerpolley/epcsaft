@@ -1,0 +1,86 @@
+schema_version = 2
+packet_id = "held-2014-nacl-temperature-refit"
+packet_version = "1"
+title = "Held strategy-2 sodium chloride temperature refit"
+description = "Project-derived NaCl–water fit with Held's 0.88 sigma Debye–Hückel diameters and Malmberg–Maryott water permittivity. The binary passes the issue #375 engineering screen for halite solubility from 298.15 to 353.15 K at 101300 Pa using nist-janaf-1998-halite/2. Maximum relative deviations are 0.95% from Pinho–Macedo (model-selection evidence) and 1.22% from Clarke–Glew. Saturation extrapolates above 6 mol/kg. The calculated rise is 0.243 mol/kg and the maximum PPB Eq. (27) slope error at 6 mol/kg is 0.60e-3 K^-1. PPB Table A-8 training and holdout mean absolute relative deviations are 2.60% and 2.41%. The weighting trades off activity agreement at 1–3 mol/kg (down to -7.9% at 1 mol/kg and up to +5.6% at 3 mol/kg). The six-point Hamer–Wu activity deviation at 298.15 K is 2.37%. Unqualified for general brine applications, density or independent physical validation."
+license_or_use_basis = "Project-derived parameters and individual published numerical values for scientific verification."
+tolerance_rationale = "Issue #375 sets the engineering screen at 3% pointwise solubility error, a monotone rise of 0.36 ± 0.19 mol/kg, 0.001 K^-1 for the 6 mol/kg activity slopes and 10% Hamer–Wu mean absolute relative deviation."
+
+[[sources]]
+source_id = "held-2014"
+citation = "Held, C.; Reschke, T.; Mohammad, S.; Luza, A.; Sadowski, G. ePC-SAFT revised. Chemical Engineering Research and Design 2014, 92, 2884-2897."
+doi = "10.1016/j.cherd.2014.05.017"
+use_basis = "Tables 1-3 strategy 2 and Eqs. (1), (15)-(22); Zotero 3DIW87Q5/TD5T732H; PDF SHA-256 dea9aa05e2ee8eb1c675873fa9d8737943312484874d844f01b45613da261acf."
+
+[[sources]]
+source_id = "figiel-yu-held-2025"
+citation = "Figiel, P.; Yu, G.; Held, C. Predicting Thermodynamic Properties of Ions in Single Solvents and in Mixed Solvents Using a Modified Born Term within the ePC-SAFT Framework. Industrial & Engineering Chemistry Research 2025, 64, 9406-9418."
+doi = "10.1021/acs.iecr.5c00475"
+use_basis = "numeric water relative permittivity 78.09 used to instantiate the Held 2008 concentration-independent solvent dielectric; main PDF SHA-256 a3c940895c530f72f47f22f8c0f4796b5ad37918a4edd274f85497c6dd81ad1f"
+
+[[sources]]
+source_id = "nist-srd-69-water"
+citation = "NIST Chemistry WebBook, SRD 69, Water, CAS 7732-18-5."
+use_basis = "water identity and molecular weight"
+
+[[sources]]
+source_id = "malmberg-maryott-1956"
+citation = "Malmberg and Maryott 1956, J. Res. NBS 56, 1–8"
+doi = "10.6028/jres.056.001"
+use_basis = "Eq. (5), p.5; explicit dielectric variant, not identified as Held fit law"
+
+[[sources]]
+source_id = "pitzer-peiper-busey-1984"
+citation = "Pitzer, K. S.; Peiper, J. C.; Busey, R. H. J. Phys. Chem. Ref. Data 1984, 13, 1–102."
+doi = "10.1063/1.555709"
+use_basis = "Table A-8 p. 53, molality-scale mean activity coefficients at 1 bar. Table A-3 and Eq. (27) supply the slope comparison."
+
+[[sources]]
+source_id = "issue-375-native-fit"
+citation = "ePC-SAFT issue 375, weighted native fit of the sodium–water interaction"
+url = "https://github.com/tannerpolley/epcsaft/issues/375"
+use_basis = "First of two equivalent full-rank Ceres starts on 42 PPB rows, 100-fold relative weight at 5 and 6 mol/kg."
+
+[[domains]]
+domain_id = "nacl-water-273-15-to-373-15-k-1-bar"
+kind = "reported-conditions"
+solvent = "water"
+ionic_strength_max = 6.0
+ionic_strength_unit = "mole / kilogram"
+ionic_strength_solutes = ["sodium-cation", "chloride-anion"]
+temperature_min = 273.15
+temperature_max = 373.15
+temperature_unit = "kelvin"
+pressure_min = 1
+pressure_max = 1
+pressure_unit = "bar"
+description = "NaCl–water at 1 bar through 6 mol/kg. The activity fit uses 1–6 mol/kg. Other chloride systems retain Held's 298.15 K domain."
+
+[[domains]]
+domain_id = "held-2014-chlorides-298-15-k-1-bar"
+kind = "reported-conditions"
+temperature_min = 298.15
+temperature_max = 298.15
+temperature_unit = "kelvin"
+pressure_min = 1
+pressure_max = 1
+pressure_unit = "bar"
+description = "Held strategy-2 conditions for the retained non-NaCl component and pair values."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "d05c232d13c7690ff5a021538517fcb78ad707e9748b06b16e5202c45f8d7443"
+source_refs = ["held-2014", "figiel-yu-held-2025", "nist-srd-69-water", "malmberg-maryott-1956", "pitzer-peiper-busey-1984", "issue-375-native-fit"]
+domain_refs = ["nacl-water-273-15-to-373-15-k-1-bar", "held-2014-chlorides-298-15-k-1-bar"]
+units_basis = "Pair law coefficients in 1, K^-1 and K^-2. Other coefficients retain Held /2 units."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "c15c23c4218ac441457afcc6c0216bb5ad770f5ed1af91e225095235948d235c"
+source_refs = ["held-2014", "figiel-yu-held-2025", "nist-srd-69-water", "malmberg-maryott-1956", "pitzer-peiper-busey-1984", "issue-375-native-fit"]
+domain_refs = ["nacl-water-273-15-to-373-15-k-1-bar", "held-2014-chlorides-298-15-k-1-bar"]
+units_basis = "Retained source paths and SHA-256 hashes."

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, Parameters
 from epcsaft import regression as reg
 from epcsaft.equilibrium import (
     EquilibriumResult, Free, Pinned, ReactionLogPolynomial, ReactionReference,
@@ -20,8 +20,10 @@ from epcsaft.equilibrium import (
 )
 from tests.native_inputs import (
     HALITE_LAW as LAW, HALITE_LN_K as LN_K, HALITE_P as P, HALITE_PARAMETERS as PARAMETERS, HALITE_SPECIES as SPECIES,
-    HALITE_T as T, HALITE_V_SOLID as V_SOLID, WATER_MOLAR_MASS as MW, halite_in_water as problem, held, held_parameters, same,
+    HALITE_T as T, HALITE_V_SOLID as V_SOLID, WATER_MOLAR_MASS as MW, halite_in_water as problem, halite_solid,
+    held, held_parameters, same,
 )
+from tests.packets import parameters_json
 
 MEASURED = 6.1476  # mol/kg, Table 17A
 
@@ -69,6 +71,18 @@ def test_halite_solubility_and_complementarity(evidence: Any) -> None:
     assert dilute.solid_amounts == [0.0]
     assert solid_activities(dilute) == [None]
     assert dilute.solid_affinity_decades[0] < 0.0
+
+
+@pytest.mark.release
+@pytest.mark.parametrize(("temperature", "clarke_glew"), [(298.15, 6.1476), (323.15, 6.2741), (353.15, 6.4984)])
+def test_halite_solubility_temperature(evidence: Any, temperature: float, clarke_glew: float) -> None:
+    """Clarke–Glew Table 17A at three temperatures using the #375 aqueous and dissolution laws."""
+    parameters = Parameters.from_json(parameters_json("held-2014-nacl-temperature-refit", 1), components=SPECIES)
+    request = dataclasses.replace(problem(12.0, temperature=temperature, pressure=101300.0), solids=[halite_solid()])
+    result = solve_equilibrium(Mixture(parameters), request)
+    assert result.success, result.message
+    same(evidence, f"halite/solubility/{temperature}", liquid_molality(result), clarke_glew,
+         rtol=0.0, atol=0.03 * clarke_glew)
 
 
 @pytest.mark.parametrize(("molality", "phreeqc"), [(5.0, -0.29986498), (6.0, -0.03325842)])

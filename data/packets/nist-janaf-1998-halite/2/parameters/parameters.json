@@ -1,0 +1,49 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "halite",
+      "formula": {
+        "sodium-cation": 1,
+        "chloride-anion": 1
+      },
+      "standard_pressure_Pa": 100000.0,
+      "intervals": [
+        {
+          "lower_K": 298.0,
+          "upper_K": 1073.0,
+          "form": "shomate",
+          "coefficients": [
+            50.72389,
+            6.672267,
+            -2.517167,
+            10.15934,
+            -0.200675,
+            -427.2115,
+            130.3973,
+            -411.1203
+          ]
+        }
+      ],
+      "molar_volume_m3_per_mol": 2.71e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          298.15,
+          353.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": -124.12195472493438,
+          "b": 73475.11978422847,
+          "c": 221.46304617909763,
+          "d": -0.23568433808307512,
+          "e": -4302383.334425183
+        }
+      }
+    }
+  ]
+}

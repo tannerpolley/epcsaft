@@ -28,6 +28,7 @@
     "hamer-wu-1972-aqueous-alkali-halides": "Observations, not parameters: evaluated molality-scale mean ionic activity coefficients of six aqueous 1:1 salts at 298.15 K.",
     "held-2014-chloride-activity-refit": "Unqualified candidate for aqueous MgCl2 and CaCl2 binary activity at 298.15 K and 1 bar, 0.001–4.5 mol/kg. See packet errors and use limits.",
     "held-2014-chloride-mixture-refit": "Unqualified candidate: Na/Mg/Ca refit on chloride binaries and NaCl-MgCl2, NaCl-KCl-CaCl2 mixtures at 298.15 K (Held 2014 form); the packet description states its held-out errors.",
+    "held-2014-nacl-temperature-refit": "NaCl–water activity refit at 1 bar, 273.15–373.15 K, through 6 mol/kg. Passes the #375 halite solubility screen to 353.15 K with nist-janaf-1998-halite/2; unqualified for general brines.",
     "held-2014-strategy2": "Held 2014 strategy-2 water and chloride ions at 298.15 K; /2 uses the Eq. (21) 0.88 sigma closest approach that reproduces the paper figures, /1 the text's sigma; transcription, not a qualified fit.",
     "hda-pc-saft": "Toluene hydrodealkylation H2/CH4/benzene/toluene: nonassociating PC-SAFT pure records and all six k_ij (two fitted in #73).",
     "held-cameretti-sadowski-2008": "Held 2008 water and 29 ions, fully dissociated aqueous electrolytes at 298.15 K and 1 bar.",
