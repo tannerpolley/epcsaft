@@ -2436,6 +2436,44 @@ void check_mea_trace_ion_discovery() {
     (void)thermal; (void)coordinates;
 }
 
+void check_reacting_liquid_disappearance() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+#include "fixtures/mea-cp.inc"
+    problem.temperature = FreeValue::fixed(393.15);
+    problem.pressure = FreeValue::fixed(20000.0);
+    problem.phases.clear();
+    problem.topology_declared = false;
+    problem.discovery = StabilityOptions{};
+
+    const auto vapor = discover_phases(model, problem);
+    CHECK(vapor.has_state() && vapor.phase_count == 1 && vapor.declaration->phases[0].kind == PhaseKind::Vapor);
+    CHECK(vapor.residual_norm() <= 1e-10);
+    const auto method = "declared vapor on frozen standards";
+    const auto rule = recording_support::Rule::SymmetricClose;
+    recording_support::compare("reacting-liquid-disappearance/G-over-RT", "G/RT", "mol",
+        vapor.objective, -1623.3987752965754, rule, 0.0, 1e-10, method);
+    recording_support::compare("reacting-liquid-disappearance/vapor-density", "molar density", "mol/m^3",
+        vapor.molar_densities[0], 6.127246253791415, rule, 0.0, 1e-10, method);
+    for (std::size_t i = 0; i < problem.feed.values.size(); ++i)
+        CHECK(std::abs(vapor.amounts[0] * vapor.mole_fractions[i] - problem.feed.values[i]) <= 1e-10 * vapor.amounts[0]);
+
+    const auto& reports = vapor.discovery->rounds;
+    CHECK(std::count_if(reports.begin(), reports.end(), [](const auto& report) {
+        return report.descent() == StabilityDescent::NoWitness;
+    }) == 2);
+    problem.discovery->trial_budget = static_cast<std::size_t>(vapor.discovery->work.at("trial_invocations")) - 1;
+    const auto limited = discover_phases(model, problem);
+    CHECK(!limited.has_state() && limited.discovery->candidate.has_state());
+    CHECK(limited.discovery->candidate.declaration->phases[0].kind == PhaseKind::Liquid);
+    const auto& searched = limited.discovery->rounds.back();
+    CHECK(!searched.completed && searched.descent() == StabilityDescent::Undecided);
+    CHECK(limited.message.find("trial budget exhausted") != std::string::npos);
+    CHECK(std::any_of(limited.discovery->declarations.begin(), limited.discovery->declarations.end(), [](const auto& state) {
+        return state.has_state() && state.phase_count == 1 && state.declaration->phases[0].kind == PhaseKind::Vapor;
+    }));
+}
+
 void check_reference_parameter_coverage() {
 #include "fixtures/mea_capped_addition.inc"
     const HelmholtzModel model(parameters, coordinates.active_parameters(), thermal);
