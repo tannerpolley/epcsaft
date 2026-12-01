@@ -1006,6 +1006,10 @@ class PropertyObservable:
     """Total molar isobaric heat capacity, J/(mol K)."""
     TotalIsochoricHeatCapacity: PropertyObservable
     """Total molar isochoric heat capacity, J/(mol K)."""
+    MolarVolumeTemperatureDerivative: PropertyObservable
+    """Molar volume derivative at fixed pressure and composition, m³/(mol K)."""
+    MolarVolumePressureDerivative: PropertyObservable
+    """Molar volume derivative at fixed temperature and composition, m³/(mol Pa)."""
     LogFugacityCoefficient: PropertyObservable
     """Natural logarithm of the component fugacity coefficient, dimensionless; pressure-chart only,
     one returned result per component.
@@ -2970,6 +2974,11 @@ class EquilibriumProblem:
     """Optional total-volume target in m³ on the absolute feed basis; fixed T and solved P."""
     entropy_j_per_k: float | None
     """Optional extensive entropy specification in J/K on the absolute feed basis; not J/(mol K)."""
+    enthalpy_j_per_mol: float | None
+    entropy_j_per_mol_k: float | None
+    internal_energy_j_per_mol: float | None
+    volume_m3_per_mol: float | None
+    """Molar targets are scaled by the resolved feed amount at compilation."""
     critical: Optional[CriticalDeclaration]
     spinodal: Optional[SpinodalDeclaration]
     """Optional neutral critical-equation declaration."""
@@ -3178,6 +3187,8 @@ class CompiledSystem:
     """Nullity measured at the generic seed; not a guarantee of rank at a solution."""
     feed_total: float
     """Total resolved feed amount in mol; one mol for MoleFractions."""
+    feed_composition: list[float]
+    """Resolved feed mole fractions in model component order."""
     has_ions: bool
     """Whether the admitted model contains charged species."""
     has_reaction: bool
@@ -3533,6 +3544,12 @@ class EquilibriumResult:
     """Length p of fluid phase amounts in mol on the feed basis, in declaration order; empty
     without a state.
     """
+    fluid_amount_mol: float | None
+    """Sum of the available fluid phase amounts in mol, excluding solids."""
+    phase_fractions: list[float]
+    """Fluid phase amounts divided by fluid_amount_mol in declaration order."""
+    feed_composition: list[float]
+    """Resolved feed mole fractions in model component order."""
     mole_fractions: list[float]
     """Flattened row-major (p, n) dimensionless mole fractions; entry phase*n+component, empty
     without a state.
@@ -3974,9 +3991,15 @@ class SolvedStateActionDirection:
     """Increment of the extensive entropy target in J/K."""
     solid_log_k: list[float]
     """Source ln K increments per declared solid at fixed T, or empty."""
+    enthalpy_j_per_mol: float
+    entropy_j_per_mol_k: float
+    internal_energy_j_per_mol: float
+    volume_m3_per_mol: float
     def __init__(self, temperature_k: float, pressure_pa: float, feed_amounts_mol: Sequence[float],
                  active_parameters: Sequence[float], reaction_coefficients: Sequence[Sequence[float]] = ...,
-                 enthalpy_j: float = ..., entropy_j_per_k: float = ..., volume_m3: float = ..., internal_energy_j: float = ...) -> None:
+                 enthalpy_j: float = ..., entropy_j_per_k: float = ..., volume_m3: float = ..., internal_energy_j: float = ...,
+                 *, enthalpy_j_per_mol: float = ..., entropy_j_per_mol_k: float = ..., volume_m3_per_mol: float = ...,
+                 internal_energy_j_per_mol: float = ...) -> None:
         """Initialize SolvedStateActionDirection from the declared inputs.
 
         Parameters
@@ -4201,6 +4224,8 @@ def linear_solver() -> str:
 def salt_solute_molalities(model: HelmholtzModel, solvent: int, salts: Mapping[str, tuple[Mapping[int, int], float]]) -> list[float]:
     """Expand named neutral ion formulas to species molalities in component order."""
     ...
+
+def feed_composition(model: HelmholtzModel, feed: FeedSpec) -> list[float]: ...
 
 @overload
 def compile_problem(model: IdealMoleFraction, problem: EquilibriumProblem) -> CompiledSystem: ...

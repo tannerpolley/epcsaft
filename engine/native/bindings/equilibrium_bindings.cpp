@@ -209,7 +209,8 @@ void register_equilibrium(nb::module_& module) {
         EPCSAFT_READWRITE(EquilibriumProblem, temperature, pressure, feed) EPCSAFT_COPIED(EquilibriumProblem, phases, reactions, solids)
         .def_rw("neutral_reference", &EquilibriumProblem::source_reference)
         EPCSAFT_READWRITE(EquilibriumProblem, standard_gibbs_j_per_mol, topology_declared, enthalpy_j,
-            entropy_j_per_k, volume_m3, internal_energy_j, critical, spinodal, envelope, azeotrope, discovery, prescribed_liquid_composition);
+            entropy_j_per_k, volume_m3, internal_energy_j, enthalpy_j_per_mol, entropy_j_per_mol_k,
+            volume_m3_per_mol, internal_energy_j_per_mol, critical, spinodal, envelope, azeotrope, discovery, prescribed_liquid_composition);
     nb::enum_<RowKind>(module, "RowKind")
         EPCSAFT_VALUES(RowKind, Chemical, Pressure, Moiety, Electro, Normalization, PrescribedComposition, Enthalpy, Entropy, InternalEnergy, Volume, CriticalMode,
             CriticalNormalization, CriticalCubic, SpinodalMode, SpinodalNormalization, EnvelopeCondition, AzeotropeCondition, SolidAffinity, ReactionMassAction, ReactionMolarity, SaturationPressure);
@@ -222,7 +223,7 @@ void register_equilibrium(nb::module_& module) {
     nb::class_<CompiledSystem>(module, "CompiledSystem")
         .def_prop_ro("rows", [](const CompiledSystem& system) { return system.rows; })
         EPCSAFT_READONLY(CompiledSystem, rank_records, last_rank, pinned_count, free_intensive_count, rank, charge_row_count, primal_size,
-            generic_nullity, feed_total, has_ions, has_reaction, conserves_total_moles, jacobian_rank, removed_species)
+            generic_nullity, feed_total, feed_composition, has_ions, has_reaction, conserves_total_moles, jacobian_rank, removed_species)
         .def("solve", [](const CompiledSystem& system) {
             return equilibrium_domains(solve_compiled(system), system.model);
         }, nb::keep_alive<0, 1>())
@@ -295,6 +296,9 @@ void register_equilibrium(nb::module_& module) {
         .def_prop_ro("declaration", [](const EquilibriumResult& r) {
             return r.declaration ? std::optional(*r.declaration) : std::nullopt;
         })
+        .def_prop_ro("fluid_amount_mol", &EquilibriumResult::fluid_amount_mol)
+        .def_prop_ro("phase_fractions", &EquilibriumResult::phase_fractions)
+        .def_ro("feed_composition", &EquilibriumResult::feed_composition)
         .def("_belongs_to", [](const EquilibriumResult& r, const HelmholtzModel& m) { return r.belongs_to(m); })
         .def_prop_ro("critical_search", [](const EquilibriumResult& r) { return r.critical_search ? nb::cast(*r.critical_search) : nb::none(); })
         .def_prop_ro("rejected_reduction", [](const EquilibriumResult& r) { return r.rejected_reduction ? nb::cast(*r.rejected_reduction) : nb::none(); })
@@ -448,13 +452,21 @@ void register_equilibrium(nb::module_& module) {
         EPCSAFT_READONLY(SolvedStateObservable, kind, phase, component, property)
         EPCSAFT_REPR(SolvedStateObservable, "kind", "phase", "component", "property");
     nb::class_<SolvedStateActionDirection>(module, "SolvedStateActionDirection")
-        .def(nb::init<double, double, std::vector<double>, std::vector<double>, std::vector<std::array<double, 4>>, double, double, double, double>(),
+        .def("__init__", [](SolvedStateActionDirection* self, double t, double p, std::vector<double> feed,
+                std::vector<double> active, std::vector<std::array<double, 4>> reactions, double h, double s, double v, double u,
+                double hm, double sm, double vm, double um) {
+            new (self) SolvedStateActionDirection{t, p, std::move(feed), std::move(active), std::move(reactions),
+                h, s, v, u, {}, hm, sm, vm, um};
+        },
              nb::arg("temperature_k"), nb::arg("pressure_pa"), nb::arg("feed_amounts_mol"),
              nb::arg("active_parameters"),
              nb::arg("reaction_coefficients") = std::vector<std::array<double, 4>>{},
-             nb::arg("enthalpy_j") = 0.0, nb::arg("entropy_j_per_k") = 0.0, nb::arg("volume_m3") = 0.0, nb::arg("internal_energy_j") = 0.0)
+             nb::arg("enthalpy_j") = 0.0, nb::arg("entropy_j_per_k") = 0.0, nb::arg("volume_m3") = 0.0, nb::arg("internal_energy_j") = 0.0,
+             nb::kw_only(), nb::arg("enthalpy_j_per_mol") = 0.0, nb::arg("entropy_j_per_mol_k") = 0.0,
+             nb::arg("volume_m3_per_mol") = 0.0, nb::arg("internal_energy_j_per_mol") = 0.0)
         EPCSAFT_READONLY(SolvedStateActionDirection, temperature_k, pressure_pa, feed_amounts_mol, active_parameters,
-            reaction_coefficients, enthalpy_j, entropy_j_per_k, volume_m3, internal_energy_j)
+            reaction_coefficients, enthalpy_j, entropy_j_per_k, volume_m3, internal_energy_j,
+            enthalpy_j_per_mol, entropy_j_per_mol_k, volume_m3_per_mol, internal_energy_j_per_mol)
         .def_rw("solid_log_k", &SolvedStateActionDirection::solid_log_k);
     nb::class_<SolvedStateActionRequest>(module, "SolvedStateActionRequest")
         .def(nb::init<std::vector<SolvedStateObservable>, std::vector<SolvedStateActionDirection>>(), nb::arg("observables"), nb::arg("directions"))
@@ -509,6 +521,7 @@ void register_equilibrium(nb::module_& module) {
        nb::arg("feed_matrix"), nb::arg("anchor_controls"), nb::arg("identity_component"), nb::arg("minimum_gap"),
        nb::kw_only(), nb::arg("warm_start") = false);
     module.def("linear_solver", [] { return linear_solver(); });  // the process-level record
+    module.def("feed_composition", &feed_composition, nb::arg("model"), nb::arg("feed"));
     module.def("compile_problem", nb::overload_cast<const HelmholtzModel&, const EquilibriumProblem&, const std::vector<std::string>&>(&compile_problem),
         nb::arg("model"), nb::arg("problem"), nb::arg("component_ids") = std::vector<std::string>{}, nb::keep_alive<0, 1>());
     module.def("compile_problem", nb::overload_cast<const IdealMoleFraction&, const EquilibriumProblem&>(&compile_problem), nb::arg("model"),

@@ -260,6 +260,20 @@ class Feed:
     def __post_init__(self) -> None:
         self.solvent = () if self.solvent is None else tuple(self.solvent)
 
+    def _native(self, model: _Species) -> _core.FeedSpec:
+        native = _core.FeedSpec()
+        native.kind = self.basis
+        native.values = _vector(self.values, model.component_ids)
+        native.solvent = [_index(model.component_ids, name) for name in self.solvent]
+        if self.solvent_mass_kg is not None:
+            native.solvent_mass_kg = self.solvent_mass_kg
+        return native
+
+
+def feed_composition(model: _Model, feed: Feed) -> list[float]:
+    """Resolve the declared feed to charge-balanced mole fractions in model order."""
+    return _core.feed_composition(model._model, feed._native(model))
+
 
 class MoleFractions(Feed):
     """Declare a feed by species mole fractions.
@@ -623,6 +637,9 @@ class Problem:
         Total internal energy in J; neutral nonreacting UV has both T and P free and requires volume_m3 and complete ideal records.
     volume_m3 : float or None
         Total volume in m³ on the resolved feed basis. Neutral nonreacting TV uses fixed T, free P and declared free phases.
+    enthalpy_j_per_mol, entropy_j_per_mol_k, internal_energy_j_per_mol, volume_m3_per_mol : float or None
+        Molar alternatives to the respective total targets. Compilation scales each by
+        the resolved feed amount and requires a declaration that conserves total moles.
     neutral_reference : NeutralReference or None
         Source standard-state conversion declaration.
     spinodal : SpinodalDeclaration or None
@@ -669,6 +686,10 @@ class Problem:
     entropy_j_per_k: float | None = None
     internal_energy_j: float | None = None
     volume_m3: float | None = None
+    enthalpy_j_per_mol: float | None = None
+    entropy_j_per_mol_k: float | None = None
+    internal_energy_j_per_mol: float | None = None
+    volume_m3_per_mol: float | None = None
     neutral_reference: NeutralReference | None = None
     critical: _core.CriticalDeclaration | None = None
     spinodal: _core.SpinodalDeclaration | None = None
@@ -689,11 +710,7 @@ class Problem:
         native = _core.EquilibriumProblem()
         native.topology_declared = bool(self.topology_declared)
         if self.feed is not None:
-            native.feed.kind = self.feed.basis
-            native.feed.values = _vector(self.feed.values, model.component_ids)
-            native.feed.solvent = [_index(model.component_ids, name) for name in self.feed.solvent]
-            if self.feed.solvent_mass_kg is not None:
-                native.feed.solvent_mass_kg = self.feed.solvent_mass_kg
+            native.feed = self.feed._native(model)
         if self.prescribed_liquid_composition is not None:
             native.prescribed_liquid_composition = _vector(self.prescribed_liquid_composition, model.component_ids)
         native.standard_gibbs_j_per_mol = list(self.standard_gibbs_j_per_mol)
@@ -701,6 +718,10 @@ class Problem:
         native.entropy_j_per_k = self.entropy_j_per_k
         native.internal_energy_j = self.internal_energy_j
         native.volume_m3 = self.volume_m3
+        native.enthalpy_j_per_mol = self.enthalpy_j_per_mol
+        native.entropy_j_per_mol_k = self.entropy_j_per_mol_k
+        native.internal_energy_j_per_mol = self.internal_energy_j_per_mol
+        native.volume_m3_per_mol = self.volume_m3_per_mol
         native.critical = self.critical
         native.spinodal = self.spinodal
         native.envelope = self.envelope
@@ -787,6 +808,7 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     allowed = {
         "phases", "T", "P", "feed", "prescribed_liquid_composition", "reactions", "standard_gibbs_j_per_mol", "topology_declared",
         "row_tolerance", "neutral_reference", "enthalpy_j", "entropy_j_per_k", "volume_m3", "internal_energy_j",
+        "enthalpy_j_per_mol", "entropy_j_per_mol_k", "volume_m3_per_mol", "internal_energy_j_per_mol",
     }
     if unknown := set(mapping) - allowed:
         raise _core.ParameterError(f"unknown Problem key {', '.join(sorted(map(str, unknown)))}")
@@ -819,6 +841,10 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
         entropy_j_per_k=cast(float | None, mapping.get("entropy_j_per_k")),
         internal_energy_j=cast(float | None, mapping.get("internal_energy_j")),
         volume_m3=cast(float | None, mapping.get("volume_m3")),
+        enthalpy_j_per_mol=cast(float | None, mapping.get("enthalpy_j_per_mol")),
+        entropy_j_per_mol_k=cast(float | None, mapping.get("entropy_j_per_mol_k")),
+        internal_energy_j_per_mol=cast(float | None, mapping.get("internal_energy_j_per_mol")),
+        volume_m3_per_mol=cast(float | None, mapping.get("volume_m3_per_mol")),
         neutral_reference=_neutral_reference_from_mapping(mapping.get("neutral_reference")),
     )
 
