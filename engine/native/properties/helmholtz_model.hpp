@@ -570,6 +570,12 @@ public:
         std::optional<double> = std::nullopt,
         std::optional<DensityRoot>* cold_root = nullptr
     ) const;
+    // Independent first actions on one pressure-closed center, in input direction order.
+    EPC_API std::vector<PropertyActionBatch> pressure_first_actions(
+        double, double, const std::vector<double>&, DensityBranch,
+        const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
+        std::optional<double> = std::nullopt
+    ) const;
     // Consume the requested directions in order, using one locked workspace for this state.
     using PressureAction = std::function<PropertyActionBatch(const std::vector<PressureActionDirection>&)>;
     EPC_API void pressure_actions(double, double, const std::vector<double>&, DensityBranch,
