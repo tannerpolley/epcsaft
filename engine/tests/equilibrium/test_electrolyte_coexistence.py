@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from epcsaft import Mixture, equilibrium as eq
+from tests.equilibrium.test_neutral_coexistence import CASES, SOLVED, package_rows, record_solved
 from tests.equilibrium.test_prescribed_liquid_composition import FEED, P, PHASES, ROW, SPECIES, T, flash
 from tests.equilibrium.test_prescribed_liquid_composition import khudaida_model as khudaida_model
 from tests.native_inputs import same
@@ -54,6 +55,15 @@ def test_khudaida_liquids_at_vapor_incipience(khudaida_model: Mixture, evidence:
     assert result.success and result.requested_tolerance_met, (result.message, result.classified_residuals)
     assert result.pressure is not None and result.amounts[1] > 0. and result.amounts[0] > 0.
     assert result.amounts[2] == 0.
+    labels = ("water-rich", "organic-rich", "incipient-vapor")
+    rows = package_rows(CASES / "khudaida/results", "khudaida-vlle")
+    assert any(row["quantity"] == "pressure" and row["use"] == "gate" for row in rows)
+    for row in rows:
+        if row["use"] == "gate":
+            a, b = float(row["value"]), float(row["engine_reference"])
+            assert math.isfinite(a) and math.isfinite(b)
+            assert abs(a - b) <= SOLVED * max(abs(a), abs(b)), row
+    record_solved(evidence, "khudaida-row-7-vlle", result, labels, rows)
     xs = [result.phase_mole_fractions(i) for i in range(3)]
     assert xs[2][3:] == [0., 0.]
     assert all(math.dist(a, b) > .01 for i, a in enumerate(xs) for b in xs[:i])
