@@ -104,7 +104,6 @@ def test_mirabilite_saturation_and_balances(evidence: Any) -> None:
     mirabilite_saturation_and_balances(evidence, 3.0)
 
 
-@pytest.mark.release
 def test_mirabilite_feed_invariant_molality(evidence: Any) -> None:
     at_three = sulfate_molality(solve(evidence, T, 3.0))
     at_four = mirabilite_saturation_and_balances(evidence, 4.0)

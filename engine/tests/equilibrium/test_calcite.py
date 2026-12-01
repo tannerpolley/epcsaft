@@ -171,10 +171,9 @@ def test_calcite_saturation_and_balances(evidence: Any) -> None:
     calcite_equilibrium(evidence, 0, "saturated")
 
 
-@pytest.mark.release
 @pytest.mark.parametrize(("salt", "branch"), [
     (0, "undersaturated"), (0, "pinned"),
-    (1, "saturated"), (1, "undersaturated"), (1, "pinned"),
+    *(pytest.param(1, branch, marks=pytest.mark.release) for branch in ("saturated", "undersaturated", "pinned")),
 ])
 def test_calcite_complementarity(evidence: Any, salt: int, branch: str) -> None:
     calcite_equilibrium(evidence, salt, branch)
