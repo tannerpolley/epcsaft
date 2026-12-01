@@ -589,20 +589,23 @@ def test_nacl_activity_is_identical_in_held_chloride_refit() -> None:
 
 @pytest.mark.release
 @pytest.mark.parametrize(
-    ("cation", "expected"),
+    ("version", "cation", "expected"),
     [
-        pytest.param("magnesium-cation", (2.6947685461172513, 8.21117557969963), id="MgCl2"),
-        pytest.param("calcium-cation", (2.3273364591282912, 3.937923652246863), id="CaCl2"),
+        pytest.param(1, "magnesium-cation", (2.6947685461172513, 8.21117557969963), id="1-MgCl2"),
+        pytest.param(1, "calcium-cation", (2.3273364591282912, 3.937923652246863), id="1-CaCl2"),
+        # #380 selected fits; the excluded 30 Å fits give gamma 8.599469 (Mg) and 4.052181 (Ca).
+        pytest.param(2, "magnesium-cation", (2.74728797726845, 8.596997002677629), id="2-MgCl2"),
+        pytest.param(2, "calcium-cation", (2.3492934983768055, 4.015338964111415), id="2-CaCl2"),
     ],
 )
 def test_held_chloride_refit_activity(
-    cation: str, expected: tuple[float, float], evidence: Any,
+    version: int, cation: str, expected: tuple[float, float], evidence: Any,
 ) -> None:
-    # #376 training-MgCl2.csv and training-CaCl2.csv, candidate column at 4.5 mol/kg.
+    # #376 training-MgCl2.csv and training-CaCl2.csv, candidate column at 4.5 mol/kg; #380 minimax for version 2.
     # Apply the #372 solved-state equivalence tolerance to the retained predictions.
     molality = 4.5
     components = ("water", cation, "chloride-anion")
-    p, metadata = _parameter_inputs("held-2014-chloride-activity-refit", 1, components)
+    p, metadata = _parameter_inputs("held-2014-chloride-activity-refit", version, components)
     reference = Mixture(p).reference(
         TEMPERATURE_K, PRESSURE_PA, solvent_fractions=(1, 0, 0),
         ions=components[1:], stoichiometry=(1, 2),
@@ -613,7 +616,7 @@ def test_held_chloride_refit_activity(
     rtol = 1e-8
     for name, value, target in zip(("osmotic_coefficient", "mean_ionic_molality_scale"), actual, expected, strict=True):
         evidence.compare(
-            f"held-chloride-refit/{cation}/{name}", model=value, reference=target,
+            f"held-chloride-refit/{version}/{cation}/{name}", model=value, reference=target,
             criterion={"atol": 0.0, "rtol": rtol}, molality_mol_kg=molality,
             temperature_K=TEMPERATURE_K, pressure_Pa=PRESSURE_PA, **metadata,
         )
