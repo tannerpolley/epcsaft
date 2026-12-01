@@ -2969,6 +2969,13 @@ density and mole fractions with the direct active-parameter direction.
 Cache/reuse thermodynamic work for the same resolved state;
 reuse must preserve all coefficient, T, density and implicit-site dependencies.
 
+`pressure_first_actions` returns one first-action batch per supplied direction,
+in input order, using the singleton `pressure_actions` calculation. It retains
+one density root on the requested branch, the central association setup and
+Taylor paths with identical coefficients. Each available column retains its
+own pressure lift. A failed density closure supplies its complete failure
+record to every column, and after closure each column retains its own causes.
+
 The bounded exact-inventory incipient extension in ALG-EQUILIBRIUM changes
 central support admission only. Existing regular fixed-face actions retain
 their support and vanished-inventory restrictions; insertion directions,
