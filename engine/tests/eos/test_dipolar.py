@@ -23,16 +23,21 @@ AVOGADRO, BOLTZMANN, EPS0, DEBYE = 6.02214076e23, 1.380649e-23, 8.8541878128e-12
 
 
 def _document(names: tuple[str, ...], polar: bool) -> dict[str, Any]:
-    """GV2006 Table 2 records plus Gross-Sadowski 2001 n-pentane (mu = 0), all k_ij = 0."""
+    """GV2006 Table 2 records and Gross–Sadowski 2001 alkanes, all k_ij = 0."""
     gv = json.loads(parameters_json("gross-vrabec-2006", 1).read_text())
     gs = json.loads(parameters_json("gross-sadowski-2001", 3).read_text())
-    pentane = copy.deepcopy(next(c for c in gs["components"] if c["component_id"] == "pentane"))
-    pentane["component_id"] = "n-pentane"
-    pentane["coefficients"] += [
-        {"identity": f"n-pentane/{family}", "family": family, "value": {"magnitude": 0.0, "unit": unit}}
-        for family, unit in (("dipole_moment", "debye"), ("dipole_count", "dimensionless"))]
+    records = {c["component_id"]: c for c in gv["components"]}
+    for alkane, source_name in (("n-pentane", "pentane"), ("heptane", "heptane")):
+        if alkane not in names:
+            continue
+        record = copy.deepcopy(next(c for c in gs["components"] if c["component_id"] == source_name))
+        record["component_id"] = alkane
+        record["coefficients"] += [
+            {"identity": f"{alkane}/{family}", "family": family, "value": {"magnitude": 0.0, "unit": unit}}
+            for family, unit in (("dipole_moment", "debye"), ("dipole_count", "dimensionless"))]
+        records[alkane] = record
     document: dict[str, Any] = copy.deepcopy(gv)
-    document["components"] = [c for c in gv["components"] if c["component_id"] in names] + [pentane]
+    document["components"] = [records[name] for name in names]
     document["pairs"] = [
         {"component_id_a": a, "component_id_b": b,
          "coefficients": [{"identity": f"{a}/{b}/k_ij", "family": "k_ij", "value": {"magnitude": 0.0, "unit": "dimensionless"}}]}
