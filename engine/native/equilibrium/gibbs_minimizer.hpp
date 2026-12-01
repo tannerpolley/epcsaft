@@ -396,7 +396,8 @@ EPC_API std::vector<double> sensitivity(
 class GibbsMinimizer final : public Ipopt::TNLP {
 public:
     EPC_API GibbsMinimizer(const CompiledSystem& compiled, std::vector<double> start,
-                   core::Scope* scope = nullptr, const DriverLimits* limits = nullptr, bool physical_amounts = false);
+                   core::Scope* scope = nullptr, const DriverLimits* limits = nullptr, bool physical_amounts = false,
+                   std::optional<std::pair<std::size_t, double>> log_packing_lower_bound = {});
     EPC_API ~GibbsMinimizer() override;
     EPC_API bool get_nlp_info(Ipopt::Index& n, Ipopt::Index& m,
                       Ipopt::Index& nnz_jac_g, Ipopt::Index& nnz_h_lag,
@@ -501,6 +502,7 @@ private:
     core::Scope* scope_ = nullptr;
     double regularization_size_ = 0.0;
     const DriverLimits* limits_ = nullptr;
+    std::optional<std::pair<std::size_t, double>> log_packing_lower_bound_;
     std::size_t consumed_before_ = limits_ ? limits_->consumed : 0;  // the earlier stages' iterations
     std::vector<double> base_, lower_, z_lower_, z_upper_;
     std::vector<std::size_t> amount_columns_;  // the free phase amounts
