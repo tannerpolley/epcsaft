@@ -943,7 +943,7 @@ std::vector<ReactionSpec> central_reference_reactions(
         SolidLogK source;
         try {
             source = source_log_k(model, request.source_reference, reaction, temperature);
-        } catch (const std::exception& error) {
+        } catch (const std::bad_alloc&) { throw; } catch (const std::exception& error) {
             throw unavailable(row, std::string(" ") + error.what());
         }
         const double ln_k_density = source.ln_k + source.scale + *reference.terminal_contraction;

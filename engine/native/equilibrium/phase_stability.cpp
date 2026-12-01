@@ -928,8 +928,8 @@ std::vector<double> reconstruct_trial_composition(std::vector<double> w,
     double positive = 0.0, negative = 0.0, total = 0.0;
     std::optional<std::size_t> plus, minus;
     for (auto i : support) {
-        if (i >= w.size() || !(std::isfinite(w[i]) && w[i] > 0.0))
-            throw std::domain_error("nonpositive/nonfinite trial composition");
+        if (i >= w.size()) throw std::invalid_argument("trial support index out of range");
+        if (!(std::isfinite(w[i]) && w[i] > 0.0)) throw std::domain_error("nonpositive/nonfinite trial composition");
         total += w[i];
         if (z[i] > 0.0) { positive += z[i] * w[i]; if (!plus || w[i] > w[*plus]) plus = i; }
         if (z[i] < 0.0) { negative -= z[i] * w[i]; if (!minus || w[i] > w[*minus]) minus = i; }
