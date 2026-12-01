@@ -476,9 +476,10 @@ bool GibbsMinimizer::initialize_warm(const OptimizerState& state, double cap, bo
 }
 
 GibbsMinimizer::GibbsMinimizer(
-    const CompiledSystem& compiled, std::vector<double> start, core::Scope* scope, const DriverLimits* limits, bool physical_amounts
+    const CompiledSystem& compiled, std::vector<double> start, core::Scope* scope, const DriverLimits* limits,
+    bool physical_amounts, std::optional<std::pair<std::size_t, double>> log_packing_lower_bound
 )
-    : compiled_(compiled), start_(std::move(start)), scope_(scope), limits_(limits) {
+    : compiled_(compiled), start_(std::move(start)), scope_(scope), limits_(limits), log_packing_lower_bound_(log_packing_lower_bound) {
     for (std::size_t row = 0; row < compiled_.rows.size(); ++row)
         if (compiled_.feasibility_cell() || !stationarity_row(compiled_.rows[row].kind)) constraint_rows_.push_back(row);
     const auto offsets = compiled_.phase_offsets();
@@ -538,7 +539,8 @@ bool GibbsMinimizer::get_bounds_info(
     const auto box = composition_box(compiled_);
     if (limits_ && limits_->expired()) return false;
     std::size_t offset = 0;
-    for (const auto& phase : compiled_.problem.phases) {
+    for (std::size_t p = 0; p < compiled_.problem.phases.size(); ++p) {
+        const auto& phase = compiled_.problem.phases[p];
         // ALG-EQUILIBRIUM: a one-species phase's normalization row fixes ln x = 0, so an upper bound there is always
         // active; with unrelaxed bounds it would hold the solution on the barrier.
         const double top = phase.support.size() == 1 ? infinity : 0.0;
@@ -558,6 +560,8 @@ bool GibbsMinimizer::get_bounds_info(
             x_l[offset] = std::max(x_l[offset], std::log(coefficient * scan.lower));
             x_u[offset] = std::min(x_u[offset], std::log(coefficient * scan.upper));
         }
+        if (log_packing_lower_bound_ && log_packing_lower_bound_->first == p)
+            x_l[offset] = std::max(x_l[offset], log_packing_lower_bound_->second);
         ++offset;
     }
     for (const auto& solid : compiled_.solids)
@@ -1802,7 +1806,8 @@ static EquilibriumResult run_driver_once(
         }
     }
     auto fallback = limits || newton ? initial : std::vector<double>{};
-    Ipopt::SmartPtr<GibbsMinimizer> nlp = new GibbsMinimizer(declared, std::move(initial), &scope, limits, physical_amounts);
+    Ipopt::SmartPtr<GibbsMinimizer> nlp = new GibbsMinimizer(declared, std::move(initial), &scope, limits, physical_amounts,
+        reporting.log_packing_lower_bound);
     record.convergence.residual = std::numeric_limits<double>::quiet_NaN();
     const std::function<bool(double)> warm_start = warm ? std::function<bool(double)>([&](double cap) {
         const bool enabled = nlp->initialize_warm(*warm, cap, predicted);
