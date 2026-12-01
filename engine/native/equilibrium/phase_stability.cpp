@@ -2954,6 +2954,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                         return finish(true, "");
                     } catch (const std::bad_alloc&) { throw; }
                     catch (const std::exception& error) {
+                        rethrow_driver_defect(error);
                         return finish(false, "vapor reservoir removal unresolved: " + std::string(error.what()));
                     }
                 }
