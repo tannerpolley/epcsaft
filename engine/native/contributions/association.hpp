@@ -67,7 +67,7 @@ std::vector<Scalar> association_delta(
             Fixed volume = scalar_sqrt(law_volume[first] * law_volume[second]);
             if (correction >= 0) volume *= Fixed(1.0) - laws[static_cast<std::size_t>(correction)];
             if constexpr (std::is_same_v<Fixed, double>)
-                if (!(volume >= 0.0)) throw std::invalid_argument(law_domain_failure("association_volume", slot, sites, temperature));
+                if (!(volume >= 0.0)) throw core::FluidDomainError(law_domain_failure("association_volume", slot, sites, temperature));
             law_volume[slot] = law_volume[mirror] = volume;
         }
     }

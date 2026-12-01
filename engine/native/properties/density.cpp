@@ -169,7 +169,7 @@ public:
                 std::vector<Series>(sigma_.begin(), sigma_.end()), std::vector<Series>(diameter_.begin(), diameter_.end()));
             for (const auto& d : delta) {
                 if constexpr (!std::is_same_v<Base, double>)
-                    if (!(d.c[0] >= 0) || !wide_math::isfinite(d.c[0])) throw std::invalid_argument("invalid extended association strength");
+                    if (!(d.c[0] >= 0) || !wide_math::isfinite(d.c[0])) throw core::FluidDomainError("invalid extended association strength");
                 strength.push_back(static_cast<double>(d.c[0]));
             }
             core::Convergence record;

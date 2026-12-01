@@ -146,7 +146,7 @@ Scalar bulk_relative_permittivity(
         }
         if (uses_solvent_ratio(parameters)) {
             if (!(permittivity_primal(scalar_lead(denominator)) > 0.0))
-                throw std::invalid_argument("permittivity has no solvent denominator");
+                throw core::FluidDomainError("permittivity has no solvent denominator");
             return numerator / denominator;
         }
         return numerator;
@@ -321,7 +321,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         if constexpr (std::is_same_v<Scalar, double>) {
             if (!(neutral_permittivity > 0.0)
                 || !std::isfinite(neutral_permittivity)) {
-                throw std::invalid_argument(
+                throw core::FluidDomainError(
                     "bulk relative permittivity is nonpositive"
                 );
             }
@@ -351,10 +351,10 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     if constexpr (std::is_same_v<Scalar, double>) {
         if (!ion_only_permittivity(parameters.permittivity_form) &&
             (!(solvent_mass > 0.0) || !std::isfinite(solvent_mass))) {
-            throw std::invalid_argument("electrolyte state has no solvent mass");
+            throw core::FluidDomainError("electrolyte state has no solvent mass");
         }
         if (!(bulk_permittivity > 0.0) || !std::isfinite(bulk_permittivity)) {
-            throw std::invalid_argument("bulk relative permittivity is nonpositive");
+            throw core::FluidDomainError("bulk relative permittivity is nonpositive");
         }
         if (charge_square_sum == 0.0) {
             return {bulk_permittivity, Scalar(0.0)};

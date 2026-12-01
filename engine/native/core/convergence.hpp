@@ -202,6 +202,10 @@ inline DifferenceCheck difference_check(std::string label, double exact, double 
     return c;
 }
 
+struct EPC_EXCEPTION FluidDomainError final : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
 class EPC_EXCEPTION ConvergenceFailure : public std::runtime_error {
 public:
     explicit ConvergenceFailure(const Convergence& record)

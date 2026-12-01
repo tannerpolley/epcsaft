@@ -50,7 +50,7 @@ SegmentGeometry<Fixed> admitted_segment_geometry(const Fixed& temperature, const
         if (!std::all_of(values.begin(), values.end(), [](const Fixed& value) {
                 const auto lead = scalar_lead(value);
                 return wide_math::isfinite(lead) && lead > 0.0; }))
-            throw std::invalid_argument(message);
+            throw core::FluidDomainError(message);
     };
     result.sigma = segment_sigma(temperature, parameters, std::move(result.sigma));
     require_positive(result.sigma, "invalid sigma correlation");
@@ -62,7 +62,7 @@ SegmentGeometry<Fixed> admitted_segment_geometry(const Fixed& temperature, const
 // EqID: density_upper_bound
 inline double density_upper_bound(double coefficient, const std::vector<double>& composition,
     const std::vector<double>& sigma, const Parameters& parameters) {
-    if (!(std::isfinite(coefficient) && coefficient > 0.0)) throw std::invalid_argument("invalid packing coefficient");
+    if (!(std::isfinite(coefficient) && coefficient > 0.0)) throw core::FluidDomainError("invalid packing coefficient");
     const double pcsaft = policy::CLOSE_PACKING_FRACTION.value / coefficient;
     if (!msa_screening(parameters.electrolyte_form)) return pcsaft;
     double packing = 0.0;

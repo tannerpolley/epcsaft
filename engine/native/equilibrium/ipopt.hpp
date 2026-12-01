@@ -106,6 +106,10 @@ inline void observe_ipopt(IpoptDiagnostics& d, core::Scope* scope, const IpoptIt
 }
 
 // One checked option/lifecycle owner for exact curvature and estimation's BFGS.
+struct IpoptOptionsFileError final : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
 inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus> run_ipopt(
     const Ipopt::SmartPtr<Ipopt::TNLP>& nlp, double tolerance, int iterations,
     double seconds, bool exact, double objective_factor, std::map<std::string, double>* consumed = nullptr,
@@ -172,7 +176,7 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     if (options_file && *options_file) {
         std::error_code error;
         if (!std::filesystem::is_regular_file(options_file, error) || !std::ifstream(options_file).good())
-            throw std::invalid_argument(std::string("EPCSAFT_IPOPT_OPTIONS_FILE must name a readable regular file: ") + options_file);
+            throw IpoptOptionsFileError(std::string("EPCSAFT_IPOPT_OPTIONS_FILE must name a readable regular file: ") + options_file);
     }
     if (feasibility) {
         if (linear_solver() == "ma57") admit(options->SetStringValue("mu_strategy", free_pressure ? "adaptive" : "monotone"), "mu_strategy");

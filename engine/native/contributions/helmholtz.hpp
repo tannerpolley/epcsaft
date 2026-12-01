@@ -4,6 +4,7 @@
 #include "core/parameters.hpp"
 #include "core/physical_constants.hpp"
 #include "core/scalar.hpp"
+#include "core/convergence.hpp"
 
 #include <cppad/cppad.hpp>
 
@@ -143,7 +144,7 @@ Scalar cation_mixing_helmholtz(const std::vector<Scalar>& x, const ParameterSet&
         if (x[s] == Scalar(0.0) && (x[i] == Scalar(0.0) || x[j] == Scalar(0.0)))
             continue;
         const Scalar mass = parameters.molar_mass_kg_per_mol[s] * x[s];
-        if (!(mass > Scalar(0.0))) throw std::invalid_argument("cation mixing requires positive solvent mass");
+        if (!(mass > Scalar(0.0))) throw core::FluidDomainError("cation mixing requires positive solvent mass");
         result += 2.0 * parameters.cation_pair_mixing[r] * x[i] * x[j] / mass
             + parameters.cation_triple_mixing[r] * x[i] * x[j] * x[k] / (mass * mass);
     }
@@ -258,14 +259,14 @@ Scalar packing_fraction_from_geometry(
     // association term. Model entries call it on the central double state before recording or replaying a tape.
     const auto refuse = [](const auto& density, const auto& packing) {
         if (!(density > 0.0 && packing < policy::CLOSE_PACKING_FRACTION.value))
-            throw std::invalid_argument("packing fraction outside the fluid domain");
+            throw core::FluidDomainError("packing fraction outside the fluid domain");
     };
     if constexpr (std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>) refuse(molar_density, eta);
     else if constexpr (is_taylor<Scalar>) {
         // Analytic series may be centered at vacuum; ordinary physical states remain strictly positive.
         if (!(scalar_lead(molar_density) >= 0.0 && wide_math::isfinite(scalar_lead(molar_density))
             && scalar_lead(eta) < policy::CLOSE_PACKING_FRACTION.value))
-            throw std::invalid_argument("packing fraction outside the fluid domain");
+            throw core::FluidDomainError("packing fraction outside the fluid domain");
     }
     return eta;
 }
@@ -444,7 +445,7 @@ std::optional<Fixed> temperature_law_value(const Fixed& temperature, const Param
         if constexpr (std::is_same_v<Fixed, double>) {
             if (!std::isfinite(value) || (target == TemperatureLaw::Lij && !(value < 1.0))
                 || (target >= TemperatureLaw::AssociationEnergyOverK && !(value >= 0.0)))
-                throw std::invalid_argument(law_domain_failure(
+                throw core::FluidDomainError(law_domain_failure(
                     target <= TemperatureLaw::Kij ? "k_ij" : target == TemperatureLaw::Lij ? "l_ij"
                     : target == TemperatureLaw::AssociationVolume ? "association_volume" : "association_energy_over_k",
                     slot, size, temperature));
@@ -493,7 +494,7 @@ std::array<Fixed, 2> pathway_weights(const Fixed& temperature, const std::vector
     if (scalar_live(b[1])) {
         const auto [numerator, denominator] = parameters.pathway_loading;
         if (!(scalar_lead(x[static_cast<std::size_t>(denominator)]) > 0.0))
-            throw std::invalid_argument("pathway weight loading undefined: zero loading-denominator amount");
+            throw core::FluidDomainError("pathway weight loading undefined: zero loading-denominator amount");
         z += b[1] * (x[static_cast<std::size_t>(numerator)] / x[static_cast<std::size_t>(denominator)] - 0.5);
     }
     const Fixed e = scalar_exp(-scalar_select_less(z, Fixed(0.0), -z, z));
