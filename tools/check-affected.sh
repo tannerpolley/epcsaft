@@ -129,12 +129,13 @@ if [[ "$python_batch" == true ]]; then
     # The hydrate and calcite identities and actions depend on these Engine paths and inputs.
     if [[ "${1:-}" == --all ]] || grep -Eq \
         -e '^engine/(native/|src/|build/subprojects/|meson\.build$|pyproject\.toml$)' \
-        -e '^engine/tests/(equilibrium/(test_mirabilite_thenardite|test_calcite|pitzer)|native_inputs|packets|conftest)\.py$' \
+        -e '^engine/tests/(equilibrium/(test_mirabilite_thenardite|test_calcite(_phreeqc)?|pitzer|phreeqc_solid_liquid)|native_inputs|packets|conftest)\.py$' \
+        -e '^engine/tests/equilibrium/phreeqc_solid_liquid\.csv$' \
         -e '^data/packets/(held-cameretti-sadowski-2008/4|held-2014-strategy2/2|mea-co2-h2o-nine-species-estimation/5|nist-janaf-1998-halite/1)/' \
         -e '^tools/check-affected\.sh$' <<<"$paths"; then
         xml=build/test-results/pytest-mirabilite-calcite.xml
         timed pytest-mirabilite-calcite env -C engine ../.venv/bin/python -m pytest -q -m release \
-            tests/equilibrium/test_mirabilite_thenardite.py tests/equilibrium/test_calcite.py \
+            tests/equilibrium/test_mirabilite_thenardite.py tests/equilibrium/test_calcite.py tests/equilibrium/test_calcite_phreeqc.py \
             --junitxml="../$xml.tmp" || failed=1
         mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     fi
