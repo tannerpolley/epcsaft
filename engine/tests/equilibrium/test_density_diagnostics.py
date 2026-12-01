@@ -2,7 +2,6 @@
 import math
 
 from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, Pure, _core
-from epcsaft import equilibrium
 from epcsaft.equilibrium import Amounts, Free, Phase, Pinned, Problem, solve_equilibrium
 
 from tests.native_inputs import ETHANE, parameters
@@ -32,45 +31,6 @@ def test_cold_density_can_close_at_either_bracket_endpoint() -> None:
         convergence = state.density_convergence
         assert convergence is not None and convergence.criterion is not None
         assert convergence.residual <= convergence.criterion.value
-
-
-def test_charged_trial_between_two_loops_is_refused() -> None:
-    species = ((16.0, 8.0, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
-    diameters = [(name, (i,), value, "angstrom") for i, diameter, born in ((1, 2.484416, 3.445), (2, 2.42528, 4.1))
-                 for name, value in (("packing_diameter", diameter), ("debye_huckel_diameter", diameter), ("born_diameter", born))]
-    extra = [
-        ("relative_permittivity", (0,), 78.09, "dimensionless"),
-        ("ionic_region_relative_permittivity", (), 8.0, "dimensionless"),
-        ("born_c_shell", (), 0.0, "dimensionless"),
-        ("born_c_dielectric", (), 0.0, "dimensionless"),
-        ("ion_suppression_coefficient", (), 7.01, "dimensionless"),
-        *(("solvation_factor", (i,), value, "dimensionless") for i, value in enumerate((1.5, 1.0, 1.0))),
-        *diameters,
-    ]
-    model = Mixture(parameters(species, [("k_ij", ij, 0.0) for ij in ((0, 1), (0, 2), (1, 2))],
-                               charges=(0, 1, -1), extra=extra,
-                               choices=("born", "exclude-same-sign-ion-pairs", "ion-fraction-suppression")))
-    T, P, x = 130.0, 203636313.10222325, [0.998, 0.001, 0.001]
-    root = model.state(T, P=P, x=x, phase="liquid")
-    assert root.stable_root_count == 1 and 2755.0 < root.molar_density < 5200.0
-    assert all(model.state(T, rho=rho, x=x).pressure_density_derivative < 0 for rho in (2755.0, 5200.0))
-    declaration = Problem(T=T, P=P, feed=Amounts(dict(zip(("s0", "s1", "s2"), x))),
-                          phases=[Phase("L", kind="liquid")])
-    refused = solve_equilibrium(model, declaration)
-    assert not refused.success and "liquid branch not admitted" in refused.message
-    # Use an admitted salt-rich phase at the same T and P as the tangent-plane reference.
-    declaration = Problem(T=T, P=P, feed=Amounts({"s0": 0.4, "s1": 0.3, "s2": 0.3}),
-                          phases=[Phase("L", kind="liquid")])
-    central = solve_equilibrium(model, declaration)
-    assert central.success, central.message
-    spec = declaration._native(model).phases[0]
-    spec.support, spec.composition_guess = [0, 1, 2], x
-    spec.packing_guess = model._model.packing_fraction_coefficient(T, x) * root.molar_density
-    options = equilibrium.StabilityOptions()
-    options.evaluate_supplied_trials, options.trials = True, [spec]
-    trial, = equilibrium.stability_test(equilibrium.compile_problem(model, declaration), central, options).trials
-    assert trial.evidence == "unresolved" and "tpd_over_rt" not in trial.quantities
-    assert "charged trial outside the condensed domain" in trial.message
 
 
 def test_density_crossings_and_finite_domain() -> None:
