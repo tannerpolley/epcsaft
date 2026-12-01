@@ -1532,13 +1532,14 @@ std::string declared_state_difference(const EquilibriumProblem& a, const Equilib
 namespace {
 
 bool check_declared_side(const DensityRoot& root, DensityBranch branch, bool witness = false) {
-    const auto side = properties::density_side(root.branch, root.molar_density, root.negative_slope_density);
+    const auto sample = properties::density_side_witness(root, branch);
+    const auto side = properties::density_side(root.branch, root.molar_density, sample);
     if (side == DensityBranch::Unspecified || side == branch) return true;
-    if (witness && root.negative_slope_density) return false;
+    if (witness && sample) return false;
     const bool liquid = side == DensityBranch::Liquid;
     throw std::runtime_error(std::string(liquid ? "vapor" : "liquid") + " branch not admitted by the finite search: the sole stable root "
         + core::optional_number(root.molar_density) + " mol/m3 lies " + (liquid ? "above" : "below")
-        + " the negative-slope sample " + core::optional_number(root.negative_slope_density) + " mol/m3");
+        + " the negative-slope sample " + core::optional_number(sample) + " mol/m3");
 }
 
 }  // namespace

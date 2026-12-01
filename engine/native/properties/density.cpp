@@ -505,10 +505,21 @@ DensityRoot refine(
         if (model.partition && !(candidate > lower && candidate < upper)) {
             // At adjacent densities the sign can fluctuate at pressure working precision.
             // Rebracket within the existing closure radius and original regular interval.
-            bool closed = false;
+            const auto close_at = [&](double endpoint, const PressurePoint& sample, double other) {
+                const double slope = residual_derivative(sample, endpoint, pressure, temperature);
+                if (!(sample.slope > 0.0) || !bracket_closed(sample, slope, std::abs(other - endpoint), tolerance)) return false;
+                lower = std::min(endpoint, other);
+                upper = std::max(endpoint, other);
+                point = sample;
+                density = endpoint;
+                return true;
+            };
+            bool closed = density == lower ? close_at(upper, high, lower) : close_at(lower, low, upper);
             for (const bool left : {true, false}) {
+                if (closed) break;
                 const double edge = left ? lower : upper;
                 double neighbour = edge, other = left ? upper : lower;
+                PressurePoint other_point = left ? high : low;
                 for (; iterations < maximum; ++iterations) {
                     const double next = std::nextafter(neighbour, left ? original_lower : original_upper);
                     if (next == neighbour || !(std::abs(next - edge) * std::abs(derivative) <= tolerance)) break;
@@ -518,18 +529,12 @@ DensityRoot refine(
                     history.push(std::abs(trial.residual));
                     if (left ? trial.residual > 0.0 : trial.residual < 0.0) {
                         other = neighbour;
+                        other_point = trial;
                         continue;
                     }
-                    const double trial_derivative = residual_derivative(trial, neighbour, pressure, temperature);
-                    if (trial.slope <= 0.0 || !bracket_closed(trial, trial_derivative, std::abs(other - neighbour), tolerance)) continue;
-                    lower = std::min(neighbour, other);
-                    upper = std::max(neighbour, other);
-                    point = trial;
-                    density = neighbour;
-                    closed = true;
-                    break;
+                    closed = close_at(neighbour, trial, other) || close_at(other, other_point, neighbour);
+                    if (closed) break;
                 }
-                if (closed) break;
             }
             if (!closed) iterations = maximum;
             break;
@@ -1801,7 +1806,7 @@ DensityBranch properties::density_side(DensityBranch branch, double density, std
 
 std::optional<std::string> properties::density_reference_refusal(const State& state, DensityBranch requested) {
     const bool gas = requested == DensityBranch::Vapor;
-    const auto witness = !gas && state.last_negative_slope_density ? state.last_negative_slope_density : state.negative_slope_density;
+    const auto witness = density_side_witness(state, requested);
     const auto side = density_side(state.density_branch, state.molar_density, witness);
     if (side == requested || side == DensityBranch::Unspecified) return std::nullopt;
     return std::string(gas ? "vapor" : "liquid") + " branch not admitted by the finite search: the sole stable root "
