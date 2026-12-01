@@ -312,10 +312,10 @@ void admit_calorics(const CompiledSystem& compiled, double temperature) {
             const auto selected = std::find_if(intervals.begin(), intervals.end(), [&](const auto& v) {
                 return ideal_interval_contains(v, temperature); });
             if (selected == intervals.end())
-                throw std::invalid_argument("caloric record outside interval: species " + std::to_string(i)
+                throw core::FluidDomainError("caloric record outside interval: species " + std::to_string(i)
                     + " at " + std::to_string(temperature) + " K");
             if (p.internal_energy_j && (temperature == selected->lower || temperature == selected->upper))
-                throw std::invalid_argument("caloric derivative at interval endpoint: species " + std::to_string(i));
+                throw core::FluidDomainError("caloric derivative at interval endpoint: species " + std::to_string(i));
         }
 }
 
@@ -329,10 +329,10 @@ std::shared_ptr<const ReferenceCalorics> caloric_reference(const CompiledSystem&
     if (parameters) jets.request_every_parameter(*c.model);
     auto result = std::make_shared<ReferenceCalorics>(reference_calorics(c, T, P, jets));
     if (result->status != SolvedStateActionStatus::Available)
-        throw std::invalid_argument("caloric reference at " + std::to_string(T) + " K: " + result->message);
+        throw ReferenceUnavailable("caloric reference at " + std::to_string(T) + " K: " + result->message);
     for (const auto& e : result->gibbs)
         if (!e.pressure_order && !e.parameter && e.column.status != SolvedStateActionStatus::Available)
-            throw std::invalid_argument("caloric reference at " + std::to_string(T) + " K: " + e.column.message);
+            throw ReferenceUnavailable("caloric reference at " + std::to_string(T) + " K: " + e.column.message);
     return result;
 }
 
@@ -547,7 +547,7 @@ CppAD::ADFun<double> record_geometry(
     std::vector<double> chemical(components, 0.0);
     if (entropy) {
         const auto reference = reference_calorics(compiled, prepared.temperature, prepared.pressure, {});
-        if (reference.status != SolvedStateActionStatus::Available) throw std::invalid_argument(reference.message);
+        if (reference.status != SolvedStateActionStatus::Available) throw ReferenceUnavailable(reference.message);
         for (std::size_t p = 0; p < prepared.shape.size(); ++p)
             for (auto i : problem.phases[p].support)
                 chemical[i] = std::log(prepared.composition[p][i] / prepared.volume[p])
@@ -1348,11 +1348,11 @@ PhasePointValues<Base> CompiledSystem::prepare_values(const std::vector<Base>& p
         std::vector<Base> amounts(n_feed.size(), 0.0);
         for (std::size_t j = 0; j < point.size(); ++j) {
             const Base amount = feed_total * wide_math::exp(point[j]);
-            if (!wide_math::isfinite(amount) || amount <= 0.0) throw std::invalid_argument("invalid ideal amount");
+            if (!wide_math::isfinite(amount) || amount <= 0.0) throw core::FluidDomainError("invalid ideal amount");
             amounts[problem.phases[0].support[j]] = amount;
         }
         const Base total = sum(amounts);
-        if (!wide_math::isfinite(total) || total <= 0.0) throw std::invalid_argument("invalid ideal total amount");
+        if (!wide_math::isfinite(total) || total <= 0.0) throw core::FluidDomainError("invalid ideal total amount");
         for (Base& amount : amounts) amount /= total;
         result.composition.push_back(std::move(amounts)); result.amount.push_back(total);
         return result;

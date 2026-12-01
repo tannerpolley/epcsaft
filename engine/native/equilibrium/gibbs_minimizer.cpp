@@ -143,8 +143,7 @@ std::string local_phase_instability(const CompiledSystem& compiled, const PhaseP
         const auto& x = prepared.composition[phase];
         HelmholtzSpectrum spectrum;
         try { spectrum = helmholtz_spectrum(prepared.derivative[phase], x, support); }
-        catch (const std::bad_alloc&) { throw; }
-        catch (const std::exception& error) { /* driver boundary: local phase spectrum availability */ return "phase " + phases[phase].name + " spectrum unavailable: " + error.what(); }
+        catch (const std::exception& error) { rethrow_driver_defect(error); return "phase " + phases[phase].name + " spectrum unavailable: " + error.what(); }
         const double lowest = spectrum.values(0), band = spectrum.band;
         if (lowest < -band) { disposition = Candidate::Unstable; return "local phase instability: phase " + phases[phase].name + " has lowest eigenvalue " + core::optional_number(lowest)
             + " below the rounding band -" + core::optional_number(band); }
@@ -1215,8 +1214,7 @@ EquilibriumResult publish_candidate(const CompiledSystem& compiled, const PhaseP
             change = std::isinf(step) ? INFINITY : moved == full ? 0.0 : NAN;
             if (std::isnan(change)) try {
                 change = std::abs(curvature.equilibrated - certify(compiled.prepare(moved), moved, nullptr, &curvature.d).equilibrated);
-            } catch (const std::bad_alloc&) { throw; }
-            catch (const std::exception& error) { /* driver boundary: local curvature uncertainty at a perturbed point */ refused = std::string("; corrected point refused: ") + error.what(); }
+            } catch (const std::exception& error) { rethrow_driver_defect(error); refused = std::string("; corrected point refused: ") + error.what(); }
             if (std::isnan(change)) change = INFINITY;
         }
         scope.probe("reduced_hessian_correction", {change, estimate, step, std::isnan(change) ? 0.0 : 1.0});
@@ -1823,6 +1821,7 @@ static EquilibriumResult run_driver_once(
     }
     nlp->publish_observations(result);
     capture_driver(*nlp, result, record, observations);
+    nlp->rethrow_callback_defects();
     if (nlp->step_rule_error()) throw PhaseAmountStepError(*nlp->step_rule_error());
     const Ipopt::SolverReturn status = newton ? Ipopt::SUCCESS : nlp->status();
     // ALG-TERMINATION: a failed initialization (status stays UNASSIGNED) or fatal return leaves no candidate.
@@ -2325,7 +2324,7 @@ std::optional<std::vector<double>> speciated_start(const CompiledSystem& compile
         const auto solved = try_solve_compiled(compile_problem(*compiled.model, present), std::nullopt, nullptr, limits);
         if (solved.failure) {
             stages.observe(solved);
-            with_failure(solved, [&](const std::exception& error) { core::retain_failure(stages.first_numerical_failure, error, "speciated start"); });
+            with_failure(solved.failure, [&](const std::exception& error) { core::retain_failure(stages.first_numerical_failure, error, "speciated start"); });
             return std::nullopt;
         }
         stages.add(solved);
@@ -2904,7 +2903,7 @@ static EquilibriumResult recover_critical(const CompiledSystem& compiled, Equili
             declaration.critical->density_guess_mol_per_m3 = rho;
             const auto cell = compile_problem(*compiled.model, declaration);
             result = try_solve_compiled(cell, {}, &scope, &work);
-            if (result.failure) with_failure(result, [&](const std::exception& error) {
+            if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
                 core::retain_failure(result.first_numerical_failure, error, "critical start");
                 result.message = std::string("; critical start: ") + error.what(); });
             if (result.success && work.spend(work.evaluations, work.evaluation_cap) && !work.expired()) {
@@ -2980,7 +2979,7 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
         }
     }();
     if (pure_recovery || (automatic_recovery && compiled.has_reaction && result.retry == Retry::Source)) {
-        if (result.failure) with_failure(result, [&](const std::exception& error) {
+        if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
             core::retain_failure(result.first_numerical_failure, error, "saturation initialization");
             if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) result.terminal_numerical_failure = failure->record;
             refuse(result);
@@ -2988,7 +2987,7 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
         });
         return recover_from_source(compiled, std::move(result));
     }
-    if (critical && result.failure) with_failure(result, [&](const std::exception& error) {
+    if (critical && result.failure) with_failure(result.failure, [&](const std::exception& error) {
         core::retain_failure(result.first_numerical_failure, error, "critical initialization"); });
     return critical && !result.success ? recover_critical(compiled, std::move(result), scope) : result;
 }

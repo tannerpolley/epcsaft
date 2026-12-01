@@ -452,7 +452,8 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
 
 static CompiledSystem compile_with_basis(
     const HelmholtzModel& model, const EquilibriumProblem& request,
-    const std::vector<std::vector<double>>* trial_basis, const CompiledSystem* prepared = nullptr
+    const std::vector<std::vector<double>>* trial_basis, const CompiledSystem* prepared = nullptr,
+    bool reaction_relaxed_split = false
 ) {
     if (model.parameters().ideal_gas && (request.phases.size() != 1 || request.phases[0].kind != PhaseKind::Vapor
         || request.temperature.free || request.pressure.free || !request.solids.empty() || request.discovery
@@ -472,6 +473,7 @@ static CompiledSystem compile_with_basis(
     const std::size_t components = model.parameters().component_count();
     CompiledSystem compiled;
     compiled.model = &model;
+    compiled.reaction_relaxed_split = reaction_relaxed_split;
     compiled.eos_identity = model.identity();
     compiled.phase_calculation = request.phase_calculation;
     compiled.problem = request;
@@ -645,11 +647,10 @@ static CompiledSystem compile_with_basis(
         );
     }
     if (compiled.problem.phases.size() - compiled.pinned_count > compiled.rank + caloric_count + request.volume_m3.has_value()) {
-        throw PhaseCountExceedsBalanceRank(
-            "phase count exceeds balance rank for phase "
-            + compiled.problem.phases.back().name
-            + "; pin a phase or free T or P"
-        );
+        const auto cause = "phase count exceeds balance rank for phase "
+            + compiled.problem.phases.back().name + "; pin a phase or free T or P";
+        if (reaction_relaxed_split) throw std::domain_error(cause);
+        throw std::invalid_argument(cause);
     }
     if (!prepared) append_phase_rows(compiled);
     // Every ion-bearing phase has a charge row except the first with a free or positive amount.
@@ -856,6 +857,11 @@ CompiledSystem compile_problem(const HelmholtzModel& model, const EquilibriumPro
     if (request.prescribed_liquid_composition) return compile_prescribed_liquid(model, request);
     core::Scope scope("compile_problem");
     return compile_with_basis(model, request, nullptr);
+}
+
+CompiledSystem compile_reaction_relaxed_split(const HelmholtzModel& model, const EquilibriumProblem& request) {
+    core::Scope scope("compile_problem");
+    return compile_with_basis(model, request, nullptr, nullptr, true);
 }
 
 CompiledSystem compile_problem(const HelmholtzModel& model, const EquilibriumProblem& request,

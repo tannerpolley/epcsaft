@@ -473,6 +473,40 @@ DRIVER_HANDLER = re.compile(
 CPP_COMMENT_OR_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'""", re.S)
 
 
+def handler_rethrows(body: str) -> bool:
+    if re.search(r"\b(?:return|goto)\b", body):
+        return False
+    tail = re.search(r"(?:^|[;}])\s*throw\s*;\s*$", body)
+    if not tail:
+        return False
+
+    # Match C++ delimiters before identifying loop and switch bodies. A transfer
+    # within one of these bodies can still reach the final rethrow.
+    openings = []
+    closed = {}
+    for token in re.finditer(r"[(){}]", body):
+        if token[0] in "({":
+            openings.append(token.start())
+        elif openings:
+            closed[openings.pop()] = token.start()
+    transfers = []
+    for control in re.finditer(r"\b(?:(for|while|switch)\s*\(|(do)\s*\{)", body):
+        kind = control[1] or control[2]
+        start = control.end() - 1
+        if kind != "do":
+            next_statement = re.match(r"\s*", body[closed.get(start, start) + 1:])
+            start = closed.get(start, start) + 1 + next_statement.end()
+        if body[start:start + 1] == "{":
+            transfers.append((start, closed[start], kind))
+        elif statement := re.match(r"(?:break|continue)\s*;", body[start:]):
+            transfers.append((start - 1, start + statement.end(), kind))
+    return all(
+        any(start < jump.start() < end and (jump[0] == "break" or kind != "switch")
+            for start, end, kind in transfers)
+        for jump in re.finditer(r"\b(?:break|continue)\b", body)
+    )
+
+
 def rule_driver_defects_propagate() -> list[str]:
     files = ("gibbs_minimizer.cpp", "one_component_two_density.cpp", "phase_boundary.cpp", "phase_stability.cpp")
     findings = []
@@ -489,16 +523,13 @@ def rule_driver_defects_propagate() -> list[str]:
                 continue
             if file == "gibbs_minimizer.cpp" and re.match(r"\s*retain_callback_failure\(", code[start:]):
                 continue
-            if re.match(r"\s*/\* driver boundary: [^*]+\*/", source[start:]):
-                continue
             depth = 1
             for brace in re.finditer(r"[{}]", code[start:]):
                 depth += 1 if brace[0] == "{" else -1
                 if depth == 0:
                     break
             body = code[start:start + brace.start()]
-            # All paths reach the last statement unless an earlier one can leave the handler.
-            if re.search(r"(?:^|[;}])\s*throw\s*;\s*$", body) and not re.search(r"\b(?:return|goto|break|continue)\b", body):
+            if handler_rethrows(body):
                 continue
             line = code.count("\n", 0, handler.start()) + 1
             findings.append(f"{path.relative_to(ROOT)}:{line}: generic driver handler must call rethrow_driver_defect")

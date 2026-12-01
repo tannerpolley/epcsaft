@@ -414,7 +414,7 @@ EquilibriumResult solve_saturation(const CompiledSystem& compiled) {
         };
         try {
             result = continue_compiled(compiled, std::nullopt, scope, nullptr, {}, false, structural, stages, initial, rejected);
-            if (result.failure) with_failure(result, failed);
+            if (result.failure) with_failure(result.failure, failed);
         } catch (const std::exception& error) { rethrow_driver_defect(error); failed(error); }
     } else std::move(stages).report(result);
     if (!result.success) result = recover_from_source(compiled, std::move(result));

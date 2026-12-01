@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -82,9 +83,9 @@ inline void rethrow_driver_defect(const std::exception& error) {
     if (dynamic_cast<const std::logic_error*>(&error) || dynamic_cast<const std::bad_alloc*>(&error)) throw;
 }
 
-// Hands the exception a failed result carries to `handle`, for handlers that read its type.
-template<class Handle> void with_failure(const EquilibriumResult& failed, Handle&& handle) {
-    try { std::rethrow_exception(failed.failure); } catch (const std::exception& error) { handle(error); }
+// Hands a saved exception to a handler that reads its type.
+template<class Handle> void with_failure(const std::exception_ptr& failure, Handle&& handle) {
+    try { std::rethrow_exception(failure); } catch (const std::exception& error) { handle(error); }
 }
 // Shared general continuation; an original start skips initialization and reduced attempts.
 EquilibriumResult continue_compiled(const CompiledSystem&, const std::optional<EquilibriumResult>&,
@@ -461,6 +462,9 @@ public:
         d.warm_initialized = warm_; d.predicted = predicted; d.physical_amounts = physical;
     }
     void publish_observations(EquilibriumResult& result) const { observations_.report_observations(result); }
+    void rethrow_callback_defects() const {
+        for (const auto& failure : callback_failures_) with_failure(failure, rethrow_driver_defect);
+    }
 
 private:
     std::vector<std::size_t> constraint_rows_;
@@ -468,6 +472,7 @@ private:
     // with it and invalidated when the callback point changes.
     void retain_callback_failure(const std::exception& error, const char* operation) {
         if (dynamic_cast<const BudgetExhausted*>(&error)) return;
+        callback_failures_.push_back(std::current_exception());
         core::retain_failure(observations_.first_numerical_failure, error, operation);
     }
     bool step_admitted(const Ipopt::Number* x);
@@ -485,6 +490,7 @@ private:
     std::optional<std::vector<double>> constraint_hessian_;
     std::vector<double> constraint_hessian_multipliers_;
     StageWork observations_;
+    std::vector<std::exception_ptr> callback_failures_;
     std::vector<double> solution_;
     std::vector<double> constraint_multipliers_;
     Ipopt::SolverReturn status_ = Ipopt::UNASSIGNED;
