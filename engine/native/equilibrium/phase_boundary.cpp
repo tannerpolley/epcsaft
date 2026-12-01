@@ -589,7 +589,8 @@ struct Path final {
     EquilibriumProblem base;
     std::vector<double> feed_start, feed_target;
     std::vector<double> parameter_start, parameter_target;
-    double t1 = 0.0, p1 = 0.0, h1 = 0.0, s1 = 0.0, v1 = 0.0, u1 = 0.0;  // the start values are base's
+    double t1 = 0.0, p1 = 0.0;
+    std::array<double, equilibrium_targets.size()> targets{};
 
     EquilibriumProblem at(double q) const {
         EquilibriumProblem problem = base;
@@ -599,10 +600,11 @@ struct Path final {
             problem.feed.values[i] = (1.0 - q) * feed_start[i] + q * feed_target[i];
         if (!problem.temperature.free) problem.temperature = FreeValue::fixed((1.0 - q) * base.temperature.value + q * t1);
         if (!problem.pressure.free) problem.pressure = FreeValue::fixed((1.0 - q) * base.pressure.value + q * p1);
-        if (base.internal_energy_j) problem.internal_energy_j = (1.0 - q) * *base.internal_energy_j + q * u1;
-        if (base.volume_m3) problem.volume_m3 = (1.0 - q) * *base.volume_m3 + q * v1;
-        if (base.enthalpy_j) problem.enthalpy_j = (1.0 - q) * *base.enthalpy_j + q * h1;
-        if (base.entropy_j_per_k) problem.entropy_j_per_k = (1.0 - q) * *base.entropy_j_per_k + q * s1;
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            const auto& field = equilibrium_targets[i];
+            const auto member = base.*field.molar ? field.molar : field.extensive;
+            if (base.*member) problem.*member = (1.0 - q) * *(base.*member) + q * targets[i];
+        }
         return problem;
     }
 
@@ -613,13 +615,14 @@ struct Path final {
         for (std::size_t i = 0; i < feed_start.size(); ++i) result[2 + i] = feed_target[i] - feed_start[i];
         for (std::size_t i = 0; i < parameter_target.size(); ++i)
             result[2 + feed_start.size() + i] = parameter_target[i] - parameter_start[i];
-        if (!base.enthalpy_j && !base.entropy_j_per_k && !base.volume_m3 && !base.internal_energy_j) return result;
+        if (!compiled.has_caloric_condition() && !compiled.problem.volume_m3) return result;
         result.resize(compiled.extended_control_width(), 0.0);
-        const auto target = result.size() - 2 - base.volume_m3.has_value() - base.internal_energy_j.has_value();
-        if (base.volume_m3) result[target+2] = v1 - *base.volume_m3;
-        if (base.internal_energy_j) result.back() = u1 - *base.internal_energy_j;
-        result[target] = base.enthalpy_j ? h1 - *base.enthalpy_j : 0.0;
-        result[target + 1] = base.entropy_j_per_k ? s1 - *base.entropy_j_per_k : 0.0;
+        const auto target = result.size() - 2 - compiled.problem.volume_m3.has_value() - compiled.problem.internal_energy_j.has_value();
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            const auto& field = equilibrium_targets[i];
+            const auto& value = base.*field.molar ? base.*field.molar : base.*field.extensive;
+            if (value) result[target + i] = targets[i] - *value;
+        }
         return result;
     }
 };
@@ -1484,6 +1487,8 @@ std::string declaration_difference(const EquilibriumProblem& a, const Equilibriu
     if (a.internal_energy_j.has_value() != b.internal_energy_j.has_value() || a.volume_m3.has_value() != b.volume_m3.has_value()) return "volume condition kind differs";
     if (a.enthalpy_j.has_value() != b.enthalpy_j.has_value()
         || a.entropy_j_per_k.has_value() != b.entropy_j_per_k.has_value()) return "caloric condition kind differs";
+    for (const auto& field : equilibrium_targets)
+        if ((a.*field.molar).has_value() != (b.*field.molar).has_value()) return "molar target condition kind differs";
     if (a.phases.empty() || b.phases.empty()) return "endpoint declares no phases";
     if (a.phases.size() != b.phases.size()) return "phase count differs";
     for (std::size_t p = 0; p < a.phases.size(); ++p) {
@@ -1765,13 +1770,14 @@ static ContinuationResult continue_path(const HelmholtzModel& model, const Conti
     path.feed_target = target.n_feed;
     path.t1 = request.target_problem.temperature.value;
     path.p1 = request.target_problem.pressure.value;
-    path.u1 = request.target_problem.internal_energy_j.value_or(0.0);
-    path.v1 = request.target_problem.volume_m3.value_or(0.0);
-    path.h1 = request.target_problem.enthalpy_j.value_or(0.0);
-    path.s1 = request.target_problem.entropy_j_per_k.value_or(0.0);
-    const bool moves = request.start_problem.internal_energy_j != request.target_problem.internal_energy_j || request.start_problem.volume_m3 != request.target_problem.volume_m3
-        || request.start_problem.enthalpy_j != request.target_problem.enthalpy_j
-        || request.start_problem.entropy_j_per_k != request.target_problem.entropy_j_per_k || path.feed_start != path.feed_target
+    bool target_moves = false;
+    for (std::size_t i = 0; i < path.targets.size(); ++i) {
+        const auto& field = equilibrium_targets[i];
+        const auto member = path.base.*field.molar ? field.molar : field.extensive;
+        path.targets[i] = (request.target_problem.*member).value_or(0.0);
+        target_moves |= path.base.*member != request.target_problem.*member;
+    }
+    const bool moves = target_moves || path.feed_start != path.feed_target
         || (!path.base.temperature.free && path.base.temperature.value != path.t1)
         || (!path.base.pressure.free && path.base.pressure.value != path.p1);
     if (parameter_path && moves)
@@ -1928,7 +1934,7 @@ ContinuationResult continue_equilibrium(const HelmholtzModel& model, const Conti
 bool supports_work_limit(const EquilibriumProblem& p) {
     if (p.phase_calculation != PhaseCalculation::Declared || p.phases.size() != 2 || p.temperature.free || !p.pressure.free || p.feed.kind != FeedKind::Amounts
         || p.discovery || p.critical || p.spinodal || p.envelope || p.azeotrope || p.loading
-        || !p.solids.empty() || p.volume_m3 || p.internal_energy_j || p.enthalpy_j || p.entropy_j_per_k)
+        || !p.solids.empty() || p.volume_m3 || p.internal_energy_j || p.enthalpy_j || p.entropy_j_per_k || has_molar_targets(p))
         return false;
     const auto& liquid = p.phases[p.phases[0].kind == PhaseKind::Liquid ? 0 : 1];
     const auto& vapor = p.phases[p.phases[0].kind == PhaseKind::Liquid ? 1 : 0];
