@@ -4,6 +4,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from epcsaft import GAS_CONSTANT_J_PER_MOL_K, Mixture, Parameters, Stop
 from tests.native_inputs import packet_metadata, same
 from tests.packets import parameters_json
@@ -32,7 +34,6 @@ TEMPERATURE_K, PRESSURE_PA = 298.15, 100000.0
 
 def test_solvent_activity_transport() -> None:
     from dataclasses import replace
-    import pytest
     from epcsaft import ActiveParameter, ParameterError, ParameterFamily, PropertyActionStatus, Pure
 
     components = ("water", "sodium-cation", "magnesium-cation", "chloride-anion")
@@ -582,3 +583,36 @@ def test_nacl_activity_is_identical_in_held_chloride_refit() -> None:
         assert isinstance(activity.osmotic_coefficient, float)
         results.append((activity.osmotic_coefficient.hex(), activity.mean_ionic_molality_scale.hex()))
     assert results[0] == results[1]
+
+
+@pytest.mark.release
+@pytest.mark.parametrize(
+    ("cation", "expected"),
+    [
+        pytest.param("magnesium-cation", (2.6947685461172513, 8.21117557969963), id="MgCl2"),
+        pytest.param("calcium-cation", (2.3273364591282912, 3.937923652246863), id="CaCl2"),
+    ],
+)
+def test_held_chloride_refit_activity(
+    cation: str, expected: tuple[float, float], evidence: Any,
+) -> None:
+    # #376 training-MgCl2.csv and training-CaCl2.csv, candidate column at 4.5 mol/kg.
+    # Apply the #372 solved-state equivalence tolerance to the retained predictions.
+    molality = 4.5
+    components = ("water", cation, "chloride-anion")
+    p, metadata = _parameter_inputs("held-2014-chloride-activity-refit", 1, components)
+    reference = Mixture(p).reference(
+        TEMPERATURE_K, PRESSURE_PA, solvent_fractions=(1, 0, 0),
+        ions=components[1:], stoichiometry=(1, 2),
+    )
+    activity = reference.activity(molality)
+    assert isinstance(activity.osmotic_coefficient, float)
+    actual = (activity.osmotic_coefficient, activity.mean_ionic_molality_scale)
+    rtol = 1e-8
+    for name, value, target in zip(("osmotic_coefficient", "mean_ionic_molality_scale"), actual, expected, strict=True):
+        evidence.compare(
+            f"held-chloride-refit/{cation}/{name}", model=value, reference=target,
+            criterion={"atol": 0.0, "rtol": rtol}, molality_mol_kg=molality,
+            temperature_K=TEMPERATURE_K, pressure_Pa=PRESSURE_PA, **metadata,
+        )
+    assert actual == pytest.approx(expected, rel=rtol, abs=0.0)
