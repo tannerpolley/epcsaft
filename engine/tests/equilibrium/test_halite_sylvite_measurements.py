@@ -1,17 +1,16 @@
-"""Release report for the 298.15 K invariant.
-
-From engine/: ../.venv/bin/python -m pytest -q tests/equilibrium/halite_sylvite_measurements.py
-Use --junitxml to retain comparisons.
-"""
+"""Release report for the 298.15 K invariant."""
 
 import csv
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from tests.equilibrium.test_halite_sylvite import INVARIANT_FEED, TERNARY, liquid_molalities, mixture, problem, solve
 from tests.native_inputs import HALITE_T
 
 
+@pytest.mark.release
 def test_halite_sylvite_invariant_measurements(evidence: Any) -> None:
     result = solve(mixture(TERNARY), problem(HALITE_T, *INVARIANT_FEED), evidence, "halite-sylvite/release")
     _, nacl, kcl, _ = liquid_molalities(result)

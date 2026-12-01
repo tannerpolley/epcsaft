@@ -189,6 +189,7 @@ def check_invariant_molalities(
         same(evidence, f"{label}/molality/{species}", actual, expected, rtol=MOLALITY_RTOL)
 
 
+@pytest.mark.release
 @pytest.mark.parametrize(("kcl", "relative_offset", "sylvite_present"), [
     (1.0, 0.0, False),
     pytest.param(None, -1e-6, False, id="below-appearance"),
@@ -231,6 +232,7 @@ def actions(
     return [item.action for item in batch.results if item.action is not None]
 
 
+@pytest.mark.release
 def test_halite_sylvite_actions(evidence: Any, invariant: tuple[Problem, EquilibriumResult]) -> None:
     request, center = invariant
     assert center.success, center.message
@@ -256,6 +258,7 @@ def test_halite_sylvite_actions(evidence: Any, invariant: tuple[Problem, Equilib
         same(evidence, f"halite-sylvite/dm_dT/{TERNARY[index]}", value, central, rtol=ACTION_RTOL, step_k=h)
 
 
+@pytest.mark.release
 @pytest.mark.parametrize("temperature", [283.15, 363.15])
 def test_sylvite_saturation(evidence: Any, temperature: float) -> None:
     """The Held 298.15 K coefficients are carried outside their reported temperature domain."""
@@ -266,6 +269,7 @@ def test_sylvite_saturation(evidence: Any, temperature: float) -> None:
     saturation(evidence, label, model, result, temperature, POTASSIUM, SYLVITE_LAW)
 
 
+@pytest.mark.release
 @pytest.mark.parametrize(("amount", "kind"), [
     (Free(), Kind.PhaseComponentAmount), (Pinned(0.0), Kind.SolidSaturationIndex),
 ], ids=["saturated-molality", "pinned-saturation-index"])
