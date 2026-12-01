@@ -2,7 +2,7 @@
 
 The combined coefficients and explicit unlike-ion zeros are test declarations
 from #369. The dilute PHREEQC comparison uses matched equilibrium constants
-and two single-ion pH conventions. The saline case checks the identities.
+and two single-ion pH conventions in the separate release test.
 """
 from functools import cache
 from itertools import combinations
@@ -17,7 +17,7 @@ from epcsaft.equilibrium import (
     EquilibriumResult, Free, Molalities, NeutralReference, Phase, Pinned, Problem, Reaction, Solid,
     reaction_activities, solid_activities, solve_equilibrium,
 )
-from tests.equilibrium.pitzer import LN10, REFERENCE, dissolution_law, ln_k, phreeqc_rows
+from tests.equilibrium.pitzer import LN10, REFERENCE, dissolution_law, ln_k
 from tests.native_inputs import HALITE_P as P, HALITE_T as T, WATER_MOLAR_MASS as MW, same
 from tests.packets import parameters_json
 
@@ -124,9 +124,7 @@ def calcium_water_ratio(result: EquilibriumResult) -> float:
     return result.mole_fractions[1] / result.mole_fractions[0]
 
 
-@pytest.mark.parametrize("salt", [0, 1])
-@pytest.mark.parametrize("branch", ["saturated", "undersaturated", "pinned"])
-def test_calcite_equilibrium(evidence: Any, salt: int, branch: str) -> None:
+def calcite_equilibrium(evidence: Any, salt: int, branch: str) -> None:
     saturated = branch == "saturated"
     feed = SATURATED_FEED if saturated else UNDERSATURATED_FEED
     model = Mixture(calcite_parameters(salt)[0])
@@ -139,8 +137,8 @@ def test_calcite_equilibrium(evidence: Any, salt: int, branch: str) -> None:
     water, hydrolysis = reaction_activities(model, result)
     same(evidence, f"{label}/water-ionization", water.log_quotient, LN_K_WATER, atol=1e-9, rtol=0)
     same(evidence, f"{label}/carbonate-hydrolysis", hydrolysis.log_quotient, LN_K_HYDROLYSIS, atol=1e-9, rtol=0)
-    _, ln_ca, _, ln_carbonate, ln_hydronium, *_ = water.species.log_activities
-    assert ln_ca is not None and ln_carbonate is not None and ln_hydronium is not None
+    _, ln_ca, _, ln_carbonate, *_ = water.species.log_activities
+    assert ln_ca is not None and ln_carbonate is not None
     ln_product = ln_ca + ln_carbonate
     solid, = result.solid_amounts
     si, = result.solid_affinity_decades
@@ -168,20 +166,21 @@ def test_calcite_equilibrium(evidence: Any, salt: int, branch: str) -> None:
     water_equivalent = nw + (bicarbonate + 3 * hydronium + hydroxide) / 2
     same(evidence, f"{label}/water-hydrogen-balance", water_equivalent, 1 / MW, atol=1e-10 / MW, rtol=0)
 
-    if saturated:
-        calcium = calcium_water_ratio(result) / MW
-        ph = -ln_hydronium / LN10  # Engine EOS single-ion convention
-        row, = [r for r in phreeqc_rows("calcite") if int(r["NaCl_feed_mol_per_kg"]) == salt]
-        phreeqc_calcium = float(row["Ca_mol_per_kg"])
-        phreeqc_ph = float(row["pH_MacInnes"])
-        if salt == 0:
-            same(evidence, f"{label}/PHREEQC/calcium", calcium, phreeqc_calcium, atol=0.02 * phreeqc_calcium, rtol=0)
-            same(evidence, f"{label}/PHREEQC/pH", ph, phreeqc_ph, atol=0.02, rtol=0)
-        else:
-            evidence.compare(f"{label}/PHREEQC/calcium", calcium, phreeqc_calcium)
-            evidence.compare(f"{label}/PHREEQC/pH", ph, phreeqc_ph)
+
+def test_calcite_saturation_and_balances(evidence: Any) -> None:
+    calcite_equilibrium(evidence, 0, "saturated")
 
 
+@pytest.mark.release
+@pytest.mark.parametrize(("salt", "branch"), [
+    (0, "undersaturated"), (0, "pinned"),
+    (1, "saturated"), (1, "undersaturated"), (1, "pinned"),
+])
+def test_calcite_complementarity(evidence: Any, salt: int, branch: str) -> None:
+    calcite_equilibrium(evidence, salt, branch)
+
+
+@pytest.mark.release
 def test_calcite_solubility_with_and_without_hydrolysis(evidence: Any) -> None:
     model = Mixture(calcite_parameters(0)[0])
     results = [solve(evidence, f"calcite/hydrolysis/{enabled}", model,
@@ -192,6 +191,7 @@ def test_calcite_solubility_with_and_without_hydrolysis(evidence: Any) -> None:
     assert ratio > 1.5
 
 
+@pytest.mark.release
 def test_calcite_solubility_actions(evidence: Any) -> None:
     params, diameter = calcite_parameters(0)
     problem = calcite_problem(SATURATED_FEED, Free(), 0)

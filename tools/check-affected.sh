@@ -126,6 +126,18 @@ if [[ "$python_batch" == true ]]; then
             "$(.venv/bin/python -c "import epcsaft._core as c; print(c.__file__)")" build/mea_capped_addition.inc &&
             cmp build/mea_capped_addition.inc engine/tests/native/fixtures/mea_capped_addition.inc' || failed=1
     fi
+    # The hydrate and calcite identities and actions depend on these Engine paths and inputs.
+    if [[ "${1:-}" == --all ]] || grep -Eq \
+        -e '^engine/(native/|src/|build/subprojects/|meson\.build$|pyproject\.toml$)' \
+        -e '^engine/tests/(equilibrium/(test_mirabilite_thenardite|test_calcite|pitzer)|native_inputs|packets|conftest)\.py$' \
+        -e '^data/packets/(held-cameretti-sadowski-2008/4|held-2014-strategy2/2|mea-co2-h2o-nine-species-estimation/5|nist-janaf-1998-halite/1)/' \
+        -e '^tools/check-affected\.sh$' <<<"$paths"; then
+        xml=build/test-results/pytest-mirabilite-calcite.xml
+        timed pytest-mirabilite-calcite env -C engine ../.venv/bin/python -m pytest -q -m release \
+            tests/equilibrium/test_mirabilite_thenardite.py tests/equilibrium/test_calcite.py \
+            --junitxml="../$xml.tmp" || failed=1
+        mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
+    fi
 fi
 # Start native test builds after pytest, whose subprocesses need the same Ninja lock to import the editable Engine.
 architecture_build="$(<build/environment-wheel/meson-build-dir)"

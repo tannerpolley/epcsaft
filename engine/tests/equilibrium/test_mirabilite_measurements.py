@@ -1,11 +1,14 @@
-"""Release observation. Select this module explicitly until #372 wires the release tier."""
+"""Release comparison of mirabilite solubility with measured and PHREEQC values."""
 from typing import Any
+
+import pytest
 
 from tests.equilibrium.pitzer import phreeqc_rows
 from tests.equilibrium.test_mirabilite_thenardite import solve, sulfate_molality, thenardite_solid
 from tests.native_inputs import HALITE_T as T
 
 
+@pytest.mark.release
 def test_mirabilite_solubility_measurement(evidence: Any) -> None:
     # Tavares et al. (1999), doi:10.1016/S0040-6031(98)00650-9, Table 2,
     # binary row observed x_ions = 0.093, counting three ions per formula unit.

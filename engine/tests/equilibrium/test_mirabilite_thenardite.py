@@ -5,6 +5,8 @@ from functools import cache
 import math
 from typing import Any
 
+import pytest
+
 from epcsaft import Mixture, Parameters
 from epcsaft.equilibrium import (
     EquilibriumResult, Molalities, NeutralReference, Phase, Pinned, Problem, Solid, solid_activities, solve_equilibrium,
@@ -78,30 +80,38 @@ def log_water_activity(result: EquilibriumResult, temperature: float) -> float:
     return math.log(x[0]) + liquid[0] - reference[0]
 
 
-def test_mirabilite_saturation_and_balances(evidence: Any) -> None:
-    molalities = []
-    for feed in (3.0, 4.0):
-        result = solve(evidence, T, feed)
-        assert result.solid_amounts[0] > 0.0
-        assert solid_activities(result) == [1.0]
-        label = f"mirabilite/{feed}"
-        same(evidence, f"{label}/saturation-index", result.solid_affinity_decades[0], 0.0, atol=1e-10, rtol=0)
-        m = sulfate_molality(result)
-        molalities.append(m)
-        reference = mixture().reference(T, P, solvent_fractions=(1.0, 0.0, 0.0),
-                                        ions=(SODIUM, SULFATE), stoichiometry=(2, 1))
-        gamma = reference.activity(m).mean_ionic_molality_scale
-        ln_aw = log_water_activity(result, T)
-        same(evidence, f"{label}/ln-ion-product", math.log(4 * (m * gamma)**3) + 10 * ln_aw,
-             ln_k(MIRABILITE_COEFFICIENTS, T), atol=1e-9, rtol=0, sulfate_molality=m, ln_water_activity=ln_aw)
+def mirabilite_saturation_and_balances(evidence: Any, feed: float) -> float:
+    result = solve(evidence, T, feed)
+    assert result.solid_amounts[0] > 0.0
+    assert solid_activities(result) == [1.0]
+    label = f"mirabilite/{feed}"
+    same(evidence, f"{label}/saturation-index", result.solid_affinity_decades[0], 0.0, atol=1e-10, rtol=0)
+    m = sulfate_molality(result)
+    reference = mixture().reference(T, P, solvent_fractions=(1.0, 0.0, 0.0),
+                                    ions=(SODIUM, SULFATE), stoichiometry=(2, 1))
+    gamma = reference.activity(m).mean_ionic_molality_scale
+    ln_aw = log_water_activity(result, T)
+    same(evidence, f"{label}/ln-ion-product", math.log(4 * (m * gamma)**3) + 10 * ln_aw,
+         ln_k(MIRABILITE_COEFFICIENTS, T), atol=1e-9, rtol=0, sulfate_molality=m, ln_water_activity=ln_aw)
 
-        for name, x, stoich, total in zip(SPECIES, result.mole_fractions, (10, 2, 1), (1 / MW, 2 * feed, feed)):
-            amount = result.amounts[0] * x + stoich * result.solid_amounts[0]
-            same(evidence, f"{label}/balance/{name}", amount, total, atol=1e-10 * total, rtol=0)
-    at_three, at_four = molalities
+    for name, x, stoich, total in zip(SPECIES, result.mole_fractions, (10, 2, 1), (1 / MW, 2 * feed, feed)):
+        amount = result.amounts[0] * x + stoich * result.solid_amounts[0]
+        same(evidence, f"{label}/balance/{name}", amount, total, atol=1e-10 * total, rtol=0)
+    return m
+
+
+def test_mirabilite_saturation_and_balances(evidence: Any) -> None:
+    mirabilite_saturation_and_balances(evidence, 3.0)
+
+
+@pytest.mark.release
+def test_mirabilite_feed_invariant_molality(evidence: Any) -> None:
+    at_three = sulfate_molality(solve(evidence, T, 3.0))
+    at_four = mirabilite_saturation_and_balances(evidence, 4.0)
     same(evidence, "mirabilite/feed-invariant-molality", at_four, at_three, atol=0, rtol=1e-8)
 
 
+@pytest.mark.release
 def test_pinned_thenardite_saturation_index(evidence: Any) -> None:
     result = solve(evidence, T, 3.0, replace(thenardite_solid(), amount=Pinned(0.0)))
     assert result.solid_amounts[0] > 0.0 and result.solid_amounts[1] == 0.0
@@ -111,6 +121,7 @@ def test_pinned_thenardite_saturation_index(evidence: Any) -> None:
     same(evidence, "thenardite/pinned/ln-ion-product-over-K", thenardite_index * LN10, expected, atol=1e-9, rtol=0)
 
 
+@pytest.mark.release
 def test_mirabilite_thenardite_transition(evidence: Any) -> None:
     present = []
     for temperature in TEMPERATURES:

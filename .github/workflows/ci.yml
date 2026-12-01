@@ -101,6 +101,7 @@ jobs:
           path: |
             build/test-results/pytest.xml
             build/test-results/native-default.xml
+            build/test-results/pytest-mirabilite-calcite.xml
           retention-days: 14
       # The conda build installs these two packets into the package; the smoke case checks them there.
       - name: Smoke case
