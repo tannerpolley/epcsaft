@@ -618,3 +618,24 @@ def test_held_chloride_refit_activity(
             temperature_K=TEMPERATURE_K, pressure_Pa=PRESSURE_PA, **metadata,
         )
     assert actual == pytest.approx(expected, rel=rtol, abs=0.0)
+
+
+def test_held_chloride_refit_calcium_density(evidence: Any) -> None:
+    # Issue #380, selected CaCl2 density row at 4.5 mol/kg water.
+    molality = 4.5
+    components = ("water", "calcium-cation", "chloride-anion")
+    parameters, metadata = _parameter_inputs("held-2014-chloride-activity-refit", 2, components)
+    water_moles = 1.0 / parameters.molar_masses[0]
+    total_moles = water_moles + 3 * molality
+    x = (water_moles / total_moles, molality / total_moles, 2 * molality / total_moles)
+    state = Mixture(parameters).state(TEMPERATURE_K, P=PRESSURE_PA, x=x, phase="liquid")
+    salt_molar_mass = (40.078 + 2 * 35.453) / 1000  # kg/mol, issue #380 density basis
+    density = state.molar_density * (1.0 + molality * salt_molar_mass) / total_moles
+    expected = 1339.356
+    evidence.compare(
+        "held-chloride-refit/2/calcium-chloride/density-kg-m3",
+        model=density, reference=expected, criterion={"atol": 0.0005, "rtol": 0.0},
+        molality_mol_kg=molality, temperature_K=TEMPERATURE_K, pressure_Pa=PRESSURE_PA,
+        **metadata,
+    )
+    assert round(density, 3) == expected
