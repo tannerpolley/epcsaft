@@ -185,6 +185,7 @@ void normalize_trial_feed(CompiledSystem& compiled) {
 }
 
 std::vector<double> feed_composition(const HelmholtzModel& model, const FeedSpec& feed) {
+    core::Scope scope("feed_composition");
     CompiledSystem compiled;
     compiled.model = &model;
     compiled.n_feed = resolve_feed(model, feed);
