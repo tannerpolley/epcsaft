@@ -526,7 +526,7 @@ slope is a loop witness. A positive intersection of tangents to the slope cannot
 exclude a negative dip. This unresolved exit, unresolved order comparisons,
 degenerate or failed samples, and an exhausted structured-search budget hand the
 request to the inherited scan. A resolved sampled contradiction instead abandons
-the shape inference and inserts a finite local subdivision into that scan.
+the shape inference and subdivides the full admitted search interval.
 The original evaluation failure remains in the observation; the scan retains
 its association-connectivity and failure rules.
 
@@ -562,68 +562,54 @@ No coefficients are reconstructed and no additional pressure evaluation occurs.
 The radii concern local assembly conditional on the returned Taylor
 coefficients; they do not enclose complete EOS or implicit association error.
 
-After a resolved contradiction, retain its density-ordered sample pair and all
-already evaluated samples. Intersect that interval with the admitted cold domain
-or the anchor's original local window. An empty intersection still abandons the
-shape inference and scans the unchanged window. Otherwise start with
-`DENSITY_BRACKET_INTERVALS` equal log-density cells, including the exact interval
-ends and existing samples, then bisect each cell geometrically. Old nodes are
-reused exactly. No enumeration cache, subdivision or pressure evaluation is
-added before a resolved contradiction.
+After a resolved contradiction, retain the density-ordered sample pair and
+reuse all evaluated samples. Partition the admitted cold domain or the anchor's
+original local window on a combined log-density and linear-density grid. Include
+both exact domain endpoints. Linear spacing resolves cells near the dense
+endpoint that a logarithmic grid covers coarsely. Bracket zeros of the exact
+pressure curvature, including within cells with like-sign slopes. Insert both
+enclosure ends for each detected extremum of the pressure slope before
+processing the pressure crossings and folds.
 
-Evaluate all local mesh nodes before processing cells. Reuse the same scan-node
-ownership, fold bisection and safeguarded Newton refinement. Local fold bisection
-finishes the sampled slope transition, retaining its final endpoints and stable
-side, rather than stopping after a pressure bracket. Retain signed pressure
-crossings, signed slope transitions and exact-node owners in density order;
-negative-slope pressure crossings are evidence only. A negative-slope cell that
-rises through the target remains unresolved. Exact positive-slope node roots and
-strict upward crossings use the existing closure criterion. Do not use the
-single-minimum quadratic exclusion or the exact-midpoint shortcut locally.
+Reuse scan-node ownership and fold bisection to retain signed pressure crossings
+and slope transitions in density order with their enclosing cells. Descending
+pressure crossings are evidence only. Each shared endpoint has one owner.
 
-Require agreement on two successive nested partitions, first possible at the
-40/80-cell levels before inserted existing samples. Each fine crossing or fold
-must have the same coarse parent cell or exact boundary owner, with the same
-ordered signs and multiplicity. Counts or nearby root densities alone do not
-establish identity. If the partitions disagree, subdivide again. A resolved
-zero-crossing interval may agree. Keep the ordinary cold/local mesh outside the
-interval, insert the exact interval ends, and process each complementary cell
-once. Boundary-node roots have one owner; approximate density merging is not
-used. Keep a negative-slope witness from the combined finite search.
+Bisect the cells on both sides of each inserted extremum, along with the rest
+of the connected partition. Continue until successive partitions agree on the
+ordered crossing and fold signs and their enclosures overlap. A connected
+partition with zero crossings can agree. Refine the agreed upward crossings
+by safeguarded Newton and bisection. If their bracket reaches adjacent
+representable densities, check neighbours within the existing closure radius
+and original positive-slope interval against the same sign and closure criteria.
+Enumeration admits at most
+`DENSITY_BRACKET_INTERVALS * DENSITY_MAX_ITERATIONS` = 2,400 new pressure
+evaluations. This includes failed evaluations, extrema, folds and Newton steps.
+Reuse a sample at the same density without charging it again.
 
-Enumeration has a chosen aggregate cap of
-`DENSITY_BRACKET_INTERVALS * DENSITY_MAX_ITERATIONS` = 2,400 **new pressure
-evaluations**, checked before every uncached evaluation in the shared evaluator,
-including fold and Newton helpers and unsuccessful attempts. A finer mesh is not
-started unless all missing nodes can fit in the remainder. Existing per-bracket
-limits also apply. This resource cap is composed from existing policy values;
-it is neither a convergence guarantee nor a bound on pre-contradiction work,
-complementary scanning, association iterations or wall time.
-
-Unresolved helper work, cap exhaustion, adjacency before agreement or pressure
-closure, nonfinite evaluations, association interruptions, tangent-pressure
-ambiguity, or nonunique anchor admission raises `DensityStructureError`. It
-retains the original T/P/sample operands and rounding radii, intersected interval,
-last attempted cell count, resolved stable count, enumeration evaluations and
-remaining cause. A successful local partition never erases an unresolved
-complement. There is no cold retry or conditional single-loop polishing after
-contradicted enumeration. Ordinary rows retain the sole-root polishing path.
+Unresolved work, cap exhaustion, nonfinite evaluation, association interruption,
+tangent pressure within the closure tolerance or nonunique anchor admission
+raises `DensityStructureError`. The error retains the original contradiction,
+unfinished cell bounds, last attempted cell count, resolved stable count,
+evaluation count and cause. Ordinary scans retain their single-loop search
+and sole-root polishing.
 
 Cold Vapor and Liquid requests select the lowest and highest resolved stable
-roots; multiple stable roots make Unspecified ambiguous. A sole root retains
-count one and Unspecified. A requested actual sibling contains the opposite
-resolved root and its own convergence record. An anchor requires exactly one
-stable root in its whole original window, keeps its requested branch and has no
-global root count. Required species/reference admission retains its existing
-witness decisions, stated as admission by a finite search rather than proof of
-branch absence.
+roots. Multiple stable roots make Unspecified ambiguous. A sole root retains
+count one and Unspecified. A requested sibling contains the opposite resolved
+root and its own convergence record. An anchor requires one stable root in its
+original window, keeps its requested branch and has no global root count.
 
-This is finite-search numerical resolution. Two nested meshes can both miss an
-arbitrarily narrow pair of folds or crossings; exact point derivatives do not
-bound derivatives between samples. Root counts describe the resolved stable
-roots within the admitted bounds and inherited complementary scan. They do not
-certify all EOS roots, Gibbs stability, composition stability, or physical phase
-validity for cold decane or any additional phase.
+For a strict reference after full-interval enumeration, use the first negative
+slope for the vapor side and the last for the liquid side. A sole root between
+two negative-slope intervals fails admission to either outer side. A sole
+root on an isotherm with no detected loop can serve either side. Ordinary
+sole-root selection and the existing single-loop reference checks retain
+their own behavior.
+
+Agreement of two nested partitions qualifies the observed crossings on the
+admitted domain. Exact point derivatives supply no derivative enclosures
+between samples. An arbitrarily narrow pair of folds can remain unsampled.
 
 Required shared density closure, the first neutral-reference anchor, a
 parameter-observation column and a required boundary-phase vapor anchor retain

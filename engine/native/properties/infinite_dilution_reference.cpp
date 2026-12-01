@@ -277,11 +277,15 @@ NeutralReferenceTraceResult build_neutral_reference_trace(
                 std::vector<double> composition(components, 0.0);
                 composition[i] = 1.0;
                 try {
-                    auto state = model.state_at_pressure(temperature, pressure, composition,
-                        choice == SpeciesReference::PureGas ? DensityBranch::Vapor : DensityBranch::Liquid, {}, false, true);
+                    const bool gas = choice == SpeciesReference::PureGas;
+                    const auto branch = gas ? DensityBranch::Vapor : DensityBranch::Liquid;
+                    auto state = model.state_at_pressure(temperature, pressure, composition, branch, {}, false, true);
                     if (!(state.pressure_density_derivative > 0.0))
                         throw std::runtime_error("nonpositive pure-reference pressure slope");
-                    if (state.density_branch == DensityBranch::Unspecified) {
+                    if (state.last_negative_slope_density) {
+                        if (const auto cause = properties::density_reference_refusal(state, branch))
+                            throw std::runtime_error(*cause);
+                    } else if (state.density_branch == DensityBranch::Unspecified) {
                         // One stable root serves the declared branch unless it lies past the mechanical
                         // loop. The ALG-DENSITY solve grid finds the folds; a stable root is already sided
                         // against an unrefined fold sign bracket, so no refinement or time budget is requested.
@@ -293,7 +297,6 @@ NeutralReferenceTraceResult build_neutral_reference_trace(
                         request.refine = false;
                         request.max_seconds = std::nullopt;
                         const auto loop = model.density_diagnostics(temperature, pressure, composition, request);
-                        const bool gas = choice == SpeciesReference::PureGas;
                         if (!loop.unresolved.empty() || (!loop.spinodals.empty() && (gas
                             ? state.molar_density > loop.spinodals.front().upper
                             : state.molar_density < loop.spinodals.back().lower)))
