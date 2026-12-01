@@ -392,8 +392,8 @@ EquilibriumResult solve_saturation(const CompiledSystem& compiled) {
     StageWork stages;
     std::vector<double> initial;
     try { initial = boundary_start(compiled, true, nullptr, &stages); }
-    catch (const std::bad_alloc&) { throw; }
     catch (const std::exception& error) {
+        rethrow_driver_defect(error);
         auto failed = structural;
         failed.message = error.what();
         failed.convergence.residual = std::numeric_limits<double>::quiet_NaN();
@@ -418,8 +418,7 @@ EquilibriumResult solve_saturation(const CompiledSystem& compiled) {
         try {
             result = continue_compiled(compiled, std::nullopt, scope, nullptr, {}, false, structural, stages, initial, rejected);
             if (result.failure) with_failure(result, failed);
-        } catch (const std::bad_alloc&) { throw; }
-        catch (const std::exception& error) { failed(error); }
+        } catch (const std::exception& error) { rethrow_driver_defect(error); failed(error); }
     } else std::move(stages).report(result);
     if (!result.success) result = recover_from_source(compiled, std::move(result));
     if (result.has_state() && result.phase_pressures.empty()) {

@@ -1274,7 +1274,7 @@ GibbsDifference relaxed_split(const CompiledSystem& c, const PhasePoint& at, con
         if (!split.success) throw std::runtime_error(split.message);
         limits.check();
         out = conserved_split_difference(c, parent, compiled, split, p, options, true);
-    } catch (const std::exception& error) { out.cause = error.what(); }
+    } catch (const std::exception& error) { rethrow_driver_defect(error, InvalidArgument::Refusal); out.cause = error.what(); }
     return out;
 }
 
@@ -1898,6 +1898,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                     trial.message += "; " + trial.diagnostic_cause;
                 }
             } catch (const std::exception& error) {
+                rethrow_driver_defect(error, InvalidArgument::Refusal);
                 trial.message += "; " + std::string(error.what());
                 if (!trial.resolved_descent) trial.evidence = "unresolved";
                 if (recovery && !retry && !midpoint && !quotient && dynamic_cast<const CondensedRefusal*>(&error))
@@ -2188,7 +2189,7 @@ StabilityGridResult stability_grid(const CompiledSystem& c, const EquilibriumRes
             if (!trial.raw_coordinates.empty()) trial.composition = reconstruct_trial_composition(
                 compiled.prepare(trial.raw_coordinates, true).composition[0], trial.phase.support, z, trial.phase.kind);
             if (!trial.composition.empty()) evaluate(trial, refined);
-        } catch (const std::exception& error) { trial.message = error.what(); }
+        } catch (const std::exception& error) { rethrow_driver_defect(error, InvalidArgument::Refusal); trial.message = error.what(); }
         if (!trial.optimizer.success && (allowance.iterations_spent() || allowance.caps_spent())) {
             trial.diagnostic_cause = allowance.iterations_spent() ? "refinement iteration limit exhausted"
                 : allowance.evaluations >= allowance.evaluation_cap ? "refinement evaluation limit exhausted"
@@ -2367,8 +2368,8 @@ StabilityReport recovery_stability(const CompiledSystem& input, const DriverLimi
         report = test_snapshot(best->first, best->second, {}, {}, nullptr, &limits);
         report.message = " from single-phase " + best->first.problem.phases[0].name + ", "
             + std::to_string(report.trials.size()) + " trials: " + report.message;
-    } catch (const std::bad_alloc&) { throw; }
-    catch (const std::exception& error) {  // only before the first trial: the trials' own catches keep theirs
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error, InvalidArgument::Refusal);
         report.message = std::string(": ") + error.what();
         core::retain_failure(report.first_numerical_failure, error, "recovery stability");
         report_work(report.work, work);
@@ -2440,8 +2441,8 @@ StabilityReport vanished_phase_stability(const CompiledSystem& input, std::size_
                 + "} in this finite search: minimum TPD/RT = " + core::optional_number(raw) + "; not a stability certificate"
             : raw ? "a " + kind + " trial descends from the surviving declaration: TPD/RT = " + core::optional_number(raw)
             : kind + " trial search unresolved: " + report.message;
-    } catch (const std::bad_alloc&) { throw; }
-    catch (const std::exception& error) {  // before the first trial: the trials' own catches keep theirs
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error, InvalidArgument::Refusal);
         report.message = (parent.success ? kind + " trial search unresolved: " : "surviving declaration unresolved: ") + error.what();
     }
     if (restart.success) {
@@ -2555,6 +2556,7 @@ std::pair<EquilibriumResult, std::vector<StabilityReport>> cooling_onset(const C
         work.add(failed); StageWork(work).report(recovered);
         return {std::move(recovered), std::move(reports)};
     } catch (const std::exception& error) {
+        rethrow_driver_defect(error, InvalidArgument::Refusal);
         work.add(recovered);
         if (failed.success) {  failed.message = "ordinary dew unconfirmed"; refuse(failed); }
         failed.message += "; cooling onset refused: " + std::string(error.what());
@@ -2713,7 +2715,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     if (!branch.accepted) {  result.message = branch.message; refuse(result); }
                 }
             }
-        } catch (const std::exception& error) { result = audit; result.message = error.what(); }
+        } catch (const std::exception& error) { rethrow_driver_defect(error, InvalidArgument::Refusal); result = audit; result.message = error.what(); }
         record->work["iterations"] += newton_work.iterations;
         record->work["evaluations"] += newton_work.evaluations;
         record->work["hessian_calls"] += newton_work.hessian_calls;
@@ -2876,6 +2878,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     system = compile_problem(model, reduced); attempt.clear();
                     result = invoke(system, std::move(seed), "removal", attempt);
                 } catch (const std::exception& error) {
+                    rethrow_driver_defect(error, InvalidArgument::Refusal);
                     trial.message += "; removal of " + removed.back().first.name + ": " + error.what(); break; }
             }
             if (!result.success || result.convergence.residual > row_tolerance) continue;

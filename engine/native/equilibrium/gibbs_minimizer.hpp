@@ -72,6 +72,17 @@ struct StageWork final {  // the work of the sub-solves that seed a solve, faile
         std::move(*this).publish_observations(r);
     }
 };
+// Only classified numerical refusals may be carried by an EquilibriumResult.
+// Typed refusals retain their existing diagnostics. A trial admission boundary
+// may also interpret an invalid argument as a refused trial.
+enum class InvalidArgument { Defect, Refusal };
+inline void rethrow_driver_defect(const std::exception& error, InvalidArgument invalid = InvalidArgument::Defect) {
+    if (dynamic_cast<const std::domain_error*>(&error) || dynamic_cast<const ReferenceUnavailable*>(&error)
+        || dynamic_cast<const IpoptOptionsFileError*>(&error)
+        || (invalid == InvalidArgument::Refusal && dynamic_cast<const std::invalid_argument*>(&error))) return;
+    if (dynamic_cast<const std::logic_error*>(&error) || dynamic_cast<const std::bad_alloc*>(&error)) throw;
+}
+
 // Hands the exception a failed result carries to `handle`, for handlers that read its type.
 template<class Handle> void with_failure(const EquilibriumResult& failed, Handle&& handle) {
     try { std::rethrow_exception(failed.failure); } catch (const std::exception& error) { handle(error); }

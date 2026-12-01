@@ -1802,8 +1802,8 @@ static ContinuationResult continue_path(const HelmholtzModel& model, const Conti
         } else {
             EquilibriumResult seed;
             try { seed = solve_initial(boundary_start(start, true, nullptr, &observations)); }
-            catch (const std::bad_alloc&) { throw; }
             catch (const std::exception& error) {
+                rethrow_driver_defect(error);
                 if (!start.problem.spinodal || !start.spinodal_diagnostics() || std::isfinite(start.spinodal_diagnostics()->seed)) throw;
                 seed = spinodal_search_failure(start, structural_result(start, initial), error.what());
             }
@@ -2187,11 +2187,10 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, const Driver
             try {
                 attempt = try_solve_compiled(compile_problem(model, source), std::nullopt, nullptr, &limits);
                 if (attempt.failure) std::rethrow_exception(attempt.failure);
-            } catch (const std::bad_alloc&) { throw; }
-            catch (const BudgetExhausted&) { observations.observe(attempt); throw; }
-            catch (const PhaseAmountStepError&) { observations.observe(attempt); throw; }
+            } catch (const BudgetExhausted&) { observations.observe(attempt); throw; }
             catch (const std::exception& error) {
                 observations.observe(attempt);
+                rethrow_driver_defect(error);
                 retain_density_failure(observations.first_numerical_failure, error, "temperature source");
                 source_exceptions += "; source at " + core::optional_number(source.temperature.value) + " K: " + error.what();
                 scope.probe("recovery_source", {source.temperature.value}, static_cast<std::uint32_t>(j), error.what());
@@ -2242,9 +2241,8 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, const Driver
         }
         reached.declaration = std::make_shared<const EquilibriumProblem>(target.problem);
         return publish(std::move(reached));
-    } catch (const std::bad_alloc&) { throw; }
-    catch (const PhaseAmountStepError&) { throw; }
-    catch (const std::exception& error) {
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
         retain_density_failure(observations.first_numerical_failure, error, "source recovery");
         refused.message = error.what();
         return publish(std::move(refused));
@@ -2570,8 +2568,8 @@ SaturationSearch search_loading(const HelmholtzModel& model, EquilibriumProblem 
             out.complete = out.candidates.size() == out.events.size()
                 && std::find(out.causes.begin(), out.causes.end(), "unexamined_gap") == out.causes.end();
         }
-    } catch (const std::bad_alloc&) { throw; }
-    catch (const std::exception& error) {
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
         core::retain_failure(out.first_numerical_failure, error, "saturation search");
         const bool budget = dynamic_cast<const BudgetExhausted*>(&error);
         const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error);

@@ -315,7 +315,10 @@ equilibrium_source_iterate_checks = executable(
   export_dynamic: linux,
   kwargs: check_kwargs,
 )
-test('equilibrium/Automatic_fast/mdea-bubble-source-iterate', equilibrium_source_iterate_checks)
+foreach route : ['source', 'speciated', 'seeded']
+  test('equilibrium/Automatic_fast/mdea-bubble-' + route + '-iterate', equilibrium_source_iterate_checks,
+    args: ['mdea-bubble-' + route + '-iterate'])
+endforeach
 
 # A Python-free caller of the native interface; it includes no test support header.
 surface_example = executable(

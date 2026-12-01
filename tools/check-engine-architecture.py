@@ -467,6 +467,27 @@ def rule_no_hand_named_residual_stop() -> list[str]:
     return bad
 
 
+def rule_driver_defects_propagate() -> list[str]:
+    path = NATIVE / "equilibrium" / "gibbs_minimizer.cpp"
+    text = COMMENT.sub(lambda match: "\n" * match.group().count("\n"), path.read_text())
+    # Check the native driver and its start fallbacks. Ipopt's evaluation callbacks
+    # above this section already have a trial-refusal boundary. The native catches
+    # guard both direct fallbacks and all writers of EquilibriumResult::failure.
+    start = text.index("static EquilibriumResult run_driver_once(")
+    handlers = re.compile(r"\bcatch\s*\(\s*(?:const\s+std::exception\s*&\s*(\w*)|\.\.\.)\s*\)\s*\{")
+    findings = []
+    for handler in handlers.finditer(text, start):
+        body = text[handler.end():]
+        name = handler.group(1)
+        if name and re.match(rf"\s*rethrow_driver_defect\(\s*{name}\s*\)\s*;", body):
+            continue
+        if re.match(r"(?:\s*[\w.>:-]+\([^;{}]*\)\s*;)*\s*throw\s*;\s*\}", body):
+            continue
+        line = text.count("\n", 0, handler.start()) + 1
+        findings.append(f"{path.relative_to(ROOT)}:{line}: generic driver handler must call rethrow_driver_defect")
+    return findings
+
+
 def rule_exact_hessian_callback() -> list[str]:
     """The flash driver must expose the exact Lagrangian Hessian to Ipopt."""
     path = NATIVE / "equilibrium" / "gibbs_minimizer.cpp"
@@ -568,6 +589,7 @@ def main() -> int:
         ("surface has no physical defaults", rule_surface_defaults()),
         ("bound functions open a Scope", rule_bound_functions_open_a_scope()),
         ("no hand-named residual stops", rule_no_hand_named_residual_stop()),
+        ("driver defects propagate through fallback", rule_driver_defects_propagate()),
         ("exact Hessian callback", rule_exact_hessian_callback()),
     ]
     if arguments.linked:
