@@ -69,7 +69,7 @@ def test_khudaida_liquids_at_vapor_incipience(khudaida_model: Mixture, evidence:
     assert all(math.dist(a, b) > .01 for i, a in enumerate(xs) for b in xs[:i])
     split, _ = flash(model, FEED, pressure=result.pressure)
     assert result.molar_densities[0] > result.molar_densities[1] > result.molar_densities[2]
-    logs = []
+    logs, salt = [], []
     for i, (x, branch) in enumerate(zip(xs, ("liquid", "liquid", "vapor"), strict=True)):
         state = model.state(T, P=result.pressure, x=x, phase=branch)
         same(evidence, f"khudaida/vlle/{i}/density-root", result.molar_densities[i], state.molar_density, 0., 1e-8,
@@ -80,12 +80,17 @@ def test_khudaida_liquids_at_vapor_incipience(khudaida_model: Mixture, evidence:
         assert len(log_f) == 3
         logs.append(log_f)
         if branch == "liquid":
+            # Na+ and Cl- enter both liquids, so their neutral sum must close between them.
+            ions = state.log_fugacity_coefficient[3:]
+            assert None not in ions
+            salt.append(sum(math.log(y) + phi for y, phi in zip(x[3:], ions, strict=True)))
             same(evidence, f"khudaida/vlle/{i}/lle-density", result.molar_densities[i], split.molar_densities[i], 0., 1e-8)
             for species, a, b in zip(SPECIES, x, split.phase_mole_fractions(i), strict=True):
                 same(evidence, f"khudaida/vlle/{i}/lle/{species}", a, b, 0., 1e-8)
     for phase in (1, 2):
         for species, first, other in zip(SPECIES[:3], logs[0], logs[phase], strict=True):
             same(evidence, f"khudaida/vlle/{phase}/log-fugacity/{species}", other, first, ROW, 0.)
+    same(evidence, "khudaida/vlle/1/log-fugacity/NaCl", salt[1], salt[0], ROW, 0.)
     report = eq.stability_test(compiled, result)
     evidence.observe("khudaida/vlle/stability", descent=report.descent, trials=[t.quantities for t in report.trials])
     assert report.no_descent_in_trial_set, report.message
