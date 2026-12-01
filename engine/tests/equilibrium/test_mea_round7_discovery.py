@@ -41,8 +41,14 @@ from tests.native_inputs import MEA, nominally_unloaded_mea
     ],
 )
 def test_round7_discovery_reproduces_continued_liquids_and_vapor(
-    temperature, pressure, loading, objective, amounts, densities, compositions,
-):
+    temperature: float,
+    pressure: float,
+    loading: float,
+    objective: float,
+    amounts: tuple[float, ...],
+    densities: tuple[float, ...],
+    compositions: tuple[tuple[float, ...], ...],
+) -> None:
     model, reactions, _, _, _ = nominally_unloaded_mea(False)
     reference = NeutralReference(
         solvent="water", standard_molality_mol_per_kg=1.0,
