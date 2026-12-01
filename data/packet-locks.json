@@ -347,6 +347,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "held-2014-chloride-activity-refit",
+      "packet_version": "2",
+      "packet_path": "data/packets/held-2014-chloride-activity-refit/2",
+      "packet_fingerprint": "50bf36f86ef04a3f53902648ef4977eb980b7b702ca0f6c9408f001a46011f13",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "held-2014-chloride-mixture-refit",
       "packet_version": "1",
       "packet_path": "data/packets/held-2014-chloride-mixture-refit/1",

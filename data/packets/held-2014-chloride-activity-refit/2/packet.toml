@@ -1,0 +1,89 @@
+schema_version = 2
+packet_id = "held-2014-chloride-activity-refit"
+packet_version = "2"
+title = "Held 2014 strategy 2 MgCl₂ and CaCl₂ density-constrained activity refit"
+description = """
+Goldberg–Nuttall activity calibration uses 42 evaluated osmotic coefficients and 42 evaluated molal mean ionic activity coefficients per salt. The maximum absolute log₁₀ ratio is 0.01919 decade for MgCl₂ and 0.01704 decade for CaCl₂, with 0 of 84 rows above 0.02 decade for each salt. Against the El Guendouzi osmotic-coefficient measurements, maximum absolute errors are 0.01266 decade for MgCl₂ and 0.01638 decade for CaCl₂, with 0 of 11 rows over the measurement-based allowance for each salt. These measurements were examined during the earlier diagnosis and were held out of the fit. The maximum absolute relative mass-density errors against the Laliberté–Cooper correlation are 0.935 % for MgCl₂ and 1.831 % for CaCl₂ over ten rows per salt, with zero guard misses.
+
+The Mg²⁺ and Ca²⁺ dispersion segment diameters of 20 and 5 Å are effective coefficients selected on the tested grid for aqueous MgCl₂ and CaCl₂ separately at 298.15 K and 1 bar. Activity calibration covers 0.001–4.5 mol/kg water. Independent osmotic-coefficient measurements cover 0.2–4.5 mol/kg. Density was constrained against the Laliberté–Cooper correlation at ten molalities from 0.1 to 4.5 mol/kg. Structural ion sizes, mixed-electrolyte predictions, temperature or pressure dependence, and caloric properties were outside this qualification."""
+license_or_use_basis = "Project-derived parameters with cited sources. The packet contains fitted parameter values and summary comparison statistics."
+tolerance_rationale = "The issue 380 activity target is 0.02 decade. The held-out allowance is the larger of 0.02 decade and the summed first-order contributions to log₁₀ φ from 0.002 absolute water activity and 0.01 mol/kg molality. The density allowance is the maximum absolute relative error of Held strategy 2 version 2 against the same correlation grid for each salt (0.9354 % for MgCl₂ and 1.8314 % for CaCl₂)."
+
+[[sources]]
+source_id = "held-2014"
+citation = "Held, C.; Reschke, T.; Mohammad, S.; Luza, A.; Sadowski, G. ePC-SAFT revised. Chemical Engineering Research and Design 2014, 92, 2884-2897."
+doi = "10.1016/j.cherd.2014.05.017"
+use_basis = "Tables 1-3 strategy 2 and Eqs. (1), (15)-(22); Zotero 3DIW87Q5/TD5T732H; PDF SHA-256 dea9aa05e2ee8eb1c675873fa9d8737943312484874d844f01b45613da261acf."
+
+[[sources]]
+source_id = "figiel-yu-held-2025"
+citation = "Figiel, P.; Yu, G.; Held, C. Predicting Thermodynamic Properties of Ions in Single Solvents and in Mixed Solvents Using a Modified Born Term within the ePC-SAFT Framework. Industrial & Engineering Chemistry Research 2025, 64, 9406-9418."
+doi = "10.1021/acs.iecr.5c00475"
+use_basis = "numeric water relative permittivity 78.09 used to instantiate the Held 2008 concentration-independent solvent dielectric; main PDF SHA-256 a3c940895c530f72f47f22f8c0f4796b5ad37918a4edd274f85497c6dd81ad1f"
+
+[[sources]]
+source_id = "nist-srd-69-water"
+citation = "NIST Chemistry WebBook, SRD 69, Water, CAS 7732-18-5."
+use_basis = "water identity and molecular weight"
+
+[[sources]]
+source_id = "issue-380-minimax"
+citation = "ePC-SAFT issue 380, Slice 3 guarded minimax fit"
+use_basis = "Separate aqueous MgCl₂ and CaCl₂ activity fits with density guards and independently specified packing and dispersion diameters."
+
+[[sources]]
+source_id = "goldberg-nuttall-1978"
+citation = "Goldberg and Nuttall, J. Phys. Chem. Ref. Data 1978, 7, 263."
+doi = "10.1063/1.555569"
+use_basis = "Tables 17 and 20. Evaluated osmotic and molal mean ionic activity coefficients, 42 molalities per salt from 0.001 to 4.5 mol/kg."
+
+[[sources]]
+source_id = "marcus-1991"
+citation = "Marcus, Y. J. Chem. Soc., Faraday Trans. 1991, 87, 2995-2999."
+doi = "10.1039/FT9918702995"
+use_basis = "Table 1 crystal diameters 2r as lower bounds of fitted diameters"
+
+[[sources]]
+source_id = "el-guendouzi-2001"
+citation = "El Guendouzi, M.; Dinane, A.; Mounir, A. J. Chem. Thermodyn. 2001, 33, 1059–1072."
+doi = "10.1006/jcht.2000.0815"
+use_basis = "Tables 8 and 9, hygrometric osmotic coefficients at 0.2–4.5 mol/kg. Section 3 provides the measurement uncertainty inputs."
+
+[[sources]]
+source_id = "laliberte-cooper-2004"
+citation = "Laliberté, M. and Cooper, W. E. J. Chem. Eng. Data 2004, 49, 1141–1151."
+doi = "10.1021/je0498659"
+use_basis = "Table 1 and Eqs. (8)–(9) evaluated at 25 °C. The reference is a density correlation."
+
+[[domains]]
+solvent = "water"
+solute_molality_unit = "mole / kilogram"
+domain_id = "mgcl2-cacl2-water-298-15-k-1-bar"
+kind = "reported-conditions"
+temperature_min = 298.15
+temperature_max = 298.15
+temperature_unit = "kelvin"
+pressure_min = 1
+pressure_max = 1
+pressure_unit = "bar"
+description = "Separate fully dissociated aqueous MgCl₂ and CaCl₂ binaries at 298.15 K and 1 bar, 0.001–4.5 mol salt/kg water for activity. Density comparison covers 0.1–4.5 mol salt/kg water."
+solute_molality_min = { magnesium-cation = 0.001, calcium-cation = 0.001, chloride-anion = 0.002 }
+solute_molality_max = { magnesium-cation = 4.5, calcium-cation = 4.5, chloride-anion = 9.0 }
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "81a9b76a36934b7a5c6b4c8daf251b90db6be90ad49b829fef72cceda4c75cc3"
+source_refs = ["held-2014", "figiel-yu-held-2025", "nist-srd-69-water", "issue-380-minimax", "goldberg-nuttall-1978", "marcus-1991", "el-guendouzi-2001", "laliberte-cooper-2004"]
+domain_refs = ["mgcl2-cacl2-water-298-15-k-1-bar"]
+units_basis = "Explicit coefficient units. Diameters in angstrom, energies in kelvin, segment counts and k_ij dimensionless."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "f08c58f8afbf432c4f08013fd3d0ca5c48d9005250129f9ed3522cea3315e2e1"
+source_refs = ["held-2014", "figiel-yu-held-2025", "nist-srd-69-water", "issue-380-minimax", "goldberg-nuttall-1978", "marcus-1991", "el-guendouzi-2001", "laliberte-cooper-2004"]
+domain_refs = ["mgcl2-cacl2-water-298-15-k-1-bar"]
+units_basis = "File identities and SHA-256 hashes."
