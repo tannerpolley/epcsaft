@@ -81,9 +81,9 @@ def test_khudaida_liquids_at_vapor_incipience(khudaida_model: Mixture, evidence:
         logs.append(log_f)
         if branch == "liquid":
             # Na+ and Cl- enter both liquids, so their neutral sum must close between them.
-            ions = state.log_fugacity_coefficient[3:]
-            assert None not in ions
-            salt.append(sum(math.log(y) + phi for y, phi in zip(x[3:], ions, strict=True)))
+            ions = [phi for phi in state.log_fugacity_coefficient[3:] if phi is not None]
+            assert len(ions) == 2
+            salt.append(math.fsum(math.log(y) + phi for y, phi in zip(x[3:], ions, strict=True)))
             same(evidence, f"khudaida/vlle/{i}/lle-density", result.molar_densities[i], split.molar_densities[i], 0., 1e-8)
             for species, a, b in zip(SPECIES, x, split.phase_mole_fractions(i), strict=True):
                 same(evidence, f"khudaida/vlle/{i}/lle/{species}", a, b, 0., 1e-8)
