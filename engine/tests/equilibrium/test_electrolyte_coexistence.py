@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 
 from epcsaft import Mixture, equilibrium as eq
-from tests.equilibrium.test_prescribed_liquid_composition import FEED, P, PHASES, ROW, SPECIES, T, flash, khudaida_model
+from tests.equilibrium.test_prescribed_liquid_composition import FEED, P, PHASES, ROW, SPECIES, T, flash
+from tests.equilibrium.test_prescribed_liquid_composition import khudaida_model as khudaida_model
 from tests.native_inputs import same
 
 # The water-rich feed is beyond the row 7 water-rich end of the tie line.
