@@ -467,24 +467,41 @@ def rule_no_hand_named_residual_stop() -> list[str]:
     return bad
 
 
+DRIVER_HANDLER = re.compile(
+    r"\bcatch\s*\(\s*(?:(?:const\s+std::exception|std::exception(?:\s+const)?)\s*&?\s*(\w*)|\.\.\.)\s*\)\s*\{"
+)
+CPP_COMMENT_OR_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'""", re.S)
+
+
 def rule_driver_defects_propagate() -> list[str]:
-    path = NATIVE / "equilibrium" / "gibbs_minimizer.cpp"
-    text = COMMENT.sub(lambda match: "\n" * match.group().count("\n"), path.read_text())
-    # Check the native driver and its start fallbacks. Ipopt's evaluation callbacks
-    # above this section already have a trial-refusal boundary. The native catches
-    # guard both direct fallbacks and all writers of EquilibriumResult::failure.
-    start = text.index("static EquilibriumResult run_driver_once(")
-    handlers = re.compile(r"\bcatch\s*\(\s*(?:const\s+std::exception\s*&\s*(\w*)|\.\.\.)\s*\)\s*\{")
+    files = ("gibbs_minimizer.cpp", "one_component_two_density.cpp", "phase_boundary.cpp", "phase_stability.cpp")
     findings = []
-    for handler in handlers.finditer(text, start):
-        body = text[handler.end():]
-        name = handler.group(1)
-        if name and re.match(rf"\s*rethrow_driver_defect\(\s*{name}\s*\)\s*;", body):
-            continue
-        if re.match(r"(?:\s*[\w.>:-]+\([^;{}]*\)\s*;)*\s*throw\s*;\s*\}", body):
-            continue
-        line = text.count("\n", 0, handler.start()) + 1
-        findings.append(f"{path.relative_to(ROOT)}:{line}: generic driver handler must call rethrow_driver_defect")
+    for file in files:
+        path = NATIVE / "equilibrium" / file
+        source = path.read_text()
+        # Keep line numbers and ignore braces or handler syntax in comments and literals.
+        code = CPP_COMMENT_OR_LITERAL.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), source)
+        for handler in DRIVER_HANDLER.finditer(code):
+            start = handler.end()
+            name = handler[1]
+            calls = r"(?:\s*[\w.>:-]+\([^;{}]*\)\s*;)*"
+            if name and re.match(rf"{calls}\s*rethrow_driver_defect\(\s*{name}\s*\)\s*;", code[start:]):
+                continue
+            if file == "gibbs_minimizer.cpp" and re.match(r"\s*retain_callback_failure\(", code[start:]):
+                continue
+            if re.match(r"\s*/\* driver boundary: [^*]+\*/", source[start:]):
+                continue
+            depth = 1
+            for brace in re.finditer(r"[{}]", code[start:]):
+                depth += 1 if brace[0] == "{" else -1
+                if depth == 0:
+                    break
+            body = code[start:start + brace.start()]
+            # All paths reach the last statement unless an earlier one can leave the handler.
+            if re.search(r"(?:^|[;}])\s*throw\s*;\s*$", body) and not re.search(r"\b(?:return|goto|break|continue)\b", body):
+                continue
+            line = code.count("\n", 0, handler.start()) + 1
+            findings.append(f"{path.relative_to(ROOT)}:{line}: generic driver handler must call rethrow_driver_defect")
     return findings
 
 

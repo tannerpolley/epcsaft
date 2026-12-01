@@ -1149,8 +1149,8 @@ void HelmholtzModel::validate_point(
     double volume,
     const std::vector<double>& amounts
 ) const {
-    require(std::isfinite(temperature) && temperature > 0.0, "temperature");
-    require(std::isfinite(volume) && volume > 0.0, "volume");
+    if (!(std::isfinite(temperature) && temperature > 0.0)) throw core::FluidDomainError("invalid temperature");
+    if (!(std::isfinite(volume) && volume > 0.0)) throw core::FluidDomainError("invalid volume");
     require(amounts.size() == parameters_.component_count(), "amounts size");
     require(all_finite(amounts), "amounts");
     require(std::all_of(amounts.begin(), amounts.end(), [](double value) {

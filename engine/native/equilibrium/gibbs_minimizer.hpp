@@ -1,5 +1,6 @@
 #pragma once
 #include "core/export.hpp"
+#include "core/convergence.hpp"
 
 #include "equilibrium/ipopt.hpp"
 #include "equilibrium/problem.hpp"
@@ -73,13 +74,11 @@ struct StageWork final {  // the work of the sub-solves that seed a solve, faile
     }
 };
 // Only classified numerical refusals may be carried by an EquilibriumResult.
-// Typed refusals retain their existing diagnostics. A trial admission boundary
-// may also interpret an invalid argument as a refused trial.
-enum class InvalidArgument { Defect, Refusal };
-inline void rethrow_driver_defect(const std::exception& error, InvalidArgument invalid = InvalidArgument::Defect) {
-    if (dynamic_cast<const std::domain_error*>(&error) || dynamic_cast<const ReferenceUnavailable*>(&error)
-        || dynamic_cast<const IpoptOptionsFileError*>(&error)
-        || (invalid == InvalidArgument::Refusal && dynamic_cast<const std::invalid_argument*>(&error))) return;
+// Typed refusals retain their existing diagnostics.
+inline void rethrow_driver_defect(const std::exception& error) {
+    if (dynamic_cast<const std::domain_error*>(&error) || dynamic_cast<const core::FluidDomainError*>(&error)
+        || dynamic_cast<const ReferenceUnavailable*>(&error)
+        || dynamic_cast<const IpoptOptionsFileError*>(&error)) return;
     if (dynamic_cast<const std::logic_error*>(&error) || dynamic_cast<const std::bad_alloc*>(&error)) throw;
 }
 

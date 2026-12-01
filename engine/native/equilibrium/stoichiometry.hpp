@@ -14,6 +14,8 @@
 
 namespace epcsaft::equilibrium {
 
+struct PhaseCountExceedsBalanceRank final : std::invalid_argument { using std::invalid_argument::invalid_argument; };
+
 using core::exact_zero_dot;
 bool same_problem_state(const EquilibriumProblem&, const EquilibriumProblem&);
 bool same_solved_problem(const EquilibriumProblem&, const EquilibriumProblem&);

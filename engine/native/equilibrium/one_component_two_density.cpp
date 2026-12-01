@@ -107,7 +107,7 @@ namespace {
 OneComponentTwoDensityPoint evaluate_one_component_two_density_point(const CompiledSystem& c, const std::vector<double>& u,
     std::optional<core::Convergence>* first, const PhasePoint* layout, std::optional<double> log_coefficient) {
     if (u.size() != 2 || !std::all_of(u.begin(), u.end(), [](double v) { return std::isfinite(v); }))
-        throw std::invalid_argument("nonfinite pure log densities");
+        throw core::FluidDomainError("nonfinite pure log densities");
     const auto liquid = c.problem.phases[0].kind == PhaseKind::Liquid ? 0U : 1U, vapor = 1U - liquid;
     if (!(u[liquid] > u[vapor])) throw std::domain_error("one-component two-density density ordering");
     if (!log_coefficient) log_coefficient = std::log(c.model->packing_fraction_coefficient(c.problem.temperature.value, {1.0}));
@@ -130,7 +130,7 @@ OneComponentTwoDensityPoint evaluate_one_component_two_density_point(const Compi
             at.point[at.shape[p].volume] = *log_coefficient + u[p];
             at.eta[p] = std::exp(at.point[at.shape[p].volume]);
             if (c.log_packing_unbounded() && !admitted_packing_fraction(at.eta[p]))
-                throw std::invalid_argument("packing fraction outside the fluid domain");
+                throw core::FluidDomainError("packing fraction outside the fluid domain");
             at.volume[p] = at.packing[p].coefficient / at.eta[p];
             // The layout belongs to this attempt at fixed model, temperature and unit amount.
             if (at.volume[p] == layout->volume[p] && c.model->parameters().site_component.empty()) continue;
@@ -214,8 +214,7 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
             try {
                 auto candidate = evaluate(trial);
                 if (inside(candidate.phase) && maximum_abs(candidate.rows) < maximum_abs(at.rows)) { u = trial; at = std::move(candidate); }
-            } catch (const std::bad_alloc&) { throw; }
-            catch (const std::exception& error) { retain(error); }
+            } catch (const std::exception& error) { rethrow_driver_defect(error); retain(error); }
         }
         const double tolerance = c.problem.solver_options.value(policy::row);
         bool polishing = false;
@@ -247,8 +246,7 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
                     if (!inside(candidate.phase)) { cause = "one-component two-density bounds"; continue; }
                     if (!final && !(maximum_abs(candidate.rows) < maximum_abs(at.rows))) continue;
                     u = trial; at = std::move(candidate); accepted = true; break;
-                } catch (const std::bad_alloc&) { throw; }
-                catch (const std::exception& error) { retain(error); cause = error.what(); }
+                } catch (const std::exception& error) { rethrow_driver_defect(error); retain(error); cause = error.what(); }
             }
             if (!accepted) throw std::runtime_error(cause);
             if (!final) continue;
@@ -374,8 +372,7 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
             observations.merge(result.rank_records); return result;
         }
         result.message = "one-component two-density iteration budget";
-    } catch (const std::bad_alloc&) { throw; }
-    catch (const std::exception& error) { retain(error); result.message = error.what(); }
+    } catch (const std::exception& error) { rethrow_driver_defect(error); retain(error); result.message = error.what(); }
     scope.probe("one_component_two_density_rejected", {static_cast<double>(result.iterations), static_cast<double>(result.evaluations)}, 0, result.message.c_str());
     if (result.last_rank) core::retain_rank(result.rank_records, *result.last_rank);
     if (result.linear_solve_diagnostics) result.linear_solve_diagnostics->reason = "rejected attempt: " + result.message;

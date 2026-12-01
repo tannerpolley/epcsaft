@@ -125,7 +125,7 @@ DensityRoot stability_root(const HelmholtzModel& model, double T, double P, cons
 
 void packing_admission(double eta) {
     if (!admitted_packing_fraction(eta))
-        throw std::invalid_argument("stability point outside packing domain");
+        throw std::domain_error("stability point outside packing domain");
 }
 
 // ALG-STABILITY, EqID michelsen_modified_tangent_plane (all-neutral, non-reacting systems); empty: the driver fallback.
@@ -207,7 +207,7 @@ std::optional<TrialPoint> tangent_plane_trial(const HelmholtzModel& model, doubl
             PhasePoint point; point.composition = {p.w}; point.eta = o.packing_fractions;
             result.emplace(std::move(point), -std::log(p.W.sum()));
         }
-    } catch (const std::exception& error) { retain_density_failure(o.first_numerical_failure, error, "tangent-plane trial"); }
+    } catch (const std::exception& error) { /* driver boundary: tangent-plane density sample is unavailable */ retain_density_failure(o.first_numerical_failure, error, "tangent-plane trial"); }
     ++work["trial_tangent_plane_invocations"];
     work["trial_tangent_plane_iterations"] += o.iterations; work["trial_tangent_plane_newton_steps"] += o.hessian_calls;
     work["trial_tangent_plane_evaluations"] += o.evaluations;
@@ -614,7 +614,7 @@ double repair_effect(const CompiledSystem &c, const PhasePoint &at, const PhaseP
     return allowance;
 }
 
-struct CondensedRefusal final : std::invalid_argument { using std::invalid_argument::invalid_argument; };
+struct CondensedRefusal final : std::domain_error { using std::domain_error::domain_error; };
 // Without a unit vacuum limit, a charged trial counts only on its own liquid side.
 void condensed_admission(const std::optional<DensityRoot>& root, bool quotient, Quantities* q = nullptr) {
     if (!root || properties::density_side(*root) != DensityBranch::Liquid)
@@ -697,7 +697,7 @@ GibbsDifferenceReference conserved_split_reference(const CompiledSystem &c, cons
         out.row_errors = plane_row_errors(c, result, "parent row uncertainty unavailable");
         out.repair_error = repair_effect(c, c.prepare(result.coordinates), out.physical, out.report.plane_over_rt,
                                          out.repair_quantities, "parent_repair_");
-    } catch (const std::exception &error) {
+    } catch (const std::exception &error) { /* driver boundary: conserved split parent uncertainty */
         out.cause = error.what();
     }
     return out;
@@ -889,7 +889,7 @@ GibbsDifference conserved_split_difference(const CompiledSystem &c, const GibbsD
             last_quadrature = quadrature;
             previous_refined = refined;
         }
-    } catch (const std::exception &error) {
+    } catch (const std::exception &error) { /* driver boundary: conserved split energy uncertainty */
         out.cause = error.what();
     }
     return out;
@@ -923,7 +923,7 @@ std::vector<double> reconstruct_trial_composition(std::vector<double> w,
     std::optional<std::size_t> plus, minus;
     for (auto i : support) {
         if (i >= w.size() || !(std::isfinite(w[i]) && w[i] > 0.0))
-            throw std::invalid_argument("nonpositive/nonfinite trial composition");
+            throw std::domain_error("nonpositive/nonfinite trial composition");
         total += w[i];
         if (z[i] > 0.0) { positive += z[i] * w[i]; if (!plus || w[i] > w[*plus]) plus = i; }
         if (z[i] < 0.0) { negative -= z[i] * w[i]; if (!minus || w[i] > w[*minus]) minus = i; }
@@ -1217,11 +1217,11 @@ void donor_descent(const CompiledSystem& c, const Candidate& candidate, Stabilit
                     if (!std::isfinite(maximum_abs(seed)) || !(maximum_abs(defect) <= limit && maximum_abs(matvec(c.B, defect)) <= limit))
                         throw std::invalid_argument("represented amounts lose inventory");
                     trial.reduced_split_coordinates = std::move(seed);
-                } catch (const std::exception& error) { trial.message += "; reduced split: " + std::string(error.what()); }
+                } catch (const std::exception& error) { /* driver boundary: local reduced inventory split admission */ trial.message += "; reduced split: " + std::string(error.what()); }
                 trial.split_checks.push_back(std::move(split));
                 return;
             }
-        } catch (const std::exception& error) { trial.message += "; finite split: " + std::string(error.what()); }
+        } catch (const std::exception& error) { /* driver boundary: local finite inventory split admission */ trial.message += "; finite split: " + std::string(error.what()); }
         trial.split_checks.push_back(std::move(split));
     }
 }
@@ -1274,7 +1274,8 @@ GibbsDifference relaxed_split(const CompiledSystem& c, const PhasePoint& at, con
         if (!split.success) throw std::runtime_error(split.message);
         limits.check();
         out = conserved_split_difference(c, parent, compiled, split, p, options, true);
-    } catch (const std::exception& error) { rethrow_driver_defect(error, InvalidArgument::Refusal); out.cause = error.what(); }
+    } catch (const PhaseCountExceedsBalanceRank& error) { out.cause = error.what(); }
+    catch (const std::exception& error) { rethrow_driver_defect(error); out.cause = error.what(); }
     return out;
 }
 
@@ -1306,7 +1307,7 @@ void classify_split(const CompiledSystem& c, const StabilityReport& report, Stab
 enum class SuppliedStage { Seed, Coordinates, Raw, Composition, State, Energy, Complete };
 struct SuppliedPoint {
     SuppliedStage next = SuppliedStage::Seed;
-    std::string failure;
+    std::exception_ptr failure;
     std::vector<double> seed, coordinates, composition;
     PhasePoint raw;
     double volume = 0.0;
@@ -1317,15 +1318,15 @@ void advance_supplied(SuppliedPoint& point, SuppliedStage through, const Helmhol
     double T, const PhaseSpec& phase, CompiledSystem* c, double eta, Quantities& work, bool* pivot_only = nullptr, bool keep_charge = false) {
     const auto& z = model.parameters().charge_number;
     while (point.next <= through) {
-        if (!point.failure.empty()) throw std::invalid_argument(point.failure);
+        if (point.failure) std::rethrow_exception(point.failure);
         try {
             switch (point.next) {
             case SuppliedStage::Seed:
                 point.seed = phase.composition_guess;
-                if (point.seed.size() != z.size()) throw std::invalid_argument("supplied trial composition size");
+                if (point.seed.size() != z.size()) throw std::domain_error("supplied trial composition size");
                 for (std::size_t i = 0; i < point.seed.size(); ++i)
                     if (std::find(phase.support.begin(), phase.support.end(), i) == phase.support.end() && point.seed[i] != 0.0)
-                        throw std::invalid_argument("supplied trial composition outside support");
+                        throw std::domain_error("supplied trial composition outside support");
                 point.seed = reconstruct_trial_composition(std::move(point.seed), phase.support, z, phase.kind);
                 ++work["reconstruction_evaluations"]; break;
             case SuppliedStage::Coordinates:
@@ -1349,7 +1350,7 @@ void advance_supplied(SuppliedPoint& point, SuppliedStage through, const Helmhol
             case SuppliedStage::Complete: break;
             }
             point.next = static_cast<SuppliedStage>(static_cast<int>(point.next) + 1);
-        } catch (const std::exception& error) { point.failure = error.what(); throw; }
+        } catch (...) { point.failure = std::current_exception(); throw; }
     }
 }
 using TrialSystems = std::map<std::pair<PhaseKind, std::vector<std::size_t>>, std::pair<CompiledSystem, std::vector<std::vector<double>>>>;
@@ -1395,7 +1396,7 @@ std::shared_ptr<const PreparedSuppliedTrials> prepare_supplied_trials(const Helm
             auto& c = supplied_system(systems, model, T, 1e5, phase, point.seed,
                 std::vector<double>(model.parameters().component_count(), 0.0), transformation);
             advance_supplied(point, SuppliedStage::Energy, model, T, phase, &c, *phase.packing_guess, set->work);
-        } catch (const std::exception&) {}
+        } catch (const std::exception&) { /* driver boundary: prepared point retains its own failure */}
     }
     report_work(set->work, work); return set;
 }
@@ -1463,7 +1464,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
             if (!parent) {
                 parent.emplace();
                 try { parent->row_errors = plane_row_errors(input, result, "parent plane uncertainty unavailable"); }
-                catch (const std::exception& error) { parent->cause = error.what(); }
+                catch (const std::exception& error) { /* driver boundary: parent comparison uncertainty */ parent->cause = error.what(); }
             }
             if (parent->row_errors.empty()) report.message += "; parent plane error: " + parent->cause;
             else retain_plane_value_errors(report, options, parent->row_errors);
@@ -1497,7 +1498,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                 condensed_admission(found, false);
                 if (found.convergence.residual <= found.convergence.criterion->value) root->second = std::move(found);
                 else root->second = "residual above its criterion";
-            } catch (const std::exception& error) { root->second = error.what(); }
+            } catch (const std::exception& error) { /* driver boundary: supplied root availability */ root->second = error.what(); }
             const auto* liquid = std::get_if<DensityRoot>(&root->second);
             if (!liquid) refusal = "liquid root unavailable: " + std::get<std::string>(root->second);
             else if (!liquid->negative_slope_density) refusal = "liquid root without a negative-slope sample";
@@ -1507,7 +1508,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                 refusal = "pressure-density slope not positive";
             else if (std::abs(std::log(rho / liquid->molar_density)) > policy::DENSITY_ANCHOR_LOG_WINDOW.value)
                 refusal = "outside the anchor window of the liquid root";
-        } catch (const std::exception& error) { refusal = error.what(); }
+        } catch (const std::exception& error) { /* driver boundary: supplied trial admission */ refusal = error.what(); }
         if (refusal) ++report.work["recovery_guard_refusals"];
         return refusal;
     };
@@ -1718,7 +1719,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                     trial.message = trial.optimizer.message;
                 }
                 if (!slot) start = Start::OwnSeed;
-                if (trial.raw_coordinates.empty()) throw std::invalid_argument("no admitted nonfatal optimizer point");
+                if (trial.raw_coordinates.empty()) throw std::domain_error("no admitted nonfatal optimizer point");
                 if (options.evaluate_supplied_trials) advance(SuppliedStage::Raw, &compiled, eta);
                 auto raw = options.evaluate_supplied_trials ? data.raw : found ? found->first : compiled.prepare(trial.raw_coordinates, true);
                 if (options.evaluate_supplied_trials) { raw.pressure = at.pressure; raw.standard = *compiled.fixed_standard; }
@@ -1743,7 +1744,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                     trial.quantities["liquid_root_residual"] = root.convergence.residual;
                     const double shift = trial.quantities["liquid_root_log_displacement"] = std::abs(std::log(volume * root.molar_density));
                     if (!(shift <= policy::DENSITY_ANCHOR_LOG_WINDOW.value && root.convergence.residual <= root.convergence.criterion->value))
-                        throw std::invalid_argument("trial endpoint outside its liquid pressure-root window");
+                        throw std::domain_error("trial endpoint outside its liquid pressure-root window");
                     volume = 1.0 / root.molar_density;
                     point.volume = volume;
                     spend_credit(*limits, report.work);
@@ -1762,7 +1763,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                     if (!(q["vapor_root_log_displacement"] <= policy::DENSITY_ANCHOR_LOG_WINDOW.value
                             && root.convergence.residual <= root.convergence.criterion->value
                             && std::isfinite(state.pressure_density_derivative) && state.pressure_density_derivative > 0.0))
-                        throw std::invalid_argument("charged Vapor point outside its own vapor pressure-root window");
+                        throw std::domain_error("charged Vapor point outside its own vapor pressure-root window");
                     q["density_side"] = static_cast<double>(properties::density_side(root));
                 }
                 if (condensed && slot) spend_credit(*recovery, report.work);
@@ -1830,7 +1831,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                         if (!retain_density_side(*c.model, at.temperature, at.pressure, trial.composition, volume, phase.kind, q))
                             trial.diagnostic_cause = density_refusal;
                         else gas = q.at("root_density_side") == static_cast<double>(DensityBranch::Vapor);
-                    } catch (const std::exception& error) { trial.diagnostic_cause = error.what(); }
+                    } catch (const std::exception& error) { /* driver boundary: local vapor comparison evidence */ trial.diagnostic_cause = error.what(); }
                 }
                 // A distinct reacting gas-side trial uses the relaxed split if the frozen check leaves it indeterminate.
                 const bool reacting = explicit_negative && c.has_reaction && trial.optimizer.success;
@@ -1898,7 +1899,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                     trial.message += "; " + trial.diagnostic_cause;
                 }
             } catch (const std::exception& error) {
-                rethrow_driver_defect(error, InvalidArgument::Refusal);
+                rethrow_driver_defect(error);
                 trial.message += "; " + std::string(error.what());
                 if (!trial.resolved_descent) trial.evidence = "unresolved";
                 if (recovery && !retry && !midpoint && !quotient && dynamic_cast<const CondensedRefusal*>(&error))
@@ -1974,7 +1975,7 @@ std::pair<StabilityReport, bool> supplied_trial_measure(const CompiledSystem& c,
     options.standard_uncertainty_over_rt = standard_uncertainty_over_rt;
     StabilityReport report;
     try { report = stability_test(c, parent, options); }
-    catch (const std::exception& error) { report.message = error.what(); }
+    catch (const std::exception& error) { /* driver boundary: supplied trial measure availability */ report.message = error.what(); }
     const bool available = parent.has_state() && report.completed
         && report.trials.size() == supplied->trials.size() && std::all_of(report.trials.begin(), report.trials.end(),
             [](const auto& t) { return t.evidence == "evaluated"; });
@@ -2044,7 +2045,7 @@ StabilityGridResult stability_grid(const CompiledSystem& c, const EquilibriumRes
             multiple *= v.denominator;
         }
         if (multiple > grid_integer_max / 2 / denominator) throw std::overflow_error("grid rational scale overflow");
-    } catch (const std::exception& error) {
+    } catch (const std::exception& error) { /* driver boundary: finite grid arithmetic budget */
         out.raw.message = error.what();
         return finish();
     }
@@ -2134,7 +2135,7 @@ StabilityGridResult stability_grid(const CompiledSystem& c, const EquilibriumRes
                     }
                     trial.quantities["grid_mapping_allowance"] = mapping;
                     evaluate(trial, out.raw);
-                } catch (const std::exception& error) {
+                } catch (const std::exception& error) { /* driver boundary: raw grid node availability */
                     trial.message = error.what();
                     retain_density_failure(out.raw.first_numerical_failure, error, "raw stability grid node");
                 }
@@ -2189,7 +2190,7 @@ StabilityGridResult stability_grid(const CompiledSystem& c, const EquilibriumRes
             if (!trial.raw_coordinates.empty()) trial.composition = reconstruct_trial_composition(
                 compiled.prepare(trial.raw_coordinates, true).composition[0], trial.phase.support, z, trial.phase.kind);
             if (!trial.composition.empty()) evaluate(trial, refined);
-        } catch (const std::exception& error) { rethrow_driver_defect(error, InvalidArgument::Refusal); trial.message = error.what(); }
+        } catch (const std::exception& error) { rethrow_driver_defect(error); trial.message = error.what(); }
         if (!trial.optimizer.success && (allowance.iterations_spent() || allowance.caps_spent())) {
             trial.diagnostic_cause = allowance.iterations_spent() ? "refinement iteration limit exhausted"
                 : allowance.evaluations >= allowance.evaluation_cap ? "refinement evaluation limit exhausted"
@@ -2264,14 +2265,14 @@ StabilityMeasure measure_value(const CompiledSystem& c, const EquilibriumResult&
         for (auto& t : out.report.trials)
             if (!t.quantities.count("root_density_side") && !retain_density_side(*c.model, at.temperature, at.pressure, t.composition,
                 t.quantities.at("volume_m3_per_mol"), t.phase.kind, t.quantities)) { out.cause = density_refusal; return out; }
-    } catch (const std::exception& error) { out.cause = error.what(); return out; }
+    } catch (const std::exception& error) { /* driver boundary: stability measure density-side evidence */ out.cause = error.what(); return out; }
     auto rows = parent ? parent->row_errors : std::vector<double>{};
     if (options.plane_value_errors && rows.empty()) { out.cause = parent->cause; return out; }
     std::vector<double> numerical_errors;
     try {
         if (rows.empty()) rows = plane_row_errors(c, result, "parent plane uncertainty unavailable");
         if (!options.plane_value_errors) numerical_errors = retain_plane_value_errors(out.report, options, rows);
-    } catch (const std::exception& error) { out.cause = error.what(); return out; }
+    } catch (const std::exception& error) { /* driver boundary: stability measure plane uncertainty */ out.cause = error.what(); return out; }
     const auto error = [&](std::size_t j) { return out.report.trials[j].quantities.at("plane_value_error_estimate_over_rt"); };
     const auto numerical = [&](std::size_t j) { return options.plane_value_errors
         ? out.report.trials[j].quantities.at("numerical_plane_value_error_over_rt") : numerical_errors[j]; };
@@ -2369,7 +2370,7 @@ StabilityReport recovery_stability(const CompiledSystem& input, const DriverLimi
         report.message = " from single-phase " + best->first.problem.phases[0].name + ", "
             + std::to_string(report.trials.size()) + " trials: " + report.message;
     } catch (const std::exception& error) {
-        rethrow_driver_defect(error, InvalidArgument::Refusal);
+        rethrow_driver_defect(error);
         report.message = std::string(": ") + error.what();
         core::retain_failure(report.first_numerical_failure, error, "recovery stability");
         report_work(report.work, work);
@@ -2442,7 +2443,7 @@ StabilityReport vanished_phase_stability(const CompiledSystem& input, std::size_
             : raw ? "a " + kind + " trial descends from the surviving declaration: TPD/RT = " + core::optional_number(raw)
             : kind + " trial search unresolved: " + report.message;
     } catch (const std::exception& error) {
-        rethrow_driver_defect(error, InvalidArgument::Refusal);
+        rethrow_driver_defect(error);
         report.message = (parent.success ? kind + " trial search unresolved: " : "surviving declaration unresolved: ") + error.what();
     }
     if (restart.success) {
@@ -2556,7 +2557,7 @@ std::pair<EquilibriumResult, std::vector<StabilityReport>> cooling_onset(const C
         work.add(failed); StageWork(work).report(recovered);
         return {std::move(recovered), std::move(reports)};
     } catch (const std::exception& error) {
-        rethrow_driver_defect(error, InvalidArgument::Refusal);
+        rethrow_driver_defect(error);
         work.add(recovered);
         if (failed.success) {  failed.message = "ordinary dew unconfirmed"; refuse(failed); }
         failed.message += "; cooling onset refused: " + std::string(error.what());
@@ -2715,7 +2716,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     if (!branch.accepted) {  result.message = branch.message; refuse(result); }
                 }
             }
-        } catch (const std::exception& error) { rethrow_driver_defect(error, InvalidArgument::Refusal); result = audit; result.message = error.what(); }
+        } catch (const std::exception& error) { rethrow_driver_defect(error); result = audit; result.message = error.what(); }
         record->work["iterations"] += newton_work.iterations;
         record->work["evaluations"] += newton_work.evaluations;
         record->work["hessian_calls"] += newton_work.hessian_calls;
@@ -2833,7 +2834,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     phase.kind = side == DensityBranch::Liquid ? PhaseKind::Liquid : PhaseKind::Vapor;
                 if (phase.kind == PhaseKind::Vapor && std::any_of(phase.support.begin(), phase.support.end(),
                     [&](auto j) { return z[j] != 0; })) throw std::runtime_error("ionic descending trial left liquid branch");
-            } catch (const std::exception& error) { trial.message += "; addition: " + std::string(error.what()); continue; }
+            } catch (const std::exception& error) { /* driver boundary: phase addition density-side admission */ trial.message += "; addition: " + std::string(error.what()); continue; }
             phase.name = (phase.kind == PhaseKind::Liquid ? "L" : "V") + std::to_string(next.phases.size() + 1);
             next.phases.push_back(phase);
             // ALG-STABILITY: a trial with a reduced split adds its phase without the species its attempt left at their
@@ -2848,7 +2849,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 last.composition_guess.clear();
                 reduced_system = compile_problem(model, without);
                 if (!reduced_system->feasible) throw std::invalid_argument("rank-deficient reduced declaration");
-            } catch (const std::exception& error) {
+            } catch (const std::exception& error) { /* driver boundary: optional reduced support compilation */
                 trial.message += "; addition keeps the trial support: " + std::string(error.what());
                 reduced_system.reset();
             }
@@ -2878,7 +2879,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     system = compile_problem(model, reduced); attempt.clear();
                     result = invoke(system, std::move(seed), "removal", attempt);
                 } catch (const std::exception& error) {
-                    rethrow_driver_defect(error, InvalidArgument::Refusal);
+                    rethrow_driver_defect(error);
                     trial.message += "; removal of " + removed.back().first.name + ": " + error.what(); break; }
             }
             if (!result.success || result.convergence.residual > row_tolerance) continue;

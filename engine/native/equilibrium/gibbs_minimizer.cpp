@@ -144,7 +144,7 @@ std::string local_phase_instability(const CompiledSystem& compiled, const PhaseP
         HelmholtzSpectrum spectrum;
         try { spectrum = helmholtz_spectrum(prepared.derivative[phase], x, support); }
         catch (const std::bad_alloc&) { throw; }
-        catch (const std::exception& error) { return "phase " + phases[phase].name + " spectrum unavailable: " + error.what(); }
+        catch (const std::exception& error) { /* driver boundary: local phase spectrum availability */ return "phase " + phases[phase].name + " spectrum unavailable: " + error.what(); }
         const double lowest = spectrum.values(0), band = spectrum.band;
         if (lowest < -band) { disposition = Candidate::Unstable; return "local phase instability: phase " + phases[phase].name + " has lowest eigenvalue " + core::optional_number(lowest)
             + " below the rounding band -" + core::optional_number(band); }
@@ -1216,7 +1216,7 @@ EquilibriumResult publish_candidate(const CompiledSystem& compiled, const PhaseP
             if (std::isnan(change)) try {
                 change = std::abs(curvature.equilibrated - certify(compiled.prepare(moved), moved, nullptr, &curvature.d).equilibrated);
             } catch (const std::bad_alloc&) { throw; }
-            catch (const std::exception& error) { refused = std::string("; corrected point refused: ") + error.what(); }
+            catch (const std::exception& error) { /* driver boundary: local curvature uncertainty at a perturbed point */ refused = std::string("; corrected point refused: ") + error.what(); }
             if (std::isnan(change)) change = INFINITY;
         }
         scope.probe("reduced_hessian_correction", {change, estimate, step, std::isnan(change) ? 0.0 : 1.0});
@@ -1581,7 +1581,8 @@ static bool polish_correction(const CompiledSystem& compiled, std::vector<Base>&
                     ++polish_evaluations;
                     if (expired()) { stop("elapsed budget"); return NewtonTrial::Interrupted; }
                     rows_after = compiled.evaluate_at(at_candidate).values;
-                } catch (const std::bad_alloc&) { throw; } catch (const std::exception& error) {
+                } catch (const std::exception& error) {
+                    rethrow_driver_defect(error);
                     core::retain_failure(result.first_numerical_failure, error, "polish trial");
                     if (detailed) report_trial(NAN, NAN, false, error.what());
                     return NewtonTrial::Refused;
@@ -1724,7 +1725,8 @@ EquilibriumResult refine_selected_endpoint(const CompiledSystem& compiled, Equil
                 if (!accepted) refined.message = admission.accepted ? "returned-point error target not met" : admission.message;
             }
         } else if (refined.message.empty()) refined.message = limits && limits->expired() ? "work budget exhausted" : "wide correction refused";
-    } catch (const std::bad_alloc&) { throw; } catch (const std::exception& failure) {
+    } catch (const std::exception& failure) {
+        rethrow_driver_defect(failure);
         accepted = false; refined.message = failure.what();
         core::retain_failure(refined.first_numerical_failure, failure, "mixture refinement");
     }

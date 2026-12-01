@@ -645,7 +645,7 @@ static CompiledSystem compile_with_basis(
         );
     }
     if (compiled.problem.phases.size() - compiled.pinned_count > compiled.rank + caloric_count + request.volume_m3.has_value()) {
-        throw std::invalid_argument(
+        throw PhaseCountExceedsBalanceRank(
             "phase count exceeds balance rank for phase "
             + compiled.problem.phases.back().name
             + "; pin a phase or free T or P"

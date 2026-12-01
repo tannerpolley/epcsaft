@@ -315,9 +315,9 @@ equilibrium_source_iterate_checks = executable(
   export_dynamic: linux,
   kwargs: check_kwargs,
 )
-foreach route : ['source', 'speciated', 'seeded']
-  test('equilibrium/Automatic_fast/mdea-bubble-' + route + '-iterate', equilibrium_source_iterate_checks,
-    args: ['mdea-bubble-' + route + '-iterate'])
+foreach case : ['mdea-bubble-source-iterate', 'mdea-bubble-speciated-iterate', 'mdea-bubble-seeded-iterate',
+                'polish-row-defect', 'saturation-row-defect', 'discovery-option-defect']
+  test('equilibrium/Automatic_fast/' + case, equilibrium_source_iterate_checks, args: [case])
 endforeach
 
 # A Python-free caller of the native interface; it includes no test support header.

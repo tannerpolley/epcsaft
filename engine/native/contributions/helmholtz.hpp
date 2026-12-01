@@ -4,6 +4,7 @@
 #include "core/parameters.hpp"
 #include "core/physical_constants.hpp"
 #include "core/scalar.hpp"
+#include "core/convergence.hpp"
 
 #include <cppad/cppad.hpp>
 
@@ -258,14 +259,14 @@ Scalar packing_fraction_from_geometry(
     // association term. Model entries call it on the central double state before recording or replaying a tape.
     const auto refuse = [](const auto& density, const auto& packing) {
         if (!(density > 0.0 && packing < policy::CLOSE_PACKING_FRACTION.value))
-            throw std::invalid_argument("packing fraction outside the fluid domain");
+            throw core::FluidDomainError("packing fraction outside the fluid domain");
     };
     if constexpr (std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>) refuse(molar_density, eta);
     else if constexpr (is_taylor<Scalar>) {
         // Analytic series may be centered at vacuum; ordinary physical states remain strictly positive.
         if (!(scalar_lead(molar_density) >= 0.0 && wide_math::isfinite(scalar_lead(molar_density))
             && scalar_lead(eta) < policy::CLOSE_PACKING_FRACTION.value))
-            throw std::invalid_argument("packing fraction outside the fluid domain");
+            throw core::FluidDomainError("packing fraction outside the fluid domain");
     }
     return eta;
 }

@@ -357,7 +357,7 @@ double fugacity_pressure_seed(const CompiledSystem& compiled, std::vector<double
             }
             pressure = stepped;
         }
-    } catch (const std::exception& error) {
+    } catch (const std::exception& error) { /* driver boundary: fugacity pressure seed estimate */
         if (corrected) throw;
         if (stages) retain_density_failure(stages->first_numerical_failure, error, "pressure seed");
     }
@@ -449,7 +449,7 @@ std::optional<std::pair<double, double>> speciate_single_phase(const CompiledSys
             for (double& value : composition) value /= total;
             try {  // continue the previous sweep's root; a speciation jump beyond its window solves it anew
                 density = root(density);
-            } catch (const std::exception& error) {
+            } catch (const std::exception& error) { /* driver boundary: density anchor retry */
                 if (observations) retain_density_failure(observations->first_numerical_failure, error, "speciation density");
                 if (!density) throw;
                 density = root(std::nullopt);
@@ -471,7 +471,7 @@ std::optional<std::pair<double, double>> speciate_single_phase(const CompiledSys
             speciated_density = density;
             for (std::size_t j = 0; j < m; ++j) composition[phase.support[j]] = n[j];
         }
-    } catch (const std::exception& error) {
+    } catch (const std::exception& error) { /* driver boundary: local speciation seed estimate */
         if (observations) retain_density_failure(observations->first_numerical_failure, error, "speciation seed");
     }
     if (speciated.empty()) return std::nullopt;
@@ -523,7 +523,7 @@ std::optional<PhaseStart> true_species_split(
             for (const std::size_t i : vs) y[i] /= sum;
             const auto gas = [&] {  // the first pass's root continues to the second y; outside its window, a new scan
                 if (pass > 0) try { return compiled.model->state_at_pressure(t, p, y, DensityBranch::Vapor, vapor_density); }
-                    catch (const std::exception& error) { if (stages) retain_density_failure(stages->first_numerical_failure, error, "split vapor anchor"); }
+                    catch (const std::exception& error) { /* driver boundary: density anchor retry */ if (stages) retain_density_failure(stages->first_numerical_failure, error, "split vapor anchor"); }
                 return compiled.model->state_at_pressure(t, p, y, DensityBranch::Vapor);
             }();
             if (stages) core::retain_first(stages->first_numerical_failure, gas.first_numerical_failure);
@@ -535,7 +535,7 @@ std::optional<PhaseStart> true_species_split(
             k[i] = std::exp(require_component_property(ln_phi_liquid[i]) - ln_phi_vapor[i]);
             if (!(std::isfinite(k[i]) && k[i] > 0.0)) return std::nullopt;
         }
-    } catch (const std::exception& error) {  // an exhausted budget stops the start; any other failure keeps the fallback
+    } catch (const std::exception& error) { /* driver boundary: frozen split seed estimate */  // an exhausted budget stops the start; any other failure keeps the fallback
         if (stages) retain_density_failure(stages->first_numerical_failure, error, "split seed");
         if (limits) limits->check();
         return std::nullopt;
@@ -741,7 +741,7 @@ BoundaryAttempt admit_result(
     }
     BranchCheck branch;
     try { branch = compiled.mode_count ? admit_null_mode(compiled, result) : check_density_branches(compiled, result, anchors, initial, scope); }
-    catch (const std::exception& error) {
+    catch (const std::exception& error) { /* driver boundary: result branch admission diagnostic */
         if (compiled.problem.spinodal && compiled.spinodal_diagnostics() && !std::isfinite(compiled.spinodal_diagnostics()->seed))
             result = spinodal_search_failure(compiled, std::move(result), error.what());
         branch.message = error.what();
@@ -821,7 +821,7 @@ BoundaryAttempt advance(const CompiledSystem& start, const CompiledSystem& curre
                     selected = spinodal_corrector(compiled, limits, anchors[0], carried, scan);
                     predicted[offset] = std::log(scan.seed * compiled.model->packing_fraction_coefficient(compiled.seed_temperature(), compiled.feed_composition));
                 } catch (const std::bad_alloc&) { throw; }
-                catch (const std::exception& error) {
+                catch (const std::exception& error) { /* driver boundary: spinodal seed diagnostic */
                     return admit_result(compiled, spinodal_search_failure(compiled, structural_result(compiled, scope), error.what(), carried ? &scan : nullptr), anchors, false, scope);
                 }
             }
@@ -1153,7 +1153,7 @@ SpinodalSearch spinodal_search(const CompiledSystem& compiled, const DriverLimit
         try { at = sample(rho); }
         catch (const std::bad_alloc&) { throw; }
         catch (const BudgetExhausted&) { throw; }
-        catch (const std::exception& error) {
+        catch (const std::exception& error) { /* driver boundary: spinodal scan sample is unavailable */
             DensityDiagnosticPoint limit;
             limit.lower = previous ? last : NAN; limit.upper = rho;
             limit.cause = error.what(); limit.stop = "hessian_unavailable";
@@ -1273,7 +1273,7 @@ std::vector<double> boundary_start(const CompiledSystem& compiled, bool speciate
         try {
             seed = solve_equilibrium_from_coordinates(*compiled.model, seed_problem, seed_initial, nullptr, &budget);
             failure = seed.failure;
-        } catch (...) {
+        } catch (...) { /* driver boundary: caloric seed rethrows after retaining its work */
             failure = std::current_exception();
         }
         if (limits) {
@@ -1328,7 +1328,7 @@ std::vector<double> boundary_start(const CompiledSystem& compiled, bool speciate
             while (!seed.has_state() && !pure && !liquid_sided(t) && inside(t)) t *= policy::COOLING_RATIO.value;
             seed_problem.temperature = FreeValue::fixed(t);
             if (t != compiled.seed_temperature() && inside(t)) cooled = compile_problem(*compiled.model, seed_problem);
-        } catch (const std::exception& error) {
+        } catch (const std::exception& error) { /* driver boundary: cooled seed estimate */
             if (stages) retain_density_failure(stages->first_numerical_failure, error, "cooled seed");
         }
         if (seed.has_state() || cooled) {
@@ -1432,7 +1432,7 @@ std::vector<double> boundary_start(const CompiledSystem& compiled, bool speciate
             if (!corrected && start->vapor_density > 0.0 && branch == DensityBranch::Vapor) try {  // the phi^V estimate's root continues
                 root = solve_density(*compiled.model, t, p, composition, branch, start->vapor_density);
             } catch (const DensityStructureError&) { throw;
-            } catch (const std::exception& error) { if (stages) retain_density_failure(stages->first_numerical_failure, error, "boundary anchor"); root = unanchored(); }
+            } catch (const std::exception& error) { /* driver boundary: density anchor retry */ if (stages) retain_density_failure(stages->first_numerical_failure, error, "boundary anchor"); root = unanchored(); }
             else root = unanchored();
         } catch (const std::runtime_error& error) {
             std::optional<core::Convergence> local_first;
@@ -1608,7 +1608,7 @@ BranchCheck density_branches_at(
                 root = solve_density(model, prepared.temperature, prepared.pressure, x, branch, anchor);
             }
             if (limits) limits->check();
-        } catch (const std::exception& error) {
+        } catch (const std::exception& error) { /* driver boundary: anchored density admission */
             outcome.message = "phase " + spec.name + " has no locally unique anchored root: " + error.what();
             return outcome;
         }
@@ -1671,7 +1671,7 @@ BranchCheck check_density_branches(
             complete = roots[0].branch == DensityBranch::Liquid && roots[1].branch == DensityBranch::Vapor
                 && roots[0].stable_root_count.value_or(0) >= 2 && roots[1].stable_root_count.value_or(0) >= 2
                 && roots[0].molar_density > roots[1].molar_density && roots[1].molar_density > 0.0;
-        } catch (const std::exception&) {
+        } catch (const std::exception&) { /* driver boundary: ordinary branch admission retries the shared density scan */
             // Ordinary admission owns the phase and first cause of any failed shared search.
         }
         if (complete) {
@@ -1989,12 +1989,12 @@ std::optional<BubbleBranchSample> correct_branch_density(
                 f = std::move(rows);
                 return NewtonTrial::Accepted;
             } catch (const std::bad_alloc&) { throw; }
-            catch (const std::exception&) { return NewtonTrial::Refused; }
+            catch (const std::exception&) { /* driver boundary: local branch-end witness correction */ return NewtonTrial::Refused; }
         };
         if (damped_newton_step(at.point, direction, norm, trial) != NewtonTrial::Accepted) return {};
     }
 } catch (const std::bad_alloc&) { throw; }
-catch (const std::exception&) { return {}; }
+catch (const std::exception&) { /* driver boundary: local branch-end witness availability */ return {}; }
 
 std::optional<BubbleBranchEnd> classify_branch_end(
     const CompiledSystem& source, const CompiledSystem& target, const EquilibriumResult& seed,
@@ -2100,7 +2100,7 @@ EquilibriumResult solve_from_feed_increment(const CompiledSystem& target, const 
         core::CalculationWork work(true, &limit);
         const auto vapor = source.problem.phases.front().kind == PhaseKind::Vapor ? 0 : 1;
         try { result.branch_end = classify_branch_end(source, target, seed, component, vapor, scope); }
-        catch (const std::bad_alloc&) { throw; } catch (const std::exception&) {}
+        catch (const std::bad_alloc&) { throw; } catch (const std::exception&) { /* driver boundary: optional branch-end witness */}
         if (work.units() > limit.units) core::CalculationWork::stop_at("branch-end return");
         if (limit.boundary) result.branch_end.reset();
         if (const auto& end = result.branch_end) {
@@ -2157,7 +2157,7 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, const Driver
                 std::optional<CompiledSystem> compiled;
                 try { compiled.emplace(compile_problem(model, source)); }
                 catch (const std::bad_alloc&) { throw; }
-                catch (const std::exception& error) {  // a source that does not compile is skipped like one that fails
+                catch (const std::exception& error) { /* driver boundary: optional saturation source compilation */
                     ++observations.stage;
                     retain_density_failure(observations.first_numerical_failure, error, "saturation source");
                     refused.message = error.what();
@@ -2444,6 +2444,7 @@ SaturationSearch search_loading(const HelmholtzModel& model, EquilibriumProblem 
             catch (const std::bad_alloc&) { throw; }
             catch (const BudgetExhausted&) { throw; }
             catch (const std::exception& error) {
+                rethrow_driver_defect(error);
                 if (!loading_cap || !start) throw;
                 core::retain_failure(out.first_numerical_failure, error, "loading continuation");
                 return error.what();
