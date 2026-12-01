@@ -143,8 +143,7 @@ std::string local_phase_instability(const CompiledSystem& compiled, const PhaseP
         const auto& x = prepared.composition[phase];
         HelmholtzSpectrum spectrum;
         try { spectrum = helmholtz_spectrum(prepared.derivative[phase], x, support); }
-        catch (const std::bad_alloc&) { throw; }
-        catch (const std::exception& error) { return "phase " + phases[phase].name + " spectrum unavailable: " + error.what(); }
+        catch (const std::exception& error) { rethrow_driver_defect(error); return "phase " + phases[phase].name + " spectrum unavailable: " + error.what(); }
         const double lowest = spectrum.values(0), band = spectrum.band;
         if (lowest < -band) { disposition = Candidate::Unstable; return "local phase instability: phase " + phases[phase].name + " has lowest eigenvalue " + core::optional_number(lowest)
             + " below the rounding band -" + core::optional_number(band); }
@@ -1215,8 +1214,7 @@ EquilibriumResult publish_candidate(const CompiledSystem& compiled, const PhaseP
             change = std::isinf(step) ? INFINITY : moved == full ? 0.0 : NAN;
             if (std::isnan(change)) try {
                 change = std::abs(curvature.equilibrated - certify(compiled.prepare(moved), moved, nullptr, &curvature.d).equilibrated);
-            } catch (const std::bad_alloc&) { throw; }
-            catch (const std::exception& error) { refused = std::string("; corrected point refused: ") + error.what(); }
+            } catch (const std::exception& error) { rethrow_driver_defect(error); refused = std::string("; corrected point refused: ") + error.what(); }
             if (std::isnan(change)) change = INFINITY;
         }
         scope.probe("reduced_hessian_correction", {change, estimate, step, std::isnan(change) ? 0.0 : 1.0});
@@ -1581,7 +1579,8 @@ static bool polish_correction(const CompiledSystem& compiled, std::vector<Base>&
                     ++polish_evaluations;
                     if (expired()) { stop("elapsed budget"); return NewtonTrial::Interrupted; }
                     rows_after = compiled.evaluate_at(at_candidate).values;
-                } catch (const std::bad_alloc&) { throw; } catch (const std::exception& error) {
+                } catch (const std::exception& error) {
+                    rethrow_driver_defect(error);
                     core::retain_failure(result.first_numerical_failure, error, "polish trial");
                     if (detailed) report_trial(NAN, NAN, false, error.what());
                     return NewtonTrial::Refused;
@@ -1724,7 +1723,8 @@ EquilibriumResult refine_selected_endpoint(const CompiledSystem& compiled, Equil
                 if (!accepted) refined.message = admission.accepted ? "returned-point error target not met" : admission.message;
             }
         } else if (refined.message.empty()) refined.message = limits && limits->expired() ? "work budget exhausted" : "wide correction refused";
-    } catch (const std::bad_alloc&) { throw; } catch (const std::exception& failure) {
+    } catch (const std::exception& failure) {
+        rethrow_driver_defect(failure);
         accepted = false; refined.message = failure.what();
         core::retain_failure(refined.first_numerical_failure, failure, "mixture refinement");
     }
@@ -1788,8 +1788,8 @@ static EquilibriumResult run_driver_once(
     if (limits) ++limits->attempts;
     if (declared.problem.spinodal) {
         try { spinodal_search(declared, limits); }
-        catch (const std::bad_alloc&) { throw; }
         catch (const std::exception& error) {
+            rethrow_driver_defect(error);
             result = spinodal_search_failure(declared, std::move(result), error.what());
             scope.finish(result.convergence); return result;
         }
@@ -1821,6 +1821,7 @@ static EquilibriumResult run_driver_once(
     }
     nlp->publish_observations(result);
     capture_driver(*nlp, result, record, observations);
+    nlp->rethrow_callback_defects();
     if (nlp->step_rule_error()) throw PhaseAmountStepError(*nlp->step_rule_error());
     const Ipopt::SolverReturn status = newton ? Ipopt::SUCCESS : nlp->status();
     // ALG-TERMINATION: a failed initialization (status stays UNASSIGNED) or fatal return leaves no candidate.
@@ -1913,7 +1914,7 @@ static EquilibriumResult run_driver_once(
             core::retain_failure(result.first_numerical_failure, branch.message, "trial branch");
         } catch (const core::ConvergenceFailure& error) {
             result.convergence = error.record; core::retain_failure(result.first_numerical_failure, error, "trial branch");
-        } catch (const std::exception& error) { core::retain_failure(result.first_numerical_failure, error, "trial branch"); }
+        } catch (const std::exception& error) { rethrow_driver_defect(error); core::retain_failure(result.first_numerical_failure, error, "trial branch"); }
         if (expired()) return false;
         scope.probe("trial_branch_cause", {static_cast<double>(result.convergence.stop)}, 0, result.first_numerical_failure ? result.first_numerical_failure->cause.c_str() : "");
         return false;
@@ -2132,7 +2133,8 @@ static EquilibriumResult run_driver_once(
         result.retry = retry_after(result.attempt, declared.has_reaction, non_error, fatal, status, result.topology_event, result.convergence.stop, result.candidate);
     } else if (!newton && nominated.empty() && result.requested_tolerance_met.value_or(false)) result.optimizer_state = nlp->optimizer_state();
     return association_result(std::move(result), observations);
-    } catch (const std::bad_alloc&) { throw; } catch (const std::exception& error) {
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
         auto& observed = publishing ? record : result;
         observations.merge(observed.rank_records);
         core::retain_failure(observed.first_numerical_failure, error, publishing ? "equilibrium publication" : "equilibrium preparation");
@@ -2185,6 +2187,7 @@ EquilibriumResult recover_physical_amounts(
         }
         if (!cause && limits && limits->expired()) cause = "elapsed work budget exhausted";
     } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
         core::retain_failure(retried.first_numerical_failure, error, "physical amount retry");
         cause = error.what();
     }
@@ -2272,8 +2275,8 @@ BranchCheck admit_null_mode(const CompiledSystem& compiled, EquilibriumResult& r
         const auto* carried = result.spinodal ? &result.spinodal->search : nullptr;
         try {
             attempted = spinodal_search(compiled, nullptr, result.molar_densities[0], carried, &attempted);
-        } catch (const std::bad_alloc&) { throw; }
-        catch (const std::exception& error) {
+        } catch (const std::exception& error) {
+            rethrow_driver_defect(error);
             if (!carried && compiled.spinodal_diagnostics()) attempted = *compiled.spinodal_diagnostics();
             result.spinodal.emplace();
             result.spinodal->search = std::move(attempted);
@@ -2321,7 +2324,7 @@ std::optional<std::vector<double>> speciated_start(const CompiledSystem& compile
         const auto solved = try_solve_compiled(compile_problem(*compiled.model, present), std::nullopt, nullptr, limits);
         if (solved.failure) {
             stages.observe(solved);
-            with_failure(solved, [&](const std::exception& error) { core::retain_failure(stages.first_numerical_failure, error, "speciated start"); });
+            with_failure(solved.failure, [&](const std::exception& error) { core::retain_failure(stages.first_numerical_failure, error, "speciated start"); });
             return std::nullopt;
         }
         stages.add(solved);
@@ -2339,6 +2342,7 @@ std::optional<std::vector<double>> speciated_start(const CompiledSystem& compile
         }
         return boundary_start(seeded, true, limits, &stages, {}, correct_dense);
     } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
         core::retain_failure(stages.first_numerical_failure, error, "speciated start");
         return std::nullopt;
     }
@@ -2412,8 +2416,8 @@ std::optional<std::vector<double>> zero_pinned_liquid_start(
         scope.probe("reacting_dew_start", {p, solved.molar_densities.front(), root.molar_density,
             static_cast<double>(solved.iterations)});
         return point;
-    } catch (const std::bad_alloc&) { throw; }
-    catch (const std::exception& error) {
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
         core::retain_failure(stages.first_numerical_failure, error, "reacting dew start");
         scope.probe("reacting_dew_start", {}, 0, error.what());
         return std::nullopt;
@@ -2597,7 +2601,8 @@ EquilibriumResult newton_attempt(const CompiledSystem& compiled, const std::vect
         scope.probe("newton_fast_path_outcome", {static_cast<double>(fast.evaluations)}, 0,
             accepted ? "accepted" : fast.success ? "admission" : fast.message.c_str());
         if (accepted) { if (attempt) *attempt = std::move(coordinates); return fast; }
-    } catch (const std::bad_alloc&) { throw; } catch (const std::exception& error) {
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
         core::retain_failure(fast.first_numerical_failure, error, "Newton attempt");
         scope.probe("newton_fast_path_outcome", {static_cast<double>(fast.evaluations)}, 0, error.what());
     }
@@ -2642,8 +2647,10 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
     if (declared.problem.spinodal && start && start->has_state() && start->spinodal) {
         SpinodalSearch scan;
         try { selected_crossing = spinodal_corrector(declared, limits, start->molar_densities[0], &start->spinodal->search, scan); }
-        catch (const std::bad_alloc&) { throw; }
-        catch (const std::exception& error) { return spinodal_search_failure(declared, structural, error.what(), &scan); }
+        catch (const std::exception& error) {
+            rethrow_driver_defect(error);
+            return spinodal_search_failure(declared, structural, error.what(), &scan);
+        }
     }
     const auto& compiled = selected_crossing ? *selected_crossing : declared;
     const auto& model = *compiled.model;
@@ -2676,8 +2683,8 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
         try {
             branches = compiled.mode_count ? admit_null_mode(compiled, candidate)
                 : check_density_branches(compiled, candidate, {}, true, trace, limits);
-        } catch (const std::bad_alloc&) { throw; }
-        catch (const std::exception& error) {
+        } catch (const std::exception& error) {
+            rethrow_driver_defect(error);
             branches.message = std::string("density branch admission failed: ") + error.what();
         }
         if (!branches.accepted) {
@@ -2697,8 +2704,8 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
             initial = std::move(*liquid_start);
         } else {
             try { initial = use_start && !prescribed ? compiled.generic_point() : boundary_start(cold ? *cold : compiled, !copied, limits, &stages); }
-            catch (const std::bad_alloc&) { throw; }
             catch (const std::exception& error) {
+                rethrow_driver_defect(error);
                 core::retain_failure(stages.first_numerical_failure, error, "solve initialization");
                 if (compiled.problem.spinodal && compiled.spinodal_diagnostics()) {
                     result = spinodal_search_failure(compiled, structural, error.what());
@@ -2896,14 +2903,15 @@ static EquilibriumResult recover_critical(const CompiledSystem& compiled, Equili
             declaration.critical->density_guess_mol_per_m3 = rho;
             const auto cell = compile_problem(*compiled.model, declaration);
             result = try_solve_compiled(cell, {}, &scope, &work);
-            if (result.failure) with_failure(result, [&](const std::exception& error) {
+            if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
                 core::retain_failure(result.first_numerical_failure, error, "critical start");
                 result.message = std::string("; critical start: ") + error.what(); });
             if (result.success && work.spend(work.evaluations, work.evaluation_cap) && !work.expired()) {
                 result.numerical_estimates = equilibrium_numerical_estimates(cell, result);
                 work.check();
             }
-        } catch (const std::bad_alloc&) { throw; } catch (const std::exception& error) {
+        } catch (const std::exception& error) {
+            rethrow_driver_defect(error);
             core::retain_failure(result.first_numerical_failure, error, "critical start");
             result.message += std::string("; critical start: ") + error.what();
         }
@@ -2962,7 +2970,8 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
         && compiled.n_feed.size() == 1 && !std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE");
     auto result = [&] {
         try { return continue_compiled(compiled, start, scope, limits, std::move(warm), recover, structural, {}, std::nullopt, {}, select_endpoint, reporting); }
-        catch (const std::bad_alloc&) { throw; } catch (const std::exception& error) {
+        catch (const std::exception& error) {
+            rethrow_driver_defect(error);
             auto failed = structural;
             failed.message = error.what();
             failed.failure = std::current_exception();
@@ -2970,7 +2979,7 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
         }
     }();
     if (pure_recovery || (automatic_recovery && compiled.has_reaction && result.retry == Retry::Source)) {
-        if (result.failure) with_failure(result, [&](const std::exception& error) {
+        if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
             core::retain_failure(result.first_numerical_failure, error, "saturation initialization");
             if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) result.terminal_numerical_failure = failure->record;
             refuse(result);
@@ -2978,7 +2987,7 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
         });
         return recover_from_source(compiled, std::move(result));
     }
-    if (critical && result.failure) with_failure(result, [&](const std::exception& error) {
+    if (critical && result.failure) with_failure(result.failure, [&](const std::exception& error) {
         core::retain_failure(result.first_numerical_failure, error, "critical initialization"); });
     return critical && !result.success ? recover_critical(compiled, std::move(result), scope) : result;
 }
@@ -3038,7 +3047,7 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model,
             try {
                 auto initial = seed.coordinates;
                 const auto offsets = compiled.phase_offsets();
-                const auto check = [](bool ok, const std::string& text) { if (!ok) throw std::invalid_argument(text); };
+                const auto check = [](bool ok, const std::string& text) { if (!ok) throw std::domain_error(text); };
                 const auto field = [](const std::string& text) { return "invalid declared seed: " + text; };
                 check((initial.empty() && !seed.previous) || (seed.compositions.empty() && seed.packing_fractions.empty()
                     && seed.amounts.empty() && !seed.temperature && !seed.pressure && !(seed.previous && !initial.empty())),
@@ -3078,7 +3087,7 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model,
                               "packing for phase " + phase.name + " is outside the admitted range");
                         if (!seed.amounts.empty() && (!std::isfinite(seed.amounts[p]) || seed.amounts[p] < 0.0
                             || (phase.is_pinned() && seed.amounts[p] != compiled.phase_amount(phase))))
-                            throw std::invalid_argument("amount for phase " + phase.name + " is nonfinite, negative or conflicts with its pin");
+                            throw std::domain_error("amount for phase " + phase.name + " is nonfinite, negative or conflicts with its pin");
                         complete = complete && composed(p) && packed(p);
                         uncomposed = uncomposed && !composed(p);
                     }
@@ -3135,6 +3144,7 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model,
                             if (work.expired()) reject_elapsed(result, scope); else refuse(result);
                         }
                     } catch (const std::exception& error) {
+                        rethrow_driver_defect(error);
                         const bool budget = dynamic_cast<const BudgetExhausted*>(&error);
                         result.message = std::string(budget ? "elapsed work budget exhausted in admission" : error.what()) + "; driver: " + result.message;
                         if (budget) reject_elapsed(result, scope); else refuse(result);
@@ -3147,6 +3157,7 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model,
                     else if (!first_published) first_published = i;
                 }
             } catch (const std::exception& error) {
+                rethrow_driver_defect(error);
                 const bool budget = dynamic_cast<const BudgetExhausted*>(&error);
                 out.causes[i] = std::string(audit ? "driver/post-driver: " : "initialization: ") + error.what();
                 if (budget) out.causes[i] += "; elapsed deadline exhausted";

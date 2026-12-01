@@ -14,6 +14,8 @@
 
 namespace epcsaft::equilibrium {
 
+CompiledSystem compile_reaction_relaxed_split(const HelmholtzModel&, const EquilibriumProblem&);
+
 using core::exact_zero_dot;
 bool same_problem_state(const EquilibriumProblem&, const EquilibriumProblem&);
 bool same_solved_problem(const EquilibriumProblem&, const EquilibriumProblem&);

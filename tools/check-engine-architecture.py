@@ -467,6 +467,90 @@ def rule_no_hand_named_residual_stop() -> list[str]:
     return bad
 
 
+DRIVER_HANDLER = re.compile(
+    r"\bcatch\s*\(\s*(?:(?:const\s+std::exception|std::exception(?:\s+const)?)\s*&?\s*(\w*)|\.\.\.)\s*\)\s*\{"
+)
+CPP_COMMENT_OR_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'""", re.S)
+
+
+def handler_rethrows(body: str) -> bool:
+    if re.search(r"\b(?:return|goto)\b", body):
+        return False
+    tail = re.search(r"(?:^|[;}])\s*throw\s*;\s*$", body)
+    if not tail:
+        return False
+
+    # Match C++ delimiters before identifying loop and switch bodies. A transfer
+    # within one of these bodies can still reach the final rethrow.
+    openings = []
+    closed = {}
+    for token in re.finditer(r"[(){}]", body):
+        if token[0] in "({":
+            openings.append(token.start())
+        elif openings:
+            closed[openings.pop()] = token.start()
+    def statement_end(start: int) -> int:
+        start += re.match(r"\s*", body[start:]).end()
+        if body[start:start + 1] == "{":
+            return closed[start] + 1
+        control = re.match(r"(if|for|while|switch)(?:\s+constexpr)?\s*\(", body[start:])
+        if control:
+            end = statement_end(closed[start + control.end() - 1] + 1)
+            alternative = re.match(r"\s*else\b", body[end:]) if control[1] == "if" else None
+            return statement_end(end + alternative.end()) if alternative else end
+        if repeat := re.match(r"do\b", body[start:]):
+            start = statement_end(start + repeat.end())
+        while start < len(body) and body[start] != ";":
+            start = closed.get(start, start) + 1
+        return min(start + 1, len(body))
+
+    transfers = []
+    for control in re.finditer(r"\b(?:(for|while|switch)\s*\(|(do)\b)", body):
+        kind = control[1] or control[2]
+        start = control.end() if kind == "do" else closed[control.end() - 1] + 1
+        transfers.append((start, statement_end(start), kind))
+    return all(
+        any(start <= jump.start() < end and (jump[0] == "break" or kind != "switch")
+            for start, end, kind in transfers)
+        for jump in re.finditer(r"\b(?:break|continue)\b", body)
+    )
+
+
+def rule_driver_defects_propagate() -> list[str]:
+    files = ("gibbs_minimizer.cpp", "one_component_two_density.cpp", "phase_boundary.cpp", "phase_stability.cpp")
+    findings = []
+    for file in files:
+        path = NATIVE / "equilibrium" / file
+        source = path.read_text()
+        # Keep line numbers and ignore braces or handler syntax in comments and literals.
+        code = CPP_COMMENT_OR_LITERAL.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), source)
+        if file == "gibbs_minimizer.cpp" and not re.search(
+            r"(?m)^[ \t]*nlp->publish_observations\s*\(\s*result\s*\)\s*;\s*"
+            r"capture_driver\s*\([^;{}]*\)\s*;\s*"
+            r"nlp->rethrow_callback_defects\s*\(\s*\)\s*;", code,
+        ):
+            findings.append(f"{path.relative_to(ROOT)}: Ipopt return must dispatch rethrow_callback_defects")
+        for handler in DRIVER_HANDLER.finditer(code):
+            start = handler.end()
+            name = handler[1]
+            calls = r"(?:\s*(?!(?:return|co_return|throw)\b)[\w.>:-]+\([^;{}]*\)\s*;)*"
+            if name and re.match(rf"{calls}\s*rethrow_driver_defect\(\s*{name}\s*\)\s*;", code[start:]):
+                continue
+            if file == "gibbs_minimizer.cpp" and re.match(r"\s*retain_callback_failure\(", code[start:]):
+                continue
+            depth = 1
+            for brace in re.finditer(r"[{}]", code[start:]):
+                depth += 1 if brace[0] == "{" else -1
+                if depth == 0:
+                    break
+            body = code[start:start + brace.start()]
+            if handler_rethrows(body):
+                continue
+            line = code.count("\n", 0, handler.start()) + 1
+            findings.append(f"{path.relative_to(ROOT)}:{line}: generic driver handler must call rethrow_driver_defect")
+    return findings
+
+
 def rule_exact_hessian_callback() -> list[str]:
     """The flash driver must expose the exact Lagrangian Hessian to Ipopt."""
     path = NATIVE / "equilibrium" / "gibbs_minimizer.cpp"
@@ -568,6 +652,7 @@ def main() -> int:
         ("surface has no physical defaults", rule_surface_defaults()),
         ("bound functions open a Scope", rule_bound_functions_open_a_scope()),
         ("no hand-named residual stops", rule_no_hand_named_residual_stop()),
+        ("driver defects propagate through fallback", rule_driver_defects_propagate()),
         ("exact Hessian callback", rule_exact_hessian_callback()),
     ]
     if arguments.linked:

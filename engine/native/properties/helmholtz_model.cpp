@@ -1149,8 +1149,8 @@ void HelmholtzModel::validate_point(
     double volume,
     const std::vector<double>& amounts
 ) const {
-    require(std::isfinite(temperature) && temperature > 0.0, "temperature");
-    require(std::isfinite(volume) && volume > 0.0, "volume");
+    if (!(std::isfinite(temperature) && temperature > 0.0)) throw core::FluidDomainError("invalid temperature");
+    if (!(std::isfinite(volume) && volume > 0.0)) throw core::FluidDomainError("invalid volume");
     require(amounts.size() == parameters_.component_count(), "amounts size");
     require(all_finite(amounts), "amounts");
     require(std::all_of(amounts.begin(), amounts.end(), [](double value) {
@@ -1164,7 +1164,7 @@ void HelmholtzModel::validate_point(
         double solvent = 0.0;
         for (std::size_t i = 0; i < amounts.size(); ++i)
             if (parameters_.permittivity_solvent[i]) solvent += amounts[i];
-        require(solvent > 0.0, "permittivity has no solvent denominator");
+        if (!(solvent > 0.0)) throw core::FluidDomainError("invalid permittivity has no solvent denominator");
     }
 }
 
