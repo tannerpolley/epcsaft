@@ -3518,6 +3518,7 @@ State HelmholtzModel::state_at_pressure(
     result.requested_density_branch = branch;
     result.stable_root_count = root.stable_root_count;
     result.negative_slope_density = root.negative_slope_density;
+    result.last_negative_slope_density = root.last_negative_slope_density;
     scope.finish(root.convergence);
     return result;
 }

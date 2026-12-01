@@ -53,10 +53,33 @@ struct PressurePoint final {
     double pressure;
     double slope;
     double gradient_floor;
+    double curvature = NAN;
 };
+
+struct Sample final {
+    double density;
+    PressurePoint point;
+    std::vector<double> sites;  // volume coefficients for a neighbour's site-solve start
+    bool normal_conversion;
+};
+
+Sample curvature_sample(double density, double temperature, double pressure, const Taylor<3>& energy,
+                        double floor, std::vector<double> sites = {}, bool check_normal = false) {
+    const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature, scale = density * rt, squared = density * density;
+    const double calculated = rt * (density - energy.c[1]), avv = 2.0 * energy.c[2], avvv = 6.0 * energy.c[3];
+    const double fourth = squared * squared, cubed = squared * density, u = avv / squared, one_plus_u = 1.0 + u;
+    const double v = avvv / fourth, twice_avv = 2.0 * avv, w = twice_avv / cubed, v_plus_w = v + w;
+    const double slope = rt * one_plus_u, curvature = -rt * v_plus_w;
+    const std::array conversion{temperature, density, rt, energy.c[2], energy.c[3], avv, avvv, squared, fourth, cubed,
+                                u, one_plus_u, v, twice_avv, w, v_plus_w, slope, curvature};
+    return {density, {calculated / scale - pressure / scale, calculated, slope, floor, curvature}, std::move(sites),
+            check_normal && std::all_of(conversion.begin(), conversion.end(), [](double value) { return std::isnormal(value); })};
+}
 
 // Request-local state exists only after a resolved sampled contradiction.
 struct ScanPoint final { double density; PressurePoint point; bool linked; };
+// ±1 are crossings, ±2 are slope transitions, and 0 is a flat stationary point.
+struct ScanEvent final { double lower, upper; int sign; };
 struct DensityPartition final {
     static constexpr auto cap = policy::DENSITY_BRACKET_INTERVALS.value * policy::DENSITY_MAX_ITERATIONS.value;
     double lower, upper;
@@ -405,6 +428,15 @@ PressurePoint at_density(const PressureSeries<>& series, double temperature, dou
         if (partition->evaluations == DensityPartition::cap)
             throw std::runtime_error("enumeration evaluation cap exhausted");
         ++partition->evaluations;
+        ++evaluations;
+        double floor = 0.0;
+        const auto energy = series.residual<3>(density, floor);
+        const auto point = curvature_sample(density, temperature, pressure, energy, floor).point;
+        if (!all_finite(energy.c) || !std::isfinite(point.residual) || !std::isfinite(point.slope)
+            || !std::isfinite(point.curvature) || !std::isfinite(floor))
+            throw std::runtime_error("nonfinite enumeration sample");
+        partition->samples.emplace(density, point);
+        return point;
     }
     ++evaluations;
     const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature;
@@ -417,10 +449,6 @@ PressurePoint at_density(const PressureSeries<>& series, double temperature, dou
         const double calculated = rt * (density - energy.c[1]);
         const PressurePoint point{calculated / scale - pressure / scale, calculated,
                 rt * (1.0 + 2.0 * energy.c[2] / (density * density)), floor};
-        if (partition && partition->active) {
-            if (!std::isfinite(point.residual) || !std::isfinite(point.slope)) throw std::runtime_error("nonfinite enumeration sample");
-            partition->samples.emplace(density, point);
-        }
         return point;
     }
     const auto derivatives = series.model().evaluate(temperature, 1.0 / density, composition, order);
@@ -452,6 +480,7 @@ DensityRoot refine(
 ) {
     const auto maximum = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
     const double tolerance = model.solver_options().value(policy::density);
+    const double original_lower = lower, original_upper = upper;
     const bool from_lower = std::abs(low.pressure - pressure) < std::abs(high.pressure - pressure);
     double density = from_lower ? lower : upper;
     PressurePoint point = from_lower ? low : high;
@@ -472,6 +501,38 @@ DensityRoot refine(
         }
         if (!(candidate > lower && candidate < upper) || !std::isfinite(candidate)) {
             candidate = policy::DENSITY_BISECTION_FRACTION.value * (lower + upper);
+        }
+        if (model.partition && !(candidate > lower && candidate < upper)) {
+            // At adjacent densities the sign can fluctuate at pressure working precision.
+            // Rebracket within the existing closure radius and original regular interval.
+            bool closed = false;
+            for (const bool left : {true, false}) {
+                const double edge = left ? lower : upper;
+                double neighbour = edge, other = left ? upper : lower;
+                for (; iterations < maximum; ++iterations) {
+                    const double next = std::nextafter(neighbour, left ? original_lower : original_upper);
+                    if (next == neighbour || !(std::abs(next - edge) * std::abs(derivative) <= tolerance)) break;
+                    neighbour = next;
+                    const auto trial = at_density(model, temperature, pressure, composition, neighbour,
+                                                  evaluations, DerivativeOrder::PressureSlope);
+                    history.push(std::abs(trial.residual));
+                    if (left ? trial.residual > 0.0 : trial.residual < 0.0) {
+                        other = neighbour;
+                        continue;
+                    }
+                    const double trial_derivative = residual_derivative(trial, neighbour, pressure, temperature);
+                    if (trial.slope <= 0.0 || !bracket_closed(trial, trial_derivative, std::abs(other - neighbour), tolerance)) continue;
+                    lower = std::min(neighbour, other);
+                    upper = std::max(neighbour, other);
+                    point = trial;
+                    density = neighbour;
+                    closed = true;
+                    break;
+                }
+                if (closed) break;
+            }
+            if (!closed) iterations = maximum;
+            break;
         }
         parent_scope.probe(
             "density_newton_step", {density, point.residual, derivative, candidate},
@@ -527,13 +588,17 @@ void scan_cell(
     const PressureSeries<>& model, double temperature, double pressure,
     const std::vector<double>& composition, double lower, PressurePoint low,
     double upper, PressurePoint high, core::Scope& scope, std::size_t& evaluations,
-    std::vector<DensityRoot>& roots, std::vector<std::pair<std::size_t, int>>* pattern = nullptr, std::size_t owner = 0
+    std::vector<DensityRoot>& roots, std::vector<ScanEvent>* pattern = nullptr
 ) {
     std::size_t crossing_position = pattern ? pattern->size() : 0;
+    const auto downcrossing = [&](double from, const PressurePoint& left, double to, const PressurePoint& right) {
+        pattern->push_back({from, to, -1});
+        scope.probe("density_crossing", {from, to, left.residual, right.residual, -1.0});
+    };
     if (low.slope <= 0.0 && high.slope <= 0.0) {
         if (pattern && low.residual < 0.0 && high.residual > 0.0)
             throw std::runtime_error("enumeration negative-slope cell hides an upward crossing");
-        if (pattern && low.residual > 0.0 && high.residual < 0.0) pattern->emplace_back(owner, -1);
+        if (pattern && low.residual > 0.0 && high.residual < 0.0) downcrossing(lower, low, upper, high);
         if (pattern || !(low.residual < 0.0 && high.residual > 0.0)) return;
         for (std::size_t i = 0;; ++i) {
             const double density = lower + policy::DENSITY_BISECTION_FRACTION.value * (upper - lower);
@@ -584,20 +649,21 @@ void scan_cell(
         if (std::abs(point.residual) <= model.solver_options().value(policy::density))
             throw std::runtime_error("density branch unresolved at spinodal pressure within residual tolerance");
         if (pattern && low.slope != 0.0 && high.slope != 0.0) {
-            if (!stable_left && low.residual > 0.0 && point.residual < 0.0) pattern->emplace_back(owner, -1);
-            pattern->emplace_back(owner, stable_left ? -2 : 2);
-            if (stable_left && point.residual > 0.0 && high.residual < 0.0) pattern->emplace_back(owner, -1);
+            if (!stable_left && low.residual > 0.0 && point.residual < 0.0) downcrossing(lower, low, density, point);
+            pattern->push_back({lower, upper, stable_left ? -2 : 2});
+            if (stable_left && point.residual > 0.0 && high.residual < 0.0) downcrossing(density, point, upper, high);
             if (!stable_left) crossing_position = pattern->size();
         }
         if (stable_left) { upper = density; high = point; }
         else { lower = density; low = point; }
     }
-    if (pattern && low.residual > 0.0 && high.residual < 0.0) pattern->emplace_back(owner, -1);
+    if (pattern && low.residual > 0.0 && high.residual < 0.0)
+        throw std::runtime_error("enumeration positive-slope cell hides a downward crossing");
     if (low.residual < 0.0 && high.residual > 0.0) {
-        if (pattern) pattern->insert(pattern->begin() + static_cast<std::ptrdiff_t>(crossing_position), {owner, 1});
+        if (pattern) pattern->insert(pattern->begin() + static_cast<std::ptrdiff_t>(crossing_position), {lower, upper, 1});
         scope.probe("density_bracket", {lower, upper, low.residual, high.residual});
-        roots.push_back(refine(model, temperature, pressure, composition, lower, low,
-            upper, high, scope, evaluations));
+        if (!pattern) roots.push_back(refine(model, temperature, pressure, composition, lower, low,
+                                             upper, high, scope, evaluations));
     }
 }
 
@@ -659,26 +725,30 @@ void search_slope(
 std::vector<DensityRoot> partition_roots(
     const PressureSeries<>& model, double temperature, double pressure, const std::vector<double>& composition,
     const std::vector<ScanPoint>& points, core::Scope& scope, std::size_t& evaluations,
-    std::vector<std::pair<std::size_t, int>>* events = nullptr
+    std::vector<ScanEvent>* events = nullptr
 ) {
     std::vector<DensityRoot> roots;
     for (std::size_t i = 0; i < points.size(); ++i) {
         const auto& node = points[i];
         if (i != 0 && points[i].linked) {
+            if (events) {
+                model.partition->lower = points[i - 1].density;
+                model.partition->upper = node.density;
+            }
             scan_cell(model, temperature, pressure, composition, points[i - 1].density,
                       points[i - 1].point, points[i].density, points[i].point, scope, evaluations,
-                      roots, events, 2 * i - 1);
+                      roots, events);
         }
-        if (events && node.point.residual == 0.0) events->emplace_back(2 * i, node.point.slope > 0.0 ? 1 : -1);
+        if (events && node.point.residual == 0.0) events->push_back({node.density, node.density, node.point.slope > 0.0 ? 1 : -1});
         if (events && node.point.slope == 0.0) {
             if (std::abs(node.point.residual) <= model.solver_options().value(policy::density))
                 throw std::runtime_error("enumeration target unresolved at an exact spinodal");
-            events->emplace_back(2 * i, 4);
+            events->push_back({node.density, node.density,
+                2 * ((node.point.curvature > 0.0) - (node.point.curvature < 0.0))});
         }
-        if (node.point.residual == 0.0 && node.point.slope > 0.0)
+        if (!events && node.point.residual == 0.0 && node.point.slope > 0.0)
             roots.push_back(refine(model, temperature, pressure, composition, node.density,
                 node.point, node.density, node.point, scope, evaluations));
-
     }
     const auto witness = std::find_if(points.begin(), points.end(), [](const auto& node) {
         return std::isfinite(node.point.slope) && node.point.slope < 0.0;
@@ -688,6 +758,100 @@ std::vector<DensityRoot> partition_roots(
     return roots;
 }
 
+std::vector<DensityRoot> enumerate_roots(
+    const PressureSeries<>& model, double temperature, double pressure,
+    const std::vector<double>& composition, double lower, double upper,
+    std::size_t intervals, core::Scope& scope, std::size_t& evaluations
+) {
+    auto& part = *model.partition;
+    part.active = true;
+    const auto evaluate = [&](double rho) {
+        return ScanPoint{rho, at_density(model, temperature, pressure, composition, rho,
+                                        evaluations, DerivativeOrder::PressureSlope), true};
+    };
+    auto nodes = properties::log_nodes(std::log(lower), std::log(upper), intervals);
+    nodes.front() = lower;
+    nodes.back() = upper;
+    // Linear cells give the dense end the same coverage as the rest of the liquid region.
+    for (std::size_t i = 1; i < intervals; ++i)
+        nodes.push_back(lower + (upper - lower) * (static_cast<double>(i) / intervals));
+    for (const auto& [rho, point] : part.samples) nodes.push_back(rho);
+    std::optional<std::vector<ScanEvent>> previous;
+    for (;;) {
+        std::sort(nodes.begin(), nodes.end());
+        nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
+        part.intervals = nodes.size() - 1;
+        std::vector<ScanPoint> points;
+        points.reserve(nodes.size());
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            part.lower = nodes[i == 0 ? 0 : i - 1];
+            part.upper = nodes[i == 0 ? 1 : i];
+            points.push_back(evaluate(nodes[i]));
+        }
+        // Exact curvature brackets extrema of the pressure slope, including a negative
+        // minimum hidden between two positive slopes. Keep both ends of each bracket.
+        for (std::size_t i = points.size() - 1; i > 0; --i) {
+            auto left = points[i - 1], right = points[i];
+            if (left.point.curvature == 0.0 || right.point.curvature == 0.0
+                || std::signbit(left.point.curvature) == std::signbit(right.point.curvature)) continue;
+            while (std::nextafter(left.density, right.density) < right.density) {
+                part.lower = left.density;
+                part.upper = right.density;
+                const auto mid = evaluate(left.density + 0.5 * (right.density - left.density));
+                if (mid.point.curvature == 0.0) {
+                    left = right = mid;
+                    break;
+                }
+                (std::signbit(mid.point.curvature) == std::signbit(left.point.curvature) ? left : right) = mid;
+            }
+            auto insertion = points.begin() + static_cast<std::ptrdiff_t>(i);
+            if (right.density < points[i].density) insertion = points.insert(insertion, right);
+            if (left.density > points[i - 1].density && left.density < right.density) points.insert(insertion, left);
+        }
+        std::vector<ScanEvent> events;
+        partition_roots(model, temperature, pressure, composition, points, scope, evaluations, &events);
+        part.stable = std::count_if(events.begin(), events.end(), [](const auto& event) { return event.sign == 1; });
+        scope.probe("density_enumeration", {lower, upper, static_cast<double>(points.size() - 1),
+            static_cast<double>(part.stable), static_cast<double>(part.evaluations)});
+        if (previous && std::equal(events.begin(), events.end(), previous->begin(), previous->end(),
+            [](const ScanEvent& fine, const ScanEvent& coarse) {
+                return fine.sign == coarse.sign && fine.lower <= coarse.upper && coarse.lower <= fine.upper;
+            })) {
+            const auto negative = [](const auto& node) { return node.point.slope < 0.0; };
+            const auto first = std::find_if(points.begin(), points.end(), negative);
+            const auto last = std::find_if(points.rbegin(), points.rend(), negative);
+            std::vector<DensityRoot> roots;
+            for (const auto& event : events) if (event.sign == 1) {
+                part.lower = event.lower;
+                part.upper = event.upper;
+                auto root = refine(model, temperature, pressure, composition, event.lower, evaluate(event.lower).point,
+                                   event.upper, evaluate(event.upper).point, scope, evaluations);
+                if (!(root.pressure_density_derivative > 0.0))
+                    throw std::runtime_error("enumeration crossing has nonpositive pressure slope");
+                if (first != points.end()) {
+                    root.negative_slope_density = first->density;
+                    root.last_negative_slope_density = last->density;
+                }
+                roots.push_back(std::move(root));
+            }
+            part.lower = lower;
+            part.upper = upper;
+            part.active = false;
+            return roots;
+        }
+        previous = std::move(events);
+        nodes.clear();
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            if (i) {
+                const double a = points[i - 1].density, b = points[i].density;
+                const double mid = a + 0.5 * (b - a);
+                if (mid > a && mid < b) nodes.push_back(mid);
+            }
+            nodes.push_back(points[i].density);
+        }
+    }
+}
+
 // Deterministic log-density grid, then the cells. A loop with positive slopes at both ends
 // of its cell is invisible to the cells; with one mechanical loop P_rho has one interior
 // minimum, so a positive grid minimum of the slope is bracketed and searched by golden
@@ -695,61 +859,20 @@ std::vector<DensityRoot> partition_roots(
 // estimates its minimum positive; this finite search is not a completeness certificate.
 std::vector<DensityRoot> scan_roots(
     const PressureSeries<>& model, double temperature, double pressure,
-    const std::vector<double>& composition, double log_lower, double log_upper,
+    const std::vector<double>& composition, double lower, double upper,
     std::size_t intervals, core::Scope& scope, std::size_t& evaluations
 ) try {
-    std::vector<DensityRoot> local;
-    if (model.partition) {
-        auto& part = *model.partition;
-        part.lower = std::max(std::exp(log_lower), part.lower); part.upper = std::min(std::exp(log_upper), part.upper);
-        part.active = true;
-        if (part.lower < part.upper) {
-            auto nodes = properties::log_nodes(std::log(part.lower), std::log(part.upper), static_cast<std::size_t>(policy::DENSITY_BRACKET_INTERVALS.value));
-            nodes.front() = part.lower; nodes.back() = part.upper;
-            for (const auto& [rho, point] : part.samples) if (rho > part.lower && rho < part.upper) nodes.push_back(rho);
-            std::sort(nodes.begin(), nodes.end()); nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
-            std::vector<std::pair<std::size_t, int>> previous;
-            for (bool first = true;; first = false) {
-                const auto missing = std::count_if(nodes.begin(), nodes.end(), [&](double rho) {
-                    return part.samples.find(rho) == part.samples.end(); });
-                if (part.evaluations + missing > DensityPartition::cap)
-                    throw std::runtime_error("enumeration finer mesh cannot fit within evaluation cap");
-                std::vector<ScanPoint> points;
-                for (double rho : nodes) points.push_back({rho, at_density(model, temperature, pressure, composition, rho, evaluations, DerivativeOrder::PressureSlope), true});
-                std::vector<std::pair<std::size_t, int>> events;
-                part.intervals = nodes.size() - 1;
-                local = partition_roots(model, temperature, pressure, composition, points, scope, evaluations, &events);
-                part.stable = local.size();
-                if (std::any_of(local.begin(), local.end(), [](const auto& root) { return !(root.pressure_density_derivative > 0.0); }))
-                    throw std::runtime_error("enumeration crossing has nonpositive pressure slope");
-                auto parents = events;
-                for (auto& event : parents) event.first = event.first % 2 == 0 ? event.first / 2 : 2 * (event.first / 4) + 1;
-                scope.probe("density_enumeration", {part.lower, part.upper, static_cast<double>(part.intervals), static_cast<double>(local.size()), static_cast<double>(part.evaluations)});
-                if (!first && parents == previous) break;
-                previous = std::move(events);
-                for (std::size_t i = nodes.size() - 1; i != 0; --i) {
-                    const double mid = std::exp(0.5 * (std::log(nodes[i - 1]) + std::log(nodes[i])));
-                    if (!(mid > nodes[i - 1] && mid < nodes[i])) throw std::runtime_error("enumeration mesh reached floating-point adjacency before agreement");
-                    nodes.insert(nodes.begin() + static_cast<std::ptrdiff_t>(i), mid);
-                }
-            }
-        }
-        part.active = false;
-    }
+    if (model.partition)
+        return enumerate_roots(model, temperature, pressure, composition, lower, upper, intervals, scope, evaluations);
+    const double log_lower = std::log(lower), log_upper = std::log(upper);
     std::vector<ScanPoint> points;
     std::string interruptions;
     bool linked = false;
     if (scope.diagnostics_on()) scope.probe("density_scan_input",
         {temperature, pressure, std::exp(log_lower), std::exp(log_upper), static_cast<double>(intervals)});
     auto nodes = properties::log_nodes(log_lower, log_upper, intervals);
-    if (model.partition && model.partition->lower < model.partition->upper) {
-        nodes.insert(nodes.end(), {model.partition->lower, model.partition->upper});
-        std::sort(nodes.begin(), nodes.end()); nodes.erase(std::unique(nodes.begin(), nodes.end()), nodes.end());
-    }
     for (std::size_t index = 0; index < nodes.size(); ++index) {
         const double density = nodes[index];
-        if (model.partition && density > model.partition->lower && density < model.partition->upper) continue;
-        if (model.partition && density == model.partition->upper) linked = false;
         try {
             points.push_back({density, at_density(model, temperature, pressure, composition,
                 density, evaluations, DerivativeOrder::PressureSlope), linked});
@@ -775,17 +898,8 @@ std::vector<DensityRoot> scan_roots(
     }
     if (!interruptions.empty())
         throw DensityStructureError("density scan interrupted by association: " + interruptions, model.first_numerical_failure);
-    if (!model.partition) search_slope(model, temperature, pressure, composition, points, scope, evaluations);
-    auto roots = partition_roots(model, temperature, pressure, composition, points, scope, evaluations);
-    if (model.partition) {
-        // Only exact-zero ordinary nodes already own a local crossing.
-        for (const auto& root : local) if (std::none_of(points.begin(), points.end(), [&](const auto& node) {
-            return node.density == root.molar_density && node.point.residual == 0.0;
-        })) roots.push_back(root);
-        const auto witness = std::find_if(model.partition->samples.begin(), model.partition->samples.end(), [](const auto& sample) { return sample.second.slope < 0.0; });
-        if (witness != model.partition->samples.end()) for (auto& root : roots) root.negative_slope_density = witness->first;
-    }
-    return roots;
+    search_slope(model, temperature, pressure, composition, points, scope, evaluations);
+    return partition_roots(model, temperature, pressure, composition, points, scope, evaluations);
 } catch (const std::exception& error) {
     if (model.partition && dynamic_cast<const DensityStructureError*>(&error) == nullptr) throw model.partition->refused(error.what(), model.first_numerical_failure);
     throw;
@@ -793,21 +907,12 @@ std::vector<DensityRoot> scan_roots(
 
 // ------------------------------------------------------------- single-loop structure
 
-// P, P_rho and P_rhorho at one density from the third-order series.
-struct Sample final {
-    double density;
-    PressurePoint point;
-    double curvature;
-    std::vector<double> sites;  // site fractions' coefficients in volume (three per site): a neighbour's site-solve start
-    bool normal_conversion;
-};
-
 // Unresolved structure or an exhausted step budget: the caller scans instead.
 struct StructureBroken final {};
 
 // ALG-DENSITY's single mechanical loop, sampled: P_rho has one interior minimum rho_m, so P is concave below rho_m
 // (P_rhorho < 0, P_rho falling) and convex above it (P_rhorho > 0, P_rho rising). Each sample is checked against
-// that order; a resolved contradiction retains its local partition; both exits throw StructureBroken. Tangents bound P from above on the concave side, from
+// that order; a resolved contradiction retains samples for enumeration; both exits throw StructureBroken. Tangents bound P from above on the concave side, from
 // below on the convex side.
 class Isotherm final {
 public:
@@ -846,28 +951,21 @@ public:
             else energy = series_.residual<3>(density, floor, start.empty() ? nullptr : &start, &sites);
         }
         catch (const std::exception& error) { broken(error.what(), density); }
-        const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature_, scale = density * rt, squared = density * density;
-        const double calculated = rt * (density - energy.c[1]), avv = 2.0 * energy.c[2], avvv = 6.0 * energy.c[3];
-        const double fourth = squared * squared, cubed = squared * density, u = avv / squared, one_plus_u = 1.0 + u;
-        const double v = avvv / fourth, twice_avv = 2.0 * avv, w = twice_avv / cubed, v_plus_w = v + w;
-        const std::array conversion{temperature_, density, rt, energy.c[2], energy.c[3], avv, avvv, squared, fourth, cubed,
-                                    u, one_plus_u, v, twice_avv, w, v_plus_w, rt * one_plus_u, -rt * v_plus_w};
-        Sample sample{density, {calculated / scale - pressure_ / scale, calculated, rt * one_plus_u, floor},
-                      -rt * v_plus_w, std::move(sites), std::all_of(conversion.begin(), conversion.end(), [](double value) { return std::isnormal(value); })};
+        auto sample = curvature_sample(density, temperature_, pressure_, energy, floor, std::move(sites), true);
         if (!std::isfinite(sample.point.residual) || !std::isfinite(sample.point.slope)
-            || !std::isfinite(sample.curvature) || sample.curvature == 0.0 || sample.point.slope == 0.0) broken("degenerate sample", density);
+            || !std::isfinite(sample.point.curvature) || sample.point.curvature == 0.0 || sample.point.slope == 0.0) broken("degenerate sample", density);
         const auto at = std::upper_bound(samples_.begin(), samples_.end(), density,
                                          [](double d, const Sample& s) { return d < s.density; });
         // Concave samples lie below convex ones; P_rho falls across concave samples and rises across convex ones
         // The spacing filter controls slope inspection; order_failure owns rounding resolution.
-        const bool concave = sample.curvature < 0.0;
+        const bool concave = sample.point.curvature < 0.0;
         const auto apart = [&](const Sample& s) { return std::abs(s.density - density) > policy::DENSITY_SLOPE_SEPARATION.value * density; };
         for (auto it = at; it != samples_.end(); ++it)
-            if ((concave && it->curvature < 0.0 && apart(*it) && !(it->point.slope < sample.point.slope))
-                || (!concave && (it->curvature < 0.0 || (apart(*it) && !(it->point.slope > sample.point.slope))))) order_failure(sample, *it, density, apart(*it));
+            if ((concave && it->point.curvature < 0.0 && apart(*it) && !(it->point.slope < sample.point.slope))
+                || (!concave && (it->point.curvature < 0.0 || (apart(*it) && !(it->point.slope > sample.point.slope))))) order_failure(sample, *it, density, apart(*it));
         for (auto it = samples_.begin(); it != at; ++it)
-            if ((!concave && it->curvature > 0.0 && apart(*it) && !(it->point.slope < sample.point.slope))
-                || (concave && (it->curvature > 0.0 || (apart(*it) && !(it->point.slope > sample.point.slope))))) order_failure(*it, sample, density, apart(*it));
+            if ((!concave && it->point.curvature > 0.0 && apart(*it) && !(it->point.slope < sample.point.slope))
+                || (concave && (it->point.curvature > 0.0 || (apart(*it) && !(it->point.slope > sample.point.slope))))) order_failure(*it, sample, density, apart(*it));
         samples_.insert(at, std::move(sample));
     }
     const std::vector<Sample>& samples() const { return samples_; }
@@ -878,11 +976,11 @@ public:
     double temperature() const { return temperature_; }
     // The concave side ends below the lowest convex sample and the convex side starts above the highest concave one.
     double concave_end() const {
-        for (const auto& s : samples_) if (s.curvature > 0.0) return s.density;
+        for (const auto& s : samples_) if (s.point.curvature > 0.0) return s.density;
         return upper_;
     }
     double convex_start() const {
-        for (auto it = samples_.rbegin(); it != samples_.rend(); ++it) if (it->curvature < 0.0) return it->density;
+        for (auto it = samples_.rbegin(); it != samples_.rend(); ++it) if (it->point.curvature < 0.0) return it->density;
         return lower_;
     }
     // The sample with the most negative P_rho: inside the loop, nearest its slope minimum.
@@ -895,7 +993,7 @@ public:
     // a bound on P there, at a density where the bound is attained.
     std::pair<double, double> envelope(bool concave_side, double from, double to) const {
         std::vector<const Sample*> lines;
-        for (const auto& s : samples_) if ((s.curvature < 0.0) == concave_side) lines.push_back(&s);
+        for (const auto& s : samples_) if ((s.point.curvature < 0.0) == concave_side) lines.push_back(&s);
         if (lines.empty()) return {concave_side ? std::numeric_limits<double>::infinity() : -std::numeric_limits<double>::infinity(), 0.5 * (from + to)};
         const auto value = [&](double rho) {
             double bound = concave_side ? std::numeric_limits<double>::infinity() : -std::numeric_limits<double>::infinity();
@@ -944,7 +1042,7 @@ private:
     [[noreturn]] void order_failure(const Sample& a, const Sample& b, double density, bool apart) const {
         const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature_, g = policy::DENSITY_STRUCTURE_ROUNDOFF.value;
         const auto radii = [&](const Sample& s) {
-            const double q = std::abs(s.point.slope), c = std::abs(s.curvature);
+            const double q = std::abs(s.point.slope), c = std::abs(s.point.curvature);
             const double twice_rt = 2.0 * rt, slope_norm = twice_rt + q, sum = rt + q, four_sum = 4.0 * sum;
             const double divided = four_sum / s.density, curvature_norm = c + divided;
             const double eq = g * slope_norm, ec = g * curvature_norm;
@@ -954,8 +1052,8 @@ private:
         };
         const auto [eq_a, ec_a, normal_a] = radii(a);
         const auto [eq_b, ec_b, normal_b] = radii(b);
-        const bool convex_a = a.curvature > ec_a, convex_b = b.curvature > ec_b;
-        const bool concave_a = a.curvature < -ec_a, concave_b = b.curvature < -ec_b;
+        const bool convex_a = a.point.curvature > ec_a, convex_b = b.point.curvature > ec_b;
+        const bool concave_a = a.point.curvature < -ec_a, concave_b = b.point.curvature < -ec_b;
         const double reversal = concave_a && concave_b ? b.point.slope - a.point.slope : a.point.slope - b.point.slope;
         const double radius_sum = eq_a + eq_b;
         const bool curvature_order = convex_a && concave_b;
@@ -966,8 +1064,8 @@ private:
         std::ostringstream message;
         message << std::setprecision(17) << "density structure contradiction: " << (curvature_order ? "curvature order" : "slope order")
                 << "; T=" << temperature_ << " K; P=" << pressure_ << " Pa; rho_a=" << a.density << "; rho_b=" << b.density
-                << " mol/m3; q_a=" << a.point.slope << "; q_b=" << b.point.slope << " Pa m3/mol; c_a=" << a.curvature
-                << "; c_b=" << b.curvature << " Pa m6/mol2; E_q_a=" << eq_a << "; E_q_b=" << eq_b
+                << " mol/m3; q_a=" << a.point.slope << "; q_b=" << b.point.slope << " Pa m3/mol; c_a=" << a.point.curvature
+                << "; c_b=" << b.point.curvature << " Pa m6/mol2; E_q_a=" << eq_a << "; E_q_b=" << eq_b
                 << " Pa m3/mol; E_c_a=" << ec_a << "; E_c_b=" << ec_b << " Pa m6/mol2";
         series_.partition = DensityPartition{a.density, b.density, message.str(), {}};
         for (const auto& sample : samples_) series_.partition->samples.emplace(sample.density, sample.point);
@@ -995,11 +1093,11 @@ struct SideRoot final {
 // (P - P_t) P_rhorho <= P_rho^2, else Newton's: concavity keeps a vapor Newton iterate below its root.
 double step_toward(const Isotherm& iso, const Sample& from) {
     const double excess = from.point.pressure - iso.pressure(), slope = from.point.slope;
-    const double discriminant = slope * slope - 2.0 * excess * from.curvature;
-    if (from.curvature > 0.0 && slope > 0.0 && discriminant >= 0.0)
+    const double discriminant = slope * slope - 2.0 * excess * from.point.curvature;
+    if (from.point.curvature > 0.0 && slope > 0.0 && discriminant >= 0.0)
         return from.density - 2.0 * excess / (slope + std::sqrt(discriminant));
-    return from.density + (excess * from.curvature <= slope * slope
-        ? -2.0 * excess * slope / (2.0 * slope * slope - excess * from.curvature) : -excess / slope);
+    return from.density + (excess * from.point.curvature <= slope * slope
+        ? -2.0 * excess * slope / (2.0 * slope * slope - excess * from.point.curvature) : -excess / slope);
 }
 
 // From one side of a root: the step toward P_t, or once the residual passes a quarter radius past the root (as
@@ -1050,7 +1148,7 @@ double tolerance_pressure(const Isotherm& iso, double density) {
 
 const Sample& decided(const Isotherm& iso, const Sample& s) {
     const double reach = s.point.pressure - iso.pressure()
-        - (s.point.slope > 0.0 ? s.point.slope * s.point.slope / (2.0 * s.curvature) : 0.0);
+        - (s.point.slope > 0.0 ? s.point.slope * s.point.slope / (2.0 * s.point.curvature) : 0.0);
     if (std::abs(reach) <= tolerance_pressure(iso, s.density)) iso.broken("pressure extremum within the tolerance", s.density);
     return s;
 }
@@ -1065,10 +1163,10 @@ SideRoot vapor_side(Isotherm& iso, double start, bool locate) {
         const auto& samples = iso.samples();
         const Sample* above = nullptr;
         for (const auto& s : samples)
-            if (s.point.residual >= 0.0 && (s.curvature < 0.0 || s.point.slope < 0.0)) { above = &s; break; }
+            if (s.point.residual >= 0.0 && (s.point.curvature < 0.0 || s.point.slope < 0.0)) { above = &s; break; }
         const Sample* below = nullptr;
         for (const auto& s : samples)
-            if (s.point.residual < 0.0 && s.curvature < 0.0 && s.point.slope > 0.0 && (!above || s.density < above->density)) below = &s;
+            if (s.point.residual < 0.0 && s.point.curvature < 0.0 && s.point.slope > 0.0 && (!above || s.density < above->density)) below = &s;
         if (above && above->point.residual == 0.0 && above->point.slope > 0.0) return {true, decided(iso, *above), *above};
         if (above && !locate) return {true, std::nullopt, decided(iso, *above)};
         double x = start;
@@ -1077,14 +1175,14 @@ SideRoot vapor_side(Isotherm& iso, double start, bool locate) {
             if (!next) return {true, *below, decided(iso, *above)};
             x = *next;
         } else if (above) {
-            x = above->point.slope > 0.0 && above->curvature < 0.0 ? approach(iso, *above, -1.0) : 0.5 * above->density;
+            x = above->point.slope > 0.0 && above->point.curvature < 0.0 ? approach(iso, *above, -1.0) : 0.5 * above->density;
         } else if (below || std::any_of(samples.begin(), samples.end(), [&](const Sample& s) { return s.density <= start; })) {
             const double end = iso.concave_end();
             const auto [bound, peak] = iso.envelope(true, iso.lower(), end);
             if (bound < iso.pressure() - tolerance_pressure(iso, peak)) return {};
             if (!below) x = 0.25 * samples.front().density;
             else x = inside(iso, locate ? std::min(approach(iso, *below, 1.0), peak)
-                                        : below->density - below->point.slope / below->curvature, below->density, end);
+                                        : below->density - below->point.slope / below->point.curvature, below->density, end);
         }
         iso.at(x);
     }
@@ -1097,20 +1195,20 @@ SideRoot liquid_side(Isotherm& iso, double start, bool locate) {
         const auto& samples = iso.samples();
         const Sample* below = nullptr;
         for (auto it = samples.rbegin(); it != samples.rend(); ++it)
-            if (it->point.residual <= 0.0 && (it->curvature > 0.0 || it->point.slope < 0.0)) { below = &*it; break; }
+            if (it->point.residual <= 0.0 && (it->point.curvature > 0.0 || it->point.slope < 0.0)) { below = &*it; break; }
         const Sample* above = nullptr;
         for (auto it = samples.rbegin(); it != samples.rend(); ++it)
-            if (it->point.residual > 0.0 && it->curvature > 0.0 && it->point.slope > 0.0 && (!below || it->density > below->density)) above = &*it;
+            if (it->point.residual > 0.0 && it->point.curvature > 0.0 && it->point.slope > 0.0 && (!below || it->density > below->density)) above = &*it;
         if (below && below->point.residual == 0.0 && below->point.slope > 0.0) return {true, decided(iso, *below), *below};
         double x = start;
         if (below && above) {
-            if (!locate && below->point.slope > 0.0 && below->curvature > 0.0)
+            if (!locate && below->point.slope > 0.0 && below->point.curvature > 0.0)
                 return {true, decided(iso, *below), *above};
             const auto next = converge(iso, *below, *above);
             if (!next) return {true, decided(iso, *below), *above};
             x = *next;
         } else if (below) {
-            x = below->point.slope > 0.0 && below->curvature > 0.0 ? approach(iso, *below, 1.0) : 0.5 * (below->density + iso.upper());
+            x = below->point.slope > 0.0 && below->point.curvature > 0.0 ? approach(iso, *below, 1.0) : 0.5 * (below->density + iso.upper());
         } else if (above || std::any_of(samples.begin(), samples.end(), [&](const Sample& s) { return s.density >= start; })) {
             const double begin = iso.convex_start();
             const auto [bound, trough] = iso.envelope(false, begin, iso.upper());
@@ -1130,13 +1228,13 @@ void loop_search(Isotherm& iso) {
         const auto& samples = iso.samples();
         const Sample *a = nullptr, *b = nullptr;
         for (const auto& s : samples) {
-            if (s.curvature < 0.0) a = &s;
+            if (s.point.curvature < 0.0) a = &s;
             else if (!b) b = &s;
         }
         if (!a || !b) iso.broken("loop search without both sides", 0.0);
-        const double z = (b->point.slope - a->point.slope + a->curvature * a->density - b->curvature * b->density)
-            / (a->curvature - b->curvature);
-        const double bound = a->point.slope + a->curvature * (z - a->density);
+        const double z = (b->point.slope - a->point.slope + a->point.curvature * a->density - b->point.curvature * b->density)
+            / (a->point.curvature - b->point.curvature);
+        const double bound = a->point.slope + a->point.curvature * (z - a->density);
         if (bound > 0.0) iso.broken("loop absence unresolved", z);
         iso.at(z > a->density && z < b->density ? z : 0.5 * (a->density + b->density));
     }
@@ -1281,8 +1379,8 @@ DensityRoot anchor(
             const auto certificate = [&]() -> std::optional<DensityRoot> {
                 if (model.partition || !current || !std::isfinite(derivative) || derivative == 0.0) return std::nullopt;
                 try {
-                    const Sample edge = sample(current->curvature > 0.0 ? local_lower : local_upper);
-                    if ((edge.curvature > 0.0) != (current->curvature > 0.0) || !(edge.point.slope > 0.0)) return std::nullopt;
+                    const Sample edge = sample(current->point.curvature > 0.0 ? local_lower : local_upper);
+                    if ((edge.point.curvature > 0.0) != (current->point.curvature > 0.0) || !(edge.point.slope > 0.0)) return std::nullopt;
                     Sample low = *current, high = *current;
                     if (point.residual != 0.0) {
                         const double past = point.residual < 0.0 ? 1.0 : -1.0;
@@ -1301,7 +1399,7 @@ DensityRoot anchor(
             std::optional<DensityRoot> selected = certificate();
             if (!selected) {
                 auto roots = scan_roots(model, temperature, pressure, composition,
-                    std::log(local_lower), std::log(local_upper),
+                    local_lower, local_upper,
                     static_cast<std::size_t>(policy::DENSITY_ANCHOR_SCAN_INTERVALS.value),
                     anchor_scope, evaluations);
                 roots.erase(std::remove_if(roots.begin(), roots.end(),
@@ -1701,10 +1799,14 @@ DensityBranch properties::density_side(DensityBranch branch, double density, std
     return density < *sample ? DensityBranch::Vapor : DensityBranch::Liquid;
 }
 
-std::optional<std::string> properties::liquid_reference_refusal(const State& state) {
-    if (density_side(state.density_branch, state.molar_density, state.negative_slope_density) != DensityBranch::Vapor) return std::nullopt;
-    return "liquid branch not admitted by the finite search: the sole stable root " + core::optional_number(state.molar_density)
-        + " mol/m3 lies below the negative-slope sample " + core::optional_number(state.negative_slope_density) + " mol/m3";
+std::optional<std::string> properties::density_reference_refusal(const State& state, DensityBranch requested) {
+    const bool gas = requested == DensityBranch::Vapor;
+    const auto witness = !gas && state.last_negative_slope_density ? state.last_negative_slope_density : state.negative_slope_density;
+    const auto side = density_side(state.density_branch, state.molar_density, witness);
+    if (side == requested || side == DensityBranch::Unspecified) return std::nullopt;
+    return std::string(gas ? "vapor" : "liquid") + " branch not admitted by the finite search: the sole stable root "
+        + core::optional_number(state.molar_density) + (gas ? " mol/m3 lies above" : " mol/m3 lies below")
+        + " the negative-slope sample " + core::optional_number(witness) + " mol/m3";
 }
 
 State properties::close_density(const HelmholtzModel& model, double temperature, double pressure,
@@ -1805,7 +1907,7 @@ DensityRoot solve_density(
             for (auto& root : stable) root.negative_slope_density = structure->witness;
         } else {
             const auto roots = scan_roots(series, temperature, pressure, mole_fractions,
-                std::log(lower), std::log(upper),
+                lower, upper,
                 static_cast<std::size_t>(policy::DENSITY_BRACKET_INTERVALS.value), scope, evaluations);
             std::copy_if(roots.begin(), roots.end(), std::back_inserter(stable), [](const auto& root) {
                 return std::isfinite(root.pressure_density_derivative) && root.pressure_density_derivative > 0.0;
@@ -1832,7 +1934,7 @@ DensityRoot solve_density(
                         break;
                     } catch (const StructureBroken&) {
                         if (series.partition) {
-                            stable = scan_roots(series, temperature, pressure, mole_fractions, std::log(lower), std::log(upper),
+                            stable = scan_roots(series, temperature, pressure, mole_fractions, lower, upper,
                                 static_cast<std::size_t>(policy::DENSITY_BRACKET_INTERVALS.value), scope, evaluations);
                             count = stable.size(); break;
                         }

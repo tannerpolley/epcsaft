@@ -7,6 +7,20 @@ from epcsaft.equilibrium import Amounts, Free, Phase, Pinned, Problem, solve_equ
 from tests.native_inputs import ETHANE, parameters
 
 
+def test_density_crossings_near_close_packing() -> None:
+    model = Pure(parameters(((16.0, 8.0, 3.8, 200.0),)))
+    T, P = 130.0, 59104285.11875906
+    # #408: a descending crossing at 5345.210 mol/m³ separates the two increasing crossings.
+    for phase, density in (("liquid", 5355.899650), ("vapor", 3903.763511)):
+        state = model.state(T, P=P, phase=phase)
+        assert abs(state.molar_density - density) <= 0.0005
+        assert state.stable_root_count == 2
+        assert state.pressure_density_derivative > 0
+        convergence = state.density_convergence
+        assert convergence is not None and convergence.criterion is not None
+        assert convergence.residual <= convergence.criterion.value
+
+
 def test_density_crossings_and_finite_domain() -> None:
     model = Pure(parameters((ETHANE,)))
     T, P = 200.0, 217800.69494692178
