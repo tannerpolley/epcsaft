@@ -418,6 +418,17 @@ property record supplies each declared solid's
 partial-pressure and phase-density fit observations admit them (ALG-FIT). Solid solutions and kinetics are not
 expressible.
 
+Solubility isotherms and invariant points need no tracer or continuation. Each point
+is one fixed-T/P solve with every candidate solid declared `Free`, and the endpoint
+classification decides which solids are present. An excess of each salt in the feed
+gives the invariant point, and a feed sweep at fixed T gives the isotherm. Numerically
+qualified so far:
+- the halite–sylvite invariant at 298.15 K;
+- sylvite saturation at 283.15 and 363.15 K;
+- the mirabilite/thenardite switch within 293.15–313.15 K;
+- calcite with carbonate hydrolysis, dilute and in 1 mol/kg NaCl.
+Three coexisting solids use the same code path but are not qualified.
+
 ## Stationarity, feasibility and stability
 
 For free phase amounts at fixed T/P, the rows are first-order conditions of the
