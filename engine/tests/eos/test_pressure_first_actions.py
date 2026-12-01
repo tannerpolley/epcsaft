@@ -4,11 +4,17 @@ import gzip
 import json
 import struct
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
 import epcsaft
-from epcsaft import PressureActionDirection, PropertyActionStatus
+from epcsaft import (
+    PressureActionDirection,
+    PropertyActionBatch,
+    PropertyActionStatus,
+    _core,
+)
 
 T, P = 313.15, 101325.0
 OBSERVABLES = (epcsaft.PropertyObservable.LogFugacityCoefficient,)
@@ -16,7 +22,7 @@ CHARGE = (0, 0, 0, 1, -1, -1, -2, 1, -1)
 WATER, MEAH, OH = 2, 3, 8
 
 
-def mea_f1():
+def mea_f1() -> tuple[epcsaft.Mixture, list[float], list[PressureActionDirection]]:
     packet = Path(__file__).resolve().parents[3] / "tools/fixtures/mea-f1.json.gz"
     with gzip.open(packet, "rt") as stream:
         mapping = json.load(stream)["parameters"]
@@ -44,7 +50,7 @@ def mea_f1():
     raw[MEAH] = -sum(z * x for z, x in zip(CHARGE, raw, strict=True) if z != 1) - raw[7]
     x = [v / sum(raw) for v in raw]
 
-    def direction(j):
+    def direction(j: int) -> PressureActionDirection:
         dx = [0.0] * len(CHARGE)
         if j >= 2:
             dx[j - 2] = 1.0
@@ -63,15 +69,21 @@ def mea_f1():
     )
 
 
-def fields(obj, names):
+def fields(obj: object, names: str) -> dict[str, Any]:
     return {name: getattr(obj, name) for name in names.split()}
 
 
-def rank(record):
+def enum_name(member: object) -> str:
+    return cast(str, getattr(member, "name"))
+
+
+def rank(record: _core.NumericalRank | None) -> dict[str, Any] | None:
     if record is None:
         return None
 
-    def observation(item):
+    def observation(
+        item: _core.ConditioningObservation | None,
+    ) -> dict[str, Any] | None:
         return (
             None
             if item is None
@@ -92,16 +104,16 @@ def rank(record):
     )
 
 
-def convergence(record):
+def convergence(record: _core.Convergence | None) -> dict[str, Any] | None:
     if record is None:
         return None
 
-    def criterion(tolerance):
+    def criterion(tolerance: _core.Tolerance | None) -> dict[str, Any] | None:
         if tolerance is None:
             return None
         return dict(
             fields(tolerance, "name value source factor"),
-            category=tolerance.category.name,
+            category=enum_name(tolerance.category),
             upstream=criterion(tolerance.upstream),
         )
 
@@ -110,27 +122,27 @@ def convergence(record):
             record,
             "residual floor amplification contraction iterations evaluations cause backward_error",
         ),
-        stop=record.stop.name,
-        limit=record.limit.name,
+        stop=enum_name(record.stop),
+        limit=enum_name(record.limit),
         criterion=criterion(record.criterion),
         rank=rank(record.rank),
     )
 
 
-def column(batch):
+def column(batch: PropertyActionBatch) -> dict[str, Any]:
     diagnostics = batch.diagnostics
     return {
         **fields(
             batch,
             "molar_density density_action density_mixed_action density_message maximum_energy_order",
         ),
-        "density_status": batch.density_status.name,
+        "density_status": enum_name(batch.density_status),
         "density_convergence": convergence(batch.density_convergence),
         "results": [
             dict(
                 fields(row, "component value action energy_order"),
-                observable=row.observable.name,
-                status=row.status.name,
+                observable=enum_name(row.observable),
+                status=enum_name(row.status),
             )
             for row in batch.results
         ],
@@ -140,15 +152,15 @@ def column(batch):
                 "site_rank site_pivot_ratio association_residual pressure_density_derivative "
                 "pressure_residual stability_determinant stable_root_count",
             ),
-            "branch": diagnostics.branch.name,
-            "returned_branch": diagnostics.returned_branch.name,
+            "branch": enum_name(diagnostics.branch),
+            "returned_branch": enum_name(diagnostics.returned_branch),
             "site_conditioning": rank(diagnostics.site_conditioning),
             "first_numerical_failure": convergence(diagnostics.first_numerical_failure),
         },
     }
 
 
-def ieee_bits(value):
+def ieee_bits(value: Any) -> Any:
     if isinstance(value, float):
         return struct.pack(">d", value)
     if isinstance(value, dict):
@@ -158,17 +170,21 @@ def ieee_bits(value):
     return value
 
 
-def compare_columns(batches, scalar):
+def compare_columns(
+    batches: list[PropertyActionBatch], scalar: list[PropertyActionBatch]
+) -> None:
     assert ieee_bits([column(batch) for batch in batches]) == ieee_bits(
         [column(batch) for batch in scalar]
     )
 
 
 @pytest.mark.parametrize("anchored", [True, False], ids=["anchored", "unanchored"])
-def test_pressure_first_actions_match_singletons(anchored):
+def test_pressure_first_actions_match_singletons(anchored: bool) -> None:
     model, x, directions = mea_f1()
     anchor = model.state(T, P=P, x=x, phase="liquid") if anchored else None
-    state = dict(x=x, phase="liquid", observables=OBSERVABLES, anchor=anchor)
+    state: dict[str, Any] = dict(
+        x=x, phase="liquid", observables=OBSERVABLES, anchor=anchor
+    )
     scalar = [model.pressure_actions(T, P, **state, directions=[d]) for d in directions]
     assert all(
         batch.density_status == PropertyActionStatus.Available
@@ -189,13 +205,15 @@ def test_pressure_first_actions_match_singletons(anchored):
     )
 
 
-def test_pressure_first_actions_keep_columns_after_ionic_insertion():
+def test_pressure_first_actions_keep_columns_after_ionic_insertion() -> None:
     model, x, directions = mea_f1()
     x[MEAH] -= x[OH]
     x[WATER] += 2 * x[OH]
     x[OH] = 0.0
     anchor = model.state(T, P=P, x=x, phase="liquid")
-    state = dict(x=x, phase="liquid", observables=OBSERVABLES, anchor=anchor)
+    state: dict[str, Any] = dict(
+        x=x, phase="liquid", observables=OBSERVABLES, anchor=anchor
+    )
     requested = [directions[i] for i in (0, 3, 8, 1)]
     scalar = [model.pressure_actions(T, P, **state, directions=[d]) for d in requested]
     assert [batch.density_status for batch in scalar] == [
@@ -217,7 +235,7 @@ def test_pressure_first_actions_keep_columns_after_ionic_insertion():
     )
 
 
-def test_pressure_first_actions_keep_density_failure():
+def test_pressure_first_actions_keep_density_failure() -> None:
     model, x, directions = mea_f1()
     native = model._model
     state = (T, P, x, epcsaft.DensityBranch.Liquid, OBSERVABLES)
@@ -225,7 +243,7 @@ def test_pressure_first_actions_keep_density_failure():
     assert scalar.density_status == PropertyActionStatus.DensityUnavailable
     assert (
         scalar.density_convergence is not None
-        and scalar.density_convergence.stop.name == "left_domain"
+        and scalar.density_convergence.stop == _core.Stop.left_domain
     )
     assert scalar.diagnostics.first_numerical_failure is not None
     with epcsaft.trace() as trace:
@@ -234,9 +252,9 @@ def test_pressure_first_actions_keep_density_failure():
     assert sum(span.name == "solve_density" for span in trace.spans) == 1
 
 
-def test_pressure_first_actions_validate_every_direction_before_density():
+def test_pressure_first_actions_validate_every_direction_before_density() -> None:
     model, x, directions = mea_f1()
-    state = dict(x=x, phase="liquid", observables=OBSERVABLES)
+    state: dict[str, Any] = dict(x=x, phase="liquid", observables=OBSERVABLES)
     invalid = PressureActionDirection(0.0, 0.0, [0, 0, -1, 1, 0, 0, 0, 0, 0])
     with (
         epcsaft.trace() as trace,
