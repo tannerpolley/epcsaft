@@ -1,0 +1,298 @@
+"""Pure halite and sylvite at fixed T and P on Held 2014 strategy 2 (#369 A and D)."""
+
+import math
+from functools import cache
+from typing import Any
+
+import pytest
+
+from epcsaft import Mixture, Parameters
+from epcsaft.equilibrium import (
+    EquilibriumResult,
+    Free,
+    Molalities,
+    NeutralReference,
+    Phase,
+    Pinned,
+    Problem,
+    ReactionLogPolynomial,
+    ReactionReference,
+    ReferenceSourceBasis,
+    Solid,
+    SolvedStateActionDirection,
+    SolvedStateActionRequest,
+    SolvedStateObservable,
+    SolvedStateObservableKind as Kind,
+    compile_problem,
+    solid_activities,
+    solve_equilibrium,
+    solved_state_actions,
+)
+from tests.native_inputs import HALITE_LAW, HALITE_P, HALITE_SPECIES, HALITE_T, WATER_MOLAR_MASS, halite_in_water, same
+from tests.packets import parameters_json
+
+WATER, SODIUM, CHLORIDE = HALITE_SPECIES
+POTASSIUM = "potassium-cation"
+TERNARY = (WATER, SODIUM, POTASSIUM, CHLORIDE)
+BINARY = (WATER, POTASSIUM, CHLORIDE)
+INVARIANT_FEED = (8.0, 4.0)
+LN10 = math.log(10.0)
+ROW_LIMIT = 1e-10
+LN_IAP_LIMIT = 1e-9
+MOLALITY_RTOL = 1e-8
+ACTION_RTOL = 1e-6
+TEMPERATURE_STEP = 0.01  # K
+
+# phreeqpython 1.6.2, pitzer.dat, PHASES/Sylvite: KCl = K+ + Cl-, Vm = 37.5 cm³/mol.
+# Appelo (2015), doi:10.1016/j.apgeochem.2014.11.007, Table 2 and appendix Fig. A7.
+# The Na/K–Cl solubility calculations in Fig. A7 cover 0–200 °C.
+# https://www.hydrochemistry.eu/pub/pitzer_db/read_me.pdf
+# Convert the log10 K coefficients to ln K. The log(T) coefficient is zero.
+SYLVITE_LAW = ReactionLogPolynomial(
+    a=-50.571 * LN10,
+    b=1.3135e4 * LN10,
+    c=0.0,
+    d=9.8815e-2 * LN10,
+    reference_temperature=HALITE_T,
+    temperature_min=273.15,
+    temperature_max=473.15,
+    standard_state_id="molality-infinite-dilution",
+    e=-1.3754e6 * LN10,
+    f=-7.393e-5 * LN10,
+)
+
+
+@cache
+def mixture(species: tuple[str, ...]) -> Mixture:
+    packet = parameters_json("held-2014-strategy2", 2)
+    return Mixture(Parameters.from_json(packet, components=list(species)))
+
+
+def problem(temperature: float, nacl: float, kcl: float, sylvite_amount: Free | Pinned = Free()) -> Problem:
+    feed = {POTASSIUM: kcl, CHLORIDE: nacl + kcl}
+    ratios = {POTASSIUM: 1.0, CHLORIDE: 1.0}
+    solids = []
+    if nacl:
+        feed[SODIUM] = nacl
+        ratios = {SODIUM: 1.0, POTASSIUM: 1.0, CHLORIDE: 2.0}
+        solids.append(halite_in_water(nacl).solids[0])
+    solids.append(Solid(
+        "sylvite",
+        formula={POTASSIUM: 1.0, CHLORIDE: 1.0},
+        correlation=SYLVITE_LAW,
+        reference=ReactionReference(ReferenceSourceBasis.CommonMolalityInfiniteDilution, HALITE_P),
+        molar_volume_m3_per_mol=37.5e-6,
+        amount=sylvite_amount,
+    ))
+    return Problem(
+        T=temperature,
+        P=HALITE_P,
+        phases=[Phase("L", kind="liquid")],
+        solids=solids,
+        feed=Molalities(feed, solvent=(WATER,), solvent_mass_kg=1.0),
+        neutral_reference=NeutralReference(
+            solvent=WATER, solute_molality_ratios=ratios, standard_molality_mol_per_kg=1.0,
+        ),
+    )
+
+
+def liquid_amounts(result: EquilibriumResult) -> list[float]:
+    return [result.amounts[0] * x for x in result.mole_fractions]
+
+
+def liquid_molalities(result: EquilibriumResult) -> list[float]:
+    water, *ions = result.mole_fractions
+    return [0.0, *(x / (water * WATER_MOLAR_MASS) for x in ions)]
+
+
+def record_solution(evidence: Any, label: str, request: Problem, result: EquilibriumResult) -> None:
+    evidence.observe(
+        f"{label}/solve", feed=None if request.feed is None else request.feed.values, temperature_k=request.T,
+        success=result.success, message=result.message, phase_amounts=result.amounts,
+        mole_fractions=result.mole_fractions, solid_amounts=result.solid_amounts,
+        saturation_indices=result.solid_affinity_decades, classified_residuals=result.classified_residuals,
+    )
+    assert result.success, result.message
+    same(evidence, f"{label}/classified-residual", max(map(abs, result.classified_residuals)), 0.0,
+         atol=ROW_LIMIT, rtol=0.0)
+
+
+def solve(model: Mixture, request: Problem, evidence: Any, label: str) -> EquilibriumResult:
+    result = solve_equilibrium(model, request)
+    record_solution(evidence, label, request, result)
+    return result
+
+
+def present(evidence: Any, label: str, result: EquilibriumResult, index: int) -> None:
+    assert result.solid_amounts[index] > 0.0
+    assert solid_activities(result)[index] == 1.0
+    same(evidence, f"{label}/SI", result.solid_affinity_decades[index], 0.0, atol=ROW_LIMIT, rtol=0.0)
+
+
+def saturation(
+    evidence: Any, label: str, model: Mixture, result: EquilibriumResult, temperature: float, cation: str,
+    law: ReactionLogPolynomial,
+) -> None:
+    molalities = liquid_molalities(result)
+    cation_index = model.component_ids.index(cation)
+    chloride_index = model.component_ids.index(CHLORIDE)
+    ref = model.reference(
+        temperature, HALITE_P, solvent_fractions=[1.0] + [0.0] * (len(molalities) - 1),
+        ions=(cation, CHLORIDE), stoichiometry=(1, 1),
+    )
+    m_cation, m_chloride = molalities[cation_index], molalities[chloride_index]
+    gamma = ref.activity(m_cation, solute_molalities=molalities).mean_ionic_molality_scale
+    ln_iap = math.log(m_cation * m_chloride * gamma**2)
+    t = temperature
+    ln_k = law.a + law.b / t + law.c * math.log(t / law.reference_temperature) + law.d * t + law.e / t**2 + law.f * t**2
+    same(evidence, f"{label}/ln-ion-product-minus-ln-K", ln_iap - ln_k, 0.0, atol=LN_IAP_LIMIT, rtol=0.0,
+         ln_iap=ln_iap, ln_k=ln_k, gamma=gamma, molalities=molalities)
+
+
+@pytest.fixture(scope="module")
+def invariant() -> tuple[Problem, EquilibriumResult]:
+    request = problem(HALITE_T, *INVARIANT_FEED)
+    return request, solve_equilibrium(mixture(TERNARY), request)
+
+
+def test_halite_sylvite_invariant(evidence: Any, invariant: tuple[Problem, EquilibriumResult]) -> None:
+    request, reference = invariant
+    record_solution(evidence, "halite-sylvite/invariant/8-4", request, reference)
+    model = mixture(TERNARY)
+    invariant_molalities = liquid_molalities(reference)
+    for nacl, kcl in (INVARIANT_FEED, (7.0, 3.0), (9.0, 5.0)):
+        label = f"halite-sylvite/invariant/{nacl:g}-{kcl:g}"
+        result = reference if (nacl, kcl) == INVARIANT_FEED else solve(
+            model, problem(HALITE_T, nacl, kcl), evidence, label,
+        )
+        for index, (solid, cation, law) in enumerate((
+            ("halite", SODIUM, HALITE_LAW), ("sylvite", POTASSIUM, SYLVITE_LAW),
+        )):
+            present(evidence, f"{label}/{solid}", result, index)
+            saturation(evidence, f"{label}/{solid}", model, result, HALITE_T, cation, law)
+        water, sodium, potassium, chloride = liquid_amounts(result)
+        halite, sylvite = result.solid_amounts
+        for species, total, feed in zip(
+            TERNARY,
+            (water, sodium + halite, potassium + sylvite, chloride + halite + sylvite),
+            (1.0 / WATER_MOLAR_MASS, nacl, kcl, nacl + kcl),
+        ):
+            same(evidence, f"{label}/balance/{species}", total, feed, rtol=0.0, atol=ROW_LIMIT * feed)
+        if (nacl, kcl) != INVARIANT_FEED:
+            check_invariant_molalities(evidence, label, result, invariant_molalities)
+
+
+def check_invariant_molalities(
+    evidence: Any, label: str, result: EquilibriumResult, invariant_molalities: list[float],
+) -> None:
+    for species, actual, expected in zip(TERNARY[1:], liquid_molalities(result)[1:], invariant_molalities[1:]):
+        same(evidence, f"{label}/molality/{species}", actual, expected, rtol=MOLALITY_RTOL)
+
+
+@pytest.mark.release
+@pytest.mark.parametrize(("kcl", "relative_offset", "sylvite_present"), [
+    (1.0, 0.0, False),
+    pytest.param(None, -1e-6, False, id="below-appearance"),
+    pytest.param(None, 1e-6, True, id="above-appearance"),
+    (2.0, 0.0, True),
+    (3.0, 0.0, True),
+])
+def test_sylvite_appearance(
+    evidence: Any, invariant: tuple[Problem, EquilibriumResult], kcl: float | None,
+    relative_offset: float, sylvite_present: bool,
+) -> None:
+    _, reference = invariant
+    assert reference.success, reference.message
+    invariant_molalities = liquid_molalities(reference)
+    if kcl is None:
+        kcl = invariant_molalities[2] * (1.0 + relative_offset)  # 1 kg of water in liquid and feed
+    model = mixture(TERNARY)
+    label = f"halite-sylvite/appearance/{kcl:.10g}"
+    result = solve(model, problem(HALITE_T, INVARIANT_FEED[0], kcl), evidence, label)
+    present(evidence, f"{label}/halite", result, 0)
+    saturation(evidence, f"{label}/halite", model, result, HALITE_T, SODIUM, HALITE_LAW)
+    if sylvite_present:
+        present(evidence, f"{label}/sylvite", result, 1)
+        saturation(evidence, f"{label}/sylvite", model, result, HALITE_T, POTASSIUM, SYLVITE_LAW)
+        check_invariant_molalities(evidence, label, result, invariant_molalities)
+    else:
+        assert result.solid_amounts[1] == 0.0
+        assert solid_activities(result)[1] is None
+        assert math.isfinite(result.solid_affinity_decades[1]) and result.solid_affinity_decades[1] < 0.0
+    same(evidence, f"{label}/balance/potassium", liquid_amounts(result)[2] + result.solid_amounts[1],
+         kcl, rtol=0.0, atol=ROW_LIMIT * kcl)
+
+
+def actions(
+    model: Mixture, request: Problem, result: EquilibriumResult, observables: list[SolvedStateObservable],
+    direction: SolvedStateActionDirection,
+) -> list[float]:
+    batch = solved_state_actions(compile_problem(model, request), result, SolvedStateActionRequest(observables, [direction]))
+    assert all(item.action is not None for item in batch.results), [item.status for item in batch.results]
+    return [item.action for item in batch.results if item.action is not None]
+
+
+@pytest.mark.release
+def test_halite_sylvite_actions(evidence: Any, invariant: tuple[Problem, EquilibriumResult]) -> None:
+    request, center = invariant
+    assert center.success, center.message
+    model = mixture(TERNARY)
+    amounts = [SolvedStateObservable(Kind.PhaseComponentAmount, 0, i) for i in range(len(TERNARY))]
+    solids = [SolvedStateObservable(Kind.SolidAmount, i) for i in range(2)]
+    exact = actions(model, request, center, amounts + solids, SolvedStateActionDirection(0.0, 0.0, [0, 1, 0, 1], []))
+    for name, value, expected in zip((*TERNARY, "halite", "sylvite"), exact, (0.0, 0.0, 0.0, 0.0, 1.0, 0.0)):
+        same(evidence, f"halite-sylvite/lever-rule/{name}", value, expected, rtol=0.0, atol=ROW_LIMIT)
+
+    direction = SolvedStateActionDirection(1.0, 0.0, [0.0] * len(TERNARY), [])
+    exact = actions(model, request, center, amounts[1:3], direction)
+    # There is 1 kg of liquid water and neither solid contains water, so dn_i/dT = dm_i/dT numerically.
+    # The Ready review compared 0.1 K with 0.01 K to check central-difference truncation.
+    h = TEMPERATURE_STEP
+    lower, upper = [
+        solve(model, problem(t, *INVARIANT_FEED), evidence, f"halite-sylvite/temperature/{t:.2f}")
+        for t in (HALITE_T - h, HALITE_T + h)
+    ]
+    assert all(amount > 0.0 for result in (lower, upper) for amount in result.solid_amounts)
+    for index, value in enumerate(exact, 1):
+        central = (liquid_molalities(upper)[index] - liquid_molalities(lower)[index]) / (2.0 * h)
+        same(evidence, f"halite-sylvite/dm_dT/{TERNARY[index]}", value, central, rtol=ACTION_RTOL, step_k=h)
+
+
+@pytest.mark.release
+@pytest.mark.parametrize("temperature", [283.15, 363.15])
+def test_sylvite_saturation(evidence: Any, temperature: float) -> None:
+    """The Held 298.15 K coefficients are carried outside their reported temperature domain."""
+    model = mixture(BINARY)
+    label = f"sylvite/saturation/{temperature}"
+    result = solve(model, problem(temperature, 0.0, 9.0), evidence, label)
+    present(evidence, label, result, 0)
+    saturation(evidence, label, model, result, temperature, POTASSIUM, SYLVITE_LAW)
+
+
+@pytest.mark.release
+@pytest.mark.parametrize(("amount", "kind"), [
+    (Free(), Kind.PhaseComponentAmount), (Pinned(0.0), Kind.SolidSaturationIndex),
+], ids=["saturated-molality", "pinned-saturation-index"])
+def test_sylvite_temperature_action(evidence: Any, amount: Free | Pinned, kind: Kind) -> None:
+    model = mixture(BINARY)
+    t, h = 363.15, TEMPERATURE_STEP
+    request = problem(t, 0.0, 9.0, amount)
+    label = f"sylvite/temperature/{kind}"
+    center = solve(model, request, evidence, f"{label}/{t}")
+    lower, upper = [
+        solve(model, problem(temp, 0.0, 9.0, amount), evidence, f"{label}/{temp:.2f}")
+        for temp in (t - h, t + h)
+    ]
+    if kind == Kind.PhaseComponentAmount:
+        observable = SolvedStateObservable(kind, 0, 1)
+        for result in (center, lower, upper):
+            assert result.solid_amounts[0] > 0.0
+        central = (liquid_molalities(upper)[1] - liquid_molalities(lower)[1]) / (2.0 * h)
+    else:
+        observable = SolvedStateObservable(kind, 0)
+        for result in (center, lower, upper):
+            assert result.solid_amounts[0] == 0.0
+        central = (upper.solid_affinity_decades[0] - lower.solid_affinity_decades[0]) / (2.0 * h)
+    direction = SolvedStateActionDirection(1.0, 0.0, [0.0] * len(BINARY), [])
+    exact, = actions(model, request, center, [observable], direction)
+    same(evidence, f"{label}/action", exact, central, rtol=ACTION_RTOL, step_k=h)
