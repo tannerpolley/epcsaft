@@ -533,6 +533,22 @@ class Solid:
     Native compilation owns source-reference conversion, molar-volume pressure
     correction and solid complementarity. No solid-solution or kinetic model is
     declared here (ALG-EQUILIBRIUM, pure stoichiometric solids).
+
+    For a neutral solid melting into one species, give that species a formula
+    coefficient of one and select ``SpeciesReference.PureLiquid`` for it in
+    the problem's ``NeutralReference``. Use
+    ``ReferenceSourceBasis.RawMoleFractionInfiniteDilution`` at the pressure
+    of the melting reference. For a constant heat-capacity difference
+    ΔCp = Cp(liquid) − Cp(solid), use a ``ReactionLogPolynomial`` with
+    ``reference_temperature = T_m``,
+    ``a = Δh_fus / (R * T_m) - ΔCp / R``,
+    ``b = (ΔCp * T_m - Δh_fus) / R``, ``c = ΔCp / R``, and
+    ``d = e = f = 0``. Use T_m in K, Δh_fus in J/mol, and ΔCp and R in
+    J/(mol·K). This is the fusion law of Prausnitz, Lichtenthaler
+    and de Azevedo (3rd ed., Eq. 11-13). ΔCp = 0 gives the
+    Schröder–van Laar law. Declare the valid temperature interval in the
+    polynomial. The solid molar volume contributes V_s(P − P°)/(RT) to
+    the log-fugacity identity, with P° the reference pressure.
     """
     name: str
     _: KW_ONLY
