@@ -1,0 +1,80 @@
+schema_version = 2
+packet_id = "held-2014-chloride-activity-refit"
+packet_version = "1"
+title = "Held 2014 strategy 2 MgCl2 and CaCl2 activity refit"
+description = "Unqualified candidate. Aqueous MgCl2 and CaCl2 binaries at 298.15 K and 1 bar, 0.001–4.5 mol salt/kg water. Rung 2 uses the Held strategy-2 form with the Eq. 21 packing tie. Goldberg–Nuttall training errors (maximum/mean absolute decade and rows above 0.02): MgCl2 φ 0.03719/0.01370, 11/42 and γ± 0.03913/0.02566, 26/42. CaCl2 φ 0.02519/0.00961, 5/42 and γ± 0.02549/0.01616, 18/42. For MgCl2 γ±, /2 has 23/42 misses and a maximum of 0.13088 decade. El Guendouzi held-out φ maximum/mean absolute errors and rows over the amended allowance: MgCl2 0.03235/0.01824, 3/11 versus /2 0.04483/0.02116, 5/11. CaCl2 0.02498/0.01231, 0/11 versus /2 0.03663/0.01951, 5/11. Effective fitted parameters for binary activity calculations within these conditions. Mixture, temperature, density and caloric use remain unqualified."
+license_or_use_basis = "Project-derived parameters with cited sources. The retained result includes only the fitted parameter values and comparison statistics."
+tolerance_rationale = "The local minimax results miss the issue 376 training target of 0.02 decade. The held-out allowance is the larger of 0.02 decade and the summed first-order contributions to log10(phi) from 0.002 absolute water activity and 0.01 mol/kg molality."
+
+[[sources]]
+source_id = "held-2014"
+citation = "Held, C.; Reschke, T.; Mohammad, S.; Luza, A.; Sadowski, G. ePC-SAFT revised. Chemical Engineering Research and Design 2014, 92, 2884-2897."
+doi = "10.1016/j.cherd.2014.05.017"
+use_basis = "Tables 1-3 strategy 2 and Eqs. (1), (15)-(22); Zotero 3DIW87Q5/TD5T732H; PDF SHA-256 dea9aa05e2ee8eb1c675873fa9d8737943312484874d844f01b45613da261acf."
+
+[[sources]]
+source_id = "figiel-yu-held-2025"
+citation = "Figiel, P.; Yu, G.; Held, C. Predicting Thermodynamic Properties of Ions in Single Solvents and in Mixed Solvents Using a Modified Born Term within the ePC-SAFT Framework. Industrial & Engineering Chemistry Research 2025, 64, 9406-9418."
+doi = "10.1021/acs.iecr.5c00475"
+use_basis = "numeric water relative permittivity 78.09 used to instantiate the Held 2008 concentration-independent solvent dielectric; main PDF SHA-256 a3c940895c530f72f47f22f8c0f4796b5ad37918a4edd274f85497c6dd81ad1f"
+
+[[sources]]
+source_id = "nist-srd-69-water"
+citation = "NIST Chemistry WebBook, SRD 69, Water, CAS 7732-18-5."
+use_basis = "water identity and molecular weight"
+
+[[sources]]
+source_id = "issue-376"
+citation = "ePC-SAFT issue 376, native binary chloride parameter fit"
+use_basis = "Native constrained minimax of Goldberg–Nuttall Tables 17 and 20 at 298.15 K and 1 bar."
+
+[[sources]]
+source_id = "goldberg-nuttall-1978"
+citation = "Goldberg and Nuttall, J. Phys. Chem. Ref. Data 1978, 7, 263."
+doi = "10.1063/1.555569"
+use_basis = "Tables 17 and 20. Evaluated osmotic and molal mean ionic activity coefficients, 42 molalities per salt from 0.001 to 4.5 mol/kg."
+
+[[sources]]
+source_id = "marcus-1991"
+citation = "Marcus, Y. J. Chem. Soc., Faraday Trans. 1991, 87, 2995-2999."
+doi = "10.1039/FT9918702995"
+use_basis = "Table 1 crystal diameters 2r as lower bounds of fitted diameters"
+
+[[sources]]
+source_id = "el-guendouzi-2001"
+citation = "El Guendouzi, M.; Dinane, A.; Mounir, A. J. Chem. Thermodyn. 2001, 33, 1059–1072."
+doi = "10.1006/jcht.2000.0815"
+use_basis = "Tables 8 and 9, hygrometric osmotic coefficients at 0.2–4.5 mol/kg. Section 3 provides the measurement uncertainty inputs."
+
+[[domains]]
+solvent = "water"
+solute_molality_unit = "mole / kilogram"
+domain_id = "mgcl2-cacl2-water-298-15-k-1-bar"
+kind = "reported-conditions"
+temperature_min = 298.15
+temperature_max = 298.15
+temperature_unit = "kelvin"
+pressure_min = 1
+pressure_max = 1
+pressure_unit = "bar"
+description = "Aqueous MgCl2 and CaCl2 binaries at 298.15 K and 1 bar, 0.001–4.5 mol salt/kg water. Rung 2 uses the Held strategy-2 form with the Eq. 21 packing tie."
+solute_molality_min = { magnesium-cation = 0.001, calcium-cation = 0.001, chloride-anion = 0.002 }
+solute_molality_max = { magnesium-cation = 4.5, calcium-cation = 4.5, chloride-anion = 9.0 }
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "8f0972f82fcec9940259c11a8332f5723ac98e119ec928048a62b05443e0805a"
+source_refs = ["held-2014", "figiel-yu-held-2025", "nist-srd-69-water", "issue-376", "goldberg-nuttall-1978", "marcus-1991", "el-guendouzi-2001"]
+domain_refs = ["mgcl2-cacl2-water-298-15-k-1-bar"]
+units_basis = "Explicit coefficient units. Diameters in angstrom, energies in kelvin, segment counts and k_ij dimensionless."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "2b238a3a7adb428319a291365febcceb8f6c2165accfdc31276a988a29cfb956"
+source_refs = ["held-2014", "figiel-yu-held-2025", "nist-srd-69-water", "issue-376", "goldberg-nuttall-1978", "marcus-1991", "el-guendouzi-2001"]
+domain_refs = ["mgcl2-cacl2-water-298-15-k-1-bar"]
+units_basis = "File identities and SHA-256 hashes."

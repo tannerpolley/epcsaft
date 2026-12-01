@@ -1,0 +1,43 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+transformations = ["Separate native local minimax fits for the two chloride binaries. Copy each selected rung-2 result into Held strategy 2 version 2."]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "8f0972f82fcec9940259c11a8332f5723ac98e119ec928048a62b05443e0805a"
+
+[[sources]]
+source_id = "input-0"
+role = "Retained fit input or numerical result"
+retained_path = "data/packets/held-2014-strategy2/2/parameters/parameters.json"
+sha256 = "cd2412073d306b89193da263f8207d96f8c50e5a710f2ca177be7d1d21f54297"
+
+[[sources]]
+source_id = "input-1"
+role = "Retained fit input or numerical result"
+retained_path = "analyses/2026-held-2014-chlorides/inputs/evaluated.csv"
+sha256 = "cda600657e41e8518b08211edf874a771cb8287a98398a7cf6df90d7e6f311fb"
+
+[[sources]]
+source_id = "input-2"
+role = "Retained fit input or numerical result"
+retained_path = "analyses/2026-held-2014-chlorides/inputs/el-guendouzi-2001-phi-observations.csv"
+sha256 = "6ea50542cb4ffb5346f3ef9ea387e9b027f6bd3046f238771072160d7fa55c9f"
+
+[[sources]]
+source_id = "input-3"
+role = "Retained fit input or numerical result"
+retained_path = "analyses/2026-held-2014-chlorides/results/fit-MgCl2.json"
+sha256 = "39398cf19ada211f20f3091dba4aec07b3ecfc66bc0e6fdfdd04e701529f2d7a"
+
+[[sources]]
+source_id = "input-4"
+role = "Retained fit input or numerical result"
+retained_path = "analyses/2026-held-2014-chlorides/results/fit-CaCl2.json"
+sha256 = "9005a681e18c9765272ffd9e3aa836cea8781087b775ebf46766308ba058f908"
+
+[[sources]]
+source_id = "input-5"
+role = "Retained fit input or numerical result"
+retained_path = "analyses/2026-held-2014-chlorides/results/scores.json"
+sha256 = "6ef1cbdb7378e3ab58072d8f6327db8eb9d89415e03bf7ff1cc57a541c18eda8"

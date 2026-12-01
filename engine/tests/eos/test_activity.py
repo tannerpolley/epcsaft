@@ -566,3 +566,19 @@ def test_henry_constant_matches_clapeyron(evidence: Any) -> None:
                                           components=("water", "sodium-cation", "chloride-anion")))
     (refused,) = figiel.reference(298.15, 1e5, solvent_fractions=(1.0, 0.0, 0.0)).henry_constants(solutes=["sodium-cation"])
     assert refused.status == NeutralReferenceStatus.NonNeutralDeclaration and refused.henry_constant_px is None
+
+
+def test_nacl_activity_is_identical_in_held_chloride_refit() -> None:
+    """#376: refitting Mg and Ca preserves the NaCl activity at identical inputs."""
+    components = ("water", "sodium-cation", "chloride-anion")
+    results = []
+    for packet, version in (("held-2014-strategy2", 2), ("held-2014-chloride-activity-refit", 1)):
+        p = Parameters.from_json(parameters_json(packet, version), components=components)
+        ref = Mixture(p).reference(
+            TEMPERATURE_K, PRESSURE_PA, solvent_fractions=(1, 0, 0),
+            ions=components[1:], stoichiometry=(1, 1),
+        )
+        activity = ref.activity(4.5)
+        assert isinstance(activity.osmotic_coefficient, float)
+        results.append((activity.osmotic_coefficient.hex(), activity.mean_ionic_molality_scale.hex()))
+    assert results[0] == results[1]
