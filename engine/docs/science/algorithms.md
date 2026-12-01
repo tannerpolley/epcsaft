@@ -5036,6 +5036,9 @@ $e-t\leq0$, $-e-t\leq0$. An enforced maximum uses the same pair with its frozen
 threshold. Each mean-group member has its own nonnegative slack in the error's
 unit, paired $e-s\leq0$, $-e-s\leq0$ rows, and one group-mean row. Overlapping
 groups retain distinct slacks. Final means use the actual absolute errors.
+Density guards use absolute differences in the observation's density units.
+For a fractional allowance $a_\rho$, declare a one-row maximum group for each
+reference density $\rho_{\mathrm{ref}}$ with threshold $a_\rho\rho_{\mathrm{ref}}$.
 Report-only rows do not enter trial evaluation; enforced rows enter regardless
 of Ceres weights. Baseline thresholds use the separate stored source parameters
 and the existing check owner, without solving a hydration hold.
