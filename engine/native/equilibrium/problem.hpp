@@ -1111,6 +1111,7 @@ EPC_API EquilibriumResult discover_phases(const HelmholtzModel&, const Equilibri
 struct EquilibriumAttemptReporting final {
     const std::vector<std::string>* composition_bound_species = nullptr;
     bool positive_liquid_restart = false;
+    std::optional<std::pair<std::size_t, double>> log_packing_lower_bound;
 };
 EPC_API EquilibriumResult solve_equilibrium(
     const HelmholtzModel& model,

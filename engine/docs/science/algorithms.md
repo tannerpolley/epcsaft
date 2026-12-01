@@ -1470,6 +1470,14 @@ apply. Ipopt unscales
 final constraint multipliers before the
 TNLP callback receives them, and the Engine preserves that original extensive
 Gibbs-objective meaning.
+
+For a charged-liquid addition that requires condensed-domain admission
+(ALG-STABILITY), Ipopt uses the larger of the usual lower bound on ln η and
+$\ln[b(T,w)\rho^-]$, where $b(T,w)$ is the packing-fraction coefficient and
+$\rho^-$ is the negative-slope density sample of the anchored trial root at
+composition $w$. The floor applies to that added phase in the cold solve and
+its physical-mol retry. The subsequent polish uses its usual domain checks.
+
 The compiled preparation enforces each phase's packing domain
 [`PACKING_FRACTION_FLOOR`, `PACKING_FRACTION_CEILING`], so Ipopt cuts back a step
 that leaves it. The floor is the smallest positive normal double, a coordinate
@@ -2898,6 +2906,14 @@ each present phase's molar energy estimate weighted by its amount in mol, so
 the margin and extensive G/RT both have units mol. Retain this computed margin
 with the addition trial; a per-mole estimate alone cannot qualify an extensive
 Gibbs decrease.
+
+Before comparing Gibbs energies, check the solved state of each liquid whose
+support includes charged species and whose permittivity form requires the
+condensed-domain check. This applies to addition candidates and to the
+declarations solved after a topology removal. Apply the same pressure-root
+anchoring and Liquid-side classification used for charged trials, at each
+liquid's solved composition and molar volume. Refuse the candidate with the
+condensed-domain cause if any required root fails that check.
 
 The 100 mol feed-rescaling falsifier verifies this native extensive margin;
 rejected cold/public declared reuse at that amount scale remains the separate
