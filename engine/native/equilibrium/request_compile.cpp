@@ -437,6 +437,7 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
     for (auto i : support) a.composition_guess.push_back(x[i]);
     if (b.composition_guess.size() == x.size() && support.size() != x.size()) {
         const auto full_guess = std::move(b.composition_guess);
+        b.composition_guess.clear();
         for (std::size_t i = 0; i < x.size(); ++i) {
             if (x[i] > 0) b.composition_guess.push_back(full_guess[i]);
             else if (full_guess[i] != 0) throw std::invalid_argument("conjugate guess has nonzero fraction outside the common support");
