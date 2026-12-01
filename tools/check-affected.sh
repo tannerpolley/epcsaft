@@ -120,6 +120,17 @@ xml=build/test-results/pytest.xml
 if [[ "$python_batch" == true ]]; then
     timed pytest env -C engine ../.venv/bin/python -m pytest -q -m 'not release and not application' --junitxml="../$xml.tmp" || failed=1
     mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
+    # Solid equilibrium and actions depend on the Engine, their declarations, and the two parameter packets.
+    if [[ "${1:-}" == --all ]] || grep -Eq \
+        -e '^engine/(native/|src/|build/subprojects/|meson\.build$|pyproject\.toml$)' \
+        -e '^engine/tests/(equilibrium/test_halite_sylvite|native_inputs|packets|conftest)\.py$' \
+        -e '^data/packets/(held-2014-strategy2/2|nist-janaf-1998-halite/1)/' \
+        -e '^tools/check-affected\.sh$' <<<"$paths"; then
+        xml=build/test-results/pytest-halite-sylvite.xml
+        timed pytest-halite-sylvite env -C engine ../.venv/bin/python -m pytest -q -m release \
+            tests/equilibrium/test_halite_sylvite.py --junitxml="../$xml.tmp" || failed=1
+        mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
+    fi
     # The committed native fixture is generated from these inputs through the extension built here (#62).
     if grep -Eq '^(tools/fixtures/mea-f1(-identity)?\.json(\.gz)?|engine/src/epcsaft/parameters\.py|engine/tests/native/fixtures/mea_capped_addition\.(py|inc))$' <<<"$paths" || [[ "${1:-}" == --all ]]; then
         timed mea-fixture-drift bash -c '.venv/bin/python engine/tests/native/fixtures/mea_capped_addition.py \
