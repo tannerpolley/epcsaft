@@ -14,7 +14,7 @@
 
 namespace recording_support {
 
-// execution_policy is read only by meson for equilibrium_checks (Automatic_fast or Explicit).
+// Meson reads execution_policy for the equilibrium test name.
 struct Declaration final {
     const char* test_id;
     const char* arguments;

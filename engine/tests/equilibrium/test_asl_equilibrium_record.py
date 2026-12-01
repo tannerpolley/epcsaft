@@ -380,6 +380,7 @@ def test_reference_columns_match_central_differences() -> None:
     action (1e-13 relative) exceeds the 10 eps allowance on the small P-u_water entries."""
     central_differences(list(range(2 * C)), 1.6e-4)
 
+@pytest.mark.application
 def test_reference_temperature_pressure_ipopt_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """R3: with u fixed at the anchor, Ipopt (tol 1e-10, "Optimal Solution Found" only) frees T in [353.15, 354.15] K and
     P in [44000, 46000] Pa from the anchor and recovers (353.65 K, 45500 Pa) from the vapor CO2 and liquid carbonate amounts

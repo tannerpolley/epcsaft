@@ -6,7 +6,7 @@ on:
     inputs:
       platform:
         type: choice
-        options: [win-64, osx-64, osx-arm64]
+        options: [win-64, osx-64, osx-arm64, linux-64]
       python:
         type: choice
         options: ['3.12', '3.13', '3.14']
@@ -19,7 +19,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux-release:
+    name: Linux release tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CC: ccache gcc
+      CXX: ccache g++
+      EPCSAFT_IPOPT_LINEAR_SOLVER: mumps
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-engine
+        with:
+          cache: release
+      - name: Build Engine
+        id: build
+        run: bash tools/setup.sh
+      - name: Restore non-commercial test packets
+        run: bash data/tools/restore_feos.sh
+      - name: Provision external IDAES tools
+        uses: ./.github/actions/idaes-tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Python tests
+        run: |
+          mkdir -p build/test-results
+          env -C engine ../.venv/bin/python -m pytest -q --junitxml=../build/test-results/pytest.xml
+      - name: Native tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash engine/tools/run-native-tests.sh '*'
+      - uses: actions/upload-artifact@v4
+        if: '!cancelled()'
+        with:
+          name: linux-release-test-results
+          path: build/test-results/*.xml
+          retention-days: 14
+
   qualification:
+    if: inputs.platform != 'linux-64'
     strategy:
       fail-fast: false
       matrix:

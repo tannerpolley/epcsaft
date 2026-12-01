@@ -300,7 +300,7 @@ equilibrium_checks = executable(
 equilibrium_cases = import('fs').read('tests/native/equilibrium_checks.cpp').split('{{"native.equilibrium.')
 foreach index : range(1, equilibrium_cases.length())
   fields = equilibrium_cases[index].split('"')
-  assert(fields[4] in ['Automatic_fast', 'Explicit'], 'bad execution_policy for ' + fields[0])
+  assert(fields[4] in ['Automatic_fast', 'Explicit', 'Release', 'Application'], 'bad execution_policy for ' + fields[0])
   if not linux and (fields[0].startswith('reactive-caloric-E-') or fields[0].startswith('reactive-caloric-I-') or fields[0] == 'reactive-caloric-U' or fields[0].startswith('reactive-caloric-F6-'))
     continue
   endif
@@ -355,6 +355,11 @@ foreach name : ['electrolyte-prediction-origin', 'compiled-result-origin', 'addi
                 'equilibrium-refresh-model', 'equilibrium-result-model', 'equilibrium-estimate-admission', 'equilibrium-optimizer-point']
   test('regression/Automatic_fast/' + name, regression_checks, args: [name])
 endforeach
+foreach name : ['held-species-observations', 'addition-endpoint-model', 'addition-endpoint-layout',
+                'addition-endpoint-retry', 'electrolyte-row-signed-zero']
+  test('regression/Release/' + name, regression_checks, args: [name], timeout: 600)
+endforeach
+test('regression/Application/mdea-stability-acceptance', regression_checks, args: ['mdea-stability-acceptance'], timeout: 600)
 test('regression_fit', regression_checks, args: ['R2'], timeout: 600)
 test('regression/Explicit/reactive-cp', regression_checks, args: ['reactive-cp'], timeout: 600)
 
