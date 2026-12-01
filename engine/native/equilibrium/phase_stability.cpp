@@ -619,6 +619,13 @@ double repair_effect(const CompiledSystem &c, const PhasePoint &at, const PhaseP
 }
 
 struct CondensedRefusal final : std::domain_error { using std::domain_error::domain_error; };
+bool requires_condensed_domain(const HelmholtzModel& model, const PhaseSpec& phase) {
+    const auto& form = model.parameters().permittivity_form;
+    const auto& z = model.parameters().charge_number;
+    return (form.is(PermittivityForm::DensityTemperatureIonSuppression) || !density_temperature_permittivity(form))
+        && !form.is(PermittivityForm::DipolarPerturbation)
+        && std::any_of(phase.support.begin(), phase.support.end(), [&](auto i) { return z[i] != 0; });
+}
 // Without a unit vacuum limit, a charged trial counts only on its own liquid side.
 void condensed_admission(const std::optional<DensityRoot>& root, bool quotient, Quantities* q = nullptr) {
     if (!root || properties::density_side(*root) != DensityBranch::Liquid)
@@ -1544,8 +1551,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
         std::string identity = phase.kind == PhaseKind::Liquid ? "Liquid/" : "Vapor/";
         for (auto i : phase.support) identity += std::to_string(i) + ",";
         const bool quotient = form.is(PermittivityForm::DensityTemperatureIonSuppression);
-        const bool condensed = (quotient || !density_temperature_permittivity(form)) && !form.is(PermittivityForm::DipolarPerturbation)
-            && std::any_of(phase.support.begin(), phase.support.end(), [&](auto i) { return z[i] != 0; });
+        const bool condensed = requires_condensed_domain(*c.model, phase);
         std::vector<std::pair<std::string, std::vector<double>>> seeds;
         std::vector<const Slot*> sources;
         if (midpoint) {
@@ -2662,6 +2668,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         || request.temperature.free || request.pressure.free)
         throw std::invalid_argument("discovery requires explicit unknown topology at fixed positive T/P");
     if (!request.solids.empty()) throw std::invalid_argument("Discover() is not admitted with solids");
+    if (has_molar_targets(request)) throw std::invalid_argument("molar targets require declared phases");
     core::CalculationWork work;
     const double row_tolerance = request.solver_options.resolved(model.solver_options()).value(policy::row);
     const auto& options = *request.discovery;
@@ -2672,6 +2679,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
     if (options.evaluate_supplied_trials) throw std::invalid_argument("supplied trial evaluation is not phase discovery");
     const auto feed = resolve_feed(model, request.feed);
     const auto& z = model.parameters().charge_number;
+    const bool quotient = model.parameters().permittivity_form.is(PermittivityForm::DensityTemperatureIonSuppression);
     std::vector<std::size_t> united;
     bool has_charge = false;
     const auto participant = reaction_participants(feed.size(), request.reactions);
@@ -2702,7 +2710,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         record->declaration_attempt_coordinates.push_back(std::move(point));
     };
     auto invoke = [&](const CompiledSystem& c, std::vector<double> seed, const std::string& role,
-                      std::vector<double>& attempt) {
+                      std::vector<double>& attempt, EquilibriumAttemptReporting reporting = {}) {
         EquilibriumResult result;
         if (calls >= budget) { result.message = "declaration budget exhausted"; return result; }
         ++calls;
@@ -2726,9 +2734,9 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
             }
             if (!newton_accepted) {
                 invoked = true;
-                audit = result = run_driver(c, seed, audit, scope, &attempt, nullptr, Attempt::Cold, {}, false, false, Retry::None);
+                audit = result = run_driver(c, seed, audit, scope, &attempt, nullptr, Attempt::Cold, {}, false, false, Retry::None, reporting);
                 auto retried = fast ? result : recover_physical_amounts(c, result, result.retry == Retry::PhysicalAmounts, scope, &seed, nullptr,
-                    &retry_point, true, &calls, budget, &invoked, Work::Invocation);
+                    &retry_point, true, &calls, budget, &invoked, Work::Invocation, reporting);
                 if (calls != before) {
                     if (!retried.success && !attempt.empty() && result.topology_event != TopologyEvent::None
                         && (retry_point.empty() || retried.topology_event == TopologyEvent::None))
@@ -2859,12 +2867,14 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
             auto next = best_compiled.problem;
             auto phase = current.trials[i].phase;
             auto& trial = current.trials[i];
+            std::optional<double> negative_slope_density;
             // The optimizer may cross its starting root's label. Reuse the density owner's two admitted end
             // branches; a unique root takes the side its negative-slope sample establishes, else its source label (#423).
             try {
                 const auto root = anchored_root(model, *best.temperature, *best.pressure, trial.composition,
                     trial.quantities.at("volume_m3_per_mol"), phase.kind, trial.quantities, "addition_");
                 if (!root) throw std::runtime_error("descending trial has no admitted density branch");
+                negative_slope_density = root->negative_slope_density;
                 if (const auto side = properties::density_side(*root);
                     side != DensityBranch::Unspecified)
                     phase.kind = side == DensityBranch::Liquid ? PhaseKind::Liquid : PhaseKind::Vapor;
@@ -2901,7 +2911,11 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 continue;
             }
             std::vector<double> attempt;
-            auto result = invoke(system, seed, "addition", attempt);
+            EquilibriumAttemptReporting reporting;
+            if (effective.kind == PhaseKind::Liquid && negative_slope_density && requires_condensed_domain(model, effective))
+                reporting.log_packing_lower_bound = {system.problem.phases.size() - 1, std::log(
+                    model.packing_fraction_coefficient(*best.temperature, trial.composition) * *negative_slope_density)};
+            auto result = invoke(system, seed, "addition", attempt, reporting);
             if (omitting && result.topology_event != TopologyEvent::None) {
                 trial.message += "; addition: reduced declaration encountered a topology event";
                 continue;
@@ -2973,6 +2987,19 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     trial.message += "; removal of " + removed.back().first.name + ": " + error.what(); break; }
             }
             if (!result.success || result.convergence.residual > row_tolerance) continue;
+            try {
+                for (std::size_t p = 0; p < system.problem.phases.size(); ++p) {
+                    const auto& spec = system.problem.phases[p];
+                    if (spec.kind != PhaseKind::Liquid || !requires_condensed_domain(model, spec)) continue;
+                    const auto x = result.mole_fractions.begin() + p * z.size();
+                    condensed_admission(anchored_root(model, *result.temperature, *result.pressure, {x, x + z.size()},
+                        1.0 / result.molar_densities[p], spec.kind, trial.quantities, "addition_" + spec.name + "_"), quotient);
+                }
+            } catch (const std::exception& error) {
+                rethrow_driver_defect(error);
+                trial.message += "; addition: " + std::string(error.what());
+                continue;
+            }
             // ALG-STABILITY: each omitted species' zero-row log fraction at the converged state must be finite and below
             // the composition box, the bound an unreduced addition applies at default settings; else no admission.
             if (omitting) {

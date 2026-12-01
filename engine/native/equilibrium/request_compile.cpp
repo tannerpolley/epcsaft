@@ -91,6 +91,8 @@ bool same_declaration(const EquilibriumProblem& a, const EquilibriumProblem& b, 
             std::cref(x.solids));
     };
     if (!InputEquality::same(fields(a), fields(b))) return false;
+    for (const auto& target : equilibrium_targets)
+        if ((a.*target.molar).has_value() != (b.*target.molar).has_value()) return false;
     if (!solved) return InputEquality::same(a.phases, b.phases) && InputEquality::same(a.critical, b.critical)
         && InputEquality::same(a.solver_options.owners, b.solver_options.owners);
     const auto phase_fields = [](const PhaseSpec& p) { return std::tie(p.kind, p.support, p.amount); };
@@ -108,6 +110,8 @@ bool same_state_values(const EquilibriumProblem& a, const EquilibriumProblem& b,
             solved && x.pressure.free ? 0.0 : x.pressure.value, std::cref(x.feed.values), std::cref(x.prescribed_liquid_composition),
             x.enthalpy_j, x.entropy_j_per_k, x.volume_m3, x.internal_energy_j, x.envelope ? x.envelope->target : 0.0);
     };
+    for (const auto& target : equilibrium_targets)
+        if (!InputEquality::same(a.*target.molar, b.*target.molar)) return false;
     return InputEquality::same(values(a), values(b))
         && (solved || std::equal(a.phases.begin(), a.phases.end(), b.phases.begin(), same_phase_seed));
 }
@@ -178,6 +182,32 @@ void normalize_trial_feed(CompiledSystem& compiled) {
     compiled.feed_composition = compiled.n_feed;
     for (double& value : compiled.feed_composition) value /= compiled.feed_total;
     compiled.balance = matvec(compiled.B, compiled.n_feed);
+}
+
+std::vector<double> feed_composition(const HelmholtzModel& model, const FeedSpec& feed) {
+    core::Scope scope("feed_composition");
+    CompiledSystem compiled;
+    compiled.model = &model;
+    compiled.n_feed = resolve_feed(model, feed);
+    admit_trial_feed(compiled);
+    normalize_trial_feed(compiled);
+    return std::move(compiled.feed_composition);
+}
+
+bool CompiledSystem::has_molar_targets() const {
+    return std::any_of(molar_targets.begin(), molar_targets.end(), [](const auto& target) { return target.has_value(); });
+}
+
+EquilibriumProblem CompiledSystem::declaration() const {
+    auto declared = problem;
+    for (std::size_t i = 0; i < equilibrium_targets.size(); ++i)
+        if (molar_targets[i]) {
+            declared.*equilibrium_targets[i].molar = molar_targets[i];
+            (declared.*equilibrium_targets[i].extensive).reset();
+        }
+    if (declared.prescribed_liquid_composition)
+        for (auto& phase : declared.phases) phase.amount = AmountSpec::free();
+    return declared;
 }
 
 void admit_inventory_bound(const InventoryBound& bound) {
@@ -369,7 +399,7 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
         || request.temperature.free || !request.pressure.free || !request.feed.values.empty()
         || !request.feed.solvent.empty() || request.discovery || !request.reactions.empty() || !request.solids.empty()
         || request.source_reference || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j
-        || request.volume_m3 || request.spinodal || request.critical || request.envelope || request.loading || request.azeotrope)
+        || request.volume_m3 || has_molar_targets(request) || request.spinodal || request.critical || request.envelope || request.loading || request.azeotrope)
         throw std::invalid_argument("prescribed composition requires two nonreacting liquids at fixed T and free P without a feed");
     validate_intensive_seed(request.temperature, "temperature");
     validate_intensive_seed(request.pressure, "pressure");
@@ -457,11 +487,11 @@ static CompiledSystem compile_with_basis(
 ) {
     if (model.parameters().ideal_gas && (request.phases.size() != 1 || request.phases[0].kind != PhaseKind::Vapor
         || request.temperature.free || request.pressure.free || !request.solids.empty() || request.discovery
-        || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || request.source_reference || request.critical || request.spinodal || request.envelope
+        || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || has_molar_targets(request) || request.source_reference || request.critical || request.spinodal || request.envelope
         || request.azeotrope || request.has_reaction_reference() || request.phases[0].packing_guess))
         throw std::invalid_argument("ideal-gas equilibrium requires one vapor at fixed T/P; calorics and phase searches deferred");
     if (std::any_of(request.reactions.begin(), request.reactions.end(), [](const auto& r) { return r.uses_species_thermochemistry(); })
-        && (request.temperature.free || request.pressure.free || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || request.volume_m3
+        && (request.temperature.free || request.pressure.free || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || request.volume_m3 || has_molar_targets(request)
             || !request.solids.empty() || request.source_reference || request.has_reaction_reference()))
         throw std::invalid_argument("species-derived targets require ordinary fixed T/P; calorics and source-reference transfer deferred");
     if (!request.topology_declared) {
@@ -513,6 +543,20 @@ static CompiledSystem compile_with_basis(
     if (request.azeotrope && request.reactions.empty()) compiled.B.back().assign(components, 1.0);
     compiled.rank = compiled.B.size();
     compiled.conserves_total_moles = conserves_total_moles(compiled.B);
+    for (std::size_t i = 0; i < equilibrium_targets.size(); ++i) {
+        const auto& target = equilibrium_targets[i];
+        auto& molar = compiled.problem.*target.molar;
+        auto& extensive = compiled.problem.*target.extensive;
+        if (!molar) continue;
+        if (extensive) throw std::invalid_argument("a target cannot be both extensive and molar");
+        if (!compiled.conserves_total_moles)
+            throw std::invalid_argument("molar targets require a declaration that conserves total moles");
+        extensive = compiled.feed_total * *molar;
+        if (!std::isfinite(*extensive)) throw std::invalid_argument("nonfinite molar target after feed scaling");
+        compiled.molar_targets[i] = std::exchange(molar, std::nullopt);
+    }
+    if (request.volume_m3_per_mol && request.pressure.absent && *compiled.problem.volume_m3 > 0.0)
+        compiled.problem.pressure = FreeValue::variable(compiled.feed_total * GAS_CONSTANT_J_PER_MOL_K * compiled.seed_temperature() / *compiled.problem.volume_m3);
     const double temperature_guess = compiled.seed_temperature();
     const double pressure_guess = compiled.seed_pressure();
     if (request.temperature.free)
@@ -625,17 +669,19 @@ static CompiledSystem compile_with_basis(
     compiled.pinned_count = static_cast<std::size_t>(std::count_if(phases.begin(), phases.end(), pinned));
     compiled.free_intensive_count = request.temperature.free + request.pressure.free;
     const std::size_t caloric_count = compiled.has_caloric_condition();
-    if (request.volume_m3 && (!std::isfinite(*request.volume_m3) || *request.volume_m3 <= 0.0
-        || request.temperature.free != request.internal_energy_j.has_value() || !request.pressure.free || compiled.pinned_count
-        || !request.topology_declared || request.discovery || compiled.has_reaction || (caloric_count && !request.internal_energy_j)
+    const auto& volume = compiled.problem.volume_m3;
+    const auto& internal = compiled.problem.internal_energy_j;
+    if (volume && (!std::isfinite(*volume) || *volume <= 0.0
+        || request.temperature.free != internal.has_value() || !request.pressure.free || compiled.pinned_count
+        || !request.topology_declared || request.discovery || compiled.has_reaction || (caloric_count && !internal)
         || request.source_reference || !request.solids.empty() || request.critical || request.envelope || request.azeotrope
         || std::any_of(z.begin(), z.end(), [](int v) { return v != 0; })))
         throw std::invalid_argument("TV requires positive total volume, fixed T, free P and declared neutral nonreacting free phases");
-    if (request.internal_energy_j && (!request.volume_m3 || phases.size() > 2))
+    if (internal && (!volume || phases.size() > 2))
         throw std::invalid_argument("UV requires volume and one or two declared phases");
     admit_conditions(compiled);
     // Scalar conditions e: a caloric row, two net critical equations or an envelope row.
-    const auto condition_count = compiled.has_caloric_condition() + request.volume_m3.has_value()
+    const auto condition_count = compiled.has_caloric_condition() + volume.has_value()
         + 2 * request.critical.has_value() + request.spinodal.has_value() + request.envelope.has_value();
     if (compiled.free_intensive_count != compiled.pinned_count + condition_count) {
         if (caloric_count) throw std::invalid_argument("PH/PS requires declared free amounts, free T and fixed P");
@@ -646,7 +692,7 @@ static CompiledSystem compile_with_basis(
             "free temperature or pressure requires a pinned phase amount"
         );
     }
-    if (compiled.problem.phases.size() - compiled.pinned_count > compiled.rank + caloric_count + request.volume_m3.has_value()) {
+    if (compiled.problem.phases.size() - compiled.pinned_count > compiled.rank + caloric_count + volume.has_value()) {
         const auto cause = "phase count exceeds balance rank for phase "
             + compiled.problem.phases.back().name + "; pin a phase or free T or P";
         if (reaction_relaxed_split) throw std::domain_error(cause);
@@ -685,8 +731,8 @@ static CompiledSystem compile_with_basis(
             compiled.rows.push_back({RowKind::Normalization, phase, 0});
         for (std::size_t s = 0; s < request.solids.size(); ++s)
             if (request.solids[s].amount.kind == AmountKind::Free) compiled.rows.push_back({RowKind::SolidAffinity, 0, s});
-        if (request.volume_m3) compiled.rows.push_back({RowKind::Volume, 0, 0});
-        if (caloric_count) compiled.rows.push_back({request.internal_energy_j ? RowKind::InternalEnergy : request.enthalpy_j ? RowKind::Enthalpy : RowKind::Entropy, 0, 0});
+        if (volume) compiled.rows.push_back({RowKind::Volume, 0, 0});
+        if (caloric_count) compiled.rows.push_back({internal ? RowKind::InternalEnergy : compiled.problem.enthalpy_j ? RowKind::Enthalpy : RowKind::Entropy, 0, 0});
         // Critical rows M u (C), u'u - 1 and c; or one envelope row. Their positions are the last rows.
         compiled.mode_count = (request.critical || request.spinodal) ? components : 0;
         for (std::size_t i = 0; i < compiled.mode_count + 2 * request.critical.has_value() + request.spinodal.has_value() + request.envelope.has_value(); ++i) {
@@ -786,7 +832,7 @@ CompiledSystem compile_problem(const IdealMoleFraction& model, const Equilibrium
     core::Scope scope("compile_problem");
     if (!request.topology_declared || request.discovery || request.phases.size() != 1
         || request.phases[0].kind != PhaseKind::Liquid || !request.phases[0].is_free()
-        || request.temperature.free || request.pressure.free || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || request.volume_m3
+        || request.temperature.free || request.pressure.free || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || request.volume_m3 || has_molar_targets(request)
         || request.critical || request.spinodal || request.envelope || request.azeotrope || !request.solids.empty()
         || request.phases[0].packing_guess)
         throw std::invalid_argument("ideal mole-fraction model requires one free liquid at fixed T/P without EOS conditions");

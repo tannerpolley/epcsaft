@@ -476,9 +476,10 @@ bool GibbsMinimizer::initialize_warm(const OptimizerState& state, double cap, bo
 }
 
 GibbsMinimizer::GibbsMinimizer(
-    const CompiledSystem& compiled, std::vector<double> start, core::Scope* scope, const DriverLimits* limits, bool physical_amounts
+    const CompiledSystem& compiled, std::vector<double> start, core::Scope* scope, const DriverLimits* limits,
+    bool physical_amounts, std::optional<std::pair<std::size_t, double>> log_packing_lower_bound
 )
-    : compiled_(compiled), start_(std::move(start)), scope_(scope), limits_(limits) {
+    : compiled_(compiled), start_(std::move(start)), scope_(scope), limits_(limits), log_packing_lower_bound_(log_packing_lower_bound) {
     for (std::size_t row = 0; row < compiled_.rows.size(); ++row)
         if (compiled_.feasibility_cell() || !stationarity_row(compiled_.rows[row].kind)) constraint_rows_.push_back(row);
     const auto offsets = compiled_.phase_offsets();
@@ -538,7 +539,8 @@ bool GibbsMinimizer::get_bounds_info(
     const auto box = composition_box(compiled_);
     if (limits_ && limits_->expired()) return false;
     std::size_t offset = 0;
-    for (const auto& phase : compiled_.problem.phases) {
+    for (std::size_t p = 0; p < compiled_.problem.phases.size(); ++p) {
+        const auto& phase = compiled_.problem.phases[p];
         // ALG-EQUILIBRIUM: a one-species phase's normalization row fixes ln x = 0, so an upper bound there is always
         // active; with unrelaxed bounds it would hold the solution on the barrier.
         const double top = phase.support.size() == 1 ? infinity : 0.0;
@@ -558,6 +560,8 @@ bool GibbsMinimizer::get_bounds_info(
             x_l[offset] = std::max(x_l[offset], std::log(coefficient * scan.lower));
             x_u[offset] = std::min(x_u[offset], std::log(coefficient * scan.upper));
         }
+        if (log_packing_lower_bound_ && log_packing_lower_bound_->first == p)
+            x_l[offset] = std::max(x_l[offset], log_packing_lower_bound_->second);
         ++offset;
     }
     for (const auto& solid : compiled_.solids)
@@ -869,16 +873,9 @@ void reject_elapsed(EquilibriumResult& result, core::Scope& scope, const DriverL
 
 }  // namespace
 
-static EquilibriumProblem public_declaration(const CompiledSystem& compiled) {
-    auto declaration = compiled.problem;
-    if (declaration.prescribed_liquid_composition)
-        for (auto& phase : declaration.phases) phase.amount = AmountSpec::free();
-    return declaration;
-}
-
 std::string start_difference(const std::optional<EquilibriumResult>& start, const CompiledSystem& target) {
     if (!start || !start->has_state() || !start->declaration) return "solved state unavailable";
-    const auto declaration = public_declaration(target);
+    const auto declaration = target.declaration();
     if (auto reason = declared_state_difference(*start->declaration, declaration, true); !reason.empty()) return reason;
     if (declaration.prescribed_liquid_composition && start->model_identity != target.model->identity())
         return "prescribed liquid requires the same model";
@@ -900,16 +897,30 @@ bool retain_limit(std::optional<core::Convergence>& first, const core::Convergen
 bool same_result_origin(const CompiledSystem& compiled, const EquilibriumResult& result) {
     const bool model = compiled.model ? !result.ideal_identity && result.belongs_to(*compiled.model)
         : compiled.ideal && !result.model_identity && result.ideal_identity == compiled.ideal->identity();
-    return model && result.declaration && (compiled.problem.prescribed_liquid_composition
-        ? same_solved_problem(*result.declaration, public_declaration(compiled))
+    return model && result.declaration && (compiled.problem.prescribed_liquid_composition || compiled.has_molar_targets()
+        ? same_solved_problem(*result.declaration, compiled.declaration())
         : same_solved_problem(*result.declaration, compiled.problem));
+}
+
+std::optional<double> EquilibriumResult::fluid_amount_mol() const {
+    if (amounts.empty()) return std::nullopt;
+    return sum(amounts);
+}
+
+std::vector<double> EquilibriumResult::phase_fractions() const {
+    const auto total = fluid_amount_mol();
+    if (!total || !(*total > 0.0)) return {};
+    auto fractions = amounts;
+    for (double& fraction : fractions) fraction /= *total;
+    return fractions;
 }
 
 EquilibriumResult result_origin(const CompiledSystem& compiled) {
     EquilibriumResult result;
     if (compiled.model) result.model_identity = compiled.model->identity();
     if (compiled.ideal) result.ideal_identity = compiled.ideal->identity();
-    result.declaration = std::make_shared<const EquilibriumProblem>(public_declaration(compiled));
+    result.declaration = std::make_shared<const EquilibriumProblem>(compiled.declaration());
+    result.feed_composition = compiled.feed_composition;
     return result;
 }
 
@@ -1795,7 +1806,8 @@ static EquilibriumResult run_driver_once(
         }
     }
     auto fallback = limits || newton ? initial : std::vector<double>{};
-    Ipopt::SmartPtr<GibbsMinimizer> nlp = new GibbsMinimizer(declared, std::move(initial), &scope, limits, physical_amounts);
+    Ipopt::SmartPtr<GibbsMinimizer> nlp = new GibbsMinimizer(declared, std::move(initial), &scope, limits, physical_amounts,
+        reporting.log_packing_lower_bound);
     record.convergence.residual = std::numeric_limits<double>::quiet_NaN();
     const std::function<bool(double)> warm_start = warm ? std::function<bool(double)>([&](double cap) {
         const bool enabled = nlp->initialize_warm(*warm, cap, predicted);
@@ -3024,7 +3036,7 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model,
     std::optional<CompiledSystem> retained;
     if (!exhausted()) {
         auto& compiled = retained.emplace(compile_problem(model, problem));
-        const auto declaration = public_declaration(compiled);
+        const auto declaration = compiled.declaration();
         for (const auto& seed : starts) if (seed.previous) {
             const auto& old = *seed.previous;
             if (!old.declaration || old.model_identity != model.identity())

@@ -84,8 +84,10 @@ FIELDS(PredictionUncertainty, outcome, message, value, variance, status, sandwic
 FIELDS(BootstrapRecord, index, process, outcome, message, multiplicities, starts, selected, predictions)
 // Admission refuses discovery and spinodal conditions before this transport.
 auto fields(equilibrium::EquilibriumProblem& item) {
-    auto& [origin, a, b, c, d, prescribed, e, f, g, h, discovery, j, k, volume_m3, internal_energy_j, spinodal, l, m, loading, n, o, solids] = item;
-    return std::tie(origin, a, b, c, d, prescribed, e, f, g, h, j, k, volume_m3, internal_energy_j, l, m, loading, n, o, solids);
+    auto& [origin, a, b, c, d, prescribed, e, f, g, h, discovery, j, k, volume_m3, internal_energy_j,
+        molar_enthalpy, molar_entropy, molar_volume, molar_internal_energy, spinodal, l, m, loading, n, o, solids] = item;
+    return std::tie(origin, a, b, c, d, prescribed, e, f, g, h, j, k, volume_m3, internal_energy_j,
+        molar_enthalpy, molar_entropy, molar_volume, molar_internal_energy, l, m, loading, n, o, solids);
 }
 // Saturation replies carry physical records and estimates; compiled caches and optimizer memory stay in the worker.
 FIELDS(equilibrium::NumericalEstimate, a, b, c, d, e)
@@ -102,7 +104,7 @@ FIELDS(equilibrium::SaturationSearch, a, b, c, d, e, f, g, h, i, j, k, l, m, n, 
 FIELDS(equilibrium::EquilibriumResult::HeldSpecies, phase, species, fraction, chemical_row, complementarity, response)
 auto fields(equilibrium::EquilibriumResult& v) {
     return std::tie(v.declaration, v.success, v.message, v.solver_status, v.temperature, v.pressure,
-        v.amounts, v.mole_fractions, v.molar_densities, v.packing_fractions, v.residuals, v.classified_residuals,
+        v.amounts, v.feed_composition, v.mole_fractions, v.molar_densities, v.packing_fractions, v.residuals, v.classified_residuals,
         v.coordinates, v.phase_count, v.iterations, v.evaluations, v.hessian_calls, v.convergence,
         v.first_numerical_failure, v.last_rank, v.rank_records, v.requested_tolerance_met,
         v.topology_event, v.topology_phase, v.topology_pair, v.solver_settings, v.numerical_estimates,

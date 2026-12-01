@@ -35,7 +35,7 @@ def read(p: Any, r: Any, observables: Any, direction: Any = None) -> Any:
 
 @pytest.mark.parametrize("T", [298.15, 318.15])
 @pytest.mark.parametrize("h", [True, False])
-def test_mea_ph_ps(T: float, h: bool) -> None:
+def test_mea_ph_ps(T: float, h: bool, evidence: Any) -> None:
     tp = problem(T)
     ref = c.solve_equilibrium(MODEL, tp)
     assert ref.success, ref.message
@@ -46,6 +46,26 @@ def test_mea_ph_ps(T: float, h: bool) -> None:
     else:
         q.entropy_j_per_k = ref.amounts[0] * s
     r = c.solve_equilibrium(MODEL, q)
+    if T == 298.15 and not h:
+        system = c.compile_problem(MODEL, tp)
+        estimate = c.equilibrium_numerical_estimates(MODEL, r).temperature
+        evidence.observe("MEA/molar-basis", feed_mol=system.feed_total, fluid_mol=ref.fluid_amount_mol,
+                         phase_fractions=ref.phase_fractions, feed_composition=ref.feed_composition,
+                         phase_composition=ref.mole_fractions, entropy_j_per_k=q.entropy_j_per_k,
+                         temperature_K=r.temperature, temperature_error_estimate_K=estimate.absolute,
+                         row_residual=r.convergence.residual)
+        assert ref.fluid_amount_mol == pytest.approx(8.929778, abs=0.5e-6, rel=0.0)
+        assert ref.phase_fractions == [1.0]
+        assert ref.feed_composition == system.feed_composition
+        assert ref.feed_composition[1] == pytest.approx(0.1076684, abs=0.5e-7, rel=0.0)
+        assert ref.mole_fractions[1] == pytest.approx(0.0333178, abs=0.5e-7, rel=0.0)
+        assert r.temperature is not None and estimate.available and abs(r.temperature - T) <= estimate.absolute
+        q.entropy_j_per_k = None
+        q.entropy_j_per_mol_k = s
+        with pytest.raises(ValueError, match="conserves total moles"):
+            c.compile_problem(MODEL, q)
+        q.entropy_j_per_mol_k = None
+        q.entropy_j_per_k = ref.amounts[0] * s
     assert r.success and r.temperature is not None, r.message
     assert r.temperature == pytest.approx(T, rel=1e-8)
     assert r.amounts == pytest.approx(ref.amounts, rel=1e-8)

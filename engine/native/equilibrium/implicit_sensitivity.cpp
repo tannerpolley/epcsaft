@@ -226,7 +226,7 @@ std::vector<double> sensitivity(
     // series, which carries source-reference T/P chains (the dense lever Jacobian does not).
     const auto prepared = compiled.prepare(point, false, nullptr, {}, {}, true);
     const std::vector<std::vector<double>> state = {prepared.point, std::vector<double>(point.size(), 0.0)};
-    const auto series = compiled.row_series(prepared, state, lever, 1);
+    const auto series = compiled.row_series(prepared, state, lever, 1, false, false, {}, true);
     return solve_implicit(compiled, prepared, series.rows[1], failure);
 }
 
@@ -403,14 +403,14 @@ void validate_request(const CompiledSystem& compiled, const EquilibriumResult& c
                     throw std::invalid_argument("reaction direction conflicts with supplied standard Gibbs values");
         if ((!direction.solid_log_k.empty() && direction.solid_log_k.size() != problem.solids.size()) || !all_numeric(direction.solid_log_k))
             throw std::invalid_argument("solid ln K direction shape or nonfinite");
-        if (!std::isfinite(direction.internal_energy_j) || (!problem.internal_energy_j && direction.internal_energy_j != 0.0))
-            throw std::invalid_argument("internal energy control without its active condition or nonfinite");
-        if (!std::isfinite(direction.volume_m3) || (!problem.volume_m3 && direction.volume_m3 != 0.0))
-            throw std::invalid_argument("invalid volume target direction");
-        if (!std::isfinite(direction.enthalpy_j) || !std::isfinite(direction.entropy_j_per_k)
-            || (!problem.enthalpy_j && direction.enthalpy_j != 0.0)
-            || (!problem.entropy_j_per_k && direction.entropy_j_per_k != 0.0))
-            throw std::invalid_argument("caloric control without its active condition or nonfinite");
+        for (std::size_t i = 0; i < equilibrium_targets.size(); ++i) {
+            const auto& target = equilibrium_targets[i];
+            const bool molar = compiled.molar_targets[i].has_value();
+            const double extensive_step = direction.*target.extensive_direction, molar_step = direction.*target.molar_direction;
+            if (!std::isfinite(extensive_step) || !std::isfinite(molar_step)
+                || (extensive_step != 0.0 && (molar || !(problem.*target.extensive))) || (molar_step != 0.0 && !molar))
+                throw std::invalid_argument("target direction must be finite and use the active target's basis");
+        }
         if (problem.temperature.free && direction.temperature_k != 0.0)
             throw std::invalid_argument("free temperature is a solved output, not an external control");
         if (problem.pressure.free && direction.pressure_pa != 0.0)
@@ -493,7 +493,7 @@ Path follow(const CompiledSystem& compiled, const Center& center, const std::vec
     // The series through order k, or false with the path refused when a reference is unavailable.
     const auto rows_through = [&](const std::vector<std::vector<double>>& prefix, std::size_t k, RowSeries& series) {
         try {
-            series = compiled.row_series(center.prepared, prefix, control, k, plane, parameter_pairs, parameter_union);
+            series = compiled.row_series(center.prepared, prefix, control, k, plane, parameter_pairs, parameter_union, true);
             return true;
         } catch (const ReferenceUnavailable& error) {
             path.status = SolvedStateActionStatus::ReferenceUnavailable;
@@ -1176,6 +1176,7 @@ static SolvedStateActionBatch evaluate_action(
     if (apparent) {
         // Driven T/P: dH along T. Free T with an enthalpy target: DT along H, so c = delta/(N_f DT[w_H]).
         const bool enthalpy_target = problem.temperature.free;
+        const bool molar_enthalpy = enthalpy_target && compiled.molar_targets.front().has_value();
         const double feed = std::accumulate(compiled.n_feed.begin(), compiled.n_feed.end(), 0.0);
         const auto kind = enthalpy_target ? SolvedStateObservableKind::Temperature : SolvedStateObservableKind::SystemEnthalpy;
         auto enthalpy = request;
@@ -1190,8 +1191,9 @@ static SolvedStateActionBatch evaluate_action(
             evaluate_action(compiled, central, enthalpy, shared, scope, covering, prepared, parameter_union, first_coefficients, batch_parameters, replaced, adjoint);
         SolvedStateActionDirection thermal{enthalpy_target ? 0.0 : 1.0, 0.0, std::vector<double>(compiled.n_feed.size()),
                                            std::vector<double>(model.active_parameters().size())};
-        if (enthalpy_target) thermal.enthalpy_j = feed * GAS_CONSTANT_J_PER_MOL_K * central.temperature.value_or(1.0);
-        const double delta = enthalpy_target ? thermal.enthalpy_j : thermal.temperature_k;
+        const double basis = molar_enthalpy ? 1.0 : feed;
+        const double delta = enthalpy_target ? basis * GAS_CONSTANT_J_PER_MOL_K * central.temperature.value_or(1.0) : thermal.temperature_k;
+        if (enthalpy_target) (molar_enthalpy ? thermal.enthalpy_j_per_mol : thermal.enthalpy_j) = delta;
         const bool center_available = shared && !shared->preparation_failed;
         const bool new_thermal = center_available && !shared->thermal_enthalpy;
         const auto &direction = request.directions.front();
@@ -1262,14 +1264,14 @@ static SolvedStateActionBatch evaluate_action(
             item.diagnostic_message = first.diagnostic_message;
             item.refusal = first.refusal;
             if (first.status != SolvedStateActionStatus::Available || !first.action) continue;
-            item.value = enthalpy_target ? delta / (feed * *first.action) : *first.action / (feed * delta);
+            item.value = enthalpy_target ? delta / (basis * *first.action) : *first.action / (feed * delta);
             item.status = second.status;
             item.diagnostic_message = second.diagnostic_message;
             item.property_diagnostics = second.property_diagnostics;
             item.refusal = second.refusal;
             if (second.status == SolvedStateActionStatus::Available && second.action)
-                item.action = (enthalpy_target ? -delta * *second.action / (feed * *first.action * *first.action)
-                                               : *second.action / (feed * delta)) - *item.value * dfeed / feed;
+                item.action = (enthalpy_target ? -delta * *second.action / (basis * *first.action * *first.action)
+                                               : *second.action / (feed * delta)) - (molar_enthalpy ? 0.0 : *item.value * dfeed / feed);
             if (!std::isfinite(*item.value) || (item.action && !std::isfinite(*item.action))) {
                 item.status = SolvedStateActionStatus::Nonfinite;
                 item.action.reset();
@@ -1382,6 +1384,8 @@ static SolvedStateActionBatch evaluate_action(
     if (problem.internal_energy_j) scale.back() = compiled.feed_total * GAS_CONSTANT_J_PER_MOL_K * center.prepared.temperature;
     scale[target] = compiled.feed_total * GAS_CONSTANT_J_PER_MOL_K * center.prepared.temperature;
     scale[target + 1] = compiled.feed_total * GAS_CONSTANT_J_PER_MOL_K;
+    for (std::size_t i = 0; i < equilibrium_targets.size(); ++i)
+        if (compiled.molar_targets[i]) scale[target + i] /= compiled.feed_total;
     std::vector<std::vector<double>> controls;
     std::vector<double> magnitude;
     for (const auto& direction : request.directions) {
@@ -1395,10 +1399,11 @@ static SolvedStateActionBatch evaluate_action(
                           static_cast<std::ptrdiff_t>(source_offset + 4 * r));
         std::copy(direction.solid_log_k.begin(), direction.solid_log_k.end(),
                   control.begin() + static_cast<std::ptrdiff_t>(source_offset + 4 * problem.reactions.size()));
-        control[target] = direction.enthalpy_j;
-        control[target + 1] = direction.entropy_j_per_k;
-        if (problem.volume_m3) control[target + 2] = direction.volume_m3;
-        if (problem.internal_energy_j) control.back() = direction.internal_energy_j;
+        for (std::size_t i = 0; i < equilibrium_targets.size(); ++i) {
+            const auto& field = equilibrium_targets[i];
+            if (problem.*field.extensive)
+                control[target + i] = direction.*(compiled.molar_targets[i] ? field.molar_direction : field.extensive_direction);
+        }
         double largest = 0.0;
         for (std::size_t i = 0; i < width; ++i) largest = std::max(largest, std::abs(control[i]) / scale[i]);
         controls.push_back(std::move(control));
@@ -2119,7 +2124,7 @@ std::vector<core::DifferenceCheck> solved_state_difference(const CompiledSystem&
     const std::vector<SolvedStateObservable>& observables, const SolvedStateActionDirection& d, double step, double tau, double kappa) {
     core::Scope scope("solved_state_difference");
     core::admit_difference_parameters(step, tau, kappa);
-    const auto& p = compiled.problem;
+    const auto p = compiled.declaration();
     const auto zero = [](double value) { return value == 0.0; };
     const bool feed_zero = std::all_of(d.feed_amounts_mol.begin(), d.feed_amounts_mol.end(), zero);
     const bool supported = compiled.model && std::all_of(d.active_parameters.begin(), d.active_parameters.end(), zero)
@@ -2127,7 +2132,10 @@ std::vector<core::DifferenceCheck> solved_state_difference(const CompiledSystem&
             [&](const auto& c) { return std::all_of(c.begin(), c.end(), zero); })
         && std::all_of(d.solid_log_k.begin(), d.solid_log_k.end(), zero)
         && (zero(d.temperature_k) || !p.temperature.free) && (zero(d.pressure_pa) || !p.pressure.free)
-        && (zero(d.internal_energy_j) || p.internal_energy_j) && (zero(d.volume_m3) || p.volume_m3) && (zero(d.enthalpy_j) || p.enthalpy_j) && (zero(d.entropy_j_per_k) || p.entropy_j_per_k)
+        && std::all_of(equilibrium_targets.begin(), equilibrium_targets.end(), [&](const auto& target) {
+            return (zero(d.*target.extensive_direction) || p.*target.extensive)
+                && (zero(d.*target.molar_direction) || p.*target.molar);
+        })
         && (feed_zero || d.feed_amounts_mol.size() == compiled.n_feed.size());
     std::vector<core::DifferenceCheck> out;
     for (const auto& o : observables) out.push_back({solved_state_observable_id(o), "unsupported_direction"});
@@ -2140,10 +2148,10 @@ std::vector<core::DifferenceCheck> solved_state_difference(const CompiledSystem&
         auto q = p;
         q.temperature.value += h * d.temperature_k;
         q.pressure.value += h * d.pressure_pa;
-        if (q.internal_energy_j) *q.internal_energy_j += h * d.internal_energy_j;
-        if (q.volume_m3) *q.volume_m3 += h * d.volume_m3;
-        if (q.enthalpy_j) *q.enthalpy_j += h * d.enthalpy_j;
-        if (q.entropy_j_per_k) *q.entropy_j_per_k += h * d.entropy_j_per_k;
+        for (const auto& target : equilibrium_targets) {
+            if (auto& value = q.*target.extensive) *value += h * (d.*target.extensive_direction);
+            if (auto& value = q.*target.molar) *value += h * (d.*target.molar_direction);
+        }
         if (!feed_zero) {  // the resolved molar feed, whatever the declared basis (design r4)
             q.feed = FeedSpec{FeedKind::Amounts, compiled.n_feed, {}, 1.0};
             for (std::size_t i = 0; i < d.feed_amounts_mol.size(); ++i) q.feed.values[i] += h * d.feed_amounts_mol[i];

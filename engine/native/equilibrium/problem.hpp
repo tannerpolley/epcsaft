@@ -206,6 +206,23 @@ struct AffineLoading final {
 };
 
 enum class PhaseCalculation { Unknown, Declared, Discovery };
+struct SolvedStateActionDirection final {
+    double temperature_k = 0.0;
+    double pressure_pa = 0.0;
+    std::vector<double> feed_amounts_mol;
+    std::vector<double> active_parameters;
+    std::vector<std::array<double, 4>> reaction_coefficients; // increments of (a,b,c,d), evaluated at T(t)
+    double enthalpy_j = 0.0;
+    double entropy_j_per_k = 0.0;
+    double volume_m3 = 0.0;
+    double internal_energy_j = 0.0;
+    std::vector<double> solid_log_k;  // per declared solid: increment of its source ln K at the fixed T, or empty
+    double enthalpy_j_per_mol = 0.0;
+    double entropy_j_per_mol_k = 0.0;
+    double volume_m3_per_mol = 0.0;
+    double internal_energy_j_per_mol = 0.0;
+};
+
 struct EquilibriumProblem final {
     PhaseCalculation phase_calculation = PhaseCalculation::Declared;
     std::vector<PhaseSpec> phases;
@@ -222,6 +239,10 @@ struct EquilibriumProblem final {
     std::optional<double> entropy_j_per_k;
     std::optional<double> volume_m3;
     std::optional<double> internal_energy_j;
+    std::optional<double> enthalpy_j_per_mol;
+    std::optional<double> entropy_j_per_mol_k;
+    std::optional<double> volume_m3_per_mol;
+    std::optional<double> internal_energy_j_per_mol;
     std::optional<SpinodalDeclaration> spinodal;
     std::optional<CriticalDeclaration> critical;  // one free neutral phase, T and P free
     std::optional<EnvelopeCondition> envelope;    // feed plus a zero-pinned incipient phase
@@ -236,6 +257,29 @@ struct EquilibriumProblem final {
             [](const ReactionSpec& reaction) { return reaction.reference.has_value(); });
     }
 };
+
+struct EquilibriumTarget final {
+    std::optional<double> EquilibriumProblem::*extensive;
+    std::optional<double> EquilibriumProblem::*molar;
+    double SolvedStateActionDirection::*extensive_direction;
+    double SolvedStateActionDirection::*molar_direction;
+};
+
+// Order of the target controls in the extended row series (H, S, then V and U if present).
+inline constexpr std::array equilibrium_targets{
+    EquilibriumTarget{&EquilibriumProblem::enthalpy_j, &EquilibriumProblem::enthalpy_j_per_mol,
+        &SolvedStateActionDirection::enthalpy_j, &SolvedStateActionDirection::enthalpy_j_per_mol},
+    EquilibriumTarget{&EquilibriumProblem::entropy_j_per_k, &EquilibriumProblem::entropy_j_per_mol_k,
+        &SolvedStateActionDirection::entropy_j_per_k, &SolvedStateActionDirection::entropy_j_per_mol_k},
+    EquilibriumTarget{&EquilibriumProblem::volume_m3, &EquilibriumProblem::volume_m3_per_mol,
+        &SolvedStateActionDirection::volume_m3, &SolvedStateActionDirection::volume_m3_per_mol},
+    EquilibriumTarget{&EquilibriumProblem::internal_energy_j, &EquilibriumProblem::internal_energy_j_per_mol,
+        &SolvedStateActionDirection::internal_energy_j, &SolvedStateActionDirection::internal_energy_j_per_mol}
+};
+
+inline bool has_molar_targets(const EquilibriumProblem& p) {
+    return std::any_of(equilibrium_targets.begin(), equilibrium_targets.end(), [&](const auto& t) { return (p.*t.molar).has_value(); });
+}
 
 enum class RowKind {
     Chemical, Pressure, Moiety, Electro, Normalization, PrescribedComposition, Enthalpy, Entropy, InternalEnergy, Volume, ReactionMassAction,
@@ -460,6 +504,9 @@ struct CompiledSystem final {
     const IdealMoleFraction* ideal = nullptr;
     std::vector<double> ideal_log_k;
     EquilibriumProblem problem;
+    std::array<std::optional<double>, equilibrium_targets.size()> molar_targets;
+    bool has_molar_targets() const;
+    EquilibriumProblem declaration() const;
     std::vector<double> n_feed;
     std::vector<double> feed_composition;
     std::vector<double> balance;
@@ -564,7 +611,7 @@ struct CompiledSystem final {
         const PhasePoint& prepared, const std::vector<std::vector<double>>& state,
         const std::vector<double>& control, std::size_t order, bool plane = false,
         bool parameter_pairs = false,  // two or more directions carry parameter increments
-        const std::vector<std::size_t>& parameter_union = {}
+        const std::vector<std::size_t>& parameter_union = {}, bool declared_targets = false
     ) const;
 
     std::size_t loading_column() const noexcept { return primal_size - free_intensive_count - 1; }
@@ -644,6 +691,7 @@ EPC_API CompiledSystem compile_problem(
     const HelmholtzModel& model, const EquilibriumProblem& problem
 );
 EPC_API CompiledSystem compile_problem(const IdealMoleFraction&, const EquilibriumProblem&);
+EPC_API std::vector<double> feed_composition(const HelmholtzModel&, const FeedSpec&);
 EPC_API CompiledSystem compile_problem(const HelmholtzModel&, const EquilibriumProblem&, const std::vector<std::string>&);
 EPC_API CompiledSystem refresh_problem(const HelmholtzModel&, const EquilibriumProblem&, const std::vector<std::string>&, const CompiledSystem&);
 
@@ -861,6 +909,9 @@ struct EquilibriumResult final {
     std::optional<double> temperature;
     std::optional<double> pressure;
     std::vector<double> amounts;
+    std::vector<double> feed_composition;
+    EPC_API std::optional<double> fluid_amount_mol() const;
+    EPC_API std::vector<double> phase_fractions() const;
     std::optional<double> electric_potential_difference_v;  // second liquid minus first
     std::vector<double> mole_fractions;
     std::vector<double> molar_densities;
@@ -1060,6 +1111,7 @@ EPC_API EquilibriumResult discover_phases(const HelmholtzModel&, const Equilibri
 struct EquilibriumAttemptReporting final {
     const std::vector<std::string>* composition_bound_species = nullptr;
     bool positive_liquid_restart = false;
+    std::optional<std::pair<std::size_t, double>> log_packing_lower_bound;
 };
 EPC_API EquilibriumResult solve_equilibrium(
     const HelmholtzModel& model,
@@ -1195,19 +1247,6 @@ struct SolvedStateObservable final {
 };
 
 // Physical-unit external controls: a free T or P component must be zero.
-struct SolvedStateActionDirection final {
-    double temperature_k = 0.0;
-    double pressure_pa = 0.0;
-    std::vector<double> feed_amounts_mol;
-    std::vector<double> active_parameters;
-    std::vector<std::array<double, 4>> reaction_coefficients; // increments of (a,b,c,d), evaluated at T(t)
-    double enthalpy_j = 0.0;
-    double entropy_j_per_k = 0.0;
-    double volume_m3 = 0.0;
-    double internal_energy_j = 0.0;
-    std::vector<double> solid_log_k;  // per declared solid: increment of its source ln K at the fixed T, or empty
-};
-
 EPC_API void validate_phase_site(const Parameters&, const PhaseSpec&, std::optional<std::size_t>);
 EPC_API HelmholtzDerivatives phase_site_values(const HelmholtzModel&, const EquilibriumResult&, std::size_t phase);
 

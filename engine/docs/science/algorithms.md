@@ -1470,6 +1470,14 @@ apply. Ipopt unscales
 final constraint multipliers before the
 TNLP callback receives them, and the Engine preserves that original extensive
 Gibbs-objective meaning.
+
+For a charged-liquid addition that requires condensed-domain admission
+(ALG-STABILITY), Ipopt uses the larger of the usual lower bound on ln η and
+$\ln[b(T,w)\rho^-]$, where $b(T,w)$ is the packing-fraction coefficient and
+$\rho^-$ is the negative-slope density sample of the anchored trial root at
+composition $w$. The floor applies to that added phase in the cold solve and
+its physical-mol retry. The subsequent polish uses its usual domain checks.
+
 The compiled preparation enforces each phase's packing domain
 [`PACKING_FRACTION_FLOOR`, `PACKING_FRACTION_CEILING`], so Ipopt cuts back a step
 that leaves it. The floor is the smallest positive normal double, a coordinate
@@ -1809,6 +1817,15 @@ refusal does not say that no bubble point exists. On the equimolar neutral
 `bubble_at` returns of a retained design review, near-trivial states have negative `lambda_min`
 and genuine bubbles positive by orders of magnitude beyond the band.
 E4-D pins the 260 K, 2.02606 MPa guess, which returned the trivial state as a success.
+
+For declarations that conserve total moles, the compiler maps a molar H, S, U
+or V target to the corresponding extensive row by multiplying it by the
+resolved feed amount. On a straight direction in the declared molar target
+and feed amounts, the linear coefficient of the extensive target is
+$N_{\mathrm{feed}}\,\mathrm{d}x + x\,\mathrm{d}N_{\mathrm{feed}}$ and its
+quadratic coefficient is $\mathrm{d}x\,\mathrm{d}N_{\mathrm{feed}}$, where $x$
+denotes the molar target. The solved-state actions apply those coefficients
+before evaluating the existing extensive rows.
 
 TV adds `extensive_volume_specification` to the same constant-objective feasibility driver at fixed T and free P. It admits declared neutral nonreacting free fluid phases without caloric, solid, critical, envelope or amount-pin conditions. The row sums N_p v_p, using the exact shared packing geometry; its target control is total volume in m³, including the moving denominator. The returned physical potential is A/(RT), with fixed-inventory species reference terms. The optimizer objective remains constant.
 
@@ -2890,6 +2907,14 @@ the margin and extensive G/RT both have units mol. Retain this computed margin
 with the addition trial; a per-mole estimate alone cannot qualify an extensive
 Gibbs decrease.
 
+Before comparing Gibbs energies, check the solved state of each liquid whose
+support includes charged species and whose permittivity form requires the
+condensed-domain check. This applies to addition candidates and to the
+declarations solved after a topology removal. Apply the same pressure-root
+anchoring and Liquid-side classification used for charged trials, at each
+liquid's solved composition and molar volume. Refuse the candidate with the
+condensed-domain cause if any required root fails that check.
+
 The 100 mol feed-rescaling falsifier verifies this native extensive margin;
 rejected cold/public declared reuse at that amount scale remains the separate
 [declared-conditioning limit](../equilibrium/formulation.md#discovery-and-global-claims).
@@ -2959,6 +2984,13 @@ actions. Evaluate the declared law along the solved temperature, molar
 density and mole fractions with the direct active-parameter direction.
 Cache/reuse thermodynamic work for the same resolved state;
 reuse must preserve all coefficient, T, density and implicit-site dependencies.
+
+`pressure_first_actions` returns one first-action batch per supplied direction,
+in input order, using the singleton `pressure_actions` calculation. It retains
+one density root on the requested branch, the central association setup and
+Taylor paths with identical coefficients. Each available column retains its
+own pressure lift. A failed density closure supplies its complete failure
+record to every column, and after closure each column retains its own causes.
 
 The bounded exact-inventory incipient extension in ALG-EQUILIBRIUM changes
 central support admission only. Existing regular fixed-face actions retain
