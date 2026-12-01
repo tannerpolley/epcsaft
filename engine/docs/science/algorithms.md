@@ -358,10 +358,11 @@ For untraced declared-origin isothermal requests with Debye–Hückel and Born,
 ion-suppression permittivity and occupied width four or six (including volume),
 the tape Hessian uses batched first- and second-order forward sweeps. The
 directions are the volume-scaled and unit amount directions and their pairwise
-sums, extended by the implicit site tangent. Contract the second Taylor
-coefficients with the energy and site adjoint weights, then use polarization to
-recover the symmetric Hessian. Direct evaluation and deferred completion use
-the same Hessian calculation and preserve the gradient from the reverse sweep.
+sums, extended by the implicit site tangent. Multiply the second Taylor
+coefficients by the corresponding energy and site adjoint weights and sum the
+products. Use polarization to recover the symmetric Hessian. Direct evaluation
+and deferred completion use the same Hessian calculation and preserve the
+gradient from the reverse sweep.
 
 ### Declared pathway blocks
 
