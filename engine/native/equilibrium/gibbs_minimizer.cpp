@@ -873,16 +873,9 @@ void reject_elapsed(EquilibriumResult& result, core::Scope& scope, const DriverL
 
 }  // namespace
 
-static EquilibriumProblem public_declaration(const CompiledSystem& compiled) {
-    auto declaration = compiled.problem;
-    if (declaration.prescribed_liquid_composition)
-        for (auto& phase : declaration.phases) phase.amount = AmountSpec::free();
-    return declaration;
-}
-
 std::string start_difference(const std::optional<EquilibriumResult>& start, const CompiledSystem& target) {
     if (!start || !start->has_state() || !start->declaration) return "solved state unavailable";
-    const auto declaration = public_declaration(target);
+    const auto declaration = target.declaration();
     if (auto reason = declared_state_difference(*start->declaration, declaration, true); !reason.empty()) return reason;
     if (declaration.prescribed_liquid_composition && start->model_identity != target.model->identity())
         return "prescribed liquid requires the same model";
@@ -904,16 +897,30 @@ bool retain_limit(std::optional<core::Convergence>& first, const core::Convergen
 bool same_result_origin(const CompiledSystem& compiled, const EquilibriumResult& result) {
     const bool model = compiled.model ? !result.ideal_identity && result.belongs_to(*compiled.model)
         : compiled.ideal && !result.model_identity && result.ideal_identity == compiled.ideal->identity();
-    return model && result.declaration && (compiled.problem.prescribed_liquid_composition
-        ? same_solved_problem(*result.declaration, public_declaration(compiled))
+    return model && result.declaration && (compiled.problem.prescribed_liquid_composition || compiled.has_molar_targets()
+        ? same_solved_problem(*result.declaration, compiled.declaration())
         : same_solved_problem(*result.declaration, compiled.problem));
+}
+
+std::optional<double> EquilibriumResult::fluid_amount_mol() const {
+    if (amounts.empty()) return std::nullopt;
+    return sum(amounts);
+}
+
+std::vector<double> EquilibriumResult::phase_fractions() const {
+    const auto total = fluid_amount_mol();
+    if (!total || !(*total > 0.0)) return {};
+    auto fractions = amounts;
+    for (double& fraction : fractions) fraction /= *total;
+    return fractions;
 }
 
 EquilibriumResult result_origin(const CompiledSystem& compiled) {
     EquilibriumResult result;
     if (compiled.model) result.model_identity = compiled.model->identity();
     if (compiled.ideal) result.ideal_identity = compiled.ideal->identity();
-    result.declaration = std::make_shared<const EquilibriumProblem>(public_declaration(compiled));
+    result.declaration = std::make_shared<const EquilibriumProblem>(compiled.declaration());
+    result.feed_composition = compiled.feed_composition;
     return result;
 }
 
@@ -3029,7 +3036,7 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model,
     std::optional<CompiledSystem> retained;
     if (!exhausted()) {
         auto& compiled = retained.emplace(compile_problem(model, problem));
-        const auto declaration = public_declaration(compiled);
+        const auto declaration = compiled.declaration();
         for (const auto& seed : starts) if (seed.previous) {
             const auto& old = *seed.previous;
             if (!old.declaration || old.model_identity != model.identity())

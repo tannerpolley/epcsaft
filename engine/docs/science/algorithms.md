@@ -1818,6 +1818,15 @@ refusal does not say that no bubble point exists. On the equimolar neutral
 and genuine bubbles positive by orders of magnitude beyond the band.
 E4-D pins the 260 K, 2.02606 MPa guess, which returned the trivial state as a success.
 
+For declarations that conserve total moles, the compiler maps a molar H, S, U
+or V target to the corresponding extensive row by multiplying it by the
+resolved feed amount. On a straight direction in the declared molar target
+and feed amounts, the linear coefficient of the extensive target is
+$N_{\mathrm{feed}}\,\mathrm{d}x + x\,\mathrm{d}N_{\mathrm{feed}}$ and its
+quadratic coefficient is $\mathrm{d}x\,\mathrm{d}N_{\mathrm{feed}}$, where $x$
+denotes the molar target. The solved-state actions apply those coefficients
+before evaluating the existing extensive rows.
+
 TV adds `extensive_volume_specification` to the same constant-objective feasibility driver at fixed T and free P. It admits declared neutral nonreacting free fluid phases without caloric, solid, critical, envelope or amount-pin conditions. The row sums N_p v_p, using the exact shared packing geometry; its target control is total volume in m³, including the moving denominator. The returned physical potential is A/(RT), with fixed-inventory species reference terms. The optimizer objective remains constant.
 
 TV physical admission evaluates the existing Hessian of A+P*V_tot directly on phase primal coordinates at solved P*, retains material multiplier weights and restricts to the material, normalization and total-volume tangent. Pressure and chemical-dual coordinates are excluded; chemical and EOS stationarity rows are excluded from the physical constraint matrix. The existing congruent equilibration, eigensolve and uncertainty band apply. Pure coexistence retains both free amounts and the volume constraint; no ordinary TP compilation or flat-curvature bypass is used. Each phase also receives the existing neutral local phase-matrix and density-branch checks. A homogeneous result has rho=N_feed/V_spec and x=z, and represents a locally admitted declared candidate. Exact phase-boundary states use the corresponding single-phase declaration. Neither a declared root nor a finite fixed-T/P tangent-plane search proves global stability. A finite TP donor split need not conserve V and is not TV descent evidence.
