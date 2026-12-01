@@ -135,6 +135,9 @@ def test_retained_neutral_fixed_states(case: str, evidence: Any) -> None:
             key = f'{name}/{row["package"]}/{quantity}/{row["component"]}'
             reference = float(row["value"]) if row["value"] else None
             if row["use"] == "gate":
+                assert reference is not None
+                # #372 admits retained rows on their raw absolute difference.
+                assert abs(reference - float(row["engine_reference"])) <= 1e-10, row
                 same(evidence, key, value, reference, 0., 1e-10)
             else:
                 evidence.observe(key, model=value, reference=reference, family_limit=1e-10)

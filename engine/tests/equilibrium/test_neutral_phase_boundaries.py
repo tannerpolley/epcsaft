@@ -6,7 +6,7 @@ import pytest
 
 from epcsaft import Mixture, Parameters, Pure
 from epcsaft import equilibrium as eq
-from tests.eos.test_neutral_properties import new_rows, neutral_model
+from tests.eos.test_neutral_properties import STATE_FIELDS, compare_fixed, new_rows, neutral_model
 from tests.equilibrium.test_neutral_coexistence import SOLVED, fugacity_closure, record_solved, stability
 from tests.native_inputs import same
 from tests.packets import parameters_json
@@ -156,6 +156,14 @@ def test_neutral_exchange_at_package_fugacities(
     model = Mixture(neutral_model(case).parameters)
     rows = new_rows(case, operation)[state_id]
     T = float(rows[0]["temperature_K"])
+    if operation == "liquid":
+        x = tuple(map(float, rows[0]["x"].split()))
+        state = model.state(T, P=pressure, x=x, phase="liquid")
+        for row in rows:
+            value = getattr(state, STATE_FIELDS.get(row["quantity"], row["quantity"]))
+            if row["component"]:
+                value = None if value is None else value[int(row["component"])]
+            compare_fixed(evidence, row, value)
     lnphi = {int(r["component"]): float(r["value"]) for r in rows if r["quantity"] == "lnphi" and r["package"] == "Clapeyron"}
     K = ((1-first) / first) * math.exp(lnphi[1] - lnphi[0])
     a, b = model.component_ids
