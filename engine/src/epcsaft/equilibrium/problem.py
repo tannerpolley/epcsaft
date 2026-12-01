@@ -547,7 +547,8 @@ class Solid:
     J/(mol·K). This is the fusion law of Prausnitz, Lichtenthaler
     and de Azevedo (3rd ed., Eq. 11-13). ΔCp = 0 gives the
     Schröder–van Laar law. Declare the valid temperature interval in the
-    polynomial. The solid molar volume contributes V_s(P − P°)/(RT) to
+    polynomial; for biphenyl (T_m = 342.098 K) the recipe declares 250 K
+    through T_m, inclusive. Above T_m the solve is refused at that bound. The solid molar volume contributes V_s(P − P°)/(RT) to
     the log-fugacity identity, with P° the reference pressure.
     """
     name: str
