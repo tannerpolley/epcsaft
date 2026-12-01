@@ -2899,11 +2899,26 @@ Only `check_topology` produces removal events. Keep actual nonfatal finite,
 domain-valid attempt coordinates internally before public `clear_state`.
 Coalescence merges both component inventories and extensive volumes into the
 first phase. Disappearance transfers its complete small inventory and volume
-to the first remaining phase whose support contains it, ties by index. No
-recipient means unresolved removal. Normalize merged amounts, reclose recipient
-density on its declared branch (refusing a sole root established on the other side), verify packing/association and balances/charges,
-then solve the reduced declaration. Dropping a phase never drops its inventory.
-The public unavailable-state meaning is unchanged.
+to the first remaining phase whose support contains it, ties by index. Normalize
+merged amounts, reclose recipient density on its declared branch (refusing a
+sole root established on the other side), verify packing, association, balances
+and charges, then solve the reduced declaration.
+
+When the sole free reacting ionic liquid disappears from a liquid–vapor
+declaration with a free neutral vapor, use the vapor-reservoir calculation.
+Require its feed, supported reaction and conserved-row checks. Solve the neutral
+vapor with standards frozen from the reacting declaration and verify
+$B n_V=B n_{\mathrm{feed}}$ on the solved amounts. Test the vanished liquid against
+the reservoir and test the remaining applicable neutral families. Resolve trial
+supports on the original chemistry and retain any family unavailable on the
+vapor declaration as unresolved. Admit the vapor only when these searches
+return `NoWitness` and the extensive Gibbs decrease exceeds the same admission
+margin. Charge the parent solve and any liquid restart to the declaration
+budget and the trial minimizations to the shared trial budget. Keep the vapor
+candidate and the cause of refusal if a witness, unresolved trial or budget
+exhaustion prevents admission. Retain any row-qualified lower-G liquid–vapor
+restart in the discovery declaration history. In other disappearance cases
+without a recipient, report unresolved removal.
 
 For r=rank B, simultaneous phases cannot exceed r. The caller declaration-solve
 budget defaults to **2r** and counts every initial invocation, seeded fallback,
