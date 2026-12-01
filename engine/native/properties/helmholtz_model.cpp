@@ -2828,6 +2828,38 @@ PropertyActionBatch HelmholtzModel::pressure_actions(
     return pressure_action(temperature, pressure, mole_fractions, branch, observables, directions, anchor_density, cold_root, nullptr);
 }
 
+std::vector<PropertyActionBatch> HelmholtzModel::pressure_first_actions(
+    double temperature, double pressure, const std::vector<double>& mole_fractions,
+    DensityBranch branch, const std::vector<PropertyObservable>& observables,
+    const std::vector<PressureActionDirection>& directions, std::optional<double> anchor_density
+) const {
+    require(!directions.empty(), "directions");
+    validate_action_request(*this, observables, {});
+    for (std::size_t i = 0; i < directions.size(); ++i) {
+        const auto& direction = directions[i];
+        try {
+            require(std::isfinite(direction.pressure), "pressure direction");
+            validate_action_request(*this, {}, {{direction.temperature, 0.0, direction.composition, direction.parameter}});
+        } catch (const std::invalid_argument& error) {
+            throw std::invalid_argument("direction[" + std::to_string(i) + "]: " + error.what());
+        }
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    PressureActionCenter center;
+    // A single column needs no coefficient cache across actions.
+    auto* shared = directions.size() > 1 ? &center : nullptr;
+    std::optional<DensityRoot> root;
+    std::vector<PropertyActionBatch> batches;
+    batches.reserve(directions.size());
+    for (const auto& direction : directions) {
+        auto batch = pressure_action(temperature, pressure, mole_fractions, branch, observables,
+            {direction}, anchor_density, &root, shared);
+        if (!root) return std::vector<PropertyActionBatch>(directions.size(), batch);
+        batches.push_back(std::move(batch));
+    }
+    return batches;
+}
+
 void HelmholtzModel::pressure_actions(double T, double P, const std::vector<double>& x, DensityBranch branch,
     const std::vector<PropertyObservable>& observables, std::optional<double> anchor, std::optional<DensityRoot>* cold_root,
     const std::function<void(const PressureAction&)>& apply) const {

@@ -331,6 +331,21 @@ void register_eos(nb::module_& module) {
              nb::arg("temperature"), nb::arg("pressure"), nb::arg("mole_fractions"),
              nb::arg("branch"), nb::arg("observables"), nb::arg("directions"),
              nb::arg("anchor_density") = std::nullopt, nb::kw_only(), nb::arg("active_parameter_values") = std::nullopt)
+        .def("pressure_first_actions", [](const HelmholtzModel& model,
+                                           double temperature, double pressure,
+                                           const std::vector<double>& composition, DensityBranch branch,
+                                           const std::vector<PropertyObservable>& observables,
+                                           const std::vector<PressureActionDirection>& directions,
+                                           std::optional<double> anchor_density) {
+            epcsaft::core::Scope scope("pressure_first_actions");
+            model.validate_electroneutrality(composition);
+            return domain_result(model.pressure_first_actions(temperature, pressure, composition, branch, observables, directions, anchor_density),
+                &model, [&](auto& rows, const auto& batches) {
+                    if (std::any_of(batches.begin(), batches.end(), [](const auto& batch) { return batch.molar_density.has_value(); }))
+                        outside_domains(rows, model.parameters(), model.domains.get(), composition, temperature, pressure);
+                });
+        }, nb::arg("temperature"), nb::arg("pressure"), nb::arg("mole_fractions"), nb::arg("branch"),
+             nb::arg("observables"), nb::arg("directions"), nb::arg("anchor_density") = std::nullopt)
         .def("pressure_action_difference", &epcsaft::HelmholtzModel::pressure_action_difference, nb::arg("temperature"),
              nb::arg("pressure"), nb::arg("mole_fractions"), nb::arg("branch"), nb::arg("observables"), nb::arg("direction"),
              nb::arg("step"), nb::arg("tau"), nb::arg("kappa"))
