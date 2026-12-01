@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/convergence.hpp"
 #include "core/parameters.hpp"
 #include "core/physical_constants.hpp"
 #include "core/scalar.hpp"
@@ -24,7 +25,7 @@ Scalar born_radial_charging_work(std::size_t component, const ParameterSet& para
         * (Fixed(1.0) + parameters.born_c_shell * (mixture_solvation - Fixed(1.0)) / std::abs(charge));
     if constexpr (std::is_same_v<Scalar, double>) {
         if (!(outer_shell_diameter > 0.0) || !std::isfinite(outer_shell_diameter))
-            throw std::invalid_argument("Born outer-shell diameter is nonpositive");
+            throw core::FluidDomainError("Born outer-shell diameter is nonpositive");
     }
     // EqID: born_radial_charging_work
     return Scalar(charge) * charge
@@ -65,7 +66,7 @@ Scalar born_contribution(
     }
     if constexpr (std::is_same_v<Scalar, double>) {
         if (!(fraction_sum > 0.0) || !std::isfinite(weighted_solvation))
-            throw std::invalid_argument("invalid solvation-factor mixture");
+            throw core::FluidDomainError("invalid solvation-factor mixture");
     }
     const Fixed mixture_solvation = weighted_solvation / fraction_sum;
     Scalar radial_work = Scalar(0.0);

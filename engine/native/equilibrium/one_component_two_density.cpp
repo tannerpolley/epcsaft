@@ -106,7 +106,8 @@ namespace {
 // EqID one_component_two_density: eliminate normalization, feed, P and the common chemical multiplier.
 OneComponentTwoDensityPoint evaluate_one_component_two_density_point(const CompiledSystem& c, const std::vector<double>& u,
     std::optional<core::Convergence>* first, const PhasePoint* layout, std::optional<double> log_coefficient) {
-    if (u.size() != 2 || !std::all_of(u.begin(), u.end(), [](double v) { return std::isfinite(v); }))
+    if (u.size() != 2) throw std::invalid_argument("one-component two-density point requires two log densities");
+    if (!std::all_of(u.begin(), u.end(), [](double v) { return std::isfinite(v); }))
         throw core::FluidDomainError("nonfinite pure log densities");
     const auto liquid = c.problem.phases[0].kind == PhaseKind::Liquid ? 0U : 1U, vapor = 1U - liquid;
     if (!(u[liquid] > u[vapor])) throw std::domain_error("one-component two-density density ordering");

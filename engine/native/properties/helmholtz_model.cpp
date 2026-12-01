@@ -1164,7 +1164,7 @@ void HelmholtzModel::validate_point(
         double solvent = 0.0;
         for (std::size_t i = 0; i < amounts.size(); ++i)
             if (parameters_.permittivity_solvent[i]) solvent += amounts[i];
-        require(solvent > 0.0, "permittivity has no solvent denominator");
+        if (!(solvent > 0.0)) throw core::FluidDomainError("invalid permittivity has no solvent denominator");
     }
 }
 
