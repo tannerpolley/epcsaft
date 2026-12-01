@@ -448,7 +448,7 @@
       "packet_id": "held-2014-nacl-temperature-refit",
       "packet_version": "1",
       "packet_path": "data/packets/held-2014-nacl-temperature-refit/1",
-      "packet_fingerprint": "80de3dd106a4dc210c400e57c35922cdcb98d0ea4f77aac0b3afbc48eddf609f",
+      "packet_fingerprint": "4894ebe450f9b87306b62e08ab7e82cc993b46a0ba6ba2eab4afff3043e651f1",
       "materialization": "byte-for-byte"
     }
   ]

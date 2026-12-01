@@ -29,3 +29,9 @@ source_id = "issue-375-native-fit"
 retained_path = "analyses/2026-nacl-temperature-refit/results/fit.jsonl"
 role = "Both native starts and their fitted coefficients, costs, rank and individual residuals."
 sha256 = "7f41a45e4c0018212befa164083fe150ea412d0f5b022d25767b0d77688d31ee"
+
+[[sources]]
+source_id = "pitzer-peiper-busey-1984-table-a8-below-1-mol-kg"
+retained_path = "analyses/2026-nacl-solubility/inputs/pitzer-peiper-busey-1984-table-a8-below-1-mol-kg.csv"
+role = "Table A-8 molal mean ionic activity coefficients at 1 bar below 1 mol/kg for diagnostic comparisons."
+sha256 = "69d179f31c56bd537f3784b55f3cd723c67f31cc3227ec1c5b18a8564dd4dd28"
