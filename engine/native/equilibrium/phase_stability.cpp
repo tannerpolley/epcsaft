@@ -2653,6 +2653,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         || request.temperature.free || request.pressure.free)
         throw std::invalid_argument("discovery requires explicit unknown topology at fixed positive T/P");
     if (!request.solids.empty()) throw std::invalid_argument("Discover() is not admitted with solids");
+    if (has_molar_targets(request)) throw std::invalid_argument("molar targets require declared phases");
     core::CalculationWork work;
     const double row_tolerance = request.solver_options.resolved(model.solver_options()).value(policy::row);
     const auto& options = *request.discovery;

@@ -2004,7 +2004,7 @@ std::vector<double> CompiledSystem::lever_jacobian(const std::vector<double>& po
             state[1][primal_size - free_intensive_count] = 1.0;
         if (column == 1 && problem.pressure.free)
             state[1][primal_size - 1] = 1.0;
-        const auto series = row_series(prepared, state, control, 1);
+        const auto series = row_series(prepared, state, control, 1, false, false, {}, true);
         for (std::size_t row = 0; row < rows.size(); ++row)
             result[row * width + column] = series.rows[1][row];
         control[column] = 0.0;
@@ -2148,7 +2148,8 @@ std::vector<double> CompiledSystem::hessian_at(
 
 RowSeries CompiledSystem::row_series(
     const PhasePoint& prepared, const std::vector<std::vector<double>>& state,
-    const std::vector<double>& control, std::size_t order, bool plane, bool parameter_pairs, const std::vector<std::size_t>& parameter_union
+    const std::vector<double>& control, std::size_t order, bool plane, bool parameter_pairs,
+    const std::vector<std::size_t>& parameter_union, bool declared_targets
 ) const {
     core::CalculationWork::equilibrium_entry();
     core::Scope scope("equilibrium_row_series");
@@ -2211,6 +2212,8 @@ RowSeries CompiledSystem::row_series(
                 throw ReferenceUnavailable("caloric " + e.column.message);
     }
     auto geometry = record_geometry(*this, prepared, standard, false, plane);
+    const bool molar = declared_targets && has_molar_targets();
+    const double dfeed = molar ? std::accumulate(control.begin() + 2, control.begin() + 2 + components, 0.0) : 0.0;
     const std::size_t stride = width + 2 + (has_caloric_condition() ? 3 : 0) + (mode_count ? 2 * components : 0);
     std::vector<std::vector<double>> output(order + 1);
     for (std::size_t k = 0; k <= order; ++k) {
@@ -2223,6 +2226,16 @@ RowSeries CompiledSystem::row_series(
                 if (problem.volume_m3) input[input.size()-1-problem.internal_energy_j.has_value()] = control[target+2];
                 if (problem.internal_energy_j) input.back() = control.back();
                 if (has_caloric_condition()) { input[n+width] = control[target]; input[n+width+1] = control[target+1]; }
+            }
+        }
+        // Coefficients of (N_feed + t dN_feed)(target_molar + t dtarget_molar).
+        if (molar && (k == 1 || k == 2)) {
+            const auto target = extended - 2 - problem.volume_m3.has_value() - problem.internal_energy_j.has_value();
+            for (std::size_t i = 0; i < molar_targets.size(); ++i) {
+                if (!molar_targets[i]) continue;
+                const double dmolar = control.size() == extended ? control[target + i] : 0.0;
+                const auto index = i < 2 ? n + width + i : input.size() - 1 - (i == 2 && problem.internal_energy_j.has_value());
+                input[index] = k == 1 ? feed_total * dmolar + *molar_targets[i] * dfeed : dfeed * dmolar;
             }
         }
         output[k] = geometry.Forward(k, input);

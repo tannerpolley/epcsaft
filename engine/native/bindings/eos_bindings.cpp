@@ -148,7 +148,7 @@ void register_eos(nb::module_& module) {
             IdealIsobaricHeatCapacity, IdealIsochoricHeatCapacity, ResidualEnthalpy, ResidualInternalEnergy,
             ResidualEntropy, ResidualIsobaricHeatCapacity, ResidualIsochoricHeatCapacity, TotalEnthalpy,
             TotalInternalEnergy, TotalEntropy, TotalIsobaricHeatCapacity, TotalIsochoricHeatCapacity,
-            LogFugacityCoefficient);
+            LogFugacityCoefficient, MolarVolumeTemperatureDerivative, MolarVolumePressureDerivative);
     nb::enum_<epcsaft::PropertyActionStatus>(module, "PropertyActionStatus")
         EPCSAFT_VALUES(epcsaft::PropertyActionStatus, Available, MissingThermochemistry, OutsideInterval,
             ThermalBoundary, SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
