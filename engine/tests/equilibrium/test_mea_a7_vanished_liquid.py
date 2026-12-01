@@ -111,7 +111,7 @@ def test_a7_dew_point(a7: tuple[Mixture, list[Reaction], NeutralReference], evid
 
 # Pressures from the issue #306 round-8 map, in Pa, on the 1 mol MEA feed basis.
 @pytest.mark.parametrize(("T", "P", "loading", "vanished"), [
-    pytest.param(313.15, 6617.360703385514, 0.2, 1, marks=pytest.mark.application),
+    (313.15, 6617.360703385514, 0.2, 1),  # only PR guard for 335a67d0 restoration after an unclassified retry
     pytest.param(333.15, 53097.256911496384, 0.2, 1, marks=pytest.mark.application),
     (353.15, 43805.10503001105, 0.3, 1),
     (333.15, 1769.9085637165463, 0.2, 0),
