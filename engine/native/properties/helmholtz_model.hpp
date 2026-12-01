@@ -304,7 +304,7 @@ struct State final {
         partial_molar_entropy;  // component order
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
-    std::optional<double> last_negative_slope_density;  // mol/m3, full-domain cold enumeration
+    std::optional<double> first_negative_slope_density, last_negative_slope_density;  // mol/m3, full-domain cold enumeration
 };
 
 // d(n a_k)/dn_i at constant T, V and n_j for each residual Helmholtz term k; ln phi_i is their sum minus ln Z.
@@ -333,7 +333,7 @@ struct DensityRoot final {
     std::optional<double> negative_slope_density;  // no new EOS evaluation
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
-    std::optional<double> last_negative_slope_density;  // mol/m3, full-domain cold enumeration
+    std::optional<double> first_negative_slope_density, last_negative_slope_density;  // mol/m3, full-domain cold enumeration
 };
 
 // Fixed-composition pressure crossings, slope zeros and finite-evaluation brackets (ALG-DENSITY).
@@ -898,8 +898,8 @@ inline DensityBranch density_side(const DensityRoot& root) {
 // ALG-DENSITY: strict references use the outer negative-slope witness for the requested side.
 template <class Root>
 std::optional<double> density_side_witness(const Root& root, DensityBranch requested) {
-    return requested == DensityBranch::Liquid && root.last_negative_slope_density
-        ? root.last_negative_slope_density : root.negative_slope_density;
+    const auto witness = requested == DensityBranch::Liquid ? root.last_negative_slope_density : root.first_negative_slope_density;
+    return witness ? witness : root.negative_slope_density;
 }
 std::optional<std::string> density_reference_refusal(const State& state, DensityBranch requested);
 inline std::optional<std::string> liquid_reference_refusal(const State& state) {

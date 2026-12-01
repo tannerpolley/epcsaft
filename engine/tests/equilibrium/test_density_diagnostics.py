@@ -1,8 +1,23 @@
 """ALG-DENSITY: finite crossings, slope zeros and dilute ethane limits."""
 import math
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, Pure, _core
-from epcsaft.equilibrium import Amounts, Free, Phase, Pinned, Problem, solve_equilibrium
+import pytest
+
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, ParameterError, Pure, _core, equilibrium
+from epcsaft.equilibrium import (
+    Amounts,
+    Free,
+    NeutralReference,
+    Phase,
+    Pinned,
+    Problem,
+    Reaction,
+    ReactionLogPolynomial,
+    ReactionReference,
+    ReferenceSourceBasis,
+    SpeciesReference,
+    solve_equilibrium,
+)
 
 from tests.native_inputs import ETHANE, parameters
 
@@ -31,6 +46,81 @@ def test_cold_density_can_close_at_either_bracket_endpoint() -> None:
         convergence = state.density_convergence
         assert convergence is not None and convergence.criterion is not None
         assert convergence.residual <= convergence.criterion.value
+
+
+def test_exact_scan_node_and_adjacent_pressure_bracket_share_one_crossing() -> None:
+    component = (16.0, 8.0, 3.8, 200.0)
+    pure = Pure(parameters((component,)))
+    T, P = 130.0, 88620473.28910618
+    for phase in (None, "vapor", "liquid"):
+        state = pure.state(T, P=P, phase=phase)
+        assert state.stable_root_count == 1
+        assert state.molar_density == pytest.approx(4000.311, abs=0.0005)
+
+    model = Mixture(parameters((ETHANE, component), [("k_ij", (0, 1), 0.0)]))
+
+    def reference(pressure: float, label: SpeciesReference) -> Problem:
+        return Problem(T=T, P=pressure, feed=Amounts({"s0": 2.0, "s1": 0.2}), phases=[Phase("L", kind="liquid")],
+            neutral_reference=NeutralReference(solvent="s0", solute_molality_ratios={"s1": 1.0},
+                standard_molality_mol_per_kg=1.0, species_reference={"s1": label}),
+            reactions=[Reaction({"s0": -2.0, "s1": 1.0},
+                correlation=ReactionLogPolynomial(0.0, 0.0, 0.0, 0.0, T, 120.0, 150.0, "reference-probe"),
+                reference=ReactionReference(ReferenceSourceBasis.RawMoleFractionInfiniteDilution))])
+
+    with pytest.raises(ParameterError, match="pure reference species 1: vapor branch not"):
+        solve_equilibrium(model, reference(P, SpeciesReference.PureGas))
+    # The higher pressure places the sole root between two loops.
+    for label in (SpeciesReference.PureGas, SpeciesReference.PureLiquid):
+        with pytest.raises(ParameterError, match="pure reference species 1: (vapor|liquid) branch not"):
+            solve_equilibrium(model, reference(203636313.10222325, label))
+
+
+def test_cold_density_closes_in_a_neighbouring_floating_point_bracket() -> None:
+    model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
+    for pressure, density in ((243.5e6, 1336.179), (247e6, 1337.546)):
+        for phase in ("vapor", "liquid"):
+            state = model.state(150.0, P=pressure, phase=phase)
+            assert state.stable_root_count == 1
+            assert state.molar_density == pytest.approx(density, abs=0.0005)
+            assert state.pressure_density_derivative > 0.0
+            convergence = state.density_convergence
+            assert convergence is not None and convergence.criterion is not None
+            assert convergence.residual <= convergence.criterion.value
+
+
+def test_expanded_scan_does_not_admit_charged_trial_between_loops() -> None:
+    species = ((16.0, 3.5, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
+    diameters = [(name, (i,), value, "angstrom") for i, diameter, born in ((1, 2.484416, 3.445), (2, 2.42528, 4.1))
+                 for name, value in (("packing_diameter", diameter), ("debye_huckel_diameter", diameter), ("born_diameter", born))]
+    extra = [
+        ("relative_permittivity", (0,), 78.09, "dimensionless"),
+        ("ionic_region_relative_permittivity", (), 8.0, "dimensionless"),
+        ("born_c_shell", (), 0.0, "dimensionless"),
+        ("born_c_dielectric", (), 0.0, "dimensionless"),
+        ("ion_suppression_coefficient", (), 7.01, "dimensionless"),
+        *(("solvation_factor", (i,), value, "dimensionless") for i, value in enumerate((1.5, 1.0, 1.0))),
+        *diameters,
+    ]
+    model = Mixture(parameters(species, [("k_ij", ij, 0.0) for ij in ((0, 1), (0, 2), (1, 2))],
+        charges=(0, 1, -1), extra=extra, choices=("born", "exclude-same-sign-ion-pairs", "ion-fraction-suppression")))
+    T, P, x = 120.0, 145e6, [0.998, 0.001, 0.001]
+    root = model.state(T, P=P, x=x, phase="liquid")
+    assert root.stable_root_count == 1
+    assert root.molar_density == pytest.approx(9087.920, abs=0.0005)
+    assert root.returned_density_branch == _core.DensityBranch.Unspecified
+
+    declaration = Problem(T=T, P=P, feed=Amounts({"s0": 0.4, "s1": 0.3, "s2": 0.3}),
+                          phases=[Phase("L", kind="liquid")])
+    central = solve_equilibrium(model, declaration)
+    assert central.success, central.message
+    spec = declaration._native(model).phases[0]
+    spec.support, spec.composition_guess = [0, 1, 2], x
+    spec.packing_guess = model._model.packing_fraction_coefficient(T, x) * root.molar_density
+    options = equilibrium.StabilityOptions()
+    options.evaluate_supplied_trials, options.trials = True, [spec]
+    trial, = equilibrium.stability_test(equilibrium.compile_problem(model, declaration), central, options).trials
+    assert trial.evidence == "unresolved" and "tpd_over_rt" not in trial.quantities
+    assert "charged trial outside the condensed domain" in trial.message
 
 
 def test_density_crossings_and_finite_domain() -> None:

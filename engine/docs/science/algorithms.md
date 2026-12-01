@@ -574,14 +574,17 @@ processing the pressure crossings and folds.
 Reuse scan-node ownership and fold bisection to retain signed pressure crossings
 and slope transitions in density order with their enclosing cells. Descending
 pressure crossings are evidence only. Each shared endpoint has one owner.
+An exact pressure zero and an adjacent signed bracket on the same slope
+share one crossing when their enclosures touch at floating-point adjacency.
 
 Bisect the cells on both sides of each inserted extremum, along with the rest
 of the connected partition. Continue until successive partitions agree on the
 ordered crossing and fold signs and their enclosures overlap. A connected
 partition with zero crossings can agree. Refine the agreed upward crossings
 by safeguarded Newton and bisection. If their bracket reaches adjacent
-representable densities, check neighbours within the existing closure radius
-and original positive-slope interval against the same sign and closure criteria.
+representable densities, use the remaining refinement budget to check
+neighbours on both sides within the original positive-slope interval. The
+closure radius bounds the width of the accepted signed pair.
 Enumeration admits at most
 `DENSITY_BRACKET_INTERVALS * DENSITY_MAX_ITERATIONS` = 2,400 new pressure
 evaluations. This includes failed evaluations, extrema, folds and Newton steps.
@@ -604,8 +607,10 @@ For a strict reference after full-interval enumeration, use the first negative
 slope for the vapor side and the last for the liquid side. A sole root between
 two negative-slope intervals fails admission to either outer side. A sole
 root on an isotherm with no detected loop can serve either side. Ordinary
-sole-root selection and the existing single-loop reference checks retain
-their own behavior.
+sole-root selection retains its existing mechanical-loop witness from the
+structured samples and original contradiction interval, or from the coarse
+log scan for a root outside that interval when those samples supply no
+witness. Single-loop reference checks retain their existing behavior.
 
 Agreement of two nested partitions qualifies the observed crossings on the
 admitted domain. Exact point derivatives supply no derivative enclosures
