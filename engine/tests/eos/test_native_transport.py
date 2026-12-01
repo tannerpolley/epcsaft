@@ -163,9 +163,13 @@ def test_root_and_thermal_diagnostics_accompany_their_states(evidence: Any) -> N
     model = surface_model()
     rooted = model.state(353.15, P=1.0e5, x=(0.25, 0.75), phase="liquid")
     closure = cast(Any, rooted.density_convergence)
-    for index, value in enumerate((rooted.molar_density, rooted.pressure, rooted.pressure_density_derivative,
-                                   closure.residual, float(cast(int, rooted.stable_root_count)))):
-        same(evidence, f"state/root/{index}", value)  # rho, achieved P, dP/drho, root residual, stable roots
+    # Each stored equivalence comparison uses the magnitude of its own observable.
+    same(evidence, "state/root/0", rooted.molar_density)
+    same(evidence, "state/root/1", rooted.pressure)
+    same(evidence, "state/root/2", rooted.pressure_density_derivative)
+    # ALG-DENSITY uses a reduced pressure residual with natural scale 1.
+    same(evidence, "state/root/3", closure.residual, ROWS["state/root/3"], atol=closure.criterion.value, rtol=0.0)
+    same(evidence, "state/root/4", float(cast(int, rooted.stable_root_count)))
     assert rooted.density_branch == DensityBranch.Liquid and closure.residual <= closure.criterion.value
     direct = model.state(353.15, rho=rooted.molar_density, x=(0.25, 0.75))  # no root search, so no root evidence
     assert direct.density_branch == DensityBranch.Unspecified and direct.stable_root_count is None

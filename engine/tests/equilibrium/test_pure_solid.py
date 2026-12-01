@@ -77,7 +77,8 @@ def test_pinned_halite_saturation_index(evidence: Any, molality: float, phreeqc:
     result = solve(molality, Pinned(0.0))
     index = result.solid_affinity_decades[0]
     same(evidence, f"halite/F4a/{molality}", index, reference_log_ip(molality) / math.log(10.0), rtol=0.0, atol=1e-9)
-    same(evidence, f"halite/F4b/{molality}", index, phreeqc, rtol=0.0, atol=0.04)
+    evidence.compare(f"halite/F4b/{molality}", model=index, reference=phreeqc,
+                     T_K=T, P_Pa=P, molality_mol_per_kg=molality, unit="decades")
 
 
 @pytest.mark.parametrize("molality", [6.5, 7.5])
