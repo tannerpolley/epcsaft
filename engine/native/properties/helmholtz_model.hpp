@@ -507,7 +507,6 @@ struct NeutralReferenceReactionDiagnostic final {
 
 struct DomainBounds;
 class HelmholtzModel final : public std::enable_shared_from_this<HelmholtzModel> {
-    friend struct PressureDensityDerivative;
     // Retained references can identify even a stack model without keeping a dangling model pointer.
     const std::shared_ptr<const char> identity_ = std::make_shared<const char>();
 public:
@@ -566,6 +565,10 @@ public:
     EPC_API LogFugacityTerms log_fugacity_terms(
         double temperature, double molar_density, const std::vector<double>& mole_fractions) const;
     EPC_API std::optional<double> state_pressure(double, double, const std::vector<double>&) const;
+    // EqID: pressure, (dP/drho)_T at one mole; phi_vv is the residual A/(RT) volume second derivative.
+    static double pressure_density_slope(double temperature, double molar_density, double phi_vv);
+    // state() evaluates this pure fluid by volume series instead of the tape.
+    bool pure_volume_series(bool fixed_parameters) const;
     EPC_API State state_at_pressure(
         double temperature,
         double pressure,
@@ -647,7 +650,7 @@ public:
 private:
     // `composition_admitted`: the caller has already validated this composition.
     State state(double temperature, double molar_density, const std::vector<double>& mole_fractions,
-        bool derived_properties, bool composition_admitted, bool fixed_parameters = false, const HelmholtzDerivatives* completed = nullptr) const;
+        bool derived_properties, bool composition_admitted, bool fixed_parameters = false) const;
     // Packing coefficient for an already validated temperature and composition.
     double admitted_packing_coefficient(double temperature, const std::vector<double>& mole_fractions) const;
     void validate_point(
@@ -665,8 +668,7 @@ private:
     PropertyActionBatch directional_actions(double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
     bool ensure_tape(const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&, const std::vector<IdealCorrelation>&, double, bool) const;
     HelmholtzDerivatives pure_state_derivatives(double temperature, double volume) const;
-    HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool, bool,
-        const HelmholtzDerivatives*) const;
+    HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool, bool) const;
     struct EnergyActionCenter;
     ResidualEnergyAction energy_action_locked(double, double, const std::vector<double>&,
         const std::vector<std::vector<double>>&, const std::vector<std::size_t>* = nullptr, std::vector<double>* = nullptr, EnergyActionCenter* = nullptr) const;
@@ -674,8 +676,7 @@ private:
         double temperature,
         double volume,
         const std::vector<double>& amounts,
-        DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false,
-        const HelmholtzDerivatives* completed = nullptr
+        DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false
     ) const;
 
     const policy::SolverOptions solver_options_;
