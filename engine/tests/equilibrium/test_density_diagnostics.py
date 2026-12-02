@@ -109,10 +109,90 @@ def test_exact_scan_node_and_adjacent_pressure_bracket_share_one_crossing() -> N
 
     with pytest.raises(ParameterError, match="pure reference species 1: vapor branch not"):
         solve_equilibrium(model, reference(P, SpeciesReference.PureGas))
-    # The higher pressure places the sole root between two loops.
+    # The higher pressure places the sole root between two loops. It remains
+    # usable as a homogeneous phase while neither strict reference is admitted.
+    pressure = 203636313.10222325
+    neutral = solve_equilibrium(pure, Problem(T=T, P=pressure, feed=Amounts({"s0": 1.0}),
+                                             phases=[Phase("L", kind="liquid")]))
+    assert neutral.success and neutral.molar_densities == pytest.approx([4429.264], rel=0, abs=0.0005)
     for label in (SpeciesReference.PureGas, SpeciesReference.PureLiquid):
         with pytest.raises(ParameterError, match="pure reference species 1: (vapor|liquid) branch not"):
-            solve_equilibrium(model, reference(203636313.10222325, label))
+            solve_equilibrium(model, reference(pressure, label))
+
+
+@pytest.mark.parametrize("route", ["properties", "declared", "supplied", "grid"])
+def test_charged_root_between_two_loops(route: str) -> None:
+    _check_charged_density_side(130.0, 203636313.10222325, route)
+
+
+def test_charged_outer_liquid_remains_admitted() -> None:
+    _check_charged_density_side(604.0, 1.2e6, "supplied")
+
+
+def _charged_density_model() -> Mixture:
+    species = ((16.0, 8.0, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
+    diameters = [(name, (i,), value, "angstrom") for i, diameter, born in ((1, 2.484416, 3.445), (2, 2.42528, 4.1))
+                 for name, value in (("packing_diameter", diameter), ("debye_huckel_diameter", diameter), ("born_diameter", born))]
+    extra = [
+        ("relative_permittivity", (0,), 78.09, "dimensionless"),
+        ("ionic_region_relative_permittivity", (), 8.0, "dimensionless"),
+        ("born_c_shell", (), 0.0, "dimensionless"),
+        ("born_c_dielectric", (), 0.0, "dimensionless"),
+        ("ion_suppression_coefficient", (), 7.01, "dimensionless"),
+        *(("solvation_factor", (i,), value, "dimensionless") for i, value in enumerate((1.5, 1.0, 1.0))),
+        *diameters,
+    ]
+    return Mixture(parameters(species, [("k_ij", ij, 0.0) for ij in ((0, 1), (0, 2), (1, 2))],
+                              charges=(0, 1, -1), extra=extra,
+                              choices=("born", "exclude-same-sign-ion-pairs", "ion-fraction-suppression")))
+
+
+def _check_charged_density_side(T: float, P: float, route: str) -> None:
+    model = _charged_density_model()
+    x = [0.998, 0.001, 0.001]
+    root = model.state(T, P=P, x=x, phase="liquid")
+    between = T == 130.0
+    assert root.molar_density == pytest.approx(4436.405 if between else 1172.3203, rel=0, abs=0.0005)
+    assert root.stable_root_count == (1 if between else 2)
+    assert root.pressure_density_derivative > 0
+    if route == "properties":
+        assert all(model.state(T, rho=rho, x=x).pressure_density_derivative < 0 for rho in (2755.0, 5200.0))
+        action = model.pressure_actions(T, P, x=x, phase="liquid", observables=[], directions=[])
+        assert action.molar_density == root.molar_density
+        assert (root.returned_density_branch, action.diagnostics.returned_branch) == (_core.DensityBranch.Unspecified,) * 2
+        return
+    if route == "declared":
+        result = solve_equilibrium(model, Problem(T=T, P=P, feed=Amounts(dict(zip(("s0", "s1", "s2"), x))),
+                                                  phases=[Phase("L", kind="liquid")]))
+        assert not result.success and "liquid branch not admitted" in result.message
+        return
+
+    # Freeze the tangent plane at an admitted salt-rich liquid.
+    declaration = Problem(T=T, P=P, feed=Amounts({"s0": 0.4, "s1": 0.3, "s2": 0.3}),
+                          phases=[Phase("L", kind="liquid")])
+    central = solve_equilibrium(model, declaration)
+    assert central.success, central.message
+    compiled = equilibrium.compile_problem(model, declaration)
+    spec = declaration._native(model).phases[0]
+    spec.support = [0, 1, 2]
+    if route == "grid":
+        grid = equilibrium.stability_grid(compiled, central, [spec], 500, trial_budget=2)
+        trial, = (node for node in grid.raw.trials if math.isclose(node.composition[1], x[1], rel_tol=1e-10))
+        assert trial.seed == "grid"
+        assert trial.message == "stability density branch unresolved"
+    else:
+        spec.composition_guess = x
+        spec.packing_guess = model._model.packing_fraction_coefficient(T, x) * root.molar_density
+        options = equilibrium.StabilityOptions()
+        options.evaluate_supplied_trials, options.trials = True, [spec]
+        trial, = equilibrium.stability_test(compiled, central, options).trials
+        if not between:
+            assert root.returned_density_branch == _core.DensityBranch.Liquid
+            assert trial.evidence == "evaluated"
+            assert trial.quantities["tpd_over_rt"] == pytest.approx(2.363752, rel=0, abs=0.0000005)
+            return
+        assert "charged trial outside the condensed domain" in trial.message
+    assert trial.evidence == "unresolved" and "tpd_over_rt" not in trial.quantities
 
 
 def test_density_closes_in_a_neighbouring_floating_point_bracket() -> None:

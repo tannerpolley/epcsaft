@@ -2751,7 +2751,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(
             / (GAS_CONSTANT_J_PER_MOL_K * temperature);
         result.diagnostics.pressure_residual = root->pressure_residual;
         result.diagnostics.branch = root->branch;
-        result.diagnostics.returned_branch = properties::density_side(root->branch, root->molar_density, root->negative_slope_density);
+        result.diagnostics.returned_branch = properties::reported_density_branch(root->density_side());
         result.diagnostics.stable_root_count = root->stable_root_count;
     }
     counters_.directional_paths += context.paths.size();
@@ -3483,7 +3483,7 @@ LogFugacityTerms HelmholtzModel::log_fugacity_terms(
 }
 
 DensityBranch State::returned_density_branch() const {
-    return properties::density_side(density_branch, molar_density, negative_slope_density);
+    return properties::reported_density_branch(density_side());
 }
 bool State::density_branch_mismatch() const {
     const auto returned = returned_density_branch();
@@ -3517,9 +3517,7 @@ State HelmholtzModel::state_at_pressure(
     result.density_branch = root.branch;
     result.requested_density_branch = branch;
     result.stable_root_count = root.stable_root_count;
-    result.negative_slope_density = root.negative_slope_density;
-    result.first_negative_slope_density = root.first_negative_slope_density;
-    result.last_negative_slope_density = root.last_negative_slope_density;
+    result.density_loop = root.density_loop;
     scope.finish(root.convergence);
     return result;
 }

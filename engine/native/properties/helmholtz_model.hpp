@@ -164,6 +164,22 @@ struct PropertyActionResult final {
 };
 
 enum class DensityBranch { Unspecified, Vapor, Liquid };
+
+namespace properties {
+
+enum class DensitySide { NoLoopEvidence, Vapor, Liquid, BetweenLoops };
+DensityBranch reported_density_branch(DensitySide side);
+
+// ALG-DENSITY samples in mol/m3. Full enumeration can retain both outer witnesses.
+struct DensityLoopWitnesses {
+    std::optional<double> negative_slope_density, first_negative_slope_density, last_negative_slope_density;
+    std::optional<double> outer(DensityBranch branch) const;
+    DensitySide density_side(DensityBranch branch, double density) const;
+    std::optional<std::string> density_reference_refusal(DensityBranch branch, double density, DensityBranch requested) const;
+};
+
+}  // namespace properties
+
 struct EPC_API DensityStructureError final : std::runtime_error {
     using std::runtime_error::runtime_error;
     DensityStructureError(const std::string& message, const std::optional<core::Convergence>& first)
@@ -296,7 +312,8 @@ struct State final {
     EPC_API DensityBranch returned_density_branch() const;
     EPC_API bool density_branch_mismatch() const;
     std::optional<std::size_t> stable_root_count;
-    std::optional<double> negative_slope_density;  // mol/m3, sampled cold mechanical-loop witness
+    properties::DensityLoopWitnesses density_loop;
+    properties::DensitySide density_side() const { return density_loop.density_side(density_branch, molar_density); }
     // Set only by state(..., derived_properties = true); fixed composition, SI molar units.
     std::optional<double> isothermal_compressibility, isobaric_expansivity, heat_capacity_ratio,
         isentropic_compressibility, speed_of_sound, joule_thomson_coefficient;
@@ -304,7 +321,6 @@ struct State final {
         partial_molar_entropy;  // component order
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
-    std::optional<double> first_negative_slope_density, last_negative_slope_density;  // mol/m3, full-domain cold enumeration
 };
 
 // d(n a_k)/dn_i at constant T, V and n_j for each residual Helmholtz term k; ln phi_i is their sum minus ln Z.
@@ -330,10 +346,10 @@ struct DensityRoot final {
     std::optional<std::size_t> stable_root_count;
     DensityBranch branch = DensityBranch::Unspecified;
     core::Convergence convergence;
-    std::optional<double> negative_slope_density;  // no new EOS evaluation
+    properties::DensityLoopWitnesses density_loop;
+    properties::DensitySide density_side() const { return density_loop.density_side(branch, molar_density); }
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
-    std::optional<double> first_negative_slope_density, last_negative_slope_density;  // mol/m3, full-domain cold enumeration
 };
 
 // Fixed-composition pressure crossings, slope zeros and finite-evaluation brackets (ALG-DENSITY).
@@ -889,16 +905,8 @@ bool regular_density(double density, double slope, const std::optional<core::Con
 // admitted density cap; log_nodes spaces `intervals` cells geometrically.
 std::array<double, 2> density_search_domain(double temperature, double pressure, double cap);
 std::vector<double> log_nodes(double log_lower, double log_upper, std::size_t intervals);
-// ALG-DENSITY single loop: an Unspecified root below the stored negative-slope sample is vapor-side, above it
-// liquid-side; explicit labels and roots without a sample are kept. liquid_reference_refusal names a vapor-side root.
-DensityBranch density_side(DensityBranch branch, double density, std::optional<double> sample);
-inline DensityBranch density_side(const DensityRoot& root) {
-    return density_side(root.branch, root.molar_density, root.negative_slope_density);
-}
-// ALG-DENSITY: strict references use the outer negative-slope witness for the requested side.
-std::optional<std::string> density_reference_refusal(const State& state, DensityBranch requested);
 inline std::optional<std::string> liquid_reference_refusal(const State& state) {
-    return density_reference_refusal(state, DensityBranch::Liquid);
+    return state.density_loop.density_reference_refusal(state.density_branch, state.molar_density, DensityBranch::Liquid);
 }
 // Anchored closure, regularity-checked; a failed anchor is retried once cold on the same branch.
 State close_density(const HelmholtzModel& model, double temperature, double pressure,

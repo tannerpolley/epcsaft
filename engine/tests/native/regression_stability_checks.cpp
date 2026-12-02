@@ -417,7 +417,7 @@ void check_mdea_stability_acceptance() {
     for (auto j : measure.minima) {
         const auto& trial = measure.report.trials[j];
         const auto root = solve_density(model, 313.15, 5e5, trial.composition, DensityBranch::Vapor, std::nullopt);
-        CHECK(root.stable_root_count == 1 && !root.negative_slope_density && root.pressure_density_derivative > 0.0);
+        CHECK(root.stable_root_count == 1 && !root.density_loop.negative_slope_density && root.pressure_density_derivative > 0.0);
     }
     CHECK(std::abs(*measure.value - (-0.4224570053173693)) <= *measure.uncertainty);
     CHECK(std::abs(evaluation.optimizer_gradient.front() - (-0.11273332916618692)) <= *measure.uncertainty);

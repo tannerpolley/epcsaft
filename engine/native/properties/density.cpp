@@ -734,7 +734,7 @@ std::vector<DensityRoot> partition_roots(
         return std::isfinite(node.point.slope) && node.point.slope < 0.0;
     });
     if (witness != points.end())
-        for (auto& root : roots) root.negative_slope_density = witness->density;
+        for (auto& root : roots) root.density_loop.negative_slope_density = witness->density;
     return roots;
 }
 
@@ -918,12 +918,12 @@ std::vector<DensityRoot> enumerate_roots(
             });
             const auto first_negative = std::find_if(part.samples.lower_bound(lower), part.samples.upper_bound(upper), negative);
             for (auto& root : roots) {
-                root.negative_slope_density = witness;
+                root.density_loop.negative_slope_density = witness;
                 if (!witness && (root.molar_density < local_lower || root.molar_density > local_upper))
-                    root.negative_slope_density = scan_witness;
+                    root.density_loop.negative_slope_density = scan_witness;
                 if (last != part.samples.rend()) {
-                    root.first_negative_slope_density = first_negative->first;
-                    root.last_negative_slope_density = last->first;
+                    root.density_loop.first_negative_slope_density = first_negative->first;
+                    root.density_loop.last_negative_slope_density = last->first;
                 }
             }
             part.active = false;
@@ -1928,19 +1928,33 @@ bool properties::regular_density(double density, double slope, const std::option
             <= policy::DENSITY_ANCHOR_REGULARITY.value;
 }
 
-DensityBranch properties::density_side(DensityBranch branch, double density, std::optional<double> sample) {
-    if (branch != DensityBranch::Unspecified || !sample) return branch;
-    return density < *sample ? DensityBranch::Vapor : DensityBranch::Liquid;
+std::optional<double> properties::DensityLoopWitnesses::outer(DensityBranch branch) const {
+    const auto witness = branch == DensityBranch::Vapor ? first_negative_slope_density : last_negative_slope_density;
+    return witness ? witness : negative_slope_density;
 }
 
-std::optional<std::string> properties::density_reference_refusal(const State& state, DensityBranch requested) {
+properties::DensitySide properties::DensityLoopWitnesses::density_side(DensityBranch branch, double density) const {
+    if (branch == DensityBranch::Vapor) return DensitySide::Vapor;
+    if (branch == DensityBranch::Liquid) return DensitySide::Liquid;
+    if (const auto first = outer(DensityBranch::Vapor); first && density < *first) return DensitySide::Vapor;
+    if (const auto last = outer(DensityBranch::Liquid); last && density > *last) return DensitySide::Liquid;
+    return negative_slope_density || first_negative_slope_density || last_negative_slope_density
+        ? DensitySide::BetweenLoops : DensitySide::NoLoopEvidence;
+}
+
+DensityBranch properties::reported_density_branch(DensitySide side) {
+    return side == DensitySide::Vapor ? DensityBranch::Vapor
+        : side == DensitySide::Liquid ? DensityBranch::Liquid : DensityBranch::Unspecified;
+}
+
+std::optional<std::string> properties::DensityLoopWitnesses::density_reference_refusal(
+    DensityBranch branch, double density, DensityBranch requested) const {
+    const auto side = density_side(branch, density);
+    if (side == DensitySide::NoLoopEvidence || reported_density_branch(side) == requested) return std::nullopt;
     const bool gas = requested == DensityBranch::Vapor;
-    const auto outer = gas ? state.first_negative_slope_density : state.last_negative_slope_density;
-    const auto witness = outer ? outer : state.negative_slope_density;
-    const auto side = density_side(state.density_branch, state.molar_density, witness);
-    if (side == requested || side == DensityBranch::Unspecified) return std::nullopt;
+    const auto witness = outer(requested);
     return std::string(gas ? "vapor" : "liquid") + " branch not admitted by the finite search: the sole stable root "
-        + core::optional_number(state.molar_density) + (gas ? " mol/m3 lies above" : " mol/m3 lies below")
+        + core::optional_number(density) + (gas ? " mol/m3 lies above" : " mol/m3 lies below")
         + " the negative-slope sample " + core::optional_number(witness) + " mol/m3";
 }
 
@@ -2039,7 +2053,7 @@ DensityRoot solve_density(
                 stable.push_back(refined(structure->vapor));
             if (structure->liquid.exists && (branch == DensityBranch::Liquid || sibling_root != nullptr || !both))
                 stable.push_back(refined(structure->liquid));
-            for (auto& root : stable) root.negative_slope_density = structure->witness;
+            for (auto& root : stable) root.density_loop.negative_slope_density = structure->witness;
         } else {
             const auto roots = scan_roots(series, temperature, pressure, mole_fractions,
                 lower, upper,
@@ -2063,7 +2077,7 @@ DensityRoot solve_density(
                         const auto radius = [](const DensityRoot& r) {
                             return (r.convergence.criterion->value + r.convergence.floor.value_or(0.0)) * r.convergence.amplification.value_or(0.0); };
                         if (std::abs(root.molar_density - stable.front().molar_density) <= radius(root) + radius(stable.front())) {
-                            root.negative_slope_density = stable.front().negative_slope_density;
+                            root.density_loop = stable.front().density_loop;
                             stable.front() = root;
                         }
                         break;

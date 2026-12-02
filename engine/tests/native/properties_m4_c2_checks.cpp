@@ -407,7 +407,7 @@ void solvent_activity_properties() {
     CHECK(density_refused.cause.find("DensityUnavailable") == 0
         && !density_refused.osmotic_coefficient && density_refused.osmotic_cause.empty());
     auto vapor = bad; vapor.pressure_density_derivative = 1.0;
-    vapor.density_branch = DensityBranch::Unspecified; vapor.negative_slope_density = 2*vapor.molar_density;
+    vapor.density_branch = DensityBranch::Unspecified; vapor.density_loop.negative_slope_density = 2*vapor.molar_density;
     const auto vapor_refused = solvent_activity(model, 298.15, 1e5, x, ref, vapor);
     CHECK(vapor_refused.cause.find("VaporSideState") == 0
         && !vapor_refused.osmotic_coefficient && vapor_refused.osmotic_cause.empty());

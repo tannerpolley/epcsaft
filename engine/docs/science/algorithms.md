@@ -745,18 +745,18 @@ therefore remains bounded by the declared scan and supported shape; no
 global stability or complete root enumeration is claimed.
 
 An unspecified request with multiple resolved stable roots is ambiguous.
-A genuine sole root remains unlabelled. Its side is read from the stored
-negative-slope sample of the same scan (single-loop case): below the sample
-it is vapor-side, above it liquid-side, and with no sample it stays unlabelled; no
-evaluation, density cutoff or tolerance is added.
+An explicit Vapor or Liquid root label stands. The density owner classifies
+an unlabelled root below the first negative-slope witness as vapor-side and
+one above the last witness as liquid-side. A single stored witness serves as
+both. A root between the witnesses has neither side. Ordinary properties
+return it as Unspecified and a neutral homogeneous liquid chart can retain it.
+Strict references and declared-side checks refuse it on either side, and
+charged trials that require the condensed domain refuse it. With no witness,
+the root has no loop evidence and retains the existing admission rules.
+Side classification adds no EOS evaluation. Unused reference states do not
+cause refusal. Fit observations keep the root and its count.
 
-Strict references on a contradicted isotherm use the corresponding outer
-witness of the enumerated window. A pure vapor reference requires a sole root on
-the dilute side of the first negative-slope witness. Pure-liquid and solvent
-references require a sole root on the dense side of the last witness. In the
-absence of enumeration they use the existing single-loop checks. Unused
-reference states do not cause refusal. Fit observations keep the unlabelled
-root and its count. An anchored request uses the same partition and counting
+An anchored request uses the same partition and counting
 method within its existing local window and keeps the
 requested branch only after local uniqueness is established. It returns the sole
 stable root already refined by that local scan, with its own convergence record,
@@ -1194,8 +1194,8 @@ qualify the bounded inputs stated there.
 
 Public solves also apply the continuation owner's density-branch admission to
 each returned phase. A cold pressure closure selects its declared liquid or vapor
-root and refuses a sole root that ALG-DENSITY's stored negative-slope sample places
-on the other side, an anchored closure establishes local uniqueness, and the corrected density
+root and applies the ALG-DENSITY declared-side check. An anchored closure
+establishes local uniqueness, and the corrected density
 must lie in that anchor's window with positive pressure slope. Failure clears the
 state and retains the optimizer and row diagnostics. Continuation uses the same
 predicate with its own anchors and retains its `branch_lost` cause; its internal
@@ -1476,7 +1476,7 @@ Gibbs-objective meaning.
 For a charged-liquid addition that requires condensed-domain admission
 (ALG-STABILITY), Ipopt uses the larger of the usual lower bound on ln η and
 $\ln[b(T,w)\rho^-]$, where $b(T,w)$ is the packing-fraction coefficient and
-$\rho^-$ is the negative-slope density sample of the anchored trial root at
+$\rho^-$ is the outer liquid witness (ALG-DENSITY) of the anchored trial root at
 composition $w$. The floor applies to that added phase in the cold solve and
 its physical-mol retry. The subsequent polish uses its usual domain checks.
 
@@ -1868,8 +1868,8 @@ rule; an exterior target requires a caller-declared single phase. An auxiliary
 failure retains its cause and the caller start; there is no outer retry. The seed
 alone stops after `EQUILIBRIUM_CALORIC_SEED_ITERATIONS` (20) Ipopt iterations, within
 any caller limits; one without a state by then is discarded like any failed seed.
-A discarded mixture seed whose feed at $(T_\mathrm{seed}, P)$ has no liquid-side density root (two stable roots,
-or a sole root denser than its negative-slope density) would start both phases near the feed at vapor
+A discarded mixture seed whose feed at $(T_\mathrm{seed}, P)$ has no liquid-side density root
+(ALG-DENSITY) would start both phases near the feed at vapor
 density, and the caloric row is then met by sensible cooling onto the trivial solution. The start
 instead is the fixed-$T$ generic start at the first $T_j=0.95^j\,T_\mathrm{seed}$ (`COOLING_RATIO`) whose
 feed has a liquid side and which every caloric record admits, with no second seed. No such $T_j$,
@@ -2537,7 +2537,7 @@ must match its own
 lowest stable pressure root after reconstruction, before energy/donor evaluation,
 including supplied packing. The root must meet `DENSITY_ANCHOR_LOG_WINDOW`, the
 existing pressure-root residual criterion and positive finite corrected slope.
-A sole root established on the Liquid side is refused; a sole root without loop
+The ALG-DENSITY declared-side check governs admission. A sole root without loop
 evidence retains `Unspecified` admission. The generic sibling-root fallback is
 unchanged for existing callers. Default trial families, discovery initial
 candidates and its charged-Vapor addition veto are unchanged: no charged-Vapor
@@ -2549,8 +2549,8 @@ density owner's side classification (`density_side`) of that root is
 Liquid. The seed applies the classification to its already-solved Liquid root.
 The end point solves one Liquid-branch root with its sibling before the trial
 energy, through the same root match that discovery addition uses; a supplied
-packing is checked only there. A vapor-side root, a sole root without a loop
-sample (`Unspecified`) and a point away from every stable root, including a
+packing is checked only there. A root without liquid-side evidence and a
+point away from every stable root, including a
 stalled point inside the unstable region, are unavailable with the cause
 "charged trial outside the condensed domain of density-independent
 permittivity". They are never witnesses or evidence of stability. Admitted
@@ -2571,8 +2571,8 @@ by one `DriverLimits::recovery_allowance` (`EQUILIBRIUM_RECOVERY_WORK`) and any
 remaining caller trial budget. A slot refused before optimization starts from the
 parent-liquid restriction, or, when that seed root is refused, from the first
 admitted ordinary seed of its support; a refused end point restarts from its own seed. Every optimizer and polish point must keep the admitted Liquid root
-of its own normalized composition: that root and the point both denser than the
-root's negative-slope sample, a positive `(∂P/∂ρ)_{T,x}` at the point, and the point
+of its own normalized composition. The point must be denser than the root's
+outer liquid witness, have positive `(∂P/∂ρ)_{T,x}`, and lie
 within `DENSITY_ANCHOR_LOG_WINDOW` of the root. The point's molar density is the
 chart total over its chart volume, the volume holding the unnormalized chart
 amounts. A refused point keeps the failed condition as its cause
@@ -2724,7 +2724,7 @@ Negative plane and slope beyond the complete estimate require a finite split
 eight halvings. Preserve every component, hence every moiety and phase charge;
 reconstruct arithmetic composition/charge, reclose the withdrawn donor at the
 request pressure on its declared density branch through the shared density
-owner (a sole root established on the other side fails the check), recompute packing and shared energy, and verify matching conserved
+owner, recompute packing and shared energy, and verify matching conserved
 totals before comparing Gibbs energies. The trial keeps its own molar volume,
 and the donor's reclosed volume seeds any added declaration. A fixed donor
 volume is admissible for the minimized A+PV, but its mechanical penalty
@@ -2891,11 +2891,12 @@ components and moieties within `ADDITION_MATERIAL_BALANCE` times the larger of
 is refused or rank-deficient at compilation, use the original support and seed.
 
 Reuse shared density-branch admission. A unique unlabelled root takes the side
-its stored negative-slope sample establishes (ALG-DENSITY), keeping the
+established by ALG-DENSITY, keeping the
 split and its Gibbs decrease: water(0.87)/1-pentanol at 150 K and 101,300 Pa with
-a vapor trial family adds a second liquid. Without a sample it retains the source
-declaration label without asserting a physical phase theorem; an ionic phase
-established as vapor-side is refused. Refuse a reduced addition that encounters
+a vapor trial family adds a second liquid. A root without an established side
+keeps its source label for grouping. Condensed-domain admission still applies
+to a root between loops, and an ionic phase established as vapor-side is refused.
+Refuse a reduced addition that encounters
 a topology event before attempting any phase removal. After a reduced solve meets
 the row criterion, evaluate the added phase's shared chemical row at fraction
 one for each omitted species, with the other terms fixed at the solved state.
@@ -2927,8 +2928,8 @@ domain-valid attempt coordinates internally before public `clear_state`.
 Coalescence merges both component inventories and extensive volumes into the
 first phase. Disappearance transfers its complete small inventory and volume
 to the first remaining phase whose support contains it, ties by index. Normalize
-merged amounts, reclose recipient density on its declared branch (refusing a
-sole root established on the other side), verify packing, association, balances
+merged amounts, reclose recipient density on its declared branch using the
+shared density owner, verify packing, association, balances
 and charges, then solve the reduced declaration.
 
 When the sole free reacting ionic liquid disappears from a liquid–vapor
@@ -4725,9 +4726,8 @@ with an empty report list, a rejected publication (coalesced or vanished phases)
 unavailable phase spectrum and a structurally rank-deficient declaration included. At each sampled $T$ the
 one-phase vapor reference is solved and admitted only with sufficient evidence that it is
 vapor-side: the density owner's vapor-branch request at $(T, P, z)$ returns more than one
-stable root, or its sole stable root lies below the scan's first negative pressure-slope
-sample $\rho_-$ (the converse of the liquid-side feed test). A sole root above $\rho_-$, or
-with no negative-slope sample, is unconfirmed, and the operation refuses before that
+stable root, or has a witnessed vapor-side sole root (ALG-DENSITY). Without
+that evidence the operation refuses before the
 sample confirms an endpoint or sets a bracket (1-propanol(0.413)/ethylbenzene at
 10,132,000 Pa from 392.05 K otherwise confirms a 227.63 K "dew" whose two phases are
 both liquid-like; the ordinary solve's branch admission already refuses that vapor). The rule is sufficient, not a
@@ -5042,7 +5042,7 @@ the known-covariance comparison is in `analyses/2026-correlated-measurement-erro
 Optional fitting densities come only from the previous fully successful native
 evaluator trial. Exact closure identity, the complete 10% physical-chart gate,
 and regularity b <= w/100 admit an offer. Changed parameters additionally need
-a retained negative-slope witness rechecked at the target model, with the whole
+a retained outer witness for the requested side, rechecked at the target model with the whole
 anchor window on the requested branch side. All thermodynamics and columns are
 recomputed. A caught optional-anchor failure is recorded before exactly one cold
 retry; a final cold refusal keeps its complete cause and publishes no trial seed.

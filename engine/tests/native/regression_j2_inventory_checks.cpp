@@ -541,7 +541,7 @@ void check_minimax_consistency() {
     compare_state(target, *prediction.state, *predict(target, density).state, 200, {1}, "density-seed/ethane");
     for (const std::string mode : {"missing-witness", "wrong-side", "irregular", "outside-window", "empty-domain"}) {
         auto offered = previous; auto row = density;
-        if (mode == "missing-witness") offered.state->negative_slope_density.reset();
+        if (mode == "missing-witness") offered.state->density_loop = {};
         if (mode == "wrong-side") row.branch = DensityBranch::Vapor;
         if (mode == "irregular") offered.state->density_convergence->amplification = 1e20;
         if (mode == "outside-window") offered.state->molar_density *= 1.02;
