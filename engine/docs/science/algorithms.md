@@ -355,8 +355,9 @@ zero. This changes neither the implicit derivative equations nor their admission
 criteria.
 
 For untraced declared-origin isothermal requests with Debye–Hückel and Born,
-ion-suppression permittivity and occupied width four or six (including volume),
-the tape Hessian uses batched first- and second-order forward sweeps. The
+ion-suppression permittivity and occupied width four through ten (including volume),
+the tape Hessian uses batched first- and second-order forward sweeps; other
+widths use the per-column sweeps. The
 directions are the volume-scaled and unit amount directions and their pairwise
 sums, extended by the implicit site tangent. Multiply the second Taylor
 coefficients by the corresponding energy and site adjoint weights and sum the
@@ -668,6 +669,21 @@ changed phase compositions still resolve their own roots with the same checks.
 Pure two-density branch admission reuses both stable roots of that shared search
 without anchored re-solves, retaining the corrected-density, positive-slope,
 residual, root-count, branch-order and displacement checks.
+
+Branch admission takes the corrected pressure slope of any other phase from its
+prepared volume second derivative. The prepared phase holds $s=\sum_i x_i$ moles in
+volume $V$; degree-one homogeneity of $\varphi=A^{res}/(RT)$ gives the one-mole slope
+at $\rho=s/V$,
+$$
+\left(\frac{\partial P}{\partial\rho}\right)_T=RT(1+q),\qquad q=\frac{s\,\varphi_{VV}}{\rho^2}.
+$$
+It is used only when the point belongs to this model with a completed Hessian, the
+state calculation would use the tape rather than the pure volume series,
+$|s-1|\le(C-1)2^{-53}$ for $C$ components (the rounding of a recursive sum), and
+$q\ge-1/2$, so cancellation against the ideal term cannot change its sign. A model
+with a declared dipole or quadrupole moment also needs bitwise equal volume and
+composition, because a Padé pole can lie within one rounding of the point. Any other
+phase evaluates the state at the corrected density and normalized composition.
 
 ```text
 scan deterministically in log density within the admitted packing domain,

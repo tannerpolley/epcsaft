@@ -65,6 +65,7 @@ void check_mdea_bubble_recovery();
 void check_mdea_bubble_refusal_work();
 void check_mdea_trace_loading_bubble();
 void check_bubble_branch_end();
+void check_branch_pressure_slope();
 void check_reaction_relaxed_search();
 void check_reaction_relaxed_pz_row();
 void check_mea_census_state_3();
@@ -132,6 +133,7 @@ int main(int argc, char** argv) {
     return recording_support::run(argc, argv, {
         {{"native.equilibrium.capped-gibbs-descent", "capped-gibbs-descent", "Automatic_fast"}, check_capped_gibbs_descent},
         {{"native.equilibrium.mdea-endpoint-gibbs", "mdea-endpoint-gibbs", "Automatic_fast"}, check_mdea_endpoint_gibbs},
+        {{"native.equilibrium.branch-pressure-slope", "branch-pressure-slope", "Automatic_fast"}, check_branch_pressure_slope},
         {{"native.equilibrium.discovery-work", "discovery-work", "Automatic_fast"}, check_discovery_work},
         {{"native.equilibrium.concurrent-first-discovery", "concurrent-first-discovery", "Automatic_fast"}, check_concurrent_first_discovery},
         {{"native.equilibrium.species-thermochemistry", "species-thermochemistry", "Automatic_fast"}, check_species_thermochemistry},
