@@ -3,6 +3,8 @@ Input assembly only; no physical-validation claim."""
 import json
 import math
 import warnings
+from collections.abc import Iterator, Sequence
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +13,10 @@ import pytest
 from epcsaft import DomainWarning, Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import equilibrium as eq
 from epcsaft.parameters import parameter_document
-from tests.packets import PACKETS
+from tests.equilibrium import test_cross_association_declarations as cross_association
+from tests.eos import test_pathway_weight as pathway_weight
+from tests.native_inputs import mea_mapping
+from tests.packets import PACKETS, parameters_json
 
 
 def native(parameters: Parameters) -> tuple[Any, ...]:
@@ -25,6 +30,21 @@ def native(parameters: Parameters) -> tuple[Any, ...]:
 def packet(name: str) -> dict[str, Any]:
     result: dict[str, Any] = json.loads((PACKETS / name / "parameters/parameters.json").read_text())
     return result
+
+
+def write_packet(root: Path, name: str, document: dict[str, Any], manifest: str = "") -> None:
+    path = root / name / "parameters/parameters.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(document))
+    if manifest:
+        (root / name / "packet.toml").write_text(manifest)
+
+
+def outside(parameters: Parameters, T: float, P: float | None = None) -> list[tuple[str, str, str, float]]:
+    """(packet, domain, variable, bound) of each violation of the equimolar mixture."""
+    count = len(parameters.component_ids)
+    model = Pure(parameters) if count == 1 else Mixture(parameters)
+    return [(r.packet, r.domain_id, r.variable, r.bound) for r in model.outside_domains([1 / count] * count, T=T, P=P)]
 
 
 def test_methanol_hexane_from_two_packets_equals_the_hand_edited_document() -> None:
@@ -212,29 +232,25 @@ def test_state_domain_warning(held_document_wide_model: Mixture) -> None:
         state = model.state(300, P=90000, x=outside, phase="liquid")
     assert len(caught) == 1
     assert state.domain_violations is not None
-    by_variable = {r.variable: r for r in state.domain_violations}
-    assert by_variable.keys() == {"temperature", "pressure", "solute_molality"}
-    for key, value, bound, side, domain_id in (
-        ("temperature", 300, 298.15, "above", "document-conditions"),
-        ("pressure", 90000, 100000, "below", "document-conditions"),
-        ("solute_molality", 5, 4.5, "above", "held-2014-chlorides-298-15-k-1-bar"),
-    ):
-        record = by_variable[key]
-        assert (record.bound, record.side, record.packet, record.domain_id) == (
-            bound, side, "held-2014-strategy2/2" if key == "solute_molality" else "document-conditions", domain_id)
-        assert record.value == pytest.approx(value)
+    held = ("held-2014-strategy2/2", "held-2014-chlorides-298-15-k-1-bar")
+    assert [(r.packet, r.domain_id, r.variable, r.bound, r.side) for r in state.domain_violations] == [
+        ("document-conditions", "document-conditions", "temperature", 298.15, "above"),
+        ("document-conditions", "document-conditions", "pressure", 100000, "below"),
+        (*held, "temperature", 298.15, "above"), (*held, "pressure", 100000, "below"),
+        (*held, "solute_molality", 4.5, "above")]
+    assert [r.value for r in state.domain_violations] == pytest.approx([300, 90000, 300, 90000, 5])
 
     with pytest.warns(DomainWarning) as caught:
         batch = model.states([298.15, 300, -1], P=100000, x=inside, phase="liquid")
     assert len(caught) == 1
     assert batch.domain_violations is not None
-    assert [(r.row, r.variable) for r in batch.domain_violations] == [(1, "temperature")]
+    assert [(r.row, r.variable) for r in batch.domain_violations] == [(1, "temperature")] * 2  # document and Held
 
     with pytest.warns(DomainWarning, match="pressure=90000 below 100000 pascal"):
         actions = model.pressure_actions(298.15, 90000, x=inside, phase="liquid",
                                          observables=[_core.PropertyObservable.ResidualEnthalpy], directions=[])
     assert actions.domain_violations is not None
-    assert [r.variable for r in actions.domain_violations] == ["pressure"]
+    assert [r.variable for r in actions.domain_violations] == ["pressure"] * 2
 
 
 def test_domain_warning_equilibrium_phases() -> None:
@@ -261,58 +277,267 @@ def test_unknown_domain_reports_nothing() -> None:
     with pytest.raises(ParameterError, match="phase mole fractions"):
         model.outside_domains([1])
 
+
 def test_materialized_domain_component_selection(tmp_path: Path) -> None:
-    source = packet("gross-sadowski-2001/3")
+    """Propane narrowed from methane and propane keeps its own 85 to 523 K range, not methane's 97 to 300 K."""
+    source = packet("gross-sadowski-2001/4")
     source["domains"].append({"domain_id": "document-temperature", "kind": "fit-range",
                               "temperature_min": 80, "temperature_unit": "kelvin"})
-    path = tmp_path / "test/1/parameters/parameters.json"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(source))
+    write_packet(tmp_path, "test/1", source)
     doc: dict[str, Any] = parameter_document(tmp_path, [("test/1", ["methane", "propane"])])
-    model = Pure(Parameters.from_mapping(doc, components=["propane"]))
-    assert model.outside_domains([1], T=84) == []
-    assert [(r.packet, r.domain_id, r.bound) for r in model.outside_domains([1], T=79)] == [
-        ("test/1", "document-temperature", 80),
-    ]
+    fit, wide = (("test/1", "propane-fit-range", "temperature", 85), ("test/1", "document-temperature", "temperature", 80))
+    propane = Parameters.from_mapping(doc, components=["propane"])
+    assert outside(propane, 310) == []
+    assert outside(propane, 84) == [fit]
+    assert sorted(outside(propane, 79)) == sorted([fit, wide])
 
     doc["materialization"][0].pop("document_wide_domains")
-    legacy = Pure(Parameters.from_mapping(doc, components=["propane"]))
-    assert legacy.outside_domains([1], T=79) == []
+    assert outside(Parameters.from_mapping(doc, components=["propane"]), 79) == [fit]
 
 
 def test_materialized_domain_ids_are_packet_local(tmp_path: Path) -> None:
+    """Two packets bound one domain id differently; each bound follows its own packet's consumed citations."""
     names = ["methane", "ethane"]
-    for name in names:
-        doc = packet("gross-2001-methane-ethane/3")
+    for name, maximum in zip(names, (290, 280)):
+        doc = packet("gross-2001-methane-ethane/4")
         doc["domains"].append({"domain_id": "local-range", "kind": "fit-range",
-                               "temperature_max": 290, "temperature_unit": "kelvin",
+                               "temperature_max": maximum, "temperature_unit": "kelvin",
                                "pressure_min": 1.1, "pressure_unit": "bar"})
         if name == "ethane":
             component = next(c for c in doc["components"] if c["component_id"] == name)
             component["coefficients"][0]["provenance"] = {"domain_id": "local-range"}
-        path = tmp_path / name / "1/parameters/parameters.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(doc))
+        else:  # Cited by the one base model both packets share, which this packet supplies first.
+            next(r for r in doc["model_families"] if r["kind"] == "base")["provenance"] = {"domain_id": "local-range"}
+        write_packet(tmp_path, f"{name}/1", doc)
 
     saved = parameter_document(tmp_path, [(f"{name}/1", [name]) for name in names],
                                k_ij={("methane", "ethane"): 0.0})
-    for components, x in ((names, [0.5, 0.5]), (["methane"], [1])):
+    methane = [("methane/1", "local-range", "temperature", 290), ("methane/1", "local-range", "pressure", 110000)]
+    ethane = [("ethane/1", "local-range", "temperature", 280), ("ethane/1", "local-range", "pressure", 110000)]
+    for components, expected in ((names, methane + ethane), (["methane"], methane), (["ethane"], methane + ethane)):
         parameters = Parameters.from_mapping(saved, components=components)
         model = Pure(parameters) if len(components) == 1 else Mixture(parameters)
         with pytest.warns(DomainWarning) as caught:
-            state = model.state(300, P=100000, x=x, phase="vapor")
+            state = model.state(300, P=100000, x=[1 / len(components)] * len(components), phase="vapor")
         assert len(caught) == 1 and state.domain_violations is not None
-        assert [(r.packet, r.domain_id, r.variable, r.bound) for r in state.domain_violations] == [
-            ("methane/1", "local-range", "temperature", 290),
-            ("methane/1", "local-range", "pressure", 110000),
-        ]
+        assert [(r.packet, r.domain_id, r.variable, r.bound) for r in state.domain_violations] == expected
+
+
+def test_document_wide_domain_shares_its_id_with_an_omitted_citation(tmp_path: Path) -> None:
+    """One packet bounds the whole document; the other's same-named bound belongs to an ethanol record left out."""
+    ids = ["water", "sodium-cation", "chloride-anion"]
+    for name, maximum in (("whole", 295), ("ethanol", 290)):
+        doc = packet("figiel-2025-reference-electrolytes/3")
+        doc["domains"] = [{"domain_id": "shared", "kind": "fit-range", "temperature_max": maximum, "temperature_unit": "kelvin"}]
+        if name == "ethanol":
+            next(c for c in doc["components"] if c["component_id"] == name)["coefficients"][0]["provenance"] = {"domain_id": "shared"}
+        write_packet(tmp_path, f"{name}/1", doc)
+    saved = parameter_document(tmp_path, [("whole/1", ids), ("ethanol/1", ["ethanol"])])
+    assert outside(Parameters.from_mapping(saved, components=ids), 298.15) == [("whole/1", "shared", "temperature", 295)]
+
+
+def test_repeated_packet_reports_each_bound_once() -> None:
+    gross = "gross-sadowski-2001/4"
+    parameters = Parameters.from_packets(PACKETS, [(gross, ["methane"]), (gross, ["propane"])], k_ij={("methane", "propane"): 0.0})
+    assert sorted(outside(parameters, 84)) == [(gross, "methane-fit-range", "temperature", 97), (gross, "propane-fit-range", "temperature", 85)]
+
+
+def test_limits_stated_only_in_the_parameter_record() -> None:
+    """Schick's manifest states no numeric range; its parameter record states 313.2 to 353.2 K."""
+    schick = "schick-2023-co2-thf/1"
+    for source, parameters in (("schick-2023-co2-thf", Parameters.from_json(PACKETS / schick / "parameters/parameters.json")),
+                               (schick, Parameters.from_packets(PACKETS, [(schick, ["co2", "thf"])]))):
+        assert outside(parameters, 300) == [(source, "schick-2023-co2-thf-313-353-k", "temperature", 313.2)]
+        assert outside(parameters, 330) == []
+
+
+def test_manifest_and_record_pressure_limits_keep_their_units(tmp_path: Path) -> None:
+    doc = packet("gross-2001-propane/4")
+    doc["domains"].append({"domain_id": "both", "kind": "fit-range", "pressure_min": 1, "pressure_unit": "bar"})
+    write_packet(tmp_path, "test/1", doc, '[[domains]]\ndomain_id = "both"\npressure_max = 150000\npressure_unit = "pascal"\n')
+    parameters = Parameters.from_packets(tmp_path, [("test/1", ["propane"])])
+    assert outside(parameters, 300, 50000) == [("test/1", "both", "pressure", 100000)]
+    assert outside(parameters, 300, 120000) == []
+    assert outside(parameters, 300, 160000) == [("test/1", "both", "pressure", 150000)]
+
+
+def test_composition_limits_come_from_the_manifest() -> None:
+    """The refit's record inherits Figiel's 0.38 ion mole fraction, which its manifest does not adopt."""
+    ids = ["water", "sodium-cation", "chloride-anion"]
+    model = Mixture(Parameters.from_packets(PACKETS, [("figiel-2025-chloride-mixture-refit/1", ids)]))
+    assert {r.variable for r in model.outside_domains([0.6, 0.2, 0.2], T=298.15, P=1e5)} == {"ionic_strength"}
+
+
+@pytest.mark.parametrize("name", ["figiel-2025-reference-electrolytes/3", "figiel-2025-chloride-mixture-refit/3"])
+def test_reported_conditions_are_silent(name: str) -> None:
+    ids = ["water", "sodium-cation", "chloride-anion"]
+    for parameters in (Parameters.from_json(PACKETS / name / "parameters/parameters.json", components=ids),
+                       Parameters.from_packets(PACKETS, [(name, ids)])):
+        assert Mixture(parameters).outside_domains([0.96, 0.02, 0.02], T=298.15, P=1e5) == []
+
+
+def test_packets_sharing_a_temperature_law_keep_both_citations(tmp_path: Path) -> None:
+    law = {"identity": "shared/k_ij", "family": "k_ij", "provenance": {"domain_id": "law-range"}, "temperature_law": {
+        "form": "polynomial-plus-reciprocal-temperature", "reference_temperature": {"magnitude": 300, "unit": "kelvin"},
+        "terms": [{"power": 0, "coefficient": {"identity": "shared/k_ij/a0", "value": {"magnitude": 0.01, "unit": "dimensionless"}}}]}}
+    sides = {"light/1": (["methane", "ethane"], 290), "heavy/1": (["propane", "butane"], 280)}
+    for name, (pair, maximum) in sides.items():
+        doc = packet("gross-sadowski-2001/4")
+        doc["pairs"] = [{"component_id_a": pair[0], "component_id_b": pair[1], "coefficients": [law]}]
+        doc["domains"] = [{"domain_id": "law-range", "kind": "fit-range", "temperature_max": maximum, "temperature_unit": "kelvin"}]
+        write_packet(tmp_path, name, doc)
+    light, heavy = (pair for pair, _ in sides.values())
+    parameters = Parameters.from_packets(tmp_path, [(name, pair) for name, (pair, _) in sides.items()],
+                                         k_ij={(a, b): 0.0 for a in light for b in heavy})
+    assert outside(parameters, 300) == [("light/1", "law-range", "temperature", 290), ("heavy/1", "law-range", "temperature", 280)]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_omitted_family_keeps_the_declared_family(tmp_path: Path, order: int) -> None:
+    """Gross declares no polar family; Schick's explicit ``polar: none`` and its range stay in either order."""
+    schick = packet("schick-2023-co2-thf/1")
+    schick["domains"].append({"domain_id": "polar-range", "kind": "fit-range", "temperature_min": 350, "temperature_unit": "kelvin"})
+    next(r for r in schick["model_families"] if r["kind"] == "polar")["provenance"] = {"domain_id": "polar-range"}
+    write_packet(tmp_path, "schick/1", schick)
+    write_packet(tmp_path, "gross/1", packet("gross-2001-propane/4"))
+    parameters = Parameters.from_packets(tmp_path, [("schick/1", ["co2", "thf"]), ("gross/1", ["propane"])][::order],
+                                         k_ij={("co2", "propane"): 0.0, ("thf", "propane"): 0.0})
+    assert outside(parameters, 340) == [("schick/1", "polar-range", "temperature", 350)]
+
+
+@pytest.mark.parametrize("field", ["polynomial-term", "combining-rule-energy", "pair", "fixed"])
+def test_unread_fields_report_nothing(tmp_path: Path, field: str) -> None:
+    """An uncited domain bounds the whole document, so silence shows each citation is found but not consumed."""
+    unread = {"identity": "unread", "value": {"magnitude": 1, "unit": "dimensionless"}, "provenance": {"domain_id": "unread"}}
+    domain = {"domain_id": "unread", "kind": "fit-range", "temperature_max": 1, "temperature_unit": "kelvin"}
+    components = ["water", "sodium-cation", "chloride-anion", "ethanol"]
+    if field == "polynomial-term":
+        doc = packet("figiel-2025-reference-electrolytes/3")
+        correlation = next(r for r in doc["correlations"] if r["component_id"] == "ethanol" and r["family"] == "relative_permittivity")
+        assert correlation["form"] == "constant"
+        correlation["terms"] = [{"power": 1, "coefficient": unread}]
+    elif field == "combining-rule-energy":
+        doc, components = cross_association.document(rule=True), ["ethanol", "water"]
+        doc["topology"]["edges"][-1]["energy_over_k"] = unread
+    else:
+        doc, components = packet("gross-2001-methane-ethane/4"), ["methane", "ethane"]
+        if field == "pair":
+            doc["pairs"][0]["provenance"] = unread["provenance"]
+            write_packet(tmp_path, "test/1", doc | {"domains": [domain]})
+            merged = parameter_document(tmp_path, [("test/1", components)], k_ij={("methane", "ethane"): 0.0})
+            assert "provenance" in merged["pairs"][0]  # type: ignore[index]
+            assert outside(Parameters.from_mapping(merged), 200) == []
+            return
+        doc["components"][0]["fixed"]["unused"] = unread
+    doc["domains"] = [domain]
+    assert outside(Parameters.from_mapping(doc, components=components), 200) == []
+
+
+# Fixed constants the Engine reads from a component record.
+FIXED = ("molar_mass", "charge_number", "charged_molecule_ion", "born_solvent")
+
+
+def mappings(value: Any, path: str = "") -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every mapping at or below ``value`` with its path from the nearest record that has an identity."""
+    if isinstance(value, dict):
+        path = value.get("identity", path)
+        yield path, value
+        for key, child in value.items():
+            if key != "provenance":
+                yield from mappings(child, f"{path}/{key}")
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from mappings(child, f"{path}/{index}")
+
+
+def plant_probes(document: dict[str, Any]) -> None:
+    """Let every mapping below the document root cite a domain of its own, violated below 3 K."""
+    probes = {}
+    for key in set(document) - {"provenance", "cation_mixing", "domains", "sources", "materialization"}:
+        for path, record in mappings(document[key], key):
+            probe = probes[path] = f"probe:{path}"
+            cited = record.get("provenance", [])
+            record["provenance"] = [*(cited if isinstance(cited, list) else [cited]), {"domain_id": probe}]
+    document["domains"] = document.get("domains", []) + [
+        {"domain_id": probe, "kind": "fit-range", "temperature_min": 3, "temperature_unit": "kelvin"} for probe in probes.values()]
+
+
+def probes_in(value: Any) -> set[str]:
+    return {record["provenance"][-1]["domain_id"] for _, record in mappings(value) if "provenance" in record}
+
+
+def consumed_probes(document: dict[str, Any], components: Sequence[str]) -> set[str]:
+    """Probes of the declarations whose participants are all selected, from the record fields that name participants."""
+    def selected(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        ends = ("component_id", "component_id_a", "component_id_b")
+        return [record for record in records if {r[end] for r in (record, record.get("endpoint_a", {}), record.get("endpoint_b", {}))
+                                                 for end in ends if end in r} <= set(components)]
+
+    topology = document.get("topology", {})
+    chosen = selected(document["components"])
+    declarations = [
+        [component.get("coefficients", []) for component in chosen],
+        [component.get("fixed", {}).get(name) for component in chosen for name in FIXED],
+        selected(document.get("correlations", [])),
+        [pair["coefficients"] for pair in selected(document.get("pairs", []))],
+        document["model_families"], document.get("model_coefficients"), document.get("pathway_weight"),
+        selected(topology.get("sites", [])), selected(topology.get("no_cross_association", [])),
+        [{key: value for key, value in edge.items() if key not in ("endpoint_a", "endpoint_b")} for edge in selected(topology.get("edges", []))],
+    ]
+    return probes_in(declarations)
+
+
+ADMITTED = {
+    "ascani-2022-case-study-2-electrolyte-lle": "3", "crespo-2021-deea": "3", "figiel-2025-aqueous-iodides": "3",
+    "figiel-2025-chloride-mixture-refit": "234", "gross-2001-methane-ethane": "34", "gross-2001-propane": "34", "hda-pc-saft": "1",
+    "held-2014-chloride-activity-refit": "12", "held-2014-chloride-mixture-refit": "1", "held-2014-nacl-temperature-refit": "1",
+    "held-2014-strategy2": "12", "held-cameretti-sadowski-2008": "34", "khudaida-2026-figure-2-electrolyte-lle": "67",
+    "nasrifar-2010-mdea": "1", "schick-2023-co2-thf": "1"}
+AQUEOUS = ["water", "sodium-cation", "chloride-anion"]
+CASES: dict[str, tuple[Any, list[str] | None]] = {
+    **{f"{name}/{version}": (f"{name}/{version}", None) for name, versions in ADMITTED.items() for version in versions},
+    "carbon-dioxide-ethane": ("gross-sadowski-2001/4", ["carbon-dioxide", "ethane"]),
+    "figiel-ethanol": ("figiel-2025-reference-electrolytes/3", [*AQUEOUS, "ethanol"]),
+    "refit-without-lithium-magnesium": ("figiel-2025-chloride-mixture-refit/4", AQUEOUS),
+    "methanol-hexane": ([("feos-gross-sadowski-2002/1", ["methanol"]), ("gross-sadowski-2001/4", ["hexane"])], None),
+    "pathway-weight": (pathway_weight.document(("sym", "single")), None),
+    "combining-rule": (cross_association.document(rule=True), None),
+    "mea": (mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 4)), None),
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_every_consumed_declaration_reports_its_domains(case: str) -> None:
+    """Every mapping cites its own violated domain; exactly the consumed declarations' domains are reported."""
+    source, components = CASES[case]
+    if isinstance(source, str):
+        source = packet(source)
+    elif isinstance(source, list):
+        source = parameter_document(PACKETS, source, k_ij={("methanol", "hexane"): 0.0})
+    document = deepcopy(source)
+    plant_probes(document)
+    parameters = Parameters.from_mapping(document, components=components)
+    reported = {domain for _, domain, _, _ in outside(parameters, 2) if domain.startswith("probe:")}
+    assert parameters._source is not None
+    entries = [value for values in parameters._source[1] for value in values if "provenance" in value]
+    assert entries and probes_in(entries) - reported == set()
+    assert reported == consumed_probes(document, parameters.component_ids)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_cation_mixing_refuses_a_citation(nested: bool) -> None:
+    doc = packet("figiel-2025-chloride-mixture-refit/4")
+    record = doc["cation_mixing"][0]
+    (record["coefficients"][0] if nested else record)["provenance"] = {"domain_id": "figiel-298-k-1-bar"}
+    with pytest.raises(ParameterError, match="cation_mixing.* keys"):
+        Parameters.from_mapping(doc)
 
 
 @pytest.mark.parametrize("bound,unit", [(1.1, "bar"), (0.11, "megapascal")])
 def test_pressure_domain_at_single_point(bound: float, unit: str) -> None:
     doc = packet("figiel-2025-reference-electrolytes/3")
-    doc["domains"].append({"domain_id": "document-pressure", "kind": "reported-conditions",
-                           "pressure_min": bound, "pressure_max": bound, "pressure_unit": unit})
+    doc["domains"] = [{"domain_id": "document-pressure", "kind": "reported-conditions",
+                       "pressure_min": bound, "pressure_max": bound, "pressure_unit": unit}]
     model = Mixture(Parameters.from_mapping(doc, components=["water", "sodium-cation", "chloride-anion"]))
     x = [0.98, 0.01, 0.01]
     with warnings.catch_warnings():
@@ -325,13 +550,12 @@ def test_pressure_domain_at_single_point(bound: float, unit: str) -> None:
 
 
 @pytest.mark.parametrize("override", [None, 0.0])
-def test_pair_coefficient_domain_is_deferred(override: float | None) -> None:
+def test_pair_coefficient_domain(override: float | None) -> None:
     a, b = "carbon-dioxide", "ethane"
-    packets = [("gross-sadowski-2001/3", [a, b])]
-    model = Mixture(Parameters.from_packets(PACKETS, packets, k_ij=None if override is None else {(a, b): override}))
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DomainWarning)
-        assert model.state(300, P=1e5, x=[0.5, 0.5]).domain_violations is None
+    gross = "gross-sadowski-2001/4"
+    parameters = Parameters.from_packets(PACKETS, [(gross, [a, b])], k_ij=None if override is None else {(a, b): override})
+    stored = [(gross, "carbon-dioxide-ethane-250-270-k", "temperature", 270)]
+    assert outside(parameters, 300, 1e5) == (stored if override is None else [])
 
 
 @pytest.mark.parametrize("document_local", [False, True])
@@ -348,7 +572,7 @@ def test_omitted_cation_mixing_domain(document_local: bool) -> None:
 
 
 @pytest.mark.parametrize("record", ["born", "ethanol-constant", "ethanol-value"])
-def test_cited_temperature_pressure_domain_is_deferred(record: str) -> None:
+def test_cited_temperature_pressure_domain(record: str) -> None:
     doc = packet("figiel-2025-reference-electrolytes/3")
     doc["domains"].append({"domain_id": "cited-conditions", "kind": "fit-range",
                            "temperature_max": 295, "temperature_unit": "kelvin",
@@ -368,10 +592,12 @@ def test_cited_temperature_pressure_domain_is_deferred(record: str) -> None:
     ids = ["water", "sodium-cation", "chloride-anion"]
     for components, x in ((ids, [0.98, 0.01, 0.01]), ([*ids, "ethanol"], [0.97, 0.01, 0.01, 0.01])):
         model = Mixture(Parameters.from_mapping(doc, components=components))
-        assert model.outside_domains(x, T=298.15, P=1e5) == []
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", DomainWarning)
-            assert model.state(298.15, P=1e5, x=x, phase="liquid").domain_violations is None
+        expected = [("temperature", 295), ("pressure", 90000)] if record == "born" or "ethanol" in components else []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DomainWarning)
+            state = model.state(298.15, P=1e5, x=x, phase="liquid")
+        assert [(r.variable, r.bound) for r in state.domain_violations or ()] == expected
+        assert len(caught) == bool(expected)
 
 
 def test_document_domain_with_inherited_materialization() -> None:
@@ -379,10 +605,10 @@ def test_document_domain_with_inherited_materialization() -> None:
     model = Mixture(Parameters.from_json(source))
     water = [float(name == "water") for name in model.component_ids]
     records = model.outside_domains(water, T=300, P=90000)
-    assert {(r.domain_id, r.variable, r.bound, r.side) for r in records} == {
-        ("issue-209-provisional-binary-aqueous", "temperature", 298.15, "above"),
-        ("issue-209-provisional-binary-aqueous", "pressure", 100000, "below"),
-    }
+    document = packet("figiel-2025-chloride-mixture-refit/3")
+    assert sorted((r.packet, r.domain_id, r.variable, r.bound, r.side) for r in records) == sorted(
+        (document["document_id"], d["domain_id"], *limit) for d in document["domains"] if "temperature_min" in d
+        for limit in (("temperature", 298.15, "above"), ("pressure", 100000, "below")))
 
 
 def test_fixed_density_pressure_domain() -> None:
