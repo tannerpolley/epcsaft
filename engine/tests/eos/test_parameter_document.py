@@ -769,20 +769,39 @@ def test_delivered_review_edge_cases(tmp_path: Path) -> None:
     merged = parameter_document(tmp_path, [("a/1", ["water", "sodium-cation"]), ("b/1", ["chloride-anion"])], k_ij=k)
     mc_rows = [r for r in outside(Parameters.from_mapping(merged), 300.0) if r[1] == "mc-bound"]
     assert [(r[0], r[3]) for r in mc_rows] == [("a/1", 290.0)]
-    # Stamped document_mapping exports compare equal on merge.
+    # Stamped document_mapping exports compare equal on merge and preserve inherited bounds & suppliers.
     for name in ("sa/1", "sb/1"):
         exported = document_mapping(Parameters.from_mapping(parameter_document(tmp_path, [("a/1" if name == "sa/1" else "b/1", AQUEOUS)])))
         path = tmp_path / name / "parameters" / "parameters.json"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps(exported))
-    assert Parameters.from_packets(tmp_path, [("sa/1", ["water", "sodium-cation"]), ("sb/1", ["chloride-anion"])], k_ij=k).component_ids == tuple(AQUEOUS)
+    reassembled = Parameters.from_packets(tmp_path, [("sa/1", ["water", "sodium-cation"]), ("sb/1", ["chloride-anion"])], k_ij=k)
+    assert reassembled.component_ids == tuple(AQUEOUS)
+    assert [(r[0], r[3]) for r in outside(reassembled, 300.0) if r[1] == "mc-bound"] == [("a/1", 290.0)]
+    saved_propane = document_mapping(Parameters.from_packets(PACKETS, [("gross-2001-propane/4", ["propane"])]))
+    (tmp_path / "saved-propane/1/parameters").mkdir(parents=True)
+    (tmp_path / "saved-propane/1/parameters/parameters.json").write_text(json.dumps(saved_propane))
+    reloaded_propane = Parameters.from_packets(tmp_path, [("saved-propane/1", ["propane"])])
+    assert [(r[0], r[1], r[3]) for r in outside(reloaded_propane, 525.0)] == [("gross-2001-propane/4", "propane-fit-range", 523.0)]
 
-    # 2. Unused reference_pressure on permittivity: none does not activate a bound.
+    # 2. Unused reference_pressure on permittivity: none does not activate a bound or block merging; stamped solvent-volume-weighting merges cleanly.
     prop = deepcopy(packet("gross-2001-propane/4"))
     prop["domains"].append({"domain_id": "unused-ref-p", "kind": "fit-range", "temperature_max": 290.0, "temperature_unit": "kelvin"})
     perm = next(f for f in prop["model_families"] if f["kind"] == "permittivity")
     perm["reference_pressure"] = {"magnitude": 1e5, "unit": "pascal", "provenance": {"domain_id": "unused-ref-p"}}
     assert not [r for r in outside(Parameters.from_mapping(prop), 300.0) if r[1] == "unused-ref-p"]
+    (tmp_path / "prop-extra/1/parameters").mkdir(parents=True)
+    (tmp_path / "prop-extra/1/parameters/parameters.json").write_text(json.dumps(prop))
+    (tmp_path / "me-plain/1/parameters").mkdir(parents=True)
+    (tmp_path / "me-plain/1/parameters/parameters.json").write_text(json.dumps(packet("gross-2001-methane-ethane/4")))
+    assert Parameters.from_packets(tmp_path, [("prop-extra/1", ["propane"]), ("me-plain/1", ["methane"])], k_ij={("propane", "methane"): 0.0}).component_ids == ("propane", "methane")
+    for name in ("sva/1", "svb/1"):
+        sv = solvent_volume_weighting_document()
+        sv_perm = next(f for f in sv["model_families"] if f["kind"] == "permittivity")
+        sv_perm["reference_pressure"]["provenance"] = {"domain_id": "figiel-298-k-1-bar", "packet": name}
+        (tmp_path / name / "parameters").mkdir(parents=True)
+        (tmp_path / name / "parameters/parameters.json").write_text(json.dumps(sv))
+    assert Parameters.from_packets(tmp_path, [("sva/1", ["water", "sodium-cation"]), ("svb/1", ["chloride-anion"])], k_ij=k).component_ids == tuple(AQUEOUS)
 
     # 3. Stray cited `value` on correlation wrapper or combining-rule edge stays silent.
     fig = deepcopy(packet("figiel-2025-reference-electrolytes/3"))

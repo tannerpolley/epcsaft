@@ -159,9 +159,17 @@ def _choice(families: Sequence[object], kind: str, entries: _Entries, default: s
     return found
 
 
-# The model_families fields from_mapping reads.
-_FAMILY_FIELDS = ("choice", "ionic_dispersion", "c_shell", "c_dielectric", "solvents", "normalization",
-                  "reference_temperature", "reference_pressure")
+def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Consumed fields of a model_families record, without supplier stamps."""
+    kind, choice = record.get("kind"), record.get("choice")
+    fields: tuple[str, ...] = ("choice",)
+    if kind == "electrolyte":
+        fields = ("choice", "ionic_dispersion", *(("c_shell", "c_dielectric") if choice in ("born", "msa-born") else ()))
+    elif kind == "permittivity" and choice == "solvent-volume-weighting":
+        fields = ("choice", "normalization", "reference_temperature", "reference_pressure")
+    elif kind == "permittivity" and choice == "solvent-mole-weighting":
+        fields = ("choice", "solvents", "normalization")
+    return {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in fields if k in record}
 
 
 def _named(record: Mapping[str, Any]) -> set[str]:
@@ -284,7 +292,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         for kind in absent:
             record = declared.get(kind, absent[kind])
             first, kept = families.setdefault(kind, (packet, record))
-            this, that = ({k: sorted(r[k]) if k == "solvents" else r[k] for k in _FAMILY_FIELDS if k in r} for r in (record, kept))
+            this, that = _family_key(record), _family_key(kept)
             if this == that and kept is absent[kind]:
                 families[kind] = (packet, record)  # an omitted family never displaces a declared one
             if this == that or (kind == "association" and record["choice"] == "none"):
@@ -313,11 +321,15 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         merged["materialization"].append({"packet": packet, "components": list(names),
                                           "sources": document.get("sources", []), "domains": domains,
                                           "document_wide_domains": [d["domain_id"] for d in domains if d["domain_id"] not in cited]})
+        for entry in document.get("materialization", ()):
+            if inherited := _manifest_domains((), entry.get("domains", ())):
+                merged["materialization"].append({
+                    **entry, "components": [c for c in entry.get("components", ()) if c in chosen], "domains": inherited})
     merged["model_families"] = [record for kind, (_, record) in families.items() if record is not absent[kind]]
-    # After the merge, so packets that repeat a declaration still compare equal.
+    # After the merge, so packets that repeat a declaration still compare equal; keep original supplier stamps on reassembled exports.
     for packet, document in documents:
         for source in _sources(document):
-            source["packet"] = packet
+            source.setdefault("packet", packet)
     for family, values in (("k_ij", k_ij or {}), ("l_ij", l_ij or {})):
         for (a, b), magnitude in values.items():
             if a == b or not {a, b} <= selected:
