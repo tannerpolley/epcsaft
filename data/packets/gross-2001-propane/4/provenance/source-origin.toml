@@ -1,0 +1,15 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+transformations = ["Add gross-formulation-domain (kind unknown) and reassign all four model_families records (base, association, electrolyte, permittivity) from propane-fit-range to gross-formulation-domain with formulation-level locators; preserve all predecessor components, pairs, model_coefficients, correlations, topology and numeric values. Increment document version."]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "16d2f3ab7d4c4a3e6ef1523e1a33282bcbd960627155dfa05d9fb5358ac648a1"
+
+[[sources]]
+source_id = "predecessor-parameters"
+role = "Immutable predecessor parameter document"
+packet_id = "gross-2001-propane"
+packet_version = "3"
+packet_member = "parameters/parameters.json"
+sha256 = "6dc4d60f10ef4364c01cbccf9821447ff9c4c815cc8e94284b853d1cdee71ccb"
