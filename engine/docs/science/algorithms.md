@@ -634,6 +634,12 @@ actually located sibling are separate: an existence-only result never invents
 another root density. Sole-root metadata and the scan's negative-slope witness
 retain their existing meanings. Finite sampling cannot certify arbitrary
 multi-loop completeness; resolved contradictions use the local subdivision above.
+The structured search samples one loop, so a sole root above that loop is
+labelled Liquid even if a denser loop went unsampled. Known case: the charged
+three-species test model at 140 K and 1 MPa, whose second loop lies at packing
+fraction 0.68–0.70 and 342–346 MPa. The returned density is correct. Finding such
+loops needs the whole-domain enumeration on every cold solve, about 50 times the
+pressure evaluations.
 
 At a repeated Newton step or the iteration limit, a sampled rising bracket
 can hand off to refinement or the local scan. Before accepting any anchored
