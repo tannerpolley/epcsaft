@@ -129,8 +129,21 @@ def test_charged_outer_liquid_remains_admitted() -> None:
     _check_charged_density_side(604.0, 1.2e6, "supplied")
 
 
-def _charged_density_model() -> Mixture:
-    species = ((16.0, 8.0, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
+def test_log_scan_keeps_both_loop_witnesses() -> None:
+    # The structured search fails at this tolerance, so the log scan returns the sole root. Its samples at
+    # 49.150 and 9208.444 mol/m3 have negative slopes on either side.
+    model, T, P, x = _charged_density_model(4.663, {"DENSITY_ROOT_RESIDUAL": 1e-14}), 120.0, 5e6, [0.998, 0.001, 0.001]
+    for phase in ("liquid", "vapor", None):
+        root = model.state(T, P=P, x=x, phase=phase)
+        assert root.molar_density == pytest.approx(6290.665, rel=0, abs=0.0005)
+        assert (root.stable_root_count, root.returned_density_branch) == (1, _core.DensityBranch.Unspecified)
+    result = solve_equilibrium(model, Problem(T=T, P=P, feed=Amounts(dict(zip(("s0", "s1", "s2"), x))),
+                                              phases=[Phase("L", kind="liquid")]))
+    assert not result.success and "liquid branch not admitted" in result.message
+
+
+def _charged_density_model(segments: float = 8.0, solver_options: dict[str, float] | None = None) -> Mixture:
+    species = ((16.0, segments, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
     diameters = [(name, (i,), value, "angstrom") for i, diameter, born in ((1, 2.484416, 3.445), (2, 2.42528, 4.1))
                  for name, value in (("packing_diameter", diameter), ("debye_huckel_diameter", diameter), ("born_diameter", born))]
     extra = [
@@ -144,7 +157,8 @@ def _charged_density_model() -> Mixture:
     ]
     return Mixture(parameters(species, [("k_ij", ij, 0.0) for ij in ((0, 1), (0, 2), (1, 2))],
                               charges=(0, 1, -1), extra=extra,
-                              choices=("born", "exclude-same-sign-ion-pairs", "ion-fraction-suppression")))
+                              choices=("born", "exclude-same-sign-ion-pairs", "ion-fraction-suppression")),
+                   solver_options=solver_options)
 
 
 def _check_charged_density_side(T: float, P: float, route: str) -> None:

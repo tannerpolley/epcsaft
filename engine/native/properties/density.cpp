@@ -730,11 +730,12 @@ std::vector<DensityRoot> partition_roots(
                 node.point, node.density, node.point, scope, evaluations));
 
     }
-    const auto witness = std::find_if(points.begin(), points.end(), [](const auto& node) {
-        return std::isfinite(node.point.slope) && node.point.slope < 0.0;
-    });
-    if (witness != points.end())
-        for (auto& root : roots) root.density_loop.negative_slope_density = witness->density;
+    const auto negative = [](const auto& node) { return std::isfinite(node.point.slope) && node.point.slope < 0.0; };
+    const auto first = std::find_if(points.begin(), points.end(), negative);
+    if (first != points.end()) {
+        const auto last = std::find_if(points.rbegin(), points.rend(), negative);
+        for (auto& root : roots) root.density_loop = {first->density, first->density, last->density};
+    }
     return roots;
 }
 
