@@ -130,6 +130,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "gross-2001-methane-ethane",
+      "packet_version": "4",
+      "packet_path": "data/packets/gross-2001-methane-ethane/4",
+      "packet_fingerprint": "eb742c02490f557750d005d462d959eecc5046558620e3c4f8e4269ee434901c",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "gross-2001-propane",
       "packet_version": "2",
       "packet_path": "data/packets/gross-2001-propane/2",
@@ -141,6 +148,13 @@
       "packet_version": "3",
       "packet_path": "data/packets/gross-2001-propane/3",
       "packet_fingerprint": "92634acb2bb24e3e83f938f4cf6239564940a1fdc88cba956ebcb0b7db041d5a",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "gross-2001-propane",
+      "packet_version": "4",
+      "packet_path": "data/packets/gross-2001-propane/4",
+      "packet_fingerprint": "aa7b806911c3c233359adf5c2569412e1514e09d760bc7d9ba6e7255e828b5a4",
       "materialization": "byte-for-byte"
     },
     {
@@ -162,6 +176,13 @@
       "packet_version": "3",
       "packet_path": "data/packets/gross-sadowski-2001/3",
       "packet_fingerprint": "6367bac8415bb4dd19373196ab51726f96e9670c0fb93506896d0db9be9928ea",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "gross-sadowski-2001",
+      "packet_version": "4",
+      "packet_path": "data/packets/gross-sadowski-2001/4",
+      "packet_fingerprint": "448a49a4735ecc10089db826a876ba07fe048fcbdf6af43ab076975b2941c52d",
       "materialization": "byte-for-byte"
     },
     {

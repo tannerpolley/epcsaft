@@ -1,0 +1,15 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+transformations = ["Reassign model_families (base, association, electrolyte) provenance from methane-fit-range and Table 2 methane-row locators to gross-formulation-domain with formulation-level locators matching the relative permittivity record; preserve all predecessor components, pairs, model_coefficients, correlations, topology, domains and numeric values. Increment document version."]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "0e1d85dda67d436855d44404ce10536a4db3ada65602014c74c4c33ef240541c"
+
+[[sources]]
+source_id = "predecessor-parameters"
+role = "Immutable predecessor parameter document"
+packet_id = "gross-sadowski-2001"
+packet_version = "3"
+packet_member = "parameters/parameters.json"
+sha256 = "786c7d57b3e843c63bf12310e9982ac770e33e7195e6a7a95f981b35b4f2b4de"

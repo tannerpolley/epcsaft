@@ -92,7 +92,7 @@ last category.
 from epcsaft import Mixture, Parameters
 from epcsaft.equilibrium import Amounts, Phase, Problem, bubble_point, solve_equilibrium
 
-parameters = Parameters.from_packets("data/packets", [("gross-2001-methane-ethane/3", ["methane", "ethane"])])
+parameters = Parameters.from_packets("data/packets", [("gross-2001-methane-ethane/4", ["methane", "ethane"])])
 model = Mixture(parameters)
 feed = Amounts({"methane": 0.3, "ethane": 0.7})
 problem = Problem(phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor")],
