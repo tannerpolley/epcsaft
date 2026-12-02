@@ -490,16 +490,22 @@ DensityRoot refine(
 ) {
     const auto maximum = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
     const double tolerance = model.solver_options().value(policy::density);
-    const double original_lower = lower, original_upper = upper;
     double density = lower;
     PressurePoint point = low;
     core::ResidualHistory history;
-    double best_density = std::abs(low.residual) < std::abs(high.residual) ? lower : upper;
-    double best_residual = std::min(std::abs(low.residual), std::abs(high.residual));
-    history.push(best_residual);
+    history.push(std::min(std::abs(low.residual), std::abs(high.residual)));
     std::size_t iterations = 0;
     bool closed = false;
     for (;; ++iterations) {
+        // A rising sign bracket with no representable interior density is resolved.
+        if (low.residual < 0.0 && high.residual > 0.0 && low.slope > 0.0 && high.slope > 0.0
+            && std::nextafter(lower, upper) == upper) {
+            const bool from_lower = -low.residual < high.residual;
+            density = from_lower ? lower : upper;
+            point = from_lower ? low : high;
+            closed = true;
+            break;
+        }
         const double width = upper - lower;
         const double low_derivative = residual_derivative(low, lower, pressure, temperature);
         const double high_derivative = residual_derivative(high, upper, pressure, temperature);
@@ -519,36 +525,7 @@ DensityRoot refine(
         double candidate = density - point.residual / derivative;
         if (zero) candidate = density + std::copysign(0.25 * tolerance / std::abs(derivative), far - density);
         if (!(candidate > lower && candidate < upper)) candidate = lower + policy::DENSITY_BISECTION_FRACTION.value * (upper - lower);
-        if (!(candidate > lower && candidate < upper)) {
-            if (!model.partition) {
-                iterations = maximum;
-                break;
-            }
-            // A rounded sign change can collapse the bracket away from the
-            // best pressure sample. Check adjacent pairs around that sample.
-            double a = best_density, b = best_density;
-            while (iterations < maximum && (a > original_lower || b < original_upper)) {
-                const bool left = a > original_lower && (b == original_upper || best_density - a <= b - best_density);
-                double& edge = left ? a : b;
-                const double neighbour = edge;
-                edge = std::nextafter(edge, left ? original_lower : original_upper);
-                const auto trial = at_density(model, temperature, pressure, composition, edge,
-                                              evaluations, DerivativeOrder::PressureSlope);
-                ++iterations;
-                history.push(std::abs(trial.residual));
-                parent_scope.probe("density_roundoff_sample", {edge, trial.residual, trial.slope});
-                const double slope = residual_derivative(trial, edge, pressure, temperature);
-                if (trial.slope > 0.0 && bracket_closed(trial, slope, std::abs(edge - neighbour), tolerance)) {
-                    lower = std::min(edge, neighbour);
-                    upper = std::max(edge, neighbour);
-                    density = edge;
-                    point = trial;
-                    closed = true;
-                    break;
-                }
-            }
-            break;
-        }
+        if (!(candidate > lower && candidate < upper)) break;
         parent_scope.probe(
             "density_newton_step", {density, point.residual, derivative, candidate},
             static_cast<std::uint32_t>(iterations)
@@ -556,10 +533,6 @@ DensityRoot refine(
         const auto next = at_density(model, temperature, pressure, composition, candidate,
                                      evaluations, DerivativeOrder::PressureSlope);
         history.push(std::abs(next.residual));
-        if (std::abs(next.residual) < best_residual) {
-            best_residual = std::abs(next.residual);
-            best_density = candidate;
-        }
         const int sign = crossing_sign(next, tolerance);
         // Keep the tolerance-zero endpoint and narrow toward it. Inside that
         // band the residual sign does not locate the crossing.
@@ -579,8 +552,7 @@ DensityRoot refine(
     };
     density_conditioning(record, density, derivative, true, "endpoint");
     record.stop = core::classify(record.residual, *record.criterion, record.floor,
-                                 record.contraction, !closed,
-                                 record.amplification);
+                                 record.contraction, !closed, record.amplification, closed);
     if (!closed && record.stop == core::Stop::converged)
         throw std::runtime_error("density root bracket unresolved within the search budget");
     if (record.stop == core::Stop::nonfinite
@@ -1907,10 +1879,10 @@ bool properties::regular_density(double density, double slope, const std::option
     if (!(density > 0.0) || !std::isfinite(density) || !(slope > 0.0) || !std::isfinite(slope)
         || !record || !record->criterion || !record->floor || !record->amplification) return false;
     const auto& c = *record;
-    return std::isfinite(c.residual) && c.residual <= c.criterion->value
+    return std::isfinite(c.residual) && c.stop == core::Stop::converged
         && *c.floor >= 0.0 && std::isfinite(*c.floor)
         && *c.amplification > 0.0 && std::isfinite(*c.amplification)
-        && (c.criterion->value + *c.floor) * *c.amplification / density
+        && (std::max(c.criterion->value, c.residual) + *c.floor) * *c.amplification / density
             <= policy::DENSITY_ANCHOR_REGULARITY.value;
 }
 

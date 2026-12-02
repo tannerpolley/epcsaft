@@ -124,8 +124,25 @@ def test_cold_density_closes_in_a_neighbouring_floating_point_bracket() -> None:
             assert state.molar_density == pytest.approx(density, abs=0.0005)
             assert state.pressure_density_derivative > 0.0
             convergence = state.density_convergence
-            assert convergence is not None and convergence.criterion is not None
-            assert convergence.residual <= convergence.criterion.value
+            assert convergence is not None and convergence.stop == _core.Stop.converged
+            lower = model.state(150.0, rho=state.molar_density - 1e-7)
+            upper = model.state(150.0, rho=state.molar_density + 1e-7)
+            assert lower.pressure < pressure < upper.pressure
+
+
+def test_cold_density_closes_a_signed_adjacent_bracket_at_roundoff() -> None:
+    model = Pure(parameters(((16.0, 48.0, 3.8, 200.0),)))
+    T, P = 150.0, 208541290.3646041
+    for phase, density in (("vapor", 782.594), ("liquid", 895.399543)):
+        state = model.state(T, P=P, phase=phase)
+        assert state.molar_density == pytest.approx(density, abs=0.0005)
+        assert state.stable_root_count == 2
+        assert state.pressure_density_derivative > 0.0
+        convergence = state.density_convergence
+        assert convergence is not None and convergence.stop == _core.Stop.converged
+
+    reference = _core.solvent_reference(model._model, T, P, [1.0])
+    assert reference.solvent_status == _core.PropertyActionStatus.Available
 
 
 def test_expanded_scan_does_not_admit_charged_trial_between_loops() -> None:

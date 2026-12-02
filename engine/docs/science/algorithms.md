@@ -592,11 +592,11 @@ crossings with the shared safeguarded Newton and bisection method.
 
 Enumeration has a cap of
 `DENSITY_BRACKET_INTERVALS * DENSITY_MAX_ITERATIONS` = 2,400 new evaluations,
-including derivative isolation and Newton refinement. A numerical sign change
-can collapse a bracket to adjacent densities with neither endpoint in tolerance.
-The remaining refinement iterations inspect adjacent pairs around the best
-pressure sample within the original regular interval. Closure requires a positive
-slope and the same endpoint residual and bracket-width criteria.
+including derivative isolation and Newton refinement. A rising sign-changing
+bracket at adjacent representable densities is resolved. Return the endpoint
+with the smaller absolute reduced residual and retain the measured residual.
+The regularity check consumes this convergence decision and bounds density
+uncertainty using the larger of the requested and measured reduced residuals.
 
 Unresolved helper work, cap exhaustion, adjacency before agreement or pressure
 closure, nonfinite evaluations, association interruptions, tangent pressure
