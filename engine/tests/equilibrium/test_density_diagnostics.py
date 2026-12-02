@@ -36,6 +36,46 @@ def test_density_crossings_near_close_packing() -> None:
         assert convergence.residual <= convergence.criterion.value
 
 
+def test_cold_liquid_survives_a_separate_marginal_fold() -> None:
+    model = Pure(parameters(((142.0, 4.6627, 3.8384, 243.87),)))
+    state = model.state(157.0, P=496087561.1180396, phase="liquid")
+    assert state.molar_density == pytest.approx(8737.549, abs=0.0005)
+    assert state.pressure_density_derivative > 77000.0
+
+
+def test_cold_density_resolves_two_crossings_outside_fold_tolerance() -> None:
+    model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
+    T, P = 150.0, 198915522.25954986
+    for phase, density in (("vapor", 1107.211), ("liquid", 1291.620303)):
+        state = model.state(T, P=P, phase=phase)
+        assert state.molar_density == pytest.approx(density, abs=0.0005)
+        assert state.stable_root_count == 2
+        assert state.pressure_density_derivative > 0.0
+    with pytest.raises(_core.EosError, match="ambiguous"):
+        model.state(T, P=P)
+
+
+@pytest.mark.parametrize("phase", [None, "vapor", "liquid"])
+def test_cold_density_excludes_a_marginal_maximum(phase: str | None) -> None:
+    model = Pure(parameters(((16.0, 64.0, 3.8, 200.0),)))
+    with pytest.raises(_core.EosError, match=r"stable=0|count 0"):
+        model.state(150.0, P=197192485.5527284, phase=phase)
+
+
+def test_cold_ethane_liquid_continues_through_the_vapor_fold() -> None:
+    model = Pure(parameters((ETHANE,)))
+    T, P = 308.8, 5148253.288545
+    for offset, density, count in ((-0.01, 6910.920161, 2), (0.0, 6910.921034, 1), (0.01, 6910.921906, 1)):
+        liquid = model.state(T, P=P + offset, phase="liquid")
+        assert liquid.molar_density == pytest.approx(density, abs=0.0005)
+        assert liquid.stable_root_count == count
+    vapor = model.state(T, P=P - 0.01, phase="vapor")
+    assert vapor.molar_density == pytest.approx(6133.955196, abs=0.0005)
+    fallback = model.state(T, P=P, phase="vapor")
+    assert fallback.molar_density == pytest.approx(6910.921034, abs=0.0005)
+    assert fallback.returned_density_branch == _core.DensityBranch.Liquid
+
+
 def test_cold_density_can_close_at_either_bracket_endpoint() -> None:
     model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
     for phase in ("vapor", "liquid"):

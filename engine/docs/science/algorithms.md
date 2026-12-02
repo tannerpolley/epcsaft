@@ -576,9 +576,12 @@ the slope through zero, starting at the dense end, and split at each located
 extremum. Isolate each sampled slope reversal to a zero or an adjacent pair.
 Each resulting interval of sampled slope sign owns at most one pressure crossing
 in its direction. A reduced residual within tolerance is a numerical zero for
-that crossing. A pressure within the tolerance at a fold remains unresolved.
-Descending crossings provide evidence of the pressure topology and do not enter
-the stable count.
+that crossing. Evaluate the stationary pressure distance in wider arithmetic
+where it can affect fold classification. A fold within the closure tolerance
+is a marginal endpoint of its connected intervals. Keep its slope enclosure,
+pressure distance and curvature in the trace. Continue searching the remaining
+intervals for regular roots. Marginal endpoints and descending crossings
+contribute no stable roots or inverse density derivatives.
 
 Require agreement between two successive nested meshes on the ordered crossing
 and fold directions and their overlapping density intervals. Subdivide the last
@@ -704,11 +707,11 @@ A cell whose stable end is already past the target by more than
 side below it) is rootless on that side
 without any fold bisection, since the stable pressure only moves further away
 toward the fold. It does not
-estimate a fold from pressure-residual coincidence. Without such a stable sample, a
-target indistinguishable from a fold pressure at `DENSITY_ROOT_RESIDUAL` is
-explicitly unresolved,
-including a true tangent root; this is numerical unavailability, not physical
-nonexistence. The root residual tolerance is unchanged. Refinement retains both bracket endpoint
+estimate a fold from pressure-residual coincidence. If a located fold is near
+the closure tolerance, switch to the branch-local enumeration above. The
+ordinary-property sole-root fallback still reports the side of the returned
+regular root, and a strict reference still requires its declared side.
+Refinement retains both bracket endpoint
 pressure evaluations and chooses the endpoint with smaller `|P_calc - P_target|`
 (the upper endpoint on a tie) as the safeguarded Newton origin and publication
 point. Its own reduced residual, exact derivative, association floor and

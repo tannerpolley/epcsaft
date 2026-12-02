@@ -76,7 +76,7 @@ Sample curvature_sample(double density, double temperature, double pressure, con
             check_normal && std::all_of(conversion.begin(), conversion.end(), [](double value) { return std::isnormal(value); })};
 }
 
-// Request-local state exists only after a resolved sampled contradiction.
+// Request-local enumeration state for a sampled contradiction or a marginal fold.
 struct ScanPoint final { double density; PressurePoint point; bool linked; };
 struct DensityPartition final {
     static constexpr auto cap = policy::DENSITY_BRACKET_INTERVALS.value * policy::DENSITY_MAX_ITERATIONS.value;
@@ -85,6 +85,11 @@ struct DensityPartition final {
     std::map<double, PressurePoint> samples;
     std::size_t evaluations = 0, intervals = 0, stable = 0;
     bool active = false;
+    void consume_evaluation(std::size_t& total) {
+        if (evaluations == cap) throw std::runtime_error("enumeration evaluation cap exhausted");
+        ++evaluations;
+        ++total;
+    }
     DensityStructureError refused(const std::string& cause_now, const std::optional<core::Convergence>& first) const {
         return DensityStructureError("could not resolve the density structure; " + cause + "; enumeration interval=[" + core::optional_number(lower) + "," + core::optional_number(upper)
             + "] mol/m3; cells=" + std::to_string(intervals) + "; stable=" + std::to_string(stable)
@@ -423,10 +428,7 @@ PressurePoint at_density(const PressureSeries<>& series, double temperature, dou
     auto* partition = series.partition ? &*series.partition : nullptr;
     if (partition) if (const auto at = partition->samples.find(density); at != partition->samples.end()) return at->second;
     if (partition && partition->active) {
-        if (partition->evaluations == DensityPartition::cap)
-            throw std::runtime_error("enumeration evaluation cap exhausted");
-        ++partition->evaluations;
-        ++evaluations;
+        partition->consume_evaluation(evaluations);
         double floor = 0.0;
         const auto energy = series.residual<3>(density, floor);
         const auto point = curvature_sample(density, temperature, pressure, energy, floor).point;
@@ -466,6 +468,11 @@ double residual_derivative(
 int crossing_sign(const PressurePoint& point, double tolerance) {
     if (std::abs(point.residual) <= tolerance) return 0;
     return point.residual > 0.0 ? 1 : -1;
+}
+
+// A local arithmetic allowance for deciding when to inspect a fold.
+double pressure_roundoff(const PressurePoint& point, double pressure) {
+    return policy::DENSITY_STRUCTURE_ROUNDOFF.value * (std::abs(point.pressure) + pressure);
 }
 
 bool bracket_closed(const PressurePoint& point, double derivative, double width, double tolerance) {
@@ -587,6 +594,8 @@ DensityRoot refine(
     return root;
 }
 
+struct MarginalFold final { double lower, upper; };
+
 // Once the single mechanical loop is exposed, each cell contains at most one fold.
 // Isolate its positive-slope interval before refining one strict pressure crossing.
 // Exact scan-node roots belong to scan_roots, not to either adjacent cell.
@@ -639,7 +648,8 @@ void scan_cell(
             else { b = density; pb = point; }
             // P rises across the stable side: a stable point past the target already
             // brackets the unique root; only a rootless side needs the spinodal itself.
-            bracketed = point.slope > 0.0 && std::abs(point.residual) > model.solver_options().value(policy::density)
+            const double closure = model.solver_options().value(policy::density) * density * GAS_CONSTANT_J_PER_MOL_K * temperature;
+            bracketed = point.slope > 0.0 && std::abs(point.pressure - pressure) > closure + pressure_roundoff(point, pressure)
                 && (stable_left ? low.residual < 0.0 : high.residual > 0.0) && (point.residual > 0.0) == stable_left;
         }
         if (!bracketed && pa.slope != 0.0 && pb.slope != 0.0 && std::nextafter(a, b) < b)
@@ -647,8 +657,10 @@ void scan_cell(
         const bool use_a = pa.slope == 0.0 || (pb.slope != 0.0 && stable_left);
         const double density = use_a ? a : b;
         const auto point = use_a ? pa : pb;
-        if (std::abs(point.residual) <= model.solver_options().value(policy::density))
-            throw std::runtime_error("density branch unresolved at spinodal pressure within residual tolerance");
+        if (!bracketed && std::abs(point.pressure - pressure) <=
+            model.solver_options().value(policy::density) * density * GAS_CONSTANT_J_PER_MOL_K * temperature
+                + pressure_roundoff(point, pressure))
+            throw MarginalFold{lower, upper};
         if (stable_left) { upper = density; high = point; }
         else { lower = density; low = point; }
     }
@@ -742,6 +754,7 @@ std::vector<DensityRoot> partition_roots(
 struct PartitionEvent final {
     ScanPoint left, right;
     int direction;
+    bool marginal = false;
 };
 
 template <class Evaluate>
@@ -758,6 +771,45 @@ std::array<ScanPoint, 2> isolate_transition(ScanPoint left, ScanPoint right,
         (same_sign(left, mid) ? left : right) = mid;
     }
     return {left, right};
+}
+
+// Retain the exact-slope enclosure. Wider pressure resolves which side of the
+// closure criterion the stationary point occupies when the double samples disagree.
+bool classify_fold(const PressureSeries<>& model, double temperature, double pressure,
+    const std::vector<double>& composition, ScanPoint& left, ScanPoint& right,
+    core::Scope& scope, std::size_t& evaluations) {
+    const auto& fold = std::abs(left.point.slope) <= std::abs(right.point.slope) ? left : right;
+    const double tolerance = model.solver_options().value(policy::density);
+    if (!model.model().parameters().site_component.empty()) {
+        // Keep extra association solves near the target. Their derivative or
+        // domain failures at distant folds can mask a separately bracketed root.
+        const double spread = std::abs(left.point.pressure - right.point.pressure);
+        const double screen = tolerance * fold.density * GAS_CONSTANT_J_PER_MOL_K * temperature
+            + pressure_roundoff(fold.point, pressure) + spread;
+        if (std::abs(fold.point.pressure - pressure) > screen) return false;
+    }
+    [[maybe_unused]] const core::ScopedX87Precision precision;
+    using Wide = WiderScalar;
+    const PressureSeries<Wide> wider(model.model(), Wide(temperature), {composition.begin(), composition.end()});
+    const Wide rho = fold.density, rt = Wide(GAS_CONSTANT_J_PER_MOL_K) * Wide(temperature);
+    Wide floor = 0;
+    model.partition->consume_evaluation(evaluations);
+    const auto energy = wider.residual<2>(rho, floor);
+    const Wide calculated = rt * (rho - energy.c[1]), gap = calculated - Wide(pressure);
+    const double residual = static_cast<double>(gap / (rho * rt));
+    if (!std::isfinite(residual)) throw std::runtime_error("nonfinite fold pressure");
+    if (std::abs(residual) <= tolerance) {
+        scope.probe("density_marginal_fold", {left.density, right.density, static_cast<double>(gap), fold.point.curvature});
+        return true;
+    }
+    // Keep the original reduced pressure samples when they give the same sign.
+    for (auto* end : {&left, &right}) {
+        if (crossing_sign(end->point, tolerance) == (residual > 0.0 ? 1 : -1)) continue;
+        scope.probe("density_fold_sign_changed", {end->density, end->point.residual, residual});
+        end->point.residual = residual;
+        end->point.pressure = static_cast<double>(calculated);
+    }
+    return false;
 }
 
 std::vector<DensityRoot> enumerate_roots(
@@ -813,7 +865,9 @@ std::vector<DensityRoot> enumerate_roots(
 
         std::vector<PartitionEvent> events;
         auto begin = points.front();
-        const auto crossing = [&](const ScanPoint& end, int direction) {
+        bool begin_marginal = false;
+        const auto crossing = [&](const ScanPoint& end, int direction, bool end_marginal = false) {
+            if (begin_marginal || end_marginal) return;
             const int left = direction * crossing_sign(begin.point, tolerance);
             const int right = direction * crossing_sign(end.point, tolerance);
             if ((left < 0 && right > 0) || begin.point.residual == 0.0 || end.point.residual == 0.0)
@@ -823,13 +877,13 @@ std::vector<DensityRoot> enumerate_roots(
             const auto& a = points[i - 1];
             const auto& b = points[i];
             if ((a.point.slope > 0.0) == (b.point.slope > 0.0)) continue;
-            const auto [left, right] = isolate_transition(a, b, &PressurePoint::slope, evaluate);
-            if (crossing_sign(left.point, tolerance) == 0 || crossing_sign(right.point, tolerance) == 0)
-                throw std::runtime_error("density branch unresolved at spinodal pressure within residual tolerance");
+            auto [left, right] = isolate_transition(a, b, &PressurePoint::slope, evaluate);
+            const bool marginal = classify_fold(model, temperature, pressure, composition, left, right, scope, evaluations);
             const int direction = a.point.slope > 0.0 ? 1 : -1;
-            crossing(left, direction);
-            events.push_back({left, right, -2 * direction});
+            crossing(left, direction, marginal);
+            events.push_back({left, right, -2 * direction, marginal});
             begin = right;
+            begin_marginal = marginal;
         }
         crossing(points.back(), points.back().point.slope > 0.0 ? 1 : -1);
         part.stable = std::count_if(events.begin(), events.end(), [](const auto& event) { return event.direction == 1; });
@@ -837,12 +891,12 @@ std::vector<DensityRoot> enumerate_roots(
             static_cast<double>(part.stable), static_cast<double>(part.evaluations)});
         if (!first && std::equal(events.begin(), events.end(), previous.begin(), previous.end(),
             [](const PartitionEvent& a, const PartitionEvent& b) {
-                return a.direction == b.direction && a.left.density <= b.right.density
+                return a.direction == b.direction && a.marginal == b.marginal && a.left.density <= b.right.density
                     && b.left.density <= a.right.density;
             })) {
             std::vector<DensityRoot> roots;
-            for (const auto& [a, b, direction] : events) {
-                if (std::abs(direction) != 1) continue;
+            for (const auto& [a, b, direction, marginal] : events) {
+                if (marginal || std::abs(direction) != 1) continue;
                 scope.probe(direction > 0 ? "density_bracket" : "density_descending_bracket",
                     {a.density, b.density, a.point.residual, b.point.residual});
                 if (direction < 0) continue;
@@ -946,9 +1000,17 @@ std::vector<DensityRoot> scan_roots(
     if (!interruptions.empty())
         throw DensityStructureError("density scan interrupted by association: " + interruptions, model.first_numerical_failure);
     search_slope(model, temperature, pressure, composition, points, scope, evaluations);
-    return partition_roots(model, temperature, pressure, composition, points, scope, evaluations);
+    try {
+        return partition_roots(model, temperature, pressure, composition, points, scope, evaluations);
+    } catch (const MarginalFold& fold) {
+        model.partition = DensityPartition{fold.lower, fold.upper, "located spinodal within residual tolerance", {}};
+        return enumerate_roots(model, temperature, pressure, composition, lower, upper, intervals, scope, evaluations);
+    }
 } catch (const std::exception& error) {
-    if (model.partition && dynamic_cast<const DensityStructureError*>(&error) == nullptr) throw model.partition->refused(error.what(), model.first_numerical_failure);
+    if (model.partition && dynamic_cast<const DensityStructureError*>(&error) == nullptr) {
+        scope.probe("density_enumeration_failure", {}, 0, error.what());
+        throw model.partition->refused(error.what(), model.first_numerical_failure);
+    }
     throw;
 }
 
@@ -972,6 +1034,12 @@ public:
     [[noreturn]] void broken(const char* cause, double density) const {
         scope_.probe("structured_broken", {density}, 0, cause);
         throw StructureBroken{};
+    }
+
+    [[noreturn]] void scan_fold(double density) const {
+        series_.partition = DensityPartition{lower_, upper_, "pressure extremum within the tolerance", {}};
+        for (const auto& sample : samples_) series_.partition->samples.emplace(sample.density, sample.point);
+        broken("pressure extremum within the tolerance", density);
     }
 
     const policy::SolverOptions& solver_options() const { return series_.solver_options(); }
@@ -1189,8 +1257,8 @@ std::optional<double> converge(const Isotherm& iso, const Sample& lower, const S
     return x;
 }
 
-// Main's fold rule (scan_cell): a side whose pressure extremum lies within the residual tolerance of P_t is
-// unresolved, neither rooted nor rootless. A deciding sample is checked by its quadratic estimate of that extremum,
+// A side whose pressure extremum lies within the residual tolerance of P_t needs branch-local enumeration.
+// A deciding sample is checked by its quadratic estimate of that extremum,
 // P - P_t - P_rho^2 / (2 P_rhorho) (a loop sample by P - P_t): within the tolerance, the request goes to the scan,
 // which applies the rule at its located spinodal. The tolerance in pressure at a density.
 double tolerance_pressure(const Isotherm& iso, double density) {
@@ -1200,7 +1268,8 @@ double tolerance_pressure(const Isotherm& iso, double density) {
 const Sample& decided(const Isotherm& iso, const Sample& s) {
     const double reach = s.point.pressure - iso.pressure()
         - (s.point.slope > 0.0 ? s.point.slope * s.point.slope / (2.0 * s.point.curvature) : 0.0);
-    if (std::abs(reach) <= tolerance_pressure(iso, s.density)) iso.broken("pressure extremum within the tolerance", s.density);
+    if (std::abs(reach) <= tolerance_pressure(iso, s.density) + pressure_roundoff(s.point, iso.pressure()))
+        iso.scan_fold(s.density);
     return s;
 }
 
