@@ -1,13 +1,34 @@
 #!/usr/bin/env bash
-# Linux source builds with the sequential Debian/Ubuntu MUMPS libraries.
+# Linux source builds with the sequential Debian/Ubuntu MUMPS archives.
 set -euo pipefail
 jobs=$1
 version=3.14.20
 digest=43bddd6fa793b1694aa94d6129fe3e4a8d452d97a84ef5f2ff721c8047c75605
+mumps_archives=(libdmumps_seq.a libmumps_common_seq.a libpord_seq.a libmpiseq_seq.a)
+read -ra cc_command <<<"${CC:-cc}"
+mumps_libraries=()
+for library in "${mumps_archives[@]}" libesmumps-7.0.so libscotch-7.0.so libscotcherr-7.0.so; do
+    if ! path=$("${cc_command[@]}" "-print-file-name=$library") || [[ $path != /* || ! -f $path ]]; then
+        echo "${CC:-cc} could not locate $library (got '$path')" >&2
+        exit 1
+    fi
+    mumps_libraries+=("$path")
+done
+static_ipopt() {
+    local libdir flags archive
+    pkg-config --exact-version="$version" ipopt &&
+        libdir=$(pkg-config --variable=libdir ipopt) &&
+        [[ -f $libdir/libipopt.a && ! -e $libdir/libipopt.so ]] &&
+        flags=$(pkg-config --libs ipopt) || return 1
+    if [[ " $flags " == *" -ldmumps_seq "* || $flags =~ libdmumps_seq[^[:space:]]*\.so ]]; then
+        return 1
+    fi
+    for archive in "${mumps_archives[@]}"; do
+        [[ " $flags " == *"/$archive "* ]] || return 1
+    done
+}
 # Print the search path for both the release and instrumented Engine builds.
-# The Engine links Ipopt as a hidden static archive (#348), so an installation with a shared library is not used.
-if pkg-config --exact-version="$version" ipopt && libdir=$(pkg-config --variable=libdir ipopt) &&
-    [[ -f $libdir/libipopt.a && ! -e $libdir/libipopt.so ]]; then
+if static_ipopt; then
     printf '%s\n' "${PKG_CONFIG_PATH:-}"
     exit 0
 fi
@@ -25,7 +46,9 @@ mkdir -p "$(dirname "$prefix")"
 exec {lock}>"$prefix.lock"
 flock "$lock"
 printf '%s\n' "$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-[[ -f "$prefix/lib/pkgconfig/ipopt.pc" && -f "$prefix/lib/libipopt.a" && ! -e "$prefix/lib/libipopt.so" ]] && exit 0
+if [[ -f "$prefix/lib/pkgconfig/ipopt.pc" ]] && PKG_CONFIG_PATH="$prefix/lib/pkgconfig" static_ipopt; then
+    exit 0
+fi
 exec >&2
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -36,7 +59,7 @@ tar -xzf ipopt.tar.gz --strip-components=1
 ./configure --prefix="$prefix" --enable-static --disable-shared --with-pic --disable-java --disable-sipopt \
     --disable-mpiinit --disable-pardisomkl --without-hsl --without-spral --without-asl \
     --with-precision=double --with-intsize=32 --with-mumps-cflags='-I/usr/include -I/usr/include/mumps_seq' \
-    --with-mumps-lflags=-ldmumps_seq --with-lapack-lflags='-llapack -lblas'
+    --with-mumps-lflags="${mumps_libraries[*]} -lgfortran" --with-lapack-lflags='-llapack -lblas'
 make -j"$jobs"
 rm -rf -- "$prefix"  # an incomplete or mixed prefix
 make install

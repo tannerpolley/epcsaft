@@ -23,7 +23,7 @@ native_rpath = {'windows': '', 'darwin': '@loader_path'}.get(host_machine.system
 # function fails the Linux link as it fails the Windows one (#41).
 native_export_args = windows ? ['-DEPCSAFT_NATIVE_BUILD'] : ['-fvisibility-ms-compat']
 quadmath_dep = linux ? [cpp.find_library('quadmath')] : []
-# One exported symbol hides the statically linked Engine, as the version script does on Linux.
+# On Linux, localize every archive (including Ipopt and static MUMPS) and export only funcadd_ASL.
 asl_link_args = {'windows': [], 'darwin': ['-Wl,-exported_symbol,_funcadd_ASL']}.get(host_machine.system(), [
   '-Wl,--exclude-libs,ALL',
   '-Wl,--version-script=' + meson.current_source_dir() + '/build/subprojects/packagefiles/asl/asl.exports',
@@ -52,7 +52,8 @@ if linux
   assert(fs.is_file(ipopt_libdir / 'libipopt.a') and not fs.exists(ipopt_libdir / 'libipopt.so'),
     'Ipopt in ' + ipopt_libdir + ' must be static-only; build it with tools/build-ipopt.sh (#348)')
   ipopt_headers_dep = ipopt_dep.partial_dependency(compile_args: true, includes: true)
-  ipopt_hide_args = ['-Wl,--exclude-libs,libipopt.a',
+  ipopt_hide_args = [
+    '-Wl,--exclude-libs,libipopt.a:libdmumps_seq.a:libmumps_common_seq.a:libpord_seq.a:libmpiseq_seq.a',
     '-Wl,--version-script=' + meson.current_source_dir() + '/ipopt-hidden.map']
   ipopt_hide_depends = files('ipopt-hidden.map')
 endif

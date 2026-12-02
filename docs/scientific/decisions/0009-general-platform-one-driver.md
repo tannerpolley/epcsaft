@@ -27,8 +27,10 @@ objects (#485 owner decision, 2026-10-14; supersedes archive-only linkage), no p
 physical inputs, common parameter identities and owner-supplied derivative
 chains. General platform scope does not introduce compatibility support,
 external catalogs, speculative extension frameworks or a second installation.
-On Linux, the native library and standalone ASL adapter each carry hidden static
-Ipopt, and neither they nor the Python extension import or export Ipopt symbols (#348).
+On Linux, the native library and standalone ASL adapter each carry hidden
+static Ipopt. Development, CI and wheel builds also hide static MUMPS in those
+libraries. Linux conda-forge builds share the environment's ABI-pinned
+`mumps-seq` (#348).
 
 On 2026-09-07 the owner specified one Ipopt driver with exact curvature for
 all admitted equilibrium specifications, including bubble/dew. Root or

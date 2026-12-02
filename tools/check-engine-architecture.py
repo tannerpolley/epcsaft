@@ -136,18 +136,25 @@ IPOPT_SYMBOL = re.compile(r"(?!_ZNK?7epcsaft)\w*?(?<!\d)5Ipopt\d|(?!_Z)\w*Ipopt|
 
 
 def rule_ipopt_is_hidden(build_dir: Path) -> list[str]:
-    """Each Linux image carries its own hidden static Ipopt and neither imports nor exports Ipopt symbols (#348)."""
+    """Linux images hide Ipopt and, when linked statically, MUMPS (#348)."""
     if sys.platform != "linux":
         return []
     cores = sorted(build_dir.glob("_core.*.so"))
     if len(cores) != 1:
         return [f"expected one _core extension in {build_dir}, found {cores}"]
+    dependencies = json.loads((build_dir / "meson-info/intro-dependencies.json").read_text())
+    ipopt = next(dep for dep in dependencies if dep["name"] == "ipopt")
+    static_mumps = any(Path(arg).name == "libdmumps_seq.a" for arg in ipopt["link_args"])
     bad = []
     for image in (build_dir / "libepcsaft_native.so", build_dir / "libepcsaft_asl.so", *cores):
         dynamic = subprocess.check_output(["readelf", "-d", str(image)], text=True)
-        bad += [f"{image.name} needs {name}" for name in re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic) if "ipopt" in name.lower()]
+        for name in re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic):
+            if "ipopt" in name.lower() or (static_mumps and name.startswith("libdmumps_seq")):
+                bad.append(f"{image.name} needs {name}")
         symbols = subprocess.check_output(["nm", "-D", str(image)], text=True).split("\n")
         names = {line.split()[-1].split("@")[0] for line in symbols if line}
+        if static_mumps and "dmumps_c" in names:
+            bad.append(f"{image.name} has a dynamic dmumps_c symbol")
         if leaked := sorted(filter(IPOPT_SYMBOL.match, names)):
             bad.append(f"{image.name} has {len(leaked)} dynamic Ipopt symbols: {leaked[:5]}")
     return bad
@@ -681,7 +688,7 @@ def main() -> int:
     ]
     if arguments.linked:
         checks += [("archive is Python-free", rule_archive_is_python_free(arguments.build_dir)),
-                   ("Ipopt is hidden in each image", rule_ipopt_is_hidden(arguments.build_dir)),
+                   ("Ipopt and any static MUMPS are hidden", rule_ipopt_is_hidden(arguments.build_dir)),
                    ("type stub matches the extension", rule_stub_matches_extension())]
     print(f"report  native reuse ({units} production translation units, {len(retained)} entries)")
     for site in retained:
