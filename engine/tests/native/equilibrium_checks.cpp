@@ -87,6 +87,7 @@ void check_fixed_state_plane_uncertainty();
 void check_stability_phase_comparison();
 void check_stability_amount_correction();
 void check_trial_refinement();
+void check_trial_polish_raw_criterion();
 void check_normalized_reaction_affinity();
 void check_reacting_liquid_split();
 void check_declared_reacting_liquid_split();
@@ -197,6 +198,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.stability-phase-comparison", "stability-phase-comparison", "Automatic_fast"}, check_stability_phase_comparison},
         {{"native.equilibrium.stability-amount-correction", "stability-amount-correction", "Automatic_fast"}, check_stability_amount_correction},
         {{"native.equilibrium.trial-refinement", "trial-refinement", "Automatic_fast"}, check_trial_refinement},
+        {{"native.equilibrium.trial-polish-raw-criterion", "trial-polish-raw-criterion", "Automatic_fast"}, check_trial_polish_raw_criterion},
         {{"native.equilibrium.normalized-reaction", "TPD", "Automatic_fast"}, check_normalized_reaction_affinity},
         {{"native.equilibrium.reacting-liquid-split", "TPD", "Automatic_fast"}, check_reacting_liquid_split},
         {{"native.equilibrium.declared-reacting-liquid-split", "TPD", "Automatic_fast"}, check_declared_reacting_liquid_split},

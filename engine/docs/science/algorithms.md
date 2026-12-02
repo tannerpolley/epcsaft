@@ -1330,13 +1330,17 @@ If any guard fails, the existing polish trials and best-point selection continue
 
 Try fractions 1, 1/2 and 1/4 of each Newton direction, stopping at the first
 admissible raw contraction; a rejected direction ends polishing. Among the
-optimizer start and accepted physical iterates, return the point with the lowest
-classified residual, breaking ties by lower raw residual.
+optimizer start and accepted physical iterates, return the last one whose
+classified residual meets the row criterion, or the one with the lowest classified
+residual when none does. Each accepted iterate has a lower raw residual than its
+predecessor, so the returned point has the lowest raw residual among those that
+meet the criterion. Classified differences inside the criterion can be rounding and
+do not select a point.
 The classified residual may rise at an intermediate step through nonlinear
 curvature; requiring it to decrease at every step can reject a direction that
 resolves trace chemical equilibrium within the step budget.
-Selecting the best classified point prevents degradation of the optimizer
-result or loss of a stricter caller tolerance attained along the path.
+This selection prevents degradation of the optimizer result beyond the caller's
+tolerance or loss of a stricter caller tolerance attained along the path.
 For eligible calls entering `solve_compiled`, the [ADR 0009 amendments](../../../docs/scientific/decisions/0009-general-platform-one-driver.md)
 apply the same exact-Jacobian Newton iteration from the existing start before
 constructing Ipopt. The fast path retains square feasibility cells with one liquid and
@@ -2406,10 +2410,10 @@ $q_k(q_k/q_{k-5})^{(K-k)/5}$, where $K$ is
 criterion $\tau$. A correction is damped when it accepts no proposal or a step
 fraction below the log-step limit $\min(1,L/\max|\Delta|)$. Acceptance at that
 limit or a nonfinite classified sample clears the shared window. The forecast
-controls recovery work. The polish returns its best classified point and the
+controls recovery work. The polish returns its selected point (ALG-EQUILIBRIUM) and the
 final admission still uses its evaluated rows.
 
-The shared driver keeps the best classified point and the unchanged final
+The shared driver keeps that selected point and the unchanged final
 row/curvature admission. The polish solves interior stationarity rows without
 the optimizer's composition box, so it can leave the optimizer's end point for a
 stationary point of another basin. The trial therefore returns the optimizer's

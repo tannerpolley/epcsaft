@@ -1618,7 +1618,8 @@ static bool polish_correction(const CompiledSystem& compiled, std::vector<Base>&
                 full = std::move(candidate);
                 at = std::move(at_candidate);
                 rows_before = std::move(rows_after);
-                if (final_correction || classified_after <= best_classified) {
+                // An admitted step lowers the raw maximum, which ranks points whose classified maxima all meet the criterion (#347).
+                if (final_correction || classified_after <= std::max(best_classified, Base(row_tolerance))) {
                     best = full;
                     best_classified = classified_after;
                     if (detailed) best_raw = after;
@@ -1905,8 +1906,8 @@ static EquilibriumResult run_driver_once(
     }
     // The optimizer's amount-weighted rows underresolve intensive trace defects.
     // Exact Newton steps contract raw rows at any positive supported composition.
-    // Curvature may raise classified rows temporarily; return the best classified
-    // point visited, including the optimizer start, rather than the last step.
+    // Curvature may raise classified rows temporarily; return the best classified point
+    // visited, including the optimizer start, or the last one meeting the row criterion.
     bool capped = false, in_bounds = true, corrected = false;
 
     core::Stop initial_branch_stop = core::Stop::converged;
@@ -1932,7 +1933,7 @@ static EquilibriumResult run_driver_once(
         return false;
     };
     // A budget stop polishes too: an unattainable request can exhaust Ipopt after passing a
-    // better point, and the polish never returns a worse classified point than its start.
+    // better point, and the polish never returns a classified maximum above both its start's and the row criterion.
     // Only the common associated-phase tape gives the same gradient and curvature in both requests.
     const auto* parameters = compiled.model ? &compiled.model->parameters() : nullptr;
     // A finite calculation budget still charges the original preparation.
