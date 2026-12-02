@@ -557,7 +557,7 @@ struct PropertyContext final {
     struct State final {
         std::size_t phase;
         Branch rows;
-        std::optional<epcsaft::DensityRoot> cold_root;
+        epcsaft::PressureRootSlot cold_root;
     };
     std::list<State> states;
     std::vector<eq::SolidSpec> solids;

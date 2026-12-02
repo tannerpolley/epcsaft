@@ -1393,7 +1393,7 @@ struct PreparedSuppliedPoints { std::vector<SuppliedPoint> entries; };
 std::shared_ptr<const PreparedSuppliedTrials> prepare_supplied_trials(const HelmholtzModel& model, double T,
     const std::vector<PhaseSpec>& trials) {
     core::Scope scope("prepare_supplied_trials");
-    auto set = std::make_shared<PreparedSuppliedTrials>();
+    auto set = std::shared_ptr<PreparedSuppliedTrials>(new PreparedSuppliedTrials);
     set->model = model.identity(); set->temperature = T; set->trials = trials;
     auto points = std::make_shared<PreparedSuppliedPoints>(); set->points = points;
     TrialSystems systems; core::CalculationWork work;

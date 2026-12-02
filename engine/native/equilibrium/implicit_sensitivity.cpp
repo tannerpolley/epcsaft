@@ -341,13 +341,17 @@ bool moves_eos_parameters(const SolvedStateActionDirection& d) {
     return std::any_of(d.active_parameters.begin(), d.active_parameters.end(), [](double v) { return v != 0.0; });
 }
 
-void validate_request(const CompiledSystem& compiled, const EquilibriumResult& central,
-                      const SolvedStateActionRequest& request) {
+void validate_center(const CompiledSystem& compiled, const EquilibriumResult& central) {
     if (compiled.problem.prescribed_liquid_composition) throw std::invalid_argument("solved-state actions unavailable for prescribed liquid composition");
     if (compiled.ideal) throw std::invalid_argument("ideal solved-state actions unavailable");
-    const auto& problem = compiled.problem;
     if (central.has_state() && !same_result_origin(compiled, central))
         throw std::invalid_argument("central result does not match the compiled system");
+}
+
+void validate_request(const CompiledSystem& compiled, const EquilibriumResult& central,
+                      const SolvedStateActionRequest& request) {
+    validate_center(compiled, central);
+    const auto& problem = compiled.problem;
     const std::size_t components = compiled.model->parameters().component_count();
     const std::size_t actives = compiled.model->active_parameters().size();
     if (request.observables.empty()) throw std::invalid_argument("no solved-state observables");
@@ -1786,6 +1790,7 @@ struct SolvedStateActionWorkspace final {
 
 SolvedStateActionResult solved_state_enthalpy_value(const CompiledSystem& compiled, const EquilibriumResult& central) {
     core::Scope scope("solved_state_enthalpy_value");
+    validate_center(compiled, central);
     std::optional<ActionCenter> shared;
     const auto value = [&](const auto& system) {
         return evaluate_action(system, central, {{{SolvedStateObservableKind::SystemEnthalpy}}, {}}, shared, scope, {}, nullptr).results.front();

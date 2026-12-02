@@ -2828,10 +2828,10 @@ PropertyActionBatch HelmholtzModel::pressure_actions(
     double temperature, double pressure, const std::vector<double>& mole_fractions,
     DensityBranch branch, const std::vector<PropertyObservable>& observables,
     const std::vector<PressureActionDirection>& directions,
-    std::optional<double> anchor_density, std::optional<DensityRoot>* cold_root
+    std::optional<double> anchor_density
 ) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return pressure_action(temperature, pressure, mole_fractions, branch, observables, directions, anchor_density, cold_root, nullptr);
+    return pressure_action(temperature, pressure, mole_fractions, branch, observables, directions, anchor_density, nullptr, nullptr);
 }
 
 std::vector<PropertyActionBatch> HelmholtzModel::pressure_first_actions(
@@ -2867,15 +2867,30 @@ std::vector<PropertyActionBatch> HelmholtzModel::pressure_first_actions(
 }
 
 void HelmholtzModel::pressure_actions(double T, double P, const std::vector<double>& x, DensityBranch branch,
-    const std::vector<PropertyObservable>& observables, std::optional<double> anchor, std::optional<DensityRoot>* cold_root,
+    const std::vector<PropertyObservable>& observables, std::optional<double> anchor, PressureRootSlot* slot,
     const std::function<void(const PressureAction&)>& apply) const {
     std::lock_guard<std::mutex> lock(mutex_);
     PressureActionCenter center;
     std::optional<DensityRoot> anchored_root;
+    auto* root = &anchored_root;
+    if (slot) {
+        if (slot->model != identity() || slot->branch != branch || !core::bitwise_equal(slot->temperature, T)
+            || !core::bitwise_equal(slot->pressure, P) || !core::bitwise_equal(slot->composition, x)
+            || slot->anchor.has_value() != anchor.has_value() || (anchor && !core::bitwise_equal(*anchor, *slot->anchor))) {
+            slot->root.reset();
+            slot->model = identity(); slot->temperature = T; slot->pressure = P; slot->composition = x;
+            slot->branch = branch; slot->anchor = anchor;
+        }
+        root = &slot->root;
+    }
     apply([&](const auto& directions) {
         // Retain the first action's branch selection and the subsequent anchored closure separately.
-        auto batch = pressure_action(T, P, x, branch, observables, directions, anchor, anchor ? &anchored_root : cold_root, &center);
-        if (!anchor) anchor = batch.molar_density;
+        auto batch = pressure_action(T, P, x, branch, observables, directions, anchor, root, &center);
+        if (!anchor && batch.molar_density) {
+            anchor = batch.molar_density;
+            anchored_root.reset();
+            root = &anchored_root;
+        }
         return batch;
     });
 }

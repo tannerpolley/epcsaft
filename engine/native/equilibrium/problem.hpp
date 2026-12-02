@@ -159,7 +159,11 @@ inline bool same_reaction(const ReactionSpec& x, const ReactionSpec& y, bool com
 enum class DiscoveryMode { Full, Fast, FastTested };
 struct PreparedSuppliedPoints;
 class PreparedSuppliedTrials final {
+    friend EPC_API std::shared_ptr<const PreparedSuppliedTrials> prepare_supplied_trials(const HelmholtzModel&, double, const std::vector<PhaseSpec>&);
+    PreparedSuppliedTrials() = default;
 public:
+    PreparedSuppliedTrials(const PreparedSuppliedTrials&) = delete;
+    PreparedSuppliedTrials& operator=(const PreparedSuppliedTrials&) = delete;
     std::shared_ptr<const char> model;
     double temperature;
     std::vector<PhaseSpec> trials;

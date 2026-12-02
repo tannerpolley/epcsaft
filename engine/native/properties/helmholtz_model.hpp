@@ -1,5 +1,6 @@
 #pragma once
 #include "core/bitwise_equal.hpp"
+#include "core/retained.hpp"
 #include "core/wider_scalar.hpp"
 #include "core/export.hpp"
 #include "core/trace.hpp"
@@ -234,8 +235,12 @@ struct ReferenceTaylorKeyLess final {
         return order == 0 ? a.size() < b.size() : order < 0;
     }
 };
-struct ReferenceTaylorBatch final {
-    const std::shared_ptr<const char> model;
+class ReferenceTaylorBatch final {
+    friend class HelmholtzModel;
+public:
+    explicit ReferenceTaylorBatch(core::ModelToken owner) : model(std::move(owner)) {}
+private:
+    const core::ModelToken model;
     std::map<std::vector<double>, std::shared_ptr<ReferenceTaylorPreparation>, ReferenceTaylorKeyLess> paths;
 };
 // Ordinary Taylor coefficients along a fixed-composition pressure-closed path.
@@ -266,6 +271,9 @@ struct State final {
     std::vector<double> composition;
     bool at(const std::shared_ptr<const char>& id, double t, const std::vector<double>& x) const {
         return model == id && core::bitwise_equal(temperature, t) && core::bitwise_equal(composition, x);
+    }
+    bool closed_at(const core::ModelToken& id, double t, double p, const std::vector<double>& x) const {
+        return at(id, t, x) && core::bitwise_equal(requested_pressure, p);
     }
     policy::SolverOptions solver_options;
     double hard_chain = 0.0;
@@ -350,6 +358,19 @@ struct DensityRoot final {
     properties::DensitySide density_side() const { return density_loop.density_side(branch, molar_density); }
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
+};
+
+// Optional root retained across pressure-action requests. Only the model can populate its key and value.
+class PressureRootSlot final {
+    friend class HelmholtzModel;
+    core::ModelToken model;
+    double temperature = 0, pressure = 0;
+    std::vector<double> composition;
+    DensityBranch branch = DensityBranch::Unspecified;
+    std::optional<double> anchor;
+    std::optional<DensityRoot> root;
+public:
+    explicit operator bool() const { return root.has_value(); }
 };
 
 // Fixed-composition pressure crossings, slope zeros and finite-evaluation brackets (ALG-DENSITY).
@@ -509,7 +530,7 @@ struct DomainBounds;
 class HelmholtzModel final : public std::enable_shared_from_this<HelmholtzModel> {
     friend struct PressureDensityDerivative;
     // Retained references can identify even a stack model without keeping a dangling model pointer.
-    const std::shared_ptr<const char> identity_ = std::make_shared<const char>();
+    const core::ModelToken identity_ = std::make_shared<const char>();
 public:
     const auto& identity() const { return identity_; }
 
@@ -580,13 +601,11 @@ public:
         const std::vector<PropertyObservable>&,
         const std::vector<DensityActionDirection>&
     ) const;
-    // A cold root can be retained and reused only on the same model, T, P, composition and branch.
     EPC_API PropertyActionBatch pressure_actions(
         double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&,
         const std::vector<PressureActionDirection>&,
-        std::optional<double> = std::nullopt,
-        std::optional<DensityRoot>* cold_root = nullptr
+        std::optional<double> = std::nullopt
     ) const;
     // Independent first actions on one pressure-closed center, in input direction order.
     EPC_API std::vector<PropertyActionBatch> pressure_first_actions(
@@ -596,8 +615,8 @@ public:
     ) const;
     // Consume the requested directions in order, using one locked workspace for this state.
     using PressureAction = std::function<PropertyActionBatch(const std::vector<PressureActionDirection>&)>;
-    EPC_API void pressure_actions(double, double, const std::vector<double>&, DensityBranch,
-        const std::vector<PropertyObservable>&, std::optional<double>, std::optional<DensityRoot>*,
+    void pressure_actions(double, double, const std::vector<double>&, DensityBranch,
+        const std::vector<PropertyObservable>&, std::optional<double>, PressureRootSlot*,
         const std::function<void(const PressureAction&)>&) const;
     // Each first-order pressure_actions result along `direction` against central differences of its value at +-step
     // on the anchored central root (verification only). Supported: T, P and a zero-sum composition direction.
