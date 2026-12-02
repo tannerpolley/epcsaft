@@ -676,7 +676,7 @@ Prediction predict(
         if (!old || !previous_model || !(model.solver_options() == previous_model->solver_options()) || !core::bitwise_equal(x, old_x) || branch == DensityBranch::Unspecified
             || !properties::regular_density(old->molar_density, old->pressure_density_derivative, old->density_convergence)) return std::nullopt;
         if (!same_parameters) {
-            const auto witness = old->negative_slope_density;
+            const auto witness = old->density_loop.outer(branch);
             const double w = policy::DENSITY_ANCHOR_LOG_WINDOW.value;
             const double lower = observation.pressure / (GAS_CONSTANT_J_PER_MOL_K * observation.temperature)
                 * policy::DENSITY_LOWER_FRACTION.value;
@@ -698,7 +698,7 @@ Prediction predict(
     };
     const auto accepted = [&](State& state, const State* old, std::optional<double> anchor) {
         if (!anchor || state.stable_root_count) return;  // An external anchor was retried cold.
-        state.negative_slope_density = old->negative_slope_density;
+        state.density_loop = old->density_loop;
         density_scope.probe("accepted", state.molar_density);
     };
     const auto close = [&](const auto& x, const State* old) {

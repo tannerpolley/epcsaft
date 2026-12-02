@@ -738,13 +738,13 @@ void modular_permittivity_actions() {
         const char* name = susceptibility ? "density-temperature-susceptibility-suppression" : "density-temperature-ion-suppression";
         const epcsaft::HelmholtzModel model(quotient);
         const auto root = epcsaft::solve_density(model, temperature, pressure, x, epcsaft::DensityBranch::Liquid, {});
-        CHECK(root.negative_slope_density && root.molar_density > *root.negative_slope_density);
+        CHECK(root.density_loop.negative_slope_density && root.molar_density > *root.density_loop.negative_slope_density);
         const auto epsilon = actions_match(name, quotient, active, theta, x, composition_direction, pressure);
         const double solvent = 1.0 + root.molar_density * x[0] * 3.777e-4 * (1403.0 / temperature - 1.0);
         p3_compare(std::string(name) + "/aqueous", "epsilon_r", "1", epsilon, susceptibility ? 1 + (solvent - 1)/1.2084 : solvent/1.2084,
             recording_support::fields({recording_support::field("T_K", temperature), recording_support::field("P_Pa", pressure),
                 recording_support::field("rho_mol_m3", root.molar_density),
-                recording_support::field("negative_slope_density_mol_m3", *root.negative_slope_density),
+                recording_support::field("negative_slope_density_mol_m3", *root.density_loop.negative_slope_density),
                 recording_support::field("pressure_residual_Pa", root.pressure_residual)}),
             16.0 * std::numeric_limits<double>::epsilon());
     }

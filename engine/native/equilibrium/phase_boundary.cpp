@@ -159,7 +159,7 @@ std::optional<PhaseStart> rachford_rice(const CompiledSystem& compiled, const st
 
 // The feed root resolves its liquid side: two stable roots, or a sole root denser than its negative-slope density.
 template <class Root> bool liquid_feed(const Root& r) {
-    return r.stable_root_count.value_or(0) > 1 || (r.negative_slope_density && r.molar_density > *r.negative_slope_density);
+    return r.density_side() == properties::DensitySide::Liquid;
 }
 
 bool pressure_loop_eligible(const CompiledSystem& c) {
@@ -221,16 +221,18 @@ PhaseStart start_compositions(const CompiledSystem& compiled, core::Scope& scope
     double witness = 0.0;
     if (components == 1 && compiled.problem.pressure.free && !compiled.problem.temperature.free
         && vapor_root.stable_root_count == 1) {
-        witness = vapor_root.negative_slope_density ? compiled.model->state(
-            temperature, *vapor_root.negative_slope_density, compiled.feed_composition).pressure : NAN;
+        witness = vapor_root.density_loop.negative_slope_density ? compiled.model->state(
+            temperature, *vapor_root.density_loop.negative_slope_density, compiled.feed_composition).pressure : NAN;
         if (std::isfinite(witness) && witness > 0.0) { scope.probe("loop_pressure_seed", witness); return {result, {}, 0.0, witness}; }
         witness = NAN;
     }
     const double loop_pressure = pressure_loop_eligible(compiled) && !liquid_feed(liquid_root)
-        && vapor_root.negative_slope_density ? compiled.model->state(
-            temperature, *vapor_root.negative_slope_density, compiled.feed_composition).pressure : 0.0;
-    liquid.stable_root_count = liquid_root.stable_root_count; liquid.negative_slope_density = liquid_root.negative_slope_density;
-    vapor.stable_root_count = vapor_root.stable_root_count; vapor.negative_slope_density = vapor_root.negative_slope_density;
+        && vapor_root.density_loop.negative_slope_density ? compiled.model->state(
+            temperature, *vapor_root.density_loop.negative_slope_density, compiled.feed_composition).pressure : 0.0;
+    liquid.stable_root_count = liquid_root.stable_root_count; liquid.density_branch = liquid_root.branch;
+    vapor.stable_root_count = vapor_root.stable_root_count; vapor.density_branch = vapor_root.branch;
+    liquid.density_loop = liquid_root.density_loop;
+    vapor.density_loop = vapor_root.density_loop;
     std::vector<double> x(components), y(components), k_values(components);
     double x_total = 0.0, y_total = 0.0;
     for (std::size_t i = 0; i < components; ++i) {
@@ -301,7 +303,7 @@ double fugacity_pressure_seed(const CompiledSystem& compiled, std::vector<double
                 corrected = true;
                 scope.probe("dense_vapor_start", pressure);
                 scope.probe("dense_vapor_roots", static_cast<double>(states[1].stable_root_count.value_or(0)));
-                scope.probe("dense_vapor_witness", states[1].negative_slope_density.value_or(NAN));
+                scope.probe("dense_vapor_witness", states[1].density_loop.negative_slope_density.value_or(NAN));
                 for (int reduction = 0; reduction < policy::EQUILIBRIUM_START_PRESSURE_PASSES.value; ++reduction) {
                     if (limits) limits->check();
                     pressure *= 0.5;
@@ -1532,13 +1534,11 @@ std::string declared_state_difference(const EquilibriumProblem& a, const Equilib
 namespace {
 
 bool check_declared_side(const DensityRoot& root, DensityBranch branch, bool witness = false) {
-    const auto side = properties::density_side(root.branch, root.molar_density, root.negative_slope_density);
-    if (side == DensityBranch::Unspecified || side == branch) return true;
-    if (witness && root.negative_slope_density) return false;
-    const bool liquid = side == DensityBranch::Liquid;
-    throw std::runtime_error(std::string(liquid ? "vapor" : "liquid") + " branch not admitted by the finite search: the sole stable root "
-        + core::optional_number(root.molar_density) + " mol/m3 lies " + (liquid ? "above" : "below")
-        + " the negative-slope sample " + core::optional_number(root.negative_slope_density) + " mol/m3");
+    if (const auto refusal = root.density_loop.density_reference_refusal(root.branch, root.molar_density, branch)) {
+        if (witness && root.density_loop.outer(branch)) return false;
+        throw std::runtime_error(*refusal);
+    }
+    return true;
 }
 
 }  // namespace
@@ -1604,9 +1604,11 @@ BranchCheck density_branches_at(
             if (initial) {
                 if (witness && !roots && core::CalculationWork::stop_at("branch-end unanchored density")) return outcome;
                 root = roots ? (*roots)[spec.kind == PhaseKind::Vapor ? 1 : 0]
-                    : declared_root(model, prepared.temperature, prepared.pressure, x, spec.kind,
-                        witness && spec.kind == PhaseKind::Vapor ? &same_side : nullptr);
-                if (roots) check_declared_side(root, branch);
+                    : solve_density(model, prepared.temperature, prepared.pressure, x, branch, std::nullopt);
+                // A lone neutral liquid chart can represent a homogeneous root between loops.
+                if (!(compiled.problem.phases.size() == 1 && !compiled.has_ions && spec.kind == PhaseKind::Liquid
+                    && root.density_side() == properties::DensitySide::BetweenLoops))
+                    same_side = check_declared_side(root, branch, !roots && witness && spec.kind == PhaseKind::Vapor);
                 if (pure && root.stable_root_count.value_or(0) < 2) {
                     outcome.message = "one-component two-density requires two distinct stable density branches"; return outcome;
                 }
@@ -1643,7 +1645,7 @@ BranchCheck density_branches_at(
         }
         if (!same_side) {
             *witness = BranchEndCondition::VaporKindRefused;
-            scope.probe("branch_end_wrong_side", {root.molar_density, *root.negative_slope_density});
+            scope.probe("branch_end_wrong_side", {root.molar_density, *root.density_loop.outer(branch)});
             return outcome;
         }
     }

@@ -282,10 +282,15 @@ NeutralReferenceTraceResult build_neutral_reference_trace(
                     auto state = model.state_at_pressure(temperature, pressure, composition, branch, {}, false, true);
                     if (!(state.pressure_density_derivative > 0.0))
                         throw std::runtime_error("nonpositive pure-reference pressure slope");
-                    if (state.last_negative_slope_density) {
-                        if (const auto cause = properties::density_reference_refusal(state, branch))
-                            throw std::runtime_error(*cause);
-                    } else if (state.density_branch == DensityBranch::Unspecified) {
+                    const auto refuse = [gas](const std::string& cause) {
+                        throw std::runtime_error(std::string(gas ? "vapor" : "liquid")
+                            + " branch not established by the finite search: " + cause);
+                    };
+                    if (const auto cause = state.density_loop.density_reference_refusal(state.density_branch, state.molar_density, branch)) {
+                        if (state.density_loop.last_negative_slope_density) throw std::runtime_error(*cause);
+                        refuse("single stable root across the mechanical loop");
+                    }
+                    if (state.density_side() == properties::DensitySide::NoLoopEvidence) {
                         // One stable root serves the declared branch unless it lies past the mechanical
                         // loop. The ALG-DENSITY solve grid finds the folds; a stable root is already sided
                         // against an unrefined fold sign bracket, so no refinement or time budget is requested.
@@ -297,12 +302,12 @@ NeutralReferenceTraceResult build_neutral_reference_trace(
                         request.refine = false;
                         request.max_seconds = std::nullopt;
                         const auto loop = model.density_diagnostics(temperature, pressure, composition, request);
-                        if (!loop.unresolved.empty() || (!loop.spinodals.empty() && (gas
-                            ? state.molar_density > loop.spinodals.front().upper
-                            : state.molar_density < loop.spinodals.back().lower)))
-                            throw std::runtime_error(std::string(gas ? "vapor" : "liquid")
-                                + " branch not established by the finite search: " + (loop.unresolved.empty()
-                                    ? "single stable root across the mechanical loop" : loop.unresolved.front().cause));
+                        const auto limit = loop.spinodals.empty() ? std::nullopt
+                            : std::optional(gas ? loop.spinodals.front().upper : loop.spinodals.back().lower);
+                        const auto side = properties::DensityLoopWitnesses{limit, {}, {}}.density_side(DensityBranch::Unspecified, state.molar_density);
+                        if (!loop.unresolved.empty() || properties::reported_density_branch(side) ==
+                            (gas ? DensityBranch::Liquid : DensityBranch::Vapor))
+                            refuse(loop.unresolved.empty() ? "single stable root across the mechanical loop" : loop.unresolved.front().cause);
                     }
                     trace.pure_state[i] = std::move(state);
                 } catch (const std::exception& error) {

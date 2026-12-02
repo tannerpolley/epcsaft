@@ -259,7 +259,7 @@ std::optional<DensityRoot> retain_density_side(const HelmholtzModel& model, doub
     double v, PhaseKind kind, Quantities& q) {
     const auto root = anchored_root(model, T, P, w, v, kind, q, "identity_");
     if (!root) return root;
-    const auto side = properties::density_side(*root);
+    const auto side = properties::reported_density_branch(root->density_side());
     q["root_density_side"] = static_cast<double>(side);
     q["density_side"] = static_cast<double>(side == DensityBranch::Unspecified ? (kind == PhaseKind::Liquid ? DensityBranch::Liquid : DensityBranch::Vapor) : side);
     return root;
@@ -628,12 +628,12 @@ bool requires_condensed_domain(const HelmholtzModel& model, const PhaseSpec& pha
 }
 // Without a unit vacuum limit, a charged trial counts only on its own liquid side.
 void condensed_admission(const std::optional<DensityRoot>& root, bool quotient, Quantities* q = nullptr) {
-    if (!root || properties::density_side(*root) != DensityBranch::Liquid)
+    if (!root || root->density_side() != properties::DensitySide::Liquid)
         throw CondensedRefusal(quotient
             ? "charged trial outside the condensed domain of permittivity without a unit vacuum limit"
             : "charged trial outside the condensed domain of density-independent permittivity");
     if (q) (*q)["density_side"] = static_cast<double>(DensityBranch::Liquid);
-    if (q && root->negative_slope_density) (*q)["negative_slope_density_mol_m3"] = *root->negative_slope_density;
+    if (q && root->density_loop.negative_slope_density) (*q)["negative_slope_density_mol_m3"] = *root->density_loop.negative_slope_density;
 }
 
 std::vector<double> trial_coordinates(const CompiledSystem& c, const std::vector<double>& w, double eta) {
@@ -1521,9 +1521,9 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
             } catch (const std::exception& error) { rethrow_driver_defect(error); root->second = error.what(); }
             const auto* liquid = std::get_if<DensityRoot>(&root->second);
             if (!liquid) refusal = "liquid root unavailable: " + std::get<std::string>(root->second);
-            else if (!liquid->negative_slope_density) refusal = "liquid root without a negative-slope sample";
-            else if (const double sample = *liquid->negative_slope_density; !(liquid->molar_density > sample && rho > sample))
-                refusal = "point or root not denser than the negative-slope sample";
+            else if (const auto sample = liquid->density_loop.outer(DensityBranch::Liquid); !sample)
+                refusal = "liquid root without a negative-slope sample";
+            else if (!(rho > *sample)) refusal = "point or root not denser than the negative-slope sample";
             else if (const double slope = c.model->state(at.temperature, rho, w).pressure_density_derivative; !(std::isfinite(slope) && slope > 0.0))
                 refusal = "pressure-density slope not positive";
             else if (std::abs(std::log(rho / liquid->molar_density)) > policy::DENSITY_ANCHOR_LOG_WINDOW.value)
@@ -1677,7 +1677,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                             root.reset(), seed = rooted.front().first;
                         }
                     }
-                    if (options.evaluate_supplied_trials) trial.quantities["density_side"] = static_cast<double>(properties::density_side(*root));
+                    if (options.evaluate_supplied_trials) trial.quantities["density_side"] = static_cast<double>(properties::reported_density_branch(root->density_side()));
                     seed_density = root->molar_density;
                     eta = c.model->packing_fraction_coefficient(at.temperature, seed) * root->molar_density;
                 }
@@ -1784,7 +1784,7 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                             && root.convergence.residual <= root.convergence.criterion->value
                             && std::isfinite(state.pressure_density_derivative) && state.pressure_density_derivative > 0.0))
                         throw std::domain_error("charged Vapor point outside its own vapor pressure-root window");
-                    q["density_side"] = static_cast<double>(properties::density_side(root));
+                    q["density_side"] = static_cast<double>(properties::reported_density_branch(root.density_side()));
                 }
                 if (condensed && slot) spend_credit(*recovery, report.work);
                 if (condensed) condensed_admission(anchored_root(*c.model, at.temperature, at.pressure, trial.composition,
@@ -2098,7 +2098,7 @@ StabilityGridResult stability_grid(const CompiledSystem& c, const EquilibriumRes
     const auto evaluate = [&](StabilityTrial& trial, StabilityReport& report) {
         const auto& w = trial.composition;
         const auto root = stability_root(model, at.temperature, at.pressure, w, trial.phase.kind);
-        const auto side = properties::density_side(root);
+        const auto side = properties::reported_density_branch(root.density_side());
         trial.quantities["root_density_side"] = static_cast<double>(side);
         core::retain_first(report.first_numerical_failure, root.first_numerical_failure);
         if (!root.convergence.criterion || !(root.convergence.residual <= root.convergence.criterion->value
@@ -2537,7 +2537,8 @@ std::pair<EquilibriumResult, std::vector<StabilityReport>> cooling_onset(const C
         const auto central = solve(reference);
         work.add(central);
         if (!central.success || (root.stable_root_count.value_or(0) < 2
-            && !(root.negative_slope_density && central.molar_densities[0] < *root.negative_slope_density)))
+            && !(root.density_loop.outer(DensityBranch::Vapor)
+                && root.density_side() == properties::DensitySide::Vapor)))
             throw std::runtime_error("vapor reference unavailable: " + (central.success ? "sole density root not below a negative-slope sample" : central.message));
         reports.push_back(stability_test(compile_problem(*c.model, reference), central, options));
         auto& report = reports.back();
@@ -2867,17 +2868,19 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
             auto next = best_compiled.problem;
             auto phase = current.trials[i].phase;
             auto& trial = current.trials[i];
-            std::optional<double> negative_slope_density;
+            std::optional<double> liquid_witness;
             // The optimizer may cross its starting root's label. Reuse the density owner's two admitted end
             // branches; a unique root takes the side its negative-slope sample establishes, else its source label (#423).
             try {
                 const auto root = anchored_root(model, *best.temperature, *best.pressure, trial.composition,
                     trial.quantities.at("volume_m3_per_mol"), phase.kind, trial.quantities, "addition_");
                 if (!root) throw std::runtime_error("descending trial has no admitted density branch");
-                negative_slope_density = root->negative_slope_density;
-                if (const auto side = properties::density_side(*root);
-                    side != DensityBranch::Unspecified)
-                    phase.kind = side == DensityBranch::Liquid ? PhaseKind::Liquid : PhaseKind::Vapor;
+                liquid_witness = root->density_loop.outer(DensityBranch::Liquid);
+                const auto side = root->density_side();
+                if (side == properties::DensitySide::BetweenLoops && requires_condensed_domain(model, phase))
+                    condensed_admission(root, model.parameters().permittivity_form.is(PermittivityForm::DensityTemperatureIonSuppression));
+                if (side == properties::DensitySide::Liquid) phase.kind = PhaseKind::Liquid;
+                if (side == properties::DensitySide::Vapor) phase.kind = PhaseKind::Vapor;
                 if (phase.kind == PhaseKind::Vapor && std::any_of(phase.support.begin(), phase.support.end(),
                     [&](auto j) { return z[j] != 0; })) throw std::runtime_error("ionic descending trial left liquid branch");
             } catch (const std::exception& error) { rethrow_driver_defect(error); trial.message += "; addition: " + std::string(error.what()); continue; }
@@ -2912,9 +2915,9 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
             }
             std::vector<double> attempt;
             EquilibriumAttemptReporting reporting;
-            if (effective.kind == PhaseKind::Liquid && negative_slope_density && requires_condensed_domain(model, effective))
+            if (effective.kind == PhaseKind::Liquid && liquid_witness && requires_condensed_domain(model, effective))
                 reporting.log_packing_lower_bound = {system.problem.phases.size() - 1, std::log(
-                    model.packing_fraction_coefficient(*best.temperature, trial.composition) * *negative_slope_density)};
+                    model.packing_fraction_coefficient(*best.temperature, trial.composition) * *liquid_witness)};
             auto result = invoke(system, seed, "addition", attempt, reporting);
             if (omitting && result.topology_event != TopologyEvent::None) {
                 trial.message += "; addition: reduced declaration encountered a topology event";
