@@ -2,10 +2,7 @@
 #include "core/convergence.hpp"
 #include "equilibrium/problem.hpp"
 #include "core/trace.hpp"
-#include <IpLibraryLoader.hpp>
-#include <IpLinearSolvers.h>
 #include <IpIpoptApplication.hpp>
-#include <IpTNLP.hpp>
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -69,27 +66,8 @@ inline std::string application_return_name(Ipopt::ApplicationReturnStatus code) 
 }
 
 // The one linear-solver rule, decided once per loaded library: EPCSAFT_IPOPT_LINEAR_SOLVER forces mumps or
-// ma57; otherwise MA57 when Ipopt's loader opens EPCSAFT_HSL_LIBRARY (unset: libhsl.so) and finds it, else MUMPS.
-inline const std::string& linear_solver() {
-    static const std::string chosen = [] {
-        const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
-        const std::string name = forced ? forced : "";
-        if (!name.empty() && name != "mumps" && name != "ma57")
-            throw std::invalid_argument("EPCSAFT_IPOPT_LINEAR_SOLVER must be mumps or ma57, not " + name);
-        if (name == "mumps") return name;
-        if (IpoptGetAvailableLinearSolvers(1) & IPOPTLINEARSOLVER_MA57) return std::string("ma57");
-        const char* path = std::getenv("EPCSAFT_HSL_LIBRARY");
-        try {
-            Ipopt::LibraryLoader loader(path && *path ? path : "libhsl.so");
-            loader.loadSymbol("ma57ad");
-            return std::string("ma57");
-        } catch (const Ipopt::DYNAMIC_LIBRARY_FAILURE& error) {
-            if (name == "ma57") throw std::invalid_argument(error.Message());
-            return std::string("mumps");
-        }
-    }();
-    return chosen;
-}
+// ma57; otherwise MA57 when linked or loadable from EPCSAFT_HSL_LIBRARY (default libhsl.so), else MUMPS.
+EPC_API const std::string& linear_solver();
 
 inline void observe_ipopt(IpoptDiagnostics& d, core::Scope* scope, const IpoptIteration& iteration) {
     ++d.callbacks;

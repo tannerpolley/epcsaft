@@ -5,7 +5,6 @@
 #include "equilibrium/ipopt.hpp"
 #include "equilibrium/problem.hpp"
 
-#include <IpTNLP.hpp>
 #include <Eigen/Dense>
 
 #include <cstddef>

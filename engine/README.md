@@ -546,9 +546,9 @@ preparation retains no prepared record. An evaluation failure invalidates every 
 cached response, and each record recomputes at its next call.
 Failed central/branch/action checks return nonfinite values
 and derivatives with an observable-specific typed error, never a surrogate
-fallback. Use an outer Ipopt executable whose C++ symbols do not interpose on
-the Engine's Ipopt dependency; the retained live campaign verifies the isolated
-official IDAES executable and exact option-file readback.
+fallback. On Linux the library carries its own hidden Ipopt, so any outer Ipopt
+executable may load it; the retained live campaign uses the official IDAES
+executable and verifies exact option-file readback.
 
 `eos.property_asl_record(mixture)` constructs the immutable record of the installed
 `epcsaft_pressure_property` external function (#73) for a mixture with document

@@ -27,6 +27,8 @@ quadmath_dep = linux ? [cpp.find_library('quadmath')] : []
 asl_link_args = {'windows': [], 'darwin': ['-Wl,-exported_symbol,_funcadd_ASL']}.get(host_machine.system(), [
   '-Wl,--exclude-libs,ALL',
   '-Wl,--version-script=' + meson.current_source_dir() + '/build/subprojects/packagefiles/asl/asl.exports',
+  # Thread-exit destructors outlive the caller's dlclose (#343).
+  '-Wl,-z,nodelete',
 ])
 native_warnings = windows ? ['/W4', '/EHsc'] : cpp.get_supported_arguments('-Wall', '-Wextra', '-Wpedantic')
 # Pinned alignment makes key-solve timing less sensitive to code placement on the measured host, at no measurable cost
@@ -39,6 +41,21 @@ release_link_args = linux and get_option('buildtype') == 'release' \
 threads_dep = dependency('threads')
 # The public amount-step callbacks and equilibrium corpora are qualified on this release.
 ipopt_dep = dependency('ipopt', method: 'pkg-config', version: '==3.14.20', include_type: 'system')
+# On Linux the native library and ASL adapter each carry hidden static Ipopt (#348).
+# Targets linked to the native library need only the headers.
+ipopt_headers_dep = ipopt_dep
+ipopt_hide_args = []
+ipopt_hide_depends = []
+if linux
+  fs = import('fs')
+  ipopt_libdir = ipopt_dep.get_variable(pkgconfig: 'libdir')
+  assert(fs.is_file(ipopt_libdir / 'libipopt.a') and not fs.exists(ipopt_libdir / 'libipopt.so'),
+    'Ipopt in ' + ipopt_libdir + ' must be static-only; build it with tools/build-ipopt.sh (#348)')
+  ipopt_headers_dep = ipopt_dep.partial_dependency(compile_args: true, includes: true)
+  ipopt_hide_args = ['-Wl,--exclude-libs,libipopt.a',
+    '-Wl,--version-script=' + meson.current_source_dir() + '/ipopt-hidden.map']
+  ipopt_hide_depends = files('ipopt-hidden.map')
+endif
 eigen_dep = dependency('eigen3', method: 'pkg-config', version: ['>=3.4', '<3.5'], include_type: 'system')
 ceres_dep = dependency(
   'Ceres',
@@ -155,6 +172,8 @@ epcsaft_native = shared_library(
   cpp_args: native_warnings + native_export_args,
   dependencies: native_deps,
   include_directories: native_inc,
+  link_args: ipopt_hide_args,
+  link_depends: ipopt_hide_depends,
   install: true,
   install_dir: join_paths(py.get_install_dir(), 'epcsaft'),
   build_rpath: native_rpath,
@@ -203,7 +222,7 @@ core_extension = py.extension_module(
   override_options: ['optimization=1', 'b_lto=false'],
   dependencies: [
     nanobind_dep,
-    ipopt_dep,
+    ipopt_headers_dep,
     eigen_dep,
     ceres_dep,
     cppad_headers_dep,
@@ -220,7 +239,7 @@ if linux
   # An extension module links with unresolved Python symbols, so a binding call to a symbol without EPC_API fails only
   # at import. Relinking its objects with every symbol resolved fails the build the way the Windows link does (#41).
   shared_module('core_export_check', objects: core_extension.extract_all_objects(recursive: false),
-    link_with: [epcsaft_native, nanobind_support], dependencies: [py.dependency(embed: true), ipopt_dep, ceres_dep],
+    link_with: [epcsaft_native, nanobind_support], dependencies: [py.dependency(embed: true), ipopt_headers_dep, ceres_dep],
     link_args: ['-Wl,-z,defs'], install: false)
 endif
 
@@ -264,7 +283,7 @@ properties_checks = executable(
         'tests/native/properties_temperature_law_checks.cpp',
         'tests/native/properties_pathway_weight_checks.cpp',
         'tests/native/properties_cation_mixing_checks.cpp'),
-  dependencies: [ipopt_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
   kwargs: check_kwargs,
 )
 # One test per case, named properties/<case> from the case table, as for equilibrium below.
@@ -277,7 +296,7 @@ endforeach
 diagnostics_checks = executable(
   'diagnostics_checks',
   'tests/native/diagnostics_checks.cpp',
-  dependencies: [ipopt_dep, eigen_dep, cppad_headers_dep],
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
   kwargs: check_kwargs,
 )
 test('diagnostics', diagnostics_checks)
@@ -292,7 +311,7 @@ equilibrium_checks = executable(
         'tests/native/equilibrium_caloric_specification_checks.cpp',
         'tests/native/equilibrium_critical_envelope_checks.cpp',
         'tests/native/equilibrium_reactive_caloric_checks.cpp'),
-  dependencies: [ipopt_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
   kwargs: check_kwargs,
 )
 # One test per case, named equilibrium/<execution_policy>/<case> from the case table,
@@ -311,20 +330,38 @@ endforeach
 equilibrium_source_iterate_checks = executable(
   'equilibrium_source_iterate_checks',
   'tests/native/equilibrium_source_iterate_checks.cpp',
-  dependencies: [ipopt_dep, eigen_dep, cppad_headers_dep] + (linux ? worker_platform_dep : []),
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + (linux ? worker_platform_dep : []),
   export_dynamic: linux,
   kwargs: check_kwargs,
 )
-foreach case : ['mdea-bubble-source-iterate', 'mdea-bubble-speciated-iterate', 'mdea-bubble-seeded-iterate',
-                'polish-row-defect', 'saturation-row-defect', 'discovery-option-defect']
+foreach case : ['polish-row-defect', 'saturation-row-defect']
   test('equilibrium/Automatic_fast/' + case, equilibrium_source_iterate_checks, args: [case])
 endforeach
+if linux
+  # Ipopt is hidden in the shared library (#348); --wrap redirects the private archive's calls to it.
+  equilibrium_ipopt_fault_checks = executable(
+    'equilibrium_ipopt_fault_checks',
+    'tests/native/equilibrium_ipopt_fault_checks.cpp',
+    cpp_args: native_warnings,
+    dependencies: native_deps + quadmath_dep,
+    include_directories: native_inc,
+    link_args: ['-Wl,--wrap=IpoptApplicationFactory',
+      '-Wl,--wrap=_ZNK5Ipopt4TNLP16get_curr_iterateEPKNS_9IpoptDataEPNS_25IpoptCalculatedQuantitiesEbiPdS6_S6_iS6_S6_'],
+    link_with: epcsaft_private,
+    install: false,
+    build_by_default: false,
+  )
+  foreach case : ['mdea-bubble-source-iterate', 'mdea-bubble-speciated-iterate', 'mdea-bubble-seeded-iterate',
+                  'discovery-option-defect']
+    test('equilibrium/Automatic_fast/' + case, equilibrium_ipopt_fault_checks, args: [case])
+  endforeach
+endif
 
 # A Python-free caller of the native interface; it includes no test support header.
 surface_example = executable(
   'surface_example',
   'tests/native/surface_example.cpp',
-  dependencies: [ipopt_dep, eigen_dep, cppad_headers_dep],
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
   kwargs: check_kwargs,
 )
 test('surface_example', surface_example)
@@ -332,7 +369,7 @@ test('surface_example', surface_example)
 boundary_checks = executable(
   'boundary_checks',
   'tests/native/boundary_checks.cpp',
-  dependencies: [ipopt_dep, eigen_dep, cppad_headers_dep],
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
   kwargs: check_kwargs,
 )
 test('boundary', boundary_checks, timeout: 600)
@@ -347,7 +384,7 @@ regression_checks = executable(
         'tests/native/regression_measurement_checks.cpp',
         'tests/native/regression_stability_checks.cpp',
         'tests/native/regression_capped_addition_checks.cpp'),
-  dependencies: [ipopt_dep, eigen_dep, ceres_dep, cppad_headers_dep] + quadmath_dep,
+  dependencies: [ipopt_headers_dep, eigen_dep, ceres_dep, cppad_headers_dep] + quadmath_dep,
   kwargs: check_kwargs,
 )
 # R1 falsifiers and the #86 density actions in the fast gate; the fitter's cases by explicit selector.
@@ -369,7 +406,7 @@ test('regression/Explicit/reactive-cp', regression_checks, args: ['reactive-cp']
 regression_association_site_checks = executable(
   'regression_association_site_checks',
   'tests/native/regression_association_site_checks.cpp',
-  dependencies: [ipopt_dep, eigen_dep, ceres_dep, cppad_headers_dep] + quadmath_dep,
+  dependencies: [ipopt_headers_dep, eigen_dep, ceres_dep, cppad_headers_dep] + quadmath_dep,
   kwargs: check_kwargs,
 )
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
@@ -411,7 +448,7 @@ endforeach
 specification_checks = executable(
   'specification_checks',
   'tests/native/specification_checks.cpp',
-  dependencies: [ipopt_dep, eigen_dep, cppad_headers_dep],
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
   kwargs: check_kwargs,
 )
 test('specification', specification_checks)

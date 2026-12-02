@@ -76,7 +76,7 @@ config=(-C "build-dir=$build_dir" -C "setup-args=-Dpkg_config_path=$pkg_dirs"
 build_wheel() {
     # Commit-time member timestamps: the same commit and bytes give the same wheel SHA-256,
     # which tools/refresh-main-wheel reads as "unchanged" (while the bundled apt packages are unchanged).
-    # auditwheel copies the Ipopt, MUMPS and Ceres closure into epcsaft.libs/, so the wheel runs on
+    # auditwheel copies the MUMPS and Ceres closure into epcsaft.libs/, so the wheel runs on
     # glibc 2.39 or newer without them (#576); HSL loads at run time and never enters the wheel.
     local epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
     rm -rf -- "$1/unrepaired"

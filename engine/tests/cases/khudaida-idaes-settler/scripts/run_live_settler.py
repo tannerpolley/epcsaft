@@ -492,10 +492,10 @@ def main():
     solver = get_solver()
     solver.set_executable(str(args.ipopt))
     dependencies = neutral.shared_library_identity(library)
-    outer = subprocess.check_output(["ldd", str(args.ipopt)], text=True)
-    exports = subprocess.check_output(["nm", "-D", "--defined-only", str(args.ipopt)], text=True)
-    assert not neutral.re.search(r"IpoptApplicationFactory|_Z\w*5Ipopt", exports), "outer Ipopt exports collide with Engine"
-    assert all(name in dependencies["needed"] for name in neutral.re.findall(r"libipopt\.so\.\d+", outer)), "incompatible shared Ipopt ABI"
+    # The adapter carries its own hidden Ipopt, so the outer executable may use any (#348).
+    imports = subprocess.check_output(["nm", "-D", "--undefined-only", str(library)], text=True)
+    assert "Ipopt" not in imports, "Engine ASL library imports Ipopt"
+    assert not any("ipopt" in name.lower() for name in dependencies["needed"]), "Engine ASL library needs a shared Ipopt"
     identity = {
         **fixed.campaign_identity(solver),
         "library": str(library),

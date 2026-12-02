@@ -81,7 +81,7 @@ dependencies = ["epcsaft"]
 epcsaft = { path = "build/engine-wheels/main-<full-commit>/epcsaft-<version>-cp313-cp313-manylinux_2_39_x86_64.whl" }
 ```
 
-Wheels from #576 on carry their Ipopt, MUMPS and Ceres libraries (`epcsaft.libs/`)
+Linux wheels carry hidden static Ipopt and bundle MUMPS and Ceres in `epcsaft.libs/`
 and need glibc 2.39 or newer; HSL is never in the wheel. They are for the owner's
 own use only: sharing one needs a licence review first. Earlier `linux_x86_64`
 wheels need those libraries installed on the host.
