@@ -79,14 +79,16 @@ Sample curvature_sample(double density, double temperature, double pressure, con
 // Request-local enumeration state for a sampled contradiction or a marginal fold.
 struct ScanPoint final { double density; PressurePoint point; bool linked; };
 
-// ALG-DENSITY: the nearest unstable sample on each side suffices for any candidate.
+// ALG-DENSITY: the nearest unstable sample on each side suffices for any candidate. An unstable anchor lies inside
+// the loop, so it blocks only the side opposite a named branch.
 struct AnchorWitness final {
     double density;
+    DensityBranch branch;
     double below = 0.0, above = std::numeric_limits<double>::infinity();
     void retain(double rho, double slope) {
         if (!std::isfinite(slope) || !(slope < 0.0)) return;
-        if (rho <= density) below = std::max(below, rho);
-        if (rho >= density) above = std::min(above, rho);
+        if (rho < density || (rho == density && branch != DensityBranch::Vapor)) below = std::max(below, rho);
+        if (rho > density || (rho == density && branch != DensityBranch::Liquid)) above = std::min(above, rho);
     }
     std::optional<double> between(double candidate) const {
         if (candidate <= below) return below;
@@ -1459,7 +1461,7 @@ DensityRoot anchor(
     const auto maximum = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
     Isotherm iso(model, temperature, pressure, lower, upper, evaluations, anchor_scope);
     bool certificate_available = true;
-    const auto& witness = model.anchor_witness.emplace(AnchorWitness{density});
+    const auto& witness = model.anchor_witness.emplace(AnchorWitness{density, branch});
     core::ResidualHistory history;
     core::Convergence anchor_record;
     std::size_t iteration = 0;

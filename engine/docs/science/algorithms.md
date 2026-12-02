@@ -641,6 +641,10 @@ root, check every density sampled at the target state, including the original
 anchor and samples from Newton, scanning, enumeration and refinement. A
 negative computed pressure slope at or between the anchor and candidate
 refuses the root as infeasible and records the anchor, witness and candidate.
+An unstable anchor lies inside the loop itself: a Vapor request may then
+continue below it and a Liquid request above it, and the other side is refused.
+Another unstable sample on the requested side still refuses the root, which
+near a critical point can reject a correct continuation.
 
 A neutral reference trace at system pressure first tries the compile-time
 pure-solvent liquid density as an anchor for its pure-solvent point: the

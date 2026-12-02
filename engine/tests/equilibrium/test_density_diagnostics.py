@@ -262,21 +262,27 @@ def test_density_handoff_refuses_an_ethane_root_across_the_liquid_fold() -> None
     assert action.density_convergence.stop == _core.Stop.infeasible
 
 
-@pytest.mark.parametrize("phase", ["vapor", "liquid"])
-def test_pressure_actions_refuse_an_unstable_ethane_anchor(phase: str) -> None:
+def test_unstable_ethane_anchor_continues_to_the_requested_side_only() -> None:
     model = Pure(parameters((ETHANE,)))
-    temperature = 308.955
-    anchor = model.state(temperature, rho=6402.896643607954, derived_properties=False)
-    assert anchor.pressure_density_derivative < 0.0
-    action = model.pressure_actions(
-        temperature, 5163013.5706333, phase=phase, anchor=anchor, observables=[],
-        directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])],
-    )
-    assert action.density_status == _core.PropertyActionStatus.DensityUnavailable
-    assert action.molar_density is None
-    assert action.density_convergence is not None
-    assert action.density_convergence.stop == _core.Stop.infeasible
-    assert "unstable witness" in action.density_message
+
+    def action(temperature: float, pressure: float, phase: str, density: float) -> _core.PropertyActionBatch:
+        anchor = model.state(temperature, rho=density, derived_properties=False)
+        assert anchor.pressure_density_derivative < 0.0
+        return model.pressure_actions(temperature, pressure, phase=phase, anchor=anchor, observables=[],
+                                      directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])])
+
+    # A 0.4 mK step leaves the vapor anchor just inside the loop; its vapor root is below it.
+    vapor = action(308.955, 5163013.447766992, "vapor", 6380.98376317394)
+    assert vapor.molar_density == pytest.approx(6357.726, rel=0, abs=0.0005)
+    # The sole root lies below this anchor, so a liquid request must not return it.
+    refused = action(308.955, 5163013.5706333, "liquid", 6402.896643607954)
+    assert refused.density_status == _core.PropertyActionStatus.DensityUnavailable
+    assert refused.density_convergence is not None
+    assert refused.density_convergence.stop == _core.Stop.infeasible
+    assert "unstable witness" in refused.density_message
+    # A 0.04 mK step leaves a liquid anchor just inside the loop; its liquid root is above it.
+    liquid = action(308.95545, 5163058.407251953, "liquid", 6393.952919)
+    assert liquid.molar_density == pytest.approx(6402.809, rel=0, abs=0.0005)
 
 
 def test_expanded_scan_does_not_admit_charged_trial_between_loops() -> None:
