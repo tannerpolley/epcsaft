@@ -259,7 +259,24 @@ def test_density_handoff_refuses_an_ethane_root_across_the_liquid_fold() -> None
     )
     assert action.density_status == _core.PropertyActionStatus.DensityUnavailable
     assert action.density_convergence is not None
-    assert action.density_convergence.stop == _core.Stop.budget_exhausted
+    assert action.density_convergence.stop == _core.Stop.infeasible
+
+
+@pytest.mark.parametrize("phase", ["vapor", "liquid"])
+def test_pressure_actions_refuse_an_unstable_ethane_anchor(phase: str) -> None:
+    model = Pure(parameters((ETHANE,)))
+    temperature = 308.955
+    anchor = model.state(temperature, rho=6402.896643607954, derived_properties=False)
+    assert anchor.pressure_density_derivative < 0.0
+    action = model.pressure_actions(
+        temperature, 5163013.5706333, phase=phase, anchor=anchor, observables=[],
+        directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])],
+    )
+    assert action.density_status == _core.PropertyActionStatus.DensityUnavailable
+    assert action.molar_density is None
+    assert action.density_convergence is not None
+    assert action.density_convergence.stop == _core.Stop.infeasible
+    assert "unstable witness" in action.density_message
 
 
 def test_expanded_scan_does_not_admit_charged_trial_between_loops() -> None:
