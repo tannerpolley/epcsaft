@@ -475,12 +475,15 @@ def consumed_probes(document: dict[str, Any], components: Sequence[str]) -> set[
 
     topology = document.get("topology", {})
     chosen = selected(document["components"])
+    families = [
+        {k: v for k, v in f.items() if k == "provenance" or (f.get("kind") == "permittivity" and f.get("choice") == "solvent-volume-weighting" and k in ("reference_temperature", "reference_pressure"))}
+        for f in document["model_families"]]
     declarations = [
         [component.get("coefficients", []) for component in chosen],
         [component.get("fixed", {}).get(name) for component in chosen for name in FIXED],
         selected(document.get("correlations", [])),
         [pair["coefficients"] for pair in selected(document.get("pairs", []))],
-        document["model_families"], document.get("model_coefficients"), document.get("pathway_weight"),
+        families, document.get("model_coefficients"), document.get("pathway_weight"),
         selected(topology.get("sites", [])), selected(topology.get("no_cross_association", [])),
         [{key: value for key, value in edge.items() if key not in ("endpoint_a", "endpoint_b")} for edge in selected(topology.get("edges", []))],
     ]
@@ -494,6 +497,19 @@ ADMITTED = {
     "held-2014-strategy2": "12", "held-cameretti-sadowski-2008": "34", "khudaida-2026-figure-2-electrolyte-lle": "67",
     "nasrifar-2010-mdea": "1", "schick-2023-co2-thf": "1"}
 AQUEOUS = ["water", "sodium-cation", "chloride-anion"]
+def solvent_volume_weighting_document() -> dict[str, Any]:
+    doc = deepcopy(packet("figiel-2025-reference-electrolytes/3"))
+    doc["model_coefficients"] = [c for c in doc["model_coefficients"] if c["family"] == "ionic_region_relative_permittivity"]
+    perm = next(f for f in doc["model_families"] if f["kind"] == "permittivity")
+    perm.update({"choice": "solvent-volume-weighting", "normalization": "solvent-normalized",
+                 "reference_temperature": {"magnitude": 298.15, "unit": "kelvin"},
+                 "reference_pressure": {"magnitude": 1e5, "unit": "pascal"}})
+    water = next(c for c in doc["components"] if c["component_id"] == "water")
+    water["coefficients"].append({"identity": "water/solvent_molar_volume", "family": "solvent_molar_volume",
+                                  "value": {"magnitude": 0.018, "unit": "liter / mole"}})
+    return doc
+
+
 CASES: dict[str, tuple[Any, list[str] | None]] = {
     **{f"{name}/{version}": (f"{name}/{version}", None) for name, versions in ADMITTED.items() for version in versions},
     "carbon-dioxide-ethane": ("gross-sadowski-2001/4", ["carbon-dioxide", "ethane"]),
@@ -502,6 +518,7 @@ CASES: dict[str, tuple[Any, list[str] | None]] = {
     "methanol-hexane": ([("feos-gross-sadowski-2002/1", ["methanol"]), ("gross-sadowski-2001/4", ["hexane"])], None),
     "pathway-weight": (pathway_weight.document(("sym", "single")), None),
     "combining-rule": (cross_association.document(rule=True), None),
+    "solvent-volume-weighting": (solvent_volume_weighting_document(), AQUEOUS),
     "mea": (mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 4)), None),
 }
 
@@ -732,6 +749,59 @@ def test_cation_pair_coordinate_round_trip_preserves_the_other_record() -> None:
         Parameters.from_mapping({**doc, "cation_mixing": [added, added]})
     with pytest.raises(ParameterError, match="unknown cation pair"):
         reg.active_parameter(start, "cation_pair_mixing", ("hydronium-cation", "calcium-cation"))
+
+
+def test_delivered_review_edge_cases(tmp_path: Path) -> None:
+    """First supplier wins on shared model_coefficients; unused family/wrapper value fields stay silent; manifest-absent packets filter to T/P."""
+    from epcsaft.parameters import document_mapping
+    # 1. Shared model_coefficients keep the first packet's bound and compare equal across stamped document_mapping exports.
+    a = deepcopy(packet("figiel-2025-reference-electrolytes/3"))
+    b = deepcopy(a)
+    for doc, limit in ((a, 290.0), (b, 310.0)):
+        doc["domains"] = [{"domain_id": "mc-bound", "kind": "fit-range", "temperature_max": limit, "temperature_unit": "kelvin"}]
+        for item in doc["model_coefficients"]:
+            item["provenance"] = {"domain_id": "mc-bound"}
+    for name, doc in (("a/1", a), ("b/1", b)):
+        path = tmp_path / name / "parameters" / "parameters.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(doc))
+    k = {("water", "chloride-anion"): 0.0, ("sodium-cation", "chloride-anion"): 0.0}
+    merged = parameter_document(tmp_path, [("a/1", ["water", "sodium-cation"]), ("b/1", ["chloride-anion"])], k_ij=k)
+    mc_rows = [r for r in outside(Parameters.from_mapping(merged), 300.0) if r[1] == "mc-bound"]
+    assert [(r[0], r[3]) for r in mc_rows] == [("a/1", 290.0)]
+    # Stamped document_mapping exports compare equal on merge.
+    for name in ("sa/1", "sb/1"):
+        exported = document_mapping(Parameters.from_mapping(parameter_document(tmp_path, [("a/1" if name == "sa/1" else "b/1", AQUEOUS)])))
+        path = tmp_path / name / "parameters" / "parameters.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(exported))
+    assert Parameters.from_packets(tmp_path, [("sa/1", ["water", "sodium-cation"]), ("sb/1", ["chloride-anion"])], k_ij=k).component_ids == tuple(AQUEOUS)
+
+    # 2. Unused reference_pressure on permittivity: none does not activate a bound.
+    prop = deepcopy(packet("gross-2001-propane/4"))
+    prop["domains"].append({"domain_id": "unused-ref-p", "kind": "fit-range", "temperature_max": 290.0, "temperature_unit": "kelvin"})
+    perm = next(f for f in prop["model_families"] if f["kind"] == "permittivity")
+    perm["reference_pressure"] = {"magnitude": 1e5, "unit": "pascal", "provenance": {"domain_id": "unused-ref-p"}}
+    assert not [r for r in outside(Parameters.from_mapping(prop), 300.0) if r[1] == "unused-ref-p"]
+
+    # 3. Stray cited `value` on correlation wrapper or combining-rule edge stays silent.
+    fig = deepcopy(packet("figiel-2025-reference-electrolytes/3"))
+    fig["domains"].append({"domain_id": "stray-value", "kind": "fit-range", "temperature_max": 290.0, "temperature_unit": "kelvin"})
+    eth_corr = next(c for c in fig["correlations"] if c["component_id"] == "ethanol" and c["family"] == "relative_permittivity")
+    eth_corr["value"] = {"magnitude": 1.0, "unit": "dimensionless", "provenance": {"domain_id": "stray-value"}}
+    assert not [r for r in outside(Parameters.from_mapping(fig, components=[*AQUEOUS, "ethanol"]), 300.0) if r[1] == "stray-value"]
+    cr = deepcopy(cross_association.document(rule=True))
+    cr["domains"] = [{"domain_id": "stray-edge-val", "kind": "fit-range", "temperature_max": 290.0, "temperature_unit": "kelvin"}]
+    next(e for e in cr["topology"]["edges"] if e["source"]["kind"] == "combining-rule")["value"] = {"provenance": {"domain_id": "stray-edge-val"}}
+    assert not [r for r in outside(Parameters.from_mapping(cr), 300.0) if r[1] == "stray-edge-val"]
+
+    # 4. Manifest-absent from_packets filters JSON domains to temperature and pressure only (no JSON-only 0.38 ion fraction ceiling).
+    refit = deepcopy(packet("figiel-2025-chloride-mixture-refit/1"))
+    path = tmp_path / "no-manifest/1/parameters/parameters.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(refit))
+    no_manifest = Parameters.from_packets(tmp_path, [("no-manifest/1", AQUEOUS)])
+    assert not [r for r in Mixture(no_manifest).outside_domains([0.60, 0.20, 0.20], T=298.15) if r.variable == "ion_mole_fraction"]
 
 
 def native_document_entries(document: _core.ParameterDocument) -> list[tuple[object, ...]]:
