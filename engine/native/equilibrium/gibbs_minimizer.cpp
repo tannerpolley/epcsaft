@@ -1618,11 +1618,11 @@ static bool polish_correction(const CompiledSystem& compiled, std::vector<Base>&
                 full = std::move(candidate);
                 at = std::move(at_candidate);
                 rows_before = std::move(rows_after);
-                // An admitted step lowers the raw maximum, which ranks points whose classified maxima all meet the criterion (#347).
+                // Keep the last iterate meeting the classified criterion, or the minimum-classified iterate before any does (#347).
                 if (final_correction || classified_after <= std::max(best_classified, Base(row_tolerance))) {
                     best = full;
                     best_classified = classified_after;
-                    if (detailed) best_raw = after;
+                    if (detailed) best_raw = maximum_abs(numerical(at, rows_before));
                 }
                 return NewtonTrial::Accepted;
             };
@@ -1651,7 +1651,7 @@ static bool polish_correction(const CompiledSystem& compiled, std::vector<Base>&
             if constexpr (std::is_same_v<Base, double>) if (final_correction) { corrected = true; stop("final correction"); break; }
         }
         if (detailed && !keep_last && best != full) scope.probe("polish_stop", {double(best_raw), double(best_classified),
-            static_cast<double>(final_step)}, final_step, "best classified point returned");
+            static_cast<double>(final_step)}, final_step, "retained polish point returned");
         if (!keep_last) full = std::move(best);
         if constexpr (!std::is_same_v<Base, double>) break;
         else if (polish_round++ || solid_violations(true).empty()) break;  // one flip round, then one more polish

@@ -1332,10 +1332,10 @@ Try fractions 1, 1/2 and 1/4 of each Newton direction, stopping at the first
 admissible raw contraction; a rejected direction ends polishing. Among the
 optimizer start and accepted physical iterates, return the last one whose
 classified residual meets the row criterion, or the one with the lowest classified
-residual when none does. Each accepted iterate has a lower raw residual than its
-predecessor, so the returned point has the lowest raw residual among those that
-meet the criterion. Classified differences inside the criterion can be rounding and
-do not select a point.
+residual when none does. Each accepted non-final iterate lowers the raw residual
+on its predecessor's moiety scale, so staying with the last qualified iterate
+keeps raw-residual progress instead of rolling back on classified differences
+inside the criterion (which can be rounding).
 The classified residual may rise at an intermediate step through nonlinear
 curvature; requiring it to decrease at every step can reject a direction that
 resolves trace chemical equilibrium within the step budget.
