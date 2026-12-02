@@ -300,6 +300,12 @@ void check_budget_retry() {
             topology, core::Stop::budget_exhausted, Candidate::Refused) == Retry::PhysicalAmounts);
     CHECK(retry_after(Attempt::Cold, true, false, false, static_cast<Ipopt::SolverReturn>(-1),
         TopologyEvent::None, core::Stop::infeasible, Candidate::Refused) == Retry::None);
+    CHECK(retry_after(Attempt::Cold, true, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
+        TopologyEvent::PhaseDisappeared, core::Stop::stalled, Candidate::Refused) == Retry::PhysicalAmounts);
+    CHECK(retry_after(Attempt::Cold, true, false, true, Ipopt::ERROR_IN_STEP_COMPUTATION,
+        TopologyEvent::PhaseDisappeared, core::Stop::stalled, Candidate::Refused) == Retry::None);
+    CHECK(retry_after(Attempt::Cold, true, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
+        TopologyEvent::None, core::Stop::stalled, Candidate::Refused) == Retry::None);
 }
 
 void check_physical_amount_work() {
