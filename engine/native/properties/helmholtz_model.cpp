@@ -2796,7 +2796,10 @@ std::vector<core::DifferenceCheck> HelmholtzModel::pressure_action_difference(do
     for (const auto& r : exact.results)
         out.push_back({"observable " + std::to_string(static_cast<int>(r.observable))
             + (r.component ? "[" + std::to_string(*r.component) + "]" : ""), "nonfinite"});
-    if (!exact.molar_density) { for (auto& c : out) c.status = "neighbor_unavailable"; return out; }
+    if (!exact.molar_density) {
+        for (auto& c : out) { c.status = "neighbor_unavailable"; c.cause = exact.density_message; }
+        return out;
+    }
     std::array<std::vector<double>, 2> values;
     for (std::size_t side = 0; side < 2; ++side) {
         const double h = side == 0 ? step : -step;
@@ -2806,7 +2809,10 @@ std::vector<core::DifferenceCheck> HelmholtzModel::pressure_action_difference(do
             exact.molar_density);
         if (!neighbor.molar_density || neighbor.results.size() != out.size()
             || std::abs(std::log(*neighbor.molar_density / *exact.molar_density)) > policy::DENSITY_ANCHOR_LOG_WINDOW.value) {
-            for (auto& c : out) c.status = neighbor.molar_density ? "branch_changed" : "neighbor_unavailable";
+            for (auto& c : out) {
+                c.status = neighbor.molar_density ? "branch_changed" : "neighbor_unavailable";
+                c.cause = neighbor.density_message;
+            }
             return out;
         }
         for (const auto& r : neighbor.results) values[side].push_back(r.value.value_or(NAN));

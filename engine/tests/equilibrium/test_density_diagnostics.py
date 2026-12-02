@@ -259,7 +259,42 @@ def test_density_handoff_refuses_an_ethane_root_across_the_liquid_fold() -> None
     )
     assert action.density_status == _core.PropertyActionStatus.DensityUnavailable
     assert action.density_convergence is not None
-    assert action.density_convergence.stop == _core.Stop.budget_exhausted
+    assert action.density_convergence.stop == _core.Stop.infeasible
+
+
+def test_unstable_ethane_anchor_continues_to_the_requested_side_only() -> None:
+    model = Pure(parameters((ETHANE,)))
+
+    def action(temperature: float, pressure: float, phase: str, density: float) -> _core.PropertyActionBatch:
+        anchor = model.state(temperature, rho=density, derived_properties=False)
+        assert anchor.pressure_density_derivative < 0.0
+        return model.pressure_actions(temperature, pressure, phase=phase, anchor=anchor, observables=[],
+                                      directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])])
+
+    # A 0.4 mK step leaves the vapor anchor just inside the loop; its vapor root is below it.
+    vapor = action(308.955, 5163013.447766992, "vapor", 6380.98376317394)
+    assert vapor.molar_density == pytest.approx(6357.726, rel=0, abs=0.0005)
+    # The sole root lies below this anchor, so a liquid request must not return it.
+    refused = action(308.955, 5163013.5706333, "liquid", 6402.896643607954)
+    assert refused.density_status == _core.PropertyActionStatus.DensityUnavailable
+    assert refused.density_convergence is not None
+    assert refused.density_convergence.stop == _core.Stop.infeasible
+    assert "unstable witness" in refused.density_message
+    # A 0.04 mK step leaves a liquid anchor just inside the loop; its liquid root is above it.
+    liquid = action(308.95545, 5163058.407251953, "liquid", 6393.952919)
+    assert liquid.molar_density == pytest.approx(6402.809, rel=0, abs=0.0005)
+
+
+def test_pressure_action_difference_names_the_cause_of_a_refused_neighbor() -> None:
+    # The lower-pressure neighbor of this ethane liquid lies across the loop.
+    checks = Pure(parameters((ETHANE,))).pressure_action_difference(
+        308.955, 5163013.696154725, phase="liquid", observables=[_core.PropertyObservable.ResidualEnthalpy],
+        direction=_core.PressureActionDirection(0.0, 1.0, [0.0]), step=0.1374964, tau=1e-8, kappa=10.0,
+    )
+    assert checks
+    for check in checks:
+        assert check.status == "neighbor_unavailable"
+        assert "unstable witness" in check.cause
 
 
 def test_expanded_scan_does_not_admit_charged_trial_between_loops() -> None:
