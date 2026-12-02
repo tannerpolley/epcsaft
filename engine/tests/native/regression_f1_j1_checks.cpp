@@ -837,22 +837,20 @@ void check_d86() {
                 == core::describe(*anchored_parameter.diagnostics.first_numerical_failure),
             fields({field("closure_record", parameter_record)})));
 
-        // This pressure closes the activity prediction, while the measured-input action stalls at the floor.
-        policy::SolverOptions input_options;
-        input_options.set(policy::density, 1e-15);
-        const HelmholtzModel strict_electrolyte(electrolyte.parameters(), {}, {}, input_options);
-        gamma.pressure = 199999.99;
-        const auto strict_center = predict(strict_electrolyte, gamma);
-        CHECK(strict_center.status == ObservationStatus::Available && strict_center.activity && strict_center.value);
-        const auto anchored_input = strict_electrolyte.pressure_actions(gamma.temperature, gamma.pressure, x, gamma.branch,
-            {PropertyObservable::LogFugacityCoefficient}, {{0.0, 1.0, {0.0, 0.0, 0.0}, {}}}, strict_center.activity->state.molar_density);
+        // A positive anchor below the search domain gives a deterministic measured-input refusal.
+        auto invalid_center = center;
+        CHECK(invalid_center.activity && invalid_center.reference);
+        invalid_center.activity->state.molar_density = 1e-10;
+        const auto anchored_input = electrolyte.pressure_actions(gamma.temperature, gamma.pressure, x, gamma.branch,
+            {PropertyObservable::LogFugacityCoefficient}, {{0.0, 1.0, {0.0, 0.0, 0.0}, {}}}, invalid_center.activity->state.molar_density);
         CHECK(anchored_input.density_status == PropertyActionStatus::DensityUnavailable && anchored_input.density_convergence
-            && anchored_input.density_convergence->stop == core::Stop::converged_to_floor
+            && anchored_input.density_convergence->stop == core::Stop::left_domain
             && anchored_input.diagnostics.first_numerical_failure);
         const auto input_record = core::describe(*anchored_input.density_convergence);
-        const auto blocked_input = differentiate_group(strict_electrolyte, {&gamma}, strict_center, {}, {input}).front();
+        const auto blocked_input = electrolyte_input_action(electrolyte, gamma.temperature, gamma.pressure, gamma.composition,
+            gamma.ion_indices, gamma.stoichiometry, gamma.molality, *invalid_center.reference, *invalid_center.activity, {0.0, 1.0, 0.0});
         CHECK(truth("d86/electrolyte-measured-input-refusal-record",
-            blocked_input.status == ObservationStatus::ActionUnavailable && blocked_input.value.empty()
+            blocked_input.status == PropertyActionStatus::DensityUnavailable
             && blocked_input.refusal_convergence && core::describe(*blocked_input.refusal_convergence) == input_record
             && blocked_input.refusal_convergence->evaluations == anchored_input.density_convergence->evaluations
             && blocked_input.first_numerical_failure && core::describe(*blocked_input.first_numerical_failure)

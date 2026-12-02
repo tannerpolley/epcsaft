@@ -635,6 +635,12 @@ another root density. Sole-root metadata and the scan's negative-slope witness
 retain their existing meanings. Finite sampling cannot certify arbitrary
 multi-loop completeness; resolved contradictions use the local subdivision above.
 
+At a repeated Newton step or the iteration limit, a sampled rising bracket
+can hand off to refinement or the local scan. A negative pressure slope at a
+Newton sample or scan node strictly between the original anchor and the
+candidate disqualifies that handoff. The original Newton path determines the
+result and stop record.
+
 A neutral reference trace at system pressure first tries the compile-time
 pure-solvent liquid density as an anchor for its pure-solvent point: the
 anchored solve must find a locally unique stable root in its window. An anchored

@@ -78,6 +78,23 @@ Sample curvature_sample(double density, double temperature, double pressure, con
 
 // Request-local enumeration state for a sampled contradiction or a marginal fold.
 struct ScanPoint final { double density; PressurePoint point; bool linked; };
+
+// The nearest unstable sample on each side suffices for any handoff candidate.
+struct AnchorWitness final {
+    double density;
+    double below = 0.0, above = std::numeric_limits<double>::infinity();
+    void retain(double rho, double slope) {
+        if (!std::isfinite(slope) || !(slope < 0.0)) return;
+        if (rho < density) below = std::max(below, rho);
+        if (rho > density) above = std::min(above, rho);
+    }
+    std::optional<double> between(double candidate) const {
+        if (candidate < below) return below;
+        if (candidate > above) return above;
+        return std::nullopt;
+    }
+};
+
 struct DensityPartition final {
     static constexpr auto cap = policy::DENSITY_BRACKET_INTERVALS.value * policy::DENSITY_MAX_ITERATIONS.value;
     double lower, upper;
@@ -787,7 +804,7 @@ bool classify_fold(const PressureSeries<>& model, double temperature, double pre
 std::vector<DensityRoot> enumerate_roots(
     const PressureSeries<>& model, double temperature, double pressure,
     const std::vector<double>& composition, double lower, double upper,
-    std::size_t intervals, core::Scope& scope, std::size_t& evaluations
+    std::size_t intervals, core::Scope& scope, std::size_t& evaluations, AnchorWitness* witness
 ) {
     auto& part = *model.partition;
     const double local_lower = std::max(lower, part.lower), local_upper = std::min(upper, part.upper);
@@ -795,8 +812,10 @@ std::vector<DensityRoot> enumerate_roots(
     const auto structured = std::find_if(part.samples.begin(), part.samples.end(), negative);
     part.active = true;
     const auto evaluate = [&](double rho) {
-        return ScanPoint{rho, at_density(model, temperature, pressure, composition, rho,
-                                       evaluations, DerivativeOrder::PressureSlope), true};
+        const auto point = at_density(model, temperature, pressure, composition, rho,
+                                      evaluations, DerivativeOrder::PressureSlope);
+        if (witness) witness->retain(rho, point.slope);
+        return ScanPoint{rho, point, true};
     };
     const auto tolerance = model.solver_options().value(policy::density);
     auto nodes = properties::log_nodes(std::log(lower), std::log(upper), intervals);
@@ -933,10 +952,10 @@ std::vector<DensityRoot> enumerate_roots(
 std::vector<DensityRoot> scan_roots(
     const PressureSeries<>& model, double temperature, double pressure,
     const std::vector<double>& composition, double lower, double upper,
-    std::size_t intervals, core::Scope& scope, std::size_t& evaluations
+    std::size_t intervals, core::Scope& scope, std::size_t& evaluations, AnchorWitness* witness = nullptr
 ) try {
     if (model.partition)
-        return enumerate_roots(model, temperature, pressure, composition, lower, upper, intervals, scope, evaluations);
+        return enumerate_roots(model, temperature, pressure, composition, lower, upper, intervals, scope, evaluations, witness);
     const double log_lower = std::log(lower), log_upper = std::log(upper);
     std::vector<ScanPoint> points;
     std::string interruptions;
@@ -972,11 +991,12 @@ std::vector<DensityRoot> scan_roots(
     if (!interruptions.empty())
         throw DensityStructureError("density scan interrupted by association: " + interruptions, model.first_numerical_failure);
     search_slope(model, temperature, pressure, composition, points, scope, evaluations);
+    if (witness) for (const auto& node : points) witness->retain(node.density, node.point.slope);
     try {
         return partition_roots(model, temperature, pressure, composition, points, scope, evaluations);
     } catch (const MarginalFold& fold) {
         model.partition = DensityPartition{fold.lower, fold.upper, "located spinodal within residual tolerance", {}};
-        return enumerate_roots(model, temperature, pressure, composition, lower, upper, intervals, scope, evaluations);
+        return enumerate_roots(model, temperature, pressure, composition, lower, upper, intervals, scope, evaluations, witness);
     }
 } catch (const std::exception& error) {
     if (model.partition && dynamic_cast<const DensityStructureError*>(&error) == nullptr) {
@@ -1431,6 +1451,8 @@ DensityRoot anchor(
     const auto maximum = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
     Isotherm iso(model, temperature, pressure, lower, upper, evaluations, anchor_scope);
     bool certificate_available = true;
+    bool handoff_available = true;
+    AnchorWitness witness{density};
     const auto sample = [&](double rho) {
         iso.at(rho);
         return *std::find_if(iso.samples().begin(), iso.samples().end(), [&](const Sample& s) { return s.density == rho; });
@@ -1447,6 +1469,7 @@ DensityRoot anchor(
         const auto point = current ? current->point
             : at_density(model, temperature, pressure, composition, density,
                          evaluations, DerivativeOrder::PressureSlope);
+        witness.retain(density, point.slope);
         history.push(std::abs(point.residual));
         const double derivative = residual_derivative(point, density, pressure, temperature);
         const double candidate = std::isfinite(derivative) && derivative != 0.0
@@ -1467,7 +1490,7 @@ DensityRoot anchor(
         const auto& samples = iso.samples();
         auto bracket = samples.end();
         // A repeated Newton candidate can cycle through several representable densities.
-        if (current && anchor_record.residual > anchor_record.criterion->value
+        if (handoff_available && !model.partition && current && anchor_record.residual > anchor_record.criterion->value
             && (iteration + 1 == maximum || std::any_of(samples.begin(), samples.end(),
                 [&](const Sample& s) { return s.density == candidate; }))) {
             bracket = std::adjacent_find(samples.begin(), samples.end(), [](const Sample& a, const Sample& b) {
@@ -1506,14 +1529,22 @@ DensityRoot anchor(
                 auto roots = scan_roots(model, temperature, pressure, composition,
                     local_lower, local_upper,
                     static_cast<std::size_t>(policy::DENSITY_ANCHOR_SCAN_INTERVALS.value),
-                    anchor_scope, evaluations);
+                    anchor_scope, evaluations, bracketed ? &witness : nullptr);
                 roots.erase(std::remove_if(roots.begin(), roots.end(),
                     [](const auto& root) { return !(root.pressure_density_derivative > 0.0); }), roots.end());
                 anchor_record.evaluations = evaluations;
                 if (roots.size() == 1) selected = roots.front();
-
             }
-            if (selected) {
+            if (!selected) {
+                anchor_record.stop = core::Stop::infeasible;
+                break;
+            }
+            if (const auto crossing = bracketed ? witness.between(selected->molar_density) : std::nullopt) {
+                anchor_scope.probe("density_anchor_handoff_crossed_fold", {witness.density, *crossing, selected->molar_density});
+                // Resume the original Newton path and let its own stop criteria classify the refusal.
+                handoff_available = false;
+                model.partition.reset();
+            } else {
                 auto result = *selected;
                 result.branch = branch;
                 result.convergence.iterations += iteration + 1;
@@ -1521,8 +1552,6 @@ DensityRoot anchor(
                 anchor_scope.finish(result.convergence);
                 return result;
             }
-            anchor_record.stop = core::Stop::infeasible;
-            break;
         }
         if (!std::isfinite(derivative) || derivative == 0.0) {
             // classify reports nonfinite for any nonfinite residual, floor, contraction or

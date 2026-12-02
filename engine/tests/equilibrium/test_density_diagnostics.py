@@ -152,6 +152,22 @@ def test_cold_density_closes_a_signed_adjacent_bracket_at_roundoff() -> None:
     assert reference.solvent_status == _core.PropertyActionStatus.Available
 
 
+def test_density_handoff_refuses_an_ethane_root_across_the_liquid_fold() -> None:
+    model = Pure(parameters((ETHANE,)), solver_options={"DENSITY_ROOT_RESIDUAL": 1e-17})
+    temperature = 308.955
+    anchor = model.state(temperature, P=5163013.696154725, phase="liquid", derived_properties=False)
+    assert anchor.molar_density == pytest.approx(6415.917, abs=0.0005)
+    # The target is below the liquid minimum. An unstable interval separates the anchor from the rising vapor root.
+    assert model.state(temperature, rho=6390.0, derived_properties=False).pressure_density_derivative < 0.0
+    action = model.pressure_actions(
+        temperature, 5163013.558658325, phase="liquid", anchor=anchor, observables=[],
+        directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])],
+    )
+    assert action.density_status == _core.PropertyActionStatus.DensityUnavailable
+    assert action.density_convergence is not None
+    assert action.density_convergence.stop == _core.Stop.budget_exhausted
+
+
 def test_expanded_scan_does_not_admit_charged_trial_between_loops() -> None:
     species = ((16.0, 3.5, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
     diameters = [(name, (i,), value, "angstrom") for i, diameter, born in ((1, 2.484416, 3.445), (2, 2.42528, 4.1))
