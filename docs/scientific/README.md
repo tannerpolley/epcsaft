@@ -1,7 +1,7 @@
 # Scientific records
 
-This is the CSE owner map for the ePC-SAFT monorepo. Start with
-[CONTEXT.md](CONTEXT.md) for mathematical authority, methods, implementation
+This is the PSE owner map for the ePC-SAFT monorepo. Start with
+[`CONTEXT.md`](CONTEXT.md) for mathematical authority, methods, implementation
 and evidence owners. [ADRs](decisions/README.md) retain the sole accepted decision
 sequence; [writing](writing/STYLE.md) owns manuscript and notebook style.
 Research documents and dated evidence keep their original source locators and
@@ -12,7 +12,7 @@ Canonical mathematics and algorithms use Markdown with LaTeX display equations
 and plain pseudocode under `engine/docs/`. The equation definitions are edited
 once; their YAML index is generated. Optional HTML/PDF views must render the
 same source. Manuscripts may use LaTeX and analysis notebooks may use Quarto;
-neither becomes a second Engine specification. This is the repository's accepted CSE Markdown layout.
+neither becomes a second Engine specification. This is the repository's accepted PSE Markdown layout.
 
 [ADR 0010](decisions/0010-github-issue-roadmap-authority.md) gives GitHub issues the plan, scope and acceptance.
 [Dated reviews](reviews/transfer-audit-2026-09-06.md) retain
@@ -35,9 +35,9 @@ the dipole–quadrupole cross term remains retired under
 
 The Zotero collection **ePC-SAFT-Favorites** (`YR8SNI5D`) is the Engine's reading
 list, mirrored by the Zotero Companion project `epcsaft-equilibrium`. Start with
-`cse-zotero wiki-context epcsaft-equilibrium --query "<terms>" --json` (add
+`pse-zotero wiki-context epcsaft-equilibrium --query "<terms>" --json` (add
 `--global` when the project view is empty) and read exact passages with
-`cse-zotero wiki-evidence <KEY> --query "<terms>" --json`. Equation text and
+`pse-zotero wiki-evidence <KEY> --query "<terms>" --json`. Equation text and
 stable IDs stay in [equations.md](../../engine/docs/equations.md); Companion
 `implementation_reference` records point to them. Citation keys used by the
 Engine docs are listed in `engine/docs/latex/cited_keys.txt`.
