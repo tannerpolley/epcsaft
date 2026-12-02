@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from diffstat import architecture
-from native_reuse import inspect, self_test, table
+from native_reuse import classify, inspect, self_test, table
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "engine" / "native"
@@ -620,6 +620,7 @@ def main() -> int:
     parser.add_argument("--linked", action="store_true", help="also check the editable extension and linked images")
     parser.add_argument("--reuse-inventory", metavar="REVISION", help="generate a Markdown inventory of a production revision")
     parser.add_argument("--reuse-self-test", action="store_true", help="run the retained-operand mutation controls")
+    parser.add_argument("--reuse-ledger", action="store_true", help="refresh current keys and counts in the classification TSV")
     arguments = parser.parse_args()
     if not arguments.build_dir:
         parser.error("--build-dir must point to the configured production Meson build")
@@ -635,6 +636,10 @@ def main() -> int:
         return 1
     if arguments.reuse_inventory:
         print(table(arguments.reuse_inventory, units, retained), end="")
+        return 0
+
+    if arguments.reuse_ledger:
+        classify(ROOT / "tools/native-reuse-classifications.tsv", retained, update=True)
         return 0
 
     checks = [
