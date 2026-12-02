@@ -1625,6 +1625,19 @@ BootstrapResult bootstrap_fit(FitRequest request, const FitResult& base, const M
     require(!request.groups.empty(), "bootstrap needs declared groups");
     require(base.usable && base.status == "converged" && request.coordinates.within_bounds(base.optimizer),
         "bootstrap needs a usable fitted base point");
+    const auto independent = request.coordinates.active_parameters().size();
+    require(base.physical.size() == request.coordinates.tie().size() + request.holds.size(), "bootstrap base physical coordinate count");
+    auto seed = request.parameters;
+    for (std::size_t i = 0; i < request.holds.size(); ++i) {
+        const auto& hold = request.holds[i];
+        const double diameter = base.physical[independent + i];
+        require(diameter >= hold.lower && diameter <= hold.upper, "bootstrap base held diameter outside bracket");
+        seed.born_diameter_angstrom.at(hold.reference.species.at(0)) = diameter;
+    }
+    // An admitted held diameter satisfies both original hold criteria on the first evaluation.
+    const auto chart = evaluate_coordinates(seed, request.coordinates, base.optimizer, request.holds, request.thermochemistry,
+        request.controls.solver_options);
+    require(core::bitwise_equal(base.physical, chart.physical), "bootstrap base physical coordinates differ from the fitted chart");
     require(!levels.empty(), "bootstrap needs range levels");
     (void)refit_statistics({}, 0, {}, levels);
     auto starts = declared_starts.value_or(std::vector<std::vector<double>>{base.optimizer});

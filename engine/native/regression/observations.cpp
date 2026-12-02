@@ -661,13 +661,35 @@ Prediction predict_validated(const HelmholtzModel& model, const Observation& obs
     return result;
 }
 
-Prediction predict(
+static bool admits_solved_prediction(const HelmholtzModel& model, const Observation& observation, const Prediction& result) {
+    if (!result.solved || !result.solved->has_state() || result.solved->model_identity != model.identity() || !result.compiled
+        || result.compiled->model != &model || !result.solved_request || result.solved_request != result.compiled->source_request()
+        || !equilibrium::same_result_origin(*result.compiled, *result.solved)) return false;
+    if (observation.kind != ObservationKind::Stability || !observation.pressure_reference)
+        return equilibrium::same_solved_problem(*result.solved_request, observation.problem);
+    const auto& reference = result.pressure_reference;
+    if (!reference || !reference->value || !reference->solved_request
+        || !core::bitwise_equal(result.reference_pressure_ratio, observation.pressure_ratio)
+        || !equilibrium::same_problem_state(*reference->solved_request, *observation.pressure_reference)) return false;
+    auto effective = observation.problem;
+    effective.pressure.value = observation.pressure_ratio * *reference->value;
+    return equilibrium::same_solved_problem(*result.solved_request, effective);
+}
+
+static std::optional<double> row_density(const HelmholtzModel& model, const Observation& row, const Prediction& prediction) {
+    const auto& state = prediction.state;
+    if (state && state->closed_at(model.identity(), row.temperature, row.pressure, row.composition)
+        && state->requested_density_branch == row.branch) return state->molar_density;
+    return {};
+}
+
+static Prediction predict_with_seed(
     const HelmholtzModel& model, const Observation& observation,
     const std::optional<equilibrium::EquilibriumResult>& start,
     std::optional<equilibrium::CompiledSystem> prepared, ReferenceCache* references,
     const Prediction* previous, const HelmholtzModel* previous_model, bool same_parameters,
     std::chrono::steady_clock::time_point deadline, const std::vector<const Observation*>& admission, bool recover_bubble,
-    const Prediction* earlier, const equilibrium::DriverLimits* limits
+    const Prediction* earlier, const equilibrium::DriverLimits* limits, const Prediction* capped_seed
 ) {
     if (observation.countercurrent) return predict_countercurrent(model, observation, previous, deadline);
     if (references) references->bind(model);
@@ -745,7 +767,11 @@ Prediction predict(
                     auto key = observation;
                     key.finite_solute_molalities.reset();
                     key.composition = x; key.molality = 0.0; key.reference_composition.clear();
-                    for (const auto& entry : cache) if (same_electrolyte_inputs(key, entry.first)) return entry.second;
+                    for (auto it = cache.begin(); it != cache.end(); ++it) if (same_electrolyte_inputs(key, it->first)) {
+                        if (it->second.ion_indices == key.ion_indices && it->second.matches(model, key.temperature, key.pressure, x)) return it->second;
+                        cache.erase(it);
+                        break;
+                    }
                     const State* solvent = old && old->solvent_state ? &*old->solvent_state : nullptr;
                     const auto anchor = prior(solvent, x, x, DensityBranch::Liquid);
                     auto value = infinite_dilution_reference(model, key.temperature, key.pressure, x,
@@ -827,8 +853,8 @@ Prediction predict(
         fixed.final_problem = observation.problem; fixed.final_problem.feed.kind = equilibrium::FeedKind::Amounts;
         fixed.final_problem.feed.values = initial.n_feed;
         for (std::size_t i = 0; i < observation.composition.size(); ++i) fixed.final_problem.feed.values[i] += fixed.feed_amount * fixed.composition[i];
-        auto result = predict(model, fixed, earlier ? earlier->solved : start, prepared, references, &seed,
-            nullptr, false, deadline, {}, false, earlier, limits);
+        auto result = predict_with_seed(model, fixed, earlier ? earlier->solved : start, std::move(prepared), references, nullptr,
+            nullptr, false, deadline, {}, false, earlier, limits, &seed);
         result.saturation = search; result.saturation_loading = seed.saturation_loading;
         result.endpoint_loading = seed.endpoint_loading; result.added_amount = seed.added_amount; result.cap_branch = seed.cap_branch;
         core::retain_first(result.first_numerical_failure, seed.first_numerical_failure, true);
@@ -845,13 +871,18 @@ Prediction predict(
             for (const auto* row : admission) validate_compiled(*row, model, &*prepared, &*final_prepared);
         }
         const auto endpoint = [&](bool feed, std::shared_ptr<const char>& identity) {
-            const bool share = references && !(previous && previous->saturation) && (feed || !start || references->previous_initial);
+            const bool share = references && !capped_seed && (feed || !start || references->previous_initial);
             const auto seed = !feed && start && share ? references->previous_initial : nullptr;
-            if (share) for (const auto& e : references->heat) {
+            if (share) for (auto it = references->heat.begin(); it != references->heat.end(); ++it) {
+                const auto& e = *it;
                 if (e.row.kind == item.kind && seed == e.start &&
                     (feed ? same_feed(e.row, item) : same_state(e.row, item))) {
-                    identity = e.identity;
-                    return e.center;
+                    if (feed ? row_density(model, item, e.center).has_value() : admits_solved_prediction(model, item, e.center)) {
+                        identity = e.identity;
+                        return e.center;
+                    }
+                    references->heat.erase(it);
+                    break;
                 }
             }
             auto value = feed ? predict(model, item) : predict(model, item, start, std::move(prepared),
@@ -882,11 +913,12 @@ Prediction predict(
         const bool compatible = a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
             [](const auto& x, const auto& y) { return x.kind == y.kind && x.support == y.support; });
         Prediction final;
-        if (previous && previous->saturation && previous->cap_branch != "source_cap") {
-            final.solved = previous->saturation->candidates[*previous->saturation->accepted].state;
+        if (capped_seed && capped_seed->cap_branch != "source_cap") {
+            final.solved = capped_seed->saturation->candidates[*capped_seed->saturation->accepted].state;
             final.compiled = equilibrium::compile_problem(model, *final.solved->declaration);
-            final.solved_request = std::make_shared<const equilibrium::EquilibriumProblem>(item.problem);
-            project_prediction(model, item, final);
+            final.solved_request = final.compiled->source_request();
+            auto saturated = item; saturated.problem = *final.solved_request;
+            project_prediction(model, saturated, final);
         } else {
             const auto seed = earlier && equilibrium::start_difference(earlier->final_solved, compiled).empty()
                 ? earlier->final_solved : (compatible ? initial.solved : std::nullopt);
@@ -971,8 +1003,12 @@ Prediction predict(
     try {
         if (observation.kind == ObservationKind::Stability && observation.pressure_reference) {
             auto reference = pressure_reference_row(observation);
-            if (references) for (const auto& entry : references->pressures) if (same_state(reference, entry.first))
-                result.pressure_reference = std::make_shared<Prediction>(entry.second);
+            if (references) for (auto it = references->pressures.begin(); it != references->pressures.end(); ++it) {
+                if (!same_state(reference, it->first)) continue;
+                if (admits_solved_prediction(model, reference, it->second)) result.pressure_reference = std::make_shared<Prediction>(it->second);
+                else references->pressures.erase(it);
+                break;
+            }
             if (result.pressure_reference && !admission.empty()) validate_compiled(reference, model, &*result.pressure_reference->compiled);
             if (!result.pressure_reference) {
                 result.pressure_reference = std::make_shared<Prediction>(predict(model, reference, {}, {}, nullptr, nullptr, nullptr, false, deadline,
@@ -1045,23 +1081,21 @@ Prediction predict(
             return result;
         }
     result.solved = std::move(solved);
-    result.solved_request = std::make_shared<const equilibrium::EquilibriumProblem>(std::move(problem));
+    result.solved_request = result.compiled->source_request();
     project_prediction(model, observation, result);
     return result;
 }
 
-static bool admits_solved_prediction(const HelmholtzModel& model, const Observation& observation, const Prediction& result) {
-    if (!result.solved || !result.solved->has_state() || result.solved->model_identity != model.identity() || !result.solved_request)
-        return false;
-    if (observation.kind != ObservationKind::Stability || !observation.pressure_reference)
-        return equilibrium::same_solved_problem(*result.solved_request, observation.problem);
-    const auto& reference = result.pressure_reference;
-    if (!reference || !reference->value || !reference->solved_request
-        || !core::bitwise_equal(result.reference_pressure_ratio, observation.pressure_ratio)
-        || !equilibrium::same_problem_state(*reference->solved_request, *observation.pressure_reference)) return false;
-    auto effective = observation.problem;
-    effective.pressure.value = observation.pressure_ratio * *reference->value;
-    return equilibrium::same_solved_problem(*result.solved_request, effective);
+Prediction predict(
+    const HelmholtzModel& model, const Observation& observation,
+    const std::optional<equilibrium::EquilibriumResult>& start,
+    std::optional<equilibrium::CompiledSystem> prepared, ReferenceCache* references,
+    const Prediction* previous, const HelmholtzModel* previous_model, bool same_parameters,
+    std::chrono::steady_clock::time_point deadline, const std::vector<const Observation*>& admission, bool recover_bubble,
+    const Prediction* earlier, const equilibrium::DriverLimits* limits
+) {
+    return predict_with_seed(model, observation, start, std::move(prepared), references, previous, previous_model, same_parameters,
+        deadline, admission, recover_bubble, earlier, limits, nullptr);
 }
 
 static void project_electrolyte(const Observation& observation, const ElectrolyteOutcome* outcome, Prediction& result) {
@@ -1441,9 +1475,9 @@ PredictionGradient differentiate(
                                   {{active[k].family, active[k].indices, 1.0}}});
         core::Scope scope("fit_density_column");
         const auto& center = prediction.state;
-        const auto anchor = center && observation.branch != DensityBranch::Unspecified
+        const auto anchor = observation.branch != DensityBranch::Unspecified && center
             && properties::regular_density(center->molar_density, center->pressure_density_derivative, center->density_convergence)
-            ? std::optional<double>(center->molar_density) : std::nullopt;
+            ? row_density(model, observation, prediction) : std::nullopt;
         auto batch = model.pressure_actions(observation.temperature, observation.pressure,
             observation.composition, observation.branch, observables, directions, anchor);
         core::retain_first(gradient.first_numerical_failure, batch.diagnostics.first_numerical_failure);
@@ -1625,19 +1659,28 @@ std::vector<PredictionGradient> differentiate_group(
     if (observations.front()->countercurrent)
         return {differentiate_countercurrent(model, *observations.front(), prediction, coordinates, inputs)};
     if (references) references->bind(model);
+    if (addition(observations.front()->kind)) {
+        if (prediction.status != ObservationStatus::Available)
+            return {{{}, prediction.status, prediction.message, {}, prediction.first_numerical_failure, prediction.refusal_convergence}};
+        const bool capped = observations.front()->kind == ObservationKind::SaturationCappedAdditionEnthalpy;
+        if (!prediction.final_solved_request || !prediction.enthalpy_difference || (capped && (!prediction.added_amount || !prediction.endpoint_loading))
+            || (prediction.saturation_loading && (!prediction.saturation || !prediction.saturation->accepted
+                || *prediction.saturation->accepted >= prediction.saturation->candidates.size())))
+            return {{{}, ObservationStatus::ActionUnavailable, "addition endpoint unavailable"}};
+    }
     if (prediction.solved && std::any_of(observations.begin(), observations.end(), [&](const auto* row) {
         return !admits_solved_prediction(model, *row, prediction);
     })) return std::vector<PredictionGradient>(observations.size(), {{}, ObservationStatus::ActionUnavailable, "prediction model or state mismatch"});
     if (electrolyte_observation(observations.front()->kind) || pressure_closed(observations.front()->kind)) {
         std::vector<PredictionGradient> result;
         for (const auto* row : observations) {
+            auto gradient = differentiate(model, *row, prediction);
+            if (gradient.status != ObservationStatus::Available) { result.push_back(std::move(gradient)); continue; }
             if (row->finite_solute_molalities && !inputs.empty()) {
                 PredictionGradient unavailable;
                 unavailable.message = "full solute input actions are not declared";
                 result.push_back(std::move(unavailable)); continue;
             }
-            auto gradient = differentiate(model, *row, prediction);
-            if (gradient.status != ObservationStatus::Available) { result.push_back(std::move(gradient)); continue; }
             const auto outcome = electrolyte_observation(row->kind) && !inputs.empty() ? electrolyte_outcome(model, *row, prediction, true) : nullptr;
             const auto* operands = outcome ? std::get_if<ElectrolyteOperands>(outcome.get()) : nullptr;
             if (electrolyte_observation(row->kind) && !inputs.empty() && !operands) {
@@ -1662,7 +1705,7 @@ std::vector<PredictionGradient> differentiate_group(
                     const bool density = row->kind == ObservationKind::Density;
                     const auto batch = model.pressure_actions(row->temperature, row->pressure, row->composition, row->branch,
                         density ? std::vector<PropertyObservable>{} : std::vector<PropertyObservable>{PropertyObservable::TotalIsobaricHeatCapacity},
-                        {{d.temperature_k, d.pressure_pa, d.feed_amounts_mol, {}}}, prediction.state->molar_density);
+                        {{d.temperature_k, d.pressure_pa, d.feed_amounts_mol, {}}}, row_density(model, *row, prediction));
                     core::retain_first(gradient.first_numerical_failure, batch.diagnostics.first_numerical_failure);
                     if (batch.density_status == PropertyActionStatus::Available && (density || batch.results[0].status == PropertyActionStatus::Available)) {
                         value = density ? batch.density_action[0] : *batch.results[0].action;
@@ -1816,7 +1859,8 @@ std::vector<PredictionGradient> differentiate_group(
             if (references && identity) for (auto& endpoint : references->heat) {
                 if (endpoint.identity != identity) continue;
                 const bool admitted = endpoint.row.kind == item.kind && (item.kind == ObservationKind::FeedEnthalpy
-                    ? same_feed(endpoint.row, item) : same_state(endpoint.row, item) && prediction.solved
+                    ? same_feed(endpoint.row, item) && row_density(model, item, endpoint.center)
+                    : same_state(endpoint.row, item) && admits_solved_prediction(model, item, endpoint.center) && prediction.solved
                         && prediction.solved->has_state()
                         && prediction.solved->declaration == endpoint.center.solved->declaration
                         && core::bitwise_equal(prediction.solved->coordinates, endpoint.center.solved->coordinates));

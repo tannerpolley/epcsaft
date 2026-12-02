@@ -1,6 +1,7 @@
 // R1 F1-F10, #86 affine columns and density actions, and R2 J1 prediction gradients.
 #include "regression_checks_shared.hpp"
 #include "core/trace.hpp"
+#include "regression/bootstrap.hpp"
 
 namespace regression_checks {
 
@@ -670,6 +671,13 @@ void check_coupled_recovery() {
         agree("affine-recovery/decade/"+std::to_string(row),"log10_ratio","decade",
             std::log10(*predict(HelmholtzModel(result.parameters),request.observations[row]).value/request.observations[row].observed),
             0,1e-8,0,"");
+    request.groups.assign(request.observations.size(), 0);
+    const auto bootstrap = bootstrap_fit(request, result, {{1}}, {0.5});
+    CHECK(bootstrap.records.size() == 1 && bootstrap.records.front().selected_start);
+    auto edited = result;
+    edited.physical.back() += 0.02;
+    CHECK(recording_support::refusal([&] { bootstrap_fit(request, edited, {{1}}, {0.5}); })
+        == "fit bootstrap base physical coordinates differ from the fitted chart");
 }
 
 void check_d86() {
@@ -773,7 +781,7 @@ void check_d86() {
     input.state.pressure_pa = 1.0;
     input.state.feed_amounts_mol = {0.0};
     {
-        auto invalid = prediction;
+        auto invalid = predict_validated(input_model, row);
         invalid.state->molar_density = 1.0e-6;
         const auto expected = input_model.pressure_actions(T, P, {1.0}, row.branch, {},
             {{0.0, 1.0, {0.0}, {}}}, invalid.state->molar_density);

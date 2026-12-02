@@ -20,7 +20,6 @@ namespace epcsaft::equilibrium {
 
 struct CompiledSystem::Declaration final {
     std::shared_ptr<const char> model;
-    EquilibriumProblem request;
     std::vector<std::string> species;
     CompiledSystem compiled;
 };
@@ -416,10 +415,7 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
     if (!sign_present(true) || !sign_present(false))
         throw std::invalid_argument("prescribed liquid support must include ions of both signs");
     if (prepared && support != prepared->declared_supports.front()) return compile_problem(model, request);
-    CompiledSystem compiled;
-    compiled.model = &model;
-    compiled.eos_identity = model.identity();
-    compiled.problem = request;
+    CompiledSystem compiled(model, request);
     compiled.phase_calculation = request.phase_calculation;
     compiled.problem.solver_options = request.solver_options.resolved(model.solver_options());
     compiled.declared_supports.resize(2, support);
@@ -502,12 +498,9 @@ static CompiledSystem compile_with_basis(
     validate_intensive_seed(request.temperature, "temperature");
     validate_intensive_seed(request.pressure, "pressure");
     const std::size_t components = model.parameters().component_count();
-    CompiledSystem compiled;
-    compiled.model = &model;
+    CompiledSystem compiled(model, request);
     compiled.reaction_relaxed_split = reaction_relaxed_split;
-    compiled.eos_identity = model.identity();
     compiled.phase_calculation = request.phase_calculation;
-    compiled.problem = request;
     compiled.problem.solver_options = request.solver_options.resolved(model.solver_options());
     compiled.n_feed = resolve_feed(model, request.feed);
     compiled.has_reaction = !request.reactions.empty();
@@ -915,7 +908,7 @@ CompiledSystem compile_problem(const HelmholtzModel& model, const EquilibriumPro
                                const std::vector<std::string>& species) {
     auto compiled = compile_problem(model, request);
     if (!request.discovery) compiled.original = std::make_shared<const CompiledSystem::Declaration>(
-        CompiledSystem::Declaration{model.identity(), request, species, compiled});
+        CompiledSystem::Declaration{model.identity(), species, compiled});
     return compiled;
 }
 
@@ -923,8 +916,8 @@ CompiledSystem refresh_problem(const HelmholtzModel& model, const EquilibriumPro
                                const std::vector<std::string>& species, const CompiledSystem& prepared) {
     const auto& original = prepared.original;
     if (request.discovery || !original || original->model != model.identity() || original->species != species
-        || !same_declaration(original->request, request)) return compile_problem(model, request);
-    if (same_state_values(original->request, request)) return original->compiled;
+        || !same_declaration(*original->compiled.source_request(), request)) return compile_problem(model, request);
+    if (same_state_values(*original->compiled.source_request(), request)) return original->compiled;
     core::Scope scope("refresh_problem");
     return request.prescribed_liquid_composition ? compile_prescribed_liquid(model, request, &original->compiled)
         : compile_with_basis(model, request, nullptr, &original->compiled);

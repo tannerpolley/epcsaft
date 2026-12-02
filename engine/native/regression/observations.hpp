@@ -203,7 +203,10 @@ struct ReferenceCache : std::vector<std::pair<Observation, InfiniteDilutionRefer
     std::vector<ReactionCoordinate> reaction_columns;
 
     void bind(const HelmholtzModel& model) {
-        if (!model_) model_ = model.identity();
+        if (!model_) {
+            if (!empty() || !pressures.empty() || !heat.empty()) throw std::invalid_argument("unbound observation reference cache has entries");
+            model_ = model.identity();
+        }
         if (model_ != model.identity()) throw std::invalid_argument("observation reference cache model mismatch");
     }
 

@@ -805,6 +805,7 @@ struct EPC_EXCEPTION IonicReferenceBackground final : std::invalid_argument {
 };
 
 struct InfiniteDilutionReference final {
+    bool matches(const HelmholtzModel&, double, double, const std::vector<double>&) const;
     policy::SolverOptions solver_options;
     std::shared_ptr<const char> model;
     double temperature = 0.0, pressure = 0.0;

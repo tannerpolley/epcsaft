@@ -50,7 +50,6 @@ void check_d86();
 void check_j1();
 void check_j2();
 void check_minimax_consistency();
-void check_d7_minimax();
 void check_reaction_derivatives();
 void check_reaction_recovery();
 void check_reaction_rejections();
@@ -128,7 +127,6 @@ int main(int argc, char** argv) {
         {{"native.regression.r2-j1", "R2-J1"}, check_j1, "R2"},
         {{"native.regression.r2-j2", "R2-J2"}, check_j2, "R2"},
         {{"native.regression.r2-minimax-consistency", "minimax-consistency"}, check_minimax_consistency, "R2"},
-        {{"native.regression.r2-d7-minimax-analytic", "R2-D7"}, check_d7_minimax, "R2"},
         {{"native.regression.reaction-derivatives", "reaction-derivatives"}, check_reaction_derivatives, "R2"},
         {{"native.regression.reaction-recovery", "reaction-recovery"}, check_reaction_recovery, "R2"},
         {{"native.regression.reaction-enthalpy-shift", "reaction-enthalpy-shift"}, check_reaction_enthalpy_shift, "R2"},

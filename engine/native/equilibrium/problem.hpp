@@ -497,6 +497,12 @@ struct SpinodalSearch final {
 struct SpinodalKey;
 
 struct CompiledSystem final {
+    CompiledSystem() = default;
+    CompiledSystem(const HelmholtzModel& producer, const EquilibriumProblem& request)
+        : model(&producer), eos_identity(producer.identity()), problem(request),
+          source_request_(std::make_shared<const EquilibriumProblem>(request)) {}
+    const auto& source_request() const { return source_request_; }
+
     // Internal split context; ordinary declarations retain the inventory-limited optimizer box.
     bool reaction_relaxed_split = false;
     PhaseCalculation phase_calculation = PhaseCalculation::Unknown;
@@ -685,6 +691,7 @@ struct CompiledSystem final {
     const std::optional<SpinodalSearch>& spinodal_diagnostics() const noexcept { return spinodal_diagnostics_; }
 
 private:
+    std::shared_ptr<const EquilibriumProblem> source_request_;
     friend SpinodalKey;
     mutable core::Retained<SpinodalKey, SpinodalSearch> spinodal_selection_;
     mutable std::optional<SpinodalSearch> spinodal_diagnostics_;

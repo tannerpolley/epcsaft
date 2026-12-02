@@ -370,9 +370,7 @@ void boundary_refusals() {
             // The rank probe can already refuse these stress models. Supply the one-phase chart
             // geometry so the test can isolate projection and action at the declared sample.
             const auto& layout = *foreign.compiled;
-            auto& compiled = snapshot.compiled.emplace();
-            compiled.model = &producer;
-            compiled.eos_identity = producer.identity();
+            auto& compiled = snapshot.compiled.emplace(producer, problem);
             compiled.problem = layout.problem;
             compiled.n_feed = layout.n_feed;
             compiled.feed_total = layout.feed_total;
@@ -394,7 +392,7 @@ void boundary_refusals() {
             state.coordinates[*compiled.shape[0].amount] = 1.0;
             state.coordinates[compiled.shape[0].volume] = std::log(state.packing_fractions[0]);
             snapshot.solved = std::move(state);
-            snapshot.solved_request = std::make_shared<const EquilibriumProblem>(problem);
+            snapshot.solved_request = compiled.source_request();
             return snapshot;
         };
         auto stressed_point = fixed_point(model);

@@ -1026,13 +1026,11 @@ InfiniteDilutionReference infinite_dilution_reference(
     return result;
 }
 
-static void validate_electrolyte_reference(const HelmholtzModel& model, double temperature, double pressure,
-    const std::vector<double>& solvent, const InfiniteDilutionReference& ref) {
-    const auto closed = [&](const State& s) { return s.closed_at(model.identity(), temperature, pressure, solvent); };
-    if (ref.model != model.identity() || !core::bitwise_equal(ref.temperature, temperature) || !core::bitwise_equal(ref.pressure, pressure)
-        || !core::bitwise_equal(ref.solvent_fractions, solvent) || !(ref.solver_options == model.solver_options())
-        || !ref.solvent_state || !closed(*ref.solvent_state) || (ref.pure_solvent_state && !closed(*ref.pure_solvent_state)))
-        throw std::invalid_argument("electrolyte reference model, temperature, pressure or solvent mismatch");
+bool InfiniteDilutionReference::matches(const HelmholtzModel& producer, double t, double p, const std::vector<double>& solvent) const {
+    const auto closed = [&](const State& state) { return state.closed_at(producer.identity(), t, p, solvent); };
+    return model == producer.identity() && core::bitwise_equal(temperature, t) && core::bitwise_equal(pressure, p)
+        && core::bitwise_equal(solvent_fractions, solvent) && solver_options == producer.solver_options()
+        && solvent_state && closed(*solvent_state) && (!pure_solvent_state || closed(*pure_solvent_state));
 }
 
 ElectrolyteActivity electrolyte_activity(
@@ -1059,7 +1057,8 @@ ElectrolyteActivity electrolyte_activity(
         stoichiometry,
         molality, finite_solute_molalities, &solute_ratio
     );
-    validate_electrolyte_reference(model, temperature, pressure, solvent_fractions, reference);
+    if (!reference.matches(model, temperature, pressure, solvent_fractions))
+        throw std::invalid_argument("electrolyte reference model, temperature, pressure or solvent mismatch");
     ElectrolyteActivity result;
     result.solver_options = model.solver_options();
     result.reference_solvent_fractions = reference.solvent_fractions;
@@ -1118,7 +1117,8 @@ ElectrolyteInputAction electrolyte_input_action(const HelmholtzModel& model, dou
     double molality, const InfiniteDilutionReference& reference, const ElectrolyteActivity& activity,
     const ElectrolyteInputDirection& direction) {
     ElectrolyteInputAction result;
-    validate_electrolyte_reference(model, temperature, pressure, solvent, reference);
+    if (!reference.matches(model, temperature, pressure, solvent))
+        throw std::invalid_argument("electrolyte reference model, temperature, pressure or solvent mismatch");
     if (!(activity.solver_options == model.solver_options()))
         throw std::invalid_argument("electrolyte input solver options do not match the model");
     result.solver_options = model.solver_options();

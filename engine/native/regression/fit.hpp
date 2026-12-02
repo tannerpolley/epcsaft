@@ -297,7 +297,7 @@ FitAcceptance finish_checks(FitResult& result, const FitRequest& request, const 
 void label(FitResult& result, const FitOutcome& outcome);
 EPC_API void reduce_stability_acceptance(FitOutcome& outcome, const Prediction& prediction);
 using ObservationFunction = std::function<bool(const std::vector<double>&, bool, ObservationEvaluation&)>;
-EPC_API FitResult solve_minimax(const FitRequest& request, const std::vector<double>& start,
+FitResult solve_minimax(const FitRequest& request, const std::vector<double>& start,
     const std::vector<CheckResult>& frozen, const ObservationFunction& evaluate);
 EPC_API FitResult fit_minimax(const FitRequest& request, const std::optional<std::vector<double>>& point = {});
 void validate_fit_request(const FitRequest& request, bool optimizing = true);

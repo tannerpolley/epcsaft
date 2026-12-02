@@ -375,7 +375,7 @@ regression_association_site_checks = executable(
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
 
 # Tests of the file-local association and stability reuse paths.
-foreach native_check : ['association_refinement', 'stability_trial', 'reuse']
+foreach native_check : ['association_refinement', 'stability_trial', 'reuse', 'minimax', 'regression_reuse']
   executable_test = executable(
     native_check + '_checks',
     'tests/native/' + native_check + '_checks.cpp',
@@ -385,7 +385,11 @@ foreach native_check : ['association_refinement', 'stability_trial', 'reuse']
     link_with: epcsaft_private,
     build_by_default: false,
   )
-  if native_check == 'reuse'
+  if native_check == 'minimax'
+    test('regression/Automatic_fast/r2-d7-minimax-analytic', executable_test)
+  elif native_check == 'regression_reuse'
+    test('regression/Automatic_fast/retained-observation-origins', executable_test)
+  elif native_check == 'reuse'
     test('properties/Automatic_fast/retained-state-origins', executable_test)
   elif native_check == 'association_refinement'
     test('properties/association-refinement', executable_test)
