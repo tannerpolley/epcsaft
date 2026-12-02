@@ -285,6 +285,18 @@ def test_unstable_ethane_anchor_continues_to_the_requested_side_only() -> None:
     assert liquid.molar_density == pytest.approx(6402.809, rel=0, abs=0.0005)
 
 
+def test_pressure_action_difference_names_the_cause_of_a_refused_neighbor() -> None:
+    # The lower-pressure neighbor of this ethane liquid lies across the loop.
+    checks = Pure(parameters((ETHANE,))).pressure_action_difference(
+        308.955, 5163013.696154725, phase="liquid", observables=[_core.PropertyObservable.ResidualEnthalpy],
+        direction=_core.PressureActionDirection(0.0, 1.0, [0.0]), step=0.1374964, tau=1e-8, kappa=10.0,
+    )
+    assert checks
+    for check in checks:
+        assert check.status == "neighbor_unavailable"
+        assert "unstable witness" in check.cause
+
+
 def test_expanded_scan_does_not_admit_charged_trial_between_loops() -> None:
     species = ((16.0, 3.5, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
     diameters = [(name, (i,), value, "angstrom") for i, diameter, born in ((1, 2.484416, 3.445), (2, 2.42528, 4.1))
