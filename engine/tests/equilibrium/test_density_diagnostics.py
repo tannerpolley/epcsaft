@@ -115,7 +115,7 @@ def test_exact_scan_node_and_adjacent_pressure_bracket_share_one_crossing() -> N
             solve_equilibrium(model, reference(203636313.10222325, label))
 
 
-def test_cold_density_closes_in_a_neighbouring_floating_point_bracket() -> None:
+def test_density_closes_in_a_neighbouring_floating_point_bracket() -> None:
     model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
     for pressure, density in ((243.5e6, 1336.179), (247e6, 1337.546)):
         for phase in ("vapor", "liquid"):
@@ -128,6 +128,13 @@ def test_cold_density_closes_in_a_neighbouring_floating_point_bracket() -> None:
             lower = model.state(150.0, rho=state.molar_density - 1e-7)
             upper = model.state(150.0, rho=state.molar_density + 1e-7)
             assert lower.pressure < pressure < upper.pressure
+            action = model.pressure_actions(
+                150.0, pressure, phase=phase, anchor=state, observables=[],
+                directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])],
+            )
+            assert action.density_status == _core.PropertyActionStatus.Available
+            assert action.molar_density == pytest.approx(density, abs=0.0005)
+            assert action.density_action == pytest.approx([1.0 / state.pressure_density_derivative], rel=1e-6)
 
 
 def test_cold_density_closes_a_signed_adjacent_bracket_at_roundoff() -> None:

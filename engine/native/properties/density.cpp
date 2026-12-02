@@ -1464,17 +1464,30 @@ DensityRoot anchor(
         if (anchor_record.residual <= anchor_record.criterion->value || derivative == 0 || !std::isfinite(derivative))
             density_conditioning(anchor_record, density, derivative, anchor_record.residual <= anchor_record.criterion->value);
         if (anchor_record.rank) core::retain_rank(model.rank_records, *anchor_record.rank);
-        if (model.partition || (anchor_record.residual <= anchor_record.criterion->value
-            && point.slope > 0.0)) {
+        const auto& samples = iso.samples();
+        auto bracket = samples.end();
+        // A repeated Newton candidate can cycle through several representable densities.
+        if (current && anchor_record.residual > anchor_record.criterion->value
+            && (iteration + 1 == maximum || std::any_of(samples.begin(), samples.end(),
+                [&](const Sample& s) { return s.density == candidate; }))) {
+            bracket = std::adjacent_find(samples.begin(), samples.end(), [](const Sample& a, const Sample& b) {
+                return a.point.residual < 0.0 && b.point.residual > 0.0 && a.point.slope > 0.0 && b.point.slope > 0.0;
+            });
+        }
+        const bool bracketed = bracket != samples.end();
+        if (model.partition || bracketed || (anchor_record.residual <= anchor_record.criterion->value && point.slope > 0.0)) {
             // A positive edge slope certifies the local window only under the single slope minimum.
             // Every unproved case uses the inherited local scan, without restarting Newton.
             const auto certificate = [&]() -> std::optional<DensityRoot> {
                 if (model.partition || !current || !std::isfinite(derivative) || derivative == 0.0) return std::nullopt;
                 try {
-                    const Sample edge = sample(current->point.curvature > 0.0 ? local_lower : local_upper);
-                    if ((edge.point.curvature > 0.0) != (current->point.curvature > 0.0) || !(edge.point.slope > 0.0)) return std::nullopt;
-                    Sample low = *current, high = *current;
-                    if (point.residual != 0.0) {
+                    Sample low = bracketed ? *bracket : *current;
+                    Sample high = bracketed ? *std::next(bracket) : *current;
+                    const bool convex = low.point.curvature > 0.0;
+                    const Sample edge = sample(convex ? local_lower : local_upper);
+                    if ((high.point.curvature > 0.0) != convex || (edge.point.curvature > 0.0) != convex
+                        || !(edge.point.slope > 0.0)) return std::nullopt;
+                    if (!bracketed && point.residual != 0.0) {
                         const double past = point.residual < 0.0 ? 1.0 : -1.0;
                         const double endpoint = candidate + past * 0.25 * anchor_record.criterion->value / std::abs(derivative);
                         if (!(endpoint >= local_lower && endpoint <= local_upper)) return std::nullopt;

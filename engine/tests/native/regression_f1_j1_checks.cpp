@@ -807,6 +807,57 @@ void check_d86() {
         CHECK(agree("d86/electrolyte-measured-pressure-action", "activity derivative", "1/Pa",
             gradient.value[0], expected.value[0], 0.0, FIRST_ORDER,
             fields({field("T_K", gamma.temperature), field("P_Pa", gamma.pressure), field("molality", gamma.molality)})));
+
+        // A stricter association criterion blocks both parameter closure attempts on this state.
+        const auto x = formula_composition(gamma.composition, electrolyte.parameters(), gamma.ion_indices,
+            gamma.stoichiometry, gamma.molality);
+        const auto brine_density = density(gamma.temperature, gamma.pressure, x, gamma.branch);
+        const auto brine_center = predict_validated(control, brine_density);
+        CHECK(brine_center.status == ObservationStatus::Available && brine_center.state && brine_center.value);
+        policy::SolverOptions site_options;
+        site_options.set(policy::association, 1e-18);
+        const HelmholtzModel brine_parameter_model(electrolyte.parameters(), {active.front()}, {}, site_options);
+        auto brine_direction = directions.front();
+        brine_direction.composition = {0.0, 0.0, 0.0};
+        const auto anchored_parameter = brine_parameter_model.pressure_actions(gamma.temperature, gamma.pressure, x,
+            gamma.branch, {}, {brine_direction}, brine_center.state->molar_density);
+        const auto cold_parameter = brine_parameter_model.pressure_actions(gamma.temperature, gamma.pressure, x,
+            gamma.branch, {}, {brine_direction});
+        CHECK(anchored_parameter.density_status == PropertyActionStatus::DensityUnavailable
+            && anchored_parameter.diagnostics.first_numerical_failure && !anchored_parameter.density_structure_refused
+            && cold_parameter.density_status == PropertyActionStatus::DensityUnavailable && cold_parameter.density_convergence);
+        const auto parameter_record = core::describe(*cold_parameter.density_convergence);
+        const auto blocked_parameter = differentiate(brine_parameter_model, brine_density, brine_center);
+        CHECK(truth("d86/parameter-refusal-record",
+            cold_parameter.density_convergence->stop == core::Stop::converged_to_floor
+            && blocked_parameter.status == ObservationStatus::ActionUnavailable && blocked_parameter.value.empty()
+            && blocked_parameter.refusal_convergence && core::describe(*blocked_parameter.refusal_convergence) == parameter_record
+            && blocked_parameter.refusal_convergence->evaluations == cold_parameter.density_convergence->evaluations
+            && blocked_parameter.first_numerical_failure && core::describe(*blocked_parameter.first_numerical_failure)
+                == core::describe(*anchored_parameter.diagnostics.first_numerical_failure),
+            fields({field("closure_record", parameter_record)})));
+
+        // This pressure closes the activity prediction, while the measured-input action stalls at the floor.
+        policy::SolverOptions input_options;
+        input_options.set(policy::density, 1e-15);
+        const HelmholtzModel strict_electrolyte(electrolyte.parameters(), {}, {}, input_options);
+        gamma.pressure = 199999.99;
+        const auto strict_center = predict(strict_electrolyte, gamma);
+        CHECK(strict_center.status == ObservationStatus::Available && strict_center.activity && strict_center.value);
+        const auto anchored_input = strict_electrolyte.pressure_actions(gamma.temperature, gamma.pressure, x, gamma.branch,
+            {PropertyObservable::LogFugacityCoefficient}, {{0.0, 1.0, {0.0, 0.0, 0.0}, {}}}, strict_center.activity->state.molar_density);
+        CHECK(anchored_input.density_status == PropertyActionStatus::DensityUnavailable && anchored_input.density_convergence
+            && anchored_input.density_convergence->stop == core::Stop::converged_to_floor
+            && anchored_input.diagnostics.first_numerical_failure);
+        const auto input_record = core::describe(*anchored_input.density_convergence);
+        const auto blocked_input = differentiate_group(strict_electrolyte, {&gamma}, strict_center, {}, {input}).front();
+        CHECK(truth("d86/electrolyte-measured-input-refusal-record",
+            blocked_input.status == ObservationStatus::ActionUnavailable && blocked_input.value.empty()
+            && blocked_input.refusal_convergence && core::describe(*blocked_input.refusal_convergence) == input_record
+            && blocked_input.refusal_convergence->evaluations == anchored_input.density_convergence->evaluations
+            && blocked_input.first_numerical_failure && core::describe(*blocked_input.first_numerical_failure)
+                == core::describe(*anchored_input.diagnostics.first_numerical_failure),
+            fields({field("closure_record", input_record)})));
     }
     const auto message = recording_support::refusal([&] { (void)model.density_actions(T, 1000.0, {1.0}, {}, {{0.0, 0.0, {0.0}, {}}}); });
     truth("d86/density_chart_rejected",
