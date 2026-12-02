@@ -789,6 +789,11 @@ def test_delivered_review_edge_cases(tmp_path: Path) -> None:
     (tmp_path / "stricter-propane/1/parameters/parameters.json").write_text(json.dumps(stricter_propane))
     assert [(r[0], r[1], r[3]) for r in outside(Parameters.from_packets(tmp_path, [("stricter-propane/1", ["propane"])]), 510.0)] == [
         ("stricter-propane/1", "propane-fit-range", 500.0)]
+    unknown_propane: dict[str, Any] = dict(deepcopy(saved_propane))
+    unknown_propane["domains"] = [{"domain_id": "propane-fit-range", "kind": "unknown"}]
+    (tmp_path / "unknown-propane/1/parameters").mkdir(parents=True)
+    (tmp_path / "unknown-propane/1/parameters/parameters.json").write_text(json.dumps(unknown_propane))
+    assert not outside(Parameters.from_packets(tmp_path, [("unknown-propane/1", ["propane"])]), 525.0)
 
     # 2. Unused reference_pressure on permittivity: none does not activate a bound or block merging; stamped/default solvent-volume-weighting merges cleanly.
     prop = deepcopy(packet("gross-2001-propane/4"))

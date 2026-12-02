@@ -319,7 +319,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
             into[key] += [r for r in items.get(key, ()) if _named(r) <= chosen]
         manifest = Path(root) / packet / "packet.toml"
         domains = _manifest_domains(tomllib.loads(manifest.read_text())["domains"] if manifest.is_file() else (), document.get("domains", []))
-        own_ids = {d["domain_id"] for d in domains}
+        own_ids = {d["domain_id"] for d in (*domains, *document.get("domains", ()))}
         cited = {source["domain_id"] for source in _sources(document)} if domains else set()
         documents.append((packet, document, own_ids))
         merged["materialization"].append({"packet": packet, "components": list(names),
