@@ -728,6 +728,41 @@ void check_trial_refinement() {
     CHECK(result.success);
 }
 
+// #347: a vapor trial stationary except for a trace species three limited log steps and 2 more below its root. The fourth
+// correction meets the raw criterion, and its composition curvature, of order x_trace, raises the classified maximum above
+// the rounding level of the start. That rise is inside the row criterion, so the polish returns the stationary point.
+void check_trial_polish_raw_criterion() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const HelmholtzModel model(properties_support::neutral_ternary());
+    const double temperature = 298.15, pressure = 1e5, trace = 2e-11;
+    const double distance = 3.0 * policy::EQUILIBRIUM_TRIAL_LOG_STEP.value + 2.0, low = trace * std::exp(-distance);
+    const std::vector<double> seed{0.5, 0.5 - low, low};
+    auto phase = equilibrium_support::phase("V", PhaseKind::Vapor); phase.support = {0, 1, 2};
+    const auto root = solve_density(model, temperature, pressure, seed, DensityBranch::Vapor, std::nullopt);
+    const auto derivative = model.evaluate(temperature, 1.0 / root.molar_density, seed, DerivativeOrder::IsothermalPhaseHessian);
+    std::vector<double> shift(3);
+    for (std::size_t i = 0; i < 3; ++i) shift[i] = -std::log(seed[i] * root.molar_density) - derivative.gradient[2 + i];
+    shift[2] -= distance;
+    std::vector<std::vector<double>> transform;
+    auto trial = compile_stability_trial(model, temperature, pressure, phase, seed, shift, transform);
+    trial.inventory_upper_bounds[2] = low;  // keeps the start inside the optimizer box
+    auto point = trial.generic_point();
+    for (std::size_t i = 0; i < 3; ++i) point[i] = std::log(seed[i]);
+    point[3] = 1.0; point[4] = std::log(model.packing_fraction_coefficient(temperature, seed) * root.molar_density);
+    std::fill(point.begin() + trial.primal_size, point.end(), 0.0);
+    const double criterion = trial.problem.solver_options.value(policy::row), classified = trial.classified_residual_norm(point);
+    CHECK(classified < 0.1 * trace && maximum_abs(trial.evaluate(point).values) > 1.0);
+    core::Scope scope("trial-polish-raw-criterion");
+    const DriverLimits polish_only{0, std::chrono::steady_clock::time_point::max()};  // zero optimizer iterations
+    const auto result = run_driver(trial, point, structural_result(trial, scope), scope, nullptr, &polish_only, Attempt::Cold, {}, false, true);
+    tpd_compare("trial-polish-raw-criterion/stationarity", maximum_abs(result.residuals), 0.0, criterion,
+        recording_support::fields({recording_support::field("start_classified", classified),
+            recording_support::field("returned_classified", result.convergence.residual),
+            recording_support::field("residuals", result.residuals), recording_support::field("cause", result.message)}));
+    CHECK(result.success && result.convergence.residual > classified && result.convergence.residual <= criterion);
+}
+
 void check_phase_removal_inventory() {
     using namespace epcsaft::equilibrium;
     // Gross/Sadowski Table 2 and k_ij=0, gross-2001-methane-ethane/3 packet.
