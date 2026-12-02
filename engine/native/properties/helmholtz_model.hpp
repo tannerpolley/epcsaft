@@ -896,11 +896,6 @@ inline DensityBranch density_side(const DensityRoot& root) {
     return density_side(root.branch, root.molar_density, root.negative_slope_density);
 }
 // ALG-DENSITY: strict references use the outer negative-slope witness for the requested side.
-template <class Root>
-std::optional<double> density_side_witness(const Root& root, DensityBranch requested) {
-    const auto witness = requested == DensityBranch::Liquid ? root.last_negative_slope_density : root.first_negative_slope_density;
-    return witness ? witness : root.negative_slope_density;
-}
 std::optional<std::string> density_reference_refusal(const State& state, DensityBranch requested);
 inline std::optional<std::string> liquid_reference_refusal(const State& state) {
     return density_reference_refusal(state, DensityBranch::Liquid);
