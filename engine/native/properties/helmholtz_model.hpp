@@ -827,7 +827,7 @@ struct ElectrolyteInputAction final {
     PropertyActionStatus status = PropertyActionStatus::Nonfinite;
     std::string message;
 };
-EPC_API ElectrolyteInputAction electrolyte_input_action(const HelmholtzModel&, double temperature, double pressure,
+ElectrolyteInputAction electrolyte_input_action(const HelmholtzModel&, double temperature, double pressure,
     const std::vector<double>& solvent, const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry,
     double molality, const InfiniteDilutionReference&, const ElectrolyteActivity&,
     const ElectrolyteInputDirection&);

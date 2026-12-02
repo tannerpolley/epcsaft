@@ -837,25 +837,47 @@ void check_d86() {
                 == core::describe(*anchored_parameter.diagnostics.first_numerical_failure),
             fields({field("closure_record", parameter_record)})));
 
-        // A positive anchor below the search domain gives a deterministic measured-input refusal.
-        auto invalid_center = center;
-        CHECK(invalid_center.activity && invalid_center.reference);
-        invalid_center.activity->state.molar_density = 1e-10;
-        const auto anchored_input = electrolyte.pressure_actions(gamma.temperature, gamma.pressure, x, gamma.branch,
-            {PropertyObservable::LogFugacityCoefficient}, {{0.0, 1.0, {0.0, 0.0, 0.0}, {}}}, invalid_center.activity->state.molar_density);
-        CHECK(anchored_input.density_status == PropertyActionStatus::DensityUnavailable && anchored_input.density_convergence
-            && anchored_input.density_convergence->stop == core::Stop::left_domain
-            && anchored_input.diagnostics.first_numerical_failure);
-        const auto input_record = core::describe(*anchored_input.density_convergence);
-        const auto blocked_input = electrolyte_input_action(electrolyte, gamma.temperature, gamma.pressure, gamma.composition,
-            gamma.ion_indices, gamma.stoichiometry, gamma.molality, *invalid_center.reference, *invalid_center.activity, {0.0, 1.0, 0.0});
+    }
+    {
+        // The central activity is available, but its anchor window contains two stable roots.
+        auto parameters = properties_support::parameters(3);
+        parameters.segment_count = {1.6069, 1.0, 1.0};
+        parameters.sigma_constant = {3.5206, 2.8232, 2.756};
+        parameters.dispersion_energy_over_k = {191.42, 230.0, 170.0};
+        parameters.molar_mass_kg_per_mol = {0.03007, 0.02298977, 0.0354527};
+        parameters.charge_number = {0, 1, -1};
+        parameters.packing_diameter_angstrom = parameters.debye_huckel_diameter_angstrom = {0.0, 2.484416, 2.42528};
+        parameters.born_diameter_angstrom = {0.0, 3.445, 4.1};
+        parameters.solvation_factor = {1.5, 1.0, 1.0};
+        parameters.relative_permittivity = {78.09, 0.0, 0.0};
+        parameters.ion_suppression_coefficient = {0.0, 7.01, 7.01};
+        parameters.electrolyte_form = ElectrolyteForm::DebyeHuckelBorn;
+        parameters.ionic_dispersion = IonicDispersion::ExcludeSameSign;
+        parameters.permittivity_form = PermittivityForm::IonSuppression;
+        parameters.ionic_region_relative_permittivity = 8.0;
+        const HelmholtzModel electrolyte(std::move(parameters));
+
+        auto gamma = density(308.955, 5163013.68, {1.0, 0.0, 0.0}, DensityBranch::Liquid);
+        gamma.kind = ObservationKind::MeanIonicActivityCoefficient;
+        gamma.molality = 1e-9; gamma.ion_indices = {1, 2}; gamma.stoichiometry = {1, 1};
+        const auto center = predict(electrolyte, gamma);
+        CHECK(center.status == ObservationStatus::Available && center.activity && center.value);
+        const auto x = formula_composition(gamma.composition, electrolyte.parameters(), gamma.ion_indices,
+            gamma.stoichiometry, gamma.molality);
+        const auto closure = electrolyte.pressure_actions(gamma.temperature, gamma.pressure, x, gamma.branch,
+            {PropertyObservable::LogFugacityCoefficient}, {{0.0, 1.0, {0.0, 0.0, 0.0}, {}}}, center.activity->state.molar_density);
+        CHECK(closure.density_status == PropertyActionStatus::DensityUnavailable && closure.density_convergence
+            && closure.density_convergence->stop == core::Stop::infeasible && closure.diagnostics.first_numerical_failure);
+        const auto gradient = differentiate_group(electrolyte, {&gamma}, center, {}, {input}).front();
+        const auto refusal = core::describe(*closure.density_convergence);
+        const auto first_failure = core::describe(*closure.diagnostics.first_numerical_failure);
         CHECK(truth("d86/electrolyte-measured-input-refusal-record",
-            blocked_input.status == PropertyActionStatus::DensityUnavailable
-            && blocked_input.refusal_convergence && core::describe(*blocked_input.refusal_convergence) == input_record
-            && blocked_input.refusal_convergence->evaluations == anchored_input.density_convergence->evaluations
-            && blocked_input.first_numerical_failure && core::describe(*blocked_input.first_numerical_failure)
-                == core::describe(*anchored_input.diagnostics.first_numerical_failure),
-            fields({field("closure_record", input_record)})));
+            gradient.status == ObservationStatus::ActionUnavailable && gradient.value.empty()
+            && gradient.refusal_convergence && core::describe(*gradient.refusal_convergence) == refusal
+            && gradient.refusal_convergence->evaluations == closure.density_convergence->evaluations
+            && gradient.first_numerical_failure && core::describe(*gradient.first_numerical_failure) == first_failure,
+            fields({field("refusal", gradient.refusal_convergence ? core::describe(*gradient.refusal_convergence) : "absent"),
+                field("first_failure", gradient.first_numerical_failure ? core::describe(*gradient.first_numerical_failure) : "absent")})));
     }
     const auto message = recording_support::refusal([&] { (void)model.density_actions(T, 1000.0, {1.0}, {}, {{0.0, 0.0, {0.0}, {}}}); });
     truth("d86/density_chart_rejected",
