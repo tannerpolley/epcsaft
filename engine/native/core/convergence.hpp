@@ -89,7 +89,8 @@ inline Stop classify(
     std::optional<double> floor,
     std::optional<double> contraction,
     bool budget_hit,
-    std::optional<double> amplification = std::nullopt
+    std::optional<double> amplification = std::nullopt,
+    bool resolved_bracket = false
 ) noexcept {
     if (!std::isfinite(residual) ||
         (floor.has_value() && !std::isfinite(*floor)) ||
@@ -97,7 +98,7 @@ inline Stop classify(
         (amplification.has_value() && !std::isfinite(*amplification))) {
         return Stop::nonfinite;
     }
-    if (residual <= criterion.value) return Stop::converged;
+    if (resolved_bracket || residual <= criterion.value) return Stop::converged;
     if (floor.has_value() && residual <= policy::FLOOR_MARGIN.value * *floor) {
         return Stop::converged_to_floor;
     }

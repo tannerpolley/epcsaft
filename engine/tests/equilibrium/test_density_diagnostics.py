@@ -1,10 +1,206 @@
 """ALG-DENSITY: finite crossings, slope zeros and dilute ethane limits."""
 import math
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, Pure, _core
-from epcsaft.equilibrium import Amounts, Free, Phase, Pinned, Problem, solve_equilibrium
+import pytest
+
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, ParameterError, Pure, _core, equilibrium
+from epcsaft.equilibrium import (
+    Amounts,
+    Free,
+    NeutralReference,
+    Phase,
+    Pinned,
+    Problem,
+    Reaction,
+    ReactionLogPolynomial,
+    ReactionReference,
+    ReferenceSourceBasis,
+    SpeciesReference,
+    solve_equilibrium,
+)
 
 from tests.native_inputs import ETHANE, parameters
+
+
+def test_density_crossings_near_close_packing() -> None:
+    model = Pure(parameters(((16.0, 8.0, 3.8, 200.0),)))
+    T, P = 130.0, 59104285.11875906
+    # #408: a descending crossing at 5345.210 mol/m³ separates the two increasing crossings.
+    for phase, density in (("liquid", 5355.899650), ("vapor", 3903.763511)):
+        state = model.state(T, P=P, phase=phase)
+        assert abs(state.molar_density - density) <= 0.0005
+        assert state.stable_root_count == 2
+        assert state.pressure_density_derivative > 0
+        convergence = state.density_convergence
+        assert convergence is not None and convergence.criterion is not None
+        assert convergence.residual <= convergence.criterion.value
+
+
+def test_cold_liquid_survives_a_separate_marginal_fold() -> None:
+    model = Pure(parameters(((142.0, 4.6627, 3.8384, 243.87),)))
+    state = model.state(157.0, P=496087561.1180396, phase="liquid")
+    assert state.molar_density == pytest.approx(8737.549, abs=0.0005)
+    assert state.pressure_density_derivative > 77000.0
+
+
+def test_cold_density_resolves_two_crossings_outside_fold_tolerance() -> None:
+    model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
+    T, P = 150.0, 198915522.25954986
+    for phase, density in (("vapor", 1107.211), ("liquid", 1291.620303)):
+        state = model.state(T, P=P, phase=phase)
+        assert state.molar_density == pytest.approx(density, abs=0.0005)
+        assert state.stable_root_count == 2
+        assert state.pressure_density_derivative > 0.0
+    with pytest.raises(_core.EosError, match="ambiguous"):
+        model.state(T, P=P)
+
+
+@pytest.mark.parametrize("phase", [None, "vapor", "liquid"])
+def test_cold_density_excludes_a_marginal_maximum(phase: str | None) -> None:
+    model = Pure(parameters(((16.0, 64.0, 3.8, 200.0),)))
+    with pytest.raises(_core.EosError, match=r"stable=0|count 0"):
+        model.state(150.0, P=197192485.5527284, phase=phase)
+
+
+def test_cold_ethane_liquid_continues_through_the_vapor_fold() -> None:
+    model = Pure(parameters((ETHANE,)))
+    T, P = 308.8, 5148253.288545
+    for offset, density, count in ((-0.01, 6910.920161, 2), (0.0, 6910.921034, 1), (0.01, 6910.921906, 1)):
+        liquid = model.state(T, P=P + offset, phase="liquid")
+        assert liquid.molar_density == pytest.approx(density, abs=0.0005)
+        assert liquid.stable_root_count == count
+    vapor = model.state(T, P=P - 0.01, phase="vapor")
+    assert vapor.molar_density == pytest.approx(6133.955196, abs=0.0005)
+    fallback = model.state(T, P=P, phase="vapor")
+    assert fallback.molar_density == pytest.approx(6910.921034, abs=0.0005)
+    assert fallback.returned_density_branch == _core.DensityBranch.Liquid
+
+
+def test_cold_density_can_close_at_either_bracket_endpoint() -> None:
+    model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
+    for phase in ("vapor", "liquid"):
+        state = model.state(150.0, P=232472345.87134045, phase=phase)
+        assert abs(state.molar_density - 1331.3319494963323) <= 0.0005
+        assert state.stable_root_count == 1
+        assert state.pressure_density_derivative > 0
+        convergence = state.density_convergence
+        assert convergence is not None and convergence.criterion is not None
+        assert convergence.residual <= convergence.criterion.value
+
+
+def test_exact_scan_node_and_adjacent_pressure_bracket_share_one_crossing() -> None:
+    component = (16.0, 8.0, 3.8, 200.0)
+    pure = Pure(parameters((component,)))
+    T, P = 130.0, 88620473.28910618
+    for phase in (None, "vapor", "liquid"):
+        state = pure.state(T, P=P, phase=phase)
+        assert state.stable_root_count == 1
+        assert state.molar_density == pytest.approx(4000.311, abs=0.0005)
+
+    model = Mixture(parameters((ETHANE, component), [("k_ij", (0, 1), 0.0)]))
+
+    def reference(pressure: float, label: SpeciesReference) -> Problem:
+        return Problem(T=T, P=pressure, feed=Amounts({"s0": 2.0, "s1": 0.2}), phases=[Phase("L", kind="liquid")],
+            neutral_reference=NeutralReference(solvent="s0", solute_molality_ratios={"s1": 1.0},
+                standard_molality_mol_per_kg=1.0, species_reference={"s1": label}),
+            reactions=[Reaction({"s0": -2.0, "s1": 1.0},
+                correlation=ReactionLogPolynomial(0.0, 0.0, 0.0, 0.0, T, 120.0, 150.0, "reference-probe"),
+                reference=ReactionReference(ReferenceSourceBasis.RawMoleFractionInfiniteDilution))])
+
+    with pytest.raises(ParameterError, match="pure reference species 1: vapor branch not"):
+        solve_equilibrium(model, reference(P, SpeciesReference.PureGas))
+    # The higher pressure places the sole root between two loops.
+    for label in (SpeciesReference.PureGas, SpeciesReference.PureLiquid):
+        with pytest.raises(ParameterError, match="pure reference species 1: (vapor|liquid) branch not"):
+            solve_equilibrium(model, reference(203636313.10222325, label))
+
+
+def test_density_closes_in_a_neighbouring_floating_point_bracket() -> None:
+    model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
+    for pressure, density in ((243.5e6, 1336.179), (247e6, 1337.546)):
+        for phase in ("vapor", "liquid"):
+            state = model.state(150.0, P=pressure, phase=phase)
+            assert state.stable_root_count == 1
+            assert state.molar_density == pytest.approx(density, abs=0.0005)
+            assert state.pressure_density_derivative > 0.0
+            convergence = state.density_convergence
+            assert convergence is not None and convergence.stop == _core.Stop.converged
+            lower = model.state(150.0, rho=state.molar_density - 1e-7)
+            upper = model.state(150.0, rho=state.molar_density + 1e-7)
+            assert lower.pressure < pressure < upper.pressure
+            action = model.pressure_actions(
+                150.0, pressure, phase=phase, anchor=state, observables=[],
+                directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])],
+            )
+            assert action.density_status == _core.PropertyActionStatus.Available
+            assert action.molar_density == pytest.approx(density, abs=0.0005)
+            assert action.density_action == pytest.approx([1.0 / state.pressure_density_derivative], rel=1e-6)
+
+
+def test_cold_density_closes_a_signed_adjacent_bracket_at_roundoff() -> None:
+    model = Pure(parameters(((16.0, 48.0, 3.8, 200.0),)))
+    T, P = 150.0, 208541290.3646041
+    for phase, density in (("vapor", 782.594), ("liquid", 895.399543)):
+        state = model.state(T, P=P, phase=phase)
+        assert state.molar_density == pytest.approx(density, abs=0.0005)
+        assert state.stable_root_count == 2
+        assert state.pressure_density_derivative > 0.0
+        convergence = state.density_convergence
+        assert convergence is not None and convergence.stop == _core.Stop.converged
+
+    reference = _core.solvent_reference(model._model, T, P, [1.0])
+    assert reference.solvent_status == _core.PropertyActionStatus.Available
+
+
+def test_density_handoff_refuses_an_ethane_root_across_the_liquid_fold() -> None:
+    model = Pure(parameters((ETHANE,)), solver_options={"DENSITY_ROOT_RESIDUAL": 1e-17})
+    temperature = 308.955
+    anchor = model.state(temperature, P=5163013.696154725, phase="liquid", derived_properties=False)
+    assert anchor.molar_density == pytest.approx(6415.917, abs=0.0005)
+    # The target is below the liquid minimum. An unstable interval separates the anchor from the rising vapor root.
+    assert model.state(temperature, rho=6390.0, derived_properties=False).pressure_density_derivative < 0.0
+    action = model.pressure_actions(
+        temperature, 5163013.558658325, phase="liquid", anchor=anchor, observables=[],
+        directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])],
+    )
+    assert action.density_status == _core.PropertyActionStatus.DensityUnavailable
+    assert action.density_convergence is not None
+    assert action.density_convergence.stop == _core.Stop.budget_exhausted
+
+
+def test_expanded_scan_does_not_admit_charged_trial_between_loops() -> None:
+    species = ((16.0, 3.5, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
+    diameters = [(name, (i,), value, "angstrom") for i, diameter, born in ((1, 2.484416, 3.445), (2, 2.42528, 4.1))
+                 for name, value in (("packing_diameter", diameter), ("debye_huckel_diameter", diameter), ("born_diameter", born))]
+    extra = [
+        ("relative_permittivity", (0,), 78.09, "dimensionless"),
+        ("ionic_region_relative_permittivity", (), 8.0, "dimensionless"),
+        ("born_c_shell", (), 0.0, "dimensionless"),
+        ("born_c_dielectric", (), 0.0, "dimensionless"),
+        ("ion_suppression_coefficient", (), 7.01, "dimensionless"),
+        *(("solvation_factor", (i,), value, "dimensionless") for i, value in enumerate((1.5, 1.0, 1.0))),
+        *diameters,
+    ]
+    model = Mixture(parameters(species, [("k_ij", ij, 0.0) for ij in ((0, 1), (0, 2), (1, 2))],
+        charges=(0, 1, -1), extra=extra, choices=("born", "exclude-same-sign-ion-pairs", "ion-fraction-suppression")))
+    T, P, x = 120.0, 145e6, [0.998, 0.001, 0.001]
+    root = model.state(T, P=P, x=x, phase="liquid")
+    assert root.stable_root_count == 1
+    assert root.molar_density == pytest.approx(9087.920, abs=0.0005)
+    assert root.returned_density_branch == _core.DensityBranch.Unspecified
+
+    declaration = Problem(T=T, P=P, feed=Amounts({"s0": 0.4, "s1": 0.3, "s2": 0.3}),
+                          phases=[Phase("L", kind="liquid")])
+    central = solve_equilibrium(model, declaration)
+    assert central.success, central.message
+    spec = declaration._native(model).phases[0]
+    spec.support, spec.composition_guess = [0, 1, 2], x
+    spec.packing_guess = model._model.packing_fraction_coefficient(T, x) * root.molar_density
+    options = equilibrium.StabilityOptions()
+    options.evaluate_supplied_trials, options.trials = True, [spec]
+    trial, = equilibrium.stability_test(equilibrium.compile_problem(model, declaration), central, options).trials
+    assert trial.evidence == "unresolved" and "tpd_over_rt" not in trial.quantities
+    assert "charged trial outside the condensed domain" in trial.message
 
 
 def test_density_crossings_and_finite_domain() -> None:

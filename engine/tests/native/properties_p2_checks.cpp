@@ -940,12 +940,17 @@ void properties_p2() {
     }
     const auto fold = ethane.state(308.0, 0.5 * (fold_lower + fold_upper), composition);
     CHECK(std::abs(fold.pressure_density_derivative) < 1e-8);
-    const bool unresolved = recording_support::refusal([&] {
-        (void)epcsaft::solve_density(ethane, 308.0, fold.pressure, composition,
-                                    epcsaft::DensityBranch::Vapor, std::nullopt);
-    }).find("unresolved at spinodal") != std::string::npos;
-    recording_support::compare_custom("fold-resolution/vapor", "unresolved", "bool", unresolved ? 1.0 : 0.0, 1.0,
-        "absolute", unresolved, "independent-slope-bisection", recording_support::fields({
+    const auto liquid_sibling = epcsaft::solve_density(ethane, 308.0, fold.pressure, composition,
+        epcsaft::DensityBranch::Liquid, std::nullopt);
+    const auto vapor_fallback = ethane.state_at_pressure(308.0, fold.pressure, composition,
+        epcsaft::DensityBranch::Vapor);
+    const bool sibling_only = liquid_sibling.stable_root_count == 1 && vapor_fallback.stable_root_count == 1
+        && liquid_sibling.molar_density > fold_upper && liquid_sibling.pressure_density_derivative > 0.0
+        && vapor_fallback.molar_density == liquid_sibling.molar_density
+        && vapor_fallback.returned_density_branch() == epcsaft::DensityBranch::Liquid;
+    recording_support::compare_custom("fold-resolution/liquid-sibling", "separate_regular_root", "bool",
+        sibling_only ? 1.0 : 0.0, 1.0,
+        "absolute", sibling_only, "independent-slope-bisection", recording_support::fields({
             recording_support::field("T", 308.0), recording_support::field("P_star", fold.pressure),
             recording_support::field("fold_density", fold.molar_density),
             recording_support::field("fold_bracket_lower", fold_lower),

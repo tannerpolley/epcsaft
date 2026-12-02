@@ -748,27 +748,40 @@ void check_d86() {
               && batch.density_message.empty() && !batch.density_convergence.has_value()
               && std::isfinite(batch.diagnostics.pressure_residual),
           fields({field("message", absent.density_message), field("resolved_pressure_residual", batch.diagnostics.pressure_residual)}));
-    // Reuse the admitted state with a density-root tolerance below double precision for the action closure.
+    // A resolved density still supports parameter actions at a sub-roundoff pressure tolerance.
     const auto row = density(T, P, {1.0}, DensityBranch::Liquid);
     const auto prediction = predict_validated(model, row);
     CHECK(prediction.status == ObservationStatus::Available && prediction.state && prediction.value);
     policy::SolverOptions strict;
     strict.values[policy::density] = 1e-30;
     const HelmholtzModel parameter_model(model.parameters(), active, {}, strict);
-    const HelmholtzModel input_model(model.parameters(), {}, {}, strict);
+    const auto strict_state = parameter_model.state_at_pressure(T, P, {1.0}, row.branch);
+    CHECK(strict_state.density_convergence && strict_state.density_convergence->criterion
+        && strict_state.density_convergence->stop == core::Stop::converged
+        && strict_state.density_convergence->criterion->value == strict.value(policy::density));
+    const auto parameter_gradient = differentiate(parameter_model, row, prediction);
+    CHECK(parameter_gradient.status == ObservationStatus::Available && parameter_gradient.value.size() == active.size());
+    for (std::size_t k = 0; k < active.size(); ++k)
+        agree(std::string("d86/roundoff-parameter/") + names[k], "drho_dtheta", "native",
+            parameter_gradient.value[k], batch.density_action[k], 0.0, FIRST_ORDER,
+            fields({field("residual", strict_state.density_convergence->residual),
+                    field("tolerance", strict.value(policy::density))}));
+
+    // Use an out-of-domain measured-input anchor to exercise refusal-record propagation.
+    const HelmholtzModel input_model(model.parameters());
     ObservationInputDirection input;
     input.state.pressure_pa = 1.0;
     input.state.feed_amounts_mol = {0.0};
-    for (const bool measured : {false, true}) {
-        const auto expected = measured
-            ? input_model.pressure_actions(T, P, {1.0}, row.branch, {}, {{0.0, 1.0, {0.0}, {}}}, prediction.state->molar_density)
-            : parameter_model.pressure_actions(T, P, {1.0}, row.branch, {}, directions);
+    {
+        auto invalid = prediction;
+        invalid.state->molar_density = 1.0e-6;
+        const auto expected = input_model.pressure_actions(T, P, {1.0}, row.branch, {},
+            {{0.0, 1.0, {0.0}, {}}}, invalid.state->molar_density);
         CHECK(expected.density_status == PropertyActionStatus::DensityUnavailable && expected.density_convergence
-            && expected.density_convergence->criterion && !expected.density_structure_refused);
-        const auto gradient = measured ? differentiate_group(input_model, {&row}, prediction, {}, {input}).front()
-                                       : differentiate(parameter_model, row, prediction);
+            && expected.density_convergence->stop == core::Stop::left_domain && !expected.density_structure_refused);
+        const auto gradient = differentiate_group(input_model, {&row}, invalid, {}, {input}).front();
         const auto record = core::describe(*expected.density_convergence);
-        CHECK(truth(measured ? "d86/measured-input-refusal-record" : "d86/parameter-refusal-record",
+        CHECK(truth("d86/measured-input-refusal-record",
             gradient.status == ObservationStatus::ActionUnavailable && gradient.value.empty() && gradient.refusal_convergence
             && core::describe(*gradient.refusal_convergence) == record
             && gradient.refusal_convergence->evaluations == expected.density_convergence->evaluations,
@@ -776,31 +789,95 @@ void check_d86() {
                 field("closure_record", record)})));
     }
     {
-        // The unanchored prediction succeeds at this tolerance, but the measured-input anchor stalls at the floor.
+        // Closing the anchored electrolyte root at roundoff preserves the measured pressure action.
         policy::SolverOptions options;
         options.set(policy::density, 5e-15);
         const HelmholtzModel electrolyte(properties_support::aqueous_electrolyte(), {}, {}, options);
+        const HelmholtzModel control(electrolyte.parameters());
         auto gamma = density(325.0, 2e5, {1.0, 0.0, 0.0}, DensityBranch::Liquid);
         gamma.kind = ObservationKind::MeanIonicActivityCoefficient;
         gamma.molality = 5.0; gamma.ion_indices = {1, 2}; gamma.stoichiometry = {1, 1};
         const auto center = predict(electrolyte, gamma);
+        const auto control_center = predict(control, gamma);
+        CHECK(center.status == ObservationStatus::Available && control_center.status == ObservationStatus::Available);
+        const auto gradient = differentiate_group(electrolyte, {&gamma}, center, {}, {input}).front();
+        const auto expected = differentiate_group(control, {&gamma}, control_center, {}, {input}).front();
+        CHECK(gradient.status == ObservationStatus::Available && gradient.value.size() == 1
+            && expected.status == ObservationStatus::Available && expected.value.size() == 1 && expected.value[0] != 0.0);
+        CHECK(agree("d86/electrolyte-measured-pressure-action", "activity derivative", "1/Pa",
+            gradient.value[0], expected.value[0], 0.0, FIRST_ORDER,
+            fields({field("T_K", gamma.temperature), field("P_Pa", gamma.pressure), field("molality", gamma.molality)})));
+
+        // A stricter association criterion blocks both parameter closure attempts on this state.
+        const auto x = formula_composition(gamma.composition, electrolyte.parameters(), gamma.ion_indices,
+            gamma.stoichiometry, gamma.molality);
+        const auto brine_density = density(gamma.temperature, gamma.pressure, x, gamma.branch);
+        const auto brine_center = predict_validated(control, brine_density);
+        CHECK(brine_center.status == ObservationStatus::Available && brine_center.state && brine_center.value);
+        policy::SolverOptions site_options;
+        site_options.set(policy::association, 1e-18);
+        const HelmholtzModel brine_parameter_model(electrolyte.parameters(), {active.front()}, {}, site_options);
+        auto brine_direction = directions.front();
+        brine_direction.composition = {0.0, 0.0, 0.0};
+        const auto anchored_parameter = brine_parameter_model.pressure_actions(gamma.temperature, gamma.pressure, x,
+            gamma.branch, {}, {brine_direction}, brine_center.state->molar_density);
+        const auto cold_parameter = brine_parameter_model.pressure_actions(gamma.temperature, gamma.pressure, x,
+            gamma.branch, {}, {brine_direction});
+        CHECK(anchored_parameter.density_status == PropertyActionStatus::DensityUnavailable
+            && anchored_parameter.diagnostics.first_numerical_failure && !anchored_parameter.density_structure_refused
+            && cold_parameter.density_status == PropertyActionStatus::DensityUnavailable && cold_parameter.density_convergence);
+        const auto parameter_record = core::describe(*cold_parameter.density_convergence);
+        const auto blocked_parameter = differentiate(brine_parameter_model, brine_density, brine_center);
+        CHECK(truth("d86/parameter-refusal-record",
+            cold_parameter.density_convergence->stop == core::Stop::converged_to_floor
+            && blocked_parameter.status == ObservationStatus::ActionUnavailable && blocked_parameter.value.empty()
+            && blocked_parameter.refusal_convergence && core::describe(*blocked_parameter.refusal_convergence) == parameter_record
+            && blocked_parameter.refusal_convergence->evaluations == cold_parameter.density_convergence->evaluations
+            && blocked_parameter.first_numerical_failure && core::describe(*blocked_parameter.first_numerical_failure)
+                == core::describe(*anchored_parameter.diagnostics.first_numerical_failure),
+            fields({field("closure_record", parameter_record)})));
+
+    }
+    {
+        // The central activity is available, but its anchor window contains two stable roots.
+        auto parameters = properties_support::parameters(3);
+        parameters.segment_count = {1.6069, 1.0, 1.0};
+        parameters.sigma_constant = {3.5206, 2.8232, 2.756};
+        parameters.dispersion_energy_over_k = {191.42, 230.0, 170.0};
+        parameters.molar_mass_kg_per_mol = {0.03007, 0.02298977, 0.0354527};
+        parameters.charge_number = {0, 1, -1};
+        parameters.packing_diameter_angstrom = parameters.debye_huckel_diameter_angstrom = {0.0, 2.484416, 2.42528};
+        parameters.born_diameter_angstrom = {0.0, 3.445, 4.1};
+        parameters.solvation_factor = {1.5, 1.0, 1.0};
+        parameters.relative_permittivity = {78.09, 0.0, 0.0};
+        parameters.ion_suppression_coefficient = {0.0, 7.01, 7.01};
+        parameters.electrolyte_form = ElectrolyteForm::DebyeHuckelBorn;
+        parameters.ionic_dispersion = IonicDispersion::ExcludeSameSign;
+        parameters.permittivity_form = PermittivityForm::IonSuppression;
+        parameters.ionic_region_relative_permittivity = 8.0;
+        const HelmholtzModel electrolyte(std::move(parameters));
+
+        auto gamma = density(308.955, 5163013.68, {1.0, 0.0, 0.0}, DensityBranch::Liquid);
+        gamma.kind = ObservationKind::MeanIonicActivityCoefficient;
+        gamma.molality = 1e-9; gamma.ion_indices = {1, 2}; gamma.stoichiometry = {1, 1};
+        const auto center = predict(electrolyte, gamma);
         CHECK(center.status == ObservationStatus::Available && center.activity && center.value);
         const auto x = formula_composition(gamma.composition, electrolyte.parameters(), gamma.ion_indices,
             gamma.stoichiometry, gamma.molality);
-        const auto expected = electrolyte.pressure_actions(gamma.temperature, gamma.pressure, x, gamma.branch,
+        const auto closure = electrolyte.pressure_actions(gamma.temperature, gamma.pressure, x, gamma.branch,
             {PropertyObservable::LogFugacityCoefficient}, {{0.0, 1.0, {0.0, 0.0, 0.0}, {}}}, center.activity->state.molar_density);
-        CHECK(expected.density_status == PropertyActionStatus::DensityUnavailable && expected.density_convergence
-            && expected.diagnostics.first_numerical_failure);
+        CHECK(closure.density_status == PropertyActionStatus::DensityUnavailable && closure.density_convergence
+            && closure.density_convergence->stop == core::Stop::infeasible && closure.diagnostics.first_numerical_failure);
         const auto gradient = differentiate_group(electrolyte, {&gamma}, center, {}, {input}).front();
-        const auto record = core::describe(*expected.density_convergence);
+        const auto refusal = core::describe(*closure.density_convergence);
+        const auto first_failure = core::describe(*closure.diagnostics.first_numerical_failure);
         CHECK(truth("d86/electrolyte-measured-input-refusal-record",
-            gradient.status == ObservationStatus::ActionUnavailable && gradient.value.empty() && gradient.refusal_convergence
-            && core::describe(*gradient.refusal_convergence) == record
-            && gradient.refusal_convergence->evaluations == expected.density_convergence->evaluations
-            && gradient.first_numerical_failure
-            && core::describe(*gradient.first_numerical_failure) == core::describe(*expected.diagnostics.first_numerical_failure),
-            fields({field("record", gradient.refusal_convergence ? core::describe(*gradient.refusal_convergence) : "absent"),
-                field("closure_record", record)})));
+            gradient.status == ObservationStatus::ActionUnavailable && gradient.value.empty()
+            && gradient.refusal_convergence && core::describe(*gradient.refusal_convergence) == refusal
+            && gradient.refusal_convergence->evaluations == closure.density_convergence->evaluations
+            && gradient.first_numerical_failure && core::describe(*gradient.first_numerical_failure) == first_failure,
+            fields({field("refusal", gradient.refusal_convergence ? core::describe(*gradient.refusal_convergence) : "absent"),
+                field("first_failure", gradient.first_numerical_failure ? core::describe(*gradient.first_numerical_failure) : "absent")})));
     }
     const auto message = recording_support::refusal([&] { (void)model.density_actions(T, 1000.0, {1.0}, {}, {{0.0, 0.0, {0.0}, {}}}); });
     truth("d86/density_chart_rejected",

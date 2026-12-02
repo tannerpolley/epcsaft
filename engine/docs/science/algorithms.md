@@ -563,67 +563,59 @@ The radii concern local assembly conditional on the returned Taylor
 coefficients; they do not enclose complete EOS or implicit association error.
 
 After a resolved contradiction, retain its density-ordered sample pair and all
-already evaluated samples. Intersect that interval with the admitted cold domain
-or the anchor's original local window. An empty intersection still abandons the
-shape inference and scans the unchanged window. Otherwise start with
-`DENSITY_BRACKET_INTERVALS` equal log-density cells, including the exact interval
-ends and existing samples, then bisect each cell geometrically. Old nodes are
-reused exactly. No enumeration cache, subdivision or pressure evaluation is
-added before a resolved contradiction.
+already evaluated samples. Partition the whole admitted cold domain or original
+anchor window, including both complements of the intersected contradiction
+interval. The initial mesh combines the ordinary log-density nodes, a
+uniform-density mesh over the same window, log-density nodes in the intersected
+interval, and retained samples. Use exact domain and interval endpoints and
+give each distinct density one owner.
 
-Evaluate all local mesh nodes before processing cells. Reuse the same scan-node
-ownership, fold bisection and safeguarded Newton refinement. Local fold bisection
-finishes the sampled slope transition, retaining its final endpoints and stable
-side, rather than stopping after a pressure bracket. Retain signed pressure
-crossings, signed slope transitions and exact-node owners in density order;
-negative-slope pressure crossings are evidence only. A negative-slope cell that
-rises through the target remains unresolved. Exact positive-slope node roots and
-strict upward crossings use the existing closure criterion. Do not use the
-single-minimum quadratic exclusion or the exact-midpoint shortcut locally.
+Evaluate the pressure, slope and curvature from the exact third-order Helmholtz
+series. Within like-sign slope cells, locate curvature reversals that could bring
+the slope through zero, starting at the dense end, and split at each located
+extremum. Isolate each sampled slope reversal to a zero or an adjacent pair.
+Each resulting interval of sampled slope sign owns at most one pressure crossing
+in its direction. A reduced residual within tolerance is a numerical zero for
+that crossing. Evaluate the stationary pressure distance in wider arithmetic
+where it can affect fold classification. A fold within the closure tolerance
+is a marginal endpoint of its connected intervals. Keep its slope enclosure,
+pressure distance and curvature in the trace. Continue searching the remaining
+intervals for regular roots. Marginal endpoints and descending crossings
+contribute no stable roots or inverse density derivatives.
 
-Require agreement on two successive nested partitions, first possible at the
-40/80-cell levels before inserted existing samples. Each fine crossing or fold
-must have the same coarse parent cell or exact boundary owner, with the same
-ordered signs and multiplicity. Counts or nearby root densities alone do not
-establish identity. If the partitions disagree, subdivide again. A resolved
-zero-crossing interval may agree. Keep the ordinary cold/local mesh outside the
-interval, insert the exact interval ends, and process each complementary cell
-once. Boundary-node roots have one owner; approximate density merging is not
-used. Keep a negative-slope witness from the combined finite search.
+Require agreement between two successive nested meshes on the ordered crossing
+and fold directions and their overlapping density intervals. Subdivide the last
+mesh where density midpoints are representable if agreement fails. An empty
+crossing list can agree only after checking the whole window. Agreement is a
+finite-search result. Reuse samples at identical nodes and refine upward
+crossings with the shared safeguarded Newton and bisection method.
 
-Enumeration has a chosen aggregate cap of
-`DENSITY_BRACKET_INTERVALS * DENSITY_MAX_ITERATIONS` = 2,400 **new pressure
-evaluations**, checked before every uncached evaluation in the shared evaluator,
-including fold and Newton helpers and unsuccessful attempts. A finer mesh is not
-started unless all missing nodes can fit in the remainder. Existing per-bracket
-limits also apply. This resource cap is composed from existing policy values;
-it is neither a convergence guarantee nor a bound on pre-contradiction work,
-complementary scanning, association iterations or wall time.
+Enumeration has a cap of
+`DENSITY_BRACKET_INTERVALS * DENSITY_MAX_ITERATIONS` = 2,400 new evaluations,
+including derivative isolation and Newton refinement. A rising sign-changing
+bracket at adjacent representable densities is resolved. Return the endpoint
+with the smaller absolute reduced residual and retain the measured residual.
+The regularity check consumes this convergence decision and bounds density
+uncertainty using the larger of the requested and measured reduced residuals.
 
 Unresolved helper work, cap exhaustion, adjacency before agreement or pressure
-closure, nonfinite evaluations, association interruptions, tangent-pressure
+closure, nonfinite evaluations, association interruptions, tangent pressure
 ambiguity, or nonunique anchor admission raises `DensityStructureError`. It
-retains the original T/P/sample operands and rounding radii, intersected interval,
-last attempted cell count, resolved stable count, enumeration evaluations and
-remaining cause. A successful local partition never erases an unresolved
-complement. There is no cold retry or conditional single-loop polishing after
-contradicted enumeration. Ordinary rows retain the sole-root polishing path.
+retains the original T/P/sample operands and rounding radii, contradiction
+interval, last attempted cell count, stable count, enumeration evaluations and
+remaining cause. Ordinary single-loop rows retain the sole-root polishing path.
 
 Cold Vapor and Liquid requests select the lowest and highest resolved stable
 roots; multiple stable roots make Unspecified ambiguous. A sole root retains
 count one and Unspecified. A requested actual sibling contains the opposite
 resolved root and its own convergence record. An anchor requires exactly one
-stable root in its whole original window, keeps its requested branch and has no
-global root count. Required species/reference admission retains its existing
-witness decisions, stated as admission by a finite search rather than proof of
-branch absence.
+stable root in its whole original window and keeps its requested branch. Its
+root count applies to that window only.
 
 This is finite-search numerical resolution. Two nested meshes can both miss an
 arbitrarily narrow pair of folds or crossings; exact point derivatives do not
-bound derivatives between samples. Root counts describe the resolved stable
-roots within the admitted bounds and inherited complementary scan. They do not
-certify all EOS roots, Gibbs stability, composition stability, or physical phase
-validity for cold decane or any additional phase.
+bound derivatives between samples. Root counts describe the mechanically stable
+crossings resolved within the admitted density window.
 
 Required shared density closure, the first neutral-reference anchor, a
 parameter-observation column and a required boundary-phase vapor anchor retain
@@ -642,6 +634,12 @@ actually located sibling are separate: an existence-only result never invents
 another root density. Sole-root metadata and the scan's negative-slope witness
 retain their existing meanings. Finite sampling cannot certify arbitrary
 multi-loop completeness; resolved contradictions use the local subdivision above.
+
+At a repeated Newton step or the iteration limit, a sampled rising bracket
+can hand off to refinement or the local scan. A negative pressure slope at a
+Newton sample or scan node strictly between the original anchor and the
+candidate disqualifies that handoff. The original Newton path determines the
+result and stop record.
 
 A neutral reference trace at system pressure first tries the compile-time
 pure-solvent liquid density as an anchor for its pure-solvent point: the
@@ -715,11 +713,11 @@ A cell whose stable end is already past the target by more than
 side below it) is rootless on that side
 without any fold bisection, since the stable pressure only moves further away
 toward the fold. It does not
-estimate a fold from pressure-residual coincidence. Without such a stable sample, a
-target indistinguishable from a fold pressure at `DENSITY_ROOT_RESIDUAL` is
-explicitly unresolved,
-including a true tangent root; this is numerical unavailability, not physical
-nonexistence. The root residual tolerance is unchanged. Refinement retains both bracket endpoint
+estimate a fold from pressure-residual coincidence. If a located fold is near
+the closure tolerance, switch to the branch-local enumeration above. The
+ordinary-property sole-root fallback still reports the side of the returned
+regular root, and a strict reference still requires its declared side.
+Refinement retains both bracket endpoint
 pressure evaluations and chooses the endpoint with smaller `|P_calc - P_target|`
 (the upper endpoint on a tie) as the safeguarded Newton origin and publication
 point. Its own reduced residual, exact derivative, association floor and
@@ -729,15 +727,14 @@ apply at that endpoint, with a finite, nonzero derivative. Here
 `r = (P_calc - P_target)/(rho R T)` and
 `Z_target = P_target/(rho R T)`, so relative pressure error is `|r|/Z_target`;
 the reduced-residual tolerance alone does not bound that relative error.
-Once the residual passes, the next sample is a quarter radius past the Newton
-root toward the far bracket end; midpoint bisection remains the fallback when
-that sample leaves the strict bracket. Selecting the better endpoint as origin
-can change the Newton trajectory and evaluation count. Thus the represented
-crossing lies within the returned local-sensitivity radius
-`tolerance |d rho/d r|`; an exact numerical zero is a separate stop. This
-bracket witness is needed because a small residual alone does not make the
-first-order radius a density-error bound near a fold. It does not bound
-floating-point error in EOS evaluation itself.
+Check both endpoints before replacing either one. When one residual meets
+the tolerance but its bracket is still too wide, retain that endpoint and
+shorten the interval toward it. Try a quarter closure radius from that endpoint
+with midpoint bisection as the fallback. A numerical zero does not determine
+the sign of the crossing. The represented crossing lies within the
+local-sensitivity radius `tolerance |d rho/d r|`. An exact numerical zero is a
+separate stop. The bracket provides a density-width check near a fold. The
+radius describes the local sensitivity of the evaluated pressure.
 
 The quadratic slope estimate is evaluated only on a sampled local-minimum
 bracket. It is a bound for the interpolating quadratic, not for the EOS:
@@ -751,11 +748,16 @@ An unspecified request with multiple resolved stable roots is ambiguous.
 A genuine sole root remains unlabelled. Its side is read from the stored
 negative-slope sample of the same scan (single-loop case): below the sample
 it is vapor-side, above it liquid-side, and with no sample it stays unlabelled; no
-evaluation, density cutoff or tolerance is added. Liquid references (the
-neutral trace, the ion-free ionic solvent reference, its pure solvent and the finite
-electrolyte-activity state) refuse a consumed root on the established vapor side;
-pure-species overrides retain their own branch admission, and unused reference states do not cause refusal. Fit observations keep the unlabelled root and its count. An anchored request uses the same
-partition and counting method within its existing local window and keeps the
+evaluation, density cutoff or tolerance is added.
+
+Strict references on a contradicted isotherm use the corresponding outer
+witness of the enumerated window. A pure vapor reference requires a sole root on
+the dilute side of the first negative-slope witness. Pure-liquid and solvent
+references require a sole root on the dense side of the last witness. In the
+absence of enumeration they use the existing single-loop checks. Unused
+reference states do not cause refusal. Fit observations keep the unlabelled
+root and its count. An anchored request uses the same partition and counting
+method within its existing local window and keeps the
 requested branch only after local uniqueness is established. It returns the sole
 stable root already refined by that local scan, with its own convergence record,
 combined anchor/refinement iterations and all density evaluations; it does not
