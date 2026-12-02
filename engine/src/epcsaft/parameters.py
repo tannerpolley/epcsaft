@@ -169,7 +169,10 @@ def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
         fields = ("choice", "normalization", "reference_temperature", "reference_pressure")
     elif kind == "permittivity" and choice == "solvent-mole-weighting":
         fields = ("choice", "solvents", "normalization")
-    return {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in fields if k in record}
+    key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in fields if k in record}
+    if kind == "permittivity" and choice == "solvent-volume-weighting":
+        key.setdefault("normalization", "solvent-normalized")
+    return key
 
 
 def _named(record: Mapping[str, Any]) -> set[str]:
@@ -265,7 +268,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                               "topology": {"sites": [], "edges": [], "no_cross_association": []}}
     families: dict[str, tuple[str, Mapping[str, Any]]] = {}
     absent = {kind: {"kind": kind, "choice": "none"} for kind in ("base", "association", "electrolyte", "permittivity", "polar")}
-    documents: list[tuple[str, object]] = []
+    documents: list[tuple[str, object, set[str]]] = []
     selected: set[str] = set()
     for packet, names in packets:
         path = Path(root) / packet / "parameters" / "parameters.json"
@@ -316,20 +319,22 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
             into[key] += [r for r in items.get(key, ()) if _named(r) <= chosen]
         manifest = Path(root) / packet / "packet.toml"
         domains = _manifest_domains(tomllib.loads(manifest.read_text())["domains"] if manifest.is_file() else (), document.get("domains", []))
+        own_ids = {d["domain_id"] for d in domains}
         cited = {source["domain_id"] for source in _sources(document)} if domains else set()
-        documents.append((packet, document))
+        documents.append((packet, document, own_ids))
         merged["materialization"].append({"packet": packet, "components": list(names),
                                           "sources": document.get("sources", []), "domains": domains,
                                           "document_wide_domains": [d["domain_id"] for d in domains if d["domain_id"] not in cited]})
         for entry in document.get("materialization", ()):
-            if inherited := _manifest_domains((), entry.get("domains", ())):
+            if inherited := [d for d in _manifest_domains((), entry.get("domains", ())) if d["domain_id"] not in own_ids]:
                 merged["materialization"].append({
                     **entry, "components": [c for c in entry.get("components", ()) if c in chosen], "domains": inherited})
     merged["model_families"] = [record for kind, (_, record) in families.items() if record is not absent[kind]]
-    # After the merge, so packets that repeat a declaration still compare equal; keep original supplier stamps on reassembled exports.
-    for packet, document in documents:
+    # After the merge, so packets that repeat a declaration still compare equal; local domains supersede inherited stamps.
+    for packet, document, own_ids in documents:
         for source in _sources(document):
-            source.setdefault("packet", packet)
+            if source["domain_id"] in own_ids or "packet" not in source:
+                source["packet"] = packet
     for family, values in (("k_ij", k_ij or {}), ("l_ij", l_ij or {})):
         for (a, b), magnitude in values.items():
             if a == b or not {a, b} <= selected:

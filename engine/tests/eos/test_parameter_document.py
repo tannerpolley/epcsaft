@@ -783,8 +783,14 @@ def test_delivered_review_edge_cases(tmp_path: Path) -> None:
     (tmp_path / "saved-propane/1/parameters/parameters.json").write_text(json.dumps(saved_propane))
     reloaded_propane = Parameters.from_packets(tmp_path, [("saved-propane/1", ["propane"])])
     assert [(r[0], r[1], r[3]) for r in outside(reloaded_propane, 525.0)] == [("gross-2001-propane/4", "propane-fit-range", 523.0)]
+    stricter_propane: dict[str, Any] = dict(deepcopy(saved_propane))
+    stricter_propane["domains"] = [{"domain_id": "propane-fit-range", "kind": "fit-range", "temperature_max": 500.0, "temperature_unit": "kelvin"}]
+    (tmp_path / "stricter-propane/1/parameters").mkdir(parents=True)
+    (tmp_path / "stricter-propane/1/parameters/parameters.json").write_text(json.dumps(stricter_propane))
+    assert [(r[0], r[1], r[3]) for r in outside(Parameters.from_packets(tmp_path, [("stricter-propane/1", ["propane"])]), 510.0)] == [
+        ("stricter-propane/1", "propane-fit-range", 500.0)]
 
-    # 2. Unused reference_pressure on permittivity: none does not activate a bound or block merging; stamped solvent-volume-weighting merges cleanly.
+    # 2. Unused reference_pressure on permittivity: none does not activate a bound or block merging; stamped/default solvent-volume-weighting merges cleanly.
     prop = deepcopy(packet("gross-2001-propane/4"))
     prop["domains"].append({"domain_id": "unused-ref-p", "kind": "fit-range", "temperature_max": 290.0, "temperature_unit": "kelvin"})
     perm = next(f for f in prop["model_families"] if f["kind"] == "permittivity")
@@ -799,6 +805,8 @@ def test_delivered_review_edge_cases(tmp_path: Path) -> None:
         sv = solvent_volume_weighting_document()
         sv_perm = next(f for f in sv["model_families"] if f["kind"] == "permittivity")
         sv_perm["reference_pressure"]["provenance"] = {"domain_id": "figiel-298-k-1-bar", "packet": name}
+        if name == "svb/1":
+            sv_perm.pop("normalization", None)
         (tmp_path / name / "parameters").mkdir(parents=True)
         (tmp_path / name / "parameters/parameters.json").write_text(json.dumps(sv))
     assert Parameters.from_packets(tmp_path, [("sva/1", ["water", "sodium-cation"]), ("svb/1", ["chloride-anion"])], k_ij=k).component_ids == tuple(AQUEOUS)
