@@ -113,8 +113,8 @@ CoolProp and FeOs columns give the corresponding names in those interfaces.
 | logFugacityCoefficient | dimensionless, component vector | log_fugacity_coefficient | fugacity_coefficient(i) gives the coefficient | ln_phi() |
 | speedOfSound | m/s | speed_of_sound | speed_of_sound | speed_of_sound() |
 | jouleThomsonCoefficient | K/Pa | joule_thomson_coefficient | first_partial_deriv(iT, iP, iHmolar) | joule_thomson() |
-| enthalpy.Dmoles, entropy.Dmoles, volume.Dmoles | Mole, J/mol, J/(mol K), m³/mol | Partial molar fields on the native state. By-name derivatives are unavailable. | — | partial_molar_enthalpy(), partial_molar_entropy(), partial_molar_volume() |
-| X.Dtemperature, X.Dpressure | [X]/K, [X]/Pa | Native pressure actions at constant composition and the other intensive. By-name derivatives are unavailable. | first_partial_deriv | Per-property methods such as dln_phi_dt and dln_phi_dp |
+| enthalpy.Dmoles, entropy.Dmoles, volume.Dmoles | Mole, J/mol, J/(mol K), m³/mol | Partial molar fields on the native state | — | partial_molar_enthalpy(), partial_molar_entropy(), partial_molar_volume() |
+| X.Dtemperature, X.Dpressure | [X]/K, [X]/Pa | Native pressure actions at constant composition and the other intensive | first_partial_deriv | Per-property methods such as dln_phi_dt and dln_phi_dp |
 | Ideal and residual contributions, site fractions, branch diagnostics | Engine units | point.state or point.phase(label).state | Hmolar_residual, Smolar_residual | contribution methods |
 
 Every homogeneous state requests derived properties. On equilibrium points, the
@@ -146,3 +146,69 @@ exceptions propagate. A returned unsuccessful equilibrium solve leaves
 
 For independent arrays of homogeneous inputs use
 [Mixture.states](states-and-properties.md#arrays-of-independent-states).
+
+## Derivatives by CAPE-OPEN name
+
+Read `point["enthalpy.Dtemperature"]` on a single liquid or vapor, or
+`point.phase("L")["volume.Dpressure"]` on a specified phase of a split.
+`.Dtemperature` holds pressure and the phase mole fractions fixed.
+`.Dpressure` holds temperature and the phase mole fractions fixed.
+`.Dmoles` gives partial molar values in model component order.
+
+| Property | `.Dtemperature` and `.Dpressure` | `.Dmoles` |
+|---|---|---|
+| `enthalpy`, `entropy`, `volume` | Scalar | Component list |
+| `internalEnergy`, `heatCapacityCp`, `heatCapacityCv` | Scalar | No native partial molar field |
+| `logFugacityCoefficient` | Component list | Native composition directions preserve total amount and charge |
+| `compressibilityFactor`, `compressibility`, `speedOfSound`, `jouleThomsonCoefficient` | No native derivative observable | No native derivative observable |
+
+`StatePointError` gives the reason for an unsupported identifier or phase.
+An `Unknown` phase has no pressure chart for these reads. A liquid or vapor
+with a native unavailable derivative gives `None` for the affected value.
+For pressure actions, the phase view retains the native result under the
+canonical identifier in `point.phase(label).property_results`.
+
+## Derivatives along the specified pair
+
+Use `point.derivative(of, wrt=...)` to change one input of the point and hold
+the other fixed. For instance, the pressure derivative of a bubble point with
+respect to its input temperature follows the saturation curve. A P–H point
+with molar `enthalpy` gives a temperature derivative in K mol/J. If the point
+was built with extensive `enthalpy_j`, the derivative is in K/J.
+
+```python
+bubble = StatePoint(propane, temperature=300.0, phaseFraction=0.0)
+dp_dt = bubble.derivative("pressure", wrt="temperature")
+```
+
+| Point | Observable `of` | Direction `wrt` |
+|---|---|---|
+| Homogeneous T–ρ | `enthalpy`, `entropy`, `internalEnergy`, `heatCapacityCp`, `heatCapacityCv` | `temperature`, `density`, composition or active parameter |
+| Direct T–P | The same five caloric properties plus `logFugacityCoefficient`. `volume` supports T and P directions. | `temperature`, `pressure`, composition or active parameter |
+| Equilibrium | `temperature`, `pressure`, per-phase `fraction`, `density` and the five caloric properties | Fixed `temperature` or `pressure`, a declared caloric or `volume` input, feed amount, active parameter or reaction-law coefficient |
+
+For a homogeneous point, `wrt=("composition", (1.0, -1.0))` supplies a
+mole-fraction direction in component order for a neutral binary.
+`wrt=("active_parameters", parameter)` selects a native `ActiveParameter`
+in its own units. For T–ρ points, `density_actions` has no pressure
+observable. The single-phase `State.pressure_density_derivative` is
+available through `point.state`. The T–P chart exposes the two molar-volume
+partials at fixed composition.
+
+On an equilibrium point, select a phase or component using a tuple such as
+`("density", "L")` or `("fraction", "V", "methane")`. Native observables
+`PhaseAmount`, `PhaseVolume`, `SystemEnthalpy`, `EquilibriumIsobaricHeatCapacity`,
+`SolidAmount` and `SolidSaturationIndex` also work. Feed directions take a
+component ID or index, for example `wrt=("feed_amounts_mol", "methane")`.
+Active parameters take their native index. Reaction-law directions take
+`("reaction_coefficients", reaction_index, coefficient_index)` with zero-based
+indices. The Engine has no solved-state action for `phaseFraction` as an
+observable or as a direction, or for `logFugacityCoefficient`,
+`compressibilityFactor`, `compressibility`, `speedOfSound` or
+`jouleThomsonCoefficient` as observables.
+
+Read `status` and `action` on the native result. The component-wise
+`logFugacityCoefficient` returns a list of native results. Molar-volume
+partials are native observables whose derivative is in `value`. Equilibrium
+results retain `diagnostic_message` when the native calculation supplies one.
+Each named scalar direction applies a unit physical increment.
