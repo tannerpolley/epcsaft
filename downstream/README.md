@@ -1,4 +1,4 @@
-# Downstream application workspaces
+# Downstream workspaces
 
 The three official applications consume the Engine. Each application's own thread
 owns its repository; the Engine asks for application work or evidence by opening an
@@ -7,11 +7,12 @@ application source in independent clones under this directory. The owner's
 2026-09-21 instruction leaves the main local application checkouts outside
 `downstream/` unchanged.
 
-| Application | GitHub repository | Input and migration requirements |
+| Downstream consumer | GitHub repository | Role or migration requirements |
 |---|---|---|
 | Amine-Thermodynamics | [repository](https://github.com/tannerpolley/Amine-Thermodynamics) | `docs/coordination/greenfield-migration.md` |
 | MEA-Absorption-Column | [repository](https://github.com/tannerpolley/MEA-Absorption-Column) | `docs/coordination/greenfield-migration.md` |
 | Lithium_Extraction | [repository](https://github.com/tannerpolley/Lithium_Extraction) | `docs/coordination/greenfield-migration.md` |
+| epcsaft-pse | [repository](https://github.com/tannerpolley/epcsaft-pse) | Public GPLv3 Pyomo/IDAES/WaterTAP/PrOMMiS interface package that consumes the Engine wheel. |
 
 The Engine tracks only this guide, not application source, Git repositories,
 environments or build caches. There are no submodules or runtime sibling-source

@@ -34,6 +34,7 @@ flowchart TD
   D[Data: explicit scientific inputs] --> E
   E --> W[One installed wheel]
   W --> A[Analyses: numerical evidence and interpretation]
+  W --> I[epcsaft-pse: process modeling interfaces]
   W --> U[Applications: chemistry and process calculations]
   A --> R[Review agreement and limitations]
   U --> R
@@ -50,20 +51,21 @@ this intended architecture.
 | `docs/scientific/` | This map, accepted decisions, review evidence and writing guidance |
 | `engine/docs/` | Canonical equations, conventions, formulation and algorithms |
 | `data/` | Reusable scientific inputs, provenance and explicit materialization |
-| `engine/native/` | Shared scientific calculations and numerical solves |
-| `engine/src/epcsaft/` | Python input/output mapping to the native implementation |
+| `engine/native/` | All ePC-SAFT numerical calculations and solves, including the `libepcsaft_asl` callbacks |
+| `engine/src/epcsaft/` | Python input/output mapping, record serializers and the frozen `epcsaft.idaes` and `epcsaft.pynumero` hooks |
 | `engine/tests/` | Compact numerical falsifiers of Engine claims |
 | Private `tannerpolley/epcsaft-dev` repository | One-question calculations, retained results and interpretation using the installed wheel |
-| Official application repositories | Application chemistry, parameter adoption, process equations and application acceptance |
+| `tannerpolley/epcsaft-pse` (public, GPLv3) | `EpcsaftBlock`, stream adapters for WaterTAP MCAS, IDAES Generic and PrOMMiS MSContactor, `get_coupled_cyipopt_solver`, flowsheet templates and CI against IDAES, WaterTAP, PrOMMiS and `reaktoro-pse` |
+| Official application repositories | Application chemistry, parameter adoption, transport, process models and application acceptance |
 
 When available, the private repository is checked out at `validation/` inside
 the Engine checkout. Validation paths below are relative to that private
 repository.
 
-The Pyomo/IDAES adapter ships `libepcsaft_asl.so` in the same non-editable Engine
-wheel. Its neutral functions transport shared Helmholtz pressure derivatives;
-the neutral analysis in `benchmarks/2026-idaes-asl-adapter/README.md` owns that
-qualification. Its equilibrium functions transport E5 phase-component amounts and the system enthalpy
+The Engine ships its native Pyomo/IDAES adapter, `libepcsaft_asl.so`, in the
+non-editable Engine wheel. Its neutral functions transport shared Helmholtz
+pressure derivatives. The analysis in `benchmarks/2026-idaes-asl-adapter/README.md`
+owns that qualification. Its equilibrium functions transport E5 phase-component amounts and the system enthalpy
 with exact first/second temperature, pressure, feed and active EOS-parameter actions on a declared two-liquid or liquid-vapor branch,
 or on one liquid beside declared-present pure solids, whose amounts they also return. With a present solid the amount
 values and actions are available. System enthalpy includes each present solid when it carries a caloric record.
