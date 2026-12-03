@@ -65,7 +65,7 @@ def main():
             return set()
 
     def merged(branch, revision):
-        return succeeds("git", "merge-base", "--is-ancestor", revision, "origin/main") or (
+        return succeeds("git", "merge-base", "--is-ancestor", revision, "refs/remotes/origin/main") or (
             bool(branch) and revision in merged_heads(branch)
         )
 
@@ -137,7 +137,9 @@ def main():
             print(f"would archive and remove {path}")
         else:
             archived = subprocess.run(
-                [sys.executable, os.path.join(TOOLS, "archive-worktree"), path, f"{os.path.basename(path)}-{head[:8]}"],
+                [sys.executable, os.path.join(TOOLS, "archive-worktree"),
+                 "--expected-head", head, "--expected-branch", f"refs/heads/{branch}" if branch else "",
+                 path, f"{os.path.basename(path)}-{head[:8]}"],
                 stderr=subprocess.PIPE, text=True, check=False,
             )
             print(archived.stderr, end="", file=sys.stderr)

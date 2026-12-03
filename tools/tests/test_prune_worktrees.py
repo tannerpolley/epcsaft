@@ -50,28 +50,59 @@ class PruneWorktreesTest(unittest.TestCase):
         self.env["PATH"] = os.pathsep.join((str(bin_dir), self.env["PATH"]))
         self.pull_file = root / "pulls.json"
         self.env["TEST_PULLS"] = str(self.pull_file)
-        (bin_dir / "git").write_text("""#!/bin/sh
+        (bin_dir / "git").write_text(f"""#!/bin/sh
 if [ "$*" = 'remote get-url origin' ]; then
     echo https://github.com/owner/repo.git
 else
+    if [ "$1" = push ] && [ -n "$TEST_REMOTE_TIP" ]; then
+        "$TEST_GIT" -C "$TEST_REMOTE" update-ref "{REF}" "$TEST_REMOTE_TIP" "{self.head}" || exit
+    fi
+    if [ "$3" = status ] && [ "$2" = "$TEST_ADVANCE_BEFORE_REMOVE" ]; then
+        if [ -f "$2/../first-status" ]; then
+            "$TEST_GIT" -C "$2" commit --quiet --allow-empty -m "Concurrent follow-up" || exit
+        else
+            touch "$2/../first-status"
+        fi
+    fi
     exec "$TEST_GIT" "$@"
 fi
 """)
-        (bin_dir / "gh").write_text(f"""#!/usr/bin/env python3
+        (bin_dir / "gh").write_text("""#!/usr/bin/env python3
 import json
 import os
+import re
+import subprocess
 import sys
 from urllib.parse import parse_qs
 
 with open(os.environ["TEST_PULLS"]) as fixture:
     pulls = json.load(fixture)
 if sys.argv[2] == "graphql":
-    assert {{"owner=owner", "repo=repo", "branch={BRANCH}", "--paginate"}} <= set(sys.argv)
+    assert {"owner=owner", "repo=repo"} <= set(sys.argv)
+    assert any(arg.startswith("branch=") for arg in sys.argv)
     query = next(arg for arg in sys.argv if arg.startswith("query="))
-    assert 'states: MERGED, baseRefName: "main", headRefName: $branch' in query
-    for pr in pulls.get("closed", []):
-        if pr["merged_at"]:
-            print(json.dumps({{"headRefName": pr["head"]["ref"], "headRefOid": pr["head"]["sha"]}}))
+    assert "states: MERGED" in query and "headRefName: $branch" in query
+    base = re.search(r'baseRefName: *"([^"]+)"', query)
+    nodes = [
+        {"headRefName": pr["head"]["ref"], "headRefOid": pr["head"]["sha"]}
+        for pr in pulls.get("closed", [])
+        if pr["merged_at"] and (base is None or pr["baseRefName"] == base[1])
+    ]
+    if change := os.environ.get("TEST_GIT_DURING_LOOKUP"):
+        subprocess.run([os.environ["TEST_GIT"], *json.loads(change)], check=True)
+    page_size = int(re.search(r'first: *([0-9]+)', query)[1])
+    cursor = None
+    while True:
+        start = int(cursor) if cursor else 0
+        end = start + page_size
+        for node in nodes[start:end]:
+            print(json.dumps(node))
+        if end >= len(nodes) or "--paginate" not in sys.argv:
+            break
+        if not all(field in query for field in ("pageInfo", "hasNextPage", "endCursor")):
+            break
+        assert "$endCursor: String" in query and "after: $endCursor" in query
+        cursor = str(end)
 else:
     endpoint, query = sys.argv[2].split("?")
     assert endpoint == "repos/owner/repo/pulls"
@@ -88,13 +119,14 @@ else:
             ["git", *args], cwd=cwd or self.main, env=self.env, text=True
         ).strip()
 
-    def pull(self, *, merged=True, branch=BRANCH):
+    def pull(self, *, merged=True, branch=BRANCH, base="main", sha=None):
         return {
             "merged_at": "2026-12-03T22:23:54Z" if merged else None,
-            "head": {"ref": branch, "sha": self.head},
+            "baseRefName": base,
+            "head": {"ref": branch, "sha": sha or self.head},
         }
 
-    def prune(self, *args):
+    def prune(self, *args, exit_code=0):
         result = subprocess.run(
             [sys.executable, self.tools / "prune-worktrees", *args],
             cwd=self.main,
@@ -103,7 +135,7 @@ else:
             text=True,
             check=False,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, exit_code, result.stderr)
         return result.stdout
 
     def advance(self, *, remote=False):
@@ -153,10 +185,44 @@ else:
         self.assertFalse(self.worktree.exists())
         self.assert_tips("", "")
 
+    def test_tag_named_origin_main_does_not_qualify_unmerged_work(self):
+        self.pull_file.write_text("{}")
+        self.git("tag", "origin/main", self.head)
+        self.assertIn("(unmerged)", self.prune(self.worktree))
+        self.assertTrue(self.worktree.is_dir())
+        self.assert_tips(self.head, self.head)
+
     def test_unmerged_local_follow_up_is_kept(self):
         tip = self.advance()
         self.assertIn("(unmerged)", self.prune(self.worktree))
         self.assertTrue(self.worktree.is_dir())
+        self.assert_tips(tip, self.head)
+
+    def test_head_advanced_during_merge_lookup_is_kept(self):
+        self.env["TEST_GIT_DURING_LOOKUP"] = json.dumps(
+            ["-C", str(self.worktree), "commit", "--quiet", "--allow-empty", "-m", "Concurrent follow-up"]
+        )
+        self.prune(self.worktree)
+        self.assertTrue(self.worktree.is_dir())
+        tip = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        self.assertNotEqual(tip, self.head)
+        self.assert_tips(tip, self.head)
+
+    def test_head_detached_during_merge_lookup_is_kept(self):
+        self.env["TEST_GIT_DURING_LOOKUP"] = json.dumps(
+            ["-C", str(self.worktree), "switch", "--quiet", "--detach"]
+        )
+        self.prune(self.worktree)
+        self.assertTrue(self.worktree.is_dir())
+        self.assertIn("detached", self.git("worktree", "list", "--porcelain"))
+        self.assert_tips(self.head, self.head)
+
+    def test_head_advanced_during_final_status_check_is_kept(self):
+        self.env["TEST_ADVANCE_BEFORE_REMOVE"] = str(self.worktree)
+        self.prune(self.worktree)
+        self.assertTrue(self.worktree.is_dir())
+        tip = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        self.assertNotEqual(tip, self.head)
         self.assert_tips(tip, self.head)
 
     def test_unmerged_remote_follow_up_is_kept(self):
@@ -164,6 +230,15 @@ else:
         self.assertIn(f"kept remote {BRANCH}", self.prune(self.worktree))
         self.assertFalse(self.worktree.exists())
         self.assert_tips("", tip)
+
+    def test_remote_updated_after_inspection_is_kept(self):
+        tip = self.advance()
+        self.git("push", "--quiet", "origin", f"{tip}:refs/heads/concurrent-writer")
+        self.git("reset", "--hard", self.head, cwd=self.worktree)
+        self.env.update(TEST_REMOTE=str(self.remote), TEST_REMOTE_TIP=tip)
+        self.prune(self.worktree, exit_code=1)
+        self.assertFalse(self.worktree.exists())
+        self.assert_tips(self.head, tip)
 
     def test_open_pr_blocks_cleanup_even_with_a_merged_pr(self):
         self.pull_file.write_text(
@@ -180,6 +255,21 @@ else:
         self.assertIn("(unmerged)", self.prune(self.worktree))
         self.assertTrue(self.worktree.is_dir())
         self.assert_tips(self.head, self.head)
+
+    def test_pr_merged_into_another_base_does_not_qualify(self):
+        self.pull_file.write_text(json.dumps({"closed": [self.pull(base="develop")]}))
+        self.assertIn("(unmerged)", self.prune(self.worktree))
+        self.assertTrue(self.worktree.is_dir())
+        self.assert_tips(self.head, self.head)
+
+    def test_pr_on_second_graphql_page_qualifies(self):
+        older_head = self.git("rev-parse", f"{self.head}^")
+        self.pull_file.write_text(
+            json.dumps({"closed": [self.pull(sha=older_head)] * 100 + [self.pull()]})
+        )
+        self.assertIn("removed", self.prune(self.worktree))
+        self.assertFalse(self.worktree.exists())
+        self.assert_tips("", "")
 
     def test_dry_run_leaves_worktree_refs_and_kept_file_intact(self):
         listing = self.main.parent / "kept.md"
