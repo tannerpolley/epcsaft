@@ -14,6 +14,10 @@ def test_pynumero_discovery(tmp_path: Path, adapter: str, probe_first: bool, ins
     if installed:
         # Availability checks the discovered path. The mixed NLP test loads and exercises the real library.
         (bin_dir / "pynumero_ASL").touch()
+    clean_path = os.pathsep.join(
+        entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if entry and not any(Path(entry).glob("*pynumero_ASL*")) and ".idaes" not in Path(entry).parts
+    )
     result = subprocess.run(
         [sys.executable, "-c", """
 import ctypes.util
@@ -34,7 +38,7 @@ with patch('ctypes.util.find_library', side_effect=lambda name: None if name == 
 """, adapter, str(probe_first), str(installed)],
         cwd=tmp_path,
         env=os.environ | {"IDAES_DATA": str(bin_dir.parent), "PYOMO_CONFIG_DIR": str(tmp_path / "pyomo"),
-                          "PATH": os.defpath, "LD_LIBRARY_PATH": ""},
+                          "PATH": clean_path, "LD_LIBRARY_PATH": ""},
         capture_output=True,
         text=True,
         check=False,
