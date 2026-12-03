@@ -146,7 +146,7 @@ class ThermochemistryPacket:
         json.JSONDecodeError
             The file is not valid JSON. Missing required keys raise ``KeyError``.
         """
-        document = json.loads(Path(path).read_text())
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
         form = (document.get("schema"), document.get("schema_version"), document.get("coefficient_order"))
         polynomial = form == ("ideal-gas-cp-polynomial-records", 1, "ascending-centred-powers")
         if not polynomial and form != ("nasa-glenn-nasa9-records", 1, "a1 a2 a3 a4 a5 a6 a7 b1 b2".split()):
