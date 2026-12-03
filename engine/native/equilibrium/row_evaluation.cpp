@@ -1070,7 +1070,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         labels.push_back("solid " + solid.name);
     }
     const auto rows = laws.size();
-    std::vector<AD> solid_enthalpy;
+    std::vector<AD> solid_properties;
     // One exact correlation tape supplies record g_rho and reaction source g through the consumed order.
     CppAD::Independent(T);
     const AD rt = GAS_CONSTANT_J_PER_MOL_K * T[0];
@@ -1101,9 +1101,10 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         const auto value = evaluate_ideal_correlation(correlation, T[0], correlation.source_pressure);
         const AD h = value.h + solid.molar_volume_m3_per_mol * (*solid.reference->reference_pressure_pa - correlation.source_pressure);
         output[components + problem.reactions.size() + i] += h - T[0] * value.s;
-        solid_enthalpy.push_back(h);
+        solid_properties.push_back(h);
+        solid_properties.push_back(value.s);
     }
-    output.insert(output.end(), solid_enthalpy.begin(), solid_enthalpy.end());
+    output.insert(output.end(), solid_properties.begin(), solid_properties.end());
     CppAD::ADFun<double> sources(T, output);
     std::vector<std::vector<double>> thermal(derivative_order + 1);
     double factorial = 1.0;
@@ -1114,10 +1115,13 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         for (auto &value : thermal[a])
             value *= factorial;
     }
-    result.solid_enthalpy.resize(problem.solids.size());
+    result.solid_calorics.resize(problem.solids.size());
     for (std::size_t i = 0; i < solid_rows.size(); ++i)
-        for (std::size_t a = 0; a <= std::min(derivative_order, std::size_t(2)); ++a)
-            result.solid_enthalpy[solid_rows[i]][a] = thermal[a][components + rows + i];
+        for (std::size_t a = 0; a <= std::min(derivative_order, std::size_t(2)); ++a) {
+            auto& solid = result.solid_calorics[solid_rows[i]];
+            solid.enthalpy[a] = thermal[a][components + rows + 2 * i];
+            solid.entropy[a] = thermal[a][components + rows + 2 * i + 1];
+        }
     Eigen::MatrixXd matrix(rows, derived.size());
     Eigen::VectorXd charge(derived.size());
     for (std::size_t j = 0; j < derived.size(); ++j) {

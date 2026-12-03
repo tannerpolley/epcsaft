@@ -282,9 +282,14 @@ bool is_solid_kind(SolvedStateObservableKind kind) {
     return kind == SolvedStateObservableKind::SolidAmount || kind == SolvedStateObservableKind::SolidSaturationIndex;
 }
 
+bool system_caloric(SolvedStateObservableKind kind) {
+    return kind == SolvedStateObservableKind::SystemEnthalpy || kind == SolvedStateObservableKind::SystemEntropy
+        || kind == SolvedStateObservableKind::SystemInternalEnergy;
+}
+
 bool is_phase_kind(SolvedStateObservableKind kind) {
     return kind != SolvedStateObservableKind::Temperature && kind != SolvedStateObservableKind::Pressure
-        && kind != SolvedStateObservableKind::Loading && kind != SolvedStateObservableKind::SystemEnthalpy
+        && kind != SolvedStateObservableKind::Loading && !system_caloric(kind) && kind != SolvedStateObservableKind::SystemVolume
         && kind != SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity && kind != SolvedStateObservableKind::SpeciesStandardMinusPlane && !is_solid_kind(kind);
 }
 
@@ -306,13 +311,14 @@ bool same_observable(const SolvedStateObservable& a, const SolvedStateObservable
 const char* observable_unit(const SolvedStateObservable& observable) {
     switch (observable.kind) {
     case SolvedStateObservableKind::Loading: return "mol/mol";
-    case SolvedStateObservableKind::SystemEnthalpy: return "J";
+    case SolvedStateObservableKind::SystemEnthalpy: case SolvedStateObservableKind::SystemInternalEnergy: return "J";
+    case SolvedStateObservableKind::SystemEntropy: return "J/K";
     case SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity: return "J/(mol-feed K)";
     case SolvedStateObservableKind::Temperature: return "K";
     case SolvedStateObservableKind::Pressure: case SolvedStateObservableKind::PhasePressure: return "Pa";
     case SolvedStateObservableKind::PhaseAmount: case SolvedStateObservableKind::PhaseComponentAmount:
     case SolvedStateObservableKind::SolidAmount: return "mol";
-    case SolvedStateObservableKind::PhaseVolume: return "m^3";
+    case SolvedStateObservableKind::PhaseVolume: case SolvedStateObservableKind::SystemVolume: return "m^3";
     case SolvedStateObservableKind::PhaseGibbsMolarVolume:
         return "m^3/mol";
     case SolvedStateObservableKind::PhaseMolarDensity: return "mol/m^3";
@@ -928,39 +934,53 @@ PropertyChain property_chain(const HelmholtzModel &model, const RowSeries &serie
     return result;
 }
 
-// Extensive enthalpy uses the same complete phase jets and Taylor product as all actions.
-Series system_enthalpy_series(const HelmholtzModel &model, const RowSeries &series,
-                              const std::vector<PhaseMap> &maps, const ReferenceCalorics *calorics,
-                              const std::vector<SolidSpec>& solids, SolvedStateActionResult *result, SolvedStateActionDiagnostics *diagnostics) {
-    Series enthalpy(series.temperature.size(), 0.0);
+// Extensive properties on the declared system, including any present pure solids.
+Series system_property_series(const HelmholtzModel& model, const RowSeries& series, const std::vector<PhaseMap>& maps,
+                              const ReferenceCalorics* calorics, const std::vector<SolidSpec>& solids,
+                              SolvedStateActionResult& result, SolvedStateActionDiagnostics& diagnostics) {
+    using Kind = SolvedStateObservableKind;
+    const auto kind = result.observable.kind;
+    Series total(series.temperature.size(), 0.0);
     for (std::size_t phase = 0; phase < maps.size(); ++phase) {
-        const auto &amount = maps[phase].amount;
+        const auto& amount = maps[phase].amount;
         if (std::all_of(amount.begin(), amount.end(), [](double v) { return v == 0.0; })) continue;
-        const auto chain = property_chain(model, series, maps[phase], phase,
-                                          {PropertyObservable::TotalEnthalpy}, enthalpy.size() - 1, calorics);
-        if (result) result->property_diagnostics = chain.diagnostics;
-        if (diagnostics) diagnostics->maximum_energy_order =
-            std::max(diagnostics->maximum_energy_order, chain.maximum_energy_order);
+        if (kind == Kind::SystemVolume) {
+            total = combine(total, observable_series(model, {Kind::PhaseVolume, phase}, series, maps, calorics), 1.0);
+            continue;
+        }
+        const auto property = kind == Kind::SystemEntropy ? PropertyObservable::TotalEntropy :
+            kind == Kind::SystemInternalEnergy ? PropertyObservable::TotalInternalEnergy : PropertyObservable::TotalEnthalpy;
+        const auto chain = property_chain(model, series, maps[phase], phase, {property}, total.size() - 1, calorics);
+        result.property_diagnostics = chain.diagnostics;
+        diagnostics.maximum_energy_order = std::max(diagnostics.maximum_energy_order, chain.maximum_energy_order);
         if (chain.status[0] != SolvedStateActionStatus::Available)
             throw CaloricUnavailable(chain.status[0], "phase[" + std::to_string(phase) + "]: " + chain.message[0]);
-        enthalpy = combine(enthalpy, product(amount, chain.series[0]), 1.0);
+        total = combine(total, product(amount, chain.series[0]), 1.0);
     }
     for (std::size_t s = 0; s < solids.size(); ++s) {
         const auto& amount = series.solid_amount[s];
         if (std::all_of(amount.begin(), amount.end(), [](double v) { return v == 0.0; })) continue;
         const auto& solid = solids[s];
+        const auto volume = solid.molar_volume_m3_per_mol;
+        if (kind == Kind::SystemVolume) {
+            total = combine(total, amount, volume);
+            continue;
+        }
         if (calorics->status != SolvedStateActionStatus::Available)
             throw CaloricUnavailable(calorics->status, calorics->message);
-        const auto& [h, cp, dcp] = calorics->solid_enthalpy[s];
-        auto heat = series.pressure;
-        heat[0] -= *solid.reference->reference_pressure_pa;
-        for (double& value : heat) value *= solid.molar_volume_m3_per_mol;
+        const auto& data = calorics->solid_calorics[s];
+        const auto& [value, first, second] = kind == Kind::SystemEntropy ? data.entropy : data.enthalpy;
+        Series property(total.size(), 0.0);
+        property[0] = value;
+        if (kind != Kind::SystemEntropy) {
+            property[0] -= *solid.reference->reference_pressure_pa * volume;
+            if (kind == Kind::SystemEnthalpy) property = combine(property, series.pressure, volume);
+        }
         auto dt = series.temperature;
         dt[0] = 0.0;
-        heat[0] += h;
-        enthalpy = combine(enthalpy, product(amount, combine(combine(heat, dt, cp), product(dt, dt), dcp / 2.0)), 1.0);
+        total = combine(total, product(amount, combine(combine(property, dt, first), product(dt, dt), second / 2.0)), 1.0);
     }
-    return enthalpy;
+    return total;
 }
 
 // Reference calorics an action reads, at least `floor`: {Gibbs degree order + 1, + 2 for Cp/Cv (xg(2,0)), 2 if nothing
@@ -973,7 +993,7 @@ CaloricNeed caloric_need(const EquilibriumProblem &problem, const SolvedStateAct
         apparent |= o.kind == SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity;
         const bool property = o.kind == SolvedStateObservableKind::PhaseProperty && caloric_property(o.property);
         const auto kind = property ? property_kind(o.property) : 0;
-        pressure |= o.kind == SolvedStateObservableKind::PhaseGibbsMolarVolume || kind == 1 || kind == 4;
+        pressure |= o.kind == SolvedStateObservableKind::PhaseGibbsMolarVolume || o.kind == SolvedStateObservableKind::SystemInternalEnergy || kind == 1 || kind == 4;
         if (kind >= 3) extra = 2;
     }
     bool moving = !zero && (apparent || problem.temperature.free || problem.pressure.free);
@@ -982,7 +1002,8 @@ CaloricNeed caloric_need(const EquilibriumProblem &problem, const SolvedStateAct
         moving |= parameters || (!zero && (d.temperature_k != 0.0 || d.pressure_pa != 0.0));
         pressure |= !zero && (problem.pressure.free || d.pressure_pa != 0.0);
     }
-    const std::size_t degree = moving ? std::min<std::size_t>(request.directions.size() + apparent + extra, 4) : 2;
+    const std::size_t degree = request.directions.empty() ? extra :
+        moving ? std::min<std::size_t>(request.directions.size() + apparent + extra, 4) : 2;
     return {std::max(floor[0], degree), std::max(floor[1], parameters), std::max(floor[2], pressure)};
 }
 struct ActionCenter final {
@@ -1108,6 +1129,9 @@ std::string solved_state_observable_id(const SolvedStateObservable& observable) 
     const std::string component = "[" + std::to_string(observable.component) + "]";
     switch (observable.kind) {
     case SolvedStateObservableKind::SystemEnthalpy: return "system.enthalpy";
+    case SolvedStateObservableKind::SystemEntropy: return "system.entropy";
+    case SolvedStateObservableKind::SystemInternalEnergy: return "system.internal_energy";
+    case SolvedStateObservableKind::SystemVolume: return "system.volume";
     case SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity: return "system.isobaric_heat_capacity";
     case SolvedStateObservableKind::SpeciesStandardMinusPlane: return "standard_minus_plane" + component;
     case SolvedStateObservableKind::Temperature: return "temperature";
@@ -1159,20 +1183,34 @@ static SolvedStateActionBatch evaluate_action(
     const auto& problem = compiled.problem;
     const auto& model = *compiled.model;
     const auto species_target = std::find_if(problem.reactions.begin(), problem.reactions.end(), [](const auto& r) { return r.uses_species_thermochemistry(); });
-    if ((model.parameters().ideal_gas || species_target != problem.reactions.end()) && std::any_of(request.observables.begin(), request.observables.end(), [](const auto& o) {
-        return o.kind == SolvedStateObservableKind::SystemEnthalpy || o.kind == SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity
-            || o.kind == SolvedStateObservableKind::PhaseGibbsMolarVolume
-            || (o.kind == SolvedStateObservableKind::PhaseProperty && caloric_property(o.property));
-    })) {
-        SolvedStateActionBatch refused;
+    const auto caloric = [](const auto &o) {
+        return system_caloric(o.kind) || o.kind == SolvedStateObservableKind::PhaseGibbsMolarVolume ||
+               (o.kind == SolvedStateObservableKind::PhaseProperty && caloric_property(o.property));
+    };
+    const auto deferred = [&](const auto& o) {
+        return caloric(o) || o.kind == SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity;
+    };
+    if ((model.parameters().ideal_gas || species_target != problem.reactions.end()) &&
+        std::any_of(request.observables.begin(), request.observables.end(), deferred)) {
+        SolvedStateActionRequest admitted{{}, request.directions};
+        for (const auto& o : request.observables)
+            if (!deferred(o)) admitted.observables.push_back(o);
+        SolvedStateActionBatch batch;
+        if (!admitted.observables.empty())
+            batch = evaluate_action(compiled, central, admitted, shared, scope, covering, prepared, parameter_union,
+                                    first_coefficients, batch_parameters);
+        auto next = batch.results.begin();
         for (const auto& o : request.observables) {
-            SolvedStateActionResult item;
-            item.observable = o; item.unit = observable_unit(o); item.order = request.directions.size();
-            item.status = model.parameters().ideal_gas ? SolvedStateActionStatus::EnergyOrderUnavailable : SolvedStateActionStatus::ReferenceUnavailable;
-            item.diagnostic_message = model.parameters().ideal_gas ? "ideal-gas solved-state calorics are deferred" : "species-derived calorics deferred for reaction " + reaction_name(*species_target, species_target - problem.reactions.begin());
-            refused.results.push_back(std::move(item));
+            if (deferred(o)) {
+                SolvedStateActionResult item;
+                item.observable = o; item.unit = observable_unit(o); item.order = request.directions.size();
+                item.status = model.parameters().ideal_gas ? SolvedStateActionStatus::EnergyOrderUnavailable : SolvedStateActionStatus::ReferenceUnavailable;
+                item.diagnostic_message = model.parameters().ideal_gas ? "ideal-gas solved-state calorics are deferred" : "species-derived calorics deferred for reaction " + reaction_name(*species_target, species_target - problem.reactions.begin());
+                next = batch.results.insert(next, std::move(item));
+            }
+            ++next;
         }
-        return refused;
+        return batch;
     }
     const bool apparent = std::any_of(request.observables.begin(), request.observables.end(), [](const auto &o) {
         return o.kind == SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity;
@@ -1418,17 +1456,10 @@ static SolvedStateActionBatch evaluate_action(
     const bool reference_problem = !compiled.reference_diagnostics.empty() || compiled.anchored_calorics()
         || std::any_of(problem.solids.begin(), problem.solids.end(), [](const auto& s) { return !s.calorics.empty(); });
     const ReferenceCalorics *calorics = nullptr;
-    const auto other_caloric = [](const auto &o) {
-        return o.kind == SolvedStateObservableKind::PhaseGibbsMolarVolume ||
-               (o.kind == SolvedStateObservableKind::PhaseProperty && caloric_property(o.property));
-    };
-    const auto caloric = [&](const auto &o) {
-        return o.kind == SolvedStateObservableKind::SystemEnthalpy || other_caloric(o);
-    };
     const bool needs_calorics = std::any_of(request.observables.begin(), request.observables.end(), caloric);
     const bool zero = order == 0 || std::any_of(magnitude.begin(), magnitude.end(), [](double m) { return m == 0.0; });
     if (reference_problem && needs_calorics) {
-        const auto need = order == 0 ? CaloricNeed{1, 0, 0} : caloric_need(problem, request, zero, shared->caloric);
+        const auto need = caloric_need(problem, request, zero, shared->caloric);
         std::vector<std::size_t> pairs;  // the coordinates the directions move, as row_series
         for (std::size_t k = 0; parameter_directions > 1 && !zero && k < model.active_parameters().size(); ++k)
             if (std::any_of(request.directions.begin(), request.directions.end(), [k](const auto& d) { return d.active_parameters[k] != 0.0; }))
@@ -1454,17 +1485,18 @@ static SolvedStateActionBatch evaluate_action(
         item.diagnostic_message = std::move(message);
     };
     const auto observe = [&](SolvedStateActionResult& item, const RowSeries& series, const std::vector<PhaseMap>& maps) {
-        if (item.observable.kind == SolvedStateObservableKind::SystemEnthalpy) {
+        const auto kind = item.observable.kind;
+        if (system_caloric(kind))
             for (std::size_t s = 0; s < compiled.solids.size(); ++s) {
                 if (compiled.solids[s].present && problem.solids[s].calorics.empty())
                     throw CaloricUnavailable(SolvedStateActionStatus::MissingThermochemistry, "solid " + problem.solids[s].name + " has no enthalpy record");
                 if (series.temperature.size() > 1 && std::any_of(request.directions.begin(), request.directions.end(),
                         [s](const auto& d) { return !d.solid_log_k.empty() && d.solid_log_k[s] != 0.0; }))
                     throw CaloricUnavailable(SolvedStateActionStatus::ReferenceUnavailable, "solid " + problem.solids[s].name
-                        + " ln K direction carries no temperature slope; system enthalpy needs d(delta ln K_s)/dT");
+                        + " ln K direction carries no temperature slope; system calorics need d(delta ln K_s)/dT");
             }
-            return system_enthalpy_series(model, series, maps, calorics, problem.solids, &item, &batch.diagnostics);
-        }
+        if (system_caloric(kind) || kind == SolvedStateObservableKind::SystemVolume)
+            return system_property_series(model, series, maps, calorics, problem.solids, item, batch.diagnostics);
         if (item.observable.kind == SolvedStateObservableKind::AssociationSiteFraction) {
             const auto phase = item.observable.phase;
             const auto site = *item.observable.site;
@@ -1788,14 +1820,24 @@ struct SolvedStateActionWorkspace final {
     FirstCoefficients first_coefficients;
 };
 
-SolvedStateActionResult solved_state_enthalpy_value(const CompiledSystem& compiled, const EquilibriumResult& central) {
-    core::Scope scope("solved_state_enthalpy_value");
-    validate_center(compiled, central);
+SolvedStateActionResult EquilibriumResult::system_property(const CompiledSystem& compiled, SolvedStateObservableKind kind, bool molar) const {
+    core::Scope scope("system_property");
+    validate_center(compiled, *this);
+    if (!system_caloric(kind) && kind != SolvedStateObservableKind::SystemVolume)
+        throw std::invalid_argument("system enthalpy, entropy, internal energy or volume required");
     std::optional<ActionCenter> shared;
     const auto value = [&](const auto& system) {
-        return evaluate_action(system, central, {{{SolvedStateObservableKind::SystemEnthalpy}}, {}}, shared, scope, {}, nullptr).results.front();
+        return evaluate_action(system, *this, {{{kind}}, {}}, shared, scope, {}, nullptr).results.front();
     };
-    return compiled.solids.empty() && central.held_species.empty() ? value(compiled) : value(classify_result(compiled, central));
+    if (molar && has_state() && !solid_amounts.empty())
+        for (const auto activity : solid_activities(*this))
+            if (activity) throw std::invalid_argument("the Mole basis counts fluid phases");
+    auto result = compiled.solids.empty() && held_species.empty() ? value(compiled) : value(classify_result(compiled, *this));
+    if (molar) {
+        result.unit = kind == SolvedStateObservableKind::SystemEntropy ? "J/(mol K)" : result.unit + "/mol";
+        if (result.value) result.value = *result.value / fluid_amount_mol().value();
+    }
+    return result;
 }
 
 SolvedStateActionBatch solved_state_actions_prepared(const CompiledSystem& compiled, const EquilibriumResult& central,

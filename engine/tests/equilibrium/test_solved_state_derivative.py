@@ -2,7 +2,7 @@
 
 import pytest
 
-from epcsaft import Mixture, Parameters, Pure, _core, equilibrium as eq, regression
+from epcsaft import Mixture, Parameters, Pure, ThermochemistryPacket, _core, equilibrium as eq, regression
 from tests.native_inputs import decode, mea_cp
 from tests.packets import PACKETS
 
@@ -87,6 +87,54 @@ def test_methane_ethane_flash_and_discovery_derivatives() -> None:
            ("feed_amounts_mol", "methane"), Observable(Kind.PhaseAmount, 1), feed, lever)
 
 
+def test_phase_identification_and_system_properties() -> None:
+    species = ["benzene", "toluene"]
+    records = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-hda-species/1/parameters/nasa9-records.json")
+    model = Mixture(Parameters.from_packets(PACKETS, [("feos-gross-sadowski-2001/1", species)],
+                    k_ij={("benzene", "toluene"): 0.0}), thermochemistry=records.select(species))
+    # The Check 11 source probe records 692155.2824229583 Pa before rounding the table heading.
+    problem = eq.Problem(T=450.0, P=692155.2824229583, feed=eq.Amounts(dict.fromkeys(species, 1.0)), phases=eq.Discover())
+    state = eq.solve_equilibrium(model, problem)
+    assert state.success and state.declaration is not None, state.message
+    compiled = eq.compile_problem(model, state.declaration)
+    branch = _core.DensityBranch
+    assert state.identified_phase_states(compiled) == [branch.Liquid, branch.Vapor]
+    assert state.fluid_amount_mol == pytest.approx(2.0, rel=1e-10, abs=0.0)
+    phases = [model.state(450.0, rho=rho, x=state.phase_mole_fractions(i)) for i, rho in enumerate(state.molar_densities)]
+    properties = [Kind.SystemEnthalpy, Kind.SystemEntropy, Kind.SystemInternalEnergy, Kind.SystemVolume]
+    phase_values: list[list[float | None]] = [
+        [p.total_enthalpy for p in phases], [p.total_entropy for p in phases],
+        [p.total_internal_energy for p in phases], [1.0 / p.molar_density for p in phases]]
+    for kind, values, expected, rounding in zip(properties, phase_values,
+        (133229.806, 587.37520, 130491.651, 3.9559838e-3), (0.0005, 0.000005, 0.0005, 0.5e-10), strict=True):
+        reference = 0.0
+        for n, v in zip(state.amounts, values, strict=True):
+            assert v is not None
+            reference += n * v
+        total = state.system_property(compiled, kind)
+        molar = state.system_property(compiled, kind, molar=True)
+        print(f"{kind} extensive={total.value!r} {total.unit}, per mole={molar.value!r} {molar.unit}")
+        assert total.status == molar.status == Status.Available
+        assert total.value == pytest.approx(reference, rel=1e-10, abs=0.0)
+        assert total.value == pytest.approx(expected, rel=0.0, abs=rounding)
+        assert molar.value == pytest.approx(reference / 2.0, rel=1e-10, abs=0.0)
+    direction = Direction(1.0, 0.0, [0.0, 0.0], [])
+    for check in eq.solved_state_difference(compiled, state, [Observable(k) for k in properties[1:]], direction, 1e-4, 1e-6, 10.0):
+        print(f"{check.label} d/dT={check.exact!r} difference={check.difference!r}")
+        assert check.status == "passed", check.cause
+
+    gas = methane_ethane("methane", "ethane")
+    flash = flash_problem()
+    flash.feed = eq.Amounts({"methane": 0.5, "ethane": 0.5})
+    state = eq.solve_equilibrium(gas, flash)
+    assert state.success, state.message
+    compiled = eq.compile_problem(gas, flash)
+    assert state.identified_phase_states(compiled) == [branch.Liquid, branch.Unspecified]
+    assert state.system_property(compiled, Kind.SystemEntropy).status == Status.MissingThermochemistry
+    assert state.system_property(compiled, Kind.SystemVolume).value == pytest.approx(
+        sum(n / rho for n, rho in zip(state.amounts, state.molar_densities, strict=True)), rel=1e-10, abs=0.0)
+
+
 def test_reacting_mea_carbamate_and_enthalpy_derivatives() -> None:
     data = mea_cp()
     model = Mixture(Parameters.from_mapping(data["parameters"]), thermochemistry=decode(data["thermochemistry"]))
@@ -103,6 +151,13 @@ def test_reacting_mea_carbamate_and_enthalpy_derivatives() -> None:
     verify(5, model, state, compiled, of, "temperature_k", observable, warm,
            difference(compiled, state, observable, warm, 1e-3))
     observable = Observable(Kind.SystemEnthalpy)
+    total = state.system_property(compiled, Kind.SystemEnthalpy).value
+    molar = state.system_property(compiled, Kind.SystemEnthalpy, molar=True).value
+    assert total is not None and state.fluid_amount_mol is not None
+    print(f"MEA H={total!r}, N_eq={state.fluid_amount_mol!r}, N_feed={compiled.feed_total!r}, "
+          f"H/N_eq={molar!r}, H/N_feed={total / compiled.feed_total!r}")
+    assert molar == pytest.approx(total / state.fluid_amount_mol, rel=1e-10, abs=0.0)
+    assert molar == pytest.approx(-279296.09, abs=0.005, rel=0.0)
     enthalpies = []
     for temperature in (298.149, 298.151):
         neighbor = decode(data["observations"][0]["fields"]["problem"])

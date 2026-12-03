@@ -3628,6 +3628,14 @@ class EquilibriumResult:
     """Saturation index in log10 decades per declared solid; interpreted with solid amount and
     complementarity.
     """
+    def identified_phase_states(self, compiled: CompiledSystem) -> list[DensityBranch]:
+        """Matched stable root at each solved composition and density. Unspecified means no identified side."""
+        ...
+
+    def system_property(self, compiled: CompiledSystem, kind: SolvedStateObservableKind, *, molar: bool = False) -> SolvedStateActionResult:
+        """System H, S, U or mechanical volume. Molar values use the equilibrium fluid amount."""
+        ...
+
     def phase_mole_fractions(self, phase: int) -> list[float]:
         """Read one declared fluid phase composition.
 
@@ -3923,6 +3931,12 @@ class SolvedStateObservableKind:
     """
     SystemEnthalpy: SolvedStateObservableKind
     """Extensive system enthalpy, J on the absolute feed basis."""
+    SystemEntropy: SolvedStateObservableKind
+    """Extensive entropy, J/K, including present solids with caloric records."""
+    SystemInternalEnergy: SolvedStateObservableKind
+    """Extensive internal energy, J, on the same reference as phase internal energy."""
+    SystemVolume: SolvedStateObservableKind
+    """Mechanical volume of the equilibrium fluids and solids, m^3."""
     EquilibriumIsobaricHeatCapacity: SolvedStateObservableKind
     """Reacting equilibrium isobaric heat capacity normalized by feed mol, J/(mol K); not
     frozen-composition Cp.

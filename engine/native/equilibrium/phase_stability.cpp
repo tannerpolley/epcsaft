@@ -647,6 +647,23 @@ std::vector<double> trial_coordinates(const CompiledSystem& c, const std::vector
 }
 } // namespace
 
+std::vector<DensityBranch> EquilibriumResult::identified_phase_states(const CompiledSystem& compiled) const {
+    core::Scope scope("identified_phase_states");
+    if (!has_state()) return {};
+    if (!same_result_origin(compiled, *this)) throw std::invalid_argument("central result does not match the compiled system");
+    std::vector<DensityBranch> states(phase_count, DensityBranch::Unspecified);
+    if (compiled.ideal) return states;
+    const auto n = compiled.component_count();
+    for (std::size_t p = 0; p < phase_count; ++p) {
+        const auto x = mole_fractions.begin() + p * n;
+        Quantities diagnostics;
+        const auto root = anchored_root(*compiled.model, *temperature, *pressure, {x, x + n},
+            1.0 / molar_densities[p], declaration->phases[p].kind, diagnostics, "");
+        if (root) states[p] = properties::reported_density_branch(root->density_side());
+    }
+    return states;
+}
+
 namespace {
 struct GibbsDifferenceReference final {
   PhasePoint physical;

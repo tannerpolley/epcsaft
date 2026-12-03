@@ -299,6 +299,8 @@ void register_equilibrium(nb::module_& module) {
         })
         .def_prop_ro("fluid_amount_mol", &EquilibriumResult::fluid_amount_mol)
         .def_prop_ro("phase_fractions", &EquilibriumResult::phase_fractions)
+        .def("identified_phase_states", &EquilibriumResult::identified_phase_states, nb::arg("compiled"))
+        .def("system_property", &EquilibriumResult::system_property, nb::arg("compiled"), nb::arg("kind"), nb::kw_only(), nb::arg("molar") = false)
         .def_ro("feed_composition", &EquilibriumResult::feed_composition)
         .def("_belongs_to", [](const EquilibriumResult& r, const HelmholtzModel& m) { return r.belongs_to(m); })
         .def_prop_ro("critical_search", [](const EquilibriumResult& r) { return r.critical_search ? nb::cast(*r.critical_search) : nb::none(); })
@@ -445,7 +447,7 @@ void register_equilibrium(nb::module_& module) {
     nb::enum_<SolvedStateObservableKind>(module, "SolvedStateObservableKind")
         EPCSAFT_VALUES(SolvedStateObservableKind, Temperature, Pressure, PhaseAmount, PhaseComponentAmount,
             PhaseMoleFraction, PhaseVolume, PhaseMolarDensity, PhasePackingFraction, PhasePressure,
-            PhaseResidualChemicalPotentialOverRt, PhaseProperty, PhaseLogActivity, PhaseGibbsMolarVolume, SystemEnthalpy,
+            PhaseResidualChemicalPotentialOverRt, PhaseProperty, PhaseLogActivity, PhaseGibbsMolarVolume, SystemEnthalpy, SystemEntropy, SystemInternalEnergy, SystemVolume,
             EquilibriumIsobaricHeatCapacity, SolidAmount, SolidSaturationIndex);
     nb::class_<SolvedStateObservable>(module, "SolvedStateObservable")
         .def(nb::init<SolvedStateObservableKind, std::size_t, std::size_t, PropertyObservable>(), nb::arg("kind"), nb::arg("phase") = 0, nb::arg("component") = 0,

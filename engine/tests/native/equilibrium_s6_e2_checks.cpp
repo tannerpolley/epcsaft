@@ -1426,6 +1426,13 @@ void check_ideal_gas() {
         solved.success, solved.message.c_str(), state.pressure, state.pressure_density_derivative,
         actual.objective, gradient[layout.volume], hessian[layout.volume*n+layout.volume]);
     CHECK(solved.success);
+    using Kind = SolvedStateObservableKind;
+    const auto mixed = solved_state_actions(c, solved, {{{Kind::SystemEntropy}, {Kind::SystemVolume}}, {{0,1,{0,0},{}}}});
+    CHECK(mixed.results[0].status == SolvedStateActionStatus::EnergyOrderUnavailable);
+    const auto& volume = mixed.results[1];
+    CHECK(volume.status == SolvedStateActionStatus::Available && volume.value && volume.action);
+    CHECK(close_with_tolerance(*volume.value * P / rt, 1, 1e-10));
+    CHECK(close_with_tolerance(*volume.action * P * P / rt, -1, 1e-10));
     CHECK(solved.amounts.size() == 1);
     CHECK(close_with_tolerance(solved.amounts[0], 1, 1e-10));
     for (std::size_t i = 0; i < 2; ++i) CHECK(std::abs(solved.amounts[0] * solved.mole_fractions[i] - problem.feed.values[i]) <= 2e-9);
