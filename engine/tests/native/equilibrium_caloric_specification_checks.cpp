@@ -128,7 +128,8 @@ void reactions() {
         compare("PH5/"+std::to_string(kind)+"/cp",thermal.heat_capacity,-300*target[2][0],40,1e-8);
         auto& polynomial=std::get<IdealPolynomial>(r.component_intervals[1][0].correlation.form);polynomial.reference_enthalpy+=100;
         const HelmholtzModel wrong(e2::identical_ethane_pair(),{},r);
-        const bool rejected=recording_support::refusal([&]{(void)compile_problem(wrong,condition(p,true,total(m,ref,true),280));})
+        const auto request = condition(p, true, total(m, ref, true), 280);
+        const bool rejected=recording_support::refusal([&]{(void)compile_problem(wrong,request);})
             .find("reference inconsistency")!=std::string::npos;
         compare("PH5/"+std::to_string(kind)+"/wrong-anchor",rejected?1:0,1,1,1e-10);
     }
