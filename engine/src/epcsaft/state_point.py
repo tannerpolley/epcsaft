@@ -1,0 +1,340 @@
+"""Scalar state specifications and CAPE-OPEN property reads in base SI units."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from . import _core, equilibrium as eq
+from .eos import DensityBranch, Mixture, State
+
+type _Composition = Sequence[float] | Mapping[str, float]
+type _PhaseSpec = str | eq.Phase | Sequence[str | eq.Phase] | eq.Discover
+
+# The native state owns both the value and its availability. On a Problem,
+# total calorics instead use the corresponding native PhaseProperty observable.
+_FIELDS = {
+    "density": "molar_density",
+    "compressibilityFactor": "compressibility_factor",
+    "compressibility": "isothermal_compressibility",
+    "enthalpy": "total_enthalpy",
+    "entropy": "total_entropy",
+    "internalEnergy": "total_internal_energy",
+    "heatCapacityCp": "total_isobaric_heat_capacity",
+    "heatCapacityCv": "total_isochoric_heat_capacity",
+    "logFugacityCoefficient": "log_fugacity_coefficient",
+    "speedOfSound": "speed_of_sound",
+    "jouleThomsonCoefficient": "joule_thomson_coefficient",
+}
+_SINGLE = {kind: (eq.Phase(kind[0], kind=kind.lower()),) for kind in ("Liquid", "Vapor")}
+_BRANCH = {DensityBranch.Liquid: "Liquid", DensityBranch.Vapor: "Vapor", DensityBranch.Unspecified: "Unknown"}
+_NAMES = {name.lower(): name for name in (*_FIELDS, "temperature", "pressure", "fraction", "phaseFraction", "volume")}
+_REASONS = {
+    name.lower(): reason
+    for names, reason in (
+        (
+            "gibbsEnergy helmholtzEnergy fugacity fugacityCoefficient logFugacity kvalue logKvalue molecularWeight",
+            "no native state field",
+        ),
+        ("enthalpyF enthalpyNF entropyF entropyNF", "the thermal record does not declare its formation convention"),
+        ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", "requires a declared Reference"),
+        ("viscosity thermalConductivity diffusionCoefficient surfaceTension", "transport is an application property"),
+    )
+    for name in names.split()
+}
+
+
+class StatePointError(ValueError):
+    """A state-point specification or property read has no admitted route."""
+
+
+def _identifier(name: str) -> str:
+    key = name.lower()
+    if key in _NAMES:
+        return _NAMES[key]
+    if "mass" in key or key.startswith("specific"):
+        reason = "only the Mole basis is supported"
+    elif key.endswith(".dmolfraction") or key == "logfugacitycoefficient.dmoles":
+        reason = "native composition directions keep total and charge fixed"
+    elif ".d" in key:
+        reason = "state-point derivative reads are unavailable"
+    else:
+        reason = _REASONS.get(key, "no native state-point property route")
+    raise StatePointError(f"{name}: {reason}")
+
+
+def _phases(phase: _PhaseSpec | None) -> eq.Discover | tuple[eq.Phase, ...]:
+    if phase is None:
+        return eq.Discover()
+    if isinstance(phase, str) and phase in _SINGLE:
+        return _SINGLE[phase]
+    if isinstance(phase, eq.Discover):
+        declarations = phase.trials or ()
+    else:
+        entries = (phase,) if isinstance(phase, (str, eq.Phase)) else phase
+        if not isinstance(entries, Sequence):
+            raise StatePointError(f"phase {entries!r}: expected a phase declaration")
+        phases = []
+        for i, item in enumerate(entries, 1):
+            if isinstance(item, str) and item in _SINGLE:
+                base = _SINGLE[item][0]
+                item = base if entries.count(item) == 1 else eq.Phase(f"{base.name}{i}", kind=base.kind)
+            if not isinstance(item, eq.Phase):
+                raise StatePointError(f"phase {item!r}: expected Liquid, Vapor, or a Phase")
+            phases.append(item)
+        if not phases:
+            raise StatePointError("phase: declare at least one phase or use discovery")
+        declarations = tuple(phases)
+    for declared in declarations:
+        if isinstance(declared.amount, eq.Pinned):
+            raise StatePointError(f"phase {declared.name}: a pinned phase amount is not free")
+    return phase if isinstance(phase, eq.Discover) else tuple(declarations)
+
+
+class _Reads:
+    def __getitem__(self, name: str) -> Any:
+        raise NotImplementedError
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self[name]
+
+
+class _Phase(_Reads):
+    """Property view of one phase at the time it was solved."""
+
+    def __init__(
+        self,
+        model: Mixture,
+        result: eq.EquilibriumResult | None,
+        index: int,
+        kind: str,
+        state: State | None,
+        **values: Any,
+    ) -> None:
+        self._model, self._result, self._index = model, result, index
+        self.stateOfAggregation, self.state = kind, state
+        self._values = values
+        self.property_results: dict[str, eq.SolvedStateActionResult] = {}
+
+    def __getitem__(self, name: str) -> Any:
+        key = _identifier(name)
+        if self.state is None:
+            raise StatePointError(f"{name}: a stoichiometric solid has no CAPE-OPEN phase properties")
+        if key in self._values:
+            return self._values[key]
+        if key == "volume":
+            raise StatePointError("volume: no native molar-volume state field")
+        field = _FIELDS[key]
+        if self._result is not None and field.startswith("total_"):
+            prop = getattr(_core.PropertyObservable, field.title().replace("_", ""))
+            observable = eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, self._index, 0, prop)
+            return self._observable(key, observable)
+        return getattr(self.state, field)
+
+    def _observable(self, key: str, observable: eq.SolvedStateObservable | str) -> float | None:
+        if key not in self.property_results:
+            assert self._result is not None
+            zero = eq.SolvedStateActionDirection(
+                0.0, 0.0, [0.0] * len(self._model.component_ids), [0.0] * len(self._model.active_parameter_values)
+            )
+            self.property_results[key] = eq.derivative(self._model, self._result, observable, zero)
+        return self.property_results[key].value
+
+
+class StatePoint(_Reads):
+    """Build or update a scalar T–ρ or T–P point on the Mole basis.
+
+    Supply two SI inputs at construction or in update(). Composition persists
+    across updates. Each pressure specification declares phases afresh.
+    Native equilibrium failures remain inspectable on result.
+    """
+
+    def __init__(
+        self,
+        model: Mixture,
+        *,
+        fraction: _Composition | None = None,
+        reactions: Sequence[eq.Reaction] | None = None,
+        solids: Sequence[eq.Solid] | None = None,
+        neutral_reference: eq.NeutralReference | None = None,
+        row_tolerance: float | None = None,
+        standard_gibbs_j_per_mol: Sequence[float] | None = None,
+        **spec: Any,
+    ) -> None:
+        self._model = model
+        self._chemistry: dict[str, Any] = {
+            key: value
+            for key, value in (
+                ("reactions", reactions),
+                ("solids", solids),
+                ("neutral_reference", neutral_reference),
+                ("standard_gibbs_j_per_mol", standard_gibbs_j_per_mol),
+                ("row_tolerance", row_tolerance),
+            )
+            if value is not None and (not isinstance(value, Sequence) or len(value) > 0)
+        }
+        self._feed = None if fraction is None else self._mole_fractions(fraction)
+        self._composition: tuple[float, ...] | None = None
+        self.result: eq.EquilibriumResult | None = None
+        self._phases: dict[str, _Phase] = {}
+        if spec:
+            self.update(**spec)
+
+    def _mole_fractions(self, fraction: _Composition | None) -> eq.MoleFractions:
+        if isinstance(fraction, Mapping):
+            return eq.MoleFractions(fraction)
+        vector = self._model._composition(fraction)
+        if len(vector) != len(self._model.component_ids):
+            raise StatePointError(f"fraction: supply one mole fraction for each of {self._model.component_ids}")
+        return eq.MoleFractions(dict(zip(self._model.component_ids, vector, strict=True)))
+
+    def update(
+        self,
+        *,
+        phase: _PhaseSpec | None = None,
+        fraction: _Composition | None = None,
+        basis: str | None = None,
+        **pair: float,
+    ) -> None:
+        """Replace the current specification and retain the native result of this call."""
+        if basis is not None and basis.lower() != "mole":
+            raise StatePointError(f"{basis}: only the Mole basis is supported")
+        if "molar_density" in pair and "density" not in pair:
+            pair["density"] = pair.pop("molar_density")
+        tp = pair.keys() == {"temperature", "pressure"}
+        if not tp and self._chemistry.get("solids"):
+            raise StatePointError(f"{tuple(pair)}: solids require fixed temperature and pressure")
+        if not tp and pair.keys() != {"temperature", "density"}:
+            if any("mass" in key.lower() for key in pair):
+                reason = "only the Mole basis is supported"
+            elif len(pair) != 2:
+                reason = "exactly two independent state inputs are required"
+            elif "density" in pair:
+                reason = "density requires fixed temperature"
+            elif "internalEnergy" in pair:
+                reason = "internal energy requires a native U–V declaration"
+            elif "enthalpy" in pair or "entropy" in pair:
+                reason = (
+                    "use a native Problem with one caloric row, free temperature, fixed pressure and free phase amounts"
+                )
+            else:
+                reason = "supply temperature and either density or pressure"
+            raise StatePointError(f"{tuple(pair)}: {reason}")
+        if not tp and (self._chemistry or phase is not None):
+            raise StatePointError(
+                "temperature, density: a homogeneous density input admits no chemistry or phase declaration"
+            )
+        declared = _phases(phase) if tp else ()
+        if isinstance(declared, tuple):
+            labels = [p.name for p in (*declared, *self._chemistry.get("solids", ()))]
+            if len(set(labels)) != len(labels):
+                raise StatePointError(f"phase labels must be distinct: {labels}")
+        feed = self._feed if fraction is None and self._feed is not None else self._mole_fractions(fraction)
+        x = self._composition if fraction is None else None
+        temperature = pair["temperature"]
+        phases: dict[str, _Phase] = {}
+        result = None
+        single = declared[0] if isinstance(declared, tuple) and len(declared) == 1 else None
+        if not tp or (single is not None and not self._chemistry):
+            # Native compilation admits any support and guesses attached to a Phase.
+            if single is not None and not isinstance(phase, str):
+                problem = eq.Problem(T=temperature, P=pair["pressure"], feed=feed, phases=(single,))
+                x = tuple(eq.compile_problem(self._model, problem).feed_composition)
+            elif x is None:
+                x = tuple(eq.feed_composition(self._model, feed))
+            if single:
+                state = self._model.state(
+                    temperature, P=pair["pressure"], phase=single.kind, x=x, derived_properties=True
+                )
+                label = single.name
+            else:
+                state = self._model.state(temperature, rho=pair["density"], x=x, derived_properties=True)
+                label = "Unknown"
+            kind = _BRANCH[state.returned_density_branch]
+            phases[label] = _Phase(
+                self._model,
+                None,
+                0,
+                kind,
+                state,
+                temperature=temperature,
+                pressure=pair.get("pressure", state.pressure),
+                fraction=x,
+                phaseFraction=1.0,
+            )
+        else:
+            problem = eq.Problem(T=temperature, P=pair["pressure"], feed=feed, phases=declared, **self._chemistry)
+            result = eq.solve_equilibrium(self._model, problem)
+            if result.success:
+                phases = self._solved_phases(result, isinstance(declared, eq.Discover))
+        self._feed, self._composition, self._phases, self.result = feed, x, phases, result
+
+    def _solved_phases(self, result: eq.EquilibriumResult, discovered: bool) -> dict[str, _Phase]:
+        declaration = result.declaration
+        assert declaration is not None and result.temperature is not None
+        phases = {}
+        fluids = zip(declaration.phases, result.molar_densities, result.phase_fractions, strict=True)
+        for k, (fluid, density, share) in enumerate(fluids):
+            composition = result.phase_mole_fractions(k)
+            state = self._model.state(result.temperature, rho=density, x=composition, derived_properties=True)
+            kind = "Unknown" if discovered else ("Liquid" if fluid.kind == _core.PhaseKind.Liquid else "Vapor")
+            phases[fluid.name] = _Phase(
+                self._model,
+                result,
+                k,
+                kind,
+                state,
+                temperature=result.temperature,
+                pressure=result.pressure,
+                fraction=tuple(composition),
+                phaseFraction=share,
+            )
+        for k, solid in enumerate(declaration.solids):
+            phases[solid.name] = _Phase(self._model, result, k, "Solid", None)
+        return phases
+
+    @property
+    def success(self) -> bool:
+        return self.result.success if self.result is not None else bool(self._phases)
+
+    @property
+    def phaseLabels(self) -> tuple[str, ...]:
+        return tuple(self._phases)
+
+    @property
+    def stateOfAggregation(self) -> tuple[str, ...]:
+        return tuple(view.stateOfAggregation for view in self._phases.values())
+
+    def _require_state(self) -> None:
+        if not self.success:
+            raise StatePointError(self.result.message if self.result is not None else "supply a pair of state inputs")
+
+    def phase(self, label: str) -> _Phase:
+        """Read one phase by its declared or discovered label."""
+        self._require_state()
+        if label not in self._phases:
+            raise StatePointError(f"phase {label!r}: available phases {self.phaseLabels}")
+        return self._phases[label]
+
+    def __getitem__(self, name: str) -> Any:
+        self._require_state()
+        result = self.result
+        first = next(iter(self._phases.values()))
+        if name == "SystemEnthalpy" and result is not None:
+            return first._observable(name, name)
+        key = "state" if name == "state" else _identifier(name)
+        if key == "phaseFraction":
+            return (1.0,) if result is None else tuple(result.phase_fractions)
+        if key in ("temperature", "pressure"):
+            return first[key]
+        if result is not None:
+            solid_present = any(eq.solid_activities(result))
+            if solid_present and key in ("enthalpy", "entropy", "internalEnergy", "volume"):
+                raise StatePointError(f"{name}: the Mole basis counts fluid phases")
+            if key == "fraction" and result.phase_count > 1:
+                return None if self._chemistry.get("reactions") or solid_present else tuple(result.feed_composition)
+            if result.phase_count > 1 or (solid_present and key != "fraction"):
+                raise StatePointError(f"{name}: select a phase from {self.phaseLabels}")
+        return first.state if key == "state" else first[key]
