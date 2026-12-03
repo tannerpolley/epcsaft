@@ -565,7 +565,7 @@ struct ObservationEvaluator::Impl final {
                     std::vector<const Observation*> admission;
                     if (needs_compiled_admission_) for (std::size_t row = 0; row < n; ++row)
                         if (groups_[row] == g) admission.push_back(&trial.observations[row]);
-                    trial.references.previous_initial = cached_ ? cached_->centers[g].initial_heat_endpoint : nullptr;
+                    set_previous_initial(trial.references, cached_ ? &cached_->centers[g] : nullptr);
                     prediction = predict(model, observation, starts_[g], std::move(prediction.compiled), &trial.references,
                         seed && unchanged ? &seed->centers[g] : nullptr, seed && unchanged ? seed->model.get() : nullptr,
                         seed && unchanged && core::bitwise_equal(trial.chart.physical, seed->chart.physical), deadline_, admission);
@@ -670,7 +670,7 @@ struct ObservationEvaluator::Impl final {
         if (jacobian) {
             for (std::size_t g = 0; g < groups_.size(); ++g)
                 if (request_.observations[g].kind == ObservationKind::Stability) trial.centers[g] = Prediction{};
-            trial.references.pressures = {};
+            clear_pressures(trial.references);
         }
         out.chart = trial.chart;
         trial.optimizer = optimizer;

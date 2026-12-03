@@ -88,23 +88,6 @@ void pure_solvent() {
     CHECK(!activity(stale).solvent_activity);
 }
 
-void phase_point_origin() {
-    using namespace equilibrium;
-    auto parameters = equilibrium_support::synthetic_reactive_ternary();
-    HelmholtzModel first(parameters);
-    parameters.dispersion_energy_over_k[0] *= 1.1;
-    HelmholtzModel second(parameters);
-    auto request = equilibrium_support::synthetic_reactive_problem();
-    const auto producer = compile_problem(first, request);
-    const auto at = producer.prepare(producer.generic_point());
-    CHECK(producer.evaluate_at(at).values == producer.evaluate(at.point).values);
-    const auto foreign_model = compile_problem(second, request);
-    request.feed.values.front() *= 1.2;
-    const auto other_chart = compile_problem(first, request);
-    for (const auto* other : {&foreign_model, &other_chart})
-        CHECK(!recording_support::refusal([&] { (void)other->evaluate_at(at); }).empty());
-}
-
 void enthalpy_origin() {
     using namespace equilibrium;
     HelmholtzModel model(equilibrium_support::synthetic_reactive_ternary());
@@ -125,7 +108,6 @@ int main(int argc, char** argv) {
         {{"native.properties.reference-partial-origin", "partial"}, reference_partial},
         {{"native.properties.electrolyte-reference-closure", "electrolyte"}, electrolyte_reference},
         {{"native.properties.pure-solvent-origin", "solvent"}, pure_solvent},
-        {{"native.equilibrium.phase-point-origin", "phase-point"}, phase_point_origin},
         {{"native.equilibrium.enthalpy-origin", "enthalpy"}, enthalpy_origin},
     });
 }

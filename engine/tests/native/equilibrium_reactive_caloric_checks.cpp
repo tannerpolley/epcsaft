@@ -26,51 +26,6 @@ using binary128_support::Wide;
 using binary128_support::WideIonic;
 #endif
 
-struct Case {
-    std::string name;
-    Parameters parameters;
-    std::vector<ActiveParameter> active;
-    ThermochemistryRecord records;
-    EquilibriumProblem problem;
-    bool ionic = false;
-};
-
-inline Case input(bool ionic, bool fixed, bool unreactive = false) {
-    Case c;
-    c.ionic = ionic;
-    c.name = unreactive ? "U" : std::string(ionic ? "I" : "E") + (fixed ? "-fix" : "-sys");
-    c.parameters = ionic ? properties_support::aqueous_electrolyte() : properties_support::parameters(2);
-    if (!ionic) {
-        c.parameters.segment_count = {1.6069, 1.6069};
-        c.parameters.sigma_constant = {3.5206, 3.5206};
-        c.parameters.dispersion_energy_over_k = {191.42, 191.42};
-        c.parameters.molar_mass_kg_per_mol = {0.03007, 0.03007};
-    }
-    c.active = {{ParameterFamily::DispersionEnergyOverK, {0}}};
-    if (!ionic) c.active.push_back({ParameterFamily::DispersionEnergyOverK, {1}});
-    c.records.standard_pressure = 1e5;
-    c.records.component_intervals.resize(ionic ? 3 : 2);
-    c.records.component_intervals[0] = {{200.0, ionic ? 500.0 : 400.0, true, true,
-        {ionic ? IdealPolynomial{{33.59}, 298.15, -241826.0, 188.83}
-               : IdealPolynomial{{52.0, 0.12}, 300.0, 0.0, 0.0}, 1e5}}};
-    if (unreactive) c.records.component_intervals[1] = c.records.component_intervals[0];
-    c.problem = equilibrium_support::flash(ionic ? 3 : 2);
-    c.problem.temperature = FreeValue::fixed(ionic ? 298.15 : 260.0);
-    c.problem.pressure = FreeValue::fixed(ionic ? 1e5 : 3e6);
-    c.problem.feed.values = ionic ? std::vector<double>{1.0, 1e-6, 1e-6} : std::vector<double>{2.0, 0.2};
-    c.problem.source_reference = NeutralReferenceDeclaration{0,
-        ionic ? std::vector<double>{0.0, 1.0, 1.0} : std::vector<double>{0.0, 1.0}, 1.0};
-    if (!unreactive) c.problem.reactions = {{ionic ? "H2O=Na++Cl-" : "2A=B",
-        ionic ? std::vector<double>{-1.0, 1.0, 1.0} : std::vector<double>{-2.0, 1.0},
-        std::nullopt, std::nullopt,
-        ionic ? ReactionLogPolynomial{std::log(1e-8), 0, 0, 0, 298.15, 250, 350, "analytic-source"}
-              : ReactionLogPolynomial{std::log(0.3), 200, 3, -0.004, 300, 250, 350, "analytic-source"},
-        ReactionReference{fixed ? std::optional<double>(ionic ? 2e5 : 5e6) : std::nullopt,
-            ionic ? ReferenceSourceBasis::CommonMolalityInfiniteDilution
-                  : ReferenceSourceBasis::RawMoleFractionInfiniteDilution}}};
-    return c;
-}
-
 inline Direction zero(const Case& c) {
     Direction d;
     d.feed_amounts_mol.assign(c.problem.feed.values.size(), 0.0);
@@ -291,17 +246,6 @@ inline std::string context(const Case& c,const EquilibriumResult& solved,const L
         recording_support::field("site_rank",l.diagnostics.site_rank),
         recording_support::field("site_pivot_ratio",l.diagnostics.site_pivot_ratio)});
 }
-inline bool compare(const std::string& id,const Quantity& q,double exact,double reference,
-                    const std::string& inputs,double rtol,const char* method="native-identity") {
-    const double target=q.atol+rtol*std::abs(reference);
-    const bool good=std::isfinite(exact)&&std::isfinite(reference)&&std::abs(exact-reference)<=target;
-    recording_support::compare_custom(id, q.name.c_str(), q.unit.c_str(), exact, reference,
-        "abs(exact-reference)<=atol+rtol*abs(reference)", good, method,
-        recording_support::fields({inputs,recording_support::field("target",target),recording_support::field("error",std::abs(exact-reference)),
-            recording_support::field("error_over_target",std::abs(exact-reference)/target)}));
-    return good;
-}
-
 class Actions {
     const CompiledSystem& compiled;
     const EquilibriumResult& solved;
@@ -1183,48 +1127,6 @@ inline void volume_partial_values() {
             "T_K:260;P_Pa:3000000;x:1,0;insertion:-1,1",1e-10);
     }
 }
-inline void isothermal_row_columns() {
-    auto c=input(true,true);c.active={{ParameterFamily::BornDiameter,{1}}};
-    // A steep declared dielectric slope no longer has a finite-dilution truncation gate.
-    c.parameters.permittivity_term_component={0};c.parameters.permittivity_term_power={1};
-    c.parameters.permittivity_term_coefficient={1e10};
-    HelmholtzModel model(c.parameters,c.active);const auto compiled=compile_problem(model,c.problem);
-    const auto solved=solve_compiled(compiled);CHECK(solved.has_state());
-    const auto diagnostics=reaction_references(model,298.15,1e5,*c.problem.source_reference,
-        {c.problem.reactions[0].stoichiometry},{*c.problem.reactions[0].reference},0,std::nullopt,1,{0});
-    CHECK(diagnostics[0].terminal_contraction_parameter_derivative[0]);
-    CHECK(diagnostics[0].terminal_contraction_temperature_parameter_derivative[0]);
-    const auto lower_entry=std::find_if(diagnostics[0].lower_derivatives.begin(),diagnostics[0].lower_derivatives.end(),
-        [](const auto& d){return d.temperature_order==1 && d.pressure_order==0 && d.parameter==0;});
-    CHECK(lower_entry!=diagnostics[0].lower_derivatives.end());
-    const auto& lower=*lower_entry;
-    const auto inputs=recording_support::fields({equilibrium_support::state_inputs(compiled),
-        recording_support::field("dielectric_T_slope_per_K",1e10),
-        recording_support::field("C_theta",*diagnostics[0].terminal_contraction_parameter_derivative[0]),
-        recording_support::field("C_Ttheta",*lower.value),
-        recording_support::field("site_residual",lower.diagnostics.association_residual)});
-    Quantity theta{"C_theta","1/angstrom",1e-10,{}};
-    compare("reference-calorics/dependencies/lower-column/available-theta",theta,
-        *diagnostics[0].terminal_contraction_parameter_derivative[0],46.619570441218094,inputs,1e-10);
-    const auto shifted_rows=[&](double delta) {
-        auto p=c.parameters;auto problem=c.problem;p.born_diameter_angstrom[1]+=delta;problem.feed.values[0]+=delta;
-        HelmholtzModel shifted_model(p,c.active);const auto shifted_compiled=compile_problem(shifted_model,problem);
-        return shifted_compiled.evaluate(solved.coordinates).values;
-    };
-    for(bool warm:{false,true}) {
-        const auto prepared=compiled.prepare(solved.coordinates, false, nullptr, {}, {}, true);
-        const std::vector<double> z(prepared.point.size(),0);
-        const std::vector<double> control{0,0,1,0,0,1};
-        if(warm) (void)compiled.row_series(prepared,{prepared.point,z},control,1);
-        const auto second=compiled.row_series(prepared,{prepared.point,z,z},control,2);
-        for(std::size_t row=0;row<3;++row) {
-            Quantity q{"chemical-row-"+std::to_string(row),"1",1e-11,{}};
-            CHECK(scalar_ladder("reference-calorics/dependencies/isothermal-row/"+std::to_string(warm)+"/"+q.name,
-                q,second.rows[1][row],0.001,inputs,1e-6,
-                [&](double h){return (shifted_rows(h)[row]-shifted_rows(-h)[row])/(2*h);}));
-        }
-    }
-}
 #if defined(__linux__)
 inline Case boundary_input(bool nonidentical,bool free_temperature,bool fixed) {
     auto c=input(false,fixed);
@@ -1373,7 +1275,7 @@ void boundary(bool nonidentical,bool free_temperature,bool fixed) {
 
 #endif
 
-void cheap() {
+void cheap(void (*isothermal_row_columns)()) {
     dependency_checks();
     volume_partial_values();
     isothermal_row_columns();

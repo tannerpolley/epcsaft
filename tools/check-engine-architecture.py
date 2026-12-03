@@ -129,13 +129,9 @@ def rule_archive_is_python_free(build_dir: Path) -> list[str]:
     if not re.search(r"\(FLAGS_1\).*\bNODELETE\b", dynamic):
         return ["libepcsaft_asl.so can be unloaded while its thread-exit destructors are pending (#343)"]
     native_exports = subprocess.check_output(["nm", "-DC", "--defined-only", str(build_dir / "libepcsaft_native.so")], text=True)
-    if "CompiledSystem::evaluate_at<" in native_exports:
-        return ["the internal phase-point evaluator is exported from the native shared library"]
-    if " epcsaft::equilibrium::CompiledSystem::classified_residuals(" in native_exports:
-        return ["CompiledSystem::classified_residuals is exported from the native shared library"]
-    if " epcsaft::equilibrium::publish_candidate(" in native_exports:
-        return ["equilibrium::publish_candidate is exported from the native shared library"]
-    return []
+    confined = re.compile(r"epcsaft::equilibrium::(?:CompiledSystem::[^\n(]+\([^\n]*PhasePointValues"
+                          r"|(?:admit_trial_feed|normalize_trial_feed|publish_candidate)\()")
+    return [f"private equilibrium symbol is exported: {line.strip()}" for line in native_exports.splitlines() if confined.search(line)]
 
 
 # Ipopt's C++ and C names. An Engine function with an Ipopt type in its signature is not Ipopt's own symbol.

@@ -118,6 +118,25 @@ EPC_API EvaluatedCoordinates evaluate_coordinates(const Parameters& parameters, 
     const std::vector<double>& optimizer, const std::vector<HydrationHold>& holds,
     const std::optional<ThermochemistryRecord>& thermochemistry = {}, const policy::SolverOptions& solver_options = {});
 
+// d(value)/d(theta) in EOS-row order, then the requested reaction-coordinate order;
+// value units per native coefficient unit, or empty with the blocking action status.
+struct PredictionGradient final {
+    std::vector<double> value;
+    ObservationStatus status = ObservationStatus::ActionUnavailable;
+    std::string message;
+    std::vector<ResidualEnergyAction> parameter_actions{};
+    std::optional<core::Convergence> first_numerical_failure, refusal_convergence;
+    std::vector<double> raw_minimum;
+    std::optional<double> central_value{};
+};
+struct ObservationInputDirection final {
+    equilibrium::SolvedStateActionDirection state;
+    double molality = 0.0;
+    double analytical_solute_molality = 0.0;  // mol/kg solvent, before chemical speciation; reporting only
+};
+
+class ReferenceCache;
+
 struct Prediction final {
     class ElectrolyteCenter;
     struct CountercurrentCenter final {
@@ -154,7 +173,6 @@ struct Prediction final {
     std::optional<equilibrium::CompiledSystem> final_compiled;
     std::shared_ptr<equilibrium::SaturationSearch> saturation;
     std::optional<double> saturation_loading, endpoint_loading, added_amount, enthalpy_difference;
-    std::shared_ptr<const char> initial_heat_endpoint, feed_heat_endpoint;
     std::string cap_branch;
     std::shared_ptr<equilibrium::StabilityMeasure> stability;
     std::shared_ptr<equilibrium::StabilityReport> supplied_stability;
@@ -162,24 +180,15 @@ struct Prediction final {
     std::shared_ptr<const Prediction> pressure_reference;
     double reference_pressure_ratio = 1.0;
     std::vector<double> stability_raw_gradient;
+private:
+    friend struct ObservationPredictor;
+    friend std::vector<PredictionGradient> differentiate_group(const HelmholtzModel&, const std::vector<const Observation*>&,
+        const Prediction&, const CoordinateSet&, const std::vector<ObservationInputDirection>&,
+        const std::function<void(const double*, double*)>&, ReferenceCache*);
+    friend void set_previous_initial(ReferenceCache&, const Prediction*);
+    std::shared_ptr<const char> initial_heat_endpoint, feed_heat_endpoint;
 };
 
-// d(value)/d(theta) in EOS-row order, then the requested reaction-coordinate order;
-// value units per native coefficient unit, or empty with the blocking action status.
-struct PredictionGradient final {
-    std::vector<double> value;
-    ObservationStatus status = ObservationStatus::ActionUnavailable;
-    std::string message;
-    std::vector<ResidualEnergyAction> parameter_actions{};
-    std::optional<core::Convergence> first_numerical_failure, refusal_convergence;
-    std::vector<double> raw_minimum;
-    std::optional<double> central_value{};
-};
-struct ObservationInputDirection final {
-    equilibrium::SolvedStateActionDirection state;
-    double molality = 0.0;
-    double analytical_solute_molality = 0.0;  // mol/kg solvent, before chemical speciation; reporting only
-};
 
 // Admission by name: finite inputs, phase/species indices inside the declared problem.
 using equilibrium::same_reaction;
@@ -190,30 +199,34 @@ EPC_API bool validate_declaration(const Observation&, const HelmholtzModel&);
 EPC_API void validate(const Observation& observation, const HelmholtzModel& model,
               const equilibrium::CompiledSystem* prepared = nullptr);
 EPC_API void project_prediction(const HelmholtzModel& model, const Observation& observation, Prediction& prediction);
-struct ReferenceCache : std::vector<std::pair<Observation, InfiniteDilutionReference>> {
+class ReferenceCache final {
+private:
+    friend struct ObservationPredictor;
+    friend std::vector<PredictionGradient> differentiate_group(const HelmholtzModel&, const std::vector<const Observation*>&,
+        const Prediction&, const CoordinateSet&, const std::vector<ObservationInputDirection>&,
+        const std::function<void(const double*, double*)>&, ReferenceCache*);
+    friend void set_previous_initial(ReferenceCache&, const Prediction*);
+    friend void clear_pressures(ReferenceCache&);
+    std::vector<std::pair<Observation, InfiniteDilutionReference>> infinite_dilution;
     std::vector<std::pair<Observation, Prediction>> pressures;
-    struct HeatGradient;
     struct HeatEndpoint {
+        bool feed;
         Observation row;
         std::shared_ptr<const char> identity, start;
         Prediction center;
-        std::shared_ptr<const HeatGradient> gradient;
+        std::optional<PredictionGradient> gradient;
     };
     std::vector<HeatEndpoint> heat;
-    std::shared_ptr<const char> previous_initial;
+    std::shared_ptr<const char> previous_initial, model_;
     std::vector<ReactionCoordinate> reaction_columns;
-
     void bind(const HelmholtzModel& model) {
-        if (!model_) {
-            if (!empty() || !pressures.empty() || !heat.empty()) throw std::invalid_argument("unbound observation reference cache has entries");
-            model_ = model.identity();
-        }
+        if (!model_) model_ = model.identity();
         if (model_ != model.identity()) throw std::invalid_argument("observation reference cache model mismatch");
     }
-
-private:
-    std::shared_ptr<const char> model_;
 };
+void set_previous_initial(ReferenceCache&, const Prediction*);
+void clear_pressures(ReferenceCache&);
+
 EPC_API Prediction predict(
     const HelmholtzModel& model, const Observation& observation,
     const std::optional<equilibrium::EquilibriumResult>& start = std::nullopt,

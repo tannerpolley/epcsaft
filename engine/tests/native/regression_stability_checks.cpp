@@ -286,8 +286,11 @@ void check_stability_requirement() {
         validate(reference, model);
         const auto pressure = predict(model, reference);
         CHECK(pressure.status == ObservationStatus::Available);
-        ReferenceCache references; references.bind(model); references.pressures.emplace_back(reference, pressure);
-        auto shared = tied; shared.pressure_reference = reference.problem; shared.phase = 1;
+        ReferenceCache references;
+        auto shared = tied; shared.pressure_reference = reference.problem;
+        const auto primed = predict(model, shared, {}, {}, &references);
+        CHECK(primed.pressure_reference && primed.pressure_reference->value == pressure.value);
+        shared.phase = 1;
         CHECK(validate_declaration(shared, model));
         CHECK(recording_support::refusal([&] { validate(shared, model); }) == "observation phase index");
         CHECK(recording_support::refusal([&] { (void)predict(model, shared, {}, {}, &references, nullptr, nullptr, false,

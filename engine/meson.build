@@ -302,6 +302,15 @@ diagnostics_checks = executable(
 )
 test('diagnostics', diagnostics_checks)
 
+private_check_kwargs = {
+  'cpp_args': native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
+  'dependencies': native_deps + quadmath_dep,
+  'include_directories': native_inc,
+  'link_with': epcsaft_private,
+  'install': false,
+  'build_by_default': false,
+}
+
 equilibrium_checks = executable(
   'equilibrium_checks',
   files('tests/native/equilibrium_checks.cpp',
@@ -315,17 +324,30 @@ equilibrium_checks = executable(
   dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
   kwargs: check_kwargs,
 )
+# Two composite cases reuse fixtures from the public suite. Windows rebuilds those
+# objects with static linkage since its DLL callers use dllimport.
+equilibrium_fixture_sources = files('tests/native/equilibrium_s6_e2_checks.cpp',
+                                    'tests/native/equilibrium_reactive_caloric_checks.cpp')
+equilibrium_private_checks = executable(
+  'equilibrium_private_checks',
+  files('tests/native/equilibrium_private_checks.cpp', 'tests/native/equilibrium_phase_point_checks.cpp',
+        'tests/native/equilibrium_phase_point_caloric_checks.cpp') + (windows ? equilibrium_fixture_sources : []),
+  objects: windows ? [] : equilibrium_checks.extract_objects(equilibrium_fixture_sources),
+  kwargs: private_check_kwargs,
+)
 # One test per case, named equilibrium/<execution_policy>/<case> from the case table,
 # so the slow group runs in parallel and check-affected.sh can honor the policy.
-equilibrium_cases = import('fs').read('tests/native/equilibrium_checks.cpp').split('{{"native.equilibrium.')
-foreach index : range(1, equilibrium_cases.length())
-  fields = equilibrium_cases[index].split('"')
-  assert(fields[4] in ['Automatic_fast', 'Explicit', 'Release', 'Application'], 'bad execution_policy for ' + fields[0])
-  if not linux and (fields[0].startswith('reactive-caloric-E-') or fields[0].startswith('reactive-caloric-I-') or fields[0] == 'reactive-caloric-U' or fields[0].startswith('reactive-caloric-F6-'))
-    continue
-  endif
-  test('equilibrium/' + fields[4] + '/' + fields[0], equilibrium_checks,
-    args: ['native.equilibrium.' + fields[0]], timeout: 600)
+foreach suite : [[equilibrium_checks, 'equilibrium_checks'], [equilibrium_private_checks, 'equilibrium_private_checks']]
+  equilibrium_cases = import('fs').read('tests/native/' + suite[1] + '.cpp').split('{{"native.equilibrium.')
+  foreach index : range(1, equilibrium_cases.length())
+    fields = equilibrium_cases[index].split('"')
+    assert(fields[4] in ['Automatic_fast', 'Explicit', 'Release', 'Application'], 'bad execution_policy for ' + fields[0])
+    if not linux and (fields[0].startswith('reactive-caloric-E-') or fields[0].startswith('reactive-caloric-I-') or fields[0] == 'reactive-caloric-U' or fields[0].startswith('reactive-caloric-F6-'))
+      continue
+    endif
+    test('equilibrium/' + fields[4] + '/' + fields[0], suite[0],
+      args: ['native.equilibrium.' + fields[0]], timeout: 600)
+  endforeach
 endforeach
 
 equilibrium_source_iterate_checks = executable(
@@ -335,9 +357,7 @@ equilibrium_source_iterate_checks = executable(
   export_dynamic: linux,
   kwargs: check_kwargs,
 )
-foreach case : ['polish-row-defect', 'saturation-row-defect']
-  test('equilibrium/Automatic_fast/' + case, equilibrium_source_iterate_checks, args: [case])
-endforeach
+test('equilibrium/Automatic_fast/polish-row-defect', equilibrium_source_iterate_checks, args: ['polish-row-defect'])
 if linux
   # Ipopt is hidden in the shared library (#348); --wrap redirects the private archive's calls to it.
   equilibrium_ipopt_fault_checks = executable(
@@ -347,12 +367,13 @@ if linux
     dependencies: native_deps + quadmath_dep,
     include_directories: native_inc,
     link_args: ['-Wl,--wrap=IpoptApplicationFactory',
+      '-Wl,--wrap=_ZNK7epcsaft11equilibrium14CompiledSystem11evaluate_atERKNS0_16PhasePointValuesIdEESt8optionalImE',
       '-Wl,--wrap=_ZNK5Ipopt4TNLP16get_curr_iterateEPKNS_9IpoptDataEPNS_25IpoptCalculatedQuantitiesEbiPdS6_S6_iS6_S6_'],
     link_with: epcsaft_private,
     install: false,
     build_by_default: false,
   )
-  foreach case : ['mdea-bubble-source-iterate', 'mdea-bubble-speciated-iterate', 'mdea-bubble-seeded-iterate',
+  foreach case : ['saturation-row-defect', 'mdea-bubble-source-iterate', 'mdea-bubble-speciated-iterate', 'mdea-bubble-seeded-iterate',
                   'discovery-option-defect']
     test('equilibrium/Automatic_fast/' + case, equilibrium_ipopt_fault_checks, args: [case])
   endforeach
@@ -370,8 +391,7 @@ test('surface_example', surface_example)
 boundary_checks = executable(
   'boundary_checks',
   'tests/native/boundary_checks.cpp',
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
 test('boundary', boundary_checks, timeout: 600)
 

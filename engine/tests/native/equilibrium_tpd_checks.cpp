@@ -428,12 +428,6 @@ void check_concurrent_first_discovery() {
 }
 
 // #223 acceptance 8/9: numerical conservation and tangent-plane identities in RT units.
-void tpd_compare(const std::string& id, double value, double reference, double tolerance,
-                 const std::string& inputs = {}, const char* unit = "1") {
-    recording_support::compare(id, "difference", unit, value, reference, recording_support::Rule::Absolute, tolerance,
-        0.0, "native-thermodynamic-identity", inputs);
-}
-
 // #662: EqID system_gibbs_helmholtz_coordinates retains N*x_i ideal log-curvature at trace support.
 void check_trace_ion_curvature() {
     using namespace epcsaft;
@@ -589,70 +583,6 @@ void check_stability_amount_correction() {
 }
 
 // #663: manufactured stationary vapor with two independent ionic composition directions.
-void check_trial_refinement() {
-    using namespace epcsaft;
-    using namespace epcsaft::equilibrium;
-    const auto source = properties_support::nine_species();
-    auto p = properties_support::parameters(4);
-    const std::vector<std::size_t> kept{0, 3, 4, 6};
-    const auto take = [&](const auto& values) {
-        auto result = values; result.clear();
-        for (auto i : kept) result.push_back(values.at(i));
-        return result;
-    };
-    p.segment_count = take(source.segment_count); p.sigma_constant = take(source.sigma_constant);
-    p.sigma_term_component = {0, 0}; p.sigma_term_amplitude = source.sigma_term_amplitude;
-    p.sigma_term_exponent = source.sigma_term_exponent;
-    p.dispersion_energy_over_k = take(source.dispersion_energy_over_k);
-    p.molar_mass_kg_per_mol = take(source.molar_mass_kg_per_mol); p.charge_number = take(source.charge_number);
-    p.packing_diameter_angstrom = take(source.packing_diameter_angstrom);
-    p.debye_huckel_diameter_angstrom = take(source.debye_huckel_diameter_angstrom);
-    p.born_diameter_angstrom = take(source.born_diameter_angstrom); p.solvation_factor = take(source.solvation_factor);
-    p.relative_permittivity = take(source.relative_permittivity);
-    p.ion_suppression_coefficient = take(source.ion_suppression_coefficient); p.electrolyte_form = source.electrolyte_form;
-    p.ionic_dispersion = source.ionic_dispersion; p.ionic_region_relative_permittivity = source.ionic_region_relative_permittivity;
-    for (std::size_t i = 0; i < 4; ++i) for (std::size_t j = 0; j < 4; ++j)
-        p.k_ij[i * 4 + j] = source.k_ij[kept[i] * 9 + kept[j]];
-    p.site_component = {0, 0}; p.site_multiplicity = {1, 1}; p.association_active = {0, 1, 1, 0};
-    p.association_energy_over_k = {0, 2425.7, 2425.7, 0}; p.association_volume = {0, .04509, .04509, 0};
-    p.permittivity_form = PermittivityForm::DensityTemperature;
-    p.dielectric_volume_m3_per_mol = {3.777e-4, 0.0, 0.0, 0.0};
-    p.dielectric_temperature_k = {1403.0, 0.0, 0.0, 0.0};
-    const HelmholtzModel model(p);
-    const double temperature = 298.15, pressure = 1000.0, a = 1e-30, b = 1e-230;
-    const std::vector<double> target{1.0 - 2.0 * a - 3.0 * b, a + 2.0 * b, a, b}, seed{.99, .006, .002, .002};
-    auto phase = equilibrium_support::phase("V", PhaseKind::Vapor); phase.support = {0, 1, 2, 3};
-    const auto root = solve_density(model, temperature, pressure, target, DensityBranch::Vapor, std::nullopt);
-    const auto derivative = model.evaluate(temperature, 1.0 / root.molar_density, target, DerivativeOrder::IsothermalPhaseHessian);
-    std::vector<double> shift(4);
-    for (std::size_t i = 0; i < 4; ++i) shift[i] = -std::log(target[i] * root.molar_density) - derivative.gradient[2 + i];
-    std::vector<std::vector<double>> transform;
-    const auto trial = compile_stability_trial(model, temperature, pressure, phase, seed, shift, transform);
-    const auto start = solve_density(model, temperature, pressure, seed, DensityBranch::Vapor, std::nullopt);
-    auto point = trial.generic_point();
-    for (std::size_t i = 0; i < 4; ++i) point[i] = std::log(seed[i]);
-    point[4] = 1.0; point[5] = std::log(model.packing_fraction_coefficient(temperature, seed) * start.molar_density);
-    std::fill(point.begin() + trial.primal_size, point.end(), 0.0);
-    core::Capture capture(true); core::Scope scope("trial-refinement");
-    std::vector<double> attempt;
-    const auto result = run_driver(trial, point, structural_result(trial, scope), scope, &attempt, nullptr, Attempt::Cold, {}, false, true);
-    const auto raw = trial.prepare(attempt, true);
-    const auto composition = reconstruct_trial_composition(raw.composition[0], phase.support, p.charge_number, phase.kind);
-    const auto inputs = recording_support::fields({recording_support::field("composition", composition),
-        recording_support::field("target", target), recording_support::field("raw_coordinates", attempt),
-        recording_support::field("raw_rows", trial.evaluate_at(raw).values),
-        recording_support::field("numerical_rows", trial.numerical_rows(raw, trial.evaluate_at(raw).values)),
-        recording_support::field("cause", result.message),
-        recording_support::field("iterations", result.iterations), recording_support::field("evaluations", result.evaluations)});
-    tpd_compare("trial-refinement/stationarity", result.convergence.residual, 0.0, 1e-10, inputs);
-    tpd_compare("trial-refinement/charge", std::inner_product(composition.begin(), composition.end(), p.charge_number.begin(), 0.0), 0.0, 1e-12, inputs);
-    tpd_compare("trial-refinement/normalization", std::accumulate(composition.begin(), composition.end(), 0.0), 1.0, 1e-12, inputs);
-    for (std::size_t i = 1; i < target.size(); ++i)
-        tpd_compare("trial-refinement/log-fraction/" + std::to_string(i), std::log(composition[i]), std::log(target[i]), 1e-7, inputs);
-    for (double x : composition) CHECK(std::isfinite(x) && x > 0.0);
-    CHECK(result.success);
-}
-
 // #347: a vapor trial stationary except for a trace species three limited log steps and 2 more below its root. The fourth
 // correction meets the raw criterion, and its composition curvature, of order x_trace, raises the classified maximum above
 // the rounding level of the start. That rise is inside the row criterion, so the polish returns the stationary point.
@@ -2114,127 +2044,6 @@ void check_stability_inventory_face() {
     std::printf("inventory-face,explicit_trials=%zu,evidence=negative_plane_without_positive_donor\n", explicit_measure.report.trials.size());
 }
 
-void check_fixed_state_plane_uncertainty() {
-    using namespace epcsaft;
-    using namespace epcsaft::equilibrium;
-    using detail::ParameterFamily;
-    // Gross–Sadowski (2002), Figure 6, with the stored #101 fitted values.
-    auto parameters = properties_support::parameters(2);
-    parameters.segment_count = {2.7515, 2.3316};
-    parameters.sigma_constant = {3.6139, 3.7086};
-    parameters.dispersion_energy_over_k = {259.59, 222.88};
-    parameters.molar_mass_kg_per_mol = {0.074123, 0.058123};
-    parameters.k_ij = {0.0, 0.013315296093037322, 0.013315296093037322, 0.0};
-    parameters.site_component = {0, 0};
-    parameters.site_multiplicity = {1, 1};
-    parameters.association_active = {0, 1, 1, 0};
-    parameters.association_energy_over_k = {0.0, 2544.6, 2544.6, 0.0};
-    parameters.association_volume = {0.0, 0.010066190041574602, 0.010066190041574602, 0.0};
-    const HelmholtzModel empty(parameters), fitted(parameters,
-        {{ParameterFamily::Kij, {1, 2}}, {ParameterFamily::AssociationVolume, {1, 2}}});
-
-    for (const auto& [pressure, x_butane, reacting] : {std::tuple{1e5, 0.34, false},
-            std::tuple{1e3, 0.02, false}, std::tuple{1e5, 0.34, true}}) {
-        auto problem = equilibrium_support::flash(2);
-        problem.temperature = FreeValue::fixed(333.15);
-        problem.pressure = FreeValue::fixed(pressure);
-        problem.feed.values = {1.0 - x_butane, x_butane};
-        problem.phases = {equilibrium_support::phase("V", PhaseKind::Vapor)};
-        if (reacting) {
-            ReactionSpec reaction{"1-butanol to butane", {-1.0, 1.0}};
-            reaction.correlation = ReactionLogPolynomial{-1.25, 0.0, 0.0, 0.0, 333.15, 330.0, 340.0, "manufactured-reference"};
-            reaction.reference = ReactionReference{1e5, ReferenceSourceBasis::RawMoleFractionInfiniteDilution};
-            problem.reactions = {reaction};
-            problem.source_reference = NeutralReferenceDeclaration{0, {0.0, 1.0}, 1.0, {}};
-        }
-        const auto empty_compiled = compile_problem(empty, problem);
-        const auto fitted_compiled = compile_problem(fitted, problem);
-        EquilibriumResult empty_parent;
-        StabilityMeasure empty_measure;
-        double empty_floor = 0.0;
-        for (const auto* compiled : {&empty_compiled, &fitted_compiled}) for (bool detailed : {false, true}) {
-            core::Capture capture(detailed);
-            const auto solved = solve_equilibrium(*compiled->model, problem);
-            CHECK(solved.success && solved.has_state() && solved.convergence.floor);
-            auto parent = solved;
-            if (compiled == &fitted_compiled) {
-                // Hold the state fixed across charts. Independent cold solves can round the phase amount differently.
-                parent = empty_parent;
-                parent.model_identity = solved.model_identity;
-                parent.prepared_endpoint.reset();
-                parent.numerical_estimates.reset();
-            }
-            const auto measure = stability_measure(*compiled, parent);
-            const double floor = compiled->evaluate(parent.coordinates).floor;
-            std::printf("P=%.17g reacting=%d fitted=%d capture=%d residual=%.17g floor=%.17g point_floor=%.17g "
-                "minimum=%.17g uncertainty=%.17g cause=%s\n",
-                pressure, reacting, compiled == &fitted_compiled, detailed, solved.convergence.residual,
-                *solved.convergence.floor, floor, measure.raw_minimum.value_or(NAN),
-                measure.uncertainty.value_or(NAN), measure.cause.c_str());
-            CHECK(measure.available && measure.uncertainty && std::isfinite(*measure.uncertainty));
-            CHECK(std::isfinite(floor) && std::isfinite(*solved.convergence.floor));
-            if (compiled == &empty_compiled && !detailed) {
-                empty_parent = parent; empty_measure = measure; empty_floor = floor;
-                continue;
-            }
-            CHECK(parent.coordinates == empty_parent.coordinates);
-            CHECK(measure.report.trials.size() == empty_measure.report.trials.size());
-            for (std::size_t i = 0; i < measure.report.trials.size(); ++i) {
-                const auto& trial = measure.report.trials[i];
-                const auto& baseline = empty_measure.report.trials[i];
-                CHECK(trial.seed == baseline.seed && trial.composition == baseline.composition);
-                CHECK(trial.quantities.at("volume_m3_per_mol") == baseline.quantities.at("volume_m3_per_mol"));
-            }
-            CHECK(solved.convergence.floor == empty_parent.convergence.floor && floor == empty_floor);
-            CHECK(measure.uncertainty == empty_measure.uncertainty);
-            CHECK(measure.minima == empty_measure.minima && measure.event == empty_measure.event);
-            CHECK(measure.report.no_descent_in_trial_set == empty_measure.report.no_descent_in_trial_set);
-            for (std::size_t i = 0; i < measure.report.trials.size(); ++i) {
-                const auto& trial = measure.report.trials[i];
-                const auto& baseline = empty_measure.report.trials[i];
-                const double error = trial.quantities.at("plane_value_error_estimate_over_rt");
-                CHECK(std::isfinite(error) && error == baseline.quantities.at("plane_value_error_estimate_over_rt"));
-                CHECK(trial.resolved_descent == baseline.resolved_descent);
-            }
-        }
-
-        // Explicit defining-row floors at the consumed reference state. Project them onto
-        // each retained trial plane using the same linear error propagation.
-        empty_parent.numerical_estimates.reset();
-        empty_parent.prepared_endpoint.reset();
-        const auto estimates = equilibrium_numerical_estimates(empty_compiled, empty_parent);
-        const auto& point = empty_parent.coordinates;
-        const auto at = empty_compiled.prepare(point);
-        const auto n = point.size();
-        CHECK(estimates.row_floor.size() == n);
-        const auto entries = empty_compiled.jacobian_at(at);
-        const Eigen::MatrixXd jacobian = Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(entries.data(), n, n);
-        const auto power = [](double x) { return x > 0.0 ? std::exp2(-std::round(std::log2(x))) : 1.0; };
-        const Eigen::VectorXd column = jacobian.cwiseAbs().colwise().maxCoeff().transpose().unaryExpr(power);
-        const Eigen::VectorXd row = (jacobian * column.asDiagonal()).cwiseAbs().rowwise().maxCoeff().unaryExpr(power);
-        Eigen::MatrixXd plane(2, n);
-        const std::vector<double> controls(empty_compiled.extended_control_width());
-        for (std::size_t j = 0; j < n; ++j) {
-            std::vector<double> unit(n); unit[j] = 1.0;
-            const auto series = empty_compiled.row_series(at, {point, unit}, controls, 1, true);
-            for (std::size_t i = 0; i < 2; ++i) plane(i, j) = series.standard_minus_plane[i][1];
-        }
-        const Eigen::Map<const Eigen::VectorXd> residual(empty_parent.residuals.data(), n), floor(estimates.row_floor.data(), n);
-        const auto error = core::linear_error(jacobian, residual, plane, floor, row, column);
-        CHECK(error.cause.empty());
-        for (const auto& trial : empty_measure.report.trials) {
-            const auto& q = trial.quantities;
-            double explicit_error = q.at("association_energy_estimate_over_rt") + q.at("euler_defect_over_rt") + q.at("summation_estimate_over_rt");
-            for (std::size_t i = 0; i < 2; ++i)
-                explicit_error += trial.composition[i] * (error.radius[i]
-                    + std::numeric_limits<double>::epsilon() * std::abs(empty_measure.report.plane_over_rt[i]));
-            for (const auto* term : {"donor_correction_over_rt", "feasibility_error_estimate_over_rt"})
-                if (q.count(term)) explicit_error += std::abs(q.at(term));
-            CHECK(explicit_error == q.at("plane_value_error_estimate_over_rt"));
-        }
-    }
-}
-
 // Manufactured A=B, K=1e-12 at 150 K: unresolved finite decrease must retain gas-root diagnostics.
 void check_stability_phase_comparison() {
     using namespace epcsaft;
@@ -2394,34 +2203,6 @@ void check_mea_trace_ion_discovery() {
         CHECK(result.declaration->phases[p].kind == PhaseKind::Liquid && result.amounts[p] > 0.0
             && result.mole_fractions[9 * p + 2] > 0.5);
     (void)thermal; (void)coordinates;
-}
-
-void check_reference_parameter_coverage() {
-#include "fixtures/mea_capped_addition.inc"
-    const HelmholtzModel model(parameters, coordinates.active_parameters(), thermal);
-    auto problem = row.problem;
-    problem.temperature = FreeValue::fixed(323.15);
-    problem.pressure = FreeValue::fixed(101325);
-    problem.feed.values[0] = 0.4;
-    const auto compiled = compile_problem(model, problem);
-    const auto solved = solve_compiled(compiled);
-    CHECK(solved.has_state() && solved.residual_norm() <= 1e-10);
-
-    const std::vector<std::vector<double>> state{solved.coordinates, std::vector<double>(solved.coordinates.size())};
-    const auto slope = [&](const PhasePoint& point, std::size_t position, const std::vector<std::size_t>& coverage) {
-        std::vector<double> control(compiled.control_width());
-        control[2 + compiled.n_feed.size() + position] = 1.0;
-        return compiled.row_series(point, state, control, 1, false, false, coverage).rows[1];
-    };
-    const auto prepare = [&] { return compiled.prepare(solved.coordinates, false, nullptr, {}, {}, true); };
-    const auto first = slope(prepare(), 0, {0});
-    const auto second = slope(prepare(), 1, {0, 1});
-    const auto narrow_first = prepare();
-    CHECK(slope(narrow_first, 0, {0}) == first);
-    CHECK(slope(narrow_first, 1, {0, 1}) == second);
-    const auto wide_first = prepare();
-    CHECK(slope(wide_first, 1, {0, 1}) == second);
-    CHECK(slope(wide_first, 0, {0}) == first);
 }
 
 void check_vanished_water_liquid_seed() {
@@ -2764,8 +2545,7 @@ void check_rank_probe_permittivity_denominator() {
             const auto end = solved.coordinates.begin() + target.primal_size;
             std::vector<double> primal(solved.coordinates.begin(), end);
             // Recover the target declaration's multipliers without moving the physical state.
-            const auto prepared = target.prepare(add_multipliers(target, primal));
-            return target.evaluate_at(prepared).values;
+            return target.evaluate(add_multipliers(target, primal)).values;
         };
         const auto a_at_right = cross_rows(a, right), b_at_left = cross_rows(b, left);
         const auto inputs = recording_support::fields({

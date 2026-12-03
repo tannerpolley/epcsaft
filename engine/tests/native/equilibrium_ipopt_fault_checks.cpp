@@ -4,6 +4,7 @@
 #include "surface/parameter_builder.hpp"
 #include "recording_support.hpp"
 #include "properties_support.hpp"
+#include "one_component_two_density_inputs.hpp"
 
 #include <IpRegOptions.hpp>
 
@@ -43,7 +44,40 @@ public:
 };
 }
 
+namespace {
+constexpr auto saturation_error = "injected saturation full-row logic error";
+bool fail_saturation_row = false;
+void check_saturation_row() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const HelmholtzModel model(pure_saturation_checks::acetone());
+    const auto compiled = compile_problem(model, pure_saturation_checks::saturation(300));
+    core::Capture capture(true);
+    fail_saturation_row = true;
+    try {
+        (void)solve_saturation(compiled);
+    } catch (const std::logic_error& error) {
+        if (!fail_saturation_row && std::string_view(error.what()) == saturation_error) return;
+        throw;
+    }
+    throw std::runtime_error("the injected defect must escape the driver fallback");
+}
+}
+
 extern "C" {
+using namespace epcsaft::equilibrium;
+PointEvaluation __real__ZNK7epcsaft11equilibrium14CompiledSystem11evaluate_atERKNS0_16PhasePointValuesIdEESt8optionalImE(
+    const CompiledSystem*, const PhasePoint&, std::optional<std::size_t>);
+PointEvaluation __wrap__ZNK7epcsaft11equilibrium14CompiledSystem11evaluate_atERKNS0_16PhasePointValuesIdEESt8optionalImE(
+    const CompiledSystem* system, const PhasePoint& point, std::optional<std::size_t> phase) {
+    if (fail_saturation_row) if (const auto* trace = epcsaft::core::current_trace(); trace && trace->current
+        && std::string_view(trace->spans[*trace->current].name) == "solve_saturation") {
+        fail_saturation_row = false;
+        throw std::logic_error(saturation_error);
+    }
+    return __real__ZNK7epcsaft11equilibrium14CompiledSystem11evaluate_atERKNS0_16PhasePointValuesIdEESt8optionalImE(system, point, phase);
+}
+
 Ipopt::IpoptApplication* __wrap_IpoptApplicationFactory() {
     const Ipopt::SmartPtr<Ipopt::RegisteredOptions> registry = new DiscoveryRegistry;
     const Ipopt::SmartPtr<Ipopt::Journalist> journalist = new Ipopt::Journalist;
@@ -134,6 +168,7 @@ void check_start(Start start) {
 
 int main(int argc, char** argv) {
     return recording_support::run(argc, argv, {
+        {{"native.equilibrium.saturation-row-defect", "saturation-row-defect"}, check_saturation_row},
         {{"native.equilibrium.mdea-bubble-source-iterate", "mdea-bubble-source-iterate"}, [] {
             using namespace epcsaft;
             using namespace epcsaft::equilibrium;

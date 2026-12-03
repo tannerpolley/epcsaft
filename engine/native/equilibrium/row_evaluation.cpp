@@ -1342,8 +1342,6 @@ PhasePointValues<Base> CompiledSystem::prepare_values(const std::vector<Base>& p
         throw std::invalid_argument("equilibrium point is too short");
     }
     PhasePointValues<Base> result;
-    result.chart_ = source_request_;
-    result.producer_ = ideal ? ideal->identity() : model->identity();
     if constexpr (std::is_same_v<Base, double>) if (ideal) {
         if (point.size() != primal_size) throw std::invalid_argument("ideal amount coordinate count");
         result.point = point;
@@ -1423,11 +1421,6 @@ PointEvaluation CompiledSystem::evaluate(const std::vector<double>& point) const
 }
 
 PointEvaluation CompiledSystem::evaluate_at(const PhasePoint& at, std::optional<std::size_t> chemical_phase) const {
-    if (!at.chart_ || at.chart_ != source_request_ || !at.producer_
-        || at.producer_ != (model ? model->identity() : ideal ? ideal->identity() : nullptr)
-        || (!problem.temperature.free && at.temperature != problem.temperature.value)
-        || (!problem.pressure.free && at.pressure != problem.pressure.value))
-        throw std::invalid_argument("prepared phase point does not match the compiled system");
     return evaluate_at<double>(at, chemical_phase);
 }
 

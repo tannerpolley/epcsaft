@@ -18,6 +18,13 @@
 
 namespace epcsaft::equilibrium {
 
+struct CompiledSystem::CompiledOrigin final {
+    EquilibriumProblem request;
+    std::vector<double> n_feed, balance, feed_composition, standard_gibbs;
+    double feed_total;
+    std::vector<std::vector<double>> B;
+};
+
 struct CompiledSystem::Declaration final {
     std::shared_ptr<const char> model;
     std::vector<std::string> species;
@@ -359,7 +366,8 @@ CompiledSystem finish_compilation(CompiledSystem compiled) {
     compiled.jacobian_rank = compiled.last_rank->rank;
     compiled.generic_nullity = point.size() - compiled.jacobian_rank;  // the rank is at most the column count
     compiled.feasible = compiled.generic_nullity == 0;
-    compiled.compiled_request_ = std::make_shared<const EquilibriumProblem>(compiled.declaration());
+    compiled.origin_ = std::make_shared<const CompiledSystem::CompiledOrigin>(CompiledSystem::CompiledOrigin{
+        compiled.declaration(), compiled.n_feed, compiled.balance, compiled.feed_composition, compiled.standard_gibbs, compiled.feed_total, compiled.B});
     return compiled;
 }
 
@@ -899,7 +907,9 @@ CompiledSystem compile_problem(const HelmholtzModel& model, const EquilibriumPro
 }
 
 bool CompiledSystem::source_compiled_as(const EquilibriumProblem& solved) const {
-    return compiled_request_ && same_solved_problem(*compiled_request_, solved);
+    return origin_ && same_solved_problem(origin_->request, solved) && same_solved_problem(origin_->request, declaration())
+        && InputEquality::same(std::tie(n_feed, balance, feed_composition, standard_gibbs, feed_total, B),
+            std::tie(origin_->n_feed, origin_->balance, origin_->feed_composition, origin_->standard_gibbs, origin_->feed_total, origin_->B));
 }
 
 CompiledSystem compile_reaction_relaxed_split(const HelmholtzModel& model, const EquilibriumProblem& request) {

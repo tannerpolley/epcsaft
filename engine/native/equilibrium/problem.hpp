@@ -443,10 +443,6 @@ struct PhasePointValues final {
     mutable std::map<std::string, ResidualEnergyAction> energy_actions;
     // An anchored PH/PS cell's g jets at this centre; row_series adds pressure or parameter columns on demand.
     mutable std::shared_ptr<const ReferenceCalorics> calorics;
-private:
-    friend struct CompiledSystem;
-    std::shared_ptr<const EquilibriumProblem> chart_;
-    core::ModelToken producer_;
 };
 using PhasePoint = PhasePointValues<double>;
 
@@ -587,11 +583,11 @@ struct CompiledSystem final {
                                                                      const PhasePointValues<Base>* sizes = nullptr) const;
     std::vector<double> trace_moiety_relative(const PhasePoint& prepared, std::vector<double> values,
                                               std::size_t width = 1) const;
-    EPC_API std::vector<double> numerical_rows(const PhasePoint&, std::vector<double>, std::size_t width = 1,
+    std::vector<double> numerical_rows(const PhasePoint&, std::vector<double>, std::size_t width = 1,
                                                const PhasePoint* sizes = nullptr) const;
     EPC_API double classified_residual_norm(const std::vector<double>& point) const;
-    EPC_API RowUncertainty row_uncertainty(const PhasePoint&) const;
-    EPC_API PointEvaluation evaluate_at(const PhasePoint& prepared, std::optional<std::size_t> chemical_phase = std::nullopt) const;
+    RowUncertainty row_uncertainty(const PhasePoint&) const;
+    PointEvaluation evaluate_at(const PhasePoint& prepared, std::optional<std::size_t> chemical_phase = std::nullopt) const;
     EPC_API std::vector<double> generic_point() const;
     // Quantity and basis of each solved-chart coordinate, in coordinate order (unknown_count entries).
     EPC_API std::vector<std::string> coordinate_labels() const;
@@ -601,7 +597,7 @@ struct CompiledSystem final {
     // First solved-chart coordinate of each declared phase: its log compositions, then a free amount and log packing.
     EPC_API std::vector<std::size_t> phase_offsets() const;
     EPC_API std::vector<double> jacobian(const std::vector<double>& point) const;
-    EPC_API std::vector<double> jacobian_at(const PhasePoint& prepared, bool constraints_only = false) const;
+    std::vector<double> jacobian_at(const PhasePoint& prepared, bool constraints_only = false) const;
     EPC_API std::vector<double> lever_jacobian(const std::vector<double>& point) const;
     EPC_API std::vector<double> objective_gradient(const std::vector<double>& point) const;
     std::vector<double> objective_gradient_at(const PhasePoint& prepared) const;
@@ -613,17 +609,17 @@ struct CompiledSystem final {
         const PhasePoint& prepared, const std::vector<double>& constraint_multipliers, bool physical = false
     ) const;
     // Multiplier-weighted constraint curvature only; the objective curvature is separate.
-    EPC_API std::vector<double> entropy_hessian_at(const PhasePoint&, std::vector<double>* magnitude = nullptr) const;
-    EPC_API std::vector<double> constraint_hessian_at(
+    std::vector<double> entropy_hessian_at(const PhasePoint&, std::vector<double>* magnitude = nullptr) const;
+    std::vector<double> constraint_hessian_at(
         const PhasePoint& prepared, const std::vector<double>& constraint_multipliers, bool physical = false
     ) const;
     // Interleaved Hessian–thermal tangent and gradient of the enthalpy plus weighted rows.
-    EPC_API std::vector<double> enthalpy_adjoint(const PhasePoint&, const ReferenceCalorics&,
+    std::vector<double> enthalpy_adjoint(const PhasePoint&, const ReferenceCalorics&,
         const std::vector<std::size_t>&, const std::vector<double>&,
         const std::function<std::vector<double>(const std::vector<double>&)>&) const;
     // Row and physical Taylor coefficients through `order` (at most 3; 2 in a critical cell) along the state
     // coefficients `state` (state[0] is the prepared point) and the control direction.
-    EPC_API RowSeries row_series(
+    RowSeries row_series(
         const PhasePoint& prepared, const std::vector<std::vector<double>>& state,
         const std::vector<double>& control, std::size_t order, bool plane = false,
         bool parameter_pairs = false,  // two or more directions carry parameter increments
@@ -698,7 +694,9 @@ struct CompiledSystem final {
 
 private:
     friend CompiledSystem finish_compilation(CompiledSystem);
-    std::shared_ptr<const EquilibriumProblem> source_request_, compiled_request_;
+    struct CompiledOrigin;
+    std::shared_ptr<const EquilibriumProblem> source_request_;
+    std::shared_ptr<const CompiledOrigin> origin_;
     friend SpinodalKey;
     mutable core::Retained<SpinodalKey, SpinodalSearch> spinodal_selection_;
     mutable std::optional<SpinodalSearch> spinodal_diagnostics_;
@@ -1109,8 +1107,8 @@ struct DiscoveryRecord final {
     std::vector<std::vector<double>> declaration_attempt_coordinates;
     std::map<std::string, double> work;
 };
-EPC_API void admit_trial_feed(CompiledSystem&);
-EPC_API void normalize_trial_feed(CompiledSystem&);
+void admit_trial_feed(CompiledSystem&);
+void normalize_trial_feed(CompiledSystem&);
 EPC_API void admit_inventory_bound(const InventoryBound&);
 EPC_API std::shared_ptr<const PreparedSuppliedTrials> prepare_supplied_trials(const HelmholtzModel&, double, const std::vector<PhaseSpec>&);
 EPC_API CompiledSystem compile_stability_trial(const HelmholtzModel&, double, double, const PhaseSpec&,

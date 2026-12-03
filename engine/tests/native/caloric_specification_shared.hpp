@@ -75,3 +75,47 @@ inline void ladder(const CompiledSystem& c,const std::vector<double>& y,const st
     }
 }
 }  // namespace caloric_specification_checks
+
+namespace caloric_specification_checks {
+inline double total(const HelmholtzModel& m, const EquilibriumResult& r, bool h) {
+    double value=0; const std::size_t c=m.parameters().component_count();
+    for(std::size_t p=0;p<r.phase_count;++p) {
+        std::vector<double> x(r.mole_fractions.begin()+p*c,r.mole_fractions.begin()+(p+1)*c);
+        const auto s=m.state(*r.temperature,r.molar_densities[p],x);
+        value+=r.amounts[p]*(h?*s.total_enthalpy:*s.total_entropy);
+    }
+    return value;
+}
+
+inline EquilibriumProblem binary() {
+    auto p=equilibrium_support::flash(2); p.phases.push_back(equilibrium_support::phase("V",PhaseKind::Vapor));
+    p.temperature=FreeValue::fixed(180);p.pressure=FreeValue::fixed(1e6);p.solver_options.values[epcsaft::policy::row] = 1e-11;
+    return p;
+}
+
+inline SolvedStateActionDirection direction(const CompiledSystem& c) {
+    return {0,0,std::vector<double>(c.n_feed.size()),std::vector<double>(c.model->active_parameters().size())};
+}
+
+inline double action(const CompiledSystem& c,const EquilibriumResult& r,const std::vector<SolvedStateActionDirection>& d,
+                     SolvedStateObservableKind kind=SolvedStateObservableKind::Temperature) {
+    const auto batch=solved_state_actions(c,r,{{{kind}},d});
+    const auto& value=batch.results[0];
+    if(!value.action) throw std::runtime_error("PH/PS action unavailable: "+value.diagnostic_message.value_or("no diagnostic"));
+    // Numbered within the running case, so a row's id does not depend on which cases ran before it.
+    static const char* numbered_case=nullptr;static std::size_t call=0;
+    if(numbered_case!=recording_support::active_test_id()) {numbered_case=recording_support::active_test_id();call=0;}
+    recording_support::observe("PH4/action-call-"+std::to_string(++call),
+        kind==SolvedStateObservableKind::SystemEnthalpy?"system-enthalpy-action":"solved-temperature-action",
+        value.unit.c_str(), *value.action, std::nullopt, "implicit-exact-action",
+        recording_support::fields({recording_support::field("order",d.size()),recording_support::field("T_K",*r.temperature),
+            recording_support::field("P_Pa",*r.pressure),recording_support::field("condition",batch.diagnostics.condition_estimate.value_or(0)),
+            recording_support::field("backward_error",batch.diagnostics.maximum_linear_residual.value_or(0)),
+            recording_support::field("energy_order",batch.diagnostics.maximum_energy_order)}));
+    return *value.action;
+}
+
+inline double volume(const EquilibriumResult& r) {
+    double v=0;for(std::size_t p=0;p<r.phase_count;++p)v+=r.amounts[p]/r.molar_densities[p];return v;
+}
+}

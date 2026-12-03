@@ -32,15 +32,28 @@ void full_solute_refusal() {
     CHECK(expected.status != ObservationStatus::Available && actual.status == expected.status && actual.message == expected.message);
 }
 
+// Each overload checks public name access in the C++17 test build.
+#define CHECK_PRIVATE(Type, member) \
+    template<class T> auto exposes_##member(int) -> decltype(&T::member, std::true_type{}); \
+    template<class> auto exposes_##member(...) -> std::false_type; \
+    static_assert(!decltype(exposes_##member<Type>(0))::value, #Type "::" #member " is public")
+CHECK_PRIVATE(ReferenceCache, infinite_dilution);
+CHECK_PRIVATE(ReferenceCache, model_);
+CHECK_PRIVATE(ReferenceCache, heat);
+CHECK_PRIVATE(ReferenceCache, pressures);
+CHECK_PRIVATE(ReferenceCache, bind);
+CHECK_PRIVATE(ReferenceCache, reaction_columns);
+CHECK_PRIVATE(ReferenceCache, previous_initial);
+CHECK_PRIVATE(Prediction, initial_heat_endpoint);
+CHECK_PRIVATE(Prediction, feed_heat_endpoint);
+#undef CHECK_PRIVATE
+static_assert(!std::is_base_of_v<std::vector<std::pair<Observation, InfiniteDilutionReference>>, ReferenceCache>);
+
 void unbound_reference_cache() {
     HelmholtzModel model(properties_support::ethane());
-    for (int store = 0; store < 3; ++store) {
-        ReferenceCache cache;
-        if (store == 0) cache.emplace_back();
-        if (store == 1) cache.pressures.emplace_back();
-        if (store == 2) cache.heat.emplace_back();
-        CHECK(!recording_support::refusal([&] { cache.bind(model); }).empty());
-    }
+    ReferenceCache cache;
+    auto row = density(200, properties_support::ethane_two_root_pressure, {1}, DensityBranch::Liquid);
+    CHECK(predict(model, row, {}, {}, &cache).value == predict(model, row).value);
 }
 
 Observation addition_row() {
@@ -78,25 +91,12 @@ void transplanted_heat_cache() {
     };
     const auto foreign = gradient(first, first_value, &a), cold = gradient(second, fresh, nullptr);
     CHECK(foreign.status == ObservationStatus::Available && cold.status == ObservationStatus::Available && foreign.value != cold.value);
-    b.bind(second);
-    b.heat = a.heat;
-    const auto reused = predict(second, row, {}, {}, &b);
-    CHECK(reused.value == fresh.value);
-    CHECK(b.heat.size() == a.heat.size());
-    for (std::size_t i = 0; i < a.heat.size(); ++i) {
-        CHECK(a.heat[i].gradient);
-        b.heat[i].gradient = a.heat[i].gradient;
+    CHECK(!recording_support::refusal([&] { (void)gradient(second, fresh, &a); }).empty());
+    CHECK(!recording_support::refusal([&] { (void)predict(second, row, {}, {}, &a); }).empty());
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto reused = predict(second, row, {}, {}, &b);
+        CHECK(reused.value == fresh.value && gradient(second, reused, &b).value == cold.value);
     }
-    CHECK(gradient(second, reused, &b).value == cold.value);
-    CHECK(b.heat.size() == 2);
-    std::swap(b.heat[0].gradient, b.heat[1].gradient);
-    CHECK(gradient(second, reused, &b).value == cold.value);
-    for (std::size_t i = 0; i < a.heat.size(); ++i) {
-        const auto identity = b.heat[i].identity;
-        b.heat[i] = a.heat[i];
-        b.heat[i].identity = identity;
-    }
-    CHECK(gradient(second, reused, &b).value == cold.value);
 }
 
 void transplanted_solvent_cache() {
@@ -110,11 +110,10 @@ void transplanted_solvent_cache() {
     row.ion_indices = {1, 2}; row.stoichiometry = {1, 1}; row.species = {1}; row.branch = DensityBranch::Liquid;
     ReferenceCache a, b;
     const auto older = predict(first, row, {}, {}, &a), fresh = predict(second, row);
-    CHECK(older.value && fresh.value && older.value != fresh.value && a.size() == 1);
-    b.bind(second);
-    b.push_back(a.front());
-    const auto reused = predict(second, row, {}, {}, &b);
-    CHECK(reused.value == fresh.value && b.size() == 1 && b.front().second.model == second.identity());
+    CHECK(older.value && fresh.value && older.value != fresh.value);
+    CHECK(!recording_support::refusal([&] { (void)predict(second, row, {}, {}, &a); }).empty());
+    const auto initial = predict(second, row, {}, {}, &b), reused = predict(second, row, {}, {}, &b);
+    CHECK(initial.value == fresh.value && reused.value == fresh.value);
 }
 
 void transplanted_pressure_cache() {
@@ -132,18 +131,11 @@ void transplanted_pressure_cache() {
     const auto older = predict(first, ref), fresh = predict(second, ref);
     CHECK(older.value && fresh.value && older.value != fresh.value);
     ReferenceCache cache;
-    cache.bind(second);
-    cache.pressures.emplace_back(ref, older);
-    const auto warmed = predict(second, row, {}, {}, &cache);
-    CHECK(warmed.pressure_reference && warmed.pressure_reference->value == fresh.value
-        && cache.pressures.size() == 1 && cache.pressures.front().second.solved->belongs_to(second));
-    auto density = ref;
-    density.kind = ObservationKind::PhaseDensity;
-    const auto wrong_units = predict(second, density);
-    CHECK(wrong_units.value && wrong_units.value != fresh.value);
-    cache.pressures.front().second = wrong_units;
-    const auto corrected = predict(second, row, {}, {}, &cache);
-    CHECK(corrected.pressure_reference && corrected.pressure_reference->value == fresh.value);
+    const auto primed = predict(first, row, {}, {}, &cache);
+    CHECK(primed.pressure_reference && primed.pressure_reference->value == older.value);
+    CHECK(!recording_support::refusal([&] { (void)predict(second, row, {}, {}, &cache); }).empty());
+    const auto warmed = predict(first, row, {}, {}, &cache);
+    CHECK(warmed.pressure_reference && warmed.pressure_reference->value == older.value);
 }
 
 void external_capped_seed() {
@@ -200,6 +192,34 @@ void solve_declaration() {
     CHECK(!changed.value && changed.status == ObservationStatus::CentralSolveUnavailable);
 }
 
+void changed_compiled_feed() {
+    auto model = addition_model();
+    auto row = addition_row();
+    row.kind = ObservationKind::PhaseMoleFraction;
+    row.species = {0};
+    row.problem.phases.front().support = {0, 1};
+    row.problem.phases.front().support_declared = true;
+    auto compiled = equilibrium::compile_problem(model, row.problem);
+    compiled.n_feed = {1.5, 0.5};
+    equilibrium::admit_trial_feed(compiled);
+    equilibrium::normalize_trial_feed(compiled);
+    const auto changed = equilibrium::solve_compiled(compiled);
+    CHECK(changed.has_state());
+    const auto cold = predict(model, row);
+    const auto reused = predict(model, row, changed, compiled);
+    CHECK(cold.value && reused.value);
+    std::cout << "altered feed fraction " << changed.mole_fractions.at(0)
+              << ", cold " << *cold.value << ", reused " << *reused.value << std::endl;
+    CHECK(std::abs(changed.mole_fractions.at(0) - 0.75) <= 1e-12);
+    CHECK(std::abs(*cold.value - 0.50) <= 1e-12 && reused.value == cold.value);
+    auto projected = cold;
+    projected.solved_request = compiled.source_request();
+    projected.compiled = compiled;
+    projected.solved = changed;
+    project_prediction(model, row, projected);
+    CHECK(projected.status == ObservationStatus::CentralSolveUnavailable && !projected.value);
+}
+
 void bootstrap_coordinates() {
     auto req = intercept_request({300., 310.}, {1.35, 1.395}, {});
     req.uncertainty.reset(); req.groups = {0, 1};
@@ -222,6 +242,7 @@ int main(int argc, char** argv) {
         {{"native.regression.external-capped-seed", "seed"}, external_capped_seed},
         {{"native.regression.required-addition-endpoint", "endpoint"}, addition_endpoint},
         {{"native.regression.actual-solve-declaration", "declaration"}, solve_declaration},
+        {{"native.regression.changed-compiled-feed", "changed-feed"}, changed_compiled_feed},
         {{"native.regression.bootstrap-base-coordinates", "bootstrap"}, bootstrap_coordinates},
     });
 }

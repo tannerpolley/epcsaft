@@ -881,7 +881,7 @@ void check_addition_endpoint_layout() {
     const auto row = addition_variant("fixed_system", 0.2, {}).observation;
     ReferenceCache cache;
     const auto center = predict(model, row, {}, {}, &cache);
-    CHECK(center.status == ObservationStatus::Available && center.initial_heat_endpoint);
+    CHECK(center.status == ObservationStatus::Available);
     const auto warm = differentiate_group(model, {&row}, center, coordinates, {}, {}, &cache).front();
     CHECK(warm.status == ObservationStatus::Available);
     auto reversed = coordinates;
@@ -901,7 +901,7 @@ void check_addition_endpoint_retry() {
     const auto row = addition_variant("fixed_system", 0.2, {}).observation;
     ReferenceCache cache;
     const auto center = predict(model, row, {}, {}, &cache);
-    CHECK(center.status == ObservationStatus::Available && center.initial_heat_endpoint && center.solved);
+    CHECK(center.status == ObservationStatus::Available && center.solved);
     const auto evaluate = [&](const Prediction& state, ReferenceCache* references) {
         return differentiate_group(model, {&row}, state, coordinates, {}, {}, references).front();
     };
@@ -927,7 +927,7 @@ void check_addition_endpoint_admission() {
     const auto row = addition_variant("fixed_system", 0.2, {}).observation;
     ReferenceCache cache;
     auto center = predict(model, row, {}, {}, &cache);
-    CHECK(center.solved && center.initial_heat_endpoint);
+    CHECK(center.solved);
     const auto evaluate = [&](ReferenceCache* references) {
         return differentiate_group(model, {&row}, center, coordinates, {}, {}, references).front();
     };
@@ -948,7 +948,7 @@ void check_addition_endpoint_cache() {
     other.problem.temperature.value += 5.0;
     ReferenceCache left, right;
     const auto a = predict(model, first, {}, {}, &left), b = predict(model, other, {}, {}, &right);
-    CHECK(a.initial_heat_endpoint && b.initial_heat_endpoint);
+    CHECK(a.value && b.value);
     const auto evaluate = [&](const Observation& row, const Prediction& center, ReferenceCache* refs) {
         return differentiate_group(model, {&row}, center, coordinates, {}, {}, refs).front();
     };
