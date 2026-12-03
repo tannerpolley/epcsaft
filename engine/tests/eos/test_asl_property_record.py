@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 import numpy as np
 import pytest
@@ -20,7 +21,7 @@ from pyomo.environ import ConcreteModel, Constraint, ExternalFunction, value  # 
 from epcsaft import ActiveParameter, IdealDIPPR107, IdealNASA7, IdealNASA9, IdealPolynomial, IdealShomate, Mixture, Parameters, Pure
 from epcsaft import _core, regression
 from epcsaft.parameters import document_mapping
-from epcsaft.eos import ParameterActionDirection, ParameterError, PressureActionDirection, PropertyObservable, property_asl_record
+from epcsaft.eos import DensityBranch, ParameterActionDirection, ParameterError, PressureActionDirection, PropertyObservable, property_asl_record
 from epcsaft.equilibrium import solve_equilibrium
 from epcsaft.idaes import asl_library
 from tests.native_inputs import (
@@ -343,6 +344,68 @@ def test_check_state_uses_current_active_parameters() -> None:
     assert expected.molar_density is not None
     assert actual.molar_density == expected.molar_density
     assert actual.diagnostics.returned_branch == expected.diagnostics.returned_branch
+
+
+@pytest.mark.parametrize(
+    "phase,T,P,branch,warning,error",
+    [
+        ("liquid", 180.0, 3e6, DensityBranch.Liquid, None, None),
+        ("liquid", 300.0, 1e5, DensityBranch.Unspecified,
+         "Requested liquid; returned branch Unspecified; stable_root_count=1; "
+         "phase identity is not established by the finite search", None),
+        ("vapor", 180.0, 3e6, None, None, "branch_mismatch: requested vapor, returned DensityBranch.Liquid"),
+        # This pressure empties the native search domain, exercising its failure message transport.
+        ("liquid", 300.0, 1e25, None, None, "density domain is empty"),
+    ],
+    ids=["classified", "unclassified", "wrong-side", "no-density"],
+)
+def test_check_endpoint_matches_state(
+    phase: str, T: float, P: float, branch: DensityBranch | None, warning: str | None, error: str | None,
+) -> None:
+    from idaes.core import FlowsheetBlock
+    from idaes.models.properties.modular_properties.base.generic_property import GenericParameterBlock
+
+    from epcsaft.idaes import check_endpoint, check_state, property_configuration
+
+    model, x = methane_ethane(), [0.3, 0.7]
+    m = ConcreteModel()
+    m.fs = FlowsheetBlock(dynamic=False)
+    m.fs.props = GenericParameterBlock(**property_configuration(
+        model, phases=(phase,), temperature_ref=T, pressure_ref=P,
+        state_bounds={"flow_mol": (0, 1, 10), "temperature": (150, T, 350), "pressure": (5e4, P, max(1e7, P))},
+    ))
+    m.fs.sb = m.fs.props.build_state_block([0], defined_state=True)
+    sb = m.fs.sb[0]
+    sb.temperature.set_value(T)
+    sb.pressure.set_value(P)
+    for j, fraction in zip(model.component_ids, x, strict=True):
+        sb.mole_frac_phase_comp[phase, j].set_value(fraction)
+    for var, fitted in zip(m.fs.props.epcsaft_active_parameter.values(), THETA_STAR, strict=True):
+        var.set_value(fitted)
+
+    densities = []
+    audits: tuple[Callable[[], Any], ...] = (
+        lambda: check_endpoint(model, phase, T, P, x, THETA_STAR),
+        lambda: check_state(sb, phase),
+    )
+    for audit in audits:
+        with warnings.catch_warnings(record=True) as reported:
+            warnings.simplefilter("always")
+            if error is None:
+                batch = audit()
+                assert batch.molar_density is not None and np.isfinite(batch.molar_density)
+                assert batch.diagnostics.returned_branch == branch
+                densities.append(batch.molar_density.hex())
+            else:
+                with pytest.raises(RuntimeError) as refused:
+                    audit()
+                assert str(refused.value) == error
+        assert [(item.category, str(item.message)) for item in reported] == (
+            [] if warning is None else [(RuntimeWarning, warning)]
+        )
+        assert all(item.filename == __file__ and item.lineno == audit.__code__.co_firstlineno for item in reported)
+    if error is None:
+        assert densities[0] == densities[1]
 
 
 def native_columns(model: Mixture, phase: str) -> tuple[list[float], list[list[float]], dict[tuple[int, int], list[float]]]:

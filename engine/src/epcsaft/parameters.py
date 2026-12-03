@@ -365,6 +365,9 @@ class Parameters:
     molar_masses : tuple of float
         Component molar masses in kg/mol, in component_ids order, read from
         the native parameter record.
+    charge_numbers : tuple of int
+        Component charge numbers in elementary-charge units, in component_ids
+        order, read from the native parameter record.
 
     Notes
     -----
@@ -419,6 +422,11 @@ class Parameters:
             Field documented with its unit and order in ``Parameters`` Attributes.
         """
         return tuple(self._native.molar_masses)
+
+    @property
+    def charge_numbers(self) -> tuple[int, ...]:
+        """Read the native component charge numbers in component_ids order."""
+        return tuple(self._native.charge_number)
 
     @classmethod
     def from_json(cls, path: str | Path, *, components: Sequence[str] | None = None) -> Parameters:
