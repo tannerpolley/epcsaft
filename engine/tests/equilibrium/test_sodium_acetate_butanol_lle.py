@@ -7,8 +7,12 @@ from pathlib import Path
 from typing import Any, cast
 
 from epcsaft import Mixture, Parameters, equilibrium as eq
+from epcsaft.parameters import parameter_document
+from tests.packets import PACKETS
 
-ANALYSIS = Path(__file__).resolve().parents[3] / "engine/tests/cases/sodium-acetate-butanol-reacting-lle"
+CASE = "sodium-acetate-butanol-reacting-lle"
+ANALYSIS = Path(__file__).resolve().parents[1] / "cases" / CASE
+PACKET = f"{CASE}/1"
 SPECIES = ("water", "1-butanol", "sodium-cation", "acetate-anion", "acetic-acid", "hydrogen-cation", "hydroxide-anion")
 CHARGE = (0, 0, 1, -1, 0, 1, -1)
 T, P, LN10, M_W = 298.15, 1.0e5, math.log(10.0), 0.01801528
@@ -16,8 +20,8 @@ MASS = {"water": 18.01528, "1-butanol": 74.1216, "salt": 82.03379}
 
 
 def solve_tie_line_one() -> tuple[Mixture, dict[str, Any], dict[str, float], Any]:
-    mix = Mixture(Parameters.from_json(ANALYSIS / "inputs" / "parameters-ternary.json"))
-    reactions = json.loads((ANALYSIS / "inputs" / "reactions.json").read_text())["reactions"]
+    mix = Mixture(Parameters.from_mapping(parameter_document(PACKETS, [(PACKET, SPECIES)])))
+    reactions = json.loads((PACKETS / PACKET / "parameters" / "reactions.json").read_text(encoding="utf-8"))["reactions"]
     with (ANALYSIS / "inputs" / "source" / "table-s1-ch3coona.csv").open() as stream:
         row = next(csv.DictReader(line for line in stream if not line.startswith("#")))
     n = [(float(row[f"aq_{c}"]) + float(row[f"org_{c}"])) / 2 / MASS[c] for c in ("water", "1-butanol", "salt")]

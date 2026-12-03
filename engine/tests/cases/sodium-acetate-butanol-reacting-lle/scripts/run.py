@@ -1,8 +1,9 @@
 """Reacting water + 1-butanol + sodium acetate (+ HMF) two-liquid equilibrium at 298.15 K and 1 bar, all seven (eight) species
 permitted in both liquids, with acetic-acid dissociation and water autoprotolysis.
 
-Python declares inputs and reads results; every solve, stability search and certificate is native. Parameters come from
-scripts/parameters.py (written to inputs/parameters-*.json); tie lines and standard uncertainties from inputs/source/.
+Python declares inputs and reads results. Every solve, stability search and certificate is native.
+The ternary parameters and both reactions come from the public packet, and the HMF parameters
+come from inputs/parameters-hmf.json. The tie lines and standard uncertainties are in inputs/source/.
 
 Case 1 ("ternary"): the four Table S1 CH3COONa tie lines, calibration data. Case 2 ("hmf"): the seven Table S3 CH3COONa rows,
 a conditional prediction. Feed: the mass midpoint of each measured pair.
@@ -33,7 +34,7 @@ BOUNDS = {"row_residual": 1e-10, "cold_vs_continued_x": 1e-10, "conservation_mol
           "affinity": 1e-10, "phase_transfer": 1e-10, "pressure_relative": 1e-8, "coupling_w": 1e-5, "pair_sensitivity_w": 1e-5}
 ORGANIC_ION_FLOOR = 1e-6  # organic x(Na+), x(Ac-) at least this, 4 orders above the row tolerance
 SHARES = (0.15, 0.3, 0.5, 0.7, 0.85)  # aqueous mass share of the feed along a measured tie line
-REACTION_PK = json.loads((INPUTS / "reactions.json").read_text())["reactions"]
+REACTION_PK = P.REACTION_DATA["reactions"]
 SOURCE = json.loads((INPUTS / "source" / "source-values.json").read_text())
 
 
@@ -58,19 +59,17 @@ def cases():
 
 
 CASES = cases()
-M_SALT = P.COMPONENTS["sodium-cation"][1] + P.COMPONENTS["acetate-anion"][1]
+M_SALT = P.MOLAR_MASSES["sodium-cation"] + P.MOLAR_MASSES["acetate-anion"]
 
 
 def molar_mass(component):
-    return M_SALT if component == "sodium-cation" else P.COMPONENTS[component][1]
+    return M_SALT if component == "sodium-cation" else P.MOLAR_MASSES[component]
 
 
 def mixture(case, species=None, **document_options):
-    """Mixture of the retained parameter file (default), or of a sensitivity document built by parameters.py."""
-    system = case["system"]
-    if not document_options:
-        return epcsaft.Mixture(epcsaft.Parameters.from_json(INPUTS / f"parameters-{system}.json", components=species))
-    return epcsaft.Mixture(epcsaft.Parameters.from_mapping(P.document(system, species, **document_options)))
+    """Mixture from the retained parameters with any declared sensitivity applied."""
+    document = P.document(case["system"], **document_options)
+    return epcsaft.Mixture(epcsaft.Parameters.from_mapping(document, components=species))
 
 
 def feed(case, tie, share=0.5):
@@ -136,7 +135,7 @@ def read(s):
     """Falsifier quantities of one solved state, from public state potentials."""
     r, mix, species, case = s["result"], s["mix"], s["species"], s["case"]
     k, ix = len(species), {c: i for i, c in enumerate(species)}
-    z = {c: P.COMPONENTS[c][0] for c in species}
+    z = {c: P.CHARGES[c] for c in species}
     row = dict(success=r.success, tolerance_met=r.requested_tolerance_met, solver_status=r.solver_status, iterations=r.iterations,
                ms=s["ms"], residual=r.convergence.residual, reduced_hessian_minimum=r.reduced_hessian_minimum,
                rank_deficit=r.unknown_count - r.jacobian_rank, topology_event=r.topology_event.name)
@@ -443,7 +442,8 @@ def main():
     (RESULTS / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (RESULTS / "provenance.json").write_text(json.dumps(dict(
         engine=list(epcsaft.provenance()), T_K=T, P_Pa=PRESSURE,
-        input_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(INPUTS.glob("*.json")) + sorted((INPUTS / "source").iterdir())}), indent=1) + "\n")
+        input_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in (*P.PARAMETER_PATHS.values(), P.REACTION_PATH, *sorted((INPUTS / "source").iterdir()))}), indent=1) + "\n")
     print(json.dumps({k: (v["worst"], v["bound"], v["ok"]) for k, v in f.items()}, indent=1))
     if not summary["all_falsifiers_ok"]:
         raise SystemExit("falsifier failed; see results/summary.json")

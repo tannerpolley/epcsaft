@@ -53,6 +53,7 @@ WATER = {
     ("nasrifar-2010-mdea/1", "water", True),
     ("pahlavanzadeh-2013-mdea/1", "water_2B", True),
     ("pahlavanzadeh-2013-mdea/1", "water_4C", True),
+    ("sodium-acetate-butanol-reacting-lle/1", "water", True),
 }
 MEA = {
     ("mea-co2-h2o-nine-species-estimation/1", "monoethanolamine", False),
@@ -95,6 +96,7 @@ SODIUM = {
     ("khudaida-2026-figure-2-electrolyte-lle/5", False, "parameters.json"),
     ("khudaida-2026-figure-2-electrolyte-lle/6", True, "parameters.json"),
     ("khudaida-2026-figure-2-electrolyte-lle/7", True, "parameters.json"),
+    ("sodium-acetate-butanol-reacting-lle/1", True, "parameters.json"),
 }
 HYDRONIUM = {
     ("figiel-2025-chloride-mixture-refit/3", "hydronium-cation", True),
