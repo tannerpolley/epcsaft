@@ -21,6 +21,7 @@ from pyomo.core.base.external import AMPLExternalFunction, _ARGLIST  # type: ign
 from pyomo.environ import Var, check_optimal_termination, log, value, units as u  # type: ignore[import-untyped]
 
 from . import _core
+from . import pynumero as _pynumero  # noqa: F401 - initialize PyNumero ASL discovery for IDAES callers
 from .eos import DensityBranch, PressureActionDirection, _branch, property_asl_record
 
 

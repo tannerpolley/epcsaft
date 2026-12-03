@@ -692,7 +692,6 @@ def test_first_order_names_compute_no_hessian() -> None:
 
 
 def test_pynumero_equilibrium_derivative_orders() -> None:
-    import idaes  # type: ignore[import-untyped]
     import pyomo.environ as pyo  # type: ignore[import-untyped]
     from pyomo.contrib.pynumero.asl import AmplInterface  # type: ignore[import-untyped]
     from pyomo.contrib.pynumero.interfaces.pyomo_nlp import PyomoNLP  # type: ignore[import-untyped]
@@ -701,10 +700,7 @@ def test_pynumero_equilibrium_derivative_orders() -> None:
     from epcsaft.pynumero import EquilibriumPyomoNLP
 
     if not AmplInterface.available():
-        library = Path(idaes.bin_directory) / "libpynumero_ASL.so"
-        if not library.is_file():
-            pytest.skip("PyNumero ASL library unavailable")
-        AmplInterface.libname = str(library)
+        pytest.skip("PyNumero ASL library unavailable; run `idaes get-extensions`")
 
     model = pyo.ConcreteModel()
     model.u = pyo.Var(initialize=0.0, bounds=(-1.0, 2.0))
