@@ -182,7 +182,7 @@ struct Prediction final {
     std::vector<double> stability_raw_gradient;
 private:
     friend struct ObservationPredictor;
-    friend std::vector<PredictionGradient> differentiate_group(const HelmholtzModel&, const std::vector<const Observation*>&,
+    friend EPC_API std::vector<PredictionGradient> differentiate_group(const HelmholtzModel&, const std::vector<const Observation*>&,
         const Prediction&, const CoordinateSet&, const std::vector<ObservationInputDirection>&,
         const std::function<void(const double*, double*)>&, ReferenceCache*);
     friend void set_previous_initial(ReferenceCache&, const Prediction*);
@@ -202,7 +202,7 @@ EPC_API void project_prediction(const HelmholtzModel& model, const Observation& 
 class ReferenceCache final {
 private:
     friend struct ObservationPredictor;
-    friend std::vector<PredictionGradient> differentiate_group(const HelmholtzModel&, const std::vector<const Observation*>&,
+    friend EPC_API std::vector<PredictionGradient> differentiate_group(const HelmholtzModel&, const std::vector<const Observation*>&,
         const Prediction&, const CoordinateSet&, const std::vector<ObservationInputDirection>&,
         const std::function<void(const double*, double*)>&, ReferenceCache*);
     friend void set_previous_initial(ReferenceCache&, const Prediction*);

@@ -5,7 +5,6 @@
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "surface/parameter_builder.hpp"
 #include "recording_support.hpp"
-#include "one_component_two_density_inputs.hpp"
 
 #include <algorithm>
 #include <dlfcn.h>
@@ -67,8 +66,6 @@ void check_polish_row() {
     const auto compiled = compile_problem(model, bubble);
     check_defect<std::invalid_argument>(polish_error, [&] { return solve_compiled(compiled); });
 }
-
-
 }
 #endif
 

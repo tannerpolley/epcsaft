@@ -1466,9 +1466,6 @@ void check_ideal_gas() {
 } // namespace equilibrium_checks
 
 namespace equilibrium_checks {
-} // namespace equilibrium_checks
-
-namespace equilibrium_checks {
 // EqIDs reaction_activity_quotient (pressure basis) and standard_pressure_density_conversion on a reacting vapor-liquid case:
 // ln Q_P = ln K + dnu ln(RT/P0) in both phases, and the reader's first actions against central differences at three steps.
 void check_pressure_basis_quotient() {
