@@ -1041,6 +1041,10 @@ void validate_checks(const FitRequest& request) {
 
 }  // namespace
 
+std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored) {
+    return evaluate_checks(request, stored, nullptr);
+}
+
 std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored, FitResult* final,
     const std::vector<Observation>* reconciled) {
     validate_checks(request);

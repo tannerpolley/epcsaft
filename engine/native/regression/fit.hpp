@@ -269,7 +269,8 @@ private:
     ObservationEvaluator(const FitRequest&, FitResult&, const std::vector<std::size_t>&, bool admitted);
     std::shared_ptr<Impl> impl_;
 };
-std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored, FitResult* final = nullptr,
+EPC_API std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored);
+std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored, FitResult* final,
     const std::vector<Observation>* reconciled = nullptr);
 EPC_API std::vector<Observation> observations_at(const FitRequest& request, const std::vector<double>& optimizer,
     const std::vector<double>& errors);  // signed native differences or decades, for manufactured recovery
