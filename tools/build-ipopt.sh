@@ -15,15 +15,17 @@ for library in "${mumps_archives[@]}" libesmumps-7.0.so libscotch-7.0.so libscot
     mumps_libraries+=("$path")
 done
 static_ipopt() {
-    local libdir flags archive
+    local libdir flags archive stem
     pkg-config --exact-version="$version" ipopt &&
         libdir=$(pkg-config --variable=libdir ipopt) &&
         [[ -f $libdir/libipopt.a && ! -e $libdir/libipopt.so ]] &&
         flags=$(pkg-config --libs ipopt) || return 1
-    if [[ " $flags " == *" -ldmumps_seq "* || $flags =~ libdmumps_seq[^[:space:]]*\.so ]]; then
-        return 1
-    fi
     for archive in "${mumps_archives[@]}"; do
+        stem=${archive#lib}
+        stem=${stem%.a}
+        if [[ " $flags " == *" -l$stem "* || $flags =~ lib${stem}[^[:space:]]*\.so ]]; then
+            return 1
+        fi
         [[ " $flags " == *"/$archive "* ]] || return 1
     done
 }
