@@ -1,10 +1,12 @@
+import gc
 import math
+import struct
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
-from epcsaft import DeclarationError, Mixture, ParameterError, Parameters, Stop, _core, equilibrium, regression, tolerances
+from epcsaft import DeclarationError, Mixture, ParameterError, Parameters, Pure, Stop, _core, equilibrium, regression, tolerances
 from epcsaft.equilibrium import (
     Amounts,
     Free,
@@ -17,7 +19,7 @@ from epcsaft.equilibrium import (
 
 from tests.equilibrium.test_declared_starts import _mea_flash
 from tests.native_inputs import MEA, aqueous_electrolyte, mea_mapping
-from tests.packets import parameters_json
+from tests.packets import PACKETS, parameters_json
 
 
 def mixture() -> Mixture:
@@ -29,6 +31,36 @@ def mixture() -> Mixture:
 
 def problem(feed: Amounts, **phase: object) -> Problem:
     return Problem(phases=[Phase("L", kind="liquid", **phase)], T=300.0, P=1.0e5, feed=feed)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("packet", "component", "source_T", "target_T"), [
+    ("gross-2001-propane/4", "propane", 250.0, 300.0),
+    ("gross-2001-methane-ethane/4", "methane", 130.0, 150.0),
+    ("feos-gross-sadowski-2002/1", "methanol", 300.0, 325.0),
+    ("gross-vrabec-2006/1", "acetone", 300.0, 350.0),
+])
+def test_compiled_saturation_at_temperature(packet: str, component: str, source_T: float, target_T: float) -> None:
+    parameters = Parameters.from_packets(PACKETS, [(packet, [component])])
+    pure = Pure(parameters)
+    handle = equilibrium.compile_problem(pure, pure.saturation(source_T))
+    target = handle.at_temperature(temperature=target_T)
+    del pure, handle
+    gc.collect()
+    result = target.solve_saturation()
+
+    fresh = Pure(parameters)
+    expected = solve_equilibrium(fresh, fresh.saturation(target_T))
+    assert result.success and expected.success
+    assert result.temperature == expected.temperature == target_T
+    assert result.pressure is not None and expected.pressure is not None
+    assert result.molar_densities[0] > result.molar_densities[1]
+    for actual, reference in (([result.pressure], [expected.pressure]),
+                              (result.molar_densities, expected.molar_densities),
+                              (result.phase_pressures, expected.phase_pressures),
+                              (result.amounts, expected.amounts), (result.mole_fractions, expected.mole_fractions),
+                              (result.residuals, expected.residuals)):
+        assert all(math.isfinite(value) for value in (*actual, *reference))
+        assert struct.pack(f"{len(actual)}d", *actual) == struct.pack(f"{len(reference)}d", *reference)
 
 
 def test_unknown_species_and_amount_status_are_rejected_by_name() -> None:

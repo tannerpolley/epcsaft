@@ -647,26 +647,52 @@ def test_fixed_density_pressure_domain() -> None:
 
 
 def test_compiled_saturation_pressure_domain() -> None:
-    doc = packet("gross-2001-propane/3")
-    doc["domains"].append({"domain_id": "pressure-test", "kind": "fit-range", "pressure_max": 1, "pressure_unit": "bar"})
+    doc = packet("gross-2001-propane/4")
+    doc["domains"].append({"domain_id": "pressure-test", "kind": "fit-range", "pressure_max": 5, "pressure_unit": "bar"})
     model = Pure(Parameters.from_mapping(doc))
-    compiled = eq.compile_problem(model, model.saturation(300))
+    compiled = eq.compile_problem(model, model.saturation(250))
+    with warnings.catch_warnings(record=True) as initial_warnings:
+        warnings.simplefilter("always")
+        initial = compiled.solve_saturation()
+    assert initial.success and initial.pressure is not None and initial.pressure < 5e5
+    assert not initial_warnings and initial.domain_violations is None
+
+    target = compiled.at_temperature(300)
     with pytest.warns(DomainWarning) as caught:
-        result = compiled.solve_saturation()
-    assert len(caught) == 1 and result.domain_violations is not None
-    assert [(r.phase, r.variable, r.value) for r in result.domain_violations] == [
-        (0, "pressure", result.pressure), (1, "pressure", result.pressure)]
+        result = target.solve_saturation()
+    with pytest.warns(DomainWarning) as public_warnings:
+        public = eq.solve_equilibrium(model, model.saturation(300))
+    assert result.success and public.success
+    assert len(caught) == len(public_warnings) == 1
+    assert str(caught[0].message) == str(public_warnings[0].message)
+    assert result.domain_violations is not None and public.domain_violations is not None
+    for violations in (result.domain_violations, public.domain_violations):
+        assert [(r.phase, r.variable, r.value, r.side, r.bound) for r in violations] == [
+            (0, "pressure", result.pressure, "above", 5e5), (1, "pressure", result.pressure, "above", 5e5)]
     with warnings.catch_warnings():
         warnings.simplefilter("error", DomainWarning)
         with pytest.raises(DomainWarning, match="pressure"):
-            compiled.solve()
+            target.solve()
 
     request = eq.SolvedStateActionRequest([eq.SolvedStateObservable(eq.SolvedStateObservableKind.Pressure)],
                                          [eq.SolvedStateActionDirection(1, 0, [0], [])])
+    with pytest.raises(ValueError, match="central result does not match the compiled system"):
+        eq.solved_state_actions(compiled, result, request)
     with pytest.warns(DomainWarning) as caught:
-        actions = eq.solved_state_actions(compiled, result, request)
+        actions = eq.solved_state_actions(target, result, request)
     assert len(caught) == 1 and actions.domain_violations is not None
     assert [r.phase for r in actions.domain_violations] == [0, 1]
+    assert result.declaration is not None
+    fresh = eq.compile_problem(model, result.declaration)
+    with pytest.warns(DomainWarning) as fresh_warnings:
+        expected = eq.solved_state_actions(fresh, result, request)
+    assert len(fresh_warnings) == 1 and str(caught[0].message) == str(fresh_warnings[0].message)
+    actual_item, = actions.results
+    expected_item, = expected.results
+    assert actual_item.status == expected_item.status == eq.SolvedStateActionStatus.Available
+    assert actual_item.value == expected_item.value == result.pressure
+    assert actual_item.action == expected_item.action
+    assert actual_item.action is not None and math.isfinite(actual_item.action)
 
 
 def test_reference_activity_domains(held_document_wide_model: Mixture) -> None:

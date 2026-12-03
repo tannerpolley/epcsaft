@@ -17,6 +17,24 @@ inline epcsaft::Parameters methanol() {
     p.association_active = {0, 1, 1, 0}; p.association_energy_over_k = {0, 2899.5, 2899.5, 0};
     p.association_volume = {0, 0.035176, 0.035176, 0}; return p;
 }
+inline epcsaft::Parameters butanol_parameters() {
+    // Ascani et al. (2022), SI Table S1.
+    auto butanol = pure_saturation_checks::methanol();
+    butanol.segment_count = {2.751}; butanol.sigma_constant = {3.6139}; butanol.dispersion_energy_over_k = {259.59};
+    butanol.molar_mass_kg_per_mol = {0.0741216};
+    butanol.association_energy_over_k = {0, 2544.56, 2544.56, 0}; butanol.association_volume = {0, 0.00669, 0.00669, 0};
+    return butanol;
+}
+
+inline epcsaft::Parameters acid_parameters() {
+    // Esper et al. (2023) packet for 2-methylhexanoic acid.
+    auto acid = pure_saturation_checks::methanol();
+    acid.segment_count = {5.73449}; acid.sigma_constant = {2.85689}; acid.dispersion_energy_over_k = {96.27318};
+    acid.molar_mass_kg_per_mol = {0.130099};
+    acid.association_energy_over_k = {0, 4687.23659, 4687.23659, 0}; acid.association_volume = {0, 0.53373, 0.53373, 0};
+    return acid;
+}
+
 inline epcsaft::equilibrium::EquilibriumProblem saturation(double t) {
     using namespace epcsaft::equilibrium;
     EquilibriumProblem p;

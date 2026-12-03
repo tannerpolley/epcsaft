@@ -432,8 +432,9 @@ regression_association_site_checks = executable(
 )
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
 
-# Tests of the file-local association and stability reuse paths.
-foreach native_check : ['association_refinement', 'stability_trial', 'reuse', 'minimax', 'regression_reuse']
+# Native tests that exercise hidden implementation symbols.
+foreach native_check : ['association_refinement', 'stability_trial', 'saturation_at_temperature',
+                        'reuse', 'minimax', 'regression_reuse']
   executable_test = executable(
     native_check + '_checks',
     'tests/native/' + native_check + '_checks.cpp',
@@ -451,11 +452,13 @@ foreach native_check : ['association_refinement', 'stability_trial', 'reuse', 'm
     test('properties/Automatic_fast/retained-state-origins', executable_test)
   elif native_check == 'association_refinement'
     test('properties/association-refinement', executable_test)
-  else
+  elif native_check == 'stability_trial'
     foreach name : ['recovery-support', 'relaxed-split-point', 'pure-association-publication',
                     'candidate-publication', 'solve-error-curvature', 'mea-below-bubble-hold']
       test('equilibrium/Automatic_fast/' + name, executable_test, args: [name])
     endforeach
+  else
+    test('equilibrium/Automatic_fast/saturation-at-temperature', executable_test)
   endif
 endforeach
 

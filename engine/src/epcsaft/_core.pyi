@@ -3202,6 +3202,10 @@ class CompiledSystem:
     """Component indices eliminated by exact inventory/support restrictions."""
     def solve_saturation(self) -> EquilibriumResult: ...
 
+    def at_temperature(self, temperature: float) -> CompiledSystem:
+        """Return a pure liquid–vapor saturation handle at the given temperature in K."""
+        ...
+
     def solve(self) -> EquilibriumResult:
         """Solve this declaration from a fresh start through the native equilibrium driver."""
         ...
