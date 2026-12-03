@@ -430,8 +430,7 @@ bool GibbsMinimizer::initialize_warm(const OptimizerState& state, double cap, bo
     const auto refuse = [&](const char* cause) { if (scope_) scope_->probe("warm_ineligible", {}, 0, cause); return false; };
     if (compiled_.ideal) return refuse("ideal previous-result starts unsupported");
     if (!(cap > 0.0)) return refuse("explicit options file or nonpositive effective multiplier cap");
-    if (!compiled_.model || state.model != compiled_.model->identity()
-        || state.identity != compiled_.optimizer_identity() || state.basis != compiled_.B
+    if (state.identity != compiled_.optimizer_identity() || state.basis != compiled_.B
         || !declaration_difference(state.declaration, optimizer_declaration(compiled_.problem)).empty()) return refuse("layout changed");
     const auto n = chart_.size(), m = constraint_rows_.size();
     if (state.point.size() != n || state.lower.size() != n || state.upper.size() != n || state.lambda.size() != m)
@@ -2548,9 +2547,11 @@ EquilibriumResult solve_equilibrium(const HelmholtzModel& model, const Equilibri
     const auto compiled = compile_problem(model, request);
     EquilibriumAttemptReporting reporting;
     if (component_ids.size() == model.parameters().component_count()) reporting.composition_bound_species = &component_ids;
+    auto seed = start;
+    if (seed && seed->optimizer_state && seed->optimizer_state->model != model.identity()) seed->optimizer_state.reset();
     auto result = core::CalculationWork::stop_at("after compilation") ? structural_result(compiled, scope)
-        : start ? solve_from_feed_increment(compiled, *start, scope, branch_end_work_limit)
-                : try_solve_compiled(compiled, {}, &scope, nullptr, {}, false, true, reporting);
+        : seed ? solve_from_feed_increment(compiled, *seed, scope, branch_end_work_limit)
+               : try_solve_compiled(compiled, {}, &scope, nullptr, {}, false, true, reporting);
     if (work.units() > *work_limit) core::CalculationWork::stop_at("return");
     // A work stop determines request availability even when the last classified rows converged.
     result.convergence.stop = limit.boundary ? core::Stop::budget_exhausted : result.convergence.stop;
