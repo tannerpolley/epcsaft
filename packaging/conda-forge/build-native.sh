@@ -5,6 +5,10 @@ python="$BUILD_PREFIX/bin/python"
 if [[ $target_platform == osx-* ]]; then
     find "$SRC_DIR/ipopt-source" \( -name config.guess -o -name config.sub \) -exec sh -c 'cp "$BUILD_PREFIX/share/gnuconfig/$(basename "$1")" "$1"' _ {} \;
 fi
+ipopt_linkage=(--enable-shared --disable-static)
+if [[ $target_platform == linux-* ]]; then
+    ipopt_linkage=(--enable-static --disable-shared --with-pic)  # hidden in each Engine image (#348)
+fi
 mkdir -p "$BUILD_PREFIX/epcsaft-ipopt-build"
 cd "$BUILD_PREFIX/epcsaft-ipopt-build"
 CFLAGS="${CFLAGS:-} -std=gnu11" \
@@ -12,7 +16,7 @@ CXXFLAGS="${CXXFLAGS:-} -std=gnu++11" \
 CPPFLAGS="${CPPFLAGS:-} -I$PREFIX/include" \
 LDFLAGS="${LDFLAGS:-} -L$PREFIX/lib -Wl,-rpath,$PREFIX/lib" \
 "$SRC_DIR/ipopt-source/configure" \
-    --prefix="$IPOPT_PREFIX" --enable-shared --disable-static --disable-java --disable-sipopt \
+    --prefix="$IPOPT_PREFIX" "${ipopt_linkage[@]}" --disable-java --disable-sipopt \
     --disable-linear-solver-loader --without-hsl --without-asl \
     --disable-mpiinit --disable-pardisomkl --without-spral \
     --with-lapack-lflags='-llapack -lblas' \

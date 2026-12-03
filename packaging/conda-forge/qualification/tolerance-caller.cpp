@@ -17,9 +17,15 @@ int main() {
         std::cout << "loaded_module=" << path << "\n";
     }
 #else
-    // The image defining one exported function each: the native library, the bundled Ipopt, MUMPS and BLAS.
+#ifdef __linux__
+    if (dlsym(RTLD_DEFAULT, "IpoptApplicationFactory")) return 1;  // Ipopt stays hidden in the native library (#348)
+#endif
+    // The image defining one exported function each: the native library, the bundled Ipopt off Linux, MUMPS and BLAS.
     // A function, not data: an executable may hold a copy of the library's data.
-    const void* symbols[] = {reinterpret_cast<const void*>(&epcsaft::core::current_trace), dlsym(RTLD_DEFAULT, "CreateIpoptProblem"),
+    const void* symbols[] = {reinterpret_cast<const void*>(&epcsaft::core::current_trace),
+#ifndef __linux__
+                             dlsym(RTLD_DEFAULT, "CreateIpoptProblem"),
+#endif
                              dlsym(RTLD_DEFAULT, "dmumps_c"), dlsym(RTLD_DEFAULT, "dgemm_")};
     for (const void* symbol : symbols) {
         Dl_info image{};

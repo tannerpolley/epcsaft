@@ -1,0 +1,8 @@
+/* #348: Ipopt names emitted from Engine objects stay inside the image; --exclude-libs covers the archive's own. */
+{
+  local:
+    _ZN5Ipopt*;      _ZNK5Ipopt*;
+    _ZTIN5Ipopt*;    _ZTSN5Ipopt*;    _ZTVN5Ipopt*;
+    _ZTISt*N5Ipopt*; _ZTSSt*N5Ipopt*; _ZTVSt*N5Ipopt*;
+    _ZNSt*N5Ipopt*;  _ZNKSt*N5Ipopt*; _ZSt*N5Ipopt*;
+};
