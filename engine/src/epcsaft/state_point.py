@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from math import isfinite
 from typing import Any
 
 from . import _core, equilibrium as eq
@@ -29,6 +30,12 @@ _FIELDS = {
 _SINGLE = {kind: (eq.Phase(kind[0], kind=kind.lower()),) for kind in ("Liquid", "Vapor")}
 _BRANCH = {DensityBranch.Liquid: "Liquid", DensityBranch.Vapor: "Vapor", DensityBranch.Unspecified: "Unknown"}
 _NAMES = {name.lower(): name for name in (*_FIELDS, "temperature", "pressure", "fraction", "phaseFraction", "volume")}
+_CALORIC_TARGETS = {
+    "enthalpy": "enthalpy_j_per_mol",
+    "entropy": "entropy_j_per_mol_k",
+    "enthalpy_j": "enthalpy_j",
+    "entropy_j_per_k": "entropy_j_per_k",
+}
 _REASONS = {
     name.lower(): reason
     for names, reason in (
@@ -91,6 +98,23 @@ def _phases(phase: _PhaseSpec | None) -> eq.Discover | tuple[eq.Phase, ...]:
     return phase if isinstance(phase, eq.Discover) else tuple(declarations)
 
 
+def _quality_phases(quality: float, phase: _PhaseSpec | None) -> tuple[eq.Phase, eq.Phase]:
+    if phase is not None:
+        raise StatePointError("phaseFraction: liquid and vapor are implied by the pair")
+    if not isinstance(quality, (int, float)) or not 0.0 <= quality <= 1.0:
+        raise StatePointError("phaseFraction: supply a vapor mole fraction between zero and one")
+    if quality == 1.0:
+        return eq.Phase("L", kind="liquid", amount=eq.Pinned(0.0)), _SINGLE["Vapor"][0]
+    return _SINGLE["Liquid"][0], eq.Phase("V", kind="vapor", amount=eq.Pinned(quality))
+
+
+def _check_guess(pair: Mapping[str, float], key: str, guess: float) -> None:
+    if key in pair:
+        raise StatePointError(f"{key}_guess: {key} is fixed by {tuple(pair)}")
+    if not isinstance(guess, (int, float)) or not isfinite(guess) or guess <= 0.0:
+        raise StatePointError(f"{key}_guess: supply a finite positive value")
+
+
 class _Reads:
     def __getitem__(self, name: str) -> Any:
         raise NotImplementedError
@@ -144,7 +168,7 @@ class _Phase(_Reads):
 
 
 class StatePoint(_Reads):
-    """Build or update a scalar T–ρ or T–P point on the Mole basis.
+    """Build or update a scalar thermodynamic point on the Mole basis.
 
     Supply two SI inputs at construction or in update(). Composition persists
     across updates. Each pressure specification declares phases afresh.
@@ -156,6 +180,7 @@ class StatePoint(_Reads):
         model: Mixture,
         *,
         fraction: _Composition | None = None,
+        feed: eq.Feed | None = None,
         reactions: Sequence[eq.Reaction] | None = None,
         solids: Sequence[eq.Solid] | None = None,
         neutral_reference: eq.NeutralReference | None = None,
@@ -175,7 +200,9 @@ class StatePoint(_Reads):
             )
             if value is not None and (not isinstance(value, Sequence) or len(value) > 0)
         }
-        self._feed = None if fraction is None else self._mole_fractions(fraction)
+        if fraction is not None and feed is not None:
+            raise StatePointError("composition: supply either fraction or feed")
+        self._feed = feed if fraction is None else self._mole_fractions(fraction)
         self._composition: tuple[float, ...] | None = None
         self.result: eq.EquilibriumResult | None = None
         self._phases: dict[str, _Phase] = {}
@@ -196,15 +223,23 @@ class StatePoint(_Reads):
         phase: _PhaseSpec | None = None,
         fraction: _Composition | None = None,
         basis: str | None = None,
+        temperature_guess: float | None = None,
+        pressure_guess: float | None = None,
         **pair: float,
     ) -> None:
         """Replace the current specification and retain the native result of this call; a raising refusal or native error leaves the previous state unchanged."""
         if basis is not None and basis.lower() != "mole":
             raise StatePointError(f"{basis}: only the Mole basis is supported")
-        tp = pair.keys() == {"temperature", "pressure"}
+        keys = pair.keys()
+        tp = keys == {"temperature", "pressure"}
+        trho = keys == {"temperature", "density"}
+        quality = keys in ({"temperature", "phaseFraction"}, {"pressure", "phaseFraction"})
+        tv = keys == {"temperature", "volume"}
+        uv = keys == {"internalEnergy", "volume"}
+        caloric = keys & _CALORIC_TARGETS.keys() if len(pair) == 2 and "pressure" in pair else set()
         if not tp and self._chemistry.get("solids"):
             raise StatePointError(f"{tuple(pair)}: solids require fixed temperature and pressure")
-        if not tp and pair.keys() != {"temperature", "density"}:
+        if not (tp or trho or quality or caloric or tv or uv):
             if any("mass" in key.lower() for key in pair):
                 reason = "only the Mole basis is supported"
             elif len(pair) != 2:
@@ -213,42 +248,61 @@ class StatePoint(_Reads):
                 reason = "density requires fixed temperature"
             elif "internalEnergy" in pair:
                 reason = "internal energy requires a native U–V declaration"
-            elif "enthalpy" in pair or "entropy" in pair:
-                reason = (
-                    "use a native Problem with one caloric row, free temperature, fixed pressure and free phase amounts"
-                )
+            elif keys & _CALORIC_TARGETS.keys():
+                reason = "caloric targets require free temperature, fixed pressure and free phase amounts"
             else:
-                reason = "supply temperature and either density or pressure"
+                reason = "unsupported state input pair"
             raise StatePointError(f"{tuple(pair)}: {reason}")
-        if not tp and (self._chemistry or phase is not None):
+        if trho and (self._chemistry or phase is not None):
             raise StatePointError(
                 "temperature, density: a homogeneous density input admits no chemistry or phase declaration"
             )
-        declared = _phases(phase) if tp else ()
+        if trho and pressure_guess is not None:
+            raise StatePointError("pressure_guess: pressure is calculated directly for temperature, density")
+        if temperature_guess is not None:
+            _check_guess(pair, "temperature", temperature_guess)
+        if pressure_guess is not None:
+            _check_guess(pair, "pressure", pressure_guess)
+        if (caloric or tv or uv) and (phase is None or isinstance(phase, eq.Discover)):
+            raise StatePointError(f"{tuple(pair)}: supply a phase declaration with phase=")
+        declared: eq.Discover | tuple[eq.Phase, ...]
+        if quality:
+            declared = _quality_phases(pair["phaseFraction"], phase)
+        else:
+            declared = () if trho else _phases(phase)
         if isinstance(declared, tuple):
             labels = [p.name for p in (*declared, *self._chemistry.get("solids", ()))]
             if len(set(labels)) != len(labels):
                 raise StatePointError(f"phase labels must be distinct: {labels}")
+        targets: dict[str, Any] = {_CALORIC_TARGETS[key]: pair[key] for key in caloric}
+        if tv or uv:
+            assert isinstance(declared, tuple)
+            if self._chemistry.get("reactions") or any(self._model.parameters.charge_numbers):
+                raise StatePointError(f"{tuple(pair)}: volume pairs require a neutral nonreacting declaration")
+            if (tv and len(declared) != 2) or (uv and len(declared) > 2):
+                count = "two" if tv else "one or two"
+                raise StatePointError(f"{tuple(pair)}: declare {count} fluid phases")
+            targets["volume_m3_per_mol"] = pair["volume"]
+            if uv:
+                targets["internal_energy_j_per_mol"] = pair["internalEnergy"]
         feed = self._feed if fraction is None and self._feed is not None else self._mole_fractions(fraction)
         x = self._composition if fraction is None else None
-        temperature = pair["temperature"]
         phases: dict[str, _Phase] = {}
         result = None
-        single = declared[0] if isinstance(declared, tuple) and len(declared) == 1 else None
-        if not tp or (single is not None and not self._chemistry):
+        single = declared[0] if tp and isinstance(declared, tuple) and len(declared) == 1 else None
+        if trho or (single is not None and not self._chemistry):
+            T = pair["temperature"]
             # Native compilation admits any support and guesses attached to a Phase.
             if single is not None and not isinstance(phase, str):
-                problem = eq.Problem(T=temperature, P=pair["pressure"], feed=feed, phases=(single,))
+                problem = eq.Problem(T=T, P=pair["pressure"], feed=feed, phases=(single,))
                 x = tuple(eq.compile_problem(self._model, problem).feed_composition)
             elif x is None:
                 x = tuple(eq.feed_composition(self._model, feed))
             if single:
-                state = self._model.state(
-                    temperature, P=pair["pressure"], phase=single.kind, x=x, derived_properties=True
-                )
+                state = self._model.state(T, P=pair["pressure"], phase=single.kind, x=x, derived_properties=True)
                 label = single.name
             else:
-                state = self._model.state(temperature, rho=pair["density"], x=x, derived_properties=True)
+                state = self._model.state(T, rho=pair["density"], x=x, derived_properties=True)
                 label = "Unknown"
             kind = _BRANCH[state.returned_density_branch]
             phases[label] = _Phase(
@@ -257,14 +311,21 @@ class StatePoint(_Reads):
                 0,
                 kind,
                 state,
-                temperature=temperature,
+                temperature=T,
                 pressure=pair.get("pressure", state.pressure),
                 fraction=x,
                 phaseFraction=1.0,
             )
         else:
-            problem = eq.Problem(T=temperature, P=pair["pressure"], feed=feed, phases=declared, **self._chemistry)
-            result = eq.solve_equilibrium(self._model, problem)
+            temperature = pair["temperature"] if "temperature" in pair else eq.Free(temperature_guess)
+            pressure = pair["pressure"] if "pressure" in pair else eq.Free(pressure_guess)
+            problem = eq.Problem(T=temperature, P=pressure, feed=feed, phases=declared, **targets, **self._chemistry)
+            prepared = None
+            if quality and 0.0 < pair["phaseFraction"] < 1.0 and self._chemistry.get("reactions"):
+                prepared = eq.compile_problem(self._model, problem)
+                if not prepared.conserves_total_moles:
+                    raise StatePointError("phaseFraction: an interior value requires conserved total moles")
+            result = eq.solve_equilibrium(self._model, problem, prepared=prepared)
             if result.success:
                 phases = self._solved_phases(result, isinstance(declared, eq.Discover))
         self._feed, self._composition, self._phases, self.result = feed, x, phases, result

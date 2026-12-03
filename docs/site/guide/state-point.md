@@ -16,8 +16,11 @@ branch_changed = point.state.density_branch_mismatch
 
 A point can also be constructed with a model and composition alone.
 Each update takes a complete new pair and phase specification. It retains the
-composition until another `fraction=` is supplied. Native discovery runs at T–P
-when `phase` is omitted. Supply a `Discover` object to select its trials or mode.
+composition until another `fraction=` is supplied. To specify the feed basis,
+pass `feed=` at construction, for example `eq.Amounts({"benzene": 2.0})`.
+The native feed resolver converts amounts or fractions. Native discovery runs at
+T–P when `phase` is omitted. Supply a `Discover` object to select its trials or
+mode.
 
 ```python
 from epcsaft import equilibrium as eq
@@ -41,6 +44,12 @@ A raising refusal or native exception leaves the previous state unchanged.
 |---|---|---|---|
 | `temperature`, `density` | DmolarT | State with temperature and density | Homogeneous `model.state(T, rho=...)`. The density selects no branch, so the state is `Unknown`. Leave `phase` unspecified. |
 | `temperature`, `pressure` | PT | State with temperature and pressure, or PhaseEquilibrium.tp_flash | One declared phase uses `model.state(T, P=..., phase=...)`. Chemistry, several declared phases, or discovery use `eq.Problem`. |
+| `temperature`, `phaseFraction` | QT | PhaseEquilibrium.bubble_point, dew_point, pure | Free pressure. Liquid and vapor are implied. |
+| `pressure`, `phaseFraction` | PQ | Boundary methods at fixed pressure | Free temperature. Liquid and vapor are implied. |
+| `pressure`, `enthalpy` | HmolarP | State with pressure and molar_enthalpy, or PhaseEquilibrium.ph_flash | Free temperature. Declare `phase=` and supply thermal records for the consuming species. |
+| `pressure`, `entropy` | PSmolar | State with pressure and molar_entropy, or PhaseEquilibrium.ps_flash | Same requirements as P–H. |
+| `internalEnergy`, `volume` | DmolarUmolar | State with volume and molar_internal_energy | Free temperature and pressure. Declare one or two neutral, nonreacting fluid phases. |
+| `temperature`, `volume` | — | — | Free pressure. Declare two neutral, nonreacting fluid phases. |
 
 One-phase T–P accepts `"Liquid"`, `"Vapor"`, or a free-amount `Phase`. Native
 compilation admits explicit supports and guesses. Multiple phases can be given
@@ -51,29 +60,24 @@ flag and stable root count on `point.state`. A native unclassified branch and
 discovered phases report `Unknown`.
 
 Construction accepts `reactions`, `solids`, `neutral_reference`,
-`standard_gibbs_j_per_mol` and `row_tolerance`. These declarations require a
-T–P problem. For a reacting solution, `fraction` and `density` come from
-the solved fluid.
+`standard_gibbs_j_per_mol` and `row_tolerance` for equilibrium problems.
+Solids and discovery require fixed T and P. For a reacting solution,
+`fraction` and `density` come from the solved fluid.
 
-### Other pairs available through equilibrium declarations
+Supply `temperature_guess` in K or `pressure_guess` in Pa for a free
+intensive. For P–Q, supply a temperature guess near coexistence if the native
+default cannot initialize that boundary. With Q = 0 the vapor amount is pinned to
+zero. With Q = 1 the liquid amount is pinned to zero. Interior Q requires
+conserved total moles. Read the solved vapor share with
+`point.phase("V").phaseFraction`.
 
-These rows require the existing equilibrium interface. The state point currently
-accepts the two rows above.
+A molar target requires conserved total moles. For reacting P–H and P–S, use the
+native total targets `enthalpy_j` (J) or `entropy_j_per_k` (J/K) when moles
+are not conserved. A target outside the declared two-phase caloric interval
+can be refused by the native solve. See [declared equilibrium](declared-equilibrium.md).
 
-| Pair | CoolProp pair | FeOs 0.10.1 interface | Native declaration and restrictions |
-|---|---|---|---|
-| T, molar volume | — | — | T–V, free pressure, two declared neutral nonreacting phases. |
-| T, vapor phase fraction Q | QT | PhaseEquilibrium.bubble_point, dew_point, pure | Free pressure. At Q = 0 pin vapor to zero. At Q = 1 pin liquid to zero. An interior pin represents Q only with conserved total moles. |
-| P, vapor phase fraction Q | PQ | Same boundary methods at fixed pressure | Free temperature with a temperature guess in the coexistence region. Same endpoint and interior rules. |
-| P, molar enthalpy | HmolarP | State with pressure and molar_enthalpy, or PhaseEquilibrium.ph_flash | Free temperature, declared free phases and adequate thermal records. |
-| P, molar entropy | PSmolar | State with pressure and molar_entropy, or PhaseEquilibrium.ps_flash | Same conditions as P–H. |
-| Molar internal energy, molar volume | DmolarUmolar | State with volume and molar_internal_energy | Free T and P, one or two declared neutral nonreacting phases. |
-
-Discovery requires fixed T and P. A molar target requires conserved total moles.
-The native extensive enthalpy and entropy targets are available for reacting
-declarations. Solids require fixed T and P. Native phase-fraction solves use
-their initialization to select a solution. The Engine assigns no supercritical
-label. See [declared equilibrium](declared-equilibrium.md).
+State-point derivatives, reference reads, the pint adapter and additional
+native reporting of split-state properties are planned for later slices.
 
 ### Pairs without a native route
 
@@ -95,7 +99,7 @@ CoolProp and FeOs columns give the corresponding names in those interfaces.
 | temperature | K | Input or equilibrium temperature | T | temperature |
 | pressure | Pa | Input, equilibrium pressure or State.pressure | P | pressure() |
 | density | Mole, mol/m³ | molar_density | Dmolar | density |
-| volume | Mole, m³/mol | No molar volume field on the current point | — | volume (extensive) |
+| volume | Mole, m³/mol | T–V and U–V input | — | volume (extensive) |
 | fraction | Mole, component vector | Resolved feed on a direct state, solved composition on a fluid phase | mole fraction getters | molefracs |
 | phaseFraction | Mole, dimensionless | Native fluid-phase fractions on equilibrium points, unity on a homogeneous state | Q (vapor only) | PhaseEquilibrium.vapor_phase_fraction |
 | compressibilityFactor | dimensionless | compressibility_factor | Z | compressibility() |
