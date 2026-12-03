@@ -1250,13 +1250,14 @@ enum class SolvedStateObservableKind {
     // standard-state term, and f_i = a_i R T (1 mol/m^3) in Pa.
     PhaseLogActivity,
     PhaseGibbsMolarVolume,
-    SystemEnthalpy, SystemEntropy, SystemInternalEnergy, SystemVolume,
+    SystemEnthalpy,
     EquilibriumIsobaricHeatCapacity,
     SolidAmount,  // `phase` is the solid ordinal
     SolidSaturationIndex,
     Loading,
     PhaseBulkRelativePermittivity,
-    AssociationSiteFraction
+    AssociationSiteFraction,
+    SystemEntropy, SystemInternalEnergy, SystemVolume
 };
 
 struct SolvedStateObservable final {

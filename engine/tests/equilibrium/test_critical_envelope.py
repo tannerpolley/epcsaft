@@ -3,7 +3,7 @@ import math
 from typing import Any
 
 import pytest
-from epcsaft import Mixture, Parameters, Pure, tolerances
+from epcsaft import Mixture, Parameters, Pure, _core, tolerances
 from epcsaft.equilibrium import (Amounts, critical_point, CriticalDeclaration, EnvelopeCondition, EnvelopeCoordinate, Free, Phase, Pinned,
                                  Problem, compile_problem, solve_equilibrium)
 from tests.native_inputs import same
@@ -17,9 +17,12 @@ def test_critical_candidate_matches_teqp() -> None:
     problem = Problem(T=Free(375.0), P=Free(1.0e6), feed=Amounts({"propane": 1.0}), phases=[Phase("F", kind="liquid")],
                       row_tolerance=1e-11, critical=declaration)
     result = solve_equilibrium(model, problem)
+    assert result.success, result.message
     # teqp v0.23.2 solve_pure_critical on the same packet (analysis issue-224-sliceB critical-pure.csv).
     assert result.temperature == pytest.approx(375.14002748147936, rel=1e-8), result.message
     assert result.critical is not None and abs(result.critical.eigenvalues[0]) <= result.critical.zero_band
+    compiled = compile_problem(model, problem)
+    assert result.identified_phase_states(compiled) == [_core.DensityBranch.Unspecified]
     candidate = critical_point(model, T_guess=375.0, P_guess=1.0e6, rho_guess=5000.0)
     assert candidate.temperature == pytest.approx(result.temperature, rel=1e-8), candidate.message
     assert candidate.critical is not None and abs(candidate.critical.eigenvalues[0]) <= candidate.critical.zero_band

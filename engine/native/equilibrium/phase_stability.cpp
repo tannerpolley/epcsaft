@@ -657,9 +657,14 @@ std::vector<DensityBranch> EquilibriumResult::identified_phase_states(const Comp
     for (std::size_t p = 0; p < phase_count; ++p) {
         const auto x = mole_fractions.begin() + p * n;
         Quantities diagnostics;
-        const auto root = anchored_root(*compiled.model, *temperature, *pressure, {x, x + n},
-            1.0 / molar_densities[p], declaration->phases[p].kind, diagnostics, "");
-        if (root) states[p] = properties::reported_density_branch(root->density_side());
+        try {
+            const auto root = anchored_root(*compiled.model, *temperature, *pressure, {x, x + n},
+                1.0 / molar_densities[p], declaration->phases[p].kind, diagnostics, "");
+            if (root) states[p] = properties::reported_density_branch(root->density_side());
+        } catch (const DensityStructureError&) {
+            // The density scan can leave the side unresolved at an accepted critical state.
+            continue;
+        }
     }
     return states;
 }

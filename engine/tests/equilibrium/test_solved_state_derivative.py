@@ -87,6 +87,16 @@ def test_methane_ethane_flash_and_discovery_derivatives() -> None:
            ("feed_amounts_mol", "methane"), Observable(Kind.PhaseAmount, 1), feed, lever)
 
 
+@pytest.mark.parametrize(("kind", "stored_value"), [
+    (Kind.EquilibriumIsobaricHeatCapacity, 15),
+    (Kind.SolidAmount, 16),
+    (Kind.SolidSaturationIndex, 17),
+])
+def test_legacy_solved_state_observable_values(kind: eq.SolvedStateObservableKind, stored_value: int) -> None:
+    assert kind.value == stored_value
+    assert Observable(Kind(stored_value)).kind == kind
+
+
 def test_phase_identification_and_system_properties() -> None:
     species = ["benzene", "toluene"]
     records = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-hda-species/1/parameters/nasa9-records.json")
