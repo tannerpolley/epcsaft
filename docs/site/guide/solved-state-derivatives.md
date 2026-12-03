@@ -27,9 +27,13 @@ discovery chose the final phase set. Read `action.status` before using
 ## Prepare one central problem
 
 `compile_problem(model, problem)` prepares the native equations and keeps the
-model alive. Use the corresponding `solve_equilibrium` result as the central
-solution for `solved_state_actions`. Do not combine coordinates or a solution
-from a different feed, support, source reference or parameter set.
+model alive. Pass the handle as `prepared=compiled` to `solve_equilibrium` to
+avoid compiling the same declaration twice. Pass the same handle and the
+returned central solution to `solved_state_actions`. Keep the feed, support,
+source reference and parameter set consistent across both calls.
+
+`CompiledSystem.solve()` calls the native driver directly, bypassing
+`solve_equilibrium`'s specialized starts and recovery.
 
 A central candidate must satisfy the defining equations closely enough for
 the requested action. Even an available central value can have unavailable
