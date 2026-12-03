@@ -3,6 +3,7 @@
 from dataclasses import replace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from epcsaft import (
@@ -22,11 +23,13 @@ from epcsaft import (
     _core,
     equilibrium as eq,
 )
+from epcsaft.state_point import STATE_INPUT_PAIRS, admit_state_input_pair
 from tests.eos.test_neutral_properties import compare_fixed, neutral_model, new_rows
+from tests.equilibrium.test_declared_starts import _mea_flash
 from tests.equilibrium.test_molar_targets import benzene as benzene
 from tests.equilibrium.test_neutral_coexistence import CASES, SOLVED, package_rows
-from tests.native_inputs import decode, halite_calorics, halite_in_water, halite_water_record, held, mea_cp, same
-from tests.packets import PACKETS
+from tests.native_inputs import MEA, decode, halite_calorics, halite_in_water, halite_water_record, held, mea_cp, mea_mapping, same
+from tests.packets import PACKETS, parameters_json
 
 
 @pytest.mark.parametrize(
@@ -274,41 +277,66 @@ def test_reacting_mea_compares_to_solved_phase_and_closes_entropy(evidence: Any)
     assert estimate.available
     same(evidence, "state-point/MEA/PS-temperature", point.temperature, 298.15, atol=estimate.absolute, rtol=0.0)
     result = point.result
-    with pytest.raises(ParameterError, match="conserves total moles"):
-        point.update(pressure=1e5, entropy=s, phase="Liquid", temperature_guess=302.15)
-    assert point.result is result
-    with pytest.raises(StatePointError, match="interior value requires conserved total moles"):
-        point.update(temperature=298.15, phaseFraction=0.1)
-    assert point.result is result
+    previous = point.temperature, point.pressure, point.density, point.entropy, point.phaseFraction, point.state
+    for inputs, reason in (
+        (dict(pressure=1e5, entropy=s, phase="Liquid", temperature_guess=302.15), "conserved total moles.*entropy_j_per_k"),
+        (dict(pressure=1e5, enthalpy=point.enthalpy, phase="Liquid"), "conserved total moles.*enthalpy_j"),
+        (dict(temperature=298.15, phaseFraction=0.1), "interior value requires conserved total moles"),
+        (dict(temperature=298.15, volume=1e-4, phase=("Liquid", "Vapor")), "neutral nonreacting declaration"),
+    ):
+        with pytest.raises(StatePointError, match=reason):
+            point.update(**inputs)
+        assert point.result is result
+        assert (point.temperature, point.pressure, point.density, point.entropy, point.phaseFraction, point.state) == previous
+
+
+def test_reacting_mea_bubble_point(evidence: Any) -> None:
+    model = Mixture(Parameters.from_mapping(
+        mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 3)), components=MEA
+    ))
+    feed = eq.Amounts({"carbon-dioxide": 0.3 * 9.7292821, "monoethanolamine": 9.7292821, "water": 76.9751925})
+    reactions = _mea_flash(eq.Free()).reactions
+    native = eq.solve_equilibrium(
+        model, eq.bubble_point(liquid=eq.Phase("L", kind="liquid"), T=318.15, feed=feed, reactions=reactions)
+    )
+    point = StatePoint(model, temperature=318.15, phaseFraction=0.0, feed=feed, reactions=reactions)
+    assert native.success and point.success
+    assert point.pressure == native.pressure
+    assert point.phaseFraction == (1.0, 0.0)
+    same(evidence, "state-point/MEA/bubble-pressure", point.pressure, 7427.553577761159, atol=0.0, rtol=1e-10)
 
 
 def test_benzene_pair_closure(benzene: Pure, evidence: Any) -> None:
     tp = StatePoint(benzene, temperature=450.0, pressure=3e6, phase="Liquid")
+    amount = 2.0
+    feed = eq.Amounts({"benzene": amount})
     closures: dict[str, dict[str, Any]] = {
-        "PH": dict(pressure=tp.pressure, enthalpy=tp.enthalpy, phase="Liquid", temperature_guess=440.0),
+        "PH": dict(pressure=tp.pressure, enthalpy=tp.enthalpy, phase="Liquid", temperature_guess=np.int64(440)),
+        "PH-total": dict(pressure=tp.pressure, enthalpy_j=amount * tp.enthalpy, phase="Liquid", temperature_guess=440.0),
         "PS": dict(pressure=tp.pressure, entropy=tp.entropy, phase="Liquid", temperature_guess=440.0),
         "UV": dict(
             internalEnergy=tp.internalEnergy, volume=1.0 / tp.density, phase="Liquid",
             temperature_guess=440.0, pressure_guess=2e6,
         ),
     }
-    sat = StatePoint(benzene, temperature=450.0, phaseFraction=0.3)
+    quality: Any = np.float32(0.3)
+    sat = StatePoint(benzene, feed=feed, temperature=450.0, phaseFraction=quality)
     assert sat.result is not None
     assert sat.success, sat.result.message
-    assert sat.phase("V").phaseFraction == 0.3
+    assert sat.phase("V").phaseFraction == float(quality)
     volume = sum(sat.phase(label).phaseFraction / sat.phase(label).density for label in sat.phaseLabels)
     energy = sum(sat.phase(label).phaseFraction * sat.phase(label).internalEnergy for label in sat.phaseLabels)
-    closures["PQ"] = dict(pressure=sat.pressure, phaseFraction=0.3, temperature_guess=440.0)
+    closures["PQ"] = dict(pressure=sat.pressure, phaseFraction=quality, temperature_guess=440.0)
     closures["TV"] = dict(temperature=450.0, volume=volume, phase=("Liquid", "Vapor"))
     closures["UV-split"] = dict(internalEnergy=energy, volume=volume, phase=("Liquid", "Vapor"),
                                temperature_guess=440.0, pressure_guess=9e5)
     sat_errors = eq.equilibrium_numerical_estimates(benzene, sat.result)
-    point = StatePoint(benzene)
+    point = StatePoint(benzene, feed=feed)
     for pair, inputs in closures.items():
         point.update(**inputs)
         assert point.result is not None
         assert point.success, point.result.message
-        fresh = StatePoint(benzene, **inputs)
+        fresh = StatePoint(benzene, feed=feed, **inputs)
         assert (point.temperature, point.pressure, point.phaseFraction) == (
             fresh.temperature, fresh.pressure, fresh.phaseFraction
         )
@@ -323,10 +351,10 @@ def test_benzene_pair_closure(benzene: Pure, evidence: Any) -> None:
             atol=pressure_allowance, rtol=0.0,
         )
         for i, (actual, expected) in enumerate(zip(point.phaseFraction, sat.phaseFraction if split else (1.0,), strict=True)):
-            # The conserving comparison has a one-mol feed, so its mol radius is also the share radius.
+            # The conserving feed fixes the denominator used to convert mol error to share error.
             assert errors.amounts[i].available
             allowance = errors.amounts[i].absolute + (sat_errors.amounts[i].absolute if split else 0.0)
-            same(evidence, f"{name}/share-{i}", actual, expected, atol=allowance, rtol=0.0)
+            same(evidence, f"{name}/share-{i}", actual, expected, atol=allowance / amount, rtol=0.0)
 
 
 @pytest.mark.parametrize(("feed", "amount"), (
@@ -379,6 +407,8 @@ def test_ethanol_tq_retained_saturation(evidence: Any) -> None:
                        row_tolerance=1e-12)
     assert point.result is not None
     assert point.success, point.result.message
+    assert point.result.declaration is not None
+    assert point.result.declaration.pressure.value == 7972.55
     rows = new_rows("ethanol", "saturation")["ethanol-saturation-298.15"]
     for row in rows:
         if row["quantity"] in ("pressure", "rho") and row["use"] == "gate":
@@ -450,8 +480,15 @@ def test_refused_inputs_before_native_calls(benzene: Pure, monkeypatch: pytest.M
     model = benzene
     point = StatePoint(model, temperature=450.0, density=8000.0)
     monkeypatch.setattr(eq, "solve_equilibrium", unexpected)
+    monkeypatch.setattr(eq, "compile_problem", unexpected)
     monkeypatch.setattr(eq, "feed_composition", unexpected)
     monkeypatch.setattr(Pure, "state", unexpected)
+    chemistry = {"reactions": (eq.Reaction({}),)}
+    spec = ("phaseFraction", "temperature")
+    assert admit_state_input_pair(spec, model=model, chemistry=chemistry)[:2] == STATE_INPUT_PAIRS[frozenset(spec)]
+    assert admit_state_input_pair(spec[::-1], model=model, chemistry=chemistry) == admit_state_input_pair(
+        spec, model=model, chemistry=chemistry
+    )
     for a, b in (
         ("temperature", "enthalpy"),
         ("temperature", "entropy"),
@@ -488,16 +525,24 @@ def test_refused_inputs_before_native_calls(benzene: Pure, monkeypatch: pytest.M
         (dict(pressure=1e5, enthalpy=1e3), "phase="),
         (dict(pressure=1e5, entropy_j_per_k=1e2, phase=eq.Discover()), "phase="),
         (dict(pressure=1e5, enthalpy=1e3, enthalpy_j=1e3, phase="Liquid"), "exactly two"),
+        (dict(pressure=1e5, volume=1e-3), "native volume targets require free pressure"),
         (dict(temperature=450.0, volume=1e-3, phase="Liquid"), "two fluid phases"),
         (dict(internalEnergy=1e3, volume=1e-3, phase=("Liquid", "Vapor", "Liquid")), "one or two"),
         (dict(temperature=450.0, phaseFraction=0.0, temperature_guess=440.0), "temperature is fixed"),
         (dict(temperature=450.0, density=8000.0, pressure_guess=1e5), "calculated directly"),
-        (dict(pressure=1e5, phaseFraction=0.0, temperature_guess=0.0), "finite positive"),
-        (dict(temperature=450.0, phaseFraction=0.0, pressure_guess=float("inf")), "finite positive"),
     ):
         with pytest.raises(StatePointError, match=cause):
             point.update(**inputs)
         assert point.temperature == 450.0 and point.density == 8000.0 and point.result is None
+
+
+@pytest.mark.parametrize(("inputs", "intensive"), (
+    (dict(pressure=1e5, temperature_guess=0.0), "temperature"),
+    (dict(temperature=450.0, pressure_guess=float("inf")), "pressure"),
+))
+def test_native_guess_refusal(benzene: Pure, inputs: dict[str, Any], intensive: str) -> None:
+    with pytest.raises(ParameterError, match=f"invalid {intensive} guess"):
+        StatePoint(benzene, phaseFraction=0.0, **inputs)
 
 
 def test_unoffered_properties(benzene: Pure) -> None:

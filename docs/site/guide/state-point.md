@@ -76,8 +76,8 @@ native total targets `enthalpy_j` (J) or `entropy_j_per_k` (J/K) when moles
 are not conserved. A target outside the declared two-phase caloric interval
 can be refused by the native solve. See [declared equilibrium](declared-equilibrium.md).
 
-State-point derivatives, reference reads, the pint adapter and additional
-native reporting of split-state properties are planned for later slices.
+Phase-fraction solves return the solution reached from their initialization.
+The Engine assigns no supercritical label.
 
 ### Pairs without a native route
 
@@ -87,6 +87,7 @@ native reporting of split-state properties are planned for later slices.
 | Q–H, Q–S | HmolarQ, QSmolar | A caloric row requires free phase amounts. |
 | T–U, P–U, S–U | TUmolar, PUmolar, SmolarUmolar | Internal energy requires a volume row. |
 | P–ρ, ρ–H, ρ–S, Q–ρ | DmolarP, DmolarHmolar, DmolarSmolar, DmolarQ | Homogeneous density requires fixed T. The native volume row pairs with T or U and requires free phases. |
+| P–V | — | Native volume targets require free P and either fixed T or internal energy. |
 | Mass-basis pairs | Dmass, Hmass and other mass keys | The state point serves the Mole basis. |
 
 ## Property names

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from math import isfinite
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import replace
+from enum import Enum, auto
+from numbers import Real
 from typing import Any
 
 from . import _core, equilibrium as eq
@@ -30,11 +32,50 @@ _FIELDS = {
 _SINGLE = {kind: (eq.Phase(kind[0], kind=kind.lower()),) for kind in ("Liquid", "Vapor")}
 _BRANCH = {DensityBranch.Liquid: "Liquid", DensityBranch.Vapor: "Vapor", DensityBranch.Unspecified: "Unknown"}
 _NAMES = {name.lower(): name for name in (*_FIELDS, "temperature", "pressure", "fraction", "phaseFraction", "volume")}
-_CALORIC_TARGETS = {
-    "enthalpy": "enthalpy_j_per_mol",
-    "entropy": "entropy_j_per_mol_k",
-    "enthalpy_j": "enthalpy_j",
-    "entropy_j_per_k": "entropy_j_per_k",
+_MOLAR_CALORIC_TOTALS = {"enthalpy_j_per_mol": "enthalpy_j", "entropy_j_per_mol_k": "entropy_j_per_k"}
+
+
+class _PairRoute(Enum):
+    TP = auto()
+    TRHO = auto()
+    QUALITY = auto()
+    CALORIC = auto()
+    TV = auto()
+    UV = auto()
+
+
+_CALORIC_REFUSAL = "caloric targets require free temperature, fixed pressure and free phase amounts"
+_VOLUME_REFUSAL = "native volume targets require free pressure and either fixed temperature or internal energy"
+_DENSITY_REFUSAL = "density requires fixed temperature"
+_ENERGY_REFUSAL = "internal energy requires a native U–V declaration"
+# Admitted rows give the route and an optional native target name. Refused rows give the reason.
+STATE_INPUT_PAIRS: Mapping[frozenset[str], tuple[_PairRoute, str] | str] = {
+    frozenset(pair): entry
+    for pair, entry in (
+        (("temperature", "pressure"), (_PairRoute.TP, "")),
+        (("temperature", "density"), (_PairRoute.TRHO, "")),
+        (("temperature", "phaseFraction"), (_PairRoute.QUALITY, "")),
+        (("pressure", "phaseFraction"), (_PairRoute.QUALITY, "")),
+        (("pressure", "enthalpy"), (_PairRoute.CALORIC, "enthalpy_j_per_mol")),
+        (("pressure", "entropy"), (_PairRoute.CALORIC, "entropy_j_per_mol_k")),
+        (("pressure", "enthalpy_j"), (_PairRoute.CALORIC, "enthalpy_j")),
+        (("pressure", "entropy_j_per_k"), (_PairRoute.CALORIC, "entropy_j_per_k")),
+        (("temperature", "volume"), (_PairRoute.TV, "")),
+        (("internalEnergy", "volume"), (_PairRoute.UV, "")),
+        (("pressure", "volume"), _VOLUME_REFUSAL),
+        (("temperature", "enthalpy"), _CALORIC_REFUSAL),
+        (("temperature", "entropy"), _CALORIC_REFUSAL),
+        (("enthalpy", "entropy"), _CALORIC_REFUSAL),
+        (("phaseFraction", "enthalpy"), _CALORIC_REFUSAL),
+        (("phaseFraction", "entropy"), _CALORIC_REFUSAL),
+        (("temperature", "internalEnergy"), _ENERGY_REFUSAL),
+        (("pressure", "internalEnergy"), _ENERGY_REFUSAL),
+        (("entropy", "internalEnergy"), _ENERGY_REFUSAL),
+        (("pressure", "density"), _DENSITY_REFUSAL),
+        (("density", "enthalpy"), _DENSITY_REFUSAL),
+        (("density", "entropy"), _DENSITY_REFUSAL),
+        (("phaseFraction", "density"), _DENSITY_REFUSAL),
+    )
 }
 _REASONS = {
     name.lower(): reason
@@ -98,21 +139,70 @@ def _phases(phase: _PhaseSpec | None) -> eq.Discover | tuple[eq.Phase, ...]:
     return phase if isinstance(phase, eq.Discover) else tuple(declarations)
 
 
-def _quality_phases(quality: float, phase: _PhaseSpec | None) -> tuple[eq.Phase, eq.Phase]:
-    if phase is not None:
-        raise StatePointError("phaseFraction: liquid and vapor are implied by the pair")
-    if not isinstance(quality, (int, float)) or not 0.0 <= quality <= 1.0:
+def admit_state_input_pair(
+    pair: Collection[str],
+    *,
+    model: Mixture,
+    phase: _PhaseSpec | None = None,
+    chemistry: Mapping[str, Any] | None = None,
+    basis: str | None = None,
+) -> tuple[_PairRoute, str, eq.Discover | tuple[eq.Phase, ...]]:
+    """Check input names and declarations without reading values or solving.
+
+    Return the route, native caloric target name if any, and admitted phases.
+    For phase-fraction pairs, leave phase unspecified. The value selects the pin.
+    """
+    if basis is not None and basis.lower() != "mole":
+        raise StatePointError(f"{basis}: only the Mole basis is supported")
+    keys = frozenset(pair)
+    entry = STATE_INPUT_PAIRS.get(keys)
+    if entry is None and any("mass" in key.lower() for key in keys):
+        raise StatePointError(f"{tuple(pair)}: only the Mole basis is supported")
+    if len(pair) != 2 or len(keys) != 2:
+        raise StatePointError(f"{tuple(pair)}: exactly two independent state inputs are required")
+    if entry is None:
+        raise StatePointError(f"{tuple(pair)}: unsupported state input pair")
+    if isinstance(entry, str):
+        raise StatePointError(f"{tuple(pair)}: {entry}")
+    route, target = entry
+    chemistry = chemistry or {}
+    solids = chemistry.get("solids", ())
+    if route is not _PairRoute.TP and solids:
+        raise StatePointError(f"{tuple(pair)}: solids require fixed temperature and pressure")
+    if route is _PairRoute.TRHO:
+        if chemistry or phase is not None:
+            raise StatePointError(
+                "temperature, density: a homogeneous density input admits no chemistry or phase declaration"
+            )
+        return route, target, ()
+    if route is _PairRoute.QUALITY:
+        if phase is not None:
+            raise StatePointError("phaseFraction: liquid and vapor are implied by the pair")
+        return route, target, ()
+    if route is not _PairRoute.TP and (phase is None or isinstance(phase, eq.Discover)):
+        raise StatePointError(f"{tuple(pair)}: supply a phase declaration with phase=")
+    declared = _phases(phase)
+    if isinstance(declared, tuple):
+        labels = [p.name for p in (*declared, *solids)]
+        if len(set(labels)) != len(labels):
+            raise StatePointError(f"phase labels must be distinct: {labels}")
+    if route in (_PairRoute.TV, _PairRoute.UV):
+        assert isinstance(declared, tuple)
+        if chemistry.get("reactions") or any(model.parameters.charge_numbers):
+            raise StatePointError(f"{tuple(pair)}: volume pairs require a neutral nonreacting declaration")
+        if route is _PairRoute.TV and len(declared) != 2:
+            raise StatePointError(f"{tuple(pair)}: declare two fluid phases")
+        if route is _PairRoute.UV and len(declared) > 2:
+            raise StatePointError(f"{tuple(pair)}: declare one or two fluid phases")
+    return route, target, declared
+
+
+def _quality_phases(quality: float) -> tuple[eq.Phase, eq.Phase]:
+    if not isinstance(quality, Real) or not 0.0 <= quality <= 1.0:
         raise StatePointError("phaseFraction: supply a vapor mole fraction between zero and one")
     if quality == 1.0:
         return eq.Phase("L", kind="liquid", amount=eq.Pinned(0.0)), _SINGLE["Vapor"][0]
     return _SINGLE["Liquid"][0], eq.Phase("V", kind="vapor", amount=eq.Pinned(quality))
-
-
-def _check_guess(pair: Mapping[str, float], key: str, guess: float) -> None:
-    if key in pair:
-        raise StatePointError(f"{key}_guess: {key} is fixed by {tuple(pair)}")
-    if not isinstance(guess, (int, float)) or not isfinite(guess) or guess <= 0.0:
-        raise StatePointError(f"{key}_guess: supply a finite positive value")
 
 
 class _Reads:
@@ -228,69 +318,27 @@ class StatePoint(_Reads):
         **pair: float,
     ) -> None:
         """Replace the current specification and retain the native result of this call; a raising refusal or native error leaves the previous state unchanged."""
-        if basis is not None and basis.lower() != "mole":
-            raise StatePointError(f"{basis}: only the Mole basis is supported")
-        keys = pair.keys()
-        tp = keys == {"temperature", "pressure"}
-        trho = keys == {"temperature", "density"}
-        quality = keys in ({"temperature", "phaseFraction"}, {"pressure", "phaseFraction"})
-        tv = keys == {"temperature", "volume"}
-        uv = keys == {"internalEnergy", "volume"}
-        caloric = keys & _CALORIC_TARGETS.keys() if len(pair) == 2 and "pressure" in pair else set()
-        if not tp and self._chemistry.get("solids"):
-            raise StatePointError(f"{tuple(pair)}: solids require fixed temperature and pressure")
-        if not (tp or trho or quality or caloric or tv or uv):
-            if any("mass" in key.lower() for key in pair):
-                reason = "only the Mole basis is supported"
-            elif len(pair) != 2:
-                reason = "exactly two independent state inputs are required"
-            elif "density" in pair:
-                reason = "density requires fixed temperature"
-            elif "internalEnergy" in pair:
-                reason = "internal energy requires a native U–V declaration"
-            elif keys & _CALORIC_TARGETS.keys():
-                reason = "caloric targets require free temperature, fixed pressure and free phase amounts"
-            else:
-                reason = "unsupported state input pair"
-            raise StatePointError(f"{tuple(pair)}: {reason}")
-        if trho and (self._chemistry or phase is not None):
-            raise StatePointError(
-                "temperature, density: a homogeneous density input admits no chemistry or phase declaration"
-            )
-        if trho and pressure_guess is not None:
+        route, target, declared = admit_state_input_pair(
+            pair, model=self._model, phase=phase, chemistry=self._chemistry, basis=basis
+        )
+        if route is _PairRoute.TRHO and pressure_guess is not None:
             raise StatePointError("pressure_guess: pressure is calculated directly for temperature, density")
-        if temperature_guess is not None:
-            _check_guess(pair, "temperature", temperature_guess)
-        if pressure_guess is not None:
-            _check_guess(pair, "pressure", pressure_guess)
-        if (caloric or tv or uv) and (phase is None or isinstance(phase, eq.Discover)):
-            raise StatePointError(f"{tuple(pair)}: supply a phase declaration with phase=")
-        declared: eq.Discover | tuple[eq.Phase, ...]
-        if quality:
-            declared = _quality_phases(pair["phaseFraction"], phase)
-        else:
-            declared = () if trho else _phases(phase)
-        if isinstance(declared, tuple):
-            labels = [p.name for p in (*declared, *self._chemistry.get("solids", ()))]
-            if len(set(labels)) != len(labels):
-                raise StatePointError(f"phase labels must be distinct: {labels}")
-        targets: dict[str, Any] = {_CALORIC_TARGETS[key]: pair[key] for key in caloric}
-        if tv or uv:
-            assert isinstance(declared, tuple)
-            if self._chemistry.get("reactions") or any(self._model.parameters.charge_numbers):
-                raise StatePointError(f"{tuple(pair)}: volume pairs require a neutral nonreacting declaration")
-            if (tv and len(declared) != 2) or (uv and len(declared) > 2):
-                count = "two" if tv else "one or two"
-                raise StatePointError(f"{tuple(pair)}: declare {count} fluid phases")
+        for key, guess in (("temperature", temperature_guess), ("pressure", pressure_guess)):
+            if guess is not None and key in pair:
+                raise StatePointError(f"{key}_guess: {key} is fixed by {tuple(pair)}")
+        if route is _PairRoute.QUALITY:
+            declared = _quality_phases(pair["phaseFraction"])
+        targets: dict[str, Any] = {target: value for key, value in pair.items() if target and key != "pressure"}
+        if route in (_PairRoute.TV, _PairRoute.UV):
             targets["volume_m3_per_mol"] = pair["volume"]
-            if uv:
-                targets["internal_energy_j_per_mol"] = pair["internalEnergy"]
+        if route is _PairRoute.UV:
+            targets["internal_energy_j_per_mol"] = pair["internalEnergy"]
         feed = self._feed if fraction is None and self._feed is not None else self._mole_fractions(fraction)
         x = self._composition if fraction is None else None
         phases: dict[str, _Phase] = {}
         result = None
-        single = declared[0] if tp and isinstance(declared, tuple) and len(declared) == 1 else None
-        if trho or (single is not None and not self._chemistry):
+        single = declared[0] if route is _PairRoute.TP and isinstance(declared, tuple) and len(declared) == 1 else None
+        if route is _PairRoute.TRHO or (single is not None and not self._chemistry):
             T = pair["temperature"]
             # Native compilation admits any support and guesses attached to a Phase.
             if single is not None and not isinstance(phase, str):
@@ -321,10 +369,18 @@ class StatePoint(_Reads):
             pressure = pair["pressure"] if "pressure" in pair else eq.Free(pressure_guess)
             problem = eq.Problem(T=temperature, P=pressure, feed=feed, phases=declared, **targets, **self._chemistry)
             prepared = None
-            if quality and 0.0 < pair["phaseFraction"] < 1.0 and self._chemistry.get("reactions"):
-                prepared = eq.compile_problem(self._model, problem)
-                if not prepared.conserves_total_moles:
-                    raise StatePointError("phaseFraction: an interior value requires conserved total moles")
+            if problem.reactions:
+                if route is _PairRoute.QUALITY and 0.0 < pair["phaseFraction"] < 1.0:
+                    prepared = eq.compile_problem(self._model, problem)
+                    if not prepared.conserves_total_moles:
+                        raise StatePointError("phaseFraction: an interior value requires conserved total moles")
+                elif target in _MOLAR_CALORIC_TOTALS:
+                    # The native compiler exposes conservation on the corresponding extensive declaration.
+                    total = _MOLAR_CALORIC_TOTALS[target]
+                    extensive_targets: dict[str, Any] = {target: None, total: 0.0}
+                    extensive = replace(problem, **extensive_targets)
+                    if not eq.compile_problem(self._model, extensive).conserves_total_moles:
+                        raise StatePointError(f"{tuple(pair)}: molar targets require conserved total moles. Use {total}=")
             result = eq.solve_equilibrium(self._model, problem, prepared=prepared)
             if result.success:
                 phases = self._solved_phases(result, isinstance(declared, eq.Discover))
