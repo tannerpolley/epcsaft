@@ -1,0 +1,78 @@
+schema_version = 2
+packet_id = "sodium-acetate-butanol-reacting-lle"
+packet_version = "1"
+title = "Reacting sodium acetate, water and 1-butanol"
+description = "Seven-species ePC-SAFT parameter set and two equilibrium constants for the aqueous and 1-butanol-rich liquid phases at 298.15 K and 1 bar. Both liquids admit all seven species."
+license_or_use_basis = "Source-attributed numerical parameters and project-authored assumptions retained for scientific verification. No article text or observation tables are included."
+tolerance_rationale = "This packet preserves the Engine fixture coefficients and reaction constants. Numerical acceptance tolerances belong to the consuming equilibrium tests."
+
+[[sources]]
+source_id = "mohammad-2016-fpe"
+citation = "Mohammad, S.; Grundl, G.; Müller, R.; Kunz, W.; Sadowski, G.; Held, C. Fluid Phase Equilibria 428 (2016) 102–111. Zotero 4ZANH7Q4."
+doi = "10.1016/j.fluid.2016.05.001"
+use_basis = "Tables 2 and 3 for the solvent parameters and pair corrections, Eqs. 8–9 for water/1-butanol cross association, and Section 3 for constant relative permittivity."
+
+[[sources]]
+source_id = "held-2014"
+citation = "Held, C.; Reschke, T.; Mohammad, S.; Luza, A.; Sadowski, G. ePC-SAFT revised. Chemical Engineering Research and Design 92 (2014) 2884–2897. Zotero 3DIW87Q5."
+doi = "10.1016/j.cherd.2014.05.017"
+use_basis = "Strategy 2 ion and pair parameters from Tables 2 and 3 and the Eq. 21 diameter convention. The fixture uses the H3O+ row for H+."
+
+[[sources]]
+source_id = "ascani-2022-esi"
+citation = "M. Ascani, D. Pabsch, M. Klinksiek, N. Gajardo-Parra, G. Sadowski and C. Held. Prediction of pH in multiphase multicomponent systems with ePC-SAFT advanced. Chemical Communications 58 (2022) 8436–8439, Supporting Information. Zotero AGPHR9MB."
+doi = "10.1039/D2CC02943J"
+use_basis = "Acetic acid parameters from Table S1, the water/acetic acid pair from Table S3, and acetic acid pKa from Table S4."
+
+[[sources]]
+source_id = "iapws-r11-07"
+citation = "International Association for the Properties of Water and Steam, Release on the Ionization Constant of H2O, IAPWS R11-07 (2007), based on Bandura and Lvov (2006)."
+use_basis = "Water autoprotolysis pKw at 298.15 K and 0.1 MPa."
+
+[[sources]]
+source_id = "iupac-atomic-weights"
+citation = "IUPAC standard atomic weights."
+use_basis = "Molar masses retained from the Engine fixture."
+
+[[sources]]
+source_id = "assumed"
+citation = "Engine fixture assumptions."
+use_basis = "Unprinted pair k_ij and l_ij values are set to zero. Unprinted acetic acid cross-association rules use Wolbach–Sandler without a correction."
+
+[[domains]]
+domain_id = "mohammad-2016-298-15-k-1-bar"
+kind = "reported-conditions"
+temperature_min = 298.15
+temperature_max = 298.15
+temperature_unit = "kelvin"
+pressure_min = 1
+pressure_max = 1
+pressure_unit = "bar"
+description = "Two-liquid reacting system at 298.15 K and 1 bar. The temperature-dependent pair coefficients and water/1-butanol cross-association coefficients are evaluated at 298.15 K."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "313a3566590becbe8a4ad4efa551981b429c0e2aef70c5e83a8ea0e327a347f7"
+source_refs = ["mohammad-2016-fpe", "held-2014", "ascani-2022-esi", "iupac-atomic-weights", "assumed"]
+domain_refs = ["mohammad-2016-298-15-k-1-bar"]
+units_basis = "Each EOS coefficient declares its unit in the parameter document."
+
+[[files]]
+path = "parameters/reactions.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "9c6800fe5099a2ce233ec95fcb08bec7554e64e4c3072b1c2cfd3c3612459406"
+source_refs = ["ascani-2022-esi", "iapws-r11-07"]
+domain_refs = ["mohammad-2016-298-15-k-1-bar"]
+units_basis = "pK = -log10(K) with dimensionless activities on the common molality scale at infinite dilution in pure water, standard molality 1 mol/kg. Temperature is in kelvin and pressure in pascals."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "867be07806ffc1b6b0ada7ab41596057eeffec3078273773b18470dab4f402d9"
+source_refs = ["mohammad-2016-fpe", "held-2014", "ascani-2022-esi", "iapws-r11-07", "iupac-atomic-weights", "assumed"]
+domain_refs = ["mohammad-2016-298-15-k-1-bar"]
+units_basis = "Repository identity, paths and hashes are non-numeric identifiers."
