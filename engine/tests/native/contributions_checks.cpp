@@ -9,11 +9,14 @@
 #include "contributions/ideal.hpp"
 #include "recording_support.hpp"
 
+#include <cppad/configure.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iomanip>
+#include <limits>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -25,6 +28,9 @@
     static_cast<bool>(condition), __FILE__, __LINE__, #condition)
 
 namespace {
+
+static_assert(std::numeric_limits<CPPAD_TAPE_ID_TYPE>::digits >= 64,
+              "CppAD tape IDs need at least 64 bits for long-running recordings");
 
 using epcsaft::Parameters;
 
