@@ -192,14 +192,17 @@ def test_mea_native_charges(package: capeopen.PropertyPackage) -> None:
 
 
 def test_setter_vector_length_validation(package: capeopen.PropertyPackage) -> None:
+    from collections.abc import Callable
+
     material = capeopen.MaterialObject(package)
-    for call in (
+    calls: tuple[Callable[[], None], ...] = (
         lambda: material.SetSinglePhaseProp("logFugacityCoefficient", "Liquid", None, (1.0,) * 5),
         lambda: material.SetTwoPhaseProp("logKvalue", ("Liquid", "Vapor"), None, (1.0,)),
         lambda: material.SetOverallProp("enthalpy", "Mole", ()),
         lambda: material.SetOverallProp("volume", "Mole", (1.0, 2.0)),
         lambda: material.SetSinglePhaseProp("density", "Liquid", "Mole", (1.0, 2.0, 3.0)),
-    ):
+    )
+    for call in calls:
         with pytest.raises(capeopen.ECapeInvalidArgument):
             call()
     assert material.GetPresentPhases() == (None, None)

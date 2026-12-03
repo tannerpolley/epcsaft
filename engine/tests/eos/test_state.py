@@ -237,6 +237,23 @@ def test_named_composition_and_molar_masses_follow_component_ids() -> None:
 
 
 
+@pytest.mark.parametrize(
+    "packet,version,components,charges",
+    [
+        ("gross-2001-methane-ethane", 3, ("methane", "ethane"), (0, 0)),
+        ("held-cameretti-sadowski-2008", 3, ("water", "sodium-cation", "chloride-anion"), (0, 1, -1)),
+        ("held-cameretti-sadowski-2008", 3, ("chloride-anion", "magnesium-cation", "water"), (-1, 2, 0)),
+    ],
+    ids=["neutral", "NaCl", "MgCl2-reordered"],
+)
+def test_charge_numbers_follow_component_ids(
+    packet: str, version: int, components: tuple[str, ...], charges: tuple[int, ...]
+) -> None:
+    parameters = Parameters.from_json(parameters_json(packet, version), components=components)
+    assert parameters.component_ids == components
+    assert parameters.charge_numbers == tuple(parameters._native.charge_number) == charges
+
+
 def test_declared_model_preserves_association_equations(evidence: Any) -> None:
     # Fixed-density equation control, outside the source's reported 1-bar states.
     path = parameters_json("figiel-yu-held-2025", 3)

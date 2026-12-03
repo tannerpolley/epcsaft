@@ -197,7 +197,7 @@ def property_configuration(
     """
     if not phases or len(set(phases)) != len(phases) or set(phases) - {"liquid", "vapor"}:
         raise ValueError("phases must select liquid, vapor, or both once")
-    charge = dict(zip(model.component_ids, model.parameters._native.charge_number))
+    charge = dict(zip(model.component_ids, model.parameters.charge_numbers))
     charged = any(charge.values())
     if charged and phases != ("liquid",):
         raise ValueError("a charged record admits only phases=('liquid',); an ion-free vapor record is out of scope")
@@ -263,14 +263,24 @@ def check_state(state: Any, phase: str) -> Any:
     """Read native endpoint diagnostics; warn when the single root has no classified side."""
     pobj = state.params.get_phase(phase)
     model = pobj.config.equation_of_state_options["model"]
+    T, P = value(state.temperature), value(state.pressure)
+    x = [value(state.mole_frac_phase_comp[phase, j]) for j in model.component_ids]
+    theta = [value(v) for v in state.params.epcsaft_active_parameter.values()]
+    return check_endpoint(model, phase, T, P, x, theta, _phase=pobj)
+
+
+def check_endpoint(model: Any, phase: str, T: float, P: float, x: Any, theta: Any, *, _phase: Any = None) -> Any:
+    """Audit the density branch at T (K), P (Pa), mole fractions x and active parameter values theta.
+
+    Compositions follow model.component_ids and theta follows the model's active parameter order.
+    The legacy state wrapper supplies its phase object to preserve the declared phase type and warning location.
+    """
     batch = model._model.pressure_actions(
-        value(state.temperature),
-        value(state.pressure),
-        mole_fractions=[value(state.mole_frac_phase_comp[phase, j]) for j in model.component_ids],
+        T, P, mole_fractions=x,
         branch=_branch(phase),
         observables=[],
         directions=[PressureActionDirection(composition=[0.0] * len(model.component_ids))],
-        active_parameter_values=[value(v) for v in state.params.epcsaft_active_parameter.values()],
+        active_parameter_values=theta,
     )
     if batch.molar_density is None:
         raise RuntimeError(batch.density_message)
@@ -280,9 +290,9 @@ def check_state(state: Any, phase: str) -> Any:
             f"Requested {phase}; returned branch Unspecified; stable_root_count={diagnostics.stable_root_count}; "
             "phase identity is not established by the finite search",
             RuntimeWarning,
-            stacklevel=2,
+            stacklevel=2 if _phase is None else 3,
         )
-    elif diagnostics.returned_branch != (DensityBranch.Liquid if pobj.is_liquid_phase() else DensityBranch.Vapor):
+    elif diagnostics.returned_branch != _branch(phase if _phase is None else "liquid" if _phase.is_liquid_phase() else "vapor"):
         raise RuntimeError(f"branch_mismatch: requested {phase}, returned {diagnostics.returned_branch}")
     return batch
 
