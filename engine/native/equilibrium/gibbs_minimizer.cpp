@@ -401,6 +401,7 @@ std::vector<double> add_multipliers(
 
 // TNLP endpoint before polish; duals use the normalized objective and feed-relative amounts.
 struct OptimizerState final {
+    core::ModelToken model;
     EquilibriumProblem declaration;
     std::vector<std::vector<double>> basis;
     std::vector<double> identity, point, lambda, lower, upper;
@@ -845,6 +846,7 @@ void GibbsMinimizer::finalize_solution(
     for (Ipopt::Index i = 0; i < n; ++i) lower_multipliers_[i] /= chart_[i];
     if (compiled_.ideal || status != Ipopt::SUCCESS || restored_) return;
     auto endpoint = std::make_shared<OptimizerState>();
+    endpoint->model = compiled_.model->identity();
     endpoint->declaration = optimizer_declaration(compiled_.problem);
     endpoint->basis = compiled_.B; endpoint->identity = compiled_.optimizer_identity();
     endpoint->point = solution_; endpoint->lambda = constraint_multipliers_;
@@ -2564,7 +2566,6 @@ EquilibriumResult solve_equilibrium(const HelmholtzModel& model, const Equilibri
 EquilibriumResult solve_equilibrium_retaining_compiled(const HelmholtzModel& model, const EquilibriumProblem& request,
     std::optional<CompiledSystem>& compiled, const std::optional<EquilibriumResult>& start,
     const std::vector<std::string>& component_ids, const CompiledSystem* prepared) {
-    if (start && !start->belongs_to(model)) throw std::invalid_argument("previous result belongs to a different model");
     core::Scope scope("solve_equilibrium");  // compilation belongs to the solve's span
     EquilibriumAttemptReporting reporting;
     if (!request.discovery || request.prescribed_liquid_composition) {
@@ -2572,7 +2573,7 @@ EquilibriumResult solve_equilibrium_retaining_compiled(const HelmholtzModel& mod
         if (component_ids.size() == model.parameters().component_count()) reporting.composition_bound_species = &component_ids;
     }
     auto result = request.discovery ? discover_phases(model, request) : solve_compiled(*compiled, start, &scope, nullptr,
-        !request.prescribed_liquid_composition && start && start->success && start->requested_tolerance_met.value_or(false)
+        !request.prescribed_liquid_composition && start && start->belongs_to(model) && start->success && start->requested_tolerance_met.value_or(false)
             ? start->optimizer_state : nullptr, !start, true, reporting);
     if (scope.diagnostics_on() && !scope.nested("solve_equilibrium"))
         observe_endpoint(model, (!request.discovery || request.prescribed_liquid_composition) && compiled ? &*compiled : nullptr, result, scope);
@@ -3001,6 +3002,7 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
     std::optional<core::Scope> own;
     auto& scope = outer != nullptr ? *outer : own.emplace("solve_equilibrium");
     if (compiled.ideal && start) throw std::invalid_argument("ideal previous-result starts unsupported before calculation");
+    if (warm && (!compiled.model || warm->model != compiled.model->identity())) warm.reset();
     const EquilibriumResult structural = structural_result(compiled, scope);
     if (!compiled.feasible) return structural;
     if (compiled.ideal) return run_driver_once(compiled, compiled.generic_point(), structural, scope,

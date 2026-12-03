@@ -100,10 +100,19 @@ void enthalpy_origin() {
     CHECK(recording_support::refusal([&] { (void)solid_activities(wrong_solids); })
           == "solid activities require the amounts of the declared solid phases");
     HelmholtzModel other_model(equilibrium_support::synthetic_reactive_ternary());
-    const auto foreign_start = [&] { (void)solve_equilibrium(other_model, problem, state); };
-    CHECK(recording_support::refusal(foreign_start) == "previous result belongs to a different model");
-    CHECK(recording_support::refusal([&] { (void)solve_equilibrium(other_model, problem, state, {}, first); })
-          == "previous result belongs to a different model");
+    const auto foreign_state = solve_compiled(compile_problem(other_model, problem));
+    CHECK(state.optimizer_state && foreign_state.optimizer_state);
+    auto seed = state;
+    seed.optimizer_state.reset();
+    const auto physical_only = solve_equilibrium(model, problem, seed);
+    CHECK(physical_only.has_state() && physical_only.attempt != Attempt::Warm);
+    seed.optimizer_state = foreign_state.optimizer_state;
+    for (const auto& result : {solve_equilibrium(model, problem, foreign_state),
+                               solve_equilibrium(model, problem, seed, {}, first)}) {
+        CHECK(result.has_state() && result.attempt == physical_only.attempt);
+        CHECK(result.coordinates == physical_only.coordinates);
+    }
+    CHECK(solve_equilibrium(model, problem, state).attempt == Attempt::Warm);
     problem.temperature.value += 1;
     const auto other = compile_problem(model, problem);
     CHECK(recording_support::refusal([&] { (void)solved_state_enthalpy_value(other, state); })
