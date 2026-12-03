@@ -1,0 +1,143 @@
+# State points
+
+Use `StatePoint` to read scalar properties by CAPE-OPEN Thermo 1.1 name.
+Supply plain numbers in base SI. A pure fluid needs two inputs. For mixtures,
+also supply mole fractions in component order or as a mapping by component ID.
+
+```python
+from epcsaft import StatePoint
+
+point = StatePoint(propane, temperature=300.0, density=12000.0)
+sound_speed = point.speedOfSound                    # m/s
+point.update(temperature=300.0, pressure=1e5, phase="Vapor")
+density = point["DENSITY"]                          # mol/m³
+branch_changed = point.state.density_branch_mismatch
+```
+
+A point can also be constructed with a model and composition alone.
+Each update takes a complete new pair and phase specification. It retains the
+composition until another `fraction=` is supplied. Native discovery runs at T–P
+when `phase` is omitted. Supply a `Discover` object to select its trials or mode.
+
+```python
+from epcsaft import equilibrium as eq
+
+point = StatePoint(mixture, fraction={"benzene": 0.5, "toluene": 0.5})
+liquid, vapor = eq.Phase("L", kind="liquid"), eq.Phase("V", kind="vapor")
+point.update(temperature=450.0, pressure=692155.28, phase=(liquid, vapor))
+if point.success:
+    liquid_density = point.phase("L").density
+    vapor_fraction = point.phase("V").phaseFraction
+else:
+    print(point.result.message)
+```
+
+A returned unsuccessful solve replaces the stored state with `point.success == False`.
+A raising refusal or native exception leaves the previous state unchanged.
+
+## Input pairs and native routes
+
+| StatePoint inputs | CoolProp pair | FeOs 0.10.1 interface | Native route and phase declaration |
+|---|---|---|---|
+| `temperature`, `density` | DmolarT | State with temperature and density | Homogeneous `model.state(T, rho=...)`. The density selects no branch, so the state is `Unknown`. Leave `phase` unspecified. |
+| `temperature`, `pressure` | PT | State with temperature and pressure, or PhaseEquilibrium.tp_flash | One declared phase uses `model.state(T, P=..., phase=...)`. Chemistry, several declared phases, or discovery use `eq.Problem`. |
+
+One-phase T–P accepts `"Liquid"`, `"Vapor"`, or a free-amount `Phase`. Native
+compilation admits explicit supports and guesses. Multiple phases can be given
+as a tuple. Phase labels come from the declarations or the native discovery
+result. Strings give the labels `L` and `V`. The point reports the *returned*
+density branch for a direct pressure solve. Read the requested branch, mismatch
+flag and stable root count on `point.state`. A native unclassified branch and
+discovered phases report `Unknown`.
+
+Construction accepts `reactions`, `solids`, `neutral_reference`,
+`standard_gibbs_j_per_mol` and `row_tolerance`. These declarations require a
+T–P problem. For a reacting solution, `fraction` and `density` come from
+the solved fluid.
+
+### Other pairs available through equilibrium declarations
+
+These rows require the existing equilibrium interface. The state point currently
+accepts the two rows above.
+
+| Pair | CoolProp pair | FeOs 0.10.1 interface | Native declaration and restrictions |
+|---|---|---|---|
+| T, molar volume | — | — | T–V, free pressure, two declared neutral nonreacting phases. |
+| T, vapor phase fraction Q | QT | PhaseEquilibrium.bubble_point, dew_point, pure | Free pressure. At Q = 0 pin vapor to zero. At Q = 1 pin liquid to zero. An interior pin represents Q only with conserved total moles. |
+| P, vapor phase fraction Q | PQ | Same boundary methods at fixed pressure | Free temperature with a temperature guess in the coexistence region. Same endpoint and interior rules. |
+| P, molar enthalpy | HmolarP | State with pressure and molar_enthalpy, or PhaseEquilibrium.ph_flash | Free temperature, declared free phases and adequate thermal records. |
+| P, molar entropy | PSmolar | State with pressure and molar_entropy, or PhaseEquilibrium.ps_flash | Same conditions as P–H. |
+| Molar internal energy, molar volume | DmolarUmolar | State with volume and molar_internal_energy | Free T and P, one or two declared neutral nonreacting phases. |
+
+Discovery requires fixed T and P. A molar target requires conserved total moles.
+The native extensive enthalpy and entropy targets are available for reacting
+declarations. Solids require fixed T and P. Native phase-fraction solves use
+their initialization to select a solution. The Engine assigns no supercritical
+label. See [declared equilibrium](declared-equilibrium.md).
+
+### Pairs without a native route
+
+| Pair | CoolProp names | Reason |
+|---|---|---|
+| T–H, T–S, H–S | HmolarT, SmolarT, HmolarSmolar | A single caloric specification uses free T and fixed P. |
+| Q–H, Q–S | HmolarQ, QSmolar | A caloric row requires free phase amounts. |
+| T–U, P–U, S–U | TUmolar, PUmolar, SmolarUmolar | Internal energy requires a volume row. |
+| P–ρ, ρ–H, ρ–S, Q–ρ | DmolarP, DmolarHmolar, DmolarSmolar, DmolarQ | Homogeneous density requires fixed T. The native volume row pairs with T or U and requires free phases. |
+| Mass-basis pairs | Dmass, Hmass and other mass keys | The state point serves the Mole basis. |
+
+## Property names
+
+Attribute and case-insensitive bracket reads return the same value. The
+CoolProp and FeOs columns give the corresponding names in those interfaces.
+
+| StatePoint | Basis and SI unit | Engine source | CoolProp | FeOs 0.10.1 |
+|---|---|---|---|---|
+| temperature | K | Input or equilibrium temperature | T | temperature |
+| pressure | Pa | Input, equilibrium pressure or State.pressure | P | pressure() |
+| density | Mole, mol/m³ | molar_density | Dmolar | density |
+| volume | Mole, m³/mol | No molar volume field on the current point | — | volume (extensive) |
+| fraction | Mole, component vector | Resolved feed on a direct state, solved composition on a fluid phase | mole fraction getters | molefracs |
+| phaseFraction | Mole, dimensionless | Native fluid-phase fractions on equilibrium points, unity on a homogeneous state | Q (vapor only) | PhaseEquilibrium.vapor_phase_fraction |
+| compressibilityFactor | dimensionless | compressibility_factor | Z | compressibility() |
+| compressibility | 1/Pa | isothermal_compressibility, positive κₜ | isothermal_compressibility | isothermal_compressibility() |
+| enthalpy | Mole, J/mol | total_enthalpy | Hmolar | molar_enthalpy() |
+| entropy | Mole, J/(mol K) | total_entropy | Smolar | molar_entropy() |
+| internalEnergy | Mole, J/mol | total_internal_energy | Umolar | molar_internal_energy() |
+| heatCapacityCp | Mole, J/(mol K) | total_isobaric_heat_capacity | Cpmolar | molar_isobaric_heat_capacity() |
+| heatCapacityCv | Mole, J/(mol K) | total_isochoric_heat_capacity | Cvmolar | molar_isochoric_heat_capacity() |
+| logFugacityCoefficient | dimensionless, component vector | log_fugacity_coefficient | fugacity_coefficient(i) gives the coefficient | ln_phi() |
+| speedOfSound | m/s | speed_of_sound | speed_of_sound | speed_of_sound() |
+| jouleThomsonCoefficient | K/Pa | joule_thomson_coefficient | first_partial_deriv(iT, iP, iHmolar) | joule_thomson() |
+| enthalpy.Dmoles, entropy.Dmoles, volume.Dmoles | Mole, J/mol, J/(mol K), m³/mol | Partial molar fields on the native state. By-name derivatives are unavailable. | — | partial_molar_enthalpy(), partial_molar_entropy(), partial_molar_volume() |
+| X.Dtemperature, X.Dpressure | [X]/K, [X]/Pa | Native pressure actions at constant composition and the other intensive. By-name derivatives are unavailable. | first_partial_deriv | Per-property methods such as dln_phi_dt and dln_phi_dp |
+| Ideal and residual contributions, site fractions, branch diagnostics | Engine units | point.state or point.phase(label).state | Hmolar_residual, Smolar_residual | contribution methods |
+
+Every homogeneous state requests derived properties. On equilibrium points, the
+five total caloric properties above use the native `PhaseProperty` observable.
+This preserves reacting caloric values when individual species lack thermal
+records. An unavailable native value reads as `None`. Inspect
+`state.unavailable_properties`, `state.thermochemistry_status`, or the native
+action in `point.phase(label).property_results[name]` after a caloric read.
+
+On a split, read `temperature`, `pressure`, `fraction` and `phaseFraction` on
+the point. The latter is an ordered tuple over fluid phases. Overall
+composition is unavailable for several reacting fluid phases, or for several
+fluid phases with a solid present. Select a fluid label for other properties.
+Each declared solid has its own label. Its native amount and saturation index
+are on `point.result.solid_amounts` and `point.result.solid_affinity_decades`.
+A present solid excludes overall molar enthalpy, entropy, internal energy and
+volume because the Mole basis counts fluid phases. `point.SystemEnthalpy` on an
+equilibrium point reads the native extensive value in J, including solid
+calorics when available.
+
+`StatePointError` names a refused pair, basis, phase or identifier. Examples
+include a pinned fluid declaration, formation-specific calorics, mass properties,
+transport, reference-dependent activities and unconstrained composition
+derivatives. Unsupported names such as `fugacity`, `gibbsEnergy` and
+`molecularWeight` have no native state field. Native declaration and EOS
+exceptions propagate. A returned unsuccessful equilibrium solve leaves
+`point.success` false and retains its message, estimates and diagnostics in
+`point.result`. Reading a property then raises with the native message.
+
+For independent arrays of homogeneous inputs use
+[Mixture.states](states-and-properties.md#arrays-of-independent-states).

@@ -7,6 +7,7 @@ Guides by calculation capability.
 
 parameters-and-models
 states-and-properties
+state-point
 declared-equilibrium
 reacting-equilibrium
 stability-and-discovery
