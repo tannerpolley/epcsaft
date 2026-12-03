@@ -443,6 +443,10 @@ struct PhasePointValues final {
     mutable std::map<std::string, ResidualEnergyAction> energy_actions;
     // An anchored PH/PS cell's g jets at this centre; row_series adds pressure or parameter columns on demand.
     mutable std::shared_ptr<const ReferenceCalorics> calorics;
+private:
+    friend struct CompiledSystem;
+    std::shared_ptr<const EquilibriumProblem> chart_;
+    core::ModelToken producer_;
 };
 using PhasePoint = PhasePointValues<double>;
 
@@ -498,10 +502,12 @@ struct SpinodalKey;
 
 struct CompiledSystem final {
     CompiledSystem() = default;
+    explicit CompiledSystem(const EquilibriumProblem& request)
+        : problem(request), source_request_(std::make_shared<const EquilibriumProblem>(request)) {}
     CompiledSystem(const HelmholtzModel& producer, const EquilibriumProblem& request)
-        : model(&producer), eos_identity(producer.identity()), problem(request),
-          source_request_(std::make_shared<const EquilibriumProblem>(request)) {}
+        : CompiledSystem(request) { model = &producer; eos_identity = producer.identity(); }
     const auto& source_request() const { return source_request_; }
+    bool source_compiled_as(const EquilibriumProblem&) const;
 
     // Internal split context; ordinary declarations retain the inventory-limited optimizer box.
     bool reaction_relaxed_split = false;
@@ -573,7 +579,7 @@ struct CompiledSystem final {
     // conditions of the constrained Gibbs minimum in the solved chart; a pinned
     // (feasibility) cell classifies its rows unscaled. Trace moiety rows are relative to their
     // size in both routes (trace_moiety_relative); charged Vapor also retains the log-charge criterion.
-    EPC_API std::vector<double> classified_residuals(const PhasePoint& prepared, const std::vector<double>& rows) const;
+    std::vector<double> classified_residuals(const PhasePoint& prepared, const std::vector<double>& rows) const;
     // Moiety rows (Jacobian rows for width n) divided by their size, the larger of the feed inventory and the
     // row's term magnitude per mol of feed, when it is at most EQUILIBRIUM_TRACE_MOIETY_FRACTION (#633).
     // Sizes are measured at `sizes` when given, so a polish trial is judged with its step's divisors (#1094).
@@ -691,7 +697,8 @@ struct CompiledSystem final {
     const std::optional<SpinodalSearch>& spinodal_diagnostics() const noexcept { return spinodal_diagnostics_; }
 
 private:
-    std::shared_ptr<const EquilibriumProblem> source_request_;
+    friend CompiledSystem finish_compilation(CompiledSystem);
+    std::shared_ptr<const EquilibriumProblem> source_request_, compiled_request_;
     friend SpinodalKey;
     mutable core::Retained<SpinodalKey, SpinodalSearch> spinodal_selection_;
     mutable std::optional<SpinodalSearch> spinodal_diagnostics_;

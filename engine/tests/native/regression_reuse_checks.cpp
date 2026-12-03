@@ -84,6 +84,14 @@ void transplanted_heat_cache() {
     CHECK(reused.value == fresh.value);
     CHECK(b.heat.size() == a.heat.size());
     for (std::size_t i = 0; i < a.heat.size(); ++i) {
+        CHECK(a.heat[i].gradient);
+        b.heat[i].gradient = a.heat[i].gradient;
+    }
+    CHECK(gradient(second, reused, &b).value == cold.value);
+    CHECK(b.heat.size() == 2);
+    std::swap(b.heat[0].gradient, b.heat[1].gradient);
+    CHECK(gradient(second, reused, &b).value == cold.value);
+    for (std::size_t i = 0; i < a.heat.size(); ++i) {
         const auto identity = b.heat[i].identity;
         b.heat[i] = a.heat[i];
         b.heat[i].identity = identity;
@@ -129,6 +137,13 @@ void transplanted_pressure_cache() {
     const auto warmed = predict(second, row, {}, {}, &cache);
     CHECK(warmed.pressure_reference && warmed.pressure_reference->value == fresh.value
         && cache.pressures.size() == 1 && cache.pressures.front().second.solved->belongs_to(second));
+    auto density = ref;
+    density.kind = ObservationKind::PhaseDensity;
+    const auto wrong_units = predict(second, density);
+    CHECK(wrong_units.value && wrong_units.value != fresh.value);
+    cache.pressures.front().second = wrong_units;
+    const auto corrected = predict(second, row, {}, {}, &cache);
+    CHECK(corrected.pressure_reference && corrected.pressure_reference->value == fresh.value);
 }
 
 void external_capped_seed() {
@@ -177,6 +192,12 @@ void solve_declaration() {
     mismatched.compiled = equilibrium::compile_problem(model, other.problem);
     project_prediction(model, row, mismatched);
     CHECK(!mismatched.value && mismatched.status == ObservationStatus::CentralSolveUnavailable);
+    auto changed = center;
+    changed.compiled->problem.temperature = other.problem.temperature;
+    changed.solved = equilibrium::solve_compiled(*changed.compiled);
+    CHECK(changed.solved->has_state() && changed.solved->temperature == other.problem.temperature.value);
+    project_prediction(model, row, changed);
+    CHECK(!changed.value && changed.status == ObservationStatus::CentralSolveUnavailable);
 }
 
 void bootstrap_coordinates() {

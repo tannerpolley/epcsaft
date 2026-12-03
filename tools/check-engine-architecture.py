@@ -127,6 +127,8 @@ def rule_archive_is_python_free(build_dir: Path) -> list[str]:
     if "libepcsaft_native.so" in dynamic or [line.split()[-1] for line in exports.splitlines()] != ["funcadd_ASL"]:
         return ["ASL private native copy is not localized"]
     native_exports = subprocess.check_output(["nm", "-DC", "--defined-only", str(build_dir / "libepcsaft_native.so")], text=True)
+    if " epcsaft::equilibrium::CompiledSystem::classified_residuals(" in native_exports:
+        return ["CompiledSystem::classified_residuals is exported from the native shared library"]
     if " epcsaft::equilibrium::publish_candidate(" in native_exports:
         return ["equilibrium::publish_candidate is exported from the native shared library"]
     return []

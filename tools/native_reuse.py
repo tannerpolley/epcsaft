@@ -85,6 +85,8 @@ class Clang:
             ("getCursorResultType", Type, [Cursor]),
             ("getCanonicalCursor", Cursor, [Cursor]),
             ("getCursorUSR", String, [Cursor]),
+            ("CXXConstructor_isCopyConstructor", C.c_uint, [Cursor]),
+            ("CXXConstructor_isMoveConstructor", C.c_uint, [Cursor]),
             ("CXXField_isMutable", C.c_uint, [Cursor]),
             ("Type_visitFields", C.c_uint, [Type, FieldVisit, P]),
             ("getCanonicalType", Type, [Type]),
@@ -427,10 +429,15 @@ class Inventory:
             field = clang.getCursorReferenced(expression)
             if clang.kind(field) == "FieldDecl" and self.location(field)[0]:
                 yield self.identity(clang.getCursorSemanticParent(field)), self.operand(field)
+            elif clang.kind(field) == "CXXMethod" and clang.spelling(field) in {"value", "get"}:
+                for child in clang.children(expression):
+                    yield from self.source_fields(child)
         elif kind == "DeclRefExpr":
             yield from self.aliases.get(clang.usr(clang.getCursorReferenced(expression)), ())
         elif kind in {"VarDecl", "UnexposedExpr", "ParenExpr", "UnaryOperator"} or (
-            kind == "CallExpr" and clang.spelling(expression) in {"get", "operator*", "operator->"}
+            kind == "CallExpr" and (clang.spelling(expression) in {"get", "value", "operator*", "operator->"}
+                or clang.CXXConstructor_isCopyConstructor(clang.getCursorReferenced(expression))
+                or clang.CXXConstructor_isMoveConstructor(clang.getCursorReferenced(expression)))
         ):
             for child in clang.children(expression):
                 yield from self.source_fields(child)
@@ -950,6 +957,7 @@ double replay_activity(const Prediction& prediction) {
         header.write_text("""
 #pragma once
 #include <functional>
+#include <optional>
 namespace nanobind { template<class T> struct class_ {}; template<class T> struct ref { T* p; }; }
 namespace epcsaft {
 struct State { int value; };
@@ -958,7 +966,7 @@ struct Hidden { int plain; };
 struct Shared { int reachable; };
 struct FixedParameters { int plain; mutable int scratch; State* kept; Hidden hidden; Shared shared; std::function<int()> fn; };
 struct CompiledSystem { State* result; };
-struct HelmholtzModel { FixedParameters params; Shared shared; CompiledSystem system; };
+struct HelmholtzModel { FixedParameters params; Shared shared; CompiledSystem system; std::optional<CompiledSystem> prepared; };
 struct Trace { int spans; };
 struct Writable { State* p; };
 struct ReadOnly { const State* p; };
@@ -981,6 +989,8 @@ inline void replay(const HelmholtzModel& model) {
     read(alias);
     TWICE(read(model.system));
 }
+inline void copied_system(const HelmholtzModel& m) { const auto local = m.system; read(local); }
+inline void prepared_value(const HelmholtzModel& m) { const auto& local = m.prepared.value(); read(local); }
 inline int fallback(const CompiledSystem& s, int x) { return s.result ? x : 1; }
 inline int choice(const CompiledSystem& s) { return s.result ? 4 : 3; }
 inline auto captured(int& x) { return [&] { return x; }; }
@@ -998,6 +1008,8 @@ inline auto copied(int State::* p) { return [p](State s) { return s.*p; }; }
 
         assert len(matching("reader", "::read_state ")) == 1
         assert len(matching("forward", "::replay ", "::system")) == 3
+        for owner, field in (("::copied_system ", "::system"), ("::prepared_value ", "::prepared")):
+            assert len(matching("forward", owner, field)) == 1, f"missing retained-field alias in {owner}"
         duplicate = header.read_text().replace("read(alias);", "read(alias); read(alias);")
         planted = scan(fixture, two, {header: duplicate.encode()})
         key = matching("forward", "::replay ", "::system")[0].key

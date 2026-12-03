@@ -22,6 +22,12 @@
 #include <tuple>
 
 namespace epcsaft::regression {
+
+struct ReferenceCache::HeatGradient final {
+    core::ModelToken model, endpoint;
+    PredictionGradient value;
+};
+
 namespace {
 
 using equilibrium::SolvedStateObservable;
@@ -664,7 +670,8 @@ Prediction predict_validated(const HelmholtzModel& model, const Observation& obs
 static bool admits_solved_prediction(const HelmholtzModel& model, const Observation& observation, const Prediction& result) {
     if (!result.solved || !result.solved->has_state() || result.solved->model_identity != model.identity() || !result.compiled
         || result.compiled->model != &model || !result.solved_request || result.solved_request != result.compiled->source_request()
-        || !equilibrium::same_result_origin(*result.compiled, *result.solved)) return false;
+        || !equilibrium::same_result_origin(*result.compiled, *result.solved)
+        || !result.compiled->source_compiled_as(*result.solved->declaration)) return false;
     if (observation.kind != ObservationKind::Stability || !observation.pressure_reference)
         return equilibrium::same_solved_problem(*result.solved_request, observation.problem);
     const auto& reference = result.pressure_reference;
@@ -1005,7 +1012,8 @@ static Prediction predict_with_seed(
             auto reference = pressure_reference_row(observation);
             if (references) for (auto it = references->pressures.begin(); it != references->pressures.end(); ++it) {
                 if (!same_state(reference, it->first)) continue;
-                if (admits_solved_prediction(model, reference, it->second)) result.pressure_reference = std::make_shared<Prediction>(it->second);
+                project_prediction(model, reference, it->second);
+                if (it->second.value) result.pressure_reference = std::make_shared<Prediction>(it->second);
                 else references->pressures.erase(it);
                 break;
             }
@@ -1864,10 +1872,12 @@ std::vector<PredictionGradient> differentiate_group(
                         && prediction.solved->has_state()
                         && prediction.solved->declaration == endpoint.center.solved->declaration
                         && core::bitwise_equal(prediction.solved->coordinates, endpoint.center.solved->coordinates));
-                if (!admitted) endpoint.gradient.reset();
-                if (endpoint.gradient) return *endpoint.gradient;
+                if (admitted && endpoint.gradient && endpoint.gradient->model == model.identity()
+                    && endpoint.gradient->endpoint == identity) return endpoint.gradient->value;
                 auto value = calculate();
-                if (admitted && value.status == ObservationStatus::Available) endpoint.gradient = value;
+                if (admitted && value.status == ObservationStatus::Available)
+                    endpoint.gradient = std::make_shared<const ReferenceCache::HeatGradient>(
+                        ReferenceCache::HeatGradient{model.identity(), identity, value});
                 return value;
             }
             return calculate();

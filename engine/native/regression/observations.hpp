@@ -192,11 +192,12 @@ EPC_API void validate(const Observation& observation, const HelmholtzModel& mode
 EPC_API void project_prediction(const HelmholtzModel& model, const Observation& observation, Prediction& prediction);
 struct ReferenceCache : std::vector<std::pair<Observation, InfiniteDilutionReference>> {
     std::vector<std::pair<Observation, Prediction>> pressures;
+    struct HeatGradient;
     struct HeatEndpoint {
         Observation row;
         std::shared_ptr<const char> identity, start;
         Prediction center;
-        std::optional<PredictionGradient> gradient;
+        std::shared_ptr<const HeatGradient> gradient;
     };
     std::vector<HeatEndpoint> heat;
     std::shared_ptr<const char> previous_initial;

@@ -1341,9 +1341,12 @@ PhasePointValues<Base> CompiledSystem::prepare_values(const std::vector<Base>& p
     if (point.size() < primal_size) {
         throw std::invalid_argument("equilibrium point is too short");
     }
+    PhasePointValues<Base> result;
+    result.chart_ = source_request_;
+    result.producer_ = ideal ? ideal->identity() : model->identity();
     if constexpr (std::is_same_v<Base, double>) if (ideal) {
         if (point.size() != primal_size) throw std::invalid_argument("ideal amount coordinate count");
-        PhasePointValues<Base> result; result.point = point;
+        result.point = point;
         result.temperature = problem.temperature.value; result.pressure = problem.pressure.value;
         std::vector<Base> amounts(n_feed.size(), 0.0);
         for (std::size_t j = 0; j < point.size(); ++j) {
@@ -1358,7 +1361,6 @@ PhasePointValues<Base> CompiledSystem::prepare_values(const std::vector<Base>& p
         return result;
     }
     const std::size_t components = model->parameters().component_count();
-    PhasePointValues<Base> result;
     result.point = point;
     result.shape = shape;
     std::size_t offset = primal_size - free_intensive_count;
@@ -1420,7 +1422,14 @@ PointEvaluation CompiledSystem::evaluate(const std::vector<double>& point) const
     return evaluate_at(prepare(point));
 }
 
-PointEvaluation CompiledSystem::evaluate_at(const PhasePoint& at, std::optional<std::size_t> chemical_phase) const { return evaluate_at<double>(at, chemical_phase); }
+PointEvaluation CompiledSystem::evaluate_at(const PhasePoint& at, std::optional<std::size_t> chemical_phase) const {
+    if (!at.chart_ || at.chart_ != source_request_ || !at.producer_
+        || at.producer_ != (model ? model->identity() : ideal ? ideal->identity() : nullptr)
+        || (!problem.temperature.free && at.temperature != problem.temperature.value)
+        || (!problem.pressure.free && at.pressure != problem.pressure.value))
+        throw std::invalid_argument("prepared phase point does not match the compiled system");
+    return evaluate_at<double>(at, chemical_phase);
+}
 
 template <typename Base>
 Base CompiledSystem::chemical_row(const PhasePointValues<Base>& prepared, std::size_t phase, std::size_t species, const Base& fraction) const {

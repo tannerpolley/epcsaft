@@ -340,7 +340,7 @@ static void append_phase_rows(CompiledSystem& compiled) {
     }
 }
 
-static void inspect_generic_rank(CompiledSystem& compiled) {
+CompiledSystem finish_compilation(CompiledSystem compiled) {
     const auto point = compiled.generic_point();
     const bool state_only = !compiled.problem.loading
         && std::none_of(compiled.rows.begin(), compiled.rows.end(), [](const auto& row) { return condition_row(row.kind); });
@@ -359,7 +359,8 @@ static void inspect_generic_rank(CompiledSystem& compiled) {
     compiled.jacobian_rank = compiled.last_rank->rank;
     compiled.generic_nullity = point.size() - compiled.jacobian_rank;  // the rank is at most the column count
     compiled.feasible = compiled.generic_nullity == 0;
-    // The compiled record is the sole source for both the driver and callers.
+    compiled.compiled_request_ = std::make_shared<const EquilibriumProblem>(compiled.declaration());
+    return compiled;
 }
 
 static void reuse_layout(CompiledSystem& compiled, const CompiledSystem& prepared) {
@@ -473,8 +474,7 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
         for (std::size_t i = 0; i < support.size(); ++i) compiled.B[i][support[i]] = 1;
         compiled.primal_size = column + 1;
     }
-    inspect_generic_rank(compiled);
-    return compiled;
+    return finish_compilation(std::move(compiled));
 }
 
 static CompiledSystem compile_with_basis(
@@ -781,8 +781,7 @@ static CompiledSystem compile_with_basis(
             compiled.rows.push_back({RowKind::SaturationPressure, 0, 0});
         }
     }
-    inspect_generic_rank(compiled);
-    return compiled;
+    return finish_compilation(std::move(compiled));
 }
 
 void restrict_composition_guess(PhaseSpec& phase, const std::vector<std::size_t>& support) {
@@ -834,8 +833,8 @@ CompiledSystem compile_problem(const IdealMoleFraction& model, const Equilibrium
     validate_intensive_seed(request.pressure, "pressure");
     if (request.source_reference || !request.standard_gibbs_j_per_mol.empty())
         throw std::invalid_argument("ideal mole-fraction model refuses species standard Gibbs and neutral references");
-    CompiledSystem c;
-    c.ideal = &model; c.problem = request;
+    CompiledSystem c(request);
+    c.ideal = &model;
     c.problem.solver_options = request.solver_options.resolved(model.solver_options);
     c.n_feed = resolve_feed(model, request.feed);
     c.feed_total = sum(c.n_feed);
@@ -897,6 +896,10 @@ CompiledSystem compile_problem(const HelmholtzModel& model, const EquilibriumPro
     if (request.prescribed_liquid_composition) return compile_prescribed_liquid(model, request);
     core::Scope scope("compile_problem");
     return compile_with_basis(model, request, nullptr);
+}
+
+bool CompiledSystem::source_compiled_as(const EquilibriumProblem& solved) const {
+    return compiled_request_ && same_solved_problem(*compiled_request_, solved);
 }
 
 CompiledSystem compile_reaction_relaxed_split(const HelmholtzModel& model, const EquilibriumProblem& request) {
