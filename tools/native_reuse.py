@@ -84,6 +84,7 @@ class Clang:
             ("getCursorType", Type, [Cursor]),
             ("getCursorResultType", Type, [Cursor]),
             ("getCanonicalCursor", Cursor, [Cursor]),
+            ("Cursor_getMangling", String, [Cursor]),
             ("getCursorUSR", String, [Cursor]),
             ("CXXConstructor_isCopyConstructor", C.c_uint, [Cursor]),
             ("CXXConstructor_isMoveConstructor", C.c_uint, [Cursor]),
@@ -271,7 +272,8 @@ class Operand:
 
 
 class Inventory:
-    def __init__(self, clang, native):
+    def __init__(self, clang, native, exports=None):
+        self.exports = exports
         self.clang = clang
         self.native = str(native) + "/"
         self.directory = native.parent
@@ -478,6 +480,8 @@ class Inventory:
             record = self.identity(cursor)
         if kind in FUNCTION:
             function = self.identity(cursor)
+            if self.exports is not None:
+                self.exports.observe(self, cursor, function, file)
             call = target = ""
             parameters = [child for child in clang.children(cursor) if clang.kind(child) == "ParmDecl"]
             operands = [self.operand(child) for child in parameters]
@@ -658,16 +662,18 @@ def production_commands(root, build):
     return sorted(set(commands))
 
 
-def scan(root, commands, overlays=None):
+def scan(root, commands, overlays=None, exports=None):
     clang = Clang()
     resource = subprocess.check_output(["clang++-18", "-print-resource-dir"], text=True).strip()
-    inventory = Inventory(clang, root / "engine/native")
+    inventory = Inventory(clang, root / "engine/native", exports)
     unsaved = (UnsavedFile * len(overlays or {}))(
         *(UnsavedFile(str(path).encode(), contents, len(contents)) for path, contents in (overlays or {}).items())
     )
     index = clang.createIndex(0, 0)
     try:
         for directory, source, args in commands:
+            if exports is not None:
+                exports.command = directory, source, args
             inventory.directory = directory
             inventory.locations.clear()
             inventory.occurrences.clear()
@@ -698,7 +704,7 @@ def scan(root, commands, overlays=None):
     return inventory.sites()
 
 
-def inspect(root: Path, build: Path, revision: str | None = None) -> tuple[int, list[Site]]:
+def inspect(root: Path, build: Path, revision: str | None = None, exports=None) -> tuple[int, list[Site]]:
     commands = production_commands(root, build)
     overlays = {}
     if revision:
@@ -723,7 +729,7 @@ def inspect(root: Path, build: Path, revision: str | None = None) -> tuple[int, 
                 raise RuntimeError("the requested revision needs a production compile database of its own")
             if status != "A":
                 overlays[root / path] = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=root)
-    return len(commands), scan(root, commands, overlays)
+    return len(commands), scan(root, commands, overlays, exports)
 
 
 def table(revision: str, units: int, sites: list[Site]) -> str:
@@ -752,10 +758,7 @@ LEDGER_COLUMNS = ("kind", "owner", "operand", "count", "disposition", "reason")
 DISPOSITIONS = {"contract", "confined", "removed", "false positive"}
 
 
-def classify(path, sites, update=False):
-    actual = defaultdict(list)
-    for site in sites:
-        actual[site.key].append(f"{site.file}:{site.line}")
+def ledger_rows(path):
     rows = {}
     if path.exists():
         with path.open(newline="") as source:
@@ -766,6 +769,14 @@ def classify(path, sites, update=False):
                 if len(row) != len(LEDGER_COLUMNS) or tuple(row[:3]) in rows:
                     raise ValueError(f"{path}:{reader.line_num}: malformed or duplicate classification")
                 rows[tuple(row[:3])] = tuple(row[3:])
+    return rows
+
+
+def classify(path, sites, update=False):
+    actual = defaultdict(list)
+    for site in sites:
+        actual[site.key].append(f"{site.file}:{site.line}")
+    rows = ledger_rows(path)
     if update:
         with path.open("w", newline="") as target:
             writer = csv.writer(target, delimiter="\t", lineterminator="\n")

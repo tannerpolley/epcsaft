@@ -95,6 +95,15 @@ void enthalpy_origin() {
     const auto first = compile_problem(model, problem);
     const auto state = solve_compiled(first);
     CHECK(state.has_state());
+    auto wrong_solids = state;
+    wrong_solids.solid_amounts.push_back(1.0);
+    CHECK(recording_support::refusal([&] { (void)solid_activities(wrong_solids); })
+          == "solid activities require the amounts of the declared solid phases");
+    HelmholtzModel other_model(equilibrium_support::synthetic_reactive_ternary());
+    const auto foreign_start = [&] { (void)solve_equilibrium(other_model, problem, state); };
+    CHECK(recording_support::refusal(foreign_start) == "previous result belongs to a different model");
+    CHECK(recording_support::refusal([&] { (void)solve_equilibrium(other_model, problem, state, {}, first); })
+          == "previous result belongs to a different model");
     problem.temperature.value += 1;
     const auto other = compile_problem(model, problem);
     CHECK(recording_support::refusal([&] { (void)solved_state_enthalpy_value(other, state); })

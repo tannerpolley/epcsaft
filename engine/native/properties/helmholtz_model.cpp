@@ -3073,7 +3073,7 @@ StateBatch HelmholtzModel::states(const std::vector<double>& temperature, const 
             const auto& x = composition[composition.size() == 1 ? 0 : k];
             validate_electroneutrality(x);
             const double value = input[input.size() == 1 ? 0 : k];
-            result.rows[k] = at_pressure ? state_at_pressure(temperature[k], value, x, branch, {}, derived,
+            result.rows[k] = at_pressure ? state_at_pressure_cached(temperature[k], value, x, branch, {}, derived,
                 false, scan_cache)
                 : state(temperature[k], value, x, derived, true);
         } catch (const core::DeclarationError& e) { fail(StateStatus::DeclarationError, e, e.record);
@@ -3508,7 +3508,12 @@ bool State::density_branch_mismatch() const {
         && returned != DensityBranch::Unspecified && requested_density_branch != returned;
 }
 
-State HelmholtzModel::state_at_pressure(
+State HelmholtzModel::state_at_pressure(double temperature, double pressure, const std::vector<double>& mole_fractions,
+    DensityBranch branch, std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters) const {
+    return state_at_pressure_cached(temperature, pressure, mole_fractions, branch, anchor_density, derived_properties, fixed_parameters, nullptr);
+}
+
+State HelmholtzModel::state_at_pressure_cached(
     double temperature,
     double pressure,
     const std::vector<double>& mole_fractions,

@@ -2564,6 +2564,7 @@ EquilibriumResult solve_equilibrium(const HelmholtzModel& model, const Equilibri
 EquilibriumResult solve_equilibrium_retaining_compiled(const HelmholtzModel& model, const EquilibriumProblem& request,
     std::optional<CompiledSystem>& compiled, const std::optional<EquilibriumResult>& start,
     const std::vector<std::string>& component_ids, const CompiledSystem* prepared) {
+    if (start && !start->belongs_to(model)) throw std::invalid_argument("previous result belongs to a different model");
     core::Scope scope("solve_equilibrium");  // compilation belongs to the solve's span
     EquilibriumAttemptReporting reporting;
     if (!request.discovery || request.prescribed_liquid_composition) {
@@ -2682,7 +2683,9 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
     bool recover, const EquilibriumResult& structural, StageWork stages,
     std::optional<std::vector<double>> original, std::shared_ptr<const EquilibriumResult> rejected, bool select_endpoint, EquilibriumAttemptReporting reporting) {
     std::optional<CompiledSystem> selected_crossing;
-    if (declared.problem.spinodal && start && start->has_state() && start->spinodal) {
+    if (declared.problem.spinodal && start && start->has_state() && start->spinodal && start->belongs_to(*declared.model)
+        && start->declaration && start->declaration->spinodal && valid_previous_phase(*start, 0, declared.component_count())
+        && declaration_difference(*start->declaration, declared.problem).empty()) {
         SpinodalSearch scan;
         try { selected_crossing = spinodal_corrector(declared, limits, start->molar_densities[0], &start->spinodal->search, scan); }
         catch (const std::exception& error) {
@@ -3029,6 +3032,8 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
         core::retain_failure(result.first_numerical_failure, error, "critical initialization"); });
     return critical && !result.success ? recover_critical(compiled, std::move(result), scope) : result;
 }
+
+EquilibriumResult solve_compiled(const CompiledSystem& compiled) { return solve_compiled(compiled, std::nullopt); }
 
 EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start,
                                  core::Scope* outer, const DriverLimits* limits, std::shared_ptr<const OptimizerState> warm,

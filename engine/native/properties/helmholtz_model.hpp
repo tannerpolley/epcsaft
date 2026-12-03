@@ -596,8 +596,7 @@ public:
         const std::vector<double>& mole_fractions,
         DensityBranch branch,
         std::optional<double> anchor_density = std::nullopt,
-        bool derived_properties = false, bool fixed_parameters = false,
-        DensityScanCache* scan = nullptr
+        bool derived_properties = false, bool fixed_parameters = false
     ) const;
     EPC_API PropertyActionBatch density_actions(
         double, double, const std::vector<double>&,
@@ -667,6 +666,10 @@ public:
     void validate_composition(const std::vector<double>& composition) const;
 
 private:
+    State state_at_pressure_cached(
+        double temperature, double pressure, const std::vector<double>& mole_fractions, DensityBranch branch,
+        std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters, DensityScanCache* scan
+    ) const;
     // `composition_admitted`: the caller has already validated this composition.
     State state(double temperature, double molar_density, const std::vector<double>& mole_fractions,
         bool derived_properties, bool composition_admitted, bool fixed_parameters = false) const;
@@ -717,14 +720,12 @@ private:
 };
 #if defined(_WIN32) && !defined(EPCSAFT_NATIVE_BUILD) && !defined(EPCSAFT_NATIVE_STATIC)
 extern template EPC_API PureIsothermalValues<double> HelmholtzModel::pure_isothermal(double, double, double) const;
-extern template EPC_API HelmholtzDerivativeValues<WiderScalar> HelmholtzModel::isothermal(WiderScalar, WiderScalar,
-    const std::vector<WiderScalar>&, const std::vector<double>*, const AssociationJacobian*, Eigen::MatrixXd*, const AssociationAction*) const;
 #endif
 
 
 // For TrialStart, the supplied density seeds the cold search instead of selecting local continuation.
 template <bool TrialStart = false>
-EPC_API DensityRoot solve_density(
+DensityRoot solve_density(
     const HelmholtzModel& model,
     double temperature,
     double pressure,
@@ -765,7 +766,7 @@ struct SpeciesActivities final {
     std::vector<std::string> causes;
 };
 // EqID reaction_activity_quotient; a null state selects ideal mole fractions.
-EPC_API SpeciesActivities species_activities(const std::vector<double>&, const State*,
+SpeciesActivities species_activities(const std::vector<double>&, const State*,
     const std::vector<NeutralReferenceReactionDiagnostic::Derivative>& = {},
     const Parameters* = nullptr, const NeutralReferenceDeclaration* = nullptr,
     ReferenceSourceBasis = ReferenceSourceBasis::RawMoleFractionInfiniteDilution);

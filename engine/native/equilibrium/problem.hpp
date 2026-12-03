@@ -1118,7 +1118,7 @@ EPC_API double present_phase_residual_distance(double, double);
 EPC_API bool descent_resolved(double, double, double);
 EPC_API std::vector<double> reconstruct_trial_composition(std::vector<double>, const std::vector<std::size_t>&, const std::vector<int>&, PhaseKind = PhaseKind::Liquid, bool* pivot_only = nullptr, bool keep_charge = false);
 // n dln(phi_i)/dn_j at fixed T, P on the support (row-major), from an IsothermalPhaseHessian evaluation at unit amount and v.
-EPC_API std::vector<double> tangent_plane_jacobian(const HelmholtzDerivatives&, double, const std::vector<std::size_t>&);
+std::vector<double> tangent_plane_jacobian(const HelmholtzDerivatives&, double, const std::vector<std::size_t>&);
 EPC_API std::pair<EquilibriumProblem, std::vector<double>> remove_discovery_phase(const CompiledSystem&,
     const std::vector<double>&, std::map<std::string, double>* = nullptr);
 EPC_API StabilityReport stability_test(const CompiledSystem&, const EquilibriumResult&, const StabilityOptions& = {});
@@ -1147,10 +1147,11 @@ EPC_API EquilibriumResult solve_equilibrium(const IdealMoleFraction&, const Equi
 // `recover`: the public no-start solve and cooling onset only (ALG-EQUILIBRIUM neutral recovery, #565).
 // try_solve_compiled returns a numerical failure in its result; solve_compiled throws it.
 struct DriverLimits;
-EPC_API EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start = std::nullopt,
+EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start = std::nullopt,
                                  core::Scope* outer = nullptr, const DriverLimits* limits = nullptr,
                                  std::shared_ptr<const OptimizerState> warm = {}, bool recover = false, bool select_endpoint = false, EquilibriumAttemptReporting reporting = {});
-EPC_API EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start = std::nullopt,
+EPC_API EquilibriumResult solve_compiled(const CompiledSystem& compiled);
+EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start,
                                  core::Scope* outer = nullptr, const DriverLimits* limits = nullptr,
                                  std::shared_ptr<const OptimizerState> warm = {}, bool recover = false, bool select_endpoint = false, EquilibriumAttemptReporting reporting = {});
 
@@ -1265,7 +1266,7 @@ struct SolvedStateObservable final {
 
 // Physical-unit external controls: a free T or P component must be zero.
 EPC_API void validate_phase_site(const Parameters&, const PhaseSpec&, std::optional<std::size_t>);
-EPC_API HelmholtzDerivatives phase_site_values(const HelmholtzModel&, const EquilibriumResult&, std::size_t phase);
+HelmholtzDerivatives phase_site_values(const HelmholtzModel&, const EquilibriumResult&, std::size_t phase);
 
 struct SolvedStateActionRequest final {
     std::vector<SolvedStateObservable> observables;

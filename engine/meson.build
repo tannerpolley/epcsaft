@@ -258,7 +258,7 @@ contributions_checks = executable(
 )
 test('contributions', contributions_checks)
 
-# Every native test program links the shared library and is built only on request.
+# Public native checks exercise the same library as the extension.
 check_kwargs = {
   'cpp_args': native_warnings,
   'gnu_symbol_visibility': 'inlineshidden',
@@ -267,6 +267,15 @@ check_kwargs = {
   # CppAD's own temp_file stays hidden in the library; debug builds call it out of line.
   'objects': epcsaft_native.extract_objects(cppad_temp_file),
   'build_rpath': native_rpath,
+  'install': false,
+  'build_by_default': false,
+}
+
+private_check_kwargs = {
+  'cpp_args': native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
+  'dependencies': native_deps + quadmath_dep,
+  'include_directories': native_inc,
+  'link_with': epcsaft_private,
   'install': false,
   'build_by_default': false,
 }
@@ -284,8 +293,7 @@ properties_checks = executable(
         'tests/native/properties_temperature_law_checks.cpp',
         'tests/native/properties_pathway_weight_checks.cpp',
         'tests/native/properties_cation_mixing_checks.cpp'),
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
 # One test per case, named properties/<case> from the case table, as for equilibrium below.
 properties_cases = import('fs').read('tests/native/properties_checks.cpp').split('{{"native.properties.')
@@ -302,15 +310,6 @@ diagnostics_checks = executable(
 )
 test('diagnostics', diagnostics_checks)
 
-private_check_kwargs = {
-  'cpp_args': native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
-  'dependencies': native_deps + quadmath_dep,
-  'include_directories': native_inc,
-  'link_with': epcsaft_private,
-  'install': false,
-  'build_by_default': false,
-}
-
 equilibrium_checks = executable(
   'equilibrium_checks',
   files('tests/native/equilibrium_checks.cpp',
@@ -321,18 +320,16 @@ equilibrium_checks = executable(
         'tests/native/equilibrium_caloric_specification_checks.cpp',
         'tests/native/equilibrium_critical_envelope_checks.cpp',
         'tests/native/equilibrium_reactive_caloric_checks.cpp'),
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
-# Two composite cases reuse fixtures from the public suite. Windows rebuilds those
-# objects with static linkage since its DLL callers use dllimport.
+# Two composite cases share compiled fixtures between the private-linked suites.
 equilibrium_fixture_sources = files('tests/native/equilibrium_s6_e2_checks.cpp',
                                     'tests/native/equilibrium_reactive_caloric_checks.cpp')
 equilibrium_private_checks = executable(
   'equilibrium_private_checks',
   files('tests/native/equilibrium_private_checks.cpp', 'tests/native/equilibrium_phase_point_checks.cpp',
-        'tests/native/equilibrium_phase_point_caloric_checks.cpp') + (windows ? equilibrium_fixture_sources : []),
-  objects: windows ? [] : equilibrium_checks.extract_objects(equilibrium_fixture_sources),
+        'tests/native/equilibrium_phase_point_caloric_checks.cpp'),
+  objects: equilibrium_checks.extract_objects(equilibrium_fixture_sources),
   kwargs: private_check_kwargs,
 )
 # One test per case, named equilibrium/<execution_policy>/<case> from the case table,
@@ -405,8 +402,7 @@ regression_checks = executable(
         'tests/native/regression_measurement_checks.cpp',
         'tests/native/regression_stability_checks.cpp',
         'tests/native/regression_capped_addition_checks.cpp'),
-  dependencies: [ipopt_headers_dep, eigen_dep, ceres_dep, cppad_headers_dep] + quadmath_dep,
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
 # R1 falsifiers and the #86 density actions in the fast gate; the fitter's cases by explicit selector.
 test('regression', regression_checks, args: ['R1'])
@@ -479,8 +475,7 @@ endforeach
 specification_checks = executable(
   'specification_checks',
   'tests/native/specification_checks.cpp',
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
 test('specification', specification_checks)
 

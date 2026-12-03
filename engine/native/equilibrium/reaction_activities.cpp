@@ -140,6 +140,9 @@ std::vector<ReactionActivities> reaction_activities(const IdealMoleFraction& mod
 // EqID solid_standard_gibbs: a present pure solid (positive amount) has unit activity on its pressure-corrected standard state.
 std::vector<std::optional<double>> solid_activities(const EquilibriumResult& result) {
     core::Scope scope("solid_activities");
+    if (!result.declaration || bool(result.model_identity) == bool(result.ideal_identity)
+        || result.solid_amounts.size() != result.declaration->solids.size())
+        throw std::invalid_argument("solid activities require the amounts of the declared solid phases");
     std::vector<std::optional<double>> activities;
     for (const double amount : result.solid_amounts) activities.push_back(amount > 0.0 ? std::optional<double>(1.0) : std::nullopt);
     return activities;

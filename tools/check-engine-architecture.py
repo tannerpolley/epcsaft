@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from diffstat import architecture
+from native_exports import NativeExports, export_self_test
 from native_reuse import classify, inspect, self_test, table
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -128,10 +129,8 @@ def rule_archive_is_python_free(build_dir: Path) -> list[str]:
         return ["ASL private native copy is not localized"]
     if not re.search(r"\(FLAGS_1\).*\bNODELETE\b", dynamic):
         return ["libepcsaft_asl.so can be unloaded while its thread-exit destructors are pending (#343)"]
-    native_exports = subprocess.check_output(["nm", "-DC", "--defined-only", str(build_dir / "libepcsaft_native.so")], text=True)
-    confined = re.compile(r"epcsaft::equilibrium::(?:CompiledSystem::[^\n(]+\([^\n]*PhasePointValues"
-                          r"|(?:admit_trial_feed|normalize_trial_feed|publish_candidate)\()")
-    return [f"private equilibrium symbol is exported: {line.strip()}" for line in native_exports.splitlines() if confined.search(line)]
+    return []
+
 
 
 # Ipopt's C++ and C names. An Engine function with an Ipopt type in its signature is not Ipopt's own symbol.
@@ -680,10 +679,16 @@ def main() -> int:
 
     try:
         if arguments.reuse_self_test:
+            for result in export_self_test():
+                print("ok  ", result)
             for result in self_test(ROOT, arguments.build_dir):
                 print("ok  ", result)
             return 0
-        units, retained = inspect(ROOT, arguments.build_dir, arguments.reuse_inventory)
+        ledger = ROOT / "tools/native-reuse-classifications.tsv"
+        exports = NativeExports(arguments.build_dir / "libepcsaft_native.so", ledger) if arguments.linked else None
+        units, retained = inspect(ROOT, arguments.build_dir, arguments.reuse_inventory, exports)
+        if exports is not None:
+            exported_readers = exports.findings()
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"FAIL  native reuse inventory: {error}", file=sys.stderr)
         return 1
@@ -692,7 +697,7 @@ def main() -> int:
         return 0
 
     if arguments.reuse_ledger:
-        classify(ROOT / "tools/native-reuse-classifications.tsv", retained, update=True)
+        classify(ledger, retained, update=True)
         return 0
 
     checks = [
@@ -713,10 +718,11 @@ def main() -> int:
         ("driver defects propagate through fallback", rule_driver_defects_propagate()),
         ("exact Hessian callback", rule_exact_hessian_callback()),
         (f"native reuse ({units} production translation units, {len({s.key for s in retained})} keys, {len(retained)} occurrences)",
-         classify(ROOT / "tools/native-reuse-classifications.tsv", retained)),
+         classify(ledger, retained)),
     ]
     if arguments.linked:
-        checks += [("archive is Python-free", rule_archive_is_python_free(arguments.build_dir)),
+        checks += [("confined readers and phase-point operands stay private", exported_readers),
+                   ("archive is Python-free", rule_archive_is_python_free(arguments.build_dir)),
                    ("Ipopt and any static MUMPS are hidden", rule_ipopt_is_hidden(arguments.build_dir)),
                    ("type stub matches the extension", rule_stub_matches_extension())]
     failed = 0
