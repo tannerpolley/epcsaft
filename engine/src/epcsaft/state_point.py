@@ -15,6 +15,7 @@ type _Composition = Sequence[float] | Mapping[str, float]
 type _PhaseSpec = str | eq.Phase | Sequence[str | eq.Phase] | eq.Discover
 type _ObservableName = str | tuple[str, str | int] | tuple[str, str | int, str | int]
 type _DirectionName = str | tuple[str, Any] | tuple[str, int, int]
+type _PropertyAction = _core.PropertyActionResult | list[_core.PropertyActionResult]
 
 # The native state owns both the value and its availability. On a Problem,
 # total calorics instead use the corresponding native PhaseProperty observable.
@@ -50,23 +51,22 @@ _PRESSURE_PROPERTIES = {**_CALORICS, "logFugacityCoefficient": _PROPERTY.LogFuga
 _VOLUME_PARTIALS = {
     "temperature": _PROPERTY.MolarVolumeTemperatureDerivative, "pressure": _PROPERTY.MolarVolumePressureDerivative,
 }
-_PARTIAL_MOLAR = {name: f"partial_molar_{name}" for name in ("enthalpy", "entropy", "volume")}
+_PARTIAL_MOLAR = ("enthalpy", "entropy", "volume")
 _NO_OBSERVABLE = "no native derivative observable"
 _COMPOSITION_CONSTRAINTS = "native composition directions keep total and charge fixed"
 _RESPONSE_PROPERTIES = ("compressibilityFactor", "compressibility", "speedOfSound", "jouleThomsonCoefficient")
 
-# Each entry is (native observable or field, refusal reason). Keys match case-insensitive reads.
+# Canonical CAPE-OPEN names map to (native observable or field, refusal reason).
 STATE_PROPERTY_DERIVATIVES: Mapping[str, tuple[_core.PropertyObservable | str | None, str | None]] = {
-    **{f"{name.lower()}.d{wrt}": (prop, None) for wrt in _VOLUME_PARTIALS
+    **{f"{name}.D{wrt}": (prop, None) for wrt in _VOLUME_PARTIALS
        for name, prop in {**_PRESSURE_PROPERTIES, "volume": _VOLUME_PARTIALS[wrt]}.items()},
-    **{f"{name}.dmoles": (field, None) for name, field in _PARTIAL_MOLAR.items()},
-    **{f"{name.lower()}.dmoles": (None, _COMPOSITION_CONSTRAINTS if name == "logFugacityCoefficient"
-                                  else "no native partial molar field") for name in _PRESSURE_PROPERTIES
-       if name not in _PARTIAL_MOLAR},
-    **{f"{name.lower()}.d{wrt}": (None, _NO_OBSERVABLE) for name in _RESPONSE_PROPERTIES
-       for wrt in (*_VOLUME_PARTIALS, "moles")},
-    **{f"{name.lower()}.dmolfraction": (None, _COMPOSITION_CONSTRAINTS) for name in _NAMES.values()},
+    **{f"{name}.Dmoles": (f"partial_molar_{name}", None) for name in _PARTIAL_MOLAR},
+    **{f"{name}.Dmoles": (None, "no native partial molar field") for name in _CALORICS if name not in _PARTIAL_MOLAR},
+    "logFugacityCoefficient.Dmoles": (None, _COMPOSITION_CONSTRAINTS),
+    **{f"{name}.D{wrt}": (None, _NO_OBSERVABLE) for name in _RESPONSE_PROPERTIES for wrt in (*_VOLUME_PARTIALS, "moles")},
+    **{f"{name}.DmolFraction": (None, _COMPOSITION_CONSTRAINTS) for name in _NAMES.values()},
 }
+_DERIVATIVE_NAMES = {name.lower(): name for name in STATE_PROPERTY_DERIVATIVES}
 STATE_DERIVATIVE_PHASE_REFUSALS = {
     "Unknown": "an Unknown phase has no pressure chart",
     "Solid": "a stoichiometric solid has no CAPE-OPEN phase properties",
@@ -78,11 +78,6 @@ _EQUILIBRIUM_OUTPUTS = {
 _EQUILIBRIUM_NATIVE = (
     "PhaseAmount", "PhaseVolume", "SystemEnthalpy", "EquilibriumIsobaricHeatCapacity", "SolidAmount", "SolidSaturationIndex",
 )
-_NO_EQUILIBRIUM_OBSERVABLE = "no native equilibrium derivative observable"
-_EQUILIBRIUM_REFUSALS = {
-    "phasefraction": "no native equilibrium phase-fraction derivative observable",
-    **{name.lower(): _NO_EQUILIBRIUM_OBSERVABLE for name in (*_RESPONSE_PROPERTIES, "logFugacityCoefficient")},
-}
 _INTENSIVE_DIRECTIONS = {"temperature": "temperature_k", "pressure": "pressure_pa"}
 _QUALITY_DIRECTION_REFUSAL = "no native equilibrium direction for the pinned phase fraction"
 
@@ -278,7 +273,7 @@ class _Phase(_Reads):
         self._model, self._result, self._index = model, result, index
         self.stateOfAggregation, self.state = kind, state
         self._values = values
-        self.property_results: dict[str, eq.SolvedStateActionResult] = {}
+        self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction] = {}
 
     def __getitem__(self, name: str) -> Any:
         if "." in name:
@@ -310,7 +305,7 @@ class _Phase(_Reads):
         ).results
 
     def _property_derivative(self, name: str) -> Any:
-        key = name.lower()
+        key = _DERIVATIVE_NAMES.get(name.lower(), name)
         observable, reason = STATE_PROPERTY_DERIVATIVES.get(key, (None, _NO_OBSERVABLE))
         if observable is None:
             raise StatePointError(f"{name}: {reason}")
@@ -318,23 +313,47 @@ class _Phase(_Reads):
             raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS[self.stateOfAggregation]}")
         if isinstance(observable, str):
             return getattr(self.state, observable)
-        if observable in _VOLUME_PARTIALS.values():
-            return self._pressure_actions(observable, [])[0].value
-        direction = _core.PressureActionDirection(
-            temperature=float(key.endswith(".dtemperature")), pressure=float(key.endswith(".dpressure")),
-            composition=[0.0] * len(self._model.component_ids),
-        )
-        results = self._pressure_actions(observable, [direction])
-        return [item.action for item in results] if observable == _PROPERTY.LogFugacityCoefficient else results[0].action
+        wrt = key.split(".D")[1]
+        result = self._chart_action(observable, wrt, pressure_chart=True)
+        self.property_results[key] = result
+        if isinstance(result, list):
+            return [item.action for item in result]
+        return result.value if observable in _VOLUME_PARTIALS.values() else result.action
+
+    def _chart_action(
+        self, prop: _core.PropertyObservable, wrt: _DirectionName, *, pressure_chart: bool
+    ) -> _PropertyAction:
+        assert self.state is not None
+        if prop in _VOLUME_PARTIALS.values():
+            return self._pressure_actions(prop, [])[0]
+        fields: dict[str, Any] = {"composition": [0.0] * len(self._model.component_ids)}
+        coordinates = {"temperature": "temperature", **({"pressure": "pressure"} if pressure_chart else {"density": "molar_density"})}
+        match wrt:
+            case str() if wrt.lower() in coordinates:
+                fields[coordinates[wrt.lower()]] = 1.0
+            case ("composition", composition):
+                fields["composition"] = composition
+            case ("active_parameters", _core.ActiveParameter() as parameter):
+                fields["parameter"] = [_core.ParameterActionDirection(parameter.family, parameter.indices, 1.0)]
+            case _:
+                raise StatePointError(f"{wrt}: no native direction on this state pair")
+        if pressure_chart:
+            results = self._pressure_actions(prop, [_core.PressureActionDirection(**fields)])
+            return results if prop == _PROPERTY.LogFugacityCoefficient else results[0]
+        return self._model.density_actions(
+            self.temperature, self.state.molar_density, x=self.fraction, observables=[prop],
+            directions=[_core.DensityActionDirection(**fields)],
+        ).results[0]
 
     def _observable(self, key: str, observable: eq.SolvedStateObservable | str) -> float | None:
-        if key not in self.property_results:
+        result = self.property_results.get(key)
+        if not isinstance(result, eq.SolvedStateActionResult):
             assert self._result is not None
             zero = eq.SolvedStateActionDirection(
                 0.0, 0.0, [0.0] * len(self._model.component_ids), [0.0] * len(self._model.active_parameter_values)
             )
-            self.property_results[key] = eq.derivative(self._model, self._result, observable, zero)
-        return self.property_results[key].value
+            self.property_results[key] = result = eq.derivative(self._model, self._result, observable, zero)
+        return result.value
 
 
 class StatePoint(_Reads):
@@ -515,7 +534,7 @@ class StatePoint(_Reads):
 
     def derivative(
         self, of: _ObservableName, wrt: _DirectionName
-    ) -> eq.SolvedStateActionResult | _core.PropertyActionResult | list[_core.PropertyActionResult]:
+    ) -> eq.SolvedStateActionResult | _PropertyAction:
         """Read a native first action along this point's specification.
 
         Use a bare name for a scalar input. Homogeneous directions also accept
@@ -525,55 +544,37 @@ class StatePoint(_Reads):
         coefficient_index). Observable tuples select a phase and, for fraction,
         a component. Molar-volume partials are returned in the native value field.
         """
-        self._require_state()
         name, *indices = (of,) if isinstance(of, str) else of
         key = _NAMES.get(name.lower(), name)
-        if self.result is not None:
-            observable = self._equilibrium_observable(key, indices)
-            return eq.derivative(self._model, self.result, observable, self._equilibrium_direction(wrt))
+        result = self.result
+        if result is not None and (declaration := result.declaration) is not None:
+            observable = self._equilibrium_observable(key, indices, declaration)
+            return eq.derivative(self._model, result, observable, self._equilibrium_direction(wrt, declaration))
+        self._require_state()
         if indices:
             raise StatePointError(f"{of}: homogeneous derivatives have no phase or component selector")
         phase = next(iter(self._phases.values()))
         assert phase.state is not None
         pressure_chart = phase.state.requested_density_branch != DensityBranch.Unspecified
-        properties = _PRESSURE_PROPERTIES if pressure_chart else _CALORICS
         if pressure_chart and key == "volume":
-            partial = _VOLUME_PARTIALS.get(wrt.lower()) if isinstance(wrt, str) else None
-            if partial is None:
+            prop = _VOLUME_PARTIALS.get(wrt.lower()) if isinstance(wrt, str) else None
+            if prop is None:
                 raise StatePointError(f"{of}, {wrt}: no native molar-volume action for this direction")
-            return phase._pressure_actions(partial, [])[0]
-        if key not in properties:
-            raise StatePointError(f"{of}: {_NO_OBSERVABLE} on this state pair")
-        fields: dict[str, Any] = {"composition": [0.0] * len(self._model.component_ids)}
-        coordinates = {"temperature": "temperature"}
-        coordinates.update({"pressure": "pressure"} if pressure_chart else {"density": "molar_density"})
-        match wrt:
-            case str() if wrt.lower() in coordinates:
-                fields[coordinates[wrt.lower()]] = 1.0
-            case ("composition", composition):
-                fields["composition"] = composition
-            case ("active_parameters", _core.ActiveParameter() as parameter):
-                fields["parameter"] = [_core.ParameterActionDirection(parameter.family, parameter.indices, 1.0)]
-            case _:
-                raise StatePointError(f"{wrt}: no native direction on this state pair")
-        prop = properties[key]
-        if pressure_chart:
-            results = phase._pressure_actions(prop, [_core.PressureActionDirection(**fields)])
-            return results if prop == _PROPERTY.LogFugacityCoefficient else results[0]
-        return self._model.density_actions(
-            phase.temperature, phase.state.molar_density, x=phase.fraction, observables=[prop],
-            directions=[_core.DensityActionDirection(**fields)],
-        ).results[0]
+        else:
+            prop = (_PRESSURE_PROPERTIES if pressure_chart else _CALORICS).get(key)
+            if prop is None:
+                raise StatePointError(f"{of}: {_NO_OBSERVABLE} on this state pair")
+        return phase._chart_action(prop, wrt, pressure_chart=pressure_chart)
 
     def _equilibrium_observable(
-        self, name: str, indices: Sequence[str | int]
+        self, name: str, indices: Sequence[str | int], declaration: _core.EquilibriumProblem
     ) -> _ObservableName | eq.SolvedStateObservable:
         kind = _EQUILIBRIUM_OUTPUTS.get(name, name)
         if name in _CALORICS:
             kind = "PhaseProperty"
         elif name not in _EQUILIBRIUM_OUTPUTS and name not in _EQUILIBRIUM_NATIVE:
-            reason = _EQUILIBRIUM_REFUSALS.get(name.lower(), _NO_EQUILIBRIUM_OBSERVABLE)
-            raise StatePointError(f"{name}: {reason}")
+            subject = "equilibrium phase-fraction" if name == "phaseFraction" else "equilibrium"
+            raise StatePointError(f"{name}: no native {subject} derivative observable")
         if not kind.startswith(("Phase", "Solid")):
             if indices:
                 raise StatePointError(f"{name}: a system quantity takes no phase selector")
@@ -582,26 +583,26 @@ class StatePoint(_Reads):
             raise StatePointError(f"{name}: select a phase and a component")
         if name != "fraction" and len(indices) > 1:
             raise StatePointError(f"{name}: select one phase")
-        phases = [label for label, view in self._phases.items()
-                  if (view.stateOfAggregation == "Solid") == kind.startswith("Solid")]
-        if not indices and len(phases) != 1:
-            raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['multiple']} from {phases}")
-        selected = indices[0] if indices else phases[0]
-        phase = phases.index(selected) if isinstance(selected, str) and selected in phases else selected
+        solid = kind.startswith("Solid")
+        phases = {label: view._index for label, view in self._phases.items() if (view.stateOfAggregation == "Solid") == solid}
+        if not self._phases:
+            specs: Sequence[_core.SolidSpec | _core.PhaseSpec] = declaration.solids if solid else declaration.phases
+            phases = {spec.name: index for index, spec in enumerate(specs)}
+        selected = indices[0] if indices else next(iter(phases)) if len(phases) == 1 else None
+        phase = phases.get(selected) if isinstance(selected, str) else selected
         if not isinstance(phase, int) or not 0 <= phase < len(phases):
-            raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['multiple']} from {phases}")
+            raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['multiple']} from {list(phases)}")
         if kind == "PhaseProperty":
             return eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, phase, 0, _CALORICS[name])
         return (kind, phase, indices[1]) if name == "fraction" else (kind, phase)
 
-    def _equilibrium_direction(self, wrt: _DirectionName) -> str | tuple[str, str | int] | eq.SolvedStateActionDirection:
+    def _equilibrium_direction(
+        self, wrt: _DirectionName, declaration: _core.EquilibriumProblem
+    ) -> str | tuple[str, str | int] | eq.SolvedStateActionDirection:
         if isinstance(wrt, str) and wrt.lower() == "phasefraction":
             raise StatePointError(f"{wrt}: {_QUALITY_DIRECTION_REFUSAL}")
         if isinstance(wrt, tuple) and len(wrt) == 2 and wrt[0] in ("feed_amounts_mol", "active_parameters"):
             return wrt
-        assert self.result is not None
-        declaration = self.result.declaration
-        assert declaration is not None
         if isinstance(wrt, str):
             name = _NAMES.get(wrt.lower(), wrt)
             if name in _INTENSIVE_DIRECTIONS and not getattr(declaration, name).free:
@@ -612,7 +613,8 @@ class StatePoint(_Reads):
                     return target
                 total = _MOLAR_CALORIC_TOTALS.get(target)
                 if total and getattr(declaration, total) is not None:
-                    return total
+                    # Only an unqualified alias follows the admitted target's basis.
+                    return total if name in _MOLAR_TARGETS else target
         elif len(wrt) == 3 and wrt[0] == "reaction_coefficients":
             _, reaction, coefficient = wrt
             if 0 <= reaction < len(declaration.reactions) and 0 <= coefficient < 4:

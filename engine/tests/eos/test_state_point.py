@@ -684,6 +684,65 @@ def test_homogeneous_derivatives(aromatics: Mixture) -> None:
             assert action.action == partial.action and action.status == partial.status == PropertyActionStatus.Available
 
 
+@pytest.mark.parametrize(
+    ("alias", "extensive", "molar"),
+    (("enthalpy", "enthalpy_j", "enthalpy_j_per_mol"), ("entropy", "entropy_j_per_k", "entropy_j_per_mol_k")),
+)
+def test_explicit_molar_direction_on_extensive_target(benzene: Pure, alias: str, extensive: str, molar: str) -> None:
+    tp = StatePoint(benzene, temperature=450.0, pressure=3e6, phase="Liquid")
+    point = StatePoint(
+        benzene, feed=eq.Amounts({"benzene": 2.0}), pressure=tp.pressure, phase="Liquid",
+        temperature_guess=440.0, **{extensive: 2.0 * tp[alias]},
+    )
+    assert point.result is not None and point.success
+    action = point.derivative("temperature", wrt=alias)
+    assert isinstance(action, eq.SolvedStateActionResult)
+    assert action.action == eq.derivative(benzene, point.result, "Temperature", extensive).action
+    with pytest.raises(ParameterError, match="active target's basis") as native:
+        eq.derivative(benzene, point.result, "Temperature", molar)
+    with pytest.raises(ParameterError) as refusal:
+        point.derivative("temperature", wrt=molar)
+    assert str(refusal.value) == str(native.value)
+
+
+def test_derivative_on_failed_discovery(aromatics: Mixture, evidence: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    point = StatePoint(
+        aromatics, fraction=(0.5, 0.5), temperature=450.0, pressure=692155.28, phase=eq.Discover(trial_budget=1)
+    )
+    assert point.result is not None and not point.success and "budget" in point.result.message
+    assert point.result.declaration is not None
+    label = point.result.declaration.phases[0].name
+    for of, native_of in (("temperature", "Temperature"), (("density", label), ("PhaseMolarDensity", label))):
+        native = eq.derivative(aromatics, point.result, native_of, "temperature_k")
+        assert native.status == eq.SolvedStateActionStatus.CentralSolveUnavailable
+        check_action(evidence, f"trial-budget/{of}", point.derivative(of, wrt="temperature"), native)
+
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("an unsupported derivative entered the native route")
+
+    monkeypatch.setattr(eq, "derivative", unexpected)
+    with pytest.raises(StatePointError, match="no native equilibrium derivative observable"):
+        point.derivative("compressibility", wrt="temperature")
+    with pytest.raises(StatePointError, match="no native equilibrium direction for the pinned phase fraction"):
+        point.derivative("temperature", wrt="phaseFraction")
+
+
+def test_cape_open_derivative_metadata() -> None:
+    for name in (
+        "heatCapacityCp.Dtemperature", "internalEnergy.Dpressure", "logFugacityCoefficient.Dpressure",
+        "volume.Dmoles", "density.DmolFraction", "heatCapacityCv.Dmoles", "speedOfSound.Dtemperature",
+    ):
+        assert name in STATE_PROPERTY_DERIVATIVES
+
+
+def test_cape_open_missing_thermochemistry() -> None:
+    point = StatePoint(propane(), temperature=300.0, pressure=1e5, phase="Vapor")
+    assert point["ENTHALPY.DTEMPERATURE"] is None
+    action = point.phase("V").property_results["enthalpy.Dtemperature"]
+    assert isinstance(action, PropertyActionResult)
+    assert action.action is None and action.status == PropertyActionStatus.MissingThermochemistry
+
+
 def test_propane_and_methane_ethane_derivatives(evidence: Any) -> None:
     base = propane()
     active = regression.active_parameter(base.parameters, "dispersion_energy_over_k", "propane")
@@ -732,13 +791,31 @@ def test_derivative_refusals_before_actions(benzene: Pure, monkeypatch: pytest.M
     monkeypatch.setattr(Mixture, "pressure_actions", unexpected)
     monkeypatch.setattr(Mixture, "density_actions", unexpected)
     monkeypatch.setattr(eq, "derivative", unexpected)
-    for name, (field, reason) in STATE_PROPERTY_DERIVATIVES.items():
-        if field is None:
-            assert reason is not None
+    for names, reason in (
+        ("heatCapacityCp.Dmoles internalEnergy.Dmoles heatCapacityCv.Dmoles", "no native partial molar field"),
+        (
+            "logFugacityCoefficient.Dmoles density.DmolFraction temperature.DmolFraction pressure.DmolFraction "
+            "fraction.DmolFraction phaseFraction.DmolFraction volume.DmolFraction enthalpy.DmolFraction "
+            "entropy.DmolFraction internalEnergy.DmolFraction heatCapacityCp.DmolFraction heatCapacityCv.DmolFraction "
+            "logFugacityCoefficient.DmolFraction compressibilityFactor.DmolFraction compressibility.DmolFraction "
+            "speedOfSound.DmolFraction jouleThomsonCoefficient.DmolFraction",
+            "native composition directions keep total and charge fixed",
+        ),
+        (
+            "compressibilityFactor.Dtemperature compressibilityFactor.Dpressure compressibilityFactor.Dmoles "
+            "compressibility.Dtemperature compressibility.Dpressure compressibility.Dmoles "
+            "speedOfSound.Dtemperature speedOfSound.Dpressure speedOfSound.Dmoles "
+            "jouleThomsonCoefficient.Dtemperature jouleThomsonCoefficient.Dpressure jouleThomsonCoefficient.Dmoles",
+            "no native derivative observable",
+        ),
+    ):
+        for name in names.split():
+            assert STATE_PROPERTY_DERIVATIVES[name] == (None, reason)
             with pytest.raises(StatePointError, match=reason) as failure:
                 _ = point[name]
             assert name in str(failure.value)
-        else:
+    for name, (field, _) in STATE_PROPERTY_DERIVATIVES.items():
+        if field is not None:
             with pytest.raises(StatePointError, match=STATE_DERIVATIVE_PHASE_REFUSALS["Unknown"]):
                 _ = density_point[name]
             with pytest.raises(StatePointError, match=STATE_DERIVATIVE_PHASE_REFUSALS["multiple"]):

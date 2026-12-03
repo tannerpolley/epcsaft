@@ -165,6 +165,8 @@ Read `point["enthalpy.Dtemperature"]` on a single liquid or vapor, or
 `StatePointError` gives the reason for an unsupported identifier or phase.
 An `Unknown` phase has no pressure chart for these reads. A liquid or vapor
 with a native unavailable derivative gives `None` for the affected value.
+For pressure actions, the phase view retains the native result under the
+canonical identifier in `point.phase(label).property_results`.
 
 ## Derivatives along the specified pair
 
@@ -188,8 +190,10 @@ dp_dt = bubble.derivative("pressure", wrt="temperature")
 For a homogeneous point, `wrt=("composition", (1.0, -1.0))` supplies a
 mole-fraction direction in component order for a neutral binary.
 `wrt=("active_parameters", parameter)` selects a native `ActiveParameter`
-in its own units. The T–ρ chart exposes no native pressure action. The T–P
-chart exposes the two molar-volume partials at fixed composition.
+in its own units. For T–ρ points, `density_actions` has no pressure
+observable. The single-phase `State.pressure_density_derivative` is
+available through `point.state`. The T–P chart exposes the two molar-volume
+partials at fixed composition.
 
 On an equilibrium point, select a phase or component using a tuple such as
 `("density", "L")` or `("fraction", "V", "methane")`. Native observables
