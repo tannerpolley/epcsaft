@@ -5,11 +5,13 @@ Usage: tools/prune-worktrees [--dry-run] [--archive-unmerged] [--kept-file PATH]
 The lead names each WORKTREE whose task has finished: its agent thread is terminal with no queued turn and
 its pull request is merged or its issue closed. The tool still refuses a worktree with a process inside it
 or an open pull request on its branch, and lets tools/archive-worktree keep its ignored evidence and refuse
-dirty or still-written worktrees. It then deletes the local branch, and the remote branch only while its
-tip is on origin/main. Branches no worktree holds are handled the same way. Unmerged work is kept unless
---archive-unmerged is given and its issue is closed; it is then first kept as a pushed archive/<branch> tag
-on the exact commit. --dry-run changes nothing and plans from the cached origin refs. --kept-file writes the
-worktrees it kept, with their reasons, to PATH for the lead to resolve, or deletes PATH when it kept none.
+dirty or still-written worktrees. A tip qualifies for cleanup if it is on origin/main or GitHub records
+that exact branch and tip as the head of a PR merged into main. The check applies independently to the
+worktree, local branch and remote branch. Branches no worktree holds are handled the same way. Unmerged
+work is kept unless --archive-unmerged is given and its issue is closed; it is then first kept as a pushed
+archive/<branch> tag on the exact commit. --dry-run changes nothing and uses the cached origin/main for
+ancestry checks. --kept-file writes the worktrees it kept, with their reasons, to PATH for the lead to
+resolve, or deletes PATH when it kept none.
 """
 import argparse
 import contextlib
@@ -17,8 +19,8 @@ import os
 import re
 import subprocess
 import sys
-
-from datetime import datetime
+from functools import cache
+from time import strftime
 
 from host_state import HostState, worktrees
 
@@ -30,7 +32,7 @@ def run(*args, check=True):
 
 
 def succeeds(*args):
-    return subprocess.run(args, cwd=TOOLS, capture_output=True).returncode == 0
+    return subprocess.run(args, cwd=TOOLS, capture_output=True, check=False).returncode == 0
 
 
 def main():
@@ -54,8 +56,18 @@ def main():
         except OSError:
             pass
 
-    def merged(revision):
-        return succeeds("git", "merge-base", "--is-ancestor", revision, "origin/main")
+    @cache
+    def merged_heads(branch):
+        try:
+            return state.merged_heads(branch)
+        except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+            print(f"merged PRs for {branch} unknown (host read failed: {error!r})", file=sys.stderr)
+            return set()
+
+    def merged(branch, revision):
+        return succeeds("git", "merge-base", "--is-ancestor", revision, "refs/remotes/origin/main") or (
+            bool(branch) and revision in merged_heads(branch)
+        )
 
     def archivable(name):
         issue = re.search(r"(?:issue-|t3code/)(\d+)", name)
@@ -83,23 +95,24 @@ def main():
         return run("git", "ls-remote", "origin", f"{tag}^{{}}", tag).split()[0] == commit
 
     def drop_branch(branch):
-        tip = run("git", "rev-parse", f"refs/heads/{branch}")
-        if not merged(tip) and not (archivable(branch) and archive_tag(branch, tip)):
+        ref = f"refs/heads/{branch}"
+        tip = run("git", "rev-parse", ref)
+        if not merged(branch, tip) and not (archivable(branch) and archive_tag(branch, tip)):
             print(f"kept branch {branch} (unmerged)")
             return
-        remote = run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}").split()
+        remote = run("git", "ls-remote", "--heads", "origin", ref).split()
+        remote_merged = bool(remote) and merged(branch, remote[0])
         if options.dry_run:
-            print(f"would delete branch {branch}" + (" and its merged remote" if remote and merged(remote[0]) else ""))
+            print(f"would delete branch {branch}" + (" and its merged remote" if remote_merged else ""))
             return
-        if remote and merged(remote[0]):
-            run("git", "push", "--quiet", f"--force-with-lease=refs/heads/{branch}:{remote[0]}", "origin",
-                "--delete", branch)
+        if remote_merged:
+            run("git", "push", "--quiet", f"--force-with-lease={ref}:{remote[0]}", "origin", "--delete", ref)
         elif remote:
-            print(f"kept remote {branch}: its tip {remote[0][:8]} is not on origin/main")
-        if any(fields.get("branch") == f"refs/heads/{branch}" for fields in worktrees(TOOLS).values()):
+            print(f"kept remote {branch}: tip {remote[0][:8]} has no merge evidence")
+        if any(fields.get("branch") == ref for fields in worktrees(TOOLS).values()):
             print(f"kept branch {branch} (checked out)")
             return
-        run("git", "update-ref", "--no-deref", "-d", f"refs/heads/{branch}", tip)
+        run("git", "update-ref", "--no-deref", "-d", ref, tip)
         print(f"deleted branch {branch}")
 
     entries = {path: (fields.get("HEAD", ""), fields.get("branch", "").removeprefix("refs/heads/"))
@@ -115,7 +128,7 @@ def main():
         name = branch or os.path.basename(path)
         reason = ("live" if any(p == path or p.startswith(path + os.sep) for p in live) else
                   "open PR" if branch in open_heads else
-                  "unmerged" if not merged(head) and not (archivable(name) and archive_tag(name, head)) else None)
+                  "unmerged" if not merged(branch, head) and not (archivable(name) and archive_tag(name, head)) else None)
         if reason:
             kept.append(f"kept {path} ({reason})")
             print(kept[-1])
@@ -123,21 +136,26 @@ def main():
         elif options.dry_run:
             print(f"would archive and remove {path}")
         else:
-            archived = subprocess.run([sys.executable, os.path.join(TOOLS, "archive-worktree"), path,
-                                       f"{os.path.basename(path)}-{head[:8]}"], stderr=subprocess.PIPE, text=True)
+            archived = subprocess.run(
+                [sys.executable, os.path.join(TOOLS, "archive-worktree"),
+                 "--expected-head", head, "--expected-branch", f"refs/heads/{branch}" if branch else "",
+                 path, f"{os.path.basename(path)}-{head[:8]}"],
+                stderr=subprocess.PIPE, text=True, check=False,
+            )
             print(archived.stderr, end="", file=sys.stderr)
             if archived.returncode:
                 kept.append(f"kept {path} ({(archived.stderr.strip().splitlines() or ['archive-worktree failed'])[-1]})")
                 held.add(branch)
-    if options.kept_file and kept:
-        with open(options.kept_file, "w") as listing:
-            listing.write(f"# Worktrees the {datetime.now():%Y-%m-%d} cleanup kept\n\nFor each: commit the work (or tag "
-                          "it archive/<branch>-wip) or discard it, then run tools/prune-worktrees on it.\n\n"
-                          + "".join(f"- {line}\n" for line in kept))
-    elif options.kept_file:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(options.kept_file)
-    for branch in run("git", "for-each-ref", "--format=%(refname:short)", "refs/heads/").split():
+    if options.kept_file and not options.dry_run:
+        if kept:
+            with open(options.kept_file, "w") as listing:
+                listing.write(f"# Worktrees the {strftime('%Y-%m-%d')} cleanup kept\n\nFor each: commit the work (or tag "
+                              "it archive/<branch>-wip) or discard it, then run tools/prune-worktrees on it.\n\n"
+                              + "".join(f"- {line}\n" for line in kept))
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(options.kept_file)
+    for branch in run("git", "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/").split():
         if branch != "main" and branch not in held and branch not in open_heads:
             drop_branch(branch)
 
