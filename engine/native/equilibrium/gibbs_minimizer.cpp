@@ -430,7 +430,8 @@ bool GibbsMinimizer::initialize_warm(const OptimizerState& state, double cap, bo
     const auto refuse = [&](const char* cause) { if (scope_) scope_->probe("warm_ineligible", {}, 0, cause); return false; };
     if (compiled_.ideal) return refuse("ideal previous-result starts unsupported");
     if (!(cap > 0.0)) return refuse("explicit options file or nonpositive effective multiplier cap");
-    if (state.identity != compiled_.optimizer_identity() || state.basis != compiled_.B
+    if (!compiled_.model || state.model != compiled_.model->identity()
+        || state.identity != compiled_.optimizer_identity() || state.basis != compiled_.B
         || !declaration_difference(state.declaration, optimizer_declaration(compiled_.problem)).empty()) return refuse("layout changed");
     const auto n = chart_.size(), m = constraint_rows_.size();
     if (state.point.size() != n || state.lower.size() != n || state.upper.size() != n || state.lambda.size() != m)

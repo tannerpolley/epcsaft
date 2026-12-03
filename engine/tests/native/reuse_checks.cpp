@@ -113,6 +113,30 @@ void enthalpy_origin() {
         CHECK(result.coordinates == physical_only.coordinates);
     }
     CHECK(solve_equilibrium(model, problem, state).attempt == Attempt::Warm);
+    auto perturbed = equilibrium_support::synthetic_reactive_ternary();
+    for (double& s : perturbed.sigma_constant) s *= 1.1;
+    for (double& e : perturbed.dispersion_energy_over_k) e *= 0.9;
+    const HelmholtzModel perturbed_model(perturbed);
+    auto bubble = problem;
+    bubble.phases[1].kind = PhaseKind::Vapor;
+    bubble.phases[1].amount = AmountSpec::pinned(0.0);
+    bubble.pressure = FreeValue::variable(1.0e5);
+    auto target = bubble;
+    target.feed.values[0] += 0.05;
+    const auto bubble_seed = solve_equilibrium(model, bubble);
+    const auto foreign_bubble = solve_equilibrium(perturbed_model, bubble);
+    CHECK(bubble_seed.has_state() && bubble_seed.optimizer_state && foreign_bubble.has_state() && foreign_bubble.optimizer_state);
+    auto cleared = bubble_seed;
+    cleared.optimizer_state.reset();
+    auto spliced = bubble_seed;
+    spliced.optimizer_state = foreign_bubble.optimizer_state;
+    const auto work_local = solve_equilibrium(model, target, bubble_seed, {}, std::size_t{2000});
+    const auto work_cleared = solve_equilibrium(model, target, cleared, {}, std::size_t{2000});
+    const auto work_spliced = solve_equilibrium(model, target, spliced, {}, std::size_t{2000});
+    CHECK(work_local.has_state() && work_local.attempt == Attempt::Warm);
+    CHECK(work_cleared.has_state() && work_cleared.attempt != Attempt::Warm);
+    CHECK(work_spliced.has_state() && work_spliced.attempt == work_cleared.attempt
+          && work_spliced.coordinates == work_cleared.coordinates);
     problem.temperature.value += 1;
     const auto other = compile_problem(model, problem);
     CHECK(recording_support::refusal([&] { (void)solved_state_enthalpy_value(other, state); })
