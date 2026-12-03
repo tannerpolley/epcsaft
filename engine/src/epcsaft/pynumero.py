@@ -1,14 +1,27 @@
 """Opt-in derivative deferral for Engine equilibrium callbacks in PyNumero 6.10.1."""
 
+from importlib import import_module
+from importlib.util import find_spec
 import os
 from typing import Any
+from warnings import warn
 
 import numpy as np
 from pyomo.common.env import CtypesEnviron  # type: ignore[import-untyped]
+from pyomo.common.fileutils import find_library  # type: ignore[import-untyped]
 from pyomo.common.tempfiles import TempfileManager  # type: ignore[import-untyped]
 from pyomo.contrib.pynumero.asl import AmplInterface  # type: ignore[import-untyped]
 from pyomo.contrib.pynumero.interfaces.pyomo_nlp import PyomoNLP  # type: ignore[import-untyped]
 from pyomo.solvers.amplfunc_merge import amplfunc_merge  # type: ignore[import-untyped]
+
+if not AmplInterface.available():
+    if find_spec("idaes") is not None:
+        import_module("idaes")  # Add the IDAES bin directory to the library search paths.
+    # Pyomo 6.10.1 caches unsuccessful lookups for the lifetime of the process.
+    if AmplInterface.libname is None:
+        AmplInterface.libname = find_library("pynumero_ASL")
+    if not AmplInterface.available():
+        warn("PyNumero ASL library (libpynumero_ASL) is unavailable. Run `idaes get-extensions`.", RuntimeWarning)
 
 _EQUILIBRIUM_FUNCTIONS = {
     b"epcsaft_equilibrium_phase_component_amount",
