@@ -930,6 +930,19 @@ CompiledSystem refresh_problem(const HelmholtzModel& model, const EquilibriumPro
         : compile_with_basis(model, request, nullptr, &original->compiled);
 }
 
+CompiledSystem CompiledSystem::at_temperature(double temperature) const {
+    core::Scope scope("at_temperature");
+    if (!one_component_two_density_eligible(*this) || problem.loading)
+        throw std::invalid_argument(
+            "at_temperature requires one-component liquid-vapor saturation at fixed T and free P");
+    auto compiled = *this;
+    compiled.problem.temperature = FreeValue::fixed(temperature);
+    validate_intensive_seed(compiled.problem.temperature, "temperature");
+    compiled.original.reset();
+    inspect_generic_rank(compiled);
+    return compiled;
+}
+
 // The reduced trial space is internal: the public no-reaction compiler retains species balances.
 CompiledSystem compile_stability_trial(const HelmholtzModel& model, double T, double P,
     const PhaseSpec& phase, const std::vector<double>& w, const std::vector<double>& c,

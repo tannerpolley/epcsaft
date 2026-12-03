@@ -1065,12 +1065,8 @@ void check_pure_saturation() {
             recording_support::fields({recording_support::field("scale", scale), recording_support::field("error", error)}));
     };
     {
-        // Ascani et al. (2022), SI Table S1; matched Clapeyron 0.6.29 saturation at this T.
-        auto butanol = pure_saturation_checks::methanol();
-        butanol.segment_count = {2.751}; butanol.sigma_constant = {3.6139}; butanol.dispersion_energy_over_k = {259.59};
-        butanol.molar_mass_kg_per_mol = {0.0741216};
-        butanol.association_energy_over_k = {0, 2544.56, 2544.56, 0}; butanol.association_volume = {0, 0.00669, 0.00669, 0};
-        HelmholtzModel alcohol(butanol);
+        // Matched Clapeyron 0.6.29 saturation at this T.
+        HelmholtzModel alcohol(pure_saturation_checks::butanol_parameters());
         constexpr double t = 573.9371778776721;
         auto declaration = pure_saturation_checks::saturation(t);
         declaration.solver_options.values[policy::row] = policy::EQUILIBRIUM_ROW_RESIDUAL.value;
@@ -1088,12 +1084,8 @@ void check_pure_saturation() {
         }
     }
     {
-        // Esper et al. (2023) packet; matched Clapeyron 0.6.29, 256-bit saturation reference.
-        auto acid = pure_saturation_checks::methanol();
-        acid.segment_count = {5.73449}; acid.sigma_constant = {2.85689}; acid.dispersion_energy_over_k = {96.27318};
-        acid.molar_mass_kg_per_mol = {0.130099};
-        acid.association_energy_over_k = {0, 4687.23659, 4687.23659, 0}; acid.association_volume = {0, 0.53373, 0.53373, 0};
-        HelmholtzModel acid_model(acid);
+        // Matched Clapeyron 0.6.29, 256-bit saturation reference.
+        HelmholtzModel acid_model(pure_saturation_checks::acid_parameters());
         constexpr double t = 155.05124503036768;
         auto declaration = pure_saturation_checks::saturation(t);
         declaration.solver_options.values[policy::row] = policy::EQUILIBRIUM_ROW_RESIDUAL.value;

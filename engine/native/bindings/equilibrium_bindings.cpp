@@ -230,6 +230,7 @@ void register_equilibrium(nb::module_& module) {
         .def("solve_saturation", [](const CompiledSystem& system) {
             return equilibrium_domains(solve_saturation(system), system.model);
         }, nb::keep_alive<0, 1>())
+        .def("at_temperature", &CompiledSystem::at_temperature, nb::arg("temperature"), nb::keep_alive<0, 1>())
         .def("generic_point", &CompiledSystem::generic_point)
         .def("coordinate_labels", &CompiledSystem::coordinate_labels)
         .def("jacobian_difference", &CompiledSystem::jacobian_difference, nb::arg("point"), nb::arg("relative_step"),

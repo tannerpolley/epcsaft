@@ -507,6 +507,7 @@ struct CompiledSystem final {
     std::array<std::optional<double>, equilibrium_targets.size()> molar_targets;
     bool has_molar_targets() const;
     EquilibriumProblem declaration() const;
+    EPC_API CompiledSystem at_temperature(double temperature) const;
     std::vector<double> n_feed;
     std::vector<double> feed_composition;
     std::vector<double> balance;
