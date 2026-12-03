@@ -258,7 +258,7 @@ contributions_checks = executable(
 )
 test('contributions', contributions_checks)
 
-# Every native test program links the shared library and is built only on request.
+# Public native checks exercise the same library as the extension.
 check_kwargs = {
   'cpp_args': native_warnings,
   'gnu_symbol_visibility': 'inlineshidden',
@@ -267,6 +267,15 @@ check_kwargs = {
   # CppAD's own temp_file stays hidden in the library; debug builds call it out of line.
   'objects': epcsaft_native.extract_objects(cppad_temp_file),
   'build_rpath': native_rpath,
+  'install': false,
+  'build_by_default': false,
+}
+
+private_check_kwargs = {
+  'cpp_args': native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
+  'dependencies': native_deps + quadmath_dep,
+  'include_directories': native_inc,
+  'link_with': epcsaft_private,
   'install': false,
   'build_by_default': false,
 }
@@ -284,8 +293,7 @@ properties_checks = executable(
         'tests/native/properties_temperature_law_checks.cpp',
         'tests/native/properties_pathway_weight_checks.cpp',
         'tests/native/properties_cation_mixing_checks.cpp'),
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
 # One test per case, named properties/<case> from the case table, as for equilibrium below.
 properties_cases = import('fs').read('tests/native/properties_checks.cpp').split('{{"native.properties.')
@@ -312,20 +320,31 @@ equilibrium_checks = executable(
         'tests/native/equilibrium_caloric_specification_checks.cpp',
         'tests/native/equilibrium_critical_envelope_checks.cpp',
         'tests/native/equilibrium_reactive_caloric_checks.cpp'),
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + quadmath_dep,
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
+)
+# Two composite cases share compiled fixtures between the private-linked suites.
+equilibrium_fixture_sources = files('tests/native/equilibrium_s6_e2_checks.cpp',
+                                    'tests/native/equilibrium_reactive_caloric_checks.cpp')
+equilibrium_private_checks = executable(
+  'equilibrium_private_checks',
+  files('tests/native/equilibrium_private_checks.cpp', 'tests/native/equilibrium_phase_point_checks.cpp',
+        'tests/native/equilibrium_phase_point_caloric_checks.cpp'),
+  objects: equilibrium_checks.extract_objects(equilibrium_fixture_sources),
+  kwargs: private_check_kwargs,
 )
 # One test per case, named equilibrium/<execution_policy>/<case> from the case table,
 # so the slow group runs in parallel and check-affected.sh can honor the policy.
-equilibrium_cases = import('fs').read('tests/native/equilibrium_checks.cpp').split('{{"native.equilibrium.')
-foreach index : range(1, equilibrium_cases.length())
-  fields = equilibrium_cases[index].split('"')
-  assert(fields[4] in ['Automatic_fast', 'Explicit', 'Release', 'Application'], 'bad execution_policy for ' + fields[0])
-  if not linux and (fields[0].startswith('reactive-caloric-E-') or fields[0].startswith('reactive-caloric-I-') or fields[0] == 'reactive-caloric-U' or fields[0].startswith('reactive-caloric-F6-'))
-    continue
-  endif
-  test('equilibrium/' + fields[4] + '/' + fields[0], equilibrium_checks,
-    args: ['native.equilibrium.' + fields[0]], timeout: 600)
+foreach suite : [[equilibrium_checks, 'equilibrium_checks'], [equilibrium_private_checks, 'equilibrium_private_checks']]
+  equilibrium_cases = import('fs').read('tests/native/' + suite[1] + '.cpp').split('{{"native.equilibrium.')
+  foreach index : range(1, equilibrium_cases.length())
+    fields = equilibrium_cases[index].split('"')
+    assert(fields[4] in ['Automatic_fast', 'Explicit', 'Release', 'Application'], 'bad execution_policy for ' + fields[0])
+    if not linux and (fields[0].startswith('reactive-caloric-E-') or fields[0].startswith('reactive-caloric-I-') or fields[0] == 'reactive-caloric-U' or fields[0].startswith('reactive-caloric-F6-'))
+      continue
+    endif
+    test('equilibrium/' + fields[4] + '/' + fields[0], suite[0],
+      args: ['native.equilibrium.' + fields[0]], timeout: 600)
+  endforeach
 endforeach
 
 equilibrium_source_iterate_checks = executable(
@@ -335,9 +354,7 @@ equilibrium_source_iterate_checks = executable(
   export_dynamic: linux,
   kwargs: check_kwargs,
 )
-foreach case : ['polish-row-defect', 'saturation-row-defect']
-  test('equilibrium/Automatic_fast/' + case, equilibrium_source_iterate_checks, args: [case])
-endforeach
+test('equilibrium/Automatic_fast/polish-row-defect', equilibrium_source_iterate_checks, args: ['polish-row-defect'])
 if linux
   # Ipopt is hidden in the shared library (#348); --wrap redirects the private archive's calls to it.
   equilibrium_ipopt_fault_checks = executable(
@@ -347,12 +364,13 @@ if linux
     dependencies: native_deps + quadmath_dep,
     include_directories: native_inc,
     link_args: ['-Wl,--wrap=IpoptApplicationFactory',
+      '-Wl,--wrap=_ZNK7epcsaft11equilibrium14CompiledSystem11evaluate_atERKNS0_16PhasePointValuesIdEESt8optionalImE',
       '-Wl,--wrap=_ZNK5Ipopt4TNLP16get_curr_iterateEPKNS_9IpoptDataEPNS_25IpoptCalculatedQuantitiesEbiPdS6_S6_iS6_S6_'],
     link_with: epcsaft_private,
     install: false,
     build_by_default: false,
   )
-  foreach case : ['mdea-bubble-source-iterate', 'mdea-bubble-speciated-iterate', 'mdea-bubble-seeded-iterate',
+  foreach case : ['saturation-row-defect', 'mdea-bubble-source-iterate', 'mdea-bubble-speciated-iterate', 'mdea-bubble-seeded-iterate',
                   'discovery-option-defect']
     test('equilibrium/Automatic_fast/' + case, equilibrium_ipopt_fault_checks, args: [case])
   endforeach
@@ -370,8 +388,7 @@ test('surface_example', surface_example)
 boundary_checks = executable(
   'boundary_checks',
   'tests/native/boundary_checks.cpp',
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
 test('boundary', boundary_checks, timeout: 600)
 
@@ -385,8 +402,7 @@ regression_checks = executable(
         'tests/native/regression_measurement_checks.cpp',
         'tests/native/regression_stability_checks.cpp',
         'tests/native/regression_capped_addition_checks.cpp'),
-  dependencies: [ipopt_headers_dep, eigen_dep, ceres_dep, cppad_headers_dep] + quadmath_dep,
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
 # R1 falsifiers and the #86 density actions in the fast gate; the fitter's cases by explicit selector.
 test('regression', regression_checks, args: ['R1'])
@@ -413,7 +429,8 @@ regression_association_site_checks = executable(
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
 
 # Native tests that exercise hidden implementation symbols.
-foreach native_check : ['association_refinement', 'stability_trial', 'saturation_at_temperature']
+foreach native_check : ['association_refinement', 'stability_trial', 'saturation_at_temperature',
+                        'reuse', 'minimax', 'regression_reuse']
   executable_test = executable(
     native_check + '_checks',
     'tests/native/' + native_check + '_checks.cpp',
@@ -423,10 +440,17 @@ foreach native_check : ['association_refinement', 'stability_trial', 'saturation
     link_with: epcsaft_private,
     build_by_default: false,
   )
-  if native_check == 'association_refinement'
+  if native_check == 'minimax'
+    test('regression/Automatic_fast/r2-d7-minimax-analytic', executable_test)
+  elif native_check == 'regression_reuse'
+    test('regression/Automatic_fast/retained-observation-origins', executable_test)
+  elif native_check == 'reuse'
+    test('properties/Automatic_fast/retained-state-origins', executable_test)
+  elif native_check == 'association_refinement'
     test('properties/association-refinement', executable_test)
   elif native_check == 'stability_trial'
-    foreach name : ['recovery-support', 'relaxed-split-point']
+    foreach name : ['recovery-support', 'relaxed-split-point', 'pure-association-publication',
+                    'candidate-publication', 'solve-error-curvature', 'mea-below-bubble-hold']
       test('equilibrium/Automatic_fast/' + name, executable_test, args: [name])
     endforeach
   else
@@ -451,8 +475,7 @@ endforeach
 specification_checks = executable(
   'specification_checks',
   'tests/native/specification_checks.cpp',
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
-  kwargs: check_kwargs,
+  kwargs: private_check_kwargs,
 )
 test('specification', specification_checks)
 

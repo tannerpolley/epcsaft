@@ -5,7 +5,6 @@
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "surface/parameter_builder.hpp"
 #include "recording_support.hpp"
-#include "one_component_two_density_inputs.hpp"
 
 #include <algorithm>
 #include <dlfcn.h>
@@ -14,34 +13,14 @@
 #include <string_view>
 
 namespace {
-enum class Defect { None, PolishRow, SaturationRow };
-Defect defect = Defect::None;
 bool injected = false;
 constexpr auto polish_error = "injected temperature outside reaction correlation";
-constexpr auto saturation_error = "injected saturation full-row logic error";
-}
-
-namespace epcsaft::equilibrium {
-EPC_API PointEvaluation CompiledSystem::evaluate_at(const PhasePoint& point, std::optional<std::size_t> chemical_phase) const {
-    if (!injected) if (const auto* trace = core::current_trace(); trace && trace->current) {
-        const auto span = *trace->current;
-        if (defect == Defect::SaturationRow && std::string_view(trace->spans[span].name) == "solve_saturation") {
-            injected = true;
-            throw std::logic_error(saturation_error);
-        }
-    }
-    using Evaluate = PointEvaluation (*)(const CompiledSystem*, const PhasePoint&, std::optional<std::size_t>);
-    static const auto real = reinterpret_cast<Evaluate>(dlsym(RTLD_NEXT,
-        "_ZNK7epcsaft11equilibrium14CompiledSystem11evaluate_atERKNS0_16PhasePointValuesIdEESt8optionalImE"));
-    if (!real) throw std::runtime_error("could not resolve CompiledSystem::evaluate_at");
-    return real(this, point, chemical_phase);
-}
 }
 
 namespace epcsaft {
 EPC_API HelmholtzDerivatives HelmholtzModel::evaluate(double temperature, double volume,
     const std::vector<double>& amounts, DerivativeOrder order, bool normalize, bool site_branch, bool rank_only) const {
-    if (defect == Defect::PolishRow && !injected) if (const auto* trace = core::current_trace(); trace && trace->current) {
+    if (!injected) if (const auto* trace = core::current_trace(); trace && trace->current) {
         const auto& prepare = trace->spans[*trace->current];
         // A direction is emitted immediately before the first trial's preparation.
         if (std::string_view(prepare.name) == "equilibrium_prepare" && prepare.parent
@@ -63,8 +42,7 @@ EPC_API HelmholtzDerivatives HelmholtzModel::evaluate(double temperature, double
 
 namespace {
 template <typename Error, typename Solve>
-void check_defect(Defect site, const char* message, Solve solve) {
-    defect = site;
+void check_defect(const char* message, Solve solve) {
     injected = false;
     epcsaft::core::Capture capture(true);
     try {
@@ -86,15 +64,7 @@ void check_polish_row() {
     bubble.temperature = FreeValue::fixed(333.15);
     bubble.feed.values = {1.368, 8.615384615384617, 0, 0, 0, 0, 1, 0};
     const auto compiled = compile_problem(model, bubble);
-    check_defect<std::invalid_argument>(Defect::PolishRow, polish_error, [&] { return solve_compiled(compiled); });
-}
-
-void check_saturation_row() {
-    using namespace epcsaft;
-    using namespace epcsaft::equilibrium;
-    const HelmholtzModel model(pure_saturation_checks::acetone());
-    const auto compiled = compile_problem(model, pure_saturation_checks::saturation(300));
-    check_defect<std::logic_error>(Defect::SaturationRow, saturation_error, [&] { return solve_saturation(compiled); });
+    check_defect<std::invalid_argument>(polish_error, [&] { return solve_compiled(compiled); });
 }
 }
 #endif
@@ -103,7 +73,6 @@ int main(int argc, char** argv) {
 #if defined(__linux__)
     return recording_support::run(argc, argv, {
         {{"native.equilibrium.polish-row-defect", "polish-row-defect"}, check_polish_row},
-        {{"native.equilibrium.saturation-row-defect", "saturation-row-defect"}, check_saturation_row},
     });
 #else
     (void)argc;

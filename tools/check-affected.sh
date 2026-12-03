@@ -88,6 +88,7 @@ check_tools() {
     for script in $(grep -ls '^#!/usr/bin/env bash' tools/* engine/tools/*); do bash -n "$script"; done
     if grep -q '^tools/project-map\.py' <<<"$paths"; then python3 tools/project-map.py --self-test; fi
     [[ "$tools_changed" == true ]] || return 0
+    timed reuse-self-test .venv/bin/python tools/check-engine-architecture.py --build-dir "$(<build/environment-wheel/meson-build-dir)" --reuse-self-test
     for test in tools/tests/*; do
         [[ -d analyses || "$test" != tools/tests/test-analysis-checks.py ]] || continue
         if [[ "$test" == *.sh ]]; then timed "$test" bash "$test"; else timed "$test" .venv/bin/python "$test"; fi

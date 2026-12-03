@@ -309,3 +309,11 @@ inline epcsaft::ThermochemistryRecord species_record(double cp_a, double cp_b) {
 }  // namespace e2
 
 }  // namespace equilibrium_checks
+
+namespace equilibrium_checks {
+inline void tpd_compare(const std::string& id, double value, double reference, double tolerance,
+                 const std::string& inputs = {}, const char* unit = "1") {
+    recording_support::compare(id, "difference", unit, value, reference, recording_support::Rule::Absolute, tolerance,
+        0.0, "native-thermodynamic-identity", inputs);
+}
+}

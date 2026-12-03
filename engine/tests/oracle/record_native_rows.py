@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 CASES = (
     ("properties_checks", "P3", ("p3-form-value/", "p3-total/", "p3-endpoint/")),
     ("properties_checks", "P4", ("direct/action/", "pressure/action/")),
-    ("equilibrium_checks", "S2", ("reference-temperature/ionic/", "reference-calorics/ionic/")),
+    ("equilibrium_private_checks", "S2", ("reference-temperature/ionic/", "reference-calorics/ionic/")),
     ("equilibrium_checks", "E5-1", tuple(f"e5-1/neutral-ternary/phase[{phase}].{name}["
                                          for phase in (0, 1) for name in ("amount", "log_activity"))),
     ("equilibrium_checks", "E5-3", ("e5-3/isomerisation/A",)),

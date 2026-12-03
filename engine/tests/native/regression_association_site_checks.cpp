@@ -367,19 +367,11 @@ void boundary_refusals() {
         CHECK(foreign.status == ObservationStatus::CentralSolveUnavailable && !foreign.value);
         const auto fixed_point = [&](const HelmholtzModel& producer) {
             Prediction snapshot;
-            // The rank probe can already refuse these stress models. Supply the one-phase chart
-            // geometry so the test can isolate projection and action at the declared sample.
-            const auto& layout = *foreign.compiled;
-            auto& compiled = snapshot.compiled.emplace();
+            // The rank probe can already refuse these stress models. Reuse the one-phase chart
+            // compiled for the same problem so the test isolates projection and action at the sample.
+            auto& compiled = snapshot.compiled.emplace(*foreign.compiled);
             compiled.model = &producer;
-            compiled.eos_identity = producer.identity();
-            compiled.problem = layout.problem;
-            compiled.n_feed = layout.n_feed;
-            compiled.feed_total = layout.feed_total;
-            compiled.charge_row = layout.charge_row;
-            compiled.shape = layout.shape;
-            compiled.primal_size = layout.primal_size;
-            compiled.rank = layout.rank;
+            compiled.original.reset();
             core::Scope scope("association_refusal_fixture");
             auto state = structural_result(compiled, scope);
             state.success = true;
@@ -394,7 +386,7 @@ void boundary_refusals() {
             state.coordinates[*compiled.shape[0].amount] = 1.0;
             state.coordinates[compiled.shape[0].volume] = std::log(state.packing_fractions[0]);
             snapshot.solved = std::move(state);
-            snapshot.solved_request = std::make_shared<const EquilibriumProblem>(problem);
+            snapshot.solved_request = compiled.source_request();
             return snapshot;
         };
         auto stressed_point = fixed_point(model);

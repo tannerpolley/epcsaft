@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import ctypes as C
 import ctypes.util
 import json
@@ -53,6 +54,7 @@ class UnsavedFile(C.Structure):
 
 P = C.c_void_p
 Visit = C.CFUNCTYPE(C.c_uint, Cursor, Cursor, P)
+FieldVisit = C.CFUNCTYPE(C.c_uint, Cursor, P)
 
 
 class Clang:
@@ -81,6 +83,13 @@ class Clang:
             ("getCursorSpelling", String, [Cursor]),
             ("getCursorType", Type, [Cursor]),
             ("getCursorResultType", Type, [Cursor]),
+            ("getCanonicalCursor", Cursor, [Cursor]),
+            ("Cursor_getMangling", String, [Cursor]),
+            ("getCursorUSR", String, [Cursor]),
+            ("CXXConstructor_isCopyConstructor", C.c_uint, [Cursor]),
+            ("CXXConstructor_isMoveConstructor", C.c_uint, [Cursor]),
+            ("CXXField_isMutable", C.c_uint, [Cursor]),
+            ("Type_visitFields", C.c_uint, [Type, FieldVisit, P]),
             ("getCanonicalType", Type, [Type]),
             ("getTypeSpelling", String, [Type]),
             ("getTypeDeclaration", Cursor, [Type]),
@@ -125,6 +134,20 @@ class Clang:
 
     def spelling(self, cursor):
         return self.string(self.getCursorSpelling(cursor))
+
+    def usr(self, cursor):
+        return self.string(self.getCursorUSR(self.getCanonicalCursor(cursor)))
+
+    def fields(self, ty):
+        fields = []
+
+        @FieldVisit
+        def collect(field, data):
+            fields.append(field)
+            return 1
+
+        self.Type_visitFields(ty, collect, None)
+        return fields
 
     def location(self, cursor):
         location = self.getCursorLocation(cursor)
@@ -190,6 +213,7 @@ RESULTS = frozenset(
         "PointEvaluationValues",
         "Prediction",
         "PredictionGradient",
+        "PressureRootSlot",
         "PreparedSuppliedPoints",
         "PreparedSuppliedTrials",
         "PureIsothermalValues",
@@ -206,7 +230,7 @@ RESULTS = frozenset(
         "StabilityReport",
         "StabilityTrial",
         "StandardTerm",
-        "State",
+        "epcsaft::State",
     ]
 )
 
@@ -221,8 +245,9 @@ OWNERS = frozenset(
         "HelmholtzEvaluation",
         "HelmholtzModel",
         "HelmholtzTape",
-        "ObservationEvaluator::Impl",
+        "epcsaft::regression::ObservationEvaluator::Impl",
         "Prepared",
+        "PressureRootSlot",
         "PropertyContext",
         "ReferenceCache",
         "ReferenceTaylorBatch",
@@ -235,7 +260,7 @@ OWNERS = frozenset(
 
 
 def record_named(name, names):
-    return name.rsplit("::", 1)[-1] in names or any(name.endswith("::" + n) for n in names if "::" in n)
+    return name in names or name.rsplit("::", 1)[-1] in names
 
 
 @dataclass(frozen=True)
@@ -243,20 +268,35 @@ class Operand:
     name: str
     type: str
     records: frozenset[str]
+    mutable: bool
 
 
 class Inventory:
-    def __init__(self, clang, native):
+    def __init__(self, clang, native, exports=None):
+        self.exports = exports
         self.clang = clang
         self.native = str(native) + "/"
         self.directory = native.parent
         self.locations = {}
         self.record_operands = defaultdict(set)
-        self.storage = set()
-        self.parameters = set()
+        self.storage = {}
+        self.parameters = {}
         self.uses = set()
-        self.callbacks = set()
-        self.defaults = set()
+        self.expressions = set()
+        self.occurrences = Counter()
+        self.aliases = {}
+
+    def normalized(self, spelling):
+        return re.sub(r"\((lambda|unnamed \w+|anonymous \w+) at [^)]*\)", r"(\1)", spelling).replace(self.native, "")
+
+    def occurrence(self, cursor, item):
+        # An expansion can evaluate one argument twice at the very same offset.
+        # Reset the ordinal each TU so re-reading an inline body counts it once.
+        offset = C.c_uint()
+        self.clang.getExpansionLocation(self.clang.getCursorLocation(cursor), None, None, None, C.byref(offset))
+        key = item, offset.value
+        self.occurrences[key] += 1
+        return item, offset.value, self.occurrences[key]
 
     def location(self, cursor):
         path, line = self.clang.location(cursor)
@@ -271,12 +311,12 @@ class Inventory:
         clang = self.clang
         parts = []
         while not clang.Cursor_isNull(cursor) and clang.kind(cursor) != "TranslationUnit":
-            name = clang.spelling(cursor).replace(self.native, "")  # lambda spellings embed the absolute source path
+            name = self.normalized(clang.spelling(cursor))
             if not name:
                 name = "(" + self.location(cursor)[0] + ")"
             if clang.kind(cursor) in FUNCTION:
                 signature = clang.string(clang.getTypeSpelling(clang.getCanonicalType(clang.getCursorType(cursor))))
-                name += " [" + signature + "]"
+                name += " [" + self.normalized(signature) + "]"
             parts.append(name)
             cursor = clang.getCursorSemanticParent(cursor)
         return "::".join(reversed(parts))
@@ -295,6 +335,8 @@ class Inventory:
         seen.add(key)
         records = set()
         decl = clang.getTypeDeclaration(ty)
+        if clang.spelling(decl) == "class_" and clang.spelling(clang.getCursorSemanticParent(decl)) == "nanobind":
+            return set()
         if clang.kind(decl) in RECORD and self.location(decl)[0]:
             template = clang.getSpecializedCursorTemplate(decl)
             records.add(self.identity(decl if clang.Cursor_isNull(template) else template))
@@ -308,7 +350,10 @@ class Inventory:
         clang = self.clang
         ty = clang.getCursorType(cursor)
         records = self.record_types(ty)
-        if clang.kind(cursor) == "ParmDecl":
+        base = clang.getCanonicalType(ty)
+        while base.kind in {101, 103, 104}:
+            base = clang.getPointeeType(base)
+        if clang.kind(cursor) == "ParmDecl" and base.kind in {1, 26}:  # unexposed or dependent
             # Dependent argument types expose their declaration through
             # TemplateRef even when getTypeDeclaration cannot resolve it.
             for child in clang.children(cursor):
@@ -318,8 +363,9 @@ class Inventory:
                         records.add(self.identity(declaration))
         return Operand(
             clang.spelling(cursor),
-            clang.string(clang.getTypeSpelling(clang.getCanonicalType(ty))),
+            self.normalized(clang.string(clang.getTypeSpelling(clang.getCanonicalType(ty)))),
             frozenset(records),
+            bool(clang.CXXField_isMutable(cursor)),
         )
 
     def is_static(self, cursor):
@@ -348,51 +394,79 @@ class Inventory:
                 return self.identity(clang.getCursorReferenced(children[0]))
         return inherited
 
-    def raw_capture(self, children):
+    def immutable_element(self, ty, seen):
         clang = self.clang
-        for child in children:
-            if clang.kind(child) == "CompoundStmt":
-                pending = [child]
-                while pending:
-                    expression = pending.pop()
-                    if clang.kind(expression) == "CXXThisExpr":
-                        return True
-                    pending.extend(clang.children(expression))
-                return False
-            if clang.kind(child) == "CXXThisExpr":
-                return True
-            if clang.kind(child) in {"DeclRefExpr", "VariableRef"}:
-                captured = clang.getCursorReferenced(child)
-                if clang.getPointeeType(clang.getCursorType(captured)).kind:
-                    return True
-        return False
+        ty = clang.getCanonicalType(ty)
+        element = clang.getArrayElementType(ty)
+        if element.kind:
+            return self.immutable_element(element, seen)
+        if ty.kind in {101, 103, 104}:  # pointer and references
+            return bool(clang.isConstQualifiedType(clang.getPointeeType(ty)))
+        if ty.kind != 105:  # CXType_Record
+            return 3 <= ty.kind <= 23 or ty.kind == 106  # arithmetic or enum
+        key = tuple(ty.data)
+        if key in seen:
+            return True
+        seen.add(key)
+        decl = clang.getTypeDeclaration(ty)
+        return all(
+            not clang.CXXField_isMutable(field) and self.immutable_element(clang.getCursorType(field), seen)
+            for field in clang.fields(ty) or clang.children(decl)
+            if clang.kind(field) == "FieldDecl"
+        ) and all(
+            self.immutable_element(clang.getCursorType(base), seen)
+            for base in clang.children(decl)
+            if clang.kind(base) == "C++ base class specifier"
+        )
+
+    def descendants(self, cursor):
+        yield cursor
+        for child in self.clang.children(cursor):
+            yield from self.descendants(child)
+
+    def source_fields(self, expression):
+        clang = self.clang
+        kind = clang.kind(expression)
+        if kind == "MemberRefExpr":
+            field = clang.getCursorReferenced(expression)
+            if clang.kind(field) == "FieldDecl" and self.location(field)[0]:
+                yield self.identity(clang.getCursorSemanticParent(field)), self.operand(field)
+            elif clang.kind(field) == "CXXMethod" and clang.spelling(field) in {"value", "get"}:
+                for child in clang.children(expression):
+                    yield from self.source_fields(child)
+        elif kind == "DeclRefExpr":
+            yield from self.aliases.get(clang.usr(clang.getCursorReferenced(expression)), ())
+        elif kind in {"VarDecl", "UnexposedExpr", "ParenExpr", "UnaryOperator"} or (
+            kind == "CallExpr" and (clang.spelling(expression) in {"get", "value", "operator*", "operator->"}
+                or clang.CXXConstructor_isCopyConstructor(clang.getCursorReferenced(expression))
+                or clang.CXXConstructor_isMoveConstructor(clang.getCursorReferenced(expression)))
+        ):
+            for child in clang.children(expression):
+                yield from self.source_fields(child)
 
     def retained_default(self, condition, alternatives):
         clang = self.clang
 
-        def descendants(cursor):
-            yield cursor
-            for child in clang.children(cursor):
-                yield from descendants(child)
-
-        def numeric_literal(cursor):
+        def literal(cursor):
             while clang.kind(cursor) in {"UnexposedExpr", "ParenExpr", "UnaryOperator"}:
                 children = clang.children(cursor)
                 if len(children) != 1:
                     return False
                 cursor = children[0]
-            return clang.kind(cursor) in {"FloatingLiteral", "IntegerLiteral"}
+            return clang.kind(cursor).endswith(("Literal", "LiteralExpr"))
 
-        if not any(numeric_literal(alt) for alt in alternatives):
+        if all(literal(alt) for alt in alternatives):
             return None
-        for node in descendants(condition):
+        for node in self.descendants(condition):
             if clang.kind(node) != "MemberRefExpr":
                 continue
             ref = clang.getCursorReferenced(node)
             if not self.location(ref)[0] or clang.kind(ref) != "FieldDecl":
                 continue
             owner = self.identity(clang.getCursorSemanticParent(ref))
-            if record_named(owner, RESULTS | OWNERS) and any(record_named(name, RESULTS) for name in self.operand(ref).records):
+            if record_named(owner, RESULTS | OWNERS) and any(
+                record_named(name, RESULTS) for name in self.operand(ref).records
+            ):
                 return self.identity(ref)
         return None
 
@@ -406,27 +480,54 @@ class Inventory:
             record = self.identity(cursor)
         if kind in FUNCTION:
             function = self.identity(cursor)
+            if self.exports is not None:
+                self.exports.observe(self, cursor, function, file)
             call = target = ""
             parameters = [child for child in clang.children(cursor) if clang.kind(child) == "ParmDecl"]
-            for position, child in enumerate(parameters, 1):
+            operands = [self.operand(child) for child in parameters]
+            records = [name.rsplit("::", 1)[-1] for op in operands for name in op.records]
+            single_system = records.count("CompiledSystem") == 1 and not {
+                "EquilibriumProblem",
+                "Observation",
+                "FitRequest",
+                "HelmholtzModel",
+            }.intersection(records)
+            for position, (child, operand) in enumerate(zip(parameters, operands), 1):
                 arg_file, arg_line = self.location(child)
-                self.parameters.add((function, position, self.operand(child), arg_file, arg_line))
+                omit = single_system and bool(re.fullmatch(r"const (?:\w+::)*CompiledSystem &", operand.type))
+                self.parameters.setdefault(
+                    (clang.usr(cursor), position), (function, position, operand, arg_file, arg_line, omit)
+                )
         if kind in {"FieldDecl", "C++ base class specifier"} or (kind == "VarDecl" and self.is_static(cursor)):
             operand = self.operand(cursor)
             if kind == "VarDecl":
-                if not clang.isConstQualifiedType(clang.getCursorType(cursor)):
-                    self.storage.add(
+                ty = clang.getCanonicalType(clang.getCursorType(cursor))
+                if not (clang.isConstQualifiedType(ty) and self.immutable_element(ty, set())):
+                    self.storage.setdefault(
+                        clang.usr(cursor),
                         (
                             "static",
                             self.identity(clang.getCursorSemanticParent(cursor)),
                             operand,
                             file,
                             line,
-                        )
+                        ),
                     )
             else:
                 self.record_operands[record].update(operand.records)
-                self.storage.add(("member", record, operand, file, line))
+                self.storage.setdefault(
+                    clang.usr(cursor) or (record, operand, file, line), ("member", record, operand, file, line)
+                )
+        elif kind == "VarDecl" and function:
+            records = self.record_types(clang.getCursorType(cursor))
+            if records:
+                fields = {
+                    (owner, operand)
+                    for owner, operand in self.source_fields(cursor)
+                    if records.intersection(operand.records)
+                }
+                if fields:
+                    self.aliases[clang.usr(cursor)] = fields
         if kind == "CallExpr" and function:
             called = clang.getCursorReferenced(cursor)
             if self.location(called)[0]:
@@ -437,45 +538,71 @@ class Inventory:
                 operand = self.operand(ref)
                 if operand.records:
                     source = self.identity(clang.getCursorSemanticParent(ref))
-                    self.uses.add((function, source, operand, call, file, line))
+                    self.uses.add(self.occurrence(cursor, (function, source, operand, call, file, line)))
+        if kind == "DeclRefExpr" and function and call:
+            for source, operand in self.aliases.get(clang.usr(clang.getCursorReferenced(cursor)), ()):
+                self.uses.add(self.occurrence(cursor, (function, source, operand, call, file, line)))
         target = self.callable_target(cursor, target)
         children = clang.children(cursor)
         if kind == "ConditionalOperator" and function and len(children) == 3:
             field = self.retained_default(children[0], children[1:])
             if field:
-                self.defaults.add(Site("default", function, f"{field} selects a numeric fallback", file, line))
+                self.expressions.add(
+                    self.occurrence(cursor, Site("default", function, f"{field} selects an alternative", file, line))
+                )
         if kind == "LambdaExpr" and function and target:
-            if self.raw_capture(children):
-                self.callbacks.add(Site("callback", function, target, file, line))
+            if any(
+                clang.getCanonicalType(clang.getCursorType(field)).kind in {101, 103, 104}
+                for field in clang.fields(clang.getCursorType(cursor))
+            ):
+                self.expressions.add(self.occurrence(cursor, Site("callback", function, target, file, line)))
             target = ""
         for child in children:
             self.visit(child, function, call, target, record)
 
     def sites(self):
-        retained = {name for _, _, op, _, _ in self.storage for name in op.records if record_named(name, RESULTS)}
-        owners = {name for name in self.record_operands if record_named(name, OWNERS)}
-        owners.update(name for form, _, operand, _, _ in self.storage if form == "static" for name in operand.records)
-        pending = list(owners)
-        while pending:
-            for record in self.record_operands.get(pending.pop(), ()):
-                if record not in owners and record not in retained:
-                    owners.add(record)
-                    pending.append(record)
+        storage = self.storage.values()
+        retained = {name for _, _, op, _, _ in storage for name in op.records if record_named(name, RESULTS)}
+        roots = {name for name in self.record_operands if record_named(name, OWNERS) or record_named(name, {"Trace"})}
+        roots.update(name for form, _, operand, _, _ in storage if form == "static" for name in operand.records)
+        declarations = {"FixedParameters", "Observation", "EquilibriumProblem", "FitRequest"}
+
+        def reachable(filter_declarations):
+            pending = list(roots)
+            reached = set()
+            while pending:
+                owner = pending.pop()
+                if owner in reached or (filter_declarations and record_named(owner, declarations)):
+                    continue
+                reached.add(owner)
+                pending.extend(self.record_operands.get(owner, set()) - retained)
+            return reached
+
+        owners = reachable(False)
+        unfiltered = reachable(True)
 
         def is_retained(operand):
             return any(record_named(name, RESULTS) for name in operand.records)
 
-        sites = self.callbacks | self.defaults
-        for form, owner, operand, file, line in self.storage:
+        sites = [site for site, _, _ in self.expressions]
+        for form, owner, operand, file, line in storage:
             callable_member = operand.type.startswith("std::function<")
-            if form == "static" or owner in owners or callable_member:
-                sites.add(Site(form, owner, f"{operand.name}: {operand.type}", file, line))
+            if (
+                form == "static"
+                or owner in unfiltered
+                or callable_member
+                or owner in owners
+                and (operand.mutable or any(record_named(name, RESULTS | OWNERS) for name in operand.records))
+            ):
+                sites.append(Site(form, owner, f"{operand.name}: {operand.type}", file, line))
 
         readers = set()
-        for owner, position, operand, file, line in self.parameters:
+        for owner, position, operand, file, line, omit in self.parameters.values():
             if is_retained(operand):
                 readers.add(owner)
-                sites.add(
+                if omit:
+                    continue
+                sites.append(
                     Site(
                         "reader",
                         owner,
@@ -484,9 +611,9 @@ class Inventory:
                         line,
                     )
                 )
-        for reader, owner, operand, call, file, line in self.uses:
+        for (reader, owner, operand, call, file, line), _, _ in self.uses:
             if call in readers and is_retained(operand) and (owner in owners or record_named(owner, RESULTS)):
-                sites.add(
+                sites.append(
                     Site(
                         "forward",
                         reader,
@@ -495,10 +622,7 @@ class Inventory:
                         line,
                     )
                 )
-        by_key = {}
-        for site in sorted(sites):
-            by_key.setdefault(site.key, site)
-        return list(by_key.values())
+        return sorted(sites)
 
 
 def production_commands(root, build):
@@ -538,18 +662,22 @@ def production_commands(root, build):
     return sorted(set(commands))
 
 
-def scan(root, commands, overlays=None):
+def scan(root, commands, overlays=None, exports=None):
     clang = Clang()
     resource = subprocess.check_output(["clang++-18", "-print-resource-dir"], text=True).strip()
-    inventory = Inventory(clang, root / "engine/native")
+    inventory = Inventory(clang, root / "engine/native", exports)
     unsaved = (UnsavedFile * len(overlays or {}))(
         *(UnsavedFile(str(path).encode(), contents, len(contents)) for path, contents in (overlays or {}).items())
     )
     index = clang.createIndex(0, 0)
     try:
         for directory, source, args in commands:
+            if exports is not None:
+                exports.command = directory, source, args
             inventory.directory = directory
             inventory.locations.clear()
+            inventory.occurrences.clear()
+            inventory.aliases.clear()
             arguments = [
                 f"-working-directory={directory}",
                 f"-resource-dir={resource}",
@@ -576,13 +704,24 @@ def scan(root, commands, overlays=None):
     return inventory.sites()
 
 
-def inspect(root: Path, build: Path, revision: str | None = None) -> tuple[int, list[Site]]:
+def inspect(root: Path, build: Path, revision: str | None = None, exports=None) -> tuple[int, list[Site]]:
     commands = production_commands(root, build)
     overlays = {}
     if revision:
         revision = subprocess.check_output(["git", "rev-parse", "--verify", revision], cwd=root, text=True).strip()
         changed = subprocess.check_output(
-            ["git", "diff", "--name-status", "--no-renames", "-z", revision, "--", "engine/native", "engine/meson.build"], cwd=root
+            [
+                "git",
+                "diff",
+                "--name-status",
+                "--no-renames",
+                "-z",
+                revision,
+                "--",
+                "engine/native",
+                "engine/meson.build",
+            ],
+            cwd=root,
         )
         fields = iter(changed.decode().split("\0"))
         for status, path in zip(fields, fields):
@@ -590,7 +729,7 @@ def inspect(root: Path, build: Path, revision: str | None = None) -> tuple[int, 
                 raise RuntimeError("the requested revision needs a production compile database of its own")
             if status != "A":
                 overlays[root / path] = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=root)
-    return len(commands), scan(root, commands, overlays)
+    return len(commands), scan(root, commands, overlays, exports)
 
 
 def table(revision: str, units: int, sites: list[Site]) -> str:
@@ -615,12 +754,64 @@ def table(revision: str, units: int, sites: list[Site]) -> str:
     return "\n".join(lines) + "\n"
 
 
+LEDGER_COLUMNS = ("kind", "owner", "operand", "count", "disposition", "reason")
+DISPOSITIONS = {"contract", "confined", "removed", "false positive"}
+
+
+def ledger_rows(path):
+    rows = {}
+    if path.exists():
+        with path.open(newline="") as source:
+            reader = csv.reader(source, delimiter="\t")
+            if next(reader, None) != list(LEDGER_COLUMNS):
+                raise ValueError(f"{path}: invalid ledger header")
+            for row in reader:
+                if len(row) != len(LEDGER_COLUMNS) or tuple(row[:3]) in rows:
+                    raise ValueError(f"{path}:{reader.line_num}: malformed or duplicate classification")
+                rows[tuple(row[:3])] = tuple(row[3:])
+    return rows
+
+
+def classify(path, sites, update=False):
+    actual = defaultdict(list)
+    for site in sites:
+        actual[site.key].append(f"{site.file}:{site.line}")
+    rows = ledger_rows(path)
+    if update:
+        with path.open("w", newline="") as target:
+            writer = csv.writer(target, delimiter="\t", lineterminator="\n")
+            writer.writerow(LEDGER_COLUMNS)
+            for key in sorted(actual):
+                _, disposition, reason = rows.get(key, ("", "", ""))
+                writer.writerow((*key, len(actual[key]), disposition, reason))
+    failures = []
+    for key in sorted(actual.keys() | rows.keys()):
+        count, disposition, reason = rows.get(key, ("0", "", ""))
+        locations = actual.get(key, [])
+        if key not in rows:
+            problem = "unclassified key"
+        elif not locations:
+            problem = "stale row"
+        elif str(len(locations)) != count:
+            problem = "count mismatch"
+        elif disposition not in DISPOSITIONS:
+            problem = "unknown disposition"
+        elif not reason.strip():
+            problem = "empty reason"
+        else:
+            continue
+        failures.append(
+            f"{problem}: {' | '.join(key)}; recorded={count} actual={len(locations)}; {', '.join(locations)}"
+        )
+    return failures
+
+
 def self_test(root, build):
     commands = production_commands(root, build)
 
     entries = json.loads((build / "compile_commands.json").read_text())
     without_asl = [entry for entry in entries if Path(entry["file"]).name != "asl_adapter.cpp"]
-    with tempfile.TemporaryDirectory() as temporary:
+    with tempfile.TemporaryDirectory(dir=build) as temporary:
         incomplete = Path(temporary)
         (incomplete / "compile_commands.json").write_text(json.dumps(without_asl))
         try:
@@ -637,8 +828,9 @@ def self_test(root, build):
         source = selected[0][1]
         before = scan(root, selected)
         after = scan(root, selected, {source: mutate(source.read_text()).encode()})
-        baseline = {site.key for site in before}
-        return [site for site in after if site.key not in baseline]
+        baseline = Counter(site.key for site in before)
+        growth = Counter(site.key for site in after) - baseline
+        return [site for site in after if site.key in growth]
 
     for name in ("column_buffer", "trial_dimension"):
 
@@ -721,17 +913,22 @@ std::function<double()> retained_pressure(const State* state) {
     yield "returned callable capturing a raw State pointer flagged"
 
     def refused_projection(text):
-        return text + """
+        return (
+            text
+            + """
 namespace epcsaft::regression {
 double replay_activity(const Prediction& prediction) {
     return prediction.activity ? prediction.activity->mean_ionic_molality_scale : 1.0;
 }
 }
 """
+        )
 
     sites = additions("observations.cpp", refused_projection)
-    assert any(site.kind == "default" and "::replay_activity " in site.owner and "::Prediction::activity" in site.operand
-               for site in sites), sites
+    assert any(
+        site.kind == "default" and "::replay_activity " in site.owner and "::Prediction::activity" in site.operand
+        for site in sites
+    ), sites
     yield "numeric fallback from an absent retained activity flagged"
 
     def shared_spinodal_output(text):
@@ -744,6 +941,121 @@ double replay_activity(const Prediction& prediction) {
         return text.replace(marker, plant + marker, 1)
 
     sites = additions("phase_boundary.cpp", shared_spinodal_output)
-    assert any(site.kind == "forward" and "::shared_output " in site.owner and "::spinodal_diagnostics_" in site.operand
-               for site in sites), sites
+    assert any(
+        site.kind == "forward" and "::shared_output " in site.owner and "::spinodal_diagnostics_" in site.operand
+        for site in sites
+    ), sites
     yield "carried spinodal output forwarded into a compiled result slot flagged"
+
+    def move_lambda(text):
+        marker = "const bool cppad_initialized ="
+        assert marker in text
+        return text.replace(marker, "\n" + marker, 1)
+
+    selected = [entry for entry in commands if entry[1].name == "helmholtz_model.cpp"]
+    source = selected[0][1]
+    before = Counter(site.key for site in scan(root, selected))
+    after = scan(root, selected, {source: move_lambda(source.read_text()).encode()})
+    assert before == Counter(site.key for site in after)
+    assert not any(str(root) in part for site in after for part in site.key)
+    yield "moving cppad_initialized by a line preserves all production keys and counts"
+
+    with tempfile.TemporaryDirectory(dir=build) as temporary:
+        fixture = Path(temporary)
+        native = fixture / "engine/native"
+        native.mkdir(parents=True)
+        header = native / "fixture.hpp"
+        header.write_text("""
+#pragma once
+#include <functional>
+#include <optional>
+namespace nanobind { template<class T> struct class_ {}; template<class T> struct ref { T* p; }; }
+namespace epcsaft {
+struct State { int value; };
+namespace foreign { struct State {}; }
+struct Hidden { int plain; };
+struct Shared { int reachable; };
+struct FixedParameters { int plain; mutable int scratch; State* kept; Hidden hidden; Shared shared; std::function<int()> fn; };
+struct CompiledSystem { State* result; };
+struct HelmholtzModel { FixedParameters params; Shared shared; CompiledSystem system; std::optional<CompiledSystem> prepared; };
+struct Trace { int spans; };
+struct Writable { State* p; };
+struct ReadOnly { const State* p; };
+struct Changed { mutable int value; };
+inline const Writable writable{};
+inline const ReadOnly readonly{};
+inline const Changed changed{};
+inline const int constant[] = {1, 2};
+void read(const CompiledSystem&);
+void read_two(const CompiledSystem&, const CompiledSystem&);
+void provenance(const CompiledSystem&, const HelmholtzModel&);
+void write(CompiledSystem&);
+void read_state(const State&);
+void bound(nanobind::class_<State>);
+void ref(nanobind::ref<State>);
+void other(foreign::State);
+#define TWICE(x) x; x
+inline void replay(const HelmholtzModel& model) {
+    const auto& alias = model.system;
+    read(alias);
+    TWICE(read(model.system));
+}
+inline void copied_system(const HelmholtzModel& m) { const auto local = m.system; read(local); }
+inline void prepared_value(const HelmholtzModel& m) { const auto& local = m.prepared.value(); read(local); }
+inline int fallback(const CompiledSystem& s, int x) { return s.result ? x : 1; }
+inline int choice(const CompiledSystem& s) { return s.result ? 4 : 3; }
+inline auto captured(int& x) { return [&] { return x; }; }
+inline auto copied(int State::* p) { return [p](State s) { return s.*p; }; }
+}
+""")
+        first, second = native / "a.cpp", native / "b.cpp"
+        first.write_text('#include "fixture.hpp"\nvoid epcsaft::read_state(const State&) {}\n')
+        second.write_text('#include "fixture.hpp"\n')
+        two = [(native, path, ("-std=c++20",)) for path in (first, second)]
+        sites = scan(fixture, two)
+
+        def matching(kind, owner, operand=""):
+            return [s for s in sites if s.kind == kind and owner in s.owner and operand in s.operand]
+
+        assert len(matching("reader", "::read_state ")) == 1
+        assert len(matching("forward", "::replay ", "::system")) == 3
+        for owner, field in (("::copied_system ", "::system"), ("::prepared_value ", "::prepared")):
+            assert len(matching("forward", owner, field)) == 1, f"missing retained-field alias in {owner}"
+        duplicate = header.read_text().replace("read(alias);", "read(alias); read(alias);")
+        planted = scan(fixture, two, {header: duplicate.encode()})
+        key = matching("forward", "::replay ", "::system")[0].key
+        assert Counter(s.key for s in planted)[key] == 4
+        yield "two translation units count one reader, a local alias and both macro evaluations; duplicate call increases count"
+        assert matching("member", "FixedParameters", "scratch:") and matching("member", "FixedParameters", "kept:")
+        assert matching("member", "FixedParameters", "fn:") and not matching("member", "FixedParameters", "plain:")
+        assert matching("member", "::Shared", "reachable:") and not matching("member", "::Hidden", "plain:")
+        assert matching("member", "::Trace", "spans:")
+        assert (
+            not matching("reader", "::read ")
+            and not matching("reader", "::bound ")
+            and not matching("reader", "::other ")
+        )
+        assert len(matching("reader", "::read_two ")) == 2 and matching("reader", "::write ")
+        assert matching("reader", "::provenance ", "CompiledSystem") and matching("reader", "::ref ")
+        assert matching("static", "epcsaft", "writable:") and matching("static", "epcsaft", "changed:")
+        assert not matching("static", "epcsaft", "readonly:") and not matching("static", "epcsaft", "constant:")
+        assert matching("callback", "::captured ") and not matching("callback", "::copied ")
+        assert matching("default", "::fallback ") and not matching("default", "::choice ")
+        yield "declaration reachability, compiled-system operands, State and bindings, const storage, closure captures and ternaries classified"
+        ledger = fixture / "classification.tsv"
+        site = sites[0]
+        for problem, entries, count, disposition, reason in (
+            ("unclassified key", [site], None, "", ""),
+            ("stale row", [], 1, "contract", "bound"),
+            ("count mismatch", [site, site], 1, "contract", "bound"),
+            ("empty reason", [site], 1, "contract", " "),
+            ("unknown disposition", [site], 1, "unchecked", "bound"),
+        ):
+            with ledger.open("w", newline="") as target:
+                writer = csv.writer(target, delimiter="\t")
+                writer.writerow(LEDGER_COLUMNS)
+                if count is not None:
+                    writer.writerow((*site.key, count, disposition, reason))
+            errors = classify(ledger, entries)
+            assert len(errors) == 1 and errors[0].startswith(problem), errors
+        yield "ledger refuses unclassified keys, stale rows, differing counts, empty reasons and unknown dispositions"

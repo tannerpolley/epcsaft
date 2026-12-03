@@ -7,11 +7,9 @@ void check_discovery_work();
 void check_concurrent_first_discovery();
 void check_s1();
 void check_ideal_gas();
-void check_species_thermochemistry();
 void check_pressure_basis_quotient();
 void check_ideal_mole_fraction();
 void check_ideal_molarity();
-void check_s2();
 void check_reaction_quotient_pressure();
 void check_reaction_quotient_actions();
 void check_neutral_reference_permutations();
@@ -28,7 +26,6 @@ void check_s13();
 void check_c3_availability();
 void check_s16();
 void check_e2_thermal();
-void check_e2_solve();
 void check_e2_reuse();
 void check_e5_neutral();
 void check_e5_pins();
@@ -50,7 +47,6 @@ void check_feed_charge_permutation();
 void check_exact_zero_trace_dot();
 void check_liquid_trial_charge_permutation();
 void check_trace_ion_curvature();
-void check_candidate_publication();
 void check_action_scaled_jacobian_overflow();
 void check_budget_retry();
 void check_physical_amount_work();
@@ -70,24 +66,19 @@ void check_reaction_relaxed_search();
 void check_reaction_relaxed_pz_row();
 void check_mea_census_state_3();
 void check_mea_trace_ion_discovery();
-void check_reference_parameter_coverage();
 void check_phase_addition_omitted_species();
 void check_mea_discovery_omitted_species();
 void check_electric_potential_difference();
 void check_prescribed_liquid_coincidence();
 void check_electric_potential_difference_phase_order();
 void check_vanished_water_liquid_seed();
-void check_mea_below_bubble_hold();
 void check_mea_dew_pressure();
 void check_mea_packet3_trace_root();
 void check_stability_grid();
 void check_condensed_trial_recovery();
-void check_solve_error_curvature();
 void check_stability_inventory_face();
-void check_fixed_state_plane_uncertainty();
 void check_stability_phase_comparison();
 void check_stability_amount_correction();
-void check_trial_refinement();
 void check_trial_polish_raw_criterion();
 void check_normalized_reaction_affinity();
 void check_reacting_liquid_split();
@@ -103,7 +94,6 @@ void actions();
 void curvature();
 void roundtrips();
 void volume_specification();
-void internal_energy_specification();
 void reactions();
 void apparent_heat_capacity();
 }  // namespace caloric_specification_checks
@@ -117,7 +107,6 @@ void pure();
 void azeotrope();
 }  // namespace critical_envelope_checks
 namespace reactive_caloric_checks {
-void cheap();
 void cp_f1(bool ionic_case, bool fixed);
 void cp_f2();
 void cp_f3();
@@ -136,13 +125,11 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.branch-pressure-slope", "branch-pressure-slope", "Automatic_fast"}, check_branch_pressure_slope},
         {{"native.equilibrium.discovery-work", "discovery-work", "Automatic_fast"}, check_discovery_work},
         {{"native.equilibrium.concurrent-first-discovery", "concurrent-first-discovery", "Automatic_fast"}, check_concurrent_first_discovery},
-        {{"native.equilibrium.species-thermochemistry", "species-thermochemistry", "Automatic_fast"}, check_species_thermochemistry},
         {{"native.equilibrium.pressure-basis-quotient", "pressure-basis-quotient", "Automatic_fast"}, check_pressure_basis_quotient},
         {{"native.equilibrium.ideal-gas", "ideal-gas", "Automatic_fast"}, check_ideal_gas},
         {{"native.equilibrium.caloric-admission", "caloric-admission", "Automatic_fast"}, caloric_specification_checks::admission, "caloric-specification"},
         {{"native.equilibrium.caloric-actions", "caloric-actions", "Automatic_fast"}, caloric_specification_checks::actions, "caloric-specification"},
         {{"native.equilibrium.caloric-curvature", "caloric-curvature", "Automatic_fast"}, caloric_specification_checks::curvature, "caloric-specification"},
-        {{"native.equilibrium.internal-energy-specification", "internal-energy-specification", "Automatic_fast"}, caloric_specification_checks::internal_energy_specification, "internal-energy-specification"},
         {{"native.equilibrium.volume-specification", "volume-specification", "Automatic_fast"}, caloric_specification_checks::volume_specification, "volume-specification"},
         {{"native.equilibrium.caloric-roundtrips", "caloric-roundtrips", "Automatic_fast"}, caloric_specification_checks::roundtrips, "caloric-specification"},
         {{"native.equilibrium.caloric-reactions", "caloric-reactions", "Automatic_fast"}, caloric_specification_checks::reactions, "caloric-specification"},
@@ -165,7 +152,6 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.prepared-supplied-trials", "prepared-supplied-trials", "Automatic_fast"}, check_prepared_supplied_trials},
         {{"native.equilibrium.plane-admission", "TPD", "Automatic_fast"}, check_tangent_plane_admission},
         {{"native.equilibrium.trace-ion-curvature", "trace-ion-curvature", "Automatic_fast"}, check_trace_ion_curvature},
-        {{"native.equilibrium.candidate-publication", "candidate-publication", "Automatic_fast"}, check_candidate_publication},
         {{"native.equilibrium.action-scaled-jacobian-overflow", "action-scaled-jacobian-overflow", "Automatic_fast"}, check_action_scaled_jacobian_overflow},
         {{"native.equilibrium.budget-retry", "budget-retry", "Automatic_fast"}, check_budget_retry},
         {{"native.equilibrium.associating-isomer-gibbs", "associating-isomer-gibbs", "Automatic_fast"}, check_associating_isomer_gibbs},
@@ -181,25 +167,20 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.reaction-relaxed-pz-row", "reaction-relaxed-pz-row", "Automatic_fast"}, check_reaction_relaxed_pz_row},
         {{"native.equilibrium.mea-census-state-3", "mea-census-state-3", "Automatic_fast"}, check_mea_census_state_3},
         {{"native.equilibrium.mea-trace-ion-discovery", "mea-trace-ion-discovery", "Automatic_fast"}, check_mea_trace_ion_discovery},
-        {{"native.equilibrium.reference-parameter-coverage", "reference-parameter-coverage", "Automatic_fast"}, check_reference_parameter_coverage},
         {{"native.equilibrium.phase-addition-omitted-species", "phase-addition-omitted-species", "Automatic_fast"}, check_phase_addition_omitted_species},
         {{"native.equilibrium.mea-discovery-omitted-species", "mea-discovery-omitted-species", "Automatic_fast"}, check_mea_discovery_omitted_species},
         {{"native.equilibrium.prescribed-liquid-coincidence", "prescribed-liquid-coincidence", "Automatic_fast"}, check_prescribed_liquid_coincidence},
         {{"native.equilibrium.electric-potential-difference", "electric-potential-difference", "Automatic_fast"}, check_electric_potential_difference},
         {{"native.equilibrium.electric-potential-difference-phase-order", "electric-potential-difference-phase-order", "Automatic_fast"}, check_electric_potential_difference_phase_order},
         {{"native.equilibrium.vanished-water-liquid-seed", "vanished-water-liquid-seed", "Automatic_fast"}, check_vanished_water_liquid_seed},
-        {{"native.equilibrium.mea-below-bubble-hold", "mea-below-bubble-hold", "Automatic_fast"}, check_mea_below_bubble_hold},
         {{"native.equilibrium.mea-dew-pressure", "mea-dew-pressure", "Automatic_fast"}, check_mea_dew_pressure},
         {{"native.equilibrium.mea-packet3-trace-root", "mea-packet3-trace-root", "Automatic_fast"}, check_mea_packet3_trace_root},
         {{"native.equilibrium.stability-grid", "stability-grid", "Automatic_fast"}, check_stability_grid},
         {{"native.equilibrium.condensed-trial-recovery", "condensed-trial-recovery", "Automatic_fast"}, check_condensed_trial_recovery},
         {{"native.equilibrium.physical-amount-work", "physical-amount-work", "Automatic_fast"}, check_physical_amount_work},
-        {{"native.equilibrium.solve-error-curvature", "solve-error-curvature", "Automatic_fast"}, check_solve_error_curvature},
         {{"native.equilibrium.stability-inventory-face", "stability-inventory-face", "Automatic_fast"}, check_stability_inventory_face},
-        {{"native.equilibrium.fixed-state-plane-uncertainty", "fixed-state-plane-uncertainty", "Automatic_fast"}, check_fixed_state_plane_uncertainty},
         {{"native.equilibrium.stability-phase-comparison", "stability-phase-comparison", "Automatic_fast"}, check_stability_phase_comparison},
         {{"native.equilibrium.stability-amount-correction", "stability-amount-correction", "Automatic_fast"}, check_stability_amount_correction},
-        {{"native.equilibrium.trial-refinement", "trial-refinement", "Automatic_fast"}, check_trial_refinement},
         {{"native.equilibrium.trial-polish-raw-criterion", "trial-polish-raw-criterion", "Automatic_fast"}, check_trial_polish_raw_criterion},
         {{"native.equilibrium.normalized-reaction", "TPD", "Automatic_fast"}, check_normalized_reaction_affinity},
         {{"native.equilibrium.reacting-liquid-split", "TPD", "Automatic_fast"}, check_reacting_liquid_split},
@@ -212,7 +193,6 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.ideal-molarity", "ideal-molarity", "Automatic_fast"}, check_ideal_molarity},
         {{"native.equilibrium.ideal-mole-fraction", "ideal-mole-fraction", "Automatic_fast"}, check_ideal_mole_fraction},
         {{"native.equilibrium.s1", "S1", "Automatic_fast"}, check_s1},
-        {{"native.equilibrium.reference-caloric-identities", "reference-caloric-identities", "Automatic_fast"}, reactive_caloric_checks::cheap, "S2"},
         {{"native.equilibrium.reactive-caloric-F2", "reactive-caloric-F2", "Explicit"}, reactive_caloric_checks::cp_f2, "reactive-cp"},
         {{"native.equilibrium.reactive-cp-F1", "reactive-cp-F1", "Explicit"}, [] {for(bool ionic:{false,true}) for(bool fixed:{false,true}) reactive_caloric_checks::cp_f1(ionic,fixed);}, "reactive-cp"},
         {{"native.equilibrium.reactive-cp-restricted-support", "reactive-cp-restricted-support", "Explicit"}, reactive_caloric_checks::cp_restricted_support, "reactive-cp"},
@@ -237,7 +217,6 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.reaction-quotient-actions", "reaction-quotient-actions", "Automatic_fast"}, check_reaction_quotient_actions},
         {{"native.equilibrium.neutral-reference-permutations", "neutral-reference-permutations", "Automatic_fast"}, check_neutral_reference_permutations},
         {{"native.equilibrium.mixed-reference-work", "mixed-reference-work", "Automatic_fast"}, check_mixed_reference_work},
-        {{"native.equilibrium.s2", "S2", "Automatic_fast"}, check_s2},
         {{"native.equilibrium.trace-reaction-balance", "trace-reaction-balance", "Automatic_fast"}, check_trace_reaction_balance},
         {{"native.equilibrium.s6", "S6", "Automatic_fast"}, check_s6},
         {{"native.equilibrium.saturation-x87-precision", "saturation-x87-precision", "Automatic_fast"}, check_saturation_x87_precision},
@@ -249,7 +228,6 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.c3", "C3", "Automatic_fast"}, check_c3_availability},
         {{"native.equilibrium.s16", "S16", "Automatic_fast"}, check_s16},
         {{"native.equilibrium.e2-thermal", "E2-2", "Automatic_fast"}, check_e2_thermal},
-        {{"native.equilibrium.e2-solve", "E2-6", "Automatic_fast"}, check_e2_solve},
         {{"native.equilibrium.e2-reuse", "E2-R", "Automatic_fast"}, check_e2_reuse},
         {{"native.equilibrium.e5-neutral", "E5-1", "Automatic_fast"}, check_e5_neutral},
         {{"native.equilibrium.e5-pins", "E5-2", "Automatic_fast"}, check_e5_pins},

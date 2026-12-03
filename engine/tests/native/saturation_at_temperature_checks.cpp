@@ -112,8 +112,13 @@ void check_saturation_at_temperature() {
         throw std::runtime_error("at_temperature accepted a refused declaration or temperature");
     };
     const auto source = compile_problem(model, saturation(300.0));
+    const auto retargeted = source.at_temperature(330.0);
+    CHECK(retargeted.source_compiled_as(retargeted.declaration()) && !retargeted.source_compiled_as(source.declaration()));
     for (double invalid : {0.0, -1.0, double(NAN), double(INFINITY)}) refuses(source, invalid, "temperature");
     const char* unsupported = "requires one-component liquid-vapor saturation";
+    auto mutated = source;
+    mutated.n_feed = {2.0};
+    refuses(mutated, 310.0, unsupported);
     refuses(compile_problem(model, equilibrium_support::flash(1)), 310.0, unsupported);
     auto fixed_pressure = saturation(300.0);
     fixed_pressure.pressure = FreeValue::fixed(1e5);

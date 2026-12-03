@@ -159,7 +159,11 @@ inline bool same_reaction(const ReactionSpec& x, const ReactionSpec& y, bool com
 enum class DiscoveryMode { Full, Fast, FastTested };
 struct PreparedSuppliedPoints;
 class PreparedSuppliedTrials final {
+    friend EPC_API std::shared_ptr<const PreparedSuppliedTrials> prepare_supplied_trials(const HelmholtzModel&, double, const std::vector<PhaseSpec>&);
+    PreparedSuppliedTrials() = default;
 public:
+    PreparedSuppliedTrials(const PreparedSuppliedTrials&) = delete;
+    PreparedSuppliedTrials& operator=(const PreparedSuppliedTrials&) = delete;
     std::shared_ptr<const char> model;
     double temperature;
     std::vector<PhaseSpec> trials;
@@ -493,6 +497,14 @@ struct SpinodalSearch final {
 struct SpinodalKey;
 
 struct CompiledSystem final {
+    CompiledSystem() = default;
+    explicit CompiledSystem(const EquilibriumProblem& request)
+        : problem(request), source_request_(std::make_shared<const EquilibriumProblem>(request)) {}
+    CompiledSystem(const HelmholtzModel& producer, const EquilibriumProblem& request)
+        : CompiledSystem(request) { model = &producer; eos_identity = producer.identity(); }
+    const auto& source_request() const { return source_request_; }
+    bool source_compiled_as(const EquilibriumProblem&) const;
+
     // Internal split context; ordinary declarations retain the inventory-limited optimizer box.
     bool reaction_relaxed_split = false;
     PhaseCalculation phase_calculation = PhaseCalculation::Unknown;
@@ -564,7 +576,7 @@ struct CompiledSystem final {
     // conditions of the constrained Gibbs minimum in the solved chart; a pinned
     // (feasibility) cell classifies its rows unscaled. Trace moiety rows are relative to their
     // size in both routes (trace_moiety_relative); charged Vapor also retains the log-charge criterion.
-    EPC_API std::vector<double> classified_residuals(const PhasePoint& prepared, const std::vector<double>& rows) const;
+    std::vector<double> classified_residuals(const PhasePoint& prepared, const std::vector<double>& rows) const;
     // Moiety rows (Jacobian rows for width n) divided by their size, the larger of the feed inventory and the
     // row's term magnitude per mol of feed, when it is at most EQUILIBRIUM_TRACE_MOIETY_FRACTION (#633).
     // Sizes are measured at `sizes` when given, so a polish trial is judged with its step's divisors (#1094).
@@ -572,11 +584,11 @@ struct CompiledSystem final {
                                                                      const PhasePointValues<Base>* sizes = nullptr) const;
     std::vector<double> trace_moiety_relative(const PhasePoint& prepared, std::vector<double> values,
                                               std::size_t width = 1) const;
-    EPC_API std::vector<double> numerical_rows(const PhasePoint&, std::vector<double>, std::size_t width = 1,
+    std::vector<double> numerical_rows(const PhasePoint&, std::vector<double>, std::size_t width = 1,
                                                const PhasePoint* sizes = nullptr) const;
     EPC_API double classified_residual_norm(const std::vector<double>& point) const;
-    EPC_API RowUncertainty row_uncertainty(const PhasePoint&) const;
-    EPC_API PointEvaluation evaluate_at(const PhasePoint& prepared, std::optional<std::size_t> chemical_phase = std::nullopt) const;
+    RowUncertainty row_uncertainty(const PhasePoint&) const;
+    PointEvaluation evaluate_at(const PhasePoint& prepared, std::optional<std::size_t> chemical_phase = std::nullopt) const;
     EPC_API std::vector<double> generic_point() const;
     // Quantity and basis of each solved-chart coordinate, in coordinate order (unknown_count entries).
     EPC_API std::vector<std::string> coordinate_labels() const;
@@ -586,7 +598,7 @@ struct CompiledSystem final {
     // First solved-chart coordinate of each declared phase: its log compositions, then a free amount and log packing.
     EPC_API std::vector<std::size_t> phase_offsets() const;
     EPC_API std::vector<double> jacobian(const std::vector<double>& point) const;
-    EPC_API std::vector<double> jacobian_at(const PhasePoint& prepared, bool constraints_only = false) const;
+    std::vector<double> jacobian_at(const PhasePoint& prepared, bool constraints_only = false) const;
     EPC_API std::vector<double> lever_jacobian(const std::vector<double>& point) const;
     EPC_API std::vector<double> objective_gradient(const std::vector<double>& point) const;
     std::vector<double> objective_gradient_at(const PhasePoint& prepared) const;
@@ -598,17 +610,17 @@ struct CompiledSystem final {
         const PhasePoint& prepared, const std::vector<double>& constraint_multipliers, bool physical = false
     ) const;
     // Multiplier-weighted constraint curvature only; the objective curvature is separate.
-    EPC_API std::vector<double> entropy_hessian_at(const PhasePoint&, std::vector<double>* magnitude = nullptr) const;
-    EPC_API std::vector<double> constraint_hessian_at(
+    std::vector<double> entropy_hessian_at(const PhasePoint&, std::vector<double>* magnitude = nullptr) const;
+    std::vector<double> constraint_hessian_at(
         const PhasePoint& prepared, const std::vector<double>& constraint_multipliers, bool physical = false
     ) const;
     // Interleaved Hessian–thermal tangent and gradient of the enthalpy plus weighted rows.
-    EPC_API std::vector<double> enthalpy_adjoint(const PhasePoint&, const ReferenceCalorics&,
+    std::vector<double> enthalpy_adjoint(const PhasePoint&, const ReferenceCalorics&,
         const std::vector<std::size_t>&, const std::vector<double>&,
         const std::function<std::vector<double>(const std::vector<double>&)>&) const;
     // Row and physical Taylor coefficients through `order` (at most 3; 2 in a critical cell) along the state
     // coefficients `state` (state[0] is the prepared point) and the control direction.
-    EPC_API RowSeries row_series(
+    RowSeries row_series(
         const PhasePoint& prepared, const std::vector<std::vector<double>>& state,
         const std::vector<double>& control, std::size_t order, bool plane = false,
         bool parameter_pairs = false,  // two or more directions carry parameter increments
@@ -682,6 +694,10 @@ struct CompiledSystem final {
     const std::optional<SpinodalSearch>& spinodal_diagnostics() const noexcept { return spinodal_diagnostics_; }
 
 private:
+    friend CompiledSystem finish_compilation(CompiledSystem);
+    struct CompiledOrigin;
+    std::shared_ptr<const EquilibriumProblem> source_request_;
+    std::shared_ptr<const CompiledOrigin> origin_;
     friend SpinodalKey;
     mutable core::Retained<SpinodalKey, SpinodalSearch> spinodal_selection_;
     mutable std::optional<SpinodalSearch> spinodal_diagnostics_;
@@ -1092,8 +1108,8 @@ struct DiscoveryRecord final {
     std::vector<std::vector<double>> declaration_attempt_coordinates;
     std::map<std::string, double> work;
 };
-EPC_API void admit_trial_feed(CompiledSystem&);
-EPC_API void normalize_trial_feed(CompiledSystem&);
+void admit_trial_feed(CompiledSystem&);
+void normalize_trial_feed(CompiledSystem&);
 EPC_API void admit_inventory_bound(const InventoryBound&);
 EPC_API std::shared_ptr<const PreparedSuppliedTrials> prepare_supplied_trials(const HelmholtzModel&, double, const std::vector<PhaseSpec>&);
 EPC_API CompiledSystem compile_stability_trial(const HelmholtzModel&, double, double, const PhaseSpec&,
@@ -1102,7 +1118,7 @@ EPC_API double present_phase_residual_distance(double, double);
 EPC_API bool descent_resolved(double, double, double);
 EPC_API std::vector<double> reconstruct_trial_composition(std::vector<double>, const std::vector<std::size_t>&, const std::vector<int>&, PhaseKind = PhaseKind::Liquid, bool* pivot_only = nullptr, bool keep_charge = false);
 // n dln(phi_i)/dn_j at fixed T, P on the support (row-major), from an IsothermalPhaseHessian evaluation at unit amount and v.
-EPC_API std::vector<double> tangent_plane_jacobian(const HelmholtzDerivatives&, double, const std::vector<std::size_t>&);
+std::vector<double> tangent_plane_jacobian(const HelmholtzDerivatives&, double, const std::vector<std::size_t>&);
 EPC_API std::pair<EquilibriumProblem, std::vector<double>> remove_discovery_phase(const CompiledSystem&,
     const std::vector<double>&, std::map<std::string, double>* = nullptr);
 EPC_API StabilityReport stability_test(const CompiledSystem&, const EquilibriumResult&, const StabilityOptions& = {});
@@ -1131,10 +1147,11 @@ EPC_API EquilibriumResult solve_equilibrium(const IdealMoleFraction&, const Equi
 // `recover`: the public no-start solve and cooling onset only (ALG-EQUILIBRIUM neutral recovery, #565).
 // try_solve_compiled returns a numerical failure in its result; solve_compiled throws it.
 struct DriverLimits;
-EPC_API EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start = std::nullopt,
+EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start = std::nullopt,
                                  core::Scope* outer = nullptr, const DriverLimits* limits = nullptr,
                                  std::shared_ptr<const OptimizerState> warm = {}, bool recover = false, bool select_endpoint = false, EquilibriumAttemptReporting reporting = {});
-EPC_API EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start = std::nullopt,
+EPC_API EquilibriumResult solve_compiled(const CompiledSystem& compiled);
+EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start,
                                  core::Scope* outer = nullptr, const DriverLimits* limits = nullptr,
                                  std::shared_ptr<const OptimizerState> warm = {}, bool recover = false, bool select_endpoint = false, EquilibriumAttemptReporting reporting = {});
 
@@ -1249,7 +1266,7 @@ struct SolvedStateObservable final {
 
 // Physical-unit external controls: a free T or P component must be zero.
 EPC_API void validate_phase_site(const Parameters&, const PhaseSpec&, std::optional<std::size_t>);
-EPC_API HelmholtzDerivatives phase_site_values(const HelmholtzModel&, const EquilibriumResult&, std::size_t phase);
+HelmholtzDerivatives phase_site_values(const HelmholtzModel&, const EquilibriumResult&, std::size_t phase);
 
 struct SolvedStateActionRequest final {
     std::vector<SolvedStateObservable> observables;

@@ -1914,7 +1914,7 @@ HelmholtzDerivativeValues<Base> HelmholtzModel::isothermal(Base temperature, Bas
 
 template HelmholtzDerivativeValues<double> HelmholtzModel::isothermal(double, double,
     const std::vector<double>&, const std::vector<double>*, const AssociationJacobian*, Eigen::MatrixXd*, const AssociationAction*) const;
-template EPC_API HelmholtzDerivativeValues<WiderScalar> HelmholtzModel::isothermal(WiderScalar, WiderScalar,
+template HelmholtzDerivativeValues<WiderScalar> HelmholtzModel::isothermal(WiderScalar, WiderScalar,
     const std::vector<WiderScalar>&, const std::vector<double>*, const AssociationJacobian*, Eigen::MatrixXd*, const AssociationAction*) const;
 
 template EPC_API PureIsothermalValues<double> HelmholtzModel::pure_isothermal(double, double, double) const;
@@ -2150,8 +2150,8 @@ DensityRoot solve_density(
     }
 }
 
-template EPC_API decltype(solve_density<false>) solve_density<false>;
-template EPC_API decltype(solve_density<true>) solve_density<true>;
+template decltype(solve_density<false>) solve_density<false>;
+template decltype(solve_density<true>) solve_density<true>;
 
 namespace {
 // Bell and Deiters (2023), doi:10.1021/acs.iecr.2c02916; start domain verified through this reduced temperature.

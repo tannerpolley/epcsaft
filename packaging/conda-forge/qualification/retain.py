@@ -5,7 +5,7 @@ r=Path('qualification-runtime');r.mkdir(exist_ok=True)
 if sys.argv[1] == '--compile':
  b, jobs = Path(sys.argv[2]), sys.argv[3]
  targets=json.loads(subprocess.check_output(['meson','introspect','--targets',str(b)]))
- selected=[x for x in targets if x['name'].startswith('qualification-') or x['name'] in ['equilibrium_checks','surface_example','fit_windows_checks','properties_checks']]
+ selected=[x for x in targets if x['name'].startswith('qualification-') or x['name'] in ['equilibrium_private_checks','surface_example','fit_windows_checks','properties_checks']]
  with (r/'compile.log').open('w') as log:
   result=subprocess.run(['ninja','-C',str(b),'-j',jobs,'-k','0',*[Path(x['filename'][0]).name for x in selected]],stdout=log,stderr=subprocess.STDOUT)
  (r/'build-status.json').write_text(json.dumps(dict(returncode=result.returncode,targets=[x['name'] for x in selected]),indent=2))

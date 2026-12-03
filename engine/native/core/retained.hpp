@@ -6,6 +6,8 @@
 
 namespace epcsaft::core {
 
+using ModelToken = std::shared_ptr<const char>;
+
 template<class Key, class Value>
 class Retained final {
     friend Key;

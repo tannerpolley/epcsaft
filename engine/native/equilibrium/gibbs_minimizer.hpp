@@ -27,7 +27,7 @@ struct HelmholtzSpectrum final {
     Eigen::VectorXd values, mode;
     double band = NAN;
 };
-EPC_API HelmholtzSpectrum helmholtz_spectrum(const HelmholtzDerivatives&, const std::vector<double>&,
+HelmholtzSpectrum helmholtz_spectrum(const HelmholtzDerivatives&, const std::vector<double>&,
     const std::vector<std::size_t>&, const std::vector<double>& normalization = {});
 EPC_API SpinodalSearch spinodal_search(const CompiledSystem&, const DriverLimits* = nullptr, double anchor = NAN, const SpinodalSearch* carried = nullptr, SpinodalSearch* attempted = nullptr);
 EPC_API CompiledSystem spinodal_corrector(const CompiledSystem&, const DriverLimits*, double anchor, const SpinodalSearch* carried, SpinodalSearch& attempted);
@@ -100,17 +100,17 @@ struct OneComponentTwoDensityPoint final {
     std::vector<double> rows, jacobian;
     double floor;
 };
-EPC_API OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem&, const std::vector<double>&, std::optional<core::Convergence>* = nullptr, const PhasePoint* = nullptr, std::optional<double> log_coefficient = std::nullopt);
-EPC_API EquilibriumResult one_component_two_density_attempt(const CompiledSystem&, const std::vector<double>&,
+OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem&, const std::vector<double>&, std::optional<core::Convergence>* = nullptr, const PhasePoint* = nullptr, std::optional<double> log_coefficient = std::nullopt);
+EquilibriumResult one_component_two_density_attempt(const CompiledSystem&, const std::vector<double>&,
     const EquilibriumResult&, core::Scope&, const DriverLimits*);
-EPC_API EquilibriumResult publish_candidate(const CompiledSystem&, const PhasePoint&, EquilibriumResult,
+EquilibriumResult publish_candidate(const CompiledSystem&, const PhasePoint&, EquilibriumResult,
     core::Scope&, const DriverLimits* = nullptr);
 bool same_result_origin(const CompiledSystem&, const EquilibriumResult&);
 // An empty result carrying the model identity and declaration that same_result_origin admits.
 EPC_API EquilibriumResult result_origin(const CompiledSystem&);
 bool newton_eligible(const CompiledSystem&), recovery_eligible(const CompiledSystem&);
 bool discovery_newton_eligible(const CompiledSystem&);
-EPC_API EquilibriumResult newton_attempt(const CompiledSystem&, const std::vector<double>& initial,
+EquilibriumResult newton_attempt(const CompiledSystem&, const std::vector<double>& initial,
     const EquilibriumResult& structural, const DriverLimits* limits = nullptr, std::vector<double>* attempt = nullptr);
 bool supports_split_seed(const CompiledSystem& compiled);
 std::string declaration_difference(const EquilibriumProblem& a, const EquilibriumProblem& b, bool endpoint = true, bool structural = false);
@@ -140,8 +140,8 @@ struct BranchCheck final {
     std::string message;
 };
 
-EPC_API BranchCheck admit_null_mode(const CompiledSystem&, EquilibriumResult&);
-EPC_API BranchCheck check_density_branches(
+BranchCheck admit_null_mode(const CompiledSystem&, EquilibriumResult&);
+BranchCheck check_density_branches(
     const CompiledSystem& compiled, const EquilibriumResult& result,
     const std::vector<double>& anchors, bool initial, core::Scope& scope, const DriverLimits* limits = nullptr
 );
@@ -200,8 +200,8 @@ bool supports_work_limit(const EquilibriumProblem&);
 EquilibriumResult solve_from_feed_increment(const CompiledSystem&, const EquilibriumResult&, core::Scope&, std::optional<std::size_t>);
 // ALG-EQUILIBRIUM source recovery: the finite pure-temperature schedule or mixture source/continuation;
 // all child calculations spend `limits`. A refusal has no state and retains the recovery cause.
-EPC_API EquilibriumResult recover_from_source(const CompiledSystem& target, const DriverLimits& limits);
-EPC_API EquilibriumResult recover_from_source(const CompiledSystem&, EquilibriumResult,
+EquilibriumResult recover_from_source(const CompiledSystem& target, const DriverLimits& limits);
+EquilibriumResult recover_from_source(const CompiledSystem&, EquilibriumResult,
     const DriverLimits* = nullptr, std::optional<core::Convergence>* = nullptr);
 EPC_API std::string start_difference(const std::optional<EquilibriumResult>&, const CompiledSystem&);
 EPC_API bool retain_limit(std::optional<core::Convergence>&, const core::Convergence&);
@@ -212,12 +212,12 @@ inline const core::Convergence& solve_refusal(const EquilibriumResult& result) {
 // #987: the finite trial search of a coalesced fixed-T/P flash before recovery, charged to `limits`.
 EPC_API StabilityReport recovery_stability(const CompiledSystem& compiled, const DriverLimits& limits);
 // The public explicit test with `recovery` funding its second pass over condensed-domain refusals (#21).
-EPC_API StabilityReport recovered_stability_test(const CompiledSystem&, const EquilibriumResult&, const StabilityOptions&, DriverLimits recovery);
+StabilityReport recovered_stability_test(const CompiledSystem&, const EquilibriumResult&, const StabilityOptions&, DriverLimits recovery);
 bool reservoir_applicable(const CompiledSystem&, std::size_t phase);
 // ALG-STABILITY: one trial of the vanished phase's kind and support from the declaration without it, charged to `limits`.
 StabilityReport vanished_phase_stability(const CompiledSystem&, std::size_t phase, const DriverLimits&,
     const std::vector<double>& first, EquilibriumResult& result);
-EPC_API EquilibriumResult refine_selected_endpoint(const CompiledSystem&, EquilibriumResult, core::Scope&, const DriverLimits* = nullptr);
+EquilibriumResult refine_selected_endpoint(const CompiledSystem&, EquilibriumResult, core::Scope&, const DriverLimits* = nullptr);
 enum class GibbsDifferenceStatus { Decrease, NoDecrease, Overlap, Unavailable };
 struct GibbsDifference final {
   GibbsDifferenceStatus status = GibbsDifferenceStatus::Unavailable;
@@ -243,12 +243,12 @@ inline bool held_refusal(EquilibriumResult& result, core::Stop stop, const char*
     return false;
 }
 double largest_difference(const std::vector<double>& left, const std::vector<double>& right);
-EPC_API std::vector<double> add_multipliers(const CompiledSystem& compiled, const std::vector<double>& point, EquilibriumResult* observations = nullptr,
+std::vector<double> add_multipliers(const CompiledSystem& compiled, const std::vector<double>& point, EquilibriumResult* observations = nullptr,
     const PhasePoint* cached_prepared = nullptr, const PointEvaluation* cached_rows = nullptr);
 EPC_API EquilibriumResult structural_result(const CompiledSystem& compiled, core::Scope& scope);
 // The lower composition bound of each species in the optimizer's log chart (ALG-EQUILIBRIUM).
 std::vector<double> composition_box(const CompiledSystem& compiled);
-EPC_API EquilibriumResult run_driver(
+EquilibriumResult run_driver(
     const CompiledSystem& compiled,
     std::vector<double> initial, EquilibriumResult result, core::Scope& scope,
     std::vector<double>* attempt = nullptr, const DriverLimits* limits = nullptr, Attempt kind = Attempt::Cold,
@@ -257,7 +257,7 @@ EPC_API EquilibriumResult run_driver(
 );
 EPC_API Retry retry_after(Attempt, bool reaction, bool non_error, bool fatal, Ipopt::SolverReturn, TopologyEvent, core::Stop, Candidate);
 // One physical-mol attempt; null restart rebuilds the original declaration, otherwise coordinates are immutable.
-EPC_API EquilibriumResult recover_physical_amounts(
+EquilibriumResult recover_physical_amounts(
     const CompiledSystem& compiled, EquilibriumResult result, bool eligible, core::Scope& scope,
     const std::vector<double>* restart = nullptr, const DriverLimits* limits = nullptr,
     std::vector<double>* attempt = nullptr, bool admit_density = false,
@@ -267,10 +267,10 @@ EPC_API EquilibriumResult recover_physical_amounts(
 // Internal corrector route for continuation: the full compiled coordinate vector is the
 // seed of the same Ipopt lifecycle; a numerical failure ends in its result. Not bound; solve_equilibrium
 // remains the public solve.
-EPC_API EquilibriumResult solve_equilibrium_from_coordinates(
+EquilibriumResult solve_equilibrium_from_coordinates(
     const CompiledSystem&, const std::vector<double>&, std::vector<double>* = nullptr,
     const DriverLimits* = nullptr, std::shared_ptr<const OptimizerState> = {});
-EPC_API EquilibriumResult solve_equilibrium_from_coordinates(
+EquilibriumResult solve_equilibrium_from_coordinates(
     const HelmholtzModel&, const EquilibriumProblem&, const std::vector<double>&, std::vector<double>* = nullptr,
     const DriverLimits* = nullptr, std::shared_ptr<const OptimizerState> = {});
 
@@ -378,12 +378,12 @@ NewtonTrial damped_newton_step(const std::vector<Base>& point, const Direction& 
 }
 
 // J dy = -F_theta for one column F_theta at a prepared point; empty when J is singular or the solve is not admitted.
-EPC_API std::vector<double> solve_implicit(
+std::vector<double> solve_implicit(
     const CompiledSystem& compiled,
     const PhasePoint& prepared,
     const std::vector<double>& column, std::optional<core::Convergence>* failure = nullptr, std::vector<double> jacobian = {}
 );
-EPC_API bool check_held_responses(const CompiledSystem&, const std::function<Eigen::MatrixXd()>&,
+bool check_held_responses(const CompiledSystem&, const std::function<Eigen::MatrixXd()>&,
     const Eigen::VectorXd&, EquilibriumResult&);
 
 EPC_API std::vector<double> sensitivity(

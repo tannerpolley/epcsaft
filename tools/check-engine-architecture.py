@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 
 from diffstat import architecture
-from native_reuse import inspect, self_test, table
+from native_exports import NativeExports, export_self_test
+from native_reuse import classify, inspect, self_test, table
 
 ROOT = Path(__file__).resolve().parent.parent
 NATIVE = ROOT / "engine" / "native"
@@ -129,6 +130,7 @@ def rule_archive_is_python_free(build_dir: Path) -> list[str]:
     if not re.search(r"\(FLAGS_1\).*\bNODELETE\b", dynamic):
         return ["libepcsaft_asl.so can be unloaded while its thread-exit destructors are pending (#343)"]
     return []
+
 
 
 # Ipopt's C++ and C names. An Engine function with an Ipopt type in its signature is not Ipopt's own symbol.
@@ -670,21 +672,32 @@ def main() -> int:
     parser.add_argument("--linked", action="store_true", help="also check the editable extension and linked images")
     parser.add_argument("--reuse-inventory", metavar="REVISION", help="generate a Markdown inventory of a production revision")
     parser.add_argument("--reuse-self-test", action="store_true", help="run the retained-operand mutation controls")
+    parser.add_argument("--reuse-ledger", action="store_true", help="refresh current keys and counts in the classification TSV")
     arguments = parser.parse_args()
     if not arguments.build_dir:
         parser.error("--build-dir must point to the configured production Meson build")
 
     try:
         if arguments.reuse_self_test:
+            for result in export_self_test():
+                print("ok  ", result)
             for result in self_test(ROOT, arguments.build_dir):
                 print("ok  ", result)
             return 0
-        units, retained = inspect(ROOT, arguments.build_dir, arguments.reuse_inventory)
+        ledger = ROOT / "tools/native-reuse-classifications.tsv"
+        exports = NativeExports(arguments.build_dir / "libepcsaft_native.so", ledger) if arguments.linked else None
+        units, retained = inspect(ROOT, arguments.build_dir, arguments.reuse_inventory, exports)
+        if exports is not None:
+            exported_readers = exports.findings()
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"FAIL  native reuse inventory: {error}", file=sys.stderr)
         return 1
     if arguments.reuse_inventory:
         print(table(arguments.reuse_inventory, units, retained), end="")
+        return 0
+
+    if arguments.reuse_ledger:
+        classify(ledger, retained, update=True)
         return 0
 
     checks = [
@@ -704,14 +717,14 @@ def main() -> int:
         ("no hand-named residual stops", rule_no_hand_named_residual_stop()),
         ("driver defects propagate through fallback", rule_driver_defects_propagate()),
         ("exact Hessian callback", rule_exact_hessian_callback()),
+        (f"native reuse ({units} production translation units, {len({s.key for s in retained})} keys, {len(retained)} occurrences)",
+         classify(ledger, retained)),
     ]
     if arguments.linked:
-        checks += [("archive is Python-free", rule_archive_is_python_free(arguments.build_dir)),
+        checks += [("confined readers and phase-point operands stay private", exported_readers),
+                   ("archive is Python-free", rule_archive_is_python_free(arguments.build_dir)),
                    ("Ipopt and any static MUMPS are hidden", rule_ipopt_is_hidden(arguments.build_dir)),
                    ("type stub matches the extension", rule_stub_matches_extension())]
-    print(f"report  native reuse ({units} production translation units, {len(retained)} entries)")
-    for site in retained:
-        print(f"        {site.file}:{site.line}: {site.kind} {site.owner} — {site.operand}")
     failed = 0
     for name, findings in checks:
         print(f"{'FAIL' if findings else 'ok  '}  {name}")

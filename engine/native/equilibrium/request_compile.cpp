@@ -18,9 +18,15 @@
 
 namespace epcsaft::equilibrium {
 
+struct CompiledSystem::CompiledOrigin final {
+    EquilibriumProblem request;
+    std::vector<double> n_feed, balance, feed_composition, standard_gibbs;
+    double feed_total;
+    std::vector<std::vector<double>> B;
+};
+
 struct CompiledSystem::Declaration final {
     std::shared_ptr<const char> model;
-    EquilibriumProblem request;
     std::vector<std::string> species;
     CompiledSystem compiled;
 };
@@ -341,7 +347,7 @@ static void append_phase_rows(CompiledSystem& compiled) {
     }
 }
 
-static void inspect_generic_rank(CompiledSystem& compiled) {
+CompiledSystem finish_compilation(CompiledSystem compiled) {
     const auto point = compiled.generic_point();
     const bool state_only = !compiled.problem.loading
         && std::none_of(compiled.rows.begin(), compiled.rows.end(), [](const auto& row) { return condition_row(row.kind); });
@@ -360,7 +366,9 @@ static void inspect_generic_rank(CompiledSystem& compiled) {
     compiled.jacobian_rank = compiled.last_rank->rank;
     compiled.generic_nullity = point.size() - compiled.jacobian_rank;  // the rank is at most the column count
     compiled.feasible = compiled.generic_nullity == 0;
-    // The compiled record is the sole source for both the driver and callers.
+    compiled.origin_ = std::make_shared<const CompiledSystem::CompiledOrigin>(CompiledSystem::CompiledOrigin{
+        compiled.declaration(), compiled.n_feed, compiled.balance, compiled.feed_composition, compiled.standard_gibbs, compiled.feed_total, compiled.B});
+    return compiled;
 }
 
 static void reuse_layout(CompiledSystem& compiled, const CompiledSystem& prepared) {
@@ -416,10 +424,7 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
     if (!sign_present(true) || !sign_present(false))
         throw std::invalid_argument("prescribed liquid support must include ions of both signs");
     if (prepared && support != prepared->declared_supports.front()) return compile_problem(model, request);
-    CompiledSystem compiled;
-    compiled.model = &model;
-    compiled.eos_identity = model.identity();
-    compiled.problem = request;
+    CompiledSystem compiled(model, request);
     compiled.phase_calculation = request.phase_calculation;
     compiled.problem.solver_options = request.solver_options.resolved(model.solver_options());
     compiled.declared_supports.resize(2, support);
@@ -477,8 +482,7 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
         for (std::size_t i = 0; i < support.size(); ++i) compiled.B[i][support[i]] = 1;
         compiled.primal_size = column + 1;
     }
-    inspect_generic_rank(compiled);
-    return compiled;
+    return finish_compilation(std::move(compiled));
 }
 
 static CompiledSystem compile_with_basis(
@@ -502,12 +506,9 @@ static CompiledSystem compile_with_basis(
     validate_intensive_seed(request.temperature, "temperature");
     validate_intensive_seed(request.pressure, "pressure");
     const std::size_t components = model.parameters().component_count();
-    CompiledSystem compiled;
-    compiled.model = &model;
+    CompiledSystem compiled(model, request);
     compiled.reaction_relaxed_split = reaction_relaxed_split;
-    compiled.eos_identity = model.identity();
     compiled.phase_calculation = request.phase_calculation;
-    compiled.problem = request;
     compiled.problem.solver_options = request.solver_options.resolved(model.solver_options());
     compiled.n_feed = resolve_feed(model, request.feed);
     compiled.has_reaction = !request.reactions.empty();
@@ -788,8 +789,7 @@ static CompiledSystem compile_with_basis(
             compiled.rows.push_back({RowKind::SaturationPressure, 0, 0});
         }
     }
-    inspect_generic_rank(compiled);
-    return compiled;
+    return finish_compilation(std::move(compiled));
 }
 
 void restrict_composition_guess(PhaseSpec& phase, const std::vector<std::size_t>& support) {
@@ -841,8 +841,8 @@ CompiledSystem compile_problem(const IdealMoleFraction& model, const Equilibrium
     validate_intensive_seed(request.pressure, "pressure");
     if (request.source_reference || !request.standard_gibbs_j_per_mol.empty())
         throw std::invalid_argument("ideal mole-fraction model refuses species standard Gibbs and neutral references");
-    CompiledSystem c;
-    c.ideal = &model; c.problem = request;
+    CompiledSystem c(request);
+    c.ideal = &model;
     c.problem.solver_options = request.solver_options.resolved(model.solver_options);
     c.n_feed = resolve_feed(model, request.feed);
     c.feed_total = sum(c.n_feed);
@@ -906,6 +906,12 @@ CompiledSystem compile_problem(const HelmholtzModel& model, const EquilibriumPro
     return compile_with_basis(model, request, nullptr);
 }
 
+bool CompiledSystem::source_compiled_as(const EquilibriumProblem& solved) const {
+    return origin_ && same_solved_problem(origin_->request, solved) && same_solved_problem(origin_->request, declaration())
+        && InputEquality::same(std::tie(n_feed, balance, feed_composition, standard_gibbs, feed_total, B),
+            std::tie(origin_->n_feed, origin_->balance, origin_->feed_composition, origin_->standard_gibbs, origin_->feed_total, origin_->B));
+}
+
 CompiledSystem compile_reaction_relaxed_split(const HelmholtzModel& model, const EquilibriumProblem& request) {
     core::Scope scope("compile_problem");
     return compile_with_basis(model, request, nullptr, nullptr, true);
@@ -915,7 +921,7 @@ CompiledSystem compile_problem(const HelmholtzModel& model, const EquilibriumPro
                                const std::vector<std::string>& species) {
     auto compiled = compile_problem(model, request);
     if (!request.discovery) compiled.original = std::make_shared<const CompiledSystem::Declaration>(
-        CompiledSystem::Declaration{model.identity(), request, species, compiled});
+        CompiledSystem::Declaration{model.identity(), species, compiled});
     return compiled;
 }
 
@@ -923,8 +929,8 @@ CompiledSystem refresh_problem(const HelmholtzModel& model, const EquilibriumPro
                                const std::vector<std::string>& species, const CompiledSystem& prepared) {
     const auto& original = prepared.original;
     if (request.discovery || !original || original->model != model.identity() || original->species != species
-        || !same_declaration(original->request, request)) return compile_problem(model, request);
-    if (same_state_values(original->request, request)) return original->compiled;
+        || !same_declaration(*original->compiled.source_request(), request)) return compile_problem(model, request);
+    if (same_state_values(*original->compiled.source_request(), request)) return original->compiled;
     core::Scope scope("refresh_problem");
     return request.prescribed_liquid_composition ? compile_prescribed_liquid(model, request, &original->compiled)
         : compile_with_basis(model, request, nullptr, &original->compiled);
@@ -932,15 +938,17 @@ CompiledSystem refresh_problem(const HelmholtzModel& model, const EquilibriumPro
 
 CompiledSystem CompiledSystem::at_temperature(double temperature) const {
     core::Scope scope("at_temperature");
-    if (!one_component_two_density_eligible(*this) || problem.loading)
+    if (!source_compiled_as(declaration()) || !one_component_two_density_eligible(*this) || problem.loading)
         throw std::invalid_argument(
             "at_temperature requires one-component liquid-vapor saturation at fixed T and free P");
     auto compiled = *this;
     compiled.problem.temperature = FreeValue::fixed(temperature);
     validate_intensive_seed(compiled.problem.temperature, "temperature");
+    auto request = compiled.source_request_ ? *compiled.source_request_ : compiled.problem;
+    request.temperature = compiled.problem.temperature;
+    compiled.source_request_ = std::make_shared<const EquilibriumProblem>(std::move(request));
     compiled.original.reset();
-    inspect_generic_rank(compiled);
-    return compiled;
+    return finish_compilation(std::move(compiled));
 }
 
 // The reduced trial space is internal: the public no-reaction compiler retains species balances.

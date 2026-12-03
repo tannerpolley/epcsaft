@@ -104,6 +104,10 @@ ResidualEnergyAction reference_partial_from_state(const HelmholtzModel& model, d
     const std::size_t thermal = temperature_order + pressure_order;
     const std::size_t order = thermal + std::size_t(parameter.has_value()) + std::size_t(second_parameter.has_value());
     ResidualEnergyAction result;
+    if (!state.at(model.identity(), temperature, composition) || !std::isfinite(state.molar_density) || state.molar_density <= 0
+        || !std::isfinite(state.pressure_density_derivative) || state.pressure_density_derivative <= 0) {
+        result.status = PropertyActionStatus::DensityUnavailable; return result;
+    }
     const double pressure_scale = state.pressure_density_derivative * state.molar_density;
     const std::array<std::optional<std::size_t>, 2> slots{parameter, second_parameter};
     std::array<double, 2> theta_scale{1.0, 1.0};
@@ -635,7 +639,7 @@ std::vector<NeutralReferenceReactionDiagnostic> reaction_references(
         double pressure = 0.0;
         NeutralReferenceTraceResult result;
     };
-    ReferenceTaylorBatch preparation{model.identity(), {}};
+    ReferenceTaylorBatch preparation{model.identity()};
     std::vector<CachedTrace> cache;
     std::vector<NeutralReferenceReactionDiagnostic> result(stoichiometries.size());
     for (auto& diagnostic : result) diagnostic.solver_options = model.solver_options();
@@ -895,9 +899,9 @@ SolventActivity solvent_activity(const HelmholtzModel& model, double temperature
     result.osmotic_parameter_derivative.resize(columns);
     result.parameter_status.assign(columns, PropertyActionStatus::CentralPropertyUnavailable);
     result.parameter_cause.resize(columns);
-    if (reference.model && (reference.model != model.identity() || !core::bitwise_equal(reference.temperature, temperature)
+    if (reference.model != model.identity() || !core::bitwise_equal(reference.temperature, temperature)
         || !core::bitwise_equal(reference.pressure, pressure)
-        || !(reference.solver_options == model.solver_options()))) {
+        || !(reference.solver_options == model.solver_options()) || reference.solvent_fractions.size() != composition.size()) {
         result.cause = "SolventReferenceMismatch"; return result;
     }
     if (reference.solvent_status != PropertyActionStatus::Available || !reference.pure_solvent_state) {
@@ -907,6 +911,11 @@ SolventActivity solvent_activity(const HelmholtzModel& model, double temperature
     }
     const auto solvent = std::size_t(std::max_element(reference.solvent_fractions.begin(), reference.solvent_fractions.end()) - reference.solvent_fractions.begin());
     model.validate_electroneutrality(composition);
+    std::vector<double> pure_composition(composition.size());
+    pure_composition.at(solvent) = 1;
+    if (!reference.pure_solvent_state->closed_at(model.identity(), temperature, pressure, pure_composition)) {
+        result.cause = "SolventReferenceMismatch"; return result;
+    }
     double solute = 0.0;
     for (std::size_t i = 0; i < composition.size(); ++i) if (i != solvent) solute += composition[i];
     if (composition[solvent] <= 0.0) { result.cause = "PureSolventUnavailable: zero solvent fraction"; return result; }
@@ -921,8 +930,7 @@ SolventActivity solvent_activity(const HelmholtzModel& model, double temperature
         result.solvent_activity_parameter_derivative.assign(columns, 0.0); return result;
     }
     try {
-        if (finite && (!finite->at(model.identity(), temperature, composition)
-            || !core::bitwise_equal(finite->requested_pressure, pressure)
+        if (finite && (!finite->closed_at(model.identity(), temperature, pressure, composition)
             || finite->log_fugacity_parameter_derivative.size() != columns * composition.size())) finite.reset();
         result.state = finite ? std::move(*finite) : properties::close_density(model, temperature, pressure, composition, DensityBranch::Liquid, std::nullopt);
     } catch (const std::runtime_error& error) {
@@ -1018,6 +1026,13 @@ InfiniteDilutionReference infinite_dilution_reference(
     return result;
 }
 
+bool InfiniteDilutionReference::matches(const HelmholtzModel& producer, double t, double p, const std::vector<double>& solvent) const {
+    const auto closed = [&](const State& state) { return state.closed_at(producer.identity(), t, p, solvent); };
+    return model == producer.identity() && core::bitwise_equal(temperature, t) && core::bitwise_equal(pressure, p)
+        && core::bitwise_equal(solvent_fractions, solvent) && solver_options == producer.solver_options()
+        && solvent_state && closed(*solvent_state) && (!pure_solvent_state || closed(*pure_solvent_state));
+}
+
 ElectrolyteActivity electrolyte_activity(
     const HelmholtzModel& model,
     double temperature,
@@ -1042,9 +1057,7 @@ ElectrolyteActivity electrolyte_activity(
         stoichiometry,
         molality, finite_solute_molalities, &solute_ratio
     );
-    if (reference.model != model.identity() || !core::bitwise_equal(reference.temperature, temperature)
-        || !core::bitwise_equal(reference.pressure, pressure)
-        || !core::bitwise_equal(reference.solvent_fractions, solvent_fractions) || !(reference.solver_options == model.solver_options()))
+    if (!reference.matches(model, temperature, pressure, solvent_fractions))
         throw std::invalid_argument("electrolyte reference model, temperature, pressure or solvent mismatch");
     ElectrolyteActivity result;
     result.solver_options = model.solver_options();
@@ -1104,7 +1117,9 @@ ElectrolyteInputAction electrolyte_input_action(const HelmholtzModel& model, dou
     double molality, const InfiniteDilutionReference& reference, const ElectrolyteActivity& activity,
     const ElectrolyteInputDirection& direction) {
     ElectrolyteInputAction result;
-    if (!(reference.solver_options == model.solver_options()) || !(activity.solver_options == model.solver_options()))
+    if (!reference.matches(model, temperature, pressure, solvent))
+        throw std::invalid_argument("electrolyte reference model, temperature, pressure or solvent mismatch");
+    if (!(activity.solver_options == model.solver_options()))
         throw std::invalid_argument("electrolyte input solver options do not match the model");
     result.solver_options = model.solver_options();
     const auto& parameters = model.parameters();
@@ -1117,6 +1132,8 @@ ElectrolyteInputAction electrolyte_input_action(const HelmholtzModel& model, dou
     const double nu = double(stoichiometry[0] + stoichiometry[1]), s = nu * mass * molality;
     const double ds = nu * mass * direction.molality;
     auto composition = formula_composition(solvent, parameters, ions, stoichiometry, molality);
+    if (!activity.state.closed_at(model.identity(), temperature, pressure, composition))
+        throw std::invalid_argument("electrolyte input activity state mismatch");
     PressureActionDirection finite{direction.temperature, direction.pressure, std::vector<double>(count, 0.0), {}};
     finite.composition[sidx] = -nu * mass * direction.molality / ((1.0 + s) * (1.0 + s));
     for (std::size_t i = 0; i < 2; ++i)

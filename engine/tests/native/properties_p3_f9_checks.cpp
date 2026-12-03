@@ -1924,7 +1924,7 @@ void reference_taylor_batch_model() {
     auto parameters = properties_support::ethane();
     std::optional<HelmholtzModel> model(std::in_place, parameters);
     const auto* storage = &*model;
-    ReferenceTaylorBatch batch{model->identity(), {}};
+    ReferenceTaylorBatch batch{model->identity()};
     PressureActionDirection direction;
     direction.pressure = 1e5;
     const auto evaluate = [&](ReferenceTaylorBatch* paths) {
@@ -1949,7 +1949,7 @@ void reference_taylor_signed_zero() {
     HelmholtzModel warm(properties_support::ethane()), cold(properties_support::ethane());
     constexpr double temperature = 300.0, volume = 0.01;
     PressureActionDirection direction;
-    ReferenceTaylorBatch batch{warm.identity(), {}};
+    ReferenceTaylorBatch batch{warm.identity()};
     const auto positive = warm.reference_taylor(temperature, volume, {1.0}, {1.0}, direction, 1, false, nullptr, &batch);
     direction.pressure = -0.0;
     const auto expected = cold.reference_taylor(temperature, volume, {1.0}, {1.0}, direction, 1, false);
@@ -1968,10 +1968,10 @@ void reference_limits() {
     const auto check_paths = [](const epcsaft::Parameters& parameters) {
         using namespace epcsaft;
         HelmholtzModel model(parameters, {{PF::DispersionEnergyOverK, {0}}});
-        ReferenceTaylorBatch batch{model.identity(), {}};
+        ReferenceTaylorBatch batch{model.identity()};
         auto shifted = parameters; shifted.dispersion_energy_over_k[0] *= 1.02;
         HelmholtzModel other(shifted, {{PF::DispersionEnergyOverK, {0}}});
-        ReferenceTaylorBatch other_batch{other.identity(), {}};
+        ReferenceTaylorBatch other_batch{other.identity()};
         for (double temperature : {318.15, 323.15}) for (double pressure : {1e5, 2e5})
             for (const auto& x : {std::vector<double>{0.9,0.1,0,0,0,0,0,0,0},
                                   std::vector<double>{1,0,0,0,0,0,0,0,0}})

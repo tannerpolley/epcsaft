@@ -401,6 +401,7 @@ std::vector<double> add_multipliers(
 
 // TNLP endpoint before polish; duals use the normalized objective and feed-relative amounts.
 struct OptimizerState final {
+    core::ModelToken model;
     EquilibriumProblem declaration;
     std::vector<std::vector<double>> basis;
     std::vector<double> identity, point, lambda, lower, upper;
@@ -845,6 +846,7 @@ void GibbsMinimizer::finalize_solution(
     for (Ipopt::Index i = 0; i < n; ++i) lower_multipliers_[i] /= chart_[i];
     if (compiled_.ideal || status != Ipopt::SUCCESS || restored_) return;
     auto endpoint = std::make_shared<OptimizerState>();
+    endpoint->model = compiled_.model->identity();
     endpoint->declaration = optimizer_declaration(compiled_.problem);
     endpoint->basis = compiled_.B; endpoint->identity = compiled_.optimizer_identity();
     endpoint->point = solution_; endpoint->lambda = constraint_multipliers_;
@@ -2545,9 +2547,11 @@ EquilibriumResult solve_equilibrium(const HelmholtzModel& model, const Equilibri
     const auto compiled = compile_problem(model, request);
     EquilibriumAttemptReporting reporting;
     if (component_ids.size() == model.parameters().component_count()) reporting.composition_bound_species = &component_ids;
+    auto seed = start;
+    if (seed && seed->optimizer_state && seed->optimizer_state->model != model.identity()) seed->optimizer_state.reset();
     auto result = core::CalculationWork::stop_at("after compilation") ? structural_result(compiled, scope)
-        : start ? solve_from_feed_increment(compiled, *start, scope, branch_end_work_limit)
-                : try_solve_compiled(compiled, {}, &scope, nullptr, {}, false, true, reporting);
+        : seed ? solve_from_feed_increment(compiled, *seed, scope, branch_end_work_limit)
+               : try_solve_compiled(compiled, {}, &scope, nullptr, {}, false, true, reporting);
     if (work.units() > *work_limit) core::CalculationWork::stop_at("return");
     // A work stop determines request availability even when the last classified rows converged.
     result.convergence.stop = limit.boundary ? core::Stop::budget_exhausted : result.convergence.stop;
@@ -2571,7 +2575,7 @@ EquilibriumResult solve_equilibrium_retaining_compiled(const HelmholtzModel& mod
         if (component_ids.size() == model.parameters().component_count()) reporting.composition_bound_species = &component_ids;
     }
     auto result = request.discovery ? discover_phases(model, request) : solve_compiled(*compiled, start, &scope, nullptr,
-        !request.prescribed_liquid_composition && start && start->success && start->requested_tolerance_met.value_or(false)
+        !request.prescribed_liquid_composition && start && start->belongs_to(model) && start->success && start->requested_tolerance_met.value_or(false)
             ? start->optimizer_state : nullptr, !start, true, reporting);
     if (scope.diagnostics_on() && !scope.nested("solve_equilibrium"))
         observe_endpoint(model, (!request.discovery || request.prescribed_liquid_composition) && compiled ? &*compiled : nullptr, result, scope);
@@ -2682,7 +2686,9 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
     bool recover, const EquilibriumResult& structural, StageWork stages,
     std::optional<std::vector<double>> original, std::shared_ptr<const EquilibriumResult> rejected, bool select_endpoint, EquilibriumAttemptReporting reporting) {
     std::optional<CompiledSystem> selected_crossing;
-    if (declared.problem.spinodal && start && start->has_state() && start->spinodal) {
+    if (declared.problem.spinodal && start && start->has_state() && start->spinodal && start->belongs_to(*declared.model)
+        && start->declaration && start->declaration->spinodal && valid_previous_phase(*start, 0, declared.component_count())
+        && declaration_difference(*start->declaration, declared.problem).empty()) {
         SpinodalSearch scan;
         try { selected_crossing = spinodal_corrector(declared, limits, start->molar_densities[0], &start->spinodal->search, scan); }
         catch (const std::exception& error) {
@@ -2998,6 +3004,7 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
     std::optional<core::Scope> own;
     auto& scope = outer != nullptr ? *outer : own.emplace("solve_equilibrium");
     if (compiled.ideal && start) throw std::invalid_argument("ideal previous-result starts unsupported before calculation");
+    if (warm && (!compiled.model || warm->model != compiled.model->identity())) warm.reset();
     const EquilibriumResult structural = structural_result(compiled, scope);
     if (!compiled.feasible) return structural;
     if (compiled.ideal) return run_driver_once(compiled, compiled.generic_point(), structural, scope,
@@ -3029,6 +3036,8 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
         core::retain_failure(result.first_numerical_failure, error, "critical initialization"); });
     return critical && !result.success ? recover_critical(compiled, std::move(result), scope) : result;
 }
+
+EquilibriumResult solve_compiled(const CompiledSystem& compiled) { return solve_compiled(compiled, std::nullopt); }
 
 EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start,
                                  core::Scope* outer, const DriverLimits* limits, std::shared_ptr<const OptimizerState> warm,

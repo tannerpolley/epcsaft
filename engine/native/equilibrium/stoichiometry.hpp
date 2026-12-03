@@ -39,14 +39,14 @@ using SaltMolalities = std::map<std::string, std::pair<std::map<std::size_t, int
 EPC_API std::vector<double> salt_solute_molalities(
     const HelmholtzModel& model, std::size_t solvent, const SaltMolalities& salts);
 
-EPC_API std::vector<std::vector<double>> balance_basis(
+std::vector<std::vector<double>> balance_basis(
     std::size_t components, const std::vector<ReactionSpec>& reactions, CompiledSystem* observations = nullptr
 );
 
 // series[k][i] is d^k g_i / dT^k of the minimum-norm standard state (one gauge for every
 // order) or of a supplied constant vector; order <= 3. A supplied vector must satisfy the
 // reaction targets at this temperature by the inferred-vector criterion.
-EPC_API std::vector<std::vector<double>> standard_state_series(
+std::vector<std::vector<double>> standard_state_series(
     double temperature, std::size_t components,
     const std::vector<ReactionSpec>& reactions,
     const std::vector<double>& supplied, std::size_t order, const ThermochemistryRecord* thermochemistry = nullptr,

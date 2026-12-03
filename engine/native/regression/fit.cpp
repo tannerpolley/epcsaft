@@ -565,7 +565,7 @@ struct ObservationEvaluator::Impl final {
                     std::vector<const Observation*> admission;
                     if (needs_compiled_admission_) for (std::size_t row = 0; row < n; ++row)
                         if (groups_[row] == g) admission.push_back(&trial.observations[row]);
-                    trial.references.previous_initial = cached_ ? cached_->centers[g].initial_heat_endpoint : nullptr;
+                    set_previous_initial(trial.references, cached_ ? &cached_->centers[g] : nullptr);
                     prediction = predict(model, observation, starts_[g], std::move(prediction.compiled), &trial.references,
                         seed && unchanged ? &seed->centers[g] : nullptr, seed && unchanged ? seed->model.get() : nullptr,
                         seed && unchanged && core::bitwise_equal(trial.chart.physical, seed->chart.physical), deadline_, admission);
@@ -670,7 +670,7 @@ struct ObservationEvaluator::Impl final {
         if (jacobian) {
             for (std::size_t g = 0; g < groups_.size(); ++g)
                 if (request_.observations[g].kind == ObservationKind::Stability) trial.centers[g] = Prediction{};
-            trial.references.pressures = {};
+            clear_pressures(trial.references);
         }
         out.chart = trial.chart;
         trial.optimizer = optimizer;
@@ -1040,6 +1040,10 @@ void validate_checks(const FitRequest& request) {
 }
 
 }  // namespace
+
+std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored) {
+    return evaluate_checks(request, stored, nullptr);
+}
 
 std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored, FitResult* final,
     const std::vector<Observation>* reconciled) {
@@ -1625,6 +1629,19 @@ BootstrapResult bootstrap_fit(FitRequest request, const FitResult& base, const M
     require(!request.groups.empty(), "bootstrap needs declared groups");
     require(base.usable && base.status == "converged" && request.coordinates.within_bounds(base.optimizer),
         "bootstrap needs a usable fitted base point");
+    const auto independent = request.coordinates.active_parameters().size();
+    require(base.physical.size() == request.coordinates.tie().size() + request.holds.size(), "bootstrap base physical coordinate count");
+    auto seed = request.parameters;
+    for (std::size_t i = 0; i < request.holds.size(); ++i) {
+        const auto& hold = request.holds[i];
+        const double diameter = base.physical[independent + i];
+        require(diameter >= hold.lower && diameter <= hold.upper, "bootstrap base held diameter outside bracket");
+        seed.born_diameter_angstrom.at(hold.reference.species.at(0)) = diameter;
+    }
+    // An admitted held diameter satisfies both original hold criteria on the first evaluation.
+    const auto chart = evaluate_coordinates(seed, request.coordinates, base.optimizer, request.holds, request.thermochemistry,
+        request.controls.solver_options);
+    require(core::bitwise_equal(base.physical, chart.physical), "bootstrap base physical coordinates differ from the fitted chart");
     require(!levels.empty(), "bootstrap needs range levels");
     (void)refit_statistics({}, 0, {}, levels);
     auto starts = declared_starts.value_or(std::vector<std::vector<double>>{base.optimizer});

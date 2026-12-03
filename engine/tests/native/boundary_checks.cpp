@@ -1320,7 +1320,7 @@ void check_saturation_loading() {
     CHECK(estimates.loading.available && estimates.loading.resolved);
     CHECK(std::abs(alpha - 0.37) <= 1e-8);
     const auto at = c.prepare(result.coordinates);
-    const auto jac = c.jacobian_at(at);
+    const auto jac = c.jacobian(result.coordinates);
     std::vector<double> weights(c.rows.size(), 0.3);
     const auto hessian = c.constraint_hessian_at(at, weights);
     double error = 0;
