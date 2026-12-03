@@ -1642,10 +1642,11 @@ static bool polish_correction(const CompiledSystem& compiled, std::vector<Base>&
                 full = std::move(candidate);
                 at = std::move(at_candidate);
                 rows_before = std::move(rows_after);
-                if (final_correction || classified_after <= best_classified) {
+                // Keep the last iterate meeting the classified criterion, or the minimum-classified iterate before any does (#347).
+                if (final_correction || classified_after <= std::max(best_classified, Base(row_tolerance))) {
                     best = full;
                     best_classified = classified_after;
-                    if (detailed) best_raw = after;
+                    if (detailed) best_raw = maximum_abs(numerical(at, rows_before));
                 }
                 return NewtonTrial::Accepted;
             };
@@ -1674,7 +1675,7 @@ static bool polish_correction(const CompiledSystem& compiled, std::vector<Base>&
             if constexpr (std::is_same_v<Base, double>) if (final_correction) { corrected = true; stop("final correction"); break; }
         }
         if (detailed && !keep_last && best != full) scope.probe("polish_stop", {double(best_raw), double(best_classified),
-            static_cast<double>(final_step)}, final_step, "best classified point returned");
+            static_cast<double>(final_step)}, final_step, "retained polish point returned");
         if (!keep_last) full = std::move(best);
         if constexpr (!std::is_same_v<Base, double>) break;
         else if (polish_round++ || solid_violations(true).empty()) break;  // one flip round, then one more polish
@@ -1778,11 +1779,12 @@ EquilibriumResult refine_selected_endpoint(const CompiledSystem& compiled, Equil
 Retry retry_after(Attempt kind, bool reaction, bool non_error, bool fatal, Ipopt::SolverReturn status,
     TopologyEvent topology, core::Stop stop, Candidate candidate) {
     if (kind == Attempt::Newton || kind == Attempt::PhysicalAmounts) return Retry::None;
+    const bool step = !fatal && status == Ipopt::ERROR_IN_STEP_COMPUTATION;
     if (reaction && !fatal && status == Ipopt::LOCAL_INFEASIBILITY && topology == TopologyEvent::None) return Retry::Source;
-    if (reaction) return non_error && ((status == Ipopt::RESTORATION_FAILURE && stop == core::Stop::stalled) || topology == TopologyEvent::PhaseDisappeared || stop == core::Stop::budget_exhausted)
-        ? Retry::PhysicalAmounts : Retry::None;
+    if (reaction) return (non_error && ((status == Ipopt::RESTORATION_FAILURE && stop == core::Stop::stalled) || stop == core::Stop::budget_exhausted))
+        || ((non_error || step) && topology == TopologyEvent::PhaseDisappeared) ? Retry::PhysicalAmounts : Retry::None;
     return !fatal && topology != TopologyEvent::PhaseDisappeared && (status == Ipopt::LOCAL_INFEASIBILITY || status == Ipopt::MAXITER_EXCEEDED
-        || (status == Ipopt::ERROR_IN_STEP_COMPUTATION && topology == TopologyEvent::PhasesCoalesced)
+        || (step && topology == TopologyEvent::PhasesCoalesced)
         || ((status == Ipopt::SUCCESS || status == Ipopt::STOP_AT_ACCEPTABLE_POINT || status == Ipopt::FEASIBLE_POINT_FOUND)
             && (topology == TopologyEvent::PhasesCoalesced || candidate == Candidate::Unstable))) ? Retry::Source : Retry::None;
 }
@@ -1929,8 +1931,8 @@ static EquilibriumResult run_driver_once(
     }
     // The optimizer's amount-weighted rows underresolve intensive trace defects.
     // Exact Newton steps contract raw rows at any positive supported composition.
-    // Curvature may raise classified rows temporarily; return the best classified
-    // point visited, including the optimizer start, rather than the last step.
+    // Curvature may raise classified rows temporarily; return the best classified point
+    // visited, including the optimizer start, or the last one meeting the row criterion.
     bool capped = false, in_bounds = true, corrected = false;
 
     core::Stop initial_branch_stop = core::Stop::converged;
@@ -1956,7 +1958,7 @@ static EquilibriumResult run_driver_once(
         return false;
     };
     // A budget stop polishes too: an unattainable request can exhaust Ipopt after passing a
-    // better point, and the polish never returns a worse classified point than its start.
+    // better point, and the polish never returns a classified maximum above both its start's and the row criterion.
     // Only the common associated-phase tape gives the same gradient and curvature in both requests.
     const auto* parameters = compiled.model ? &compiled.model->parameters() : nullptr;
     // A finite calculation budget still charges the original preparation.

@@ -230,7 +230,7 @@ print(water.state(298.15, P=1.0e5, phase="liquid").molar_density * water.paramet
 sat = eq.solve_equilibrium(water, water.saturation(373.15))        # phases (L, V) at fixed T, free P
 print(sat.pressure, sat.molar_densities)                        # Pa; mol/m^3 per phase
 
-gs = epcsaft.Parameters.from_json(pk("gross-2001-methane-ethane/3"), components=["methane", "ethane"])
+gs = epcsaft.Parameters.from_json(pk("gross-2001-methane-ethane/4"), components=["methane", "ethane"])
 mix, feed = epcsaft.Mixture(gs), eq.MoleFractions({"methane": 0.3, "ethane": 0.7})
 bub = eq.solve_equilibrium(mix, eq.bubble_point(liquid=eq.Phase("L", kind="liquid"), T=200.0, feed=feed))
 print(bub.pressure, bub.phase_mole_fractions(1))                # Pa; [y_CH4, y_C2H6]
@@ -250,7 +250,7 @@ lle = eq.solve_equilibrium(kh, eq.Problem(phases=eq.Discover(), T=298.15, P=1.0e
                                           feed=eq.MoleFractions({"water": 0.7, "isobutanol": 0.3})))
 print(lle.phase_count, lle.mole_fractions, lle.amounts)            # phases: lle.discovery.declaration.phases
 
-what_if = epcsaft.Parameters.from_packets("data/packets", [("gross-2001-methane-ethane/3", ["methane", "ethane"])],
+what_if = epcsaft.Parameters.from_packets("data/packets", [("gross-2001-methane-ethane/4", ["methane", "ethane"])],
                                           k_ij={("methane", "ethane"): 0.02})  # a what-if k_ij; here it makes test data
 truth, obs = epcsaft.Mixture(what_if), []
 for T, x in [(190.0, 0.2), (200.0, 0.4), (220.0, 0.3)]:            # K, liquid methane mole fraction

@@ -68,7 +68,7 @@ Source: [ALG-TERMINATION](engine/docs/science/algorithms.md#alg-termination), fi
 
 **Claim boundary**:
 Observable, domain, evidence and uncertainty to which a scientific conclusion applies.
-Source: CSE scientific method
+Source: PSE scientific method
 
 **Tangent-plane distance**:
 Reduced molar energy above the candidate conserved supporting plane on normalized electroneutral composition/volume trials.

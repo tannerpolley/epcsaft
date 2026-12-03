@@ -54,15 +54,48 @@ def _has_born_solvent_declaration(records: Iterator[Mapping[str, object]]) -> bo
     return any(isinstance(fixed := record.get("fixed"), Mapping) and "born_solvent" in fixed for record in records)
 
 
+def _sources(value: object) -> Iterator[dict[str, Any]]:
+    """Every provenance entry at any depth that cites a domain."""
+    if isinstance(value, Mapping):
+        provenance = value.get("provenance")
+        for source in provenance if isinstance(provenance, (list, tuple)) else (provenance,):
+            if isinstance(source, Mapping) and isinstance(source.get("domain_id"), str):
+                yield cast(dict[str, Any], source)
+        for child in value.values():
+            yield from _sources(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _sources(child)
+
+
+def _own(*records: object, value: object = None) -> list[object]:
+    """Each record's own provenance, plus the consumed scalar value (walked recursively for nested evidence)."""
+    return [*({"provenance": r["provenance"]} for r in records if isinstance(r, Mapping) and "provenance" in r), value]
+
+
+def _unstamped(value: object) -> object:
+    """A declaration without the supplying packets ``parameter_document`` records in its citations."""
+    if isinstance(value, Mapping):
+        return {key: _unstamped(child) for key, child in value.items() if key != "packet"}
+    return [_unstamped(child) for child in value] if isinstance(value, (list, tuple)) else value
+
+
 class _Entries(list[_core.ParameterEntry]):
-    """Keep each parsed scalar beside its source value for inverse mapping."""
+    """Keep each parsed scalar beside its source value for inverse mapping, and the domains its declaration cites."""
 
     def __init__(self) -> None:
         super().__init__()
         self.values: list[list[Any]] = []
         self.scalars: list[tuple[int, Any, str]] = []
+        self.cited: set[tuple[str | None, str]] = set()  # (supplying packet, domain_id)
 
-    def add(self, identity: object, field: str, index: Sequence[int], value: object, name: str, *, repeat_of: str | None = None) -> None:
+    def cite(self, declared: object) -> None:
+        self.cited |= {(source.get("packet"), source["domain_id"]) for source in _sources(declared)}
+
+    def add(self, identity: object, field: str, index: Sequence[int], value: object, name: str, declared: object, *,
+            repeat_of: str | None = None) -> None:
+        """Append one scalar; ``declared`` is what the document declares it with, None for a value the reader supplies."""
+        self.cite(declared)
         if repeat_of is not None:
             slot = next(i for i, entry in enumerate(self) if entry.identity == repeat_of and entry.field == field)
             self.values[slot].append(value)
@@ -88,62 +121,64 @@ def _scalar(item: Mapping[str, object], field: str, index: Sequence[int], laws: 
     if ("value" in item) == ("temperature_law" in item):
         raise _core.ParameterError(f"{identity} needs exactly one of value or temperature_law")
     if "value" in item and field != "association_volume_correction":
-        entries.add(identity, field, index, item["value"], identity)
+        entries.add(identity, field, index, item["value"], identity, _own(item, value=item["value"]))
         return
     number, first = laws.setdefault(identity, (len(laws), item))
-    if first != item:
+    if first is not item and _unstamped(first) != _unstamped(item):
         raise _core.ParameterError(f"conflicting declarations of {identity}")
     if "value" in item:
-        entries.add(identity, field, (number, *index), item["value"], identity)
+        entries.add(identity, field, (number, *index), item["value"], identity, _own(item, value=item["value"]))
         return
     law = _mapping(item["temperature_law"], f"{identity}.temperature_law")
     if law.get("form") != "polynomial-plus-reciprocal-temperature":
         raise _core.ParameterError(f"unknown temperature law form {law.get('form')} for {identity}")
-    entries.add(identity, f"{field}_temperature_law", (number, *index), law.get("reference_temperature"), identity)
+    entries.add(identity, f"{field}_temperature_law", (number, *index), law.get("reference_temperature"), identity,
+                _own(item, law, value=law.get("reference_temperature")))
     for term_value in _array(law.get("terms", ()), f"{identity} terms"):
         term = _mapping(term_value, f"{identity} term")
         power, coefficient = term.get("power"), _mapping(term.get("coefficient"), f"{identity} coefficient")
         if not isinstance(power, int) or isinstance(power, bool) or power < 0:
             raise _core.ParameterError(f"invalid temperature law power {power} for {identity}")
-        entries.add(coefficient.get("identity"), "temperature_law_coefficient", (number, power), coefficient.get("value"), identity, repeat_of=cast(str, coefficient.get("identity")) if first is not item else None)
+        entries.add(coefficient.get("identity"), "temperature_law_coefficient", (number, power), coefficient.get("value"), identity,
+                    _own(term, coefficient, value=coefficient.get("value")), repeat_of=cast(str, coefficient.get("identity")) if first is not item else None)
     if "reciprocal_temperature_slope" in law:
         slope = _mapping(law["reciprocal_temperature_slope"], f"{identity} reciprocal slope")
-        entries.add(slope.get("identity"), "temperature_law_reciprocal_slope", (number,), slope.get("value"), identity, repeat_of=cast(str, slope.get("identity")) if first is not item else None)
+        entries.add(slope.get("identity"), "temperature_law_reciprocal_slope", (number,), slope.get("value"), identity,
+                    _own(slope, value=slope.get("value")), repeat_of=cast(str, slope.get("identity")) if first is not item else None)
 
 
-def _choice(families: Sequence[object], kind: str, default: str | None = None) -> str:
+def _choice(families: Sequence[object], kind: str, entries: _Entries, default: str | None = None) -> str:
     """The declared choice of one family kind; build_parameters owns the admissible choices."""
-    choices = [record.get("choice") for record in (_mapping(item, "model_families") for item in families) if record.get("kind") == kind]
-    if len(choices) > 1:
+    records = [record for record in (_mapping(item, "model_families") for item in families) if record.get("kind") == kind]
+    if len(records) > 1:
         raise _core.ParameterError(f"duplicate model choice {kind}")
-    found = choices[0] if choices else default
+    entries.cite(_own(*records))
+    found = records[0].get("choice") if records else default
     if not isinstance(found, str):
         raise _core.ParameterError(f"unknown {kind} model choice {found}")
     return found
 
 
-# The model_families fields from_mapping reads.
-_FAMILY_FIELDS = ("choice", "ionic_dispersion", "c_shell", "c_dielectric", "solvents", "normalization",
-                  "reference_temperature", "reference_pressure")
+def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Consumed fields of a model_families record, without supplier stamps."""
+    kind, choice = record.get("kind"), record.get("choice")
+    fields: tuple[str, ...] = ("choice",)
+    if kind == "electrolyte":
+        fields = ("choice", "ionic_dispersion", *(("c_shell", "c_dielectric") if choice in ("born", "msa-born") else ()))
+    elif kind == "permittivity" and choice == "solvent-volume-weighting":
+        fields = ("choice", "normalization", "reference_temperature", "reference_pressure")
+    elif kind == "permittivity" and choice == "solvent-mole-weighting":
+        fields = ("choice", "solvents", "normalization")
+    key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in fields if k in record}
+    if kind == "permittivity" and choice == "solvent-volume-weighting":
+        key.setdefault("normalization", "solvent-normalized")
+    return key
 
 
 def _named(record: Mapping[str, Any]) -> set[str]:
     """The component ids one component, pair, correlation, site, edge or no-cross record names."""
     ends = [record[key] for key in ("endpoint_a", "endpoint_b") if key in record]
     return {item[key] for item in (record, *ends) for key in ("component_id", "component_id_a", "component_id_b") if key in item}
-
-
-def _domain_ids(value: object) -> Iterator[str]:
-    if isinstance(value, Mapping):
-        provenance = value.get("provenance")
-        for source in provenance if isinstance(provenance, (list, tuple)) else (provenance,):
-            if isinstance(source, Mapping) and isinstance(domain := source.get("domain_id"), str):
-                yield domain
-        for child in value.values():
-            yield from _domain_ids(child)
-    elif isinstance(value, (list, tuple)):
-        for child in value:
-            yield from _domain_ids(child)
 
 
 def _cation_mixing(document: Mapping[str, Any], selected: Sequence[str]) -> list[dict[str, Any]]:
@@ -176,6 +211,16 @@ def _cation_mixing_record(value: object, document: Mapping[str, Any]) -> dict[st
     return record
 
 
+def _manifest_domains(manifest: Sequence[Mapping[str, Any]], declared: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Manifest domains with the temperature and pressure limits only parameters.json states, each in its own unit."""
+    limits = {d["domain_id"]: {
+        key: d[key] if isinstance(d[key], Mapping) else {"magnitude": d[key], "unit": d.get(f"{field}_unit", "")}
+        for field in ("temperature", "pressure") for key in (f"{field}_min", f"{field}_max") if key in d
+    } for d in declared if d.get("kind") != "unknown"}
+    domains = [{**limits.pop(d["domain_id"], {}), **d} for d in manifest]
+    return domains + [{"domain_id": domain_id, **found} for domain_id, found in limits.items() if found]
+
+
 def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[str]]], *,
                        k_ij: Mapping[tuple[str, str], float] | None = None,
                        l_ij: Mapping[tuple[str, str], float] | None = None) -> dict[str, object]:
@@ -198,6 +243,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
     document : dict
         Version-1 ``epcsaft.parameters`` declaration with retained source/domain
         materialization records. Unit-bearing scalar values keep their units.
+        Each provenance entry that cites a domain gains its supplying ``packet``.
 
     Raises
     ------
@@ -221,6 +267,8 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                               "pairs": [], "model_coefficients": None, "materialization": [],
                               "topology": {"sites": [], "edges": [], "no_cross_association": []}}
     families: dict[str, tuple[str, Mapping[str, Any]]] = {}
+    absent = {kind: {"kind": kind, "choice": "none"} for kind in ("base", "association", "electrolyte", "permittivity", "polar")}
+    documents: list[tuple[str, object, set[str]]] = []
     selected: set[str] = set()
     for packet, names in packets:
         path = Path(root) / packet / "parameters" / "parameters.json"
@@ -244,10 +292,12 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
             )
         selected |= chosen  # a component taken twice is refused by from_mapping as a duplicate component_id
         declared = {record["kind"]: record for record in document.get("model_families", ())}
-        for kind in ("base", "association", "electrolyte", "permittivity", "polar"):
-            record = declared.get(kind, {"kind": kind, "choice": "none"})
+        for kind in absent:
+            record = declared.get(kind, absent[kind])
             first, kept = families.setdefault(kind, (packet, record))
-            this, that = ({k: sorted(r[k]) if k == "solvents" else r[k] for k in _FAMILY_FIELDS if k in r} for r in (record, kept))
+            this, that = _family_key(record), _family_key(kept)
+            if this == that and kept is absent[kind]:
+                families[kind] = (packet, record)  # an omitted family never displaces a declared one
             if this == that or (kind == "association" and record["choice"] == "none"):
                 continue
             # A component without sites joins general-site exactly; every other difference is refused.
@@ -255,9 +305,10 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                 raise _core.ParameterError(f"{kind} model {this} in {packet} conflicts with {that} in {first}")
             families[kind] = (packet, record)
         coefficients = document.get("model_coefficients", [])
-        if merged["model_coefficients"] not in (None, coefficients):
+        if merged["model_coefficients"] is not None and _unstamped(merged["model_coefficients"]) != _unstamped(coefficients):
             raise _core.ParameterError(f"model_coefficients of {packet} differ from those of {packets[0][0]}")
-        merged["model_coefficients"] = coefficients
+        if merged["model_coefficients"] is None:
+            merged["model_coefficients"] = coefficients
         retained = [c for name in names for c in document["components"] if c["component_id"] == name]
         if retained and _has_born_solvent_declaration(iter(document["components"])) and not _has_born_solvent_declaration(iter(retained)):
             retained[0].setdefault("fixed", {})["born_solvent"] = {"value": {"magnitude": 0, "unit": "dimensionless"}}
@@ -267,12 +318,23 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                 (merged["topology"], key, topology) for key in ("sites", "edges", "no_cross_association")]:
             into[key] += [r for r in items.get(key, ()) if _named(r) <= chosen]
         manifest = Path(root) / packet / "packet.toml"
-        domains = tomllib.loads(manifest.read_text())["domains"] if manifest.is_file() else document.get("domains", [])
-        cited = set(_domain_ids(document)) if domains else set()
+        domains = _manifest_domains(tomllib.loads(manifest.read_text())["domains"] if manifest.is_file() else (), document.get("domains", []))
+        own_ids = {d["domain_id"] for d in (*domains, *document.get("domains", ()))}
+        cited = {source["domain_id"] for source in _sources(document)} if domains else set()
+        documents.append((packet, document, own_ids))
         merged["materialization"].append({"packet": packet, "components": list(names),
                                           "sources": document.get("sources", []), "domains": domains,
                                           "document_wide_domains": [d["domain_id"] for d in domains if d["domain_id"] not in cited]})
-    merged["model_families"] = [record for _, record in families.values() if "family_id" in record or record["choice"] != "none"]
+        for entry in document.get("materialization", ()):
+            if inherited := [d for d in _manifest_domains((), entry.get("domains", ())) if d["domain_id"] not in own_ids]:
+                merged["materialization"].append({
+                    **entry, "components": [c for c in entry.get("components", ()) if c in chosen], "domains": inherited})
+    merged["model_families"] = [record for kind, (_, record) in families.items() if record is not absent[kind]]
+    # After the merge, so packets that repeat a declaration still compare equal; local domains supersede inherited stamps.
+    for packet, document, own_ids in documents:
+        for source in _sources(document):
+            if source["domain_id"] in own_ids or "packet" not in source:
+                source["packet"] = packet
     for family, values in (("k_ij", k_ij or {}), ("l_ij", l_ij or {})):
         for (a, b), magnitude in values.items():
             if a == b or not {a, b} <= selected:
@@ -498,7 +560,7 @@ class Parameters:
                     raise ParameterError(f"cation_mixing coefficient family {item.get('family')}; expected cation_pair_mixing or cation_triple_mixing")
                 if set(_mapping(item.get("value"), "cation_mixing value")) != {"magnitude", "unit"}:
                     raise ParameterError(f"cation_mixing coefficient {item['identity']} value needs exactly magnitude and unit")
-                entries.add(item["identity"], cast(str, item["family"]), indices, item["value"], "cation_mixing")
+                entries.add(item["identity"], cast(str, item["family"]), indices, item["value"], "cation_mixing", _own(item, value=item["value"]))
         # Document families keep their native field name unless renamed here.
         renamed = {"segment_diameter": "sigma_constant", "ion_specific_suppression_coefficient": "ion_suppression_coefficient"}
         coefficient_families = {"segment_count", "dispersion_energy_over_k", "packing_diameter", "debye_huckel_diameter", "born_diameter",
@@ -511,7 +573,7 @@ class Parameters:
             for family in ("molar_mass", "charge_number", "charged_molecule_ion", "born_solvent"):
                 if family in fixed:
                     item = _mapping(fixed[family], f"component/{component_id}/{family}")
-                    entries.add(item.get("identity", f"component/{component_id}/{family}"), family, (positions[component_id],), item["value"], f"component/{component_id}/{family}")
+                    entries.add(item.get("identity", f"component/{component_id}/{family}"), family, (positions[component_id],), item["value"], f"component/{component_id}/{family}", _own(item, value=item["value"]))
             coefficients = _array(record.get("coefficients", ()), f"component/{component_id}/coefficients")
             for item_value in coefficients:
                 item = _mapping(item_value, f"component/{component_id}/coefficients")
@@ -521,12 +583,12 @@ class Parameters:
                 identity = item.get("identity")
                 if not isinstance(identity, str):
                     raise _core.ParameterError(f"component/{component_id}/coefficients has no identity")
-                entries.add(identity, renamed.get(family_value, family_value), (positions[component_id],), item["value"], identity)
+                entries.add(identity, renamed.get(family_value, family_value), (positions[component_id],), item["value"], identity, _own(item, value=item["value"]))
 
         # Keep the subset rule if selection drops every explicitly marked component.
         if selected and _has_born_solvent_declaration(iter(component_records.values())) and not any(e.field == "born_solvent" for e in entries):
             identity = f"component/{selected[0]}/born_solvent"
-            entries.add(identity, "born_solvent", (0,), {"magnitude": 0, "unit": "dimensionless"}, identity)
+            entries.add(identity, "born_solvent", (0,), {"magnitude": 0, "unit": "dimensionless"}, identity, None)
 
         raw_correlations = _array(document.get("correlations", ()), "correlations")
         sigma_term = 0
@@ -557,19 +619,19 @@ class Parameters:
                 raise ParameterError(f"{correlation_id}: reciprocal_temperature_coefficient requires constant-plus-polynomial-and-reciprocal-in-temperature")
             base = "sigma_constant" if family == "segment_diameter" else "relative_permittivity"
             constant = _mapping(item.get("constant"), f"{correlation_id}.constant")
-            entries.add(constant.get("identity", correlation_id), base, correlation_position, constant["value"], cast(str, correlation_id))
+            entries.add(constant.get("identity", correlation_id), base, correlation_position, constant["value"], cast(str, correlation_id), _own(item, constant, value=constant["value"]))
             if form == "constant-plus-sum-of-exponentials":
                 terms = _array(item.get("terms", ()), f"{correlation_id} terms")
                 for term in terms:
                     term_map = _mapping(term, cast(str, correlation_id))
                     amplitude = _mapping(term_map.get("amplitude"), "sigma amplitude")
                     exponent = _mapping(term_map.get("exponent_coefficient"), "sigma exponent")
-                    entries.add(amplitude.get("identity"), "sigma_term_amplitude", (sigma_term, positions[component_id]), amplitude["value"], cast(str, correlation_id))
-                    entries.add(exponent.get("identity"), "sigma_term_exponent", (sigma_term, positions[component_id]), exponent["value"], cast(str, correlation_id))
+                    entries.add(amplitude.get("identity"), "sigma_term_amplitude", (sigma_term, positions[component_id]), amplitude["value"], cast(str, correlation_id), _own(term_map, amplitude, value=amplitude["value"]))
+                    entries.add(exponent.get("identity"), "sigma_term_exponent", (sigma_term, positions[component_id]), exponent["value"], cast(str, correlation_id), _own(exponent, value=exponent["value"]))
                     sigma_term += 1
             elif polynomial:
                 reference = _mapping(item.get("reference_temperature"), "permittivity reference")
-                entries.add(f"{correlation_id}/reference_temperature", "permittivity_reference_temperature", correlation_position, reference, cast(str, correlation_id))
+                entries.add(f"{correlation_id}/reference_temperature", "permittivity_reference_temperature", correlation_position, reference, cast(str, correlation_id), _own(value=reference))
                 terms = _array(item.get("terms", ()), f"{correlation_id} terms")
                 for term in terms:
                     term_map = _mapping(term, cast(str, correlation_id))
@@ -577,12 +639,12 @@ class Parameters:
                     if not isinstance(power, int):
                         raise _core.ParameterError(f"invalid polynomial power for {correlation_id}")
                     coefficient = _mapping(term_map.get("coefficient"), "permittivity coefficient")
-                    entries.add(coefficient.get("identity"), "permittivity_term_coefficient", (permittivity_term, positions[component_id], power), coefficient["value"], cast(str, correlation_id))
+                    entries.add(coefficient.get("identity"), "permittivity_term_coefficient", (permittivity_term, positions[component_id], power), coefficient["value"], cast(str, correlation_id), _own(term_map, coefficient, value=coefficient["value"]))
                     permittivity_term += 1
                 if form == "constant-plus-polynomial-and-reciprocal-in-temperature":
                     reciprocal = _mapping(item.get("reciprocal_temperature_coefficient"), "permittivity reciprocal-temperature coefficient")
                     entries.add(reciprocal.get("identity"), "permittivity_reciprocal_temperature_coefficient",
-                                (permittivity_term, positions[component_id]), reciprocal["value"], cast(str, correlation_id))
+                                (permittivity_term, positions[component_id]), reciprocal["value"], cast(str, correlation_id), _own(reciprocal, value=reciprocal["value"]))
                     permittivity_term += 1
 
         raw_pairs = _array(document.get("pairs", ()), "pairs")
@@ -611,19 +673,19 @@ class Parameters:
                 if family != "k_ij_reciprocal_temperature_slope":
                     _scalar(item, family, pair_index, laws, entries)
                 else:
-                    entries.add(identity, family, pair_index, item["value"], identity)
+                    entries.add(identity, family, pair_index, item["value"], identity, _own(item, value=item["value"]))
                     if "reference_temperature" not in item:
                         raise _core.ParameterError(f"missing reference temperature for {item.get('identity')}")
                     reference = _mapping(item["reference_temperature"], "pair reference temperature")
-                    entries.add(f"{identity}/reference_temperature", "k_ij_reference_temperature", pair_index, reference, identity)
+                    entries.add(f"{identity}/reference_temperature", "k_ij_reference_temperature", pair_index, reference, identity, _own(value=reference))
 
         families = _array(document.get("model_families", ()), "model_families")
         for item in families:
             kind = _mapping(item, "model_families").get("kind")
             if kind not in ("base", "association", "electrolyte", "permittivity", "polar"):
                 raise _core.ParameterError(f"unknown model family kind {kind}")
-        electrolyte = _choice(families, "electrolyte")
-        permittivity = _choice(families, "permittivity")
+        electrolyte = _choice(families, "electrolyte", entries)
+        permittivity = _choice(families, "permittivity", entries)
         if permittivity == "solvent-volume-weighting":
             record = next(_mapping(item, "permittivity") for item in families if _mapping(item, "permittivity").get("kind") == "permittivity")
             if record.get("normalization", "solvent-normalized") != "solvent-normalized":
@@ -631,7 +693,7 @@ class Parameters:
             for reference_quantity in ("temperature", "pressure"):
                 field = f"solvent_volume_reference_{reference_quantity}"
                 value = _mapping(record.get(f"reference_{reference_quantity}"), field)
-                entries.add(f"permittivity/{field}", field, (), value, "permittivity")
+                entries.add(f"permittivity/{field}", field, (), value, "permittivity", _own(value=value))
         elif permittivity == "solvent-mole-weighting":
             record = next(_mapping(item, "permittivity") for item in families if _mapping(item, "permittivity").get("kind") == "permittivity")
             solvents = _array(record.get("solvents"), "permittivity solvents")
@@ -645,18 +707,18 @@ class Parameters:
             for name in selected_ids:
                 if name in solvents:
                     entries.add(f"permittivity/solvent/{name}", "permittivity_solvent", (positions[name],),
-                                          {"magnitude": 1, "unit": "dimensionless"}, "permittivity")
+                                          {"magnitude": 1, "unit": "dimensionless"}, "permittivity", None)
             entries.add("permittivity/normalization", "permittivity_normalization", (),
-                                  {"magnitude": int(mode == "solvent-normalized"), "unit": "dimensionless"}, "permittivity")
-        base = _choice(families, "base")
-        association = _choice(families, "association")
-        polar = _choice(families, "polar", "none")  # optional family (ADR 0011)
+                                  {"magnitude": int(mode == "solvent-normalized"), "unit": "dimensionless"}, "permittivity", None)
+        base = _choice(families, "base", entries)
+        association = _choice(families, "association", entries)
+        polar = _choice(families, "polar", entries, "none")  # optional family (ADR 0011)
         electrolyte_record = next(_mapping(item, "electrolyte family") for item in families if _mapping(item, "electrolyte family").get("kind") == "electrolyte")
         if electrolyte in ("born", "msa-born"):
             for name, field in (("c_shell", "born_c_shell"), ("c_dielectric", "born_c_dielectric")):
                 if name not in electrolyte_record:
                     raise _core.ParameterError(f"missing electrolyte/{name}")
-                entries.add(f"model/electrolyte/{name}", field, (), {"magnitude": electrolyte_record[name], "unit": "dimensionless"}, "model/electrolyte")
+                entries.add(f"model/electrolyte/{name}", field, (), {"magnitude": electrolyte_record[name], "unit": "dimensionless"}, "model/electrolyte", None)
                 entries.scalars.append((len(entries) - 1, electrolyte_record, name))
         model_coefficients = _array(document.get("model_coefficients", ()), "model_coefficients")
         for item_value in model_coefficients:
@@ -668,7 +730,7 @@ class Parameters:
                 field = "ion_suppression_coefficient"
             else:
                 raise _core.ParameterError(f"unknown model coefficient {item.get('identity')}")
-            entries.add(item.get("identity"), field, (), item["value"], cast(str, item.get("identity")))
+            entries.add(item.get("identity"), field, (), item["value"], cast(str, item.get("identity")), _own(item, value=item["value"]))
 
         topology = _mapping(document.get("topology", {}), "topology")
         presets = topology.get("presets", ())
@@ -691,6 +753,7 @@ class Parameters:
             site_key = (component_id, site_id)
             if site_key in site_ids:
                 raise _core.ParameterError(f"duplicate topology site {site_key}")
+            entries.cite(_own(item))
             site_ids.append(site_key)
             site_component.append(positions[component_id])
             site_multiplicity.append(cast(int, item.get("multiplicity")))
@@ -700,7 +763,7 @@ class Parameters:
                                           ("site_correction", "symmetric_reactive_site_correction", 1)):
                 if item.get(key):
                     marker = {"magnitude": magnitude, "unit": "dimensionless"}
-                    entries.add(f"topology/{component_id}/{site_id}/{key}", field, (len(site_ids) - 1,), marker, key)
+                    entries.add(f"topology/{component_id}/{site_id}/{key}", field, (len(site_ids) - 1,), marker, key, None)
         site_positions = {pair: index for index, pair in enumerate(site_ids)}
         edges = _array(topology.get("edges", ()), "topology.edges")
         selected_edges: list[tuple[tuple[int, int], Mapping[str, object], Mapping[str, object]]] = []
@@ -757,6 +820,7 @@ class Parameters:
             if kind == "explicit":
                 energy = _mapping(edge.get("energy_over_k"), "association energy")
                 volume = _mapping(edge.get("volume"), "association volume")
+                entries.cite(_own(edge, source))
                 _scalar(energy, "association_energy_over_k", edge_index, laws, entries)
                 _scalar(volume, "association_volume", edge_index, laws, entries)
             elif kind == "combining-rule":
@@ -770,7 +834,7 @@ class Parameters:
                 if self_energy != self_volume:
                     raise _core.ParameterError(f"association inputs disagree for {source.get('rule_id')}")
                 entries.add(source.get("rule_id"), "association_combining_rule", [*edge_index, *self_energy[0], *self_energy[1]],
-                                      {"magnitude": 0.0, "unit": "dimensionless"}, "association combining rule")
+                                      {"magnitude": 0.0, "unit": "dimensionless"}, "association combining rule", _own(edge, source, inputs))
                 if "volume_correction" in edge:
                     _scalar(_mapping(edge["volume_correction"], "volume correction"), "association_volume_correction", edge_index, laws, entries)
             else:
@@ -792,7 +856,7 @@ class Parameters:
             declared.add(frozenset((a, b)))
             if a in positions and b in positions:
                 ab, zero = (positions[a], positions[b]), {"magnitude": 0.0, "unit": "dimensionless"}
-                entries.add(f"no_cross_association/{a}/{b}", "no_cross_association", ab, zero, a)
+                entries.add(f"no_cross_association/{a}/{b}", "no_cross_association", ab, zero, a, _own(item))
 
         if "pathway_weight" in document:
             weight = _mapping(document["pathway_weight"], "pathway_weight")
@@ -801,14 +865,14 @@ class Parameters:
             if -1 in ends:
                 raise ParameterError("pathway_weight loading needs two selected components")
             zero = {"magnitude": 0.0, "unit": "dimensionless"}
-            entries.add("pathway_weight/loading", "pathway_loading", ends, zero, "pathway_weight")
+            entries.add("pathway_weight/loading", "pathway_loading", ends, zero, "pathway_weight", _own(weight, loading))
             terms = ("intercept", "loading_slope", "temperature_slope")
             for value in _array(weight.get("coefficients"), "pathway_weight coefficients"):
                 item = _mapping(value, "pathway_weight coefficient")
                 if item.get("family") not in terms:
                     raise ParameterError(f"unknown pathway_weight coefficient {item.get('family')}")
                 term = terms.index(cast(str, item["family"]))
-                entries.add(item.get("identity"), "pathway_weight", (term,), item["value"], "pathway_weight")
+                entries.add(item.get("identity"), "pathway_weight", (term,), item["value"], "pathway_weight", _own(item, value=item["value"]))
 
         native_document = _core.ParameterDocument()
         native_document.component_ids = list(selected_ids)
@@ -826,16 +890,20 @@ class Parameters:
         bounds = []
         own_domains = cast(list[Any], document.get("domains", []))
         own_ids = {d["domain_id"] for d in own_domains}
-        own_document_wide = own_ids - set(_domain_ids(document)) if own_ids else set()
+        own_document_wide = own_ids - {source["domain_id"] for source in _sources(document)} if own_ids else set()
+        own_cited = {domain_id for _, domain_id in entries.cited}
+        intensive_bounds = set()  # one packet may be selected more than once
         own_source = {"packet": document.get("document_id", ""), "domains": own_domains,
                       "components": component_records}
         for bound_source in [own_source, *cast(Any, document.get("materialization", []))]:
+            packet = bound_source.get("packet", "")
             chosen = set(bound_source["components"]) & set(selected_ids)
             document_wide = own_document_wide if bound_source is own_source else set(bound_source.get("document_wide_domains", ()))
             for domain in bound_source.get("domains", []):
                 domain_id = domain["domain_id"]
-                if not chosen or domain.get("kind") == "unknown" or (bound_source is not own_source and domain_id in own_ids):
+                if domain.get("kind") == "unknown" or (bound_source is not own_source and domain_id in own_ids):
                     continue
+                cited = domain_id in own_cited if bound_source is own_source else (packet, domain_id) in entries.cited
                 for field, quantity in (("temperature", _core.DomainQuantity.Temperature),
                                         ("pressure", _core.DomainQuantity.Pressure),
                                         ("solute_molality", _core.DomainQuantity.SoluteMolality),
@@ -846,7 +914,9 @@ class Parameters:
                             continue
                         fraction = field == "ion_mole_fraction"
                         intensive = field in ("temperature", "pressure")
-                        if intensive and domain_id not in document_wide:
+                        if intensive and not (cited or (chosen and domain_id in document_wide)):
+                            continue
+                        if not intensive and not chosen:
                             continue
                         if not intensive and not fraction and domain.get("solvent") not in selected_ids:
                             continue
@@ -859,7 +929,11 @@ class Parameters:
                             unit = "dimensionless" if fraction else domain.get(f"{field}_unit", "")
                             if isinstance(value, Mapping):
                                 value, unit = value["magnitude"], value["unit"]
-                            bounds.append(_core.DomainBound(bound_source.get("packet", ""), domain["domain_id"], solute,
+                            if intensive:
+                                if (bound := (packet, domain_id, key, value, unit)) in intensive_bounds:
+                                    continue
+                                intensive_bounds.add(bound)
+                            bounds.append(_core.DomainBound(packet, domain_id, solute,
                                 unit, quantity, limit,
                                 0 if intensive or fraction else selected_ids.index(domain["solvent"]), indices, value))
         if bounds:

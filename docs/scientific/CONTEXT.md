@@ -452,6 +452,16 @@ availability cause are defined; `evaluation_order` names the consumed request.
 two pressure residuals in Pa. Its count excludes adaptive discoveries. These
 quantities do not assert complete root enumeration or physical validation.
 
+Declared equilibrium starts means caller-supplied initial physical guesses or full
+compiled coordinates for one unchanged thermodynamic problem (ALG-EQUILIBRIUM).
+`EquilibriumStart` carries those guesses; `EquilibriumWorkLimits` bounds attempts,
+optimizer iterations and elapsed seconds; `EquilibriumStartsResult` records ordered
+attempts, residual-bearing results, initialization causes, consumed work and the
+first admitted index. `DriverLimits` passes the remaining work into the existing
+Ipopt driver and the start's seed sub-solves. An empty or partial start uses the
+cold start of `solve_equilibrium`; limits bound the work and never choose the start (#350). These names describe inputs, quantities and operations, not new
+thermodynamic models.
+
 ## Implementation completion order
 
 Completion order follows [ADR 0010](decisions/0010-github-issue-roadmap-authority.md); milestone numbering expresses
@@ -466,17 +476,3 @@ layers may be used to verify a lower layer without claiming their own completion
 ## Source/data adoption
 
 source/data adoption: zotero
-
-## Analysis workflow choice
-
-The owner deferred Snakemake adoption for all analyses on 2026-09-29; existing study commands remain in use, and a later adoption needs confirmation.
-
-Declared equilibrium starts means caller-supplied initial physical guesses or full
-compiled coordinates for one unchanged thermodynamic problem (ALG-EQUILIBRIUM).
-`EquilibriumStart` carries those guesses; `EquilibriumWorkLimits` bounds attempts,
-optimizer iterations and elapsed seconds; `EquilibriumStartsResult` records ordered
-attempts, residual-bearing results, initialization causes, consumed work and the
-first admitted index. `DriverLimits` passes the remaining work into the existing
-Ipopt driver and the start's seed sub-solves. An empty or partial start uses the
-cold start of `solve_equilibrium`; limits bound the work and never choose the start (#350). These names describe inputs, quantities and operations, not new
-thermodynamic models.

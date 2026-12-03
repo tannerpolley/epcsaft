@@ -352,7 +352,7 @@ inline constexpr Tolerance EQUILIBRIUM_POLISH_STEPS{"EQUILIBRIUM_POLISH_STEPS",
     3.0,
     Category::AlgorithmTolerance,
     "raw-contracting Newton steps at positive compositions, more while raw rows exceed the caller "
-    "criterion; return the lowest classified residual among the optimizer start and accepted steps",
+    "criterion; return the last iterate meeting the criterion, or the lowest classified residual if none does",
 };
 
 inline constexpr Tolerance TWO_DENSITY_FORWARD_ERROR{"TWO_DENSITY_FORWARD_ERROR", 1e-10,

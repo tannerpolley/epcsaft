@@ -1,0 +1,49 @@
+schema_version = 2
+packet_id = "gross-2001-propane"
+packet_version = "4"
+title = "gross-2001-propane canonical Parameters packet"
+description = "Formulation-domain provenance correction successor to immutable gross-2001-propane/3: add gross-formulation-domain and cite it across all model_families records; no fitted coefficient or formulation change."
+license_or_use_basis = "Source-traceable numeric parameter transcription and project-authored packet metadata retained for scientific verification under the source-specific use basis below; no full paper content is included."
+tolerance_rationale = "Provenance-only correction of model_families domain citations; all numeric parameters, component fit ranges and formulation choices are identical to gross-2001-propane/3. No new physical-validation tolerance or applicability range is asserted."
+
+[[sources]]
+source_id = "gross-sadowski-2001"
+citation = "Gross, J.; Sadowski, G. PC-SAFT: An Equation of State Based on a Perturbation Theory for Chain Molecules. Industrial & Engineering Chemistry Research 2001, 40, 1244-1260."
+doi = "10.1021/ie0003887"
+use_basis = "source-backed installed parameter catalog"
+
+[[sources]]
+source_id = "explicit-neutral-model"
+citation = "Project declaration of the neutral species already selected by gross-2001-propane/2 (electrolyte: none)."
+use_basis = "Exact structural input of the accepted neutral model, not a fitted coefficient or a new observation; predecessor coefficient values and reported conditions are unchanged."
+
+[[domains]]
+domain_id = "propane-fit-range"
+kind = "fit-range"
+temperature_min = 85
+temperature_max = 523
+temperature_unit = "kelvin"
+description = "Source-defined fit-range domain propane-fit-range (temperature 85–523 kelvin); see the cited source and canonical Parameters document."
+
+[[domains]]
+domain_id = "gross-formulation-domain"
+kind = "unknown"
+description = "Source-defined domain gross-formulation-domain has no numeric range stated in the origin bundle; retain the cited source limits and do not infer a broader range."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "16d2f3ab7d4c4a3e6ef1523e1a33282bcbd960627155dfa05d9fb5358ac648a1"
+source_refs = ["gross-sadowski-2001", "explicit-neutral-model"]
+domain_refs = ["propane-fit-range", "gross-formulation-domain"]
+units_basis = "Every fixed specification and continuous coefficient declares its unit in the canonical Parameters document; dimensionless values use the explicit dimensionless unit."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "f9ca23bcc159980371c4c6a3d26a9c0981b66008a3abd5d2597622f038c172f1"
+source_refs = ["gross-sadowski-2001", "explicit-neutral-model"]
+domain_refs = ["propane-fit-range", "gross-formulation-domain"]
+units_basis = "Origin repository, immutable source packet, path, and hash metadata are non-numeric identifiers."

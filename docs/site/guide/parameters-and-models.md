@@ -185,13 +185,21 @@ declared parameter bound. Bounds are inclusive, including single-point bounds.
 Unknown domains contribute no bounds. The values returned by the calculation
 are unchanged.
 
-Temperature and pressure checks apply to document-wide domains, whose IDs are
-uncited in the complete parameter document. The Engine does not yet report
-temperature and pressure bounds cited by coefficient or model records.
-[Issue #200](https://github.com/tannerpolley/epcsaft/issues/200) tracks that work.
-For inherited temperature and pressure bounds in saved parameter documents,
-rematerialize from the source packets if the document predates this check.
+A temperature or pressure bound is checked when a record the model uses cites
+its domain: a component, pair or model coefficient, a correlation term, an
+association site or edge, or a model family such as the Born term. Components
+left out of a selection, pair values replaced by `k_ij` or `l_ij`, and fields the
+Engine does not read contribute no bounds. A domain that no record cites applies
+to the whole document.
+
+`from_packets` records the supplying packet in each citation, so packets that use
+one domain ID keep their own bounds. It takes bounds from `packet.toml` and adds
+the temperature and pressure bounds stated only in `parameters.json`; composition
+bounds come from `packet.toml` alone. If packets share a model family or model
+coefficient, the first packet that declares it supplies its citations.
 The document's own bounds take precedence over inherited records with the same ID.
+A combined document saved before citations named their packet must be rebuilt
+from the source packets to report the inherited bounds its records cite.
 
 When a bound is exceeded, `result.domain_violations` holds records with `variable`, `value`, `bound`,
 `side`, `packet` and `domain_id`. Temperature is in kelvin, pressure in pascal

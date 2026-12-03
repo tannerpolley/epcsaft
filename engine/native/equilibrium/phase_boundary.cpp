@@ -20,19 +20,6 @@
 #include <tuple>
 #include <utility>
 
-namespace epcsaft {
-struct PressureDensityDerivative final {
-    static double at(const HelmholtzModel& model, const equilibrium::PhasePoint& point, std::size_t phase,
-        double density, const std::vector<double>& composition) {
-        const double volume = 1.0 / density;
-        const auto* completed = point.state_model == model.identity()
-            && core::bitwise_equal(volume, point.volume[phase])
-            && core::bitwise_equal(composition, point.composition[phase])
-            ? &point.derivative[phase] : nullptr;
-        return model.state(point.temperature, density, composition, false, false, false, completed).pressure_density_derivative;
-    }
-};
-}
 namespace epcsaft::equilibrium {
 
 bool supports_split_seed(const CompiledSystem& compiled) {
@@ -633,6 +620,25 @@ struct Path final {
 double chart_density(const HelmholtzModel& model, const PhasePoint& prepared, std::size_t phase) {
     const auto& x = prepared.composition[phase];
     return (model.parameters().ideal_gas ? std::accumulate(x.begin(), x.end(), 0.0) : 1.0) / prepared.volume[phase];
+}
+
+// (dP/drho)_T of the normalized phase (ALG-DENSITY): the prepared Hessian holds `total`
+// moles and scales to one mole by degree-one homogeneity where its rounding cannot change the slope's sign.
+double phase_pressure_slope(const HelmholtzModel& model, const PhasePoint& point, std::size_t phase,
+    double total, double density, const std::vector<double>& composition) {
+    const auto& parameters = model.parameters();
+    const auto& derivative = point.derivative[phase];
+    const double rho = total * density;
+    const double slope = HelmholtzModel::pressure_density_slope(
+        point.temperature, rho, total * derivative.volume_second_derivative);
+    // A polar Pade term can have a pole within one rounding of the prepared point.
+    const bool polar = !parameters.dipole_moment_debye.empty() || !parameters.quadrupole_moment_debye_angstrom.empty();
+    if (point.state_model == model.identity() && !derivative.complete_hessian && !model.pure_volume_series(false)
+        && std::abs(total - 1.0) <= static_cast<double>(composition.size() - 1) * std::ldexp(1.0, -53)
+        && (!polar || (core::bitwise_equal(1.0 / density, point.volume[phase])
+            && core::bitwise_equal(composition, point.composition[phase])))
+        && 2.0 * slope >= HelmholtzModel::pressure_density_slope(point.temperature, rho, 0.0)) return slope;
+    return model.state(point.temperature, density, composition, false).pressure_density_derivative;
 }
 
 // A predicted free amount below zero is projected onto its bound rather than rejected: the
@@ -1590,7 +1596,7 @@ BranchCheck density_branches_at(
         const double corrected = chart_density(model, prepared, phase);
         const auto branch = branch_of(spec.kind);
         const double slope = pure ? prepared.pure[phase].pressure_density_derivative
-            : PressureDensityDerivative::at(model, prepared, phase, corrected, x);
+            : phase_pressure_slope(model, prepared, phase, total, corrected, x);
         if (limits) limits->check();
         if (witness && spec.kind == PhaseKind::Vapor && !(std::isfinite(slope) && slope > 0.0)) {
             if (std::isfinite(slope)) *witness = BranchEndCondition::VaporMechanicalLimit;

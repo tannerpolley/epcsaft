@@ -355,8 +355,9 @@ zero. This changes neither the implicit derivative equations nor their admission
 criteria.
 
 For untraced declared-origin isothermal requests with Debye–Hückel and Born,
-ion-suppression permittivity and occupied width four or six (including volume),
-the tape Hessian uses batched first- and second-order forward sweeps. The
+ion-suppression permittivity and occupied width four through ten (including volume),
+the tape Hessian uses batched first- and second-order forward sweeps; other
+widths use the per-column sweeps. The
 directions are the volume-scaled and unit amount directions and their pairwise
 sums, extended by the implicit site tangent. Multiply the second Taylor
 coefficients by the corresponding energy and site adjoint weights and sum the
@@ -668,6 +669,21 @@ changed phase compositions still resolve their own roots with the same checks.
 Pure two-density branch admission reuses both stable roots of that shared search
 without anchored re-solves, retaining the corrected-density, positive-slope,
 residual, root-count, branch-order and displacement checks.
+
+Branch admission takes the corrected pressure slope of any other phase from its
+prepared volume second derivative. The prepared phase holds $s=\sum_i x_i$ moles in
+volume $V$; degree-one homogeneity of $\varphi=A^{res}/(RT)$ gives the one-mole slope
+at $\rho=s/V$,
+$$
+\left(\frac{\partial P}{\partial\rho}\right)_T=RT(1+q),\qquad q=\frac{s\,\varphi_{VV}}{\rho^2}.
+$$
+It is used only when the point belongs to this model with a completed Hessian, the
+state calculation would use the tape rather than the pure volume series,
+$|s-1|\le(C-1)2^{-53}$ for $C$ components (the rounding of a recursive sum), and
+$q\ge-1/2$, so cancellation against the ideal term cannot change its sign. A model
+with a declared dipole or quadrupole moment also needs bitwise equal volume and
+composition, because a Padé pole can lie within one rounding of the point. Any other
+phase evaluates the state at the corrected density and normalized composition.
 
 ```text
 scan deterministically in log density within the admitted packing domain,
@@ -1330,13 +1346,17 @@ If any guard fails, the existing polish trials and best-point selection continue
 
 Try fractions 1, 1/2 and 1/4 of each Newton direction, stopping at the first
 admissible raw contraction; a rejected direction ends polishing. Among the
-optimizer start and accepted physical iterates, return the point with the lowest
-classified residual, breaking ties by lower raw residual.
+optimizer start and accepted physical iterates, return the last one whose
+classified residual meets the row criterion, or the one with the lowest classified
+residual when none does. Each accepted non-final iterate lowers the raw residual
+on its predecessor's moiety scale, so staying with the last qualified iterate
+keeps raw-residual progress instead of rolling back on classified differences
+inside the criterion (which can be rounding).
 The classified residual may rise at an intermediate step through nonlinear
 curvature; requiring it to decrease at every step can reject a direction that
 resolves trace chemical equilibrium within the step budget.
-Selecting the best classified point prevents degradation of the optimizer
-result or loss of a stricter caller tolerance attained along the path.
+This selection prevents degradation of the optimizer result beyond the caller's
+tolerance or loss of a stricter caller tolerance attained along the path.
 For eligible calls entering `solve_compiled`, the [ADR 0009 amendments](../../../docs/scientific/decisions/0009-general-platform-one-driver.md)
 apply the same exact-Jacobian Newton iteration from the existing start before
 constructing Ipopt. The fast path retains square feasibility cells with one liquid and
@@ -1603,7 +1623,7 @@ under positive feed scaling except for the $\max(1,N_{\mathrm{feed}})$ dual-tole
 below 1 mol and Ipopt's absolute `compl_inf_tol`. C3 still refuses its vanished vapor; its
 convergence category is now `stalled` instead of `converged_to_floor`.
 
-For a reacting Gibbs declaration whose selected primary attempt is rejected by `run_driver_once` for `PhaseDisappeared` after its existing non-error stop decision, stops non-error with its iteration budget exhausted, or stalls after a nonfatal restoration failure, the shared driver may make one additional invocation with physical-mol amount coordinates, $S=I$. `check_topology` alone owns disappearance classification. An exhausted attempt qualifies without it: whether its last, unconverged iterate classifies a phase as vanished depends on last-bit arithmetic (one retained MEA case classified a vanished phase on some platform builds and not on another). Successful attempts, nonreacting declarations, feasibility cells, solids, critical candidates, error/fatal stops and other admission refusals do not enter this recovery. Ordinary solves rebuild the original declaration's start after their existing attempts; discovery uses its conserved declaration coordinates and spends another declaration-solve slot; explicit starts and continuation use their declared or predicted coordinates. The physical-mol invocation carries no optimizer multipliers and uses the same equations, exact derivatives, options, polish and physical admission. It never restarts from a vanished endpoint and never retries itself. All caller limits remain shared and are checked again after preparation. Retain primary, preparation and recovery work, each counted once, and both causes on failure, including exceptions: an ordinary result reports their sum, while each discovery declaration record keeps its own invocation's work and the discovery total sums the records; an unavailable public result has no usable physical-state arrays. If discovery has no new raw endpoint, retain its primary point only for a budget-permitted conserved removal and keep the failed invocation's raw-point record empty. Remaining disappearance is returned to the existing caller; recovery supplies no physical-absence or global-stability conclusion.
+For a reacting Gibbs declaration whose selected primary attempt is rejected by `run_driver_once` for `PhaseDisappeared` after its existing non-error stop decision or a nonfatal `ERROR_IN_STEP_COMPUTATION`, stops non-error with its iteration budget exhausted, or stalls after a nonfatal restoration failure, the shared driver may make one additional invocation with physical-mol amount coordinates, $S=I$. `check_topology` alone owns disappearance classification. An exhausted attempt qualifies without it: whether its last, unconverged iterate classifies a phase as vanished depends on last-bit arithmetic (one retained MEA case classified a vanished phase on some platform builds and not on another). Successful attempts, nonreacting declarations, feasibility cells, solids, critical candidates, fatal stops and nonfatal errors outside the listed cases, and other admission refusals do not enter this recovery. Ordinary solves rebuild the original declaration's start after their existing attempts; discovery uses its conserved declaration coordinates and spends another declaration-solve slot; explicit starts and continuation use their declared or predicted coordinates. The physical-mol invocation carries no optimizer multipliers and uses the same equations, exact derivatives, options, polish and physical admission. It never restarts from a vanished endpoint and never retries itself. All caller limits remain shared and are checked again after preparation. Retain primary, preparation and recovery work, each counted once, and both causes on failure, including exceptions: an ordinary result reports their sum, while each discovery declaration record keeps its own invocation's work and the discovery total sums the records; an unavailable public result has no usable physical-state arrays. If discovery has no new raw endpoint, retain its primary point only for a budget-permitted conserved removal and keep the failed invocation's raw-point record empty. Remaining disappearance is returned to the existing caller; recovery supplies no physical-absence or global-stability conclusion.
 
 For a public fixed-T/P flash, a failed physical-mol retry can leave the primary
 disappearance as the reported outcome when the surviving declaration closes
@@ -2406,10 +2426,10 @@ $q_k(q_k/q_{k-5})^{(K-k)/5}$, where $K$ is
 criterion $\tau$. A correction is damped when it accepts no proposal or a step
 fraction below the log-step limit $\min(1,L/\max|\Delta|)$. Acceptance at that
 limit or a nonfinite classified sample clears the shared window. The forecast
-controls recovery work. The polish returns its best classified point and the
+controls recovery work. The polish returns its selected point (ALG-EQUILIBRIUM) and the
 final admission still uses its evaluated rows.
 
-The shared driver keeps the best classified point and the unchanged final
+The shared driver keeps that selected point and the unchanged final
 row/curvature admission. The polish solves interior stationarity rows without
 the optimizer's composition box, so it can leave the optimizer's end point for a
 stationary point of another basin. The trial therefore returns the optimizer's

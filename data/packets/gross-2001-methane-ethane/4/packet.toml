@@ -1,0 +1,62 @@
+schema_version = 2
+packet_id = "gross-2001-methane-ethane"
+packet_version = "4"
+title = "gross-2001-methane-ethane canonical Parameters packet"
+description = "Formulation-domain provenance correction successor to immutable gross-2001-methane-ethane/3: add gross-formulation-domain and cite it across all model_families records; no fitted coefficient or formulation change."
+license_or_use_basis = "Source-traceable numeric parameter transcription and project-authored packet metadata retained for scientific verification under the source-specific use bases listed below; no full paper content is included."
+tolerance_rationale = "Provenance-only correction of model_families domain citations; all numeric parameters, component fit ranges and formulation choices are identical to gross-2001-methane-ethane/3. No new physical-validation tolerance or applicability range is asserted."
+
+[[sources]]
+source_id = "gross-sadowski-2001"
+citation = "Gross, J.; Sadowski, G. PC-SAFT: An Equation of State Based on a Perturbation Theory for Chain Molecules. Industrial & Engineering Chemistry Research 2001, 40, 1244-1260."
+doi = "10.1021/ie0003887"
+use_basis = "source-backed installed parameter catalog"
+
+[[sources]]
+source_id = "explicit-neutral-model"
+citation = "Project declaration of the neutral species already selected by gross-2001-methane-ethane/2 (electrolyte: none)."
+use_basis = "Exact structural input of the accepted neutral model, not a fitted coefficient or a new observation; predecessor coefficient values and reported conditions are unchanged."
+
+[[domains]]
+domain_id = "methane-fit-range"
+kind = "fit-range"
+temperature_min = 97
+temperature_max = 300
+temperature_unit = "kelvin"
+description = "Source-defined fit-range domain methane-fit-range (temperature 97–300 kelvin); see the cited sources and canonical Parameters document."
+
+[[domains]]
+domain_id = "ethane-fit-range"
+kind = "fit-range"
+temperature_min = 90
+temperature_max = 305
+temperature_unit = "kelvin"
+description = "Source-defined fit-range domain ethane-fit-range (temperature 90–305 kelvin); see the cited sources and canonical Parameters document."
+
+[[domains]]
+domain_id = "gross-pair-unknown"
+kind = "unknown"
+description = "Source-defined domain gross-pair-unknown has no numeric range stated in the origin bundle; retain the cited source limits and do not infer a broader range."
+
+[[domains]]
+domain_id = "gross-formulation-domain"
+kind = "unknown"
+description = "Source-defined domain gross-formulation-domain has no numeric range stated in the origin bundle; retain the cited source limits and do not infer a broader range."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "2439ba4b3431ba9199258cd8d9d2affb5e4ca35e29afaa4655750dbd123899c2"
+source_refs = ["gross-sadowski-2001", "explicit-neutral-model"]
+domain_refs = ["methane-fit-range", "ethane-fit-range", "gross-pair-unknown", "gross-formulation-domain"]
+units_basis = "Every fixed specification and continuous coefficient declares its unit in the canonical Parameters document; dimensionless values use the explicit dimensionless unit."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "20759af729a63385087403f8e8469b71b66b4a83c6cc902a363d4dfdf92afc6c"
+source_refs = ["gross-sadowski-2001", "explicit-neutral-model"]
+domain_refs = ["methane-fit-range", "ethane-fit-range", "gross-pair-unknown", "gross-formulation-domain"]
+units_basis = "Origin repository, immutable source packet, paths, and hash metadata are non-numeric identifiers."

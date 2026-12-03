@@ -141,7 +141,7 @@ struct BranchCheck final {
 };
 
 EPC_API BranchCheck admit_null_mode(const CompiledSystem&, EquilibriumResult&);
-BranchCheck check_density_branches(
+EPC_API BranchCheck check_density_branches(
     const CompiledSystem& compiled, const EquilibriumResult& result,
     const std::vector<double>& anchors, bool initial, core::Scope& scope, const DriverLimits* limits = nullptr
 );
