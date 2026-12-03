@@ -13,7 +13,7 @@ root = Path.cwd()
 out = root / "build/docs/idaes-vle"
 out.mkdir(parents=True, exist_ok=True)
 model = Mixture(Parameters.from_json(
-    root / "data/packets/gross-2001-methane-ethane/3/parameters/parameters.json",
+    root / "data/packets/gross-2001-methane-ethane/4/parameters/parameters.json",
     components=["methane", "ethane"]))
 feed = eq.Amounts({"methane": 0.5, "ethane": 0.5})
 boundaries = []

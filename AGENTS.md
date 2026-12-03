@@ -30,7 +30,7 @@ the task needs before selecting the evidence-justified route.
 - pse:write — turn accepted evidence into manuscript or report prose
 - pse:prose — inspect scientific writing without editing it
 - pse:zotero, pse:data, pse:digitize — sources, datasets, figure values, and PDF transcription
-- pse:plot, pse:tikz, pse:latex, pse:quarto, pse:beamer — figures, diagrams, and documents. For PowerPoint .pptx/.potx decks, read the PSE reference `references/visualize/slide-decks.md` first, then use pptx.
+- pse:plot, pse:tikz, pse:flowsheet, pse:latex, pse:quarto, pse:beamer — figures, flowsheets, diagrams, and documents. For PowerPoint .pptx/.potx decks, read the PSE reference `references/visualize/slide-decks.md` first, then use pptx.
 - pse:audit — inspect software ceremony, duplicated values, misplaced records, or untraced numerical limits read-only
 - delegated roles — review: pse:review; implementation: pse:build; design: pse:design; research: pse:research; diagnosis: pse:diagnose; test: pse:analyze; analysis: pse:analyze; writing: pse:write
 

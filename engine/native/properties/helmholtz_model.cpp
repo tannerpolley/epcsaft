@@ -1277,7 +1277,7 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     double temperature,
     double volume,
     const std::vector<double>& amounts,
-    DerivativeOrder order, bool isothermal_hessian, bool retain_site_sensitivity, bool rank_only, const HelmholtzDerivatives* completed
+    DerivativeOrder order, bool isothermal_hessian, bool retain_site_sensitivity, bool rank_only
 ) const {
     core::AssociationObservations observations(true);
     const auto finish = [&](auto out) { observations.merge(out.rank_records); return out; };
@@ -1348,22 +1348,16 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     scope.observe([&] {
         scope.probe("predicate_signature", std::vector<double>(signature.begin(), signature.end()));
     });
-    const bool reuse = completed && !scope.on() && !completed->complete_hessian
-        && completed->site_fractions.size() == sites.size()
-        && (sites.empty() || std::memcmp(completed->site_fractions.data(), sites.data(), sites.size() * sizeof(double)) == 0);
     const bool forward_hessian = declared_phase && !scope.on()
         && parameters_.electrolyte_form.is(ElectrolyteForm::DebyeHuckelBorn)
         && parameters_.permittivity_form.is(PermittivityForm::IonSuppression) && [&] {
             const auto occupied = std::count_if(amounts.begin(), amounts.end(), [](double n) { return n > 0.0; });
-            return occupied == 3 || occupied == 5;
+            return occupied >= 3 && occupied <= 9;
         }();
-    if (reuse) result.value = completed->value;
-    else {
-        if (ensure_tape(point, sites, signature, {}, 0.0, true)) scope.probe("recording", 1.0);
-        point.insert(point.end(), sites.begin(), sites.end());
-        result.value = tape_->forward_zero(point, &counters_.forward).front();
-        tape_->site_values = sites;
-    }
+    if (ensure_tape(point, sites, signature, {}, 0.0, true)) scope.probe("recording", 1.0);
+    point.insert(point.end(), sites.begin(), sites.end());
+    result.value = tape_->forward_zero(point, &counters_.forward).front();
+    tape_->site_values = sites;
     if (!std::isfinite(result.value)) throw std::runtime_error("nonfinite residual Helmholtz value" + state_coordinates(temperature, density));
     scope.probe("residual_helmholtz_extensive", result.value);
     if (order == DerivativeOrder::Value) return finish(std::move(result));
@@ -1373,11 +1367,6 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     auto& factorization = scratch.derivative;
     properties::site_factorization(factorization,
         sites, composition, parameters_, density * NUMBER_DENSITY_PER_ANGSTROM3, delta, nullptr, &scratch.association);
-    if (reuse) {
-        result.gradient = completed->gradient;
-        result.hessian = completed->hessian;
-        return finish(std::move(result));
-    }
     // Requested chart: phase Hessians drop fixed controls, absent species and active parameters.
     auto& coordinates = scratch.coordinates;
     coordinates.clear();
@@ -3126,10 +3115,19 @@ State HelmholtzModel::state(
     return state(temperature, molar_density, mole_fractions, derived_properties, false, false);
 }
 
+double HelmholtzModel::pressure_density_slope(double temperature, double molar_density, double phi_vv) {
+    return GAS_CONSTANT_J_PER_MOL_K * temperature
+        * (1.0 + (phi_vv / molar_density) / molar_density);
+}
+
+bool HelmholtzModel::pure_volume_series(bool fixed_parameters) const {
+    return parameters_.component_count() == 1 && !parameters_.ideal_gas
+        && parameters_.charge_number[0] == 0.0 && parameters_.site_component.empty() && (fixed_parameters || active_.empty());
+}
+
 HelmholtzDerivatives HelmholtzModel::state_derivatives(double temperature, double volume,
-    const std::vector<double>& mole_fractions, bool diagnostics, bool fixed_parameters, const HelmholtzDerivatives* completed) const {
-    if (parameters_.component_count() == 1 && mole_fractions[0] == 1.0 && !parameters_.ideal_gas
-        && parameters_.charge_number[0] == 0.0 && parameters_.site_component.empty() && (fixed_parameters || active_.empty())) {
+    const std::vector<double>& mole_fractions, bool diagnostics, bool fixed_parameters) const {
+    if (pure_volume_series(fixed_parameters) && mole_fractions[0] == 1.0) {
         validate_point(temperature, volume, mole_fractions);
         require_law_domain(temperature, parameters_);
         return pure_state_derivatives(temperature, volume);
@@ -3137,8 +3135,7 @@ HelmholtzDerivatives HelmholtzModel::state_derivatives(double temperature, doubl
     std::lock_guard<std::mutex> lock(mutex_);
     return evaluate_locked(temperature, volume, mole_fractions,
         diagnostics ? (fixed_parameters ? DerivativeOrder::FixedParameterHessian : DerivativeOrder::Hessian)
-                    : (fixed_parameters ? DerivativeOrder::FixedParameterStateHessian : DerivativeOrder::StateHessian),
-        false, false, false, completed);
+                    : (fixed_parameters ? DerivativeOrder::FixedParameterStateHessian : DerivativeOrder::StateHessian));
 }
 
 // EqID: pressure
@@ -3148,7 +3145,7 @@ static double pressure_from_volume(double temperature, double volume, double phi
 
 std::optional<double> HelmholtzModel::state_pressure(double temperature, double rho, const std::vector<double>& x) const try {
     const double volume = 1.0 / rho;
-    return pressure_from_volume(temperature, volume, state_derivatives(temperature, volume, x, false, false, nullptr).gradient[1]);
+    return pressure_from_volume(temperature, volume, state_derivatives(temperature, volume, x, false, false).gradient[1]);
 } catch (const std::runtime_error&) {
     return std::nullopt;
 } catch (const std::invalid_argument&) {
@@ -3159,7 +3156,7 @@ State HelmholtzModel::state(
     double temperature,
     double molar_density,
     const std::vector<double>& mole_fractions,
-    bool derived_properties, bool composition_admitted, bool fixed_parameters, const HelmholtzDerivatives* completed
+    bool derived_properties, bool composition_admitted, bool fixed_parameters
 ) const try {
     core::AssociationObservations observations(true);
     State result;
@@ -3168,7 +3165,7 @@ State HelmholtzModel::state(
     if (!composition_admitted) validate_composition(mole_fractions);
     require_molar_density(molar_density);
     const double volume = 1.0 / molar_density;
-    const auto derivatives = state_derivatives(temperature, volume, mole_fractions, scope.diagnostics_on(), fixed_parameters, completed);
+    const auto derivatives = state_derivatives(temperature, volume, mole_fractions, scope.diagnostics_on(), fixed_parameters);
     const auto& sites = derivatives.site_fractions;
     const auto [electro, born, terms] = [&] {
         core::CalculationWork::energy_evaluation();
@@ -3196,8 +3193,7 @@ State HelmholtzModel::state(
         - GAS_CONSTANT_J_PER_MOL_K * temperature * phi_tv;
     const double dpressure_dv = GAS_CONSTANT_J_PER_MOL_K * temperature
         * (-molar_density * molar_density - phi_vv);
-    const double dpressure_drho = GAS_CONSTANT_J_PER_MOL_K * temperature
-        * (1.0 + (phi_vv / molar_density) / molar_density);
+    const double dpressure_drho = pressure_density_slope(temperature, molar_density, phi_vv);
     const double cv_over_r = -2.0 * temperature * phi_t
         - temperature * temperature * derivatives.hessian[0];
     core::retain_first(result.first_numerical_failure, derivatives.first_numerical_failure);

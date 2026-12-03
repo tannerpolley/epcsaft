@@ -1755,11 +1755,12 @@ EquilibriumResult refine_selected_endpoint(const CompiledSystem& compiled, Equil
 Retry retry_after(Attempt kind, bool reaction, bool non_error, bool fatal, Ipopt::SolverReturn status,
     TopologyEvent topology, core::Stop stop, Candidate candidate) {
     if (kind == Attempt::Newton || kind == Attempt::PhysicalAmounts) return Retry::None;
+    const bool step = !fatal && status == Ipopt::ERROR_IN_STEP_COMPUTATION;
     if (reaction && !fatal && status == Ipopt::LOCAL_INFEASIBILITY && topology == TopologyEvent::None) return Retry::Source;
-    if (reaction) return non_error && ((status == Ipopt::RESTORATION_FAILURE && stop == core::Stop::stalled) || topology == TopologyEvent::PhaseDisappeared || stop == core::Stop::budget_exhausted)
-        ? Retry::PhysicalAmounts : Retry::None;
+    if (reaction) return (non_error && ((status == Ipopt::RESTORATION_FAILURE && stop == core::Stop::stalled) || stop == core::Stop::budget_exhausted))
+        || ((non_error || step) && topology == TopologyEvent::PhaseDisappeared) ? Retry::PhysicalAmounts : Retry::None;
     return !fatal && topology != TopologyEvent::PhaseDisappeared && (status == Ipopt::LOCAL_INFEASIBILITY || status == Ipopt::MAXITER_EXCEEDED
-        || (status == Ipopt::ERROR_IN_STEP_COMPUTATION && topology == TopologyEvent::PhasesCoalesced)
+        || (step && topology == TopologyEvent::PhasesCoalesced)
         || ((status == Ipopt::SUCCESS || status == Ipopt::STOP_AT_ACCEPTABLE_POINT || status == Ipopt::FEASIBLE_POINT_FOUND)
             && (topology == TopologyEvent::PhasesCoalesced || candidate == Candidate::Unstable))) ? Retry::Source : Retry::None;
 }

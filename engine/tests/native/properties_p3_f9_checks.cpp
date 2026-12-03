@@ -1771,7 +1771,21 @@ void phase_hessian_producer() {
 
 void isothermal_phase_hessian() {
     using namespace epcsaft;
-    const HelmholtzModel model(properties_support::nine_species());
+    // Ten occupied species exceed the batched width; two ions and eight copies of one polarizable solvent.
+    auto ten = properties_support::parameters(10);
+    ten.segment_count.assign(10, 1.5);
+    ten.sigma_constant.assign(10, 3.0);
+    ten.dispersion_energy_over_k.assign(10, 200.0);
+    ten.molar_mass_kg_per_mol.assign(10, 0.03);
+    ten.relative_permittivity = {30, 30, 30, 30, 30, 30, 30, 30, 0, 0};
+    ten.charge_number = {0, 0, 0, 0, 0, 0, 0, 0, 1, -1};
+    ten.packing_diameter_angstrom = ten.debye_huckel_diameter_angstrom = ten.born_diameter_angstrom
+        = {0, 0, 0, 0, 0, 0, 0, 0, 3.0, 3.0};
+    ten.electrolyte_form = ElectrolyteForm::DebyeHuckelBorn;
+    ten.ionic_dispersion = IonicDispersion::ExcludeSameSign;
+    ten.permittivity_form = PermittivityForm::IonSuppression;
+    ten.ionic_region_relative_permittivity = 8.0;
+    const HelmholtzModel nine_model(properties_support::nine_species()), ten_model(ten);
     constexpr double temperature = 318.15;
     struct Point {
         std::size_t occupied_width;
@@ -1779,7 +1793,7 @@ void isothermal_phase_hessian() {
         std::vector<double> amounts;
         const char* trace_ions = nullptr;
     };
-    // The width-4 and width-10 points come from the #360 B MEA flash.
+    // The width-4 and width-10 points come from the #360 B MEA flash; every other ionic point is electroneutral.
     for (const auto& [occupied_width, volume, amounts, trace_ions] : std::vector<Point>{
         {4, 1.0 / 2.244181378057523, {0.9959611222423302, 0.004038877719488047, 3.818175748914909e-11, 0, 0, 0, 0, 0, 0}},
         {6, 1.0 / 40000.0, {0.850, 0.080, 0.010, 0.030, 0.030, 0, 0, 0, 0}},
@@ -1788,7 +1802,14 @@ void isothermal_phase_hessian() {
         {10, 1.0 / 48155.79787930154, {0.7367007453843413, 0.06886454654154225, 1.851533967449117e-15,
             0.1219783795623116, 3.659288688189287e-06, 9.793717016700109e-08,
             0.04952280282088023, 3.7588518587111475e-07, 0.022929392579878655}},
+        {3, 1.0 / 40000.0, {0.9, 0.1, 0, 0, 0, 0, 0, 0, 0}},
+        {5, 1.0 / 40000.0, {0.860, 0.080, 0, 0.030, 0.030, 0, 0, 0, 0}},
+        {7, 1.0 / 40000.0, {0.810, 0.080, 0.010, 0.050, 0.030, 0.020, 0, 0, 0}},
+        {8, 1.0 / 40000.0, {0.790, 0.080, 0.010, 0.060, 0.030, 0.020, 0, 0, 0.010}},
+        {9, 1.0 / 40000.0, {0.760, 0.080, 0.010, 0.080, 0.030, 0.020, 0.010, 0, 0.010}},
+        {11, 1.0 / 10000.0, {0.20, 0.15, 0.12, 0.11, 0.10, 0.09, 0.08, 0.07, 0.04, 0.04}},
     }) {
+        const auto& model = amounts.size() == 10 ? ten_model : nine_model;
         const auto incumbent = model.evaluate(temperature, volume, amounts, DerivativeOrder::IsothermalPhaseHessian);
         auto deferred = model.evaluate(temperature, volume, amounts, DerivativeOrder::IsothermalPhaseGradient, true);
         CHECK(deferred.hessian.empty() && deferred.complete_hessian);
@@ -1798,9 +1819,10 @@ void isothermal_phase_hessian() {
         deferred.complete_hessian(model, deferred);
         const auto sweeps = model.counters();
         CHECK(sweeps.hessian_calls == 1);
-        const auto reverse = occupied_width == 10 || trace_ions ? occupied_width : 0;
+        const bool batched = occupied_width >= 4 && occupied_width <= 10;
+        const auto reverse = batched && !trace_ions ? 0 : occupied_width;
         CHECK(sweeps.reverse == reverse);
-        CHECK(sweeps.forward == reverse + (occupied_width == 10 ? 0 : 2));
+        CHECK(sweeps.forward == reverse + (batched ? 2 : 0));
         const auto direct = model.evaluate(temperature, volume, amounts, DerivativeOrder::IsothermalPhaseHessian, true);
         CHECK(core::bitwise_equal(value, deferred.value) && core::bitwise_equal(value, direct.value));
         CHECK(core::bitwise_equal(gradient, deferred.gradient) && core::bitwise_equal(gradient, direct.gradient));

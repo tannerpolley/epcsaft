@@ -276,6 +276,12 @@ void check_budget_retry() {
             topology, core::Stop::budget_exhausted, Candidate::Refused) == Retry::PhysicalAmounts);
     CHECK(retry_after(Attempt::Cold, true, false, false, static_cast<Ipopt::SolverReturn>(-1),
         TopologyEvent::None, core::Stop::infeasible, Candidate::Refused) == Retry::None);
+    CHECK(retry_after(Attempt::Cold, true, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
+        TopologyEvent::PhaseDisappeared, core::Stop::stalled, Candidate::Refused) == Retry::PhysicalAmounts);
+    CHECK(retry_after(Attempt::Cold, true, false, true, Ipopt::ERROR_IN_STEP_COMPUTATION,
+        TopologyEvent::PhaseDisappeared, core::Stop::stalled, Candidate::Refused) == Retry::None);
+    CHECK(retry_after(Attempt::Cold, true, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
+        TopologyEvent::None, core::Stop::stalled, Candidate::Refused) == Retry::None);
 }
 
 void check_physical_amount_work() {
@@ -2455,26 +2461,34 @@ void check_mea_dew_pressure() {
 }
 
 
-void check_mea_packet3_trace_root() {
+// Packet 3 nine-species MEA liquid at 318.15 K with 9.7292821 mol amine and `loading` mol CO2 per mol amine.
+static auto mea_packet3_liquid(double pressure, double loading) {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
 #include "fixtures/mea-published-state-19.inc"
     auto packet = model.parameters();
     packet.born_c_shell = packet.born_c_dielectric = 0.;
-    const HelmholtzModel packet3(packet);
     problem.temperature = FreeValue::fixed(318.15);
-    problem.pressure = FreeValue::fixed(8877.7929);
+    problem.pressure = FreeValue::fixed(pressure);
     problem.phases = {PhaseSpec{"L", PhaseKind::Liquid}};
     problem.source_reference.reset();
-    problem.feed.values[0] = 1e-6 * 9.7292821;
-    constexpr double tolerance = 1e-10;
-    problem.solver_options.values[policy::row] = tolerance;
+    problem.feed.values[0] = loading * 9.7292821;
+    problem.solver_options.values[policy::row] = 1e-10;
     const double lnk[] = {-605.348, -587.8, -948.2312, -25.1014, -298.6415};
     for (std::size_t i = 0; i < problem.reactions.size(); ++i) {
         problem.reactions[i].reference.reset();
         problem.reactions[i].correlation = ReactionLogPolynomial{lnk[i], 0., 0., 0., 318.15, 250., 450., EOS_STANDARD_STATE_ID};
     }
-    const auto state = solve_equilibrium(packet3, problem, {}, parameters.component_ids);
+    return std::tuple{std::move(packet), std::move(problem), parameters.component_ids};
+}
+
+void check_mea_packet3_trace_root() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const auto [packet, problem, component_ids] = mea_packet3_liquid(8877.7929, 1e-6);
+    const HelmholtzModel packet3(packet);
+    constexpr double tolerance = 1e-10;
+    const auto state = solve_equilibrium(packet3, problem, {}, component_ids);
     CHECK(state.success && state.held_species.empty());
     std::printf("packet 3 carbon dioxide x=%.17g, classified residual=%.17g\n", state.mole_fractions[0], state.convergence.residual);
     CHECK(state.mole_fractions[0] > 0 && state.mole_fractions[0] < 1e-20);
@@ -3243,6 +3257,105 @@ void check_bubble_branch_end() {
         const auto beyond = solve_equilibrium(model, bubble, source, {}, allowance, 2 * allowance);
         CHECK(!beyond.has_state() && !beyond.branch_end && beyond.topology_event == TopologyEvent::None);
     }
+}
+
+// The slope check_density_branches tests, against a fresh state at the same density and normalized composition.
+void check_branch_pressure_slope() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const auto check = [](const CompiledSystem& compiled, const EquilibriumResult& result) {
+        const auto& model = *compiled.model;
+        const auto trace = [&] {
+            core::Capture capture(false);
+            {
+                core::Scope scope("branch_pressure_slope");
+                (void)check_density_branches(compiled, result, {}, true, scope);
+            }
+            return capture.take();
+        }();
+        std::vector<std::pair<double, double>> slopes;
+        for (const auto& event : trace.events) {
+            if (std::string_view(event.name) != "corrected_slope") continue;
+            const auto& prepared = *result.prepared_endpoint;
+            CHECK(event.iteration == slopes.size());
+            auto x = prepared.composition[slopes.size()];
+            const double total = std::accumulate(x.begin(), x.end(), 0.0);
+            for (double& value : x) value /= total;
+            slopes.emplace_back(event.values.at(0), model.state(prepared.temperature,
+                1.0 / prepared.volume[slopes.size()], x).pressure_density_derivative);
+            std::printf("branch slope=%.17g fresh=%.17g S/RT=%.17g\n", slopes.back().first, slopes.back().second,
+                slopes.back().first / (GAS_CONSTANT_J_PER_MOL_K * prepared.temperature));
+        }
+        CHECK(slopes.size() == compiled.problem.phases.size());
+        return slopes;
+    };
+    // One phase holding exactly `amounts` at ln eta; at 10 MPa the branch search finds its liquid root.
+    const auto witness = [&](const Parameters& parameters, double temperature, const std::vector<double>& amounts, double log_eta) {
+        const HelmholtzModel model(parameters);
+        auto problem = equilibrium_support::flash(amounts.size());
+        problem.temperature = FreeValue::fixed(temperature);
+        problem.pressure = FreeValue::fixed(1e7);
+        const auto compiled = compile_problem(model, problem);
+        auto result = result_origin(compiled);
+        result.coordinates.assign(compiled.primal_size, 0.0);
+        const auto& layout = compiled.shape.at(0);
+        for (std::size_t i = 0; i < amounts.size(); ++i) {
+            double& log_amount = result.coordinates[layout.x[i]];
+            log_amount = std::log(amounts[i]);
+            for (int k = 0; k < 4; ++k) log_amount = std::nextafter(log_amount, -INFINITY);
+            for (int k = 0; k < 8 && std::exp(log_amount) != amounts[i]; ++k) log_amount = std::nextafter(log_amount, INFINITY);
+        }
+        if (layout.amount) result.coordinates[*layout.amount] = 1.0;
+        result.coordinates[layout.volume] = log_eta;
+        result.prepared_endpoint = std::make_shared<const PhasePoint>(compiled.prepare(result.coordinates));
+        CHECK(result.prepared_endpoint->composition[0] == amounts && result.prepared_endpoint->state_model == model.identity());
+        result.success = true;
+        result.temperature = temperature;
+        result.pressure = problem.pressure.value;
+        result.amounts = result.mole_fractions = amounts;
+        return check(compiled, result).at(0);
+    };
+    const auto [binary, fresh_binary] = witness(properties_support::identical_ethane_pair(), 308.0,
+        {0.5000000000000001, 0.5000000000000001}, -2.1151004984366573);
+    CHECK(core::bitwise_equal(binary, fresh_binary));
+    const auto [pure, fresh_pure] = witness(properties_support::ethane(), 308.0, {1.0}, -2.115100498436662);
+    CHECK(core::bitwise_equal(pure, fresh_pure));
+    // Away from the spinodal the pure volume series and the mole total each decide alone.
+    for (const auto& [slope, fresh] : {witness(properties_support::ethane(), 308.0, {1.0}, -1.0),
+            witness(properties_support::identical_ethane_pair(), 308.0, {0.5, 0.500000001}, -1.0)})
+        CHECK(fresh > 0.0 && core::bitwise_equal(slope, fresh));
+    // At the spinodal the conditioning bound decides alone for a total one rounding below 1 mol.
+    for (double log_eta = -2.1151004984366573, k = 0; k < 8; ++k, log_eta = std::nextafter(log_eta, 0.0)) {
+        const auto [slope, fresh] = witness(properties_support::identical_ethane_pair(), 308.0,
+            {0.49999999999999994, 0.49999999999999994}, log_eta);
+        CHECK(core::bitwise_equal(slope, fresh));
+    }
+    // One rounding of the amounts crosses a pole of the dipolar Pade term.
+    auto dipolar = properties_support::identical_ethane_pair();
+    dipolar.segment_count = {1.5, 1.5};
+    dipolar.dipole_moment_debye = {0.6239850335750479, 0.6239850335750479};
+    dipolar.dipole_count = {1.0, 1.0};
+    const auto [pole, fresh_pole] = witness(dipolar, 50.0, {0.49999999999999994, 0.49999999999999994}, -1.3862943611198904);
+    CHECK(fresh_pole < 0.0 && core::bitwise_equal(pole, fresh_pole));
+
+    // The nine-species MEA liquid and its vapor take the slope of their prepared Hessians.
+    auto [parameters, problem, component_ids] = mea_packet3_liquid(5918.5286, 0.25557798094241313);
+    problem.phases.push_back(PhaseSpec{"V", PhaseKind::Vapor, {0, 1, 2}, true});
+    const HelmholtzModel model(parameters);
+    const auto compiled = compile_problem(model, problem);
+    const auto solved = solve_compiled(compiled);
+    CHECK(solved.has_state() && solved.prepared_endpoint && solved.prepared_endpoint->state_model == model.identity());
+    CHECK(std::count_if(solved.prepared_endpoint->composition[0].begin(), solved.prepared_endpoint->composition[0].end(),
+        [](double x) { return x > 0.0; }) == 9);
+    model.reset_counters();
+    {
+        core::Scope scope("branch_pressure_slope");
+        CHECK(check_density_branches(compiled, solved, {}, true, scope).accepted);
+    }
+    const auto work = model.counters();
+    CHECK(work.hessian_calls == 0 && work.forward == 0 && work.reverse == 0);
+    for (const auto& [slope, fresh] : check(compiled, solved))
+        CHECK(slope > 0.0 && fresh > 0.0 && std::abs(slope - fresh) <= std::max(1e-12, 1e-10 * std::max(slope, fresh)));
 }
 
 // PZ penalty row: both reaction-relaxed supports converge from support-ordered guesses and resolve descent.
