@@ -1,20 +1,22 @@
-"""CAPE-OPEN material semantics and native metadata for issue #362, Slice M."""
+"""CAPE-OPEN material semantics and compound constants for issue #362."""
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K, Mixture, Parameters, capeopen
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K, Mixture, Parameters, capeopen, find_packets
 from epcsaft.capeopen import CapePhaseStatus as Status
 from epcsaft.equilibrium import Phase
 from tests.native_inputs import mea_cp
+from tests.packets import PACKETS
 
 
 @pytest.fixture
 def package() -> capeopen.PropertyPackage:
     params = Parameters.from_packets(
-        Path(__file__).resolve().parents[2] / "data" / "packets",
+        PACKETS,
         [("feos-gross-sadowski-2001/1", ["benzene", "toluene"])],
         k_ij={("benzene", "toluene"): 0.0},
     )
@@ -150,7 +152,9 @@ def test_material_context_and_forwarding(package: capeopen.PropertyPackage) -> N
     package.SetMaterial(material)
     assert package._material is material
     assert material.GetNumCompounds() == 2
-    assert material.GetConstPropList() == ("charge", "molecularWeight")
+    assert material.GetConstPropList() == (
+        "charge", "molecularWeight", "casRegistryNumber", "chemicalFormula", "iupacName", "SMILESformula"
+    )
     assert material.GetCompoundConstant(["charge"], None) == (0, 0)
     assert material.GetNumPhases() == 2
     assert material.GetPhaseList() == (("Liquid", "Vapor"), ("Liquid", "Vapor"), (None, None))
@@ -165,7 +169,8 @@ def test_material_context_and_forwarding(package: capeopen.PropertyPackage) -> N
 
 
 def test_compound_list_and_constants(package: capeopen.PropertyPackage) -> None:
-    assert package.GetCompoundList() == (("benzene", "toluene"), None, None, None, (78.114, 92.141), None)
+    compounds, _, _, boil_temps, masses, _ = package.GetCompoundList()
+    assert (compounds, boil_temps, masses) == (("benzene", "toluene"), None, (78.114, 92.141))
     assert package.GetCompoundConstant(["molecularWeight"], None) == (78.114, 92.141)
     assert package.GetCompoundConstant(["MOLECULARWEIGHT", "charge"], ["Toluene", "benzene"]) == (92.141, 78.114, 0, 0)
     with pytest.raises(capeopen.ECapeLimitedImpl, match="^GetCompoundConstant:"):
@@ -181,12 +186,62 @@ def test_compound_list_and_constants(package: capeopen.PropertyPackage) -> None:
         package.GetPDependentProperty(["boilingPointTemperature"], 1e5, None)
 
 
-def test_mea_native_charges(package: capeopen.PropertyPackage) -> None:
+def test_packet_compound_identifiers_use_supplying_version(tmp_path: Path) -> None:
+    packet = "feos-gross-sadowski-2002"
+    filename = "parameters/parameters.json"
+    document = json.loads((PACKETS / packet / "1" / filename).read_text(encoding="utf-8"))
+    root = tmp_path / "packets"
+    water = next(record for record in document["components"] if record["component_id"] == "water")
+    methanol = next(record for record in document["components"] if record["component_id"] == "methanol")
+    del methanol["identifier"]["cas"]
+    # The older version omits water SMILES so selecting the first matching row fails.
+    for version in ("2", "1"):
+        if version == "1":
+            del water["identifier"]["smiles"]
+        path = root / packet / version / filename
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    selection = [(f"{packet}/2", ["water", "methanol"])]
+    params = Parameters.from_packets(root, selection, k_ij={("water", "methanol"): 0.0})
+    selection[0][1].reverse()
+    assert params.packet_selection == (root, ((f"{packet}/2", ("water", "methanol")),))
+    package = capeopen.PropertyPackage(Mixture(params), phases=[Phase("Liquid", kind="liquid")])
+    older, water_row = find_packets("water", root)
+    assert (older.packet, older.smiles) == (f"{packet}/1", None)
+    assert (water_row.packet, water_row.cas, water_row.smiles) == (f"{packet}/2", "7732-18-5", "O")
+    methanol_row = next(row for row in find_packets("methanol", root) if row.packet == water_row.packet)
+    rows = (water_row, methanol_row)
+    compounds, formulae, names, _, _, casnos = package.GetCompoundList()
+    assert compounds == ("water", "methanol")
+    assert formulae == tuple(row.formula for row in rows)
+    assert names == tuple(row.iupac_name for row in rows)
+    assert casnos == (water_row.cas, methanol_row.cas) == ("7732-18-5", None)
+    identifiers = ["chemicalFormula", "iupacName", "casRegistryNumber", "SMILESformula"]
+    assert package.GetCompoundConstant(identifiers, ["water"]) == (
+        water_row.formula, water_row.iupac_name, water_row.cas, water_row.smiles
+    )
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable) as unavailable:
+        package.GetCompoundConstant(identifiers, None)
+    assert unavailable.value.propVals == (
+        water_row.formula, methanol_row.formula, water_row.iupac_name, methanol_row.iupac_name,
+        water_row.cas, methanol_row.cas, water_row.smiles, methanol_row.smiles,
+    )
+
+
+def test_mea_native_charges_and_partial_constants(package: capeopen.PropertyPackage) -> None:
     params = Parameters.from_mapping(mea_cp()["parameters"])
     mea = capeopen.PropertyPackage(Mixture(params), phases=[Phase("Liquid", kind="liquid")])
     charge = mea.GetCompoundConstant(["charge"], None)
     assert charge == tuple(params._native.charge_number)
     assert sum(z != 0 for z in charge) == 6
+    compounds, formulae, names, boil_temps, masses, casnos = mea.GetCompoundList()
+    assert (formulae, names, boil_temps, casnos) == (None, None, None, None)
+    assert len(compounds) == 9
+    assert masses == tuple(mass * 1000 for mass in params.molar_masses)
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="^GetCompoundConstant:") as unavailable:
+        mea.GetCompoundConstant(["molecularWeight", "casRegistryNumber"], None)
+    assert unavailable.value.propVals == masses + (None,) * 9
     with pytest.raises(capeopen.ECapeInvalidArgument):
         package.SetMaterial(capeopen.MaterialObject(mea))
 

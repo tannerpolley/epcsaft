@@ -376,7 +376,8 @@ class Parameters:
     existing native record; it does not read a source document.
     """
 
-    __slots__ = ("component_ids", "site_ids", "_native", "_document", "_document_refusal", "_source", "_bounds")
+    __slots__ = ("component_ids", "site_ids", "_native", "_document", "_document_refusal", "_source", "_bounds",
+                 "_packet_selection")
 
     component_ids: tuple[str, ...]
     site_ids: tuple[tuple[str, str], ...]
@@ -409,8 +410,14 @@ class Parameters:
         self._document: _core.ParameterDocument | None = None
         self._document_refusal: str | None = None  # why a fit has no document
         self._source: tuple[Mapping[str, object], list[list[Any]], list[tuple[int, Any, str]]] | None = None
+        self._packet_selection: tuple[Path, tuple[tuple[str, tuple[str, ...]], ...]] | None = None
         self.component_ids = component_ids
         self.site_ids = site_ids
+
+    @property
+    def packet_selection(self) -> tuple[Path, tuple[tuple[str, tuple[str, ...]], ...]] | None:
+        """Return the packet root and ordered version/component selection, if recorded."""
+        return self._packet_selection
 
     @property
     def molar_masses(self) -> tuple[float, ...]:  # kg/mol, component_ids order, read from the native record
@@ -492,7 +499,11 @@ class Parameters:
         Packet combination follows ``parameter_document``; no fitting or adoption
         of undeclared unlike interactions is performed here.
         """
-        return cls.from_mapping(parameter_document(root, packets, k_ij=k_ij, l_ij=l_ij))
+        directory = Path(root).absolute()
+        selection = tuple((packet, tuple(components)) for packet, components in packets)
+        parameters = cls.from_mapping(parameter_document(directory, selection, k_ij=k_ij, l_ij=l_ij))
+        parameters._packet_selection = directory, selection
+        return parameters
 
     @classmethod
     def from_mapping(
