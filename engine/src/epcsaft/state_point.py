@@ -198,11 +198,9 @@ class StatePoint(_Reads):
         basis: str | None = None,
         **pair: float,
     ) -> None:
-        """Replace the current specification and retain the native result of this call."""
+        """Replace the current specification and retain the native result of this call; a raising refusal or native error leaves the previous state unchanged."""
         if basis is not None and basis.lower() != "mole":
             raise StatePointError(f"{basis}: only the Mole basis is supported")
-        if "molar_density" in pair and "density" not in pair:
-            pair["density"] = pair.pop("molar_density")
         tp = pair.keys() == {"temperature", "pressure"}
         if not tp and self._chemistry.get("solids"):
             raise StatePointError(f"{tuple(pair)}: solids require fixed temperature and pressure")

@@ -12,6 +12,7 @@ from epcsaft import (
     Pure,
     StatePoint,
     StatePointError,
+    ThermochemistryPacket,
     _core,
     equilibrium as eq,
 )
@@ -71,10 +72,12 @@ def test_native_branch_and_property_names(
 
 @pytest.fixture(scope="module")
 def aromatics() -> Mixture:
+    packet = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-hda-species/1/parameters/nasa9-records.json")
     return Mixture(
         Parameters.from_packets(
             PACKETS, [("feos-gross-sadowski-2001/1", ("benzene", "toluene"))], k_ij={("benzene", "toluene"): 0.0}
-        )
+        ),
+        thermochemistry=packet.select(["benzene", "toluene"]),
     )
 
 
@@ -95,7 +98,7 @@ def test_equilibrium_mapping_and_updates(aromatics: Mixture, phases: Any) -> Non
     expected = eq.solve_equilibrium(model, eq.Problem(T=T, P=P, phases=native_phases, feed=eq.MoleFractions(x)))
     assert expected.success and expected.declaration is not None
     point = StatePoint(model, fraction={"benzene": 1.0})
-    point.update(temperature=375.0, molar_density=20.0)
+    point.update(temperature=375.0, density=20.0)
     assert (
         StatePoint(model, fraction=(1.0, 0.0), temperature=375.0, density=20.0, reactions=(), solids=[]).pressure
         == point.pressure
@@ -116,8 +119,20 @@ def test_equilibrium_mapping_and_updates(aromatics: Mixture, phases: Any) -> Non
         assert view.density == fresh.phase(label).density == expected.molar_densities[k]
         native = model.state(T, rho=view.density, x=view.fraction, derived_properties=True)
         assert view["compressibilityFactor"] == native.compressibility_factor
+        for name, prop in (
+            ("enthalpy", "TotalEnthalpy"),
+            ("entropy", "TotalEntropy"),
+            ("internalEnergy", "TotalInternalEnergy"),
+            ("heatCapacityCp", "TotalIsobaricHeatCapacity"),
+            ("heatCapacityCv", "TotalIsochoricHeatCapacity"),
+        ):
+            observable = eq.SolvedStateObservable(
+                eq.SolvedStateObservableKind.PhaseProperty, k, 0, getattr(PropertyObservable, prop)
+            )
+            native_value = eq.derivative(model, expected, observable, "temperature_k").value
+            assert native_value is not None and view[name] == fresh.phase(label)[name] == native_value
     point.update(temperature=T, density=8000.0)
-    fresh = StatePoint(model, fraction=x, temperature=T, molar_density=8000.0)
+    fresh = StatePoint(model, fraction=x, temperature=T, density=8000.0)
     direct = model.state(T, rho=8000.0, x=(0.5, 0.5), derived_properties=True)
     assert point.pressure == fresh.pressure == direct.pressure
     assert list(point.stateOfAggregation) == ["Unknown"] and point.result is None
@@ -148,8 +163,13 @@ def test_failed_result_and_declaration_refusal(aromatics: Mixture) -> None:
     assert str(failure.value) == point.result.message
     with pytest.raises(ParameterError, match="infeasible_inventory"):
         point.update(temperature=450.0, pressure=3e6, phase=eq.Phase("sample", kind="liquid", support=["benzene"]))
+    assert point.result is not None and not point.success
     point.update(temperature=450.0, pressure=3e6, phase="Liquid")
     assert point.success and point.result is None
+    saved_density = point.density
+    with pytest.raises(ParameterError, match="infeasible_inventory"):
+        point.update(temperature=450.0, pressure=3e6, phase=eq.Phase("sample", kind="liquid", support=["benzene"]))
+    assert point.success and point.density == saved_density
 
 
 @pytest.mark.parametrize("case", ("C1", "C2", "C4", "ethanol", "water"))

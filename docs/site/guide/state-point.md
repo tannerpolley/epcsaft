@@ -32,11 +32,14 @@ else:
     print(point.result.message)
 ```
 
+A returned unsuccessful solve replaces the stored state with `point.success == False`.
+A raising refusal or native exception leaves the previous state unchanged.
+
 ## Input pairs and native routes
 
 | StatePoint inputs | CoolProp pair | FeOs 0.10.1 interface | Native route and phase declaration |
 |---|---|---|---|
-| `temperature`, `density` | DmolarT | State with temperature and density | Homogeneous `model.state(T, rho=...)`. The density selects no branch, so the state is `Unknown`. Leave `phase` unspecified. `molar_density` is also accepted as the density input. |
+| `temperature`, `density` | DmolarT | State with temperature and density | Homogeneous `model.state(T, rho=...)`. The density selects no branch, so the state is `Unknown`. Leave `phase` unspecified. |
 | `temperature`, `pressure` | PT | State with temperature and pressure, or PhaseEquilibrium.tp_flash | One declared phase uses `model.state(T, P=..., phase=...)`. Chemistry, several declared phases, or discovery use `eq.Problem`. |
 
 One-phase T–P accepts `"Liquid"`, `"Vapor"`, or a free-amount `Phase`. Native
