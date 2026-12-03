@@ -1743,7 +1743,8 @@ StabilityReport test_snapshot(const CompiledSystem& input, const EquilibriumResu
                 if (options.evaluate_supplied_trials) advance(SuppliedStage::Raw, &compiled, eta);
                 auto raw = options.evaluate_supplied_trials ? data.raw : found ? found->first : compiled.prepare(trial.raw_coordinates, true);
                 if (options.evaluate_supplied_trials) { raw.pressure = at.pressure; raw.standard = *compiled.fixed_standard; }
-                if (!found) trial.raw_residuals = compiled.evaluate_at(raw).values;
+                // Supplied T, composition and packing fix the Helmholtz derivatives. Only pressure and its standard change charts.
+                if (!found) trial.raw_residuals = compiled.evaluate_at<double>(raw).values;
                 if (!options.evaluate_supplied_trials) { point.raw = raw; point.next = SuppliedStage::Composition; }
                 const bool repair = !options.evaluate_supplied_trials && phase.kind == PhaseKind::Liquid &&
                                     trial.optimizer.success &&

@@ -1534,6 +1534,7 @@ PointEvaluationValues<Base> CompiledSystem::evaluate_at(const PhasePointValues<B
     return result;
 }
 
+template PointEvaluationValues<double> CompiledSystem::evaluate_at<double>(const PhasePointValues<double>&, std::optional<std::size_t>) const;
 template PointEvaluationValues<WiderScalar> CompiledSystem::evaluate_at(const PhasePointValues<WiderScalar>&, std::optional<std::size_t>) const;
 
 RowUncertainty CompiledSystem::row_uncertainty(const PhasePoint& at) const {
