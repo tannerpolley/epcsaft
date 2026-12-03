@@ -613,3 +613,66 @@ def test_pressure_property_first_order() -> None:
     for v, g, h in (before, after):
         assert [x.hex() for x in [v, *g[2:n]]] == [x.hex() for x in [value, *gradient[2:n]]]
         assert all(np.isnan(h[j * (j + 1) // 2 + i]) for j in range(2, n) for i in range(2, j + 1))
+
+
+def test_pressure_property_derivatives_with_greybox() -> None:
+    from numpy.typing import NDArray
+    from pyomo.contrib.pynumero.asl import AmplInterface  # type: ignore[import-untyped]
+    from pyomo.contrib.pynumero.interfaces.external_grey_box import ExternalGreyBoxBlock, ExternalGreyBoxModel  # type: ignore[import-untyped]
+    from pyomo.contrib.pynumero.interfaces.pyomo_grey_box_nlp import PyomoNLPWithGreyBoxBlocks  # type: ignore[import-untyped]
+    from pyomo.contrib.pynumero.interfaces.pyomo_nlp import PyomoNLP  # type: ignore[import-untyped]
+    from pyomo.environ import Objective, Var
+    from scipy.sparse import coo_matrix  # type: ignore[import-untyped]
+
+    from epcsaft.idaes import PropertyExternalFunction
+
+    if not AmplInterface.available():
+        pytest.skip("PyNumero ASL library unavailable; run `idaes get-extensions`")
+
+    class Quadratic(ExternalGreyBoxModel):  # type: ignore[misc]
+        def input_names(self) -> list[str]:
+            return ["temperature"]
+
+        def equality_constraint_names(self) -> list[str]:
+            return ["quadratic"]
+
+        def set_input_values(self, values: NDArray[np.float64]) -> None:
+            self.temperature = float(values[0])
+
+        def evaluate_equality_constraints(self) -> NDArray[np.float64]:
+            return np.array([self.temperature**2 - 250.0**2])
+
+        def evaluate_jacobian_equality_constraints(self) -> Any:
+            return coo_matrix(([2.0 * self.temperature], ([0], [0])), shape=(1, 1))
+
+        def set_equality_constraint_multipliers(self, multipliers: NDArray[np.float64]) -> None:
+            self.multiplier = float(multipliers[0])
+
+        def evaluate_hessian_equality_constraints(self) -> Any:
+            return coo_matrix(([2.0 * self.multiplier], ([0], [0])), shape=(1, 1))
+
+    model = ConcreteModel()
+    model.temperature = Var(initialize=250.0)
+    model.weight = Var(initialize=0.72)
+    model.property = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_pressure_property")
+    model.fugacity = Constraint(expr=model.property(
+        model.temperature, 1.0e6, model.weight, 1.28, 0.0, 150.03, property_asl_record(methane_ethane()), "2", "1"
+    ) == 0.0)
+    model.cost = Objective(expr=0.0)
+    stock = PyomoNLP(model)
+    stock.set_duals(np.array([2.0]))
+
+    model.grey = ExternalGreyBoxBlock()
+    model.grey.set_external_model(Quadratic(), inputs=[model.temperature])
+    mixed = PyomoNLPWithGreyBoxBlocks(model)
+    mixed.set_duals(np.array([2.0, 0.0]))  # isolate the ASL row's Hessian contribution
+    columns = [mixed.primals_names().index(name) for name in stock.primals_names()]
+    row = mixed.constraint_names().index("fugacity")
+    mixed_jacobian = mixed.evaluate_jacobian().toarray()
+    assert mixed.n_constraints() == 2
+    assert mixed_jacobian[1, mixed.primals_names().index("temperature")] == 500.0
+    jacobian, hessian = stock.evaluate_jacobian().toarray(), stock.evaluate_hessian_lag().toarray()
+    assert np.isfinite(jacobian).all() and np.count_nonzero(jacobian) == 2
+    assert np.isfinite(hessian).all() and np.count_nonzero(hessian) == 4
+    np.testing.assert_array_equal(mixed_jacobian[[row]][:, columns], jacobian)
+    np.testing.assert_array_equal(mixed.evaluate_hessian_lag().toarray()[np.ix_(columns, columns)], hessian)

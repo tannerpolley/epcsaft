@@ -189,3 +189,17 @@ def test_mea_native_charges(package: capeopen.PropertyPackage) -> None:
     assert sum(z != 0 for z in charge) == 6
     with pytest.raises(capeopen.ECapeInvalidArgument):
         package.SetMaterial(capeopen.MaterialObject(mea))
+
+
+def test_setter_vector_length_validation(package: capeopen.PropertyPackage) -> None:
+    material = capeopen.MaterialObject(package)
+    for call in (
+        lambda: material.SetSinglePhaseProp("logFugacityCoefficient", "Liquid", None, (1.0,) * 5),
+        lambda: material.SetTwoPhaseProp("logKvalue", ("Liquid", "Vapor"), None, (1.0,)),
+        lambda: material.SetOverallProp("enthalpy", "Mole", ()),
+        lambda: material.SetOverallProp("volume", "Mole", (1.0, 2.0)),
+        lambda: material.SetSinglePhaseProp("density", "Liquid", "Mole", (1.0, 2.0, 3.0)),
+    ):
+        with pytest.raises(capeopen.ECapeInvalidArgument):
+            call()
+    assert material.GetPresentPhases() == (None, None)

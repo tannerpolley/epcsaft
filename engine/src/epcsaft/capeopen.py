@@ -112,7 +112,13 @@ _FORWARDED_GETTERS = (
     "GetUniversalConstant",
 )
 _STATE_INPUTS = ("temperature", "pressure", "fraction")
-_COMPOUND_VECTORS = ("fraction", "flow", "kvalue")
+_COMPOUND_VECTORS = (
+    "fraction", "flow", "kvalue", "logkvalue", "fugacity", "fugacitycoefficient", "logfugacitycoefficient",
+)
+_SCALAR_PROPS = (
+    "temperature", "pressure", "phasefraction", "totalflow",
+    "enthalpy", "entropy", "internalenergy", "volume", "density",
+)
 _CONST_PROPS = ("charge", "molecularWeight")
 type _Owner = str | tuple[str, str] | None
 type _Values = tuple[float, ...]
@@ -238,7 +244,7 @@ class MaterialObject:
         prop, basis = self._qualifiers(method, prop, basis)
         if prop in _COMPOUND_VECTORS and len(values) != self._package.GetNumCompounds():
             raise ECapeInvalidArgument(f"{method}: expected one value per compound")
-        if prop in ("temperature", "pressure", "phasefraction", "totalflow") and len(values) != 1:
+        if prop in _SCALAR_PROPS and len(values) != 1:
             raise ECapeInvalidArgument(f"{method}: expected one value for {prop}")
         stored = tuple(float(value) for value in values)
         if not all(map(isfinite, stored)):
