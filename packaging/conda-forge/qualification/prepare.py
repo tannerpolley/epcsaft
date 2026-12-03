@@ -13,7 +13,7 @@ p=engine/'meson.build'
 p.write_text(p.read_text()+"""
 executable('qualification-tolerance', 'qualification-939/tolerance-caller.cpp',
   cpp_args: native_warnings, include_directories: native_inc,
-  dependencies: [ipopt_dep, eigen_dep, cppad_headers_dep, dependency('dl', required: false)], link_with: epcsaft_native, install: false, build_by_default: false)
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep, dependency('dl', required: false)], link_with: epcsaft_native, install: false, build_by_default: false)
 """)
 
 p=engine/'meson.build'

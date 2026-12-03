@@ -546,9 +546,12 @@ preparation retains no prepared record. An evaluation failure invalidates every 
 cached response, and each record recomputes at its next call.
 Failed central/branch/action checks return nonfinite values
 and derivatives with an observable-specific typed error, never a surrogate
-fallback. Use an outer Ipopt executable whose C++ symbols do not interpose on
-the Engine's Ipopt dependency; the retained live campaign verifies the isolated
-official IDAES executable and exact option-file readback.
+fallback. Linux development, CI and wheel builds hide static Ipopt and MUMPS
+in the native library and ASL adapter. An outer Ipopt can load the ASL adapter
+and run a nested MUMPS solve across differing Ipopt or MUMPS ABIs. Linux
+conda-forge builds hide static Ipopt and share the environment's ABI-pinned
+`mumps-seq`. The retained live campaign uses the official IDAES executable
+and verifies exact option-file readback.
 
 `eos.property_asl_record(mixture)` constructs the immutable record of the installed
 `epcsaft_pressure_property` external function (#73) for a mixture with document

@@ -217,7 +217,7 @@ def shared_library_identity(path: Path) -> dict[str, object]:
     symbols = [line.rsplit(None, 1)[-1] for line in exports.splitlines() if line.strip()]
     if symbols != ["funcadd_ASL"]:
         raise RuntimeError(f"unexpected ASL exports: {symbols}")
-    # A repaired wheel's ASL finds its bundled Ipopt in epcsaft.libs/ (#576); no other runpath is allowed.
+    # A repaired wheel's ASL finds its bundled runtime dependencies in epcsaft.libs/ (#576).
     if runpaths not in ([], ["$ORIGIN/../epcsaft.libs"]):
         raise RuntimeError(f"ASL library has an install-relative runpath: {runpaths}")
     return {"exports": symbols, "needed": needed, "runpaths": runpaths}

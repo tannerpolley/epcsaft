@@ -8,7 +8,8 @@
 #include "core/physical_constants.hpp"
 #include "core/x87_precision.hpp"
 
-#include <IpIpoptApplication.hpp>
+#include <IpLibraryLoader.hpp>
+#include <IpLinearSolvers.h>
 
 #include <Eigen/Dense>
 
@@ -976,6 +977,29 @@ static bool mixture_precision_eligible(const CompiledSystem& c) {
 std::vector<IpoptIterationRecord>*& ipopt_iteration_log() noexcept {
     static thread_local std::vector<IpoptIterationRecord>* log = nullptr;
     return log;
+}
+
+const std::string& linear_solver() {
+    static const std::string chosen = [] {
+        const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
+        const std::string name = forced ? forced : "";
+        if (!name.empty() && name != "mumps" && name != "ma57")
+            throw std::invalid_argument("EPCSAFT_IPOPT_LINEAR_SOLVER must be mumps or ma57, not " + name);
+        if (name == "mumps") return name;
+        if (IpoptGetAvailableLinearSolvers(1) & IPOPTLINEARSOLVER_MA57) return std::string("ma57");
+        const char* path = std::getenv("EPCSAFT_HSL_LIBRARY");
+        try {
+            if (!(IpoptGetAvailableLinearSolvers(0) & IPOPTLINEARSOLVER_MA57))
+                throw Ipopt::DYNAMIC_LIBRARY_FAILURE("this Ipopt build has no HSL loader", __FILE__, __LINE__);
+            Ipopt::LibraryLoader loader(path && *path ? path : "libhsl.so");
+            loader.loadSymbol("ma57ad");
+            return std::string("ma57");
+        } catch (const Ipopt::DYNAMIC_LIBRARY_FAILURE& error) {
+            if (name == "ma57") throw std::invalid_argument(error.Message());
+            return std::string("mumps");
+        }
+    }();
+    return chosen;
 }
 
 // ALG-TERMINATION: the leading sentence of a topology rejection states what check_topology observed, at the

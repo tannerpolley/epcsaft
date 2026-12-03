@@ -41,7 +41,7 @@ images=[p for p in loaded_images() if any(s in p.name.lower() for s in ('epcsaft
 identities=[{'path':str(p),'sha256':hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None} for p in images]
 print('loaded images',json.dumps(identities,indent=2),flush=True)
 (out/'loaded-images.json').write_text(json.dumps(identities,indent=2))
-assert [p for p in images if 'ipopt' in p.name.lower()]==[(PACKAGE/IPOPT).resolve()],images
+assert [p for p in images if 'ipopt' in p.name.lower()]==([(PACKAGE/IPOPT).resolve()] if IPOPT else []),images
 from epcsaft.eos import PressureActionDirection,PropertyObservable
 observables=[PropertyObservable.TotalEnthalpy,PropertyObservable.LogFugacityCoefficient]
 t=PressureActionDirection(1.0,0.0,[0.0,0.0]);p=PressureActionDirection(0.0,1.0,[0.0,0.0])
