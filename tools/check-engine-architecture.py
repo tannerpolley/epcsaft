@@ -126,6 +126,9 @@ def rule_archive_is_python_free(build_dir: Path) -> list[str]:
     exports = subprocess.check_output(["nm", "-D", "--defined-only", str(build_dir / "libepcsaft_asl.so")], text=True)
     if "libepcsaft_native.so" in dynamic or [line.split()[-1] for line in exports.splitlines()] != ["funcadd_ASL"]:
         return ["ASL private native copy is not localized"]
+    native_exports = subprocess.check_output(["nm", "-DC", "--defined-only", str(build_dir / "libepcsaft_native.so")], text=True)
+    if " epcsaft::equilibrium::publish_candidate(" in native_exports:
+        return ["equilibrium::publish_candidate is exported from the native shared library"]
     return []
 
 
@@ -659,13 +662,12 @@ def main() -> int:
         ("no hand-named residual stops", rule_no_hand_named_residual_stop()),
         ("driver defects propagate through fallback", rule_driver_defects_propagate()),
         ("exact Hessian callback", rule_exact_hessian_callback()),
+        (f"native reuse ({units} production translation units, {len({s.key for s in retained})} keys, {len(retained)} occurrences)",
+         classify(ROOT / "tools/native-reuse-classifications.tsv", retained)),
     ]
     if arguments.linked:
         checks += [("archive is Python-free", rule_archive_is_python_free(arguments.build_dir)),
                    ("type stub matches the extension", rule_stub_matches_extension())]
-    print(f"report  native reuse ({units} production translation units, {len(retained)} entries)")
-    for site in retained:
-        print(f"        {site.file}:{site.line}: {site.kind} {site.owner} — {site.operand}")
     failed = 0
     for name, findings in checks:
         print(f"{'FAIL' if findings else 'ok  '}  {name}")

@@ -841,8 +841,8 @@ void check_d86() {
             && blocked_parameter.status == ObservationStatus::ActionUnavailable && blocked_parameter.value.empty()
             && blocked_parameter.refusal_convergence && core::describe(*blocked_parameter.refusal_convergence) == parameter_record
             && blocked_parameter.refusal_convergence->evaluations == cold_parameter.density_convergence->evaluations
-            && blocked_parameter.first_numerical_failure && core::describe(*blocked_parameter.first_numerical_failure)
-                == core::describe(*anchored_parameter.diagnostics.first_numerical_failure),
+            && cold_parameter.diagnostics.first_numerical_failure && blocked_parameter.first_numerical_failure
+            && core::describe(*blocked_parameter.first_numerical_failure) == core::describe(*cold_parameter.diagnostics.first_numerical_failure),
             fields({field("closure_record", parameter_record)})));
 
     }

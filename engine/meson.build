@@ -394,7 +394,8 @@ foreach native_check : ['association_refinement', 'stability_trial', 'reuse', 'm
   elif native_check == 'association_refinement'
     test('properties/association-refinement', executable_test)
   else
-    foreach name : ['recovery-support', 'relaxed-split-point']
+    foreach name : ['recovery-support', 'relaxed-split-point', 'pure-association-publication',
+                    'candidate-publication', 'solve-error-curvature', 'mea-below-bubble-hold']
       test('equilibrium/Automatic_fast/' + name, executable_test, args: [name])
     endforeach
   endif
