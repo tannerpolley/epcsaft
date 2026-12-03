@@ -2,6 +2,8 @@
 Input assembly only; no physical-validation claim."""
 import json
 import math
+import subprocess
+import sys
 import warnings
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
@@ -17,6 +19,39 @@ from tests.equilibrium import test_cross_association_declarations as cross_assoc
 from tests.eos import test_pathway_weight as pathway_weight
 from tests.native_inputs import mea_mapping
 from tests.packets import PACKETS, parameters_json
+
+
+def test_utf8_packet_readers_under_c_locale(tmp_path: Path) -> None:
+    thermo = PACKETS / "zhang-2011-mea-ideal-gas-cp/1/parameters/ideal-gas-cp-polynomial-records.json"
+    thermo_path = tmp_path / thermo.name
+    thermo_path.write_text(thermo.read_text(encoding="utf-8").replace("monoethanolamine", "méa"), encoding="utf-8")
+    # Isolate LC_CTYPE from the test runner and disable Python's UTF-8 mode so the locale determines default decoding.
+    script = r"""
+import locale
+import sys
+from pathlib import Path
+
+from epcsaft import Parameters, ThermochemistryPacket
+from epcsaft.parameters import document_mapping, parameter_document
+
+root = Path(sys.argv[1])
+prior = locale.setlocale(locale.LC_CTYPE)
+try:
+    locale.setlocale(locale.LC_CTYPE, "C")
+    methane = parameter_document(root, [("gross-2001-methane-ethane/4", ["methane"])])
+    assert "97\u2013300 kelvin" in str(methane["materialization"][0]["domains"])
+    polar = "gross-vrabec-2006/1"
+    merged = parameter_document(root, [(polar, ["acetone"])])
+    loaded = Parameters.from_json(root / polar / "parameters" / "parameters.json", components=["acetone"])
+    for document in (merged, document_mapping(loaded)):
+        assert "Acetone row, sigma (\u00c5) column" in str(document["components"])
+    assert ThermochemistryPacket(sys.argv[2]).species_ids == ("m\u00e9a",)
+finally:
+    locale.setlocale(locale.LC_CTYPE, prior)
+"""
+    run = subprocess.run([sys.executable, "-X", "utf8=0", "-c", script, str(PACKETS), str(thermo_path)],
+                         capture_output=True, encoding="utf-8", check=False)
+    assert run.returncode == 0, run.stderr
 
 
 def native(parameters: Parameters) -> tuple[Any, ...]:

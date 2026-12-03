@@ -272,7 +272,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
     selected: set[str] = set()
     for packet, names in packets:
         path = Path(root) / packet / "parameters" / "parameters.json"
-        document = json.loads(path.read_text())
+        document = json.loads(path.read_text(encoding="utf-8"))
         if document.get("schema") != "epcsaft.parameters" or document.get("schema_version") != 1 or set(document) - _KEYS:
             raise _core.ParameterError(f"{packet} is not a schema 1 parameter document the Engine reads")
         mixing = _cation_mixing(document, [name for _, ids in packets for name in ids])
@@ -318,7 +318,8 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                 (merged["topology"], key, topology) for key in ("sites", "edges", "no_cross_association")]:
             into[key] += [r for r in items.get(key, ()) if _named(r) <= chosen]
         manifest = Path(root) / packet / "packet.toml"
-        domains = _manifest_domains(tomllib.loads(manifest.read_text())["domains"] if manifest.is_file() else (), document.get("domains", []))
+        manifest_domains = tomllib.loads(manifest.read_text(encoding="utf-8"))["domains"] if manifest.is_file() else ()
+        domains = _manifest_domains(manifest_domains, document.get("domains", []))
         own_ids = {d["domain_id"] for d in (*domains, *document.get("domains", ()))}
         cited = {source["domain_id"] for source in _sources(document)} if domains else set()
         documents.append((packet, document, own_ids))
@@ -444,7 +445,8 @@ class Parameters:
         json.JSONDecodeError
             The file contains invalid JSON.
         """
-        return cls.from_mapping(cast(Mapping[str, object], json.loads(Path(path).read_text())), components=components)
+        document = cast(Mapping[str, object], json.loads(Path(path).read_text(encoding="utf-8")))
+        return cls.from_mapping(document, components=components)
 
     @classmethod
     def from_packets(cls, root: str | Path, packets: Sequence[tuple[str, Sequence[str]]], *,
