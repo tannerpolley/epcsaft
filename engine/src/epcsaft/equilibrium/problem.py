@@ -1005,7 +1005,10 @@ def solve_equilibrium(
         admitted bubble start. The branch-end estimate is separate from the
         unavailable target state.
     prepared : CompiledSystem, optional
-        Compilation from `compile_problem` for unbudgeted Helmholtz solves.
+        Compilation from `compile_problem` for an unbudgeted, declared
+        Helmholtz solve. An exact repeat with the same model reuses the
+        compilation. If only state values change, the solver re-admits them
+        using the compiled layout. Any other change triggers a full compilation.
 
     Returns
     -------

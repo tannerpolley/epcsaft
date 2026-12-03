@@ -386,8 +386,8 @@ print(result.value, result.action, result.status)
 problem = Problem(phases=[Phase("L1", kind="liquid", composition_guess=(0.46, 0.54)),
                           Phase("L2", kind="liquid", composition_guess=(0.99, 0.01))],
                   T=T, P=1.0e5, feed=MoleFractions({"water": 0.7, "isobutanol": 0.3}))
-central = solve_equilibrium(model, problem)
-compiled = compile_problem(model, problem)                    # one compile; no solve is repeated
+compiled = compile_problem(model, problem)
+central = solve_equilibrium(model, problem, prepared=compiled)
 warm = SolvedStateActionDirection(1.0, 0.0, [0.0, 0.0], [0.0])  # +1 K; T, P, feed mol, active parameters
 activity = [SolvedStateObservable(Kind.PhaseLogActivity, 0, 1)]
 request = SolvedStateActionRequest(activity, [warm])
