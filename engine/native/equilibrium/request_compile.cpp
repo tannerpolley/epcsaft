@@ -931,6 +931,7 @@ CompiledSystem refresh_problem(const HelmholtzModel& model, const EquilibriumPro
 }
 
 CompiledSystem CompiledSystem::at_temperature(double temperature) const {
+    core::Scope scope("at_temperature");
     if (!one_component_two_density_eligible(*this) || problem.loading)
         throw std::invalid_argument(
             "at_temperature requires one-component liquid-vapor saturation at fixed T and free P");
