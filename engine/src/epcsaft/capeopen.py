@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from enum import IntEnum, IntFlag
 from math import isfinite
-from typing import Any
+from typing import Any, NamedTuple, cast
 
 from .eos import GAS_CONSTANT_J_PER_MOL_K, Mixture
 from .equilibrium import NeutralReference, Phase, Reaction, Solid
+from .packet_lookup import find_packets
+from .parameters import Parameters
+
+type _Constant = str | float | int
 
 
 class ECapeRoot(Exception):
@@ -66,6 +70,8 @@ class ECapeBadInvOrder(ECapeComputation):
 class ECapeThrmPropertyNotAvailable(ECapeUser):
     """A requested property value is unavailable."""
 
+    propVals: tuple[_Constant | None, ...] | None = None
+
 
 class CapePhaseStatus(IntEnum):
     """Status of a present phase."""
@@ -119,9 +125,39 @@ _SCALAR_PROPS = (
     "temperature", "pressure", "phasefraction", "totalflow",
     "enthalpy", "entropy", "internalenergy", "volume", "density",
 )
-_CONST_PROPS = ("charge", "molecularWeight")
 type _Owner = str | tuple[str, str] | None
 type _Values = tuple[float, ...]
+type _IdentifierColumn = tuple[str | None, ...] | None
+
+
+class _CompoundRow(NamedTuple):
+    charge: int
+    molecularWeight: float
+    casRegistryNumber: str | None
+    chemicalFormula: str | None
+    iupacName: str | None
+    SMILESformula: str | None
+
+
+def _compound_rows(parameters: Parameters) -> dict[str, _CompoundRow]:
+    root, packets = parameters.packet_selection or (None, ())
+    supplying = {component: packet for packet, components in packets for component in components}
+    rows = {}
+    for component, charge, mass in zip(
+        parameters.component_ids, parameters.charge_numbers, parameters.molar_masses, strict=True
+    ):
+        match = None
+        if root is not None and root.is_dir() and (packet := supplying.get(component)) is not None:
+            match = next((row for row in find_packets(component, root)
+                          if row.packet == packet and row.component_id == component), None)
+        identifiers = (match.cas, match.formula, match.iupac_name, match.smiles) if match else (None, None, None, None)
+        rows[component] = _CompoundRow(charge, mass * 1000, *identifiers)
+    return rows
+
+
+def _identifier_column(values: Iterable[str | None]) -> _IdentifierColumn:
+    column = tuple(values)
+    return column if any(value is not None for value in column) else None
 
 
 class MaterialObject:
@@ -283,9 +319,7 @@ class PropertyPackage:
         if len(self._phases) != len(phases):
             raise ECapeInvalidArgument("PropertyPackage: phase labels must be distinct")
         self._component_ids = model.component_ids
-        masses = (mass * 1000 for mass in model.parameters.molar_masses)
-        rows = zip(model.parameters._native.charge_number, masses, strict=True)
-        self._compound_rows = dict(zip(self._component_ids, rows, strict=True))
+        self._compound_rows = _compound_rows(model.parameters)
 
     def SetMaterial(self, material: object) -> None:
         compound_list = getattr(material, "GetCompoundList", None)
@@ -339,16 +373,22 @@ class PropertyPackage:
     def GetNumCompounds(self) -> int:
         return len(self._component_ids)
 
-    def GetCompoundList(self) -> tuple[tuple[str, ...], None, None, None, tuple[float, ...], None]:
-        molwts = tuple(row[1] for row in self._compound_rows.values())
-        return self._component_ids, None, None, None, molwts, None
+    def GetCompoundList(self) -> tuple[
+        tuple[str, ...], _IdentifierColumn, _IdentifierColumn, None, tuple[float, ...], _IdentifierColumn
+    ]:
+        rows = self._compound_rows.values()
+        formulae = _identifier_column(row.chemicalFormula for row in rows)
+        names = _identifier_column(row.iupacName for row in rows)
+        molwts = tuple(row.molecularWeight for row in rows)
+        casnos = _identifier_column(row.casRegistryNumber for row in rows)
+        return self._component_ids, formulae, names, None, molwts, casnos
 
     def GetConstPropList(self) -> tuple[str, ...]:
-        return _CONST_PROPS
+        return _CompoundRow._fields
 
     def GetCompoundConstant(
         self, props: Sequence[str] | None, compIds: Sequence[str] | None
-    ) -> tuple[float | int, ...]:
+    ) -> tuple[_Constant, ...]:
         if props is None:
             raise ECapeInvalidArgument("GetCompoundConstant: property list is undefined")
         aliases = {compound.casefold(): compound for compound in self._compound_rows}
@@ -357,11 +397,16 @@ class PropertyPackage:
         )
         if any(compound not in self._compound_rows for compound in compounds):
             raise ECapeInvalidArgument("GetCompoundConstant: unrecognised compound")
-        columns = {name.casefold(): i for i, name in enumerate(_CONST_PROPS)}
+        columns = {name.casefold(): i for i, name in enumerate(_CompoundRow._fields)}
         properties = tuple(map(str.casefold, props))
         if any(prop not in columns for prop in properties):
             raise ECapeLimitedImpl("GetCompoundConstant: unsupported property")
-        return tuple(self._compound_rows[compound][columns[prop]] for prop in properties for compound in compounds)
+        values = tuple(self._compound_rows[compound][columns[prop]] for prop in properties for compound in compounds)
+        if None in values:
+            error = ECapeThrmPropertyNotAvailable("GetCompoundConstant: requested property value unavailable")
+            error.propVals = values
+            raise error
+        return cast(tuple[_Constant, ...], values)
 
     def GetTDependentPropList(self) -> tuple[str, ...] | None:
         return None
