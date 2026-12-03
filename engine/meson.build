@@ -98,6 +98,10 @@ nanobind_support = static_library(
 cppad_project = subproject('cppad')
 cppad_headers_dep = cppad_project.get_variable('cppad_headers_dep')
 cppad_temp_file = cppad_project.get_variable('cppad_temp_file')
+assert(
+  cppad_project.get_variable('cppad_configuration').get('cppad_tape_id_type') == 'size_t',
+  'Stale CppAD overlay: run meson subprojects packagefiles --apply --sourcedir engine cppad',
+)
 
 # tools/build-engine.sh supplies a shared HiGHS build with these options (#319).
 highs_dep = dependency('epcsaft-highs', method: 'pkg-config', required: false)
