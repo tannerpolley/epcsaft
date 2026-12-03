@@ -37,6 +37,8 @@ add_project_arguments(windows ? [] : cpp.get_supported_arguments('-falign-functi
 release_link_args = linux and get_option('buildtype') == 'release' \
   ? cpp.get_supported_link_arguments('-s') \
   : []
+# Conda-forge's GCC activation adds -O2 after Meson's release flags. Keep the measured native release level (#361).
+native_release_args = linux and cpp.get_id() == 'gcc' and get_option('buildtype') == 'release' ? ['-O3'] : []
 
 threads_dep = dependency('threads')
 # The public amount-step callbacks and equilibrium corpora are qualified on this release.
@@ -170,7 +172,7 @@ native_deps = [threads_dep, ipopt_dep, eigen_dep, ceres_dep, highs_dep, cppad_he
 epcsaft_native = shared_library(
   'epcsaft_native',
   native_sources,
-  cpp_args: native_warnings + native_export_args,
+  cpp_args: native_warnings + native_export_args + native_release_args,
   dependencies: native_deps,
   include_directories: native_inc,
   link_args: ipopt_hide_args,
