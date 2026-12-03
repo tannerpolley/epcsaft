@@ -367,17 +367,11 @@ void boundary_refusals() {
         CHECK(foreign.status == ObservationStatus::CentralSolveUnavailable && !foreign.value);
         const auto fixed_point = [&](const HelmholtzModel& producer) {
             Prediction snapshot;
-            // The rank probe can already refuse these stress models. Supply the one-phase chart
-            // geometry so the test can isolate projection and action at the declared sample.
-            const auto& layout = *foreign.compiled;
-            auto& compiled = snapshot.compiled.emplace(producer, problem);
-            compiled.problem = layout.problem;
-            compiled.n_feed = layout.n_feed;
-            compiled.feed_total = layout.feed_total;
-            compiled.charge_row = layout.charge_row;
-            compiled.shape = layout.shape;
-            compiled.primal_size = layout.primal_size;
-            compiled.rank = layout.rank;
+            // The rank probe can already refuse these stress models. Reuse the one-phase chart
+            // compiled for the same problem so the test isolates projection and action at the sample.
+            auto& compiled = snapshot.compiled.emplace(*foreign.compiled);
+            compiled.model = &producer;
+            compiled.original.reset();
             core::Scope scope("association_refusal_fixture");
             auto state = structural_result(compiled, scope);
             state.success = true;
