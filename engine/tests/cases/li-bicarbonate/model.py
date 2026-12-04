@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import json
-from math import radians, sin
+from math import log, radians, sin
 
 from epcsaft import Mixture, Parameters, equilibrium as eq
 
@@ -35,6 +35,7 @@ def case(
     reactive=True,
     dry_gas=False,
     interaction=None,
+    extended_temperature=False,
 ):
     """Feed amounts in mol per kg initial water, pressure in Pa and temperature in K."""
     feed = {LI: 2 * carbonate, C: carbonate}
@@ -45,6 +46,19 @@ def case(
         ratios.update({GAS: 1.0, B: 1.0, OH: 1.0, H: 2.0})
         for row in json.loads((HERE / "reactions.json").read_text()):
             law = row["correlation"]
+            if extended_temperature and row["name"] == "R2":
+                # Amine reaction_constant_manifest.csv, Edwards via Baygi, raw x scale.
+                law = dict(
+                    a=231.465 - 36.7816 * log(313.15),
+                    b=-12092.10,
+                    c=-36.7816,
+                    d=0.0,
+                    reference_temperature=313.15,
+                    temperature_min=273.15,
+                    temperature_max=498.15,
+                    standard_state_id="aqueous-mole-fraction-infinite-dilution-water-v1",
+                )
+                row["reference"]["source_basis"] = "RawMoleFractionInfiniteDilution"
             reactions.append(
                 eq.Reaction(
                     row["stoichiometry"],
@@ -108,7 +122,7 @@ def case(
             0.0,
             343.15,
             283.15,
-            363.15,
+            368.15 if extended_temperature else 363.15,
             "molality-infinite-dilution",
         ),
     )

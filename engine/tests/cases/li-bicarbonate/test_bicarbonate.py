@@ -58,3 +58,19 @@ def test_pressure_holdout():
         result["fitted"][1]["aard_triplicate_pct"]
         < result["baseline"][1]["aard_triplicate_pct"]
     )
+
+
+def test_extended_temperature_standard_state():
+    # At overlapping T the original Edwards raw-x law and A7 molality conversion
+    # must agree at the precision of the reported cold loading.
+    concentrations = []
+    for extended in (False, True):
+        model, problem = case(
+            295.0, 395000.0, dry_gas=True, extended_temperature=extended
+        )
+        r = eq.solve_equilibrium(model, problem)
+        assert r.success
+        concentrations.append(
+            r.molar_densities[0] * r.phase_mole_fractions(0)[1] * 0.036945
+        )
+    assert abs(concentrations[0] - concentrations[1]) < 0.001

@@ -76,6 +76,22 @@ def verify(interaction):
             except ParameterError as exc:
                 rec = dict(success=False, message=str(exc))
             reservoir.append(dict(temp_C=t, pure_co2_bar=bar, **rec))
+            if t in (15, 95):
+                model, problem = case(
+                    t + 273.15,
+                    bar * 1e5,
+                    interaction=interaction,
+                    dry_gas=True,
+                    extended_temperature=True,
+                )
+                reservoir.append(
+                    dict(
+                        temp_C=t,
+                        pure_co2_bar=bar,
+                        extended_temperature=True,
+                        **run(model, problem),
+                    )
+                )
     return dict(
         reservoir=reservoir,
         wang=wang,
