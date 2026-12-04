@@ -12,7 +12,10 @@ from .eos import GAS_CONSTANT_J_PER_MOL_K, Mixture
 from .equilibrium import NeutralReference, Phase, Reaction, Solid
 from .packet_lookup import find_packets
 from .parameters import Parameters
-from .state_point import STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _CALORICS, _FIELDS, _MOLAR_TARGETS
+from .state_point import (
+    STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _CALORICS, _DERIVATIVE_NAMES, _FIELDS, _MOLAR_TARGETS,
+    _NO_OBSERVABLE, _identifier,
+)
 
 type _Constant = str | float | int
 
@@ -316,16 +319,13 @@ class PropertyPackage:
         standard_gibbs_j_per_mol: Sequence[float] | None = None,
     ) -> None:
         self._model = model
-        self._chemistry = {
-            key: value for key, value in dict(
-                reactions=reactions, solids=solids, neutral_reference=neutral_reference,
-                standard_gibbs_j_per_mol=standard_gibbs_j_per_mol,
-            ).items() if value is not None
-        }
+        self._reactions = reactions
+        self._solids = solids
+        self._neutral_reference = neutral_reference
+        self._standard_gibbs_j_per_mol = standard_gibbs_j_per_mol
         self._material: object | None = None
-        declarations: tuple[Phase | Solid, ...] = (*phases, *(solids or ()))
-        self._phases: dict[str, Phase | Solid] = {phase.name.casefold(): phase for phase in declarations}
-        if len(self._phases) != len(declarations):
+        self._phases = {phase.name.casefold(): phase for phase in phases}
+        if len(self._phases) != len(phases):
             raise ECapeInvalidArgument("PropertyPackage: phase labels must be distinct")
         self._component_ids = model.component_ids
         self._compound_rows = _compound_rows(model.parameters)
@@ -344,7 +344,7 @@ class PropertyPackage:
     def UnsetMaterial(self) -> None:
         self._material = None
 
-    def _phase(self, label: str | None, method: str) -> Phase | Solid:
+    def _phase(self, label: str | None, method: str) -> Phase:
         phase = self._phases.get(label.casefold()) if isinstance(label, str) else None
         if phase is None:
             raise ECapeInvalidArgument(f"{method}: unrecognised phase label {label!r}")
@@ -354,9 +354,7 @@ class PropertyPackage:
         return len(self._phases)
 
     @staticmethod
-    def _state_of_aggregation(phase: Phase | Solid) -> str:
-        if isinstance(phase, Solid):
-            return "Solid"
+    def _state_of_aggregation(phase: Phase) -> str:
         return {"liquid": "Liquid", "vapor": "Vapor"}.get(phase.kind or "", "Unknown")
 
     def GetPhaseList(self) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None, tuple[None, ...] | None]:
@@ -369,9 +367,7 @@ class PropertyPackage:
         attribute = phaseAttribute.casefold() if phaseAttribute else None
         if attribute == "stateofaggregation":
             return self._state_of_aggregation(phase)
-        if attribute == "typeofsolid":
-            return "PureSolid" if isinstance(phase, Solid) else None
-        if attribute in ("keycompoundid", "excludedcompoundid", "densitydescription", "userdescription"):
+        if attribute in ("keycompoundid", "excludedcompoundid", "densitydescription", "userdescription", "typeofsolid"):
             return None
         raise ECapeInvalidArgument(f"GetPhaseInfo: unrecognised phase attribute {phaseAttribute!r}")
 
@@ -439,8 +435,10 @@ class PropertyPackage:
     def CheckSinglePhasePropSpec(self, property: str | None, phaseLabel: str | None) -> bool:
         if property is None or phaseLabel is None:
             raise ECapeInvalidArgument("CheckSinglePhasePropSpec: expected a property and phase label")
-        phase = self._phases.get(phaseLabel.casefold()) if isinstance(phaseLabel, str) else None
-        return isinstance(phase, Phase) and isinstance(property, str) and property.casefold() in _SINGLE_PHASE_PROPS
+        return (
+            isinstance(phaseLabel, str) and phaseLabel.casefold() in self._phases
+            and isinstance(property, str) and property.casefold() in _SINGLE_PHASE_PROPS
+        )
 
     def GetTwoPhasePropList(self) -> tuple[str, ...] | None:
         return None
@@ -458,12 +456,12 @@ class PropertyPackage:
             raise ECapeBadInvOrder(f"{method}: no material has been set")
         return self._material
 
-    def _phase_values(self, method: str, phase: Phase, properties: Iterable[str], **spec: Any) -> tuple[_Values, ...]:
+    def _phase_values(
+        self, method: str, phase: Phase, properties: Iterable[str], temperature: float, pressure: float,
+        fraction: Sequence[float],
+    ) -> tuple[_Values, ...]:
         try:
-            point = StatePoint(self._model, phase=phase, **spec)
-            if not point.success:
-                assert point.result is not None
-                raise ECapeSolvingError(f"{method}: {point.result.message}")
+            point = StatePoint(self._model, phase=phase, temperature=temperature, pressure=pressure, fraction=fraction)
             view = point.phase(phase.name)
             state = view.state
             assert state is not None
@@ -487,9 +485,7 @@ class PropertyPackage:
                     raise ECapeThrmPropertyNotAvailable(f"{method}: {name} unavailable; native status {status}")
                 values.append(vector)
             return tuple(values)
-        except _core.ParameterError as error:
-            raise ECapeFailedInitialisation(f"{method}: {error}") from error
-        except _core.EosError as error:
+        except (_core.EosError, _core.ParameterError) as error:
             raise ECapeSolvingError(f"{method}: {error}") from error
         except StatePointError as error:
             raise ECapeLimitedImpl(f"{method}: {error}") from error
@@ -500,21 +496,23 @@ class PropertyPackage:
         phase = self._phase(phaseLabel, method)
         if props is None:
             raise ECapeInvalidArgument(f"{method}: property list is undefined")
-        keys = tuple(prop.casefold() if isinstance(prop, str) else "" for prop in props)
-        if isinstance(phase, Solid) or any(key not in _SINGLE_PHASE_PROPS for key in keys):
-            raise ECapeLimitedImpl(f"{method}: unsupported phase or property in {props!r}")
-        chemistry = self._chemistry.copy()
-        if chemistry:
-            labels, statuses = material.GetPresentPhases()
-            present = dict(zip((label.casefold() for label in labels or ()), statuses or (), strict=True))
-            status = present.get(phase.name.casefold())
-            if status is None:
-                raise ECapeFailedInitialisation(f"{method}: phase {phase.name!r} is not present")
-            if status != CapePhaseStatus.Cape_AtEquilibrium:
-                raise ECapeLimitedImpl(f"{method}: chemistry requires a phase at equilibrium")
-            if "solids" in chemistry:
-                chemistry["solids"] = tuple(solid for solid in self._phases.values()
-                                            if isinstance(solid, Solid) and solid.name.casefold() in present)
+        properties = []
+        for prop in props:
+            if not isinstance(prop, str):
+                raise ECapeLimitedImpl(f"{method}: unsupported property {prop!r}")
+            if (entry := _SINGLE_PHASE_PROPS.get(prop.casefold())) is not None:
+                properties.append(entry)
+                continue
+            if "." in prop:
+                key = _DERIVATIVE_NAMES.get(prop.lower(), prop)
+                _, reason = STATE_PROPERTY_DERIVATIVES.get(key, (None, _NO_OBSERVABLE))
+                raise ECapeLimitedImpl(f"{method}: {prop}: {reason}")
+            try:
+                name = _identifier(prop)
+            except StatePointError as error:
+                raise ECapeLimitedImpl(f"{method}: {error}") from error
+            reason = "no native molar-volume state field" if name == "volume" else "not offered as a single-phase property"
+            raise ECapeLimitedImpl(f"{method}: {prop}: {reason}")
         try:
             inputs = material.GetTPFraction(phase.name)
         except (ECapeFailedInitialisation, ECapeThrmPropertyNotAvailable) as error:
@@ -524,11 +522,13 @@ class PropertyPackage:
         temperature, pressure, fraction = inputs
         if len(fraction) != self.GetNumCompounds():
             raise ECapeFailedInitialisation(f"{method}: expected one mole fraction per compound")
-        properties = tuple(_SINGLE_PHASE_PROPS[key] for key in keys)
-        values = self._phase_values(method, phase, (name for name, _ in properties),
-                                    temperature=temperature, pressure=pressure, fraction=fraction, **chemistry)
-        for (name, basis), value in zip(properties, values, strict=True):
-            material.SetSinglePhaseProp(name, phase.name, basis, value)
+        values = self._phase_values(method, phase, (name for name, _ in properties), temperature, pressure, fraction)
+        # A foreign material can retain earlier writes if a setter fails. CAPE-OPEN has no rollback.
+        try:
+            for (name, basis), value in zip(properties, values, strict=True):
+                material.SetSinglePhaseProp(name, phase.name, basis, value)
+        except ECapeRoot as error:
+            raise type(error)(f"{method}: {error}") from error
 
     def CalcAndGetLnPhi(
         self, phaseLabel: str | None, temperature: float, pressure: float, moleNumbers: Sequence[float] | None, fFlags: int
@@ -540,13 +540,13 @@ class PropertyPackage:
             raise ECapeInvalidArgument(f"{method}: expected integer flags from 0 to 15")
         if moleNumbers is None or len(moleNumbers) != self.GetNumCompounds():
             raise ECapeFailedInitialisation(f"{method}: expected one mole fraction per compound")
-        if fFlags & CapeCalculationCode.CAPE_MOLE_NUMBERS_DERIVATIVES or isinstance(phase, Solid):
-            raise ECapeLimitedImpl(f"{method}: unsupported phase or mole-number derivative")
+        if fFlags & CapeCalculationCode.CAPE_MOLE_NUMBERS_DERIVATIVES:
+            raise ECapeLimitedImpl(f"{method}: mole-number derivatives are unsupported")
         if not fFlags:
             return None, None, None, None
         names = ("logFugacityCoefficient", "logFugacityCoefficient.Dtemperature", "logFugacityCoefficient.Dpressure")
         requested = tuple(fFlags & flag for flag in (1, 2, 4))
-        values = iter(self._phase_values(method, phase, (name for name, flag in zip(names, requested, strict=True) if flag),
-                                         temperature=temperature, pressure=pressure, fraction=moleNumbers))
+        properties = (name for name, flag in zip(names, requested, strict=True) if flag)
+        values = iter(self._phase_values(method, phase, properties, temperature, pressure, moleNumbers))
         ln_phi, d_temperature, d_pressure = (next(values) if flag else None for flag in requested)
         return ln_phi, d_temperature, d_pressure, None

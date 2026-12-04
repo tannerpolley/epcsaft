@@ -14,7 +14,7 @@ from epcsaft import (
 from epcsaft.capeopen import CapePhaseStatus as Status
 from epcsaft.equilibrium import Phase
 from tests.equilibrium.test_molar_targets import benzene as benzene
-from tests.native_inputs import halite_solid, mea_cp
+from tests.native_inputs import mea_cp
 from tests.packets import PACKETS
 
 
@@ -303,19 +303,16 @@ def test_single_phase_properties_and_basis(benzene: Pure) -> None:
 
 
 def test_property_capabilities_without_material(package: capeopen.PropertyPackage) -> None:
-    package = capeopen.PropertyPackage(package._model, phases=[Phase("Liquid", kind="liquid")], solids=[halite_solid()])
     offered = set(package.GetSinglePhasePropList())
-    assert {"enthalpy", "logFugacityCoefficient.Dpressure", "volume.Dmoles"} <= offered
+    assert {"enthalpy", "logFugacityCoefficient.Dpressure", "volume.Dtemperature", "volume.Dpressure", "volume.Dmoles"} <= offered
     assert offered.isdisjoint({"temperature", "pressure", "fraction", "phaseFraction", "volume", "kvalue",
                                "logFugacityCoefficient.Dmoles", "compressibility.Dpressure"})
     assert package.CheckSinglePhasePropSpec("ENTHALPY", "liquid")
-    for name, phase in (("notAProperty", "Liquid"), ("enthalpy", "Solid9"), ("enthalpy", "halite"),
-                        ("gibbsEnergy", "Liquid")):
+    for name, phase in (("notAProperty", "Liquid"), ("enthalpy", "Solid9"), ("gibbsEnergy", "Liquid")):
         assert not package.CheckSinglePhasePropSpec(name, phase)
     for prop, label in ((None, "Liquid"), ("enthalpy", None)):
         with pytest.raises(capeopen.ECapeInvalidArgument, match="^CheckSinglePhasePropSpec:"):
             package.CheckSinglePhasePropSpec(prop, label)
-    assert package.GetPhaseList() == (("Liquid", "halite"), ("Liquid", "Solid"), (None, None))
     assert package.GetTwoPhasePropList() is None
     assert not package.CheckTwoPhasePropSpec("kvalue", ("Liquid", "Vapor"))
     for prop, labels in (("kvalue", ("Liquid",)), ("kvalue", None), ("kvalue", "LV"), (None, ("Liquid", "Vapor"))):
@@ -325,14 +322,6 @@ def test_property_capabilities_without_material(package: capeopen.PropertyPackag
         package.CalcTwoPhaseProp(("kvalue",), ("Liquid", "Vapor"))
     with pytest.raises(capeopen.ECapeBadInvOrder, match="^CalcSinglePhaseProp:"):
         package.CalcSinglePhaseProp(["density"], "Liquid")
-    material = liquid_material(package, 450.0, 3e6, (0.5, 0.5))
-    with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcSinglePhaseProp: chemistry requires"):
-        package.CalcSinglePhaseProp(["density"], "Liquid")
-    with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcSinglePhaseProp: unsupported phase"):
-        package.CalcSinglePhaseProp(["density"], "halite")
-    material.SetPresentPhases(("Liquid",), (Status.Cape_AtEquilibrium,))
-    package.CalcSinglePhaseProp(["density"], "Liquid")
-    assert material.GetPresentPhases() == (("Liquid",), (Status.Cape_AtEquilibrium,))
 
 
 def test_ln_phi_native_parity_and_no_material_io(package: capeopen.PropertyPackage) -> None:
@@ -370,14 +359,13 @@ def test_ln_phi_validates_before_native_calls(package: capeopen.PropertyPackage,
     def unexpected(*args: Any, **kwargs: Any) -> Any:
         pytest.fail("refused or empty request reached StatePoint")
 
-    package = capeopen.PropertyPackage(package._model, phases=[Phase("Liquid", kind="liquid")], solids=[halite_solid()])
     package.SetMaterial(capeopen.MaterialObject(package))
     monkeypatch.setattr(capeopen, "StatePoint", unexpected)
     x = (0.5, 0.5)
     assert package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, x, 0) == (None,) * 4
-    for phase, flags in (("Liquid", 8), ("Liquid", 9), ("Liquid", 15), ("halite", 0)):
+    for flags in (8, 9, 15):
         with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcAndGetLnPhi:"):
-            package.CalcAndGetLnPhi(phase, 450.0, 3e6, x, flags)
+            package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, x, flags)
     for label, flags in (("absent", 1), (None, 1), ("Liquid", -1), ("Liquid", 16), ("Liquid", True)):
         with pytest.raises(capeopen.ECapeInvalidArgument, match="^CalcAndGetLnPhi:"):
             package.CalcAndGetLnPhi(label, 450.0, 3e6, x, flags)
@@ -404,11 +392,32 @@ def test_density_branch_mismatch_leaves_material_unchanged() -> None:
 def test_failed_single_phase_batch_leaves_material_unchanged(package: capeopen.PropertyPackage) -> None:
     material = liquid_material(package, 450.0, 3e6, (0.5, 0.5))
     before = material._values.copy(), material.GetPresentPhases()
-    with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcSinglePhaseProp:"):
-        package.CalcSinglePhaseProp(["density", "gibbsEnergy", "compressibility"], "Liquid")
-    assert (material._values, material.GetPresentPhases()) == before
+    for prop, reason in (
+        ("gibbsEnergy", "no native state field"),
+        ("massDensity", "only the Mole basis is supported"),
+        ("volume", "no native molar-volume state field"),
+        ("density.DmolFraction", "native composition directions keep total and charge fixed"),
+        ("CompressibilityFactor.Dtemperature", "no native derivative observable"),
+        ("notAProperty", "no native state-point property route"),
+    ):
+        with pytest.raises(capeopen.ECapeLimitedImpl, match=f"^CalcSinglePhaseProp: .*: {reason}$"):
+            package.CalcSinglePhaseProp(["density", prop, "compressibility"], "Liquid")
+        assert (material._values, material.GetPresentPhases()) == before
     with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="^CalcSinglePhaseProp: enthalpy .*MissingRecord"):
         package.CalcSinglePhaseProp(["density", "compressibility", "enthalpy"], "Liquid")
+    assert (material._values, material.GetPresentPhases()) == before
+
+
+def test_invalid_mole_fractions_preserve_native_cause(package: capeopen.PropertyPackage) -> None:
+    fraction = (0.4, 0.4)
+    material = liquid_material(package, 450.0, 3e6, fraction)
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeSolvingError, match="^CalcSinglePhaseProp: mole fractions must sum to one") as stored:
+        package.CalcSinglePhaseProp(["density"], "Liquid")
+    assert isinstance(stored.value.__cause__, _core.ParameterError)
+    with pytest.raises(capeopen.ECapeSolvingError, match="^CalcAndGetLnPhi: mole fractions must sum to one") as explicit:
+        package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, fraction, 1)
+    assert isinstance(explicit.value.__cause__, _core.ParameterError)
     assert (material._values, material.GetPresentPhases()) == before
 
 
@@ -421,9 +430,6 @@ def test_unavailable_vector_and_exception_translation(package: capeopen.Property
         return SimpleNamespace(results=[SimpleNamespace(action=1.0, status="Available"),
                                         SimpleNamespace(action=None, status="Unavailable")])
 
-    with pytest.raises(capeopen.ECapeFailedInitialisation, match="^CalcAndGetLnPhi: mole fractions must sum to one") as error:
-        package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, (0.4, 0.4), 1)
-    assert isinstance(error.value.__cause__, _core.ParameterError)
     monkeypatch.setattr(Mixture, "pressure_actions", unavailable)
     prop = "logFugacityCoefficient.Dtemperature"
     with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="^CalcSinglePhaseProp: .*Unavailable"):
@@ -450,16 +456,30 @@ def test_unavailable_vector_and_exception_translation(package: capeopen.Property
 def test_single_phase_property_on_a_foreign_material(package: capeopen.PropertyPackage) -> None:
     material = liquid_material(package, 450.0, 3e6, (0.5, 0.5))
     calls = []
+    failure = capeopen.ECapeOutOfBounds("foreign setter rejected value")
 
     class ForeignMaterial:
+        reject_compressibility = False
+
         def __getattr__(self, name: str) -> Any:
             return getattr(material, name)
 
         def SetSinglePhaseProp(self, prop: str, label: str, basis: str | None, values: tuple[float, ...]) -> None:
+            if self.reject_compressibility and prop == "compressibility":
+                raise failure
             calls.append((prop, label, basis, values))
 
-    package.SetMaterial(ForeignMaterial())
+    foreign = ForeignMaterial()
+    package.SetMaterial(foreign)
     package.CalcSinglePhaseProp(["dEnSiTy", "compressibility"], "liquid")
     state = package._model.state(450.0, P=3e6, x=(0.5, 0.5), phase="liquid", derived_properties=True)
     assert calls == [("density", "Liquid", "Mole", (state.molar_density,)),
                      ("compressibility", "Liquid", None, (state.isothermal_compressibility,))]
+
+    foreign.reject_compressibility = True
+    first_write = calls[0]
+    calls.clear()
+    with pytest.raises(capeopen.ECapeOutOfBounds, match="^CalcSinglePhaseProp: foreign setter rejected value$") as error:
+        package.CalcSinglePhaseProp(["density", "compressibility"], "Liquid")
+    assert error.value.__cause__ is failure
+    assert calls == [first_write]
