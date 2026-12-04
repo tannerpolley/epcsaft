@@ -53,6 +53,9 @@ def check_system_read(evidence: Any, case: str, point: StatePoint, compiled: _co
     value: float | None = point[key]
     evidence.compare(f"state-point/{case}/{key}", model=value, reference=native.value, unit=native.unit, status=str(native.status))
     assert getattr(point, key) == value
+    assert point[key.lower()] == value
+    recorded = point.property_results[key]
+    assert recorded.status == native.status and recorded.unit == native.unit and recorded.value == native.value
     if native.status == eq.SolvedStateActionStatus.Available:
         assert native.value is not None and value is not None and value.hex() == native.value.hex()
     else:
@@ -313,13 +316,17 @@ def test_discovered_aromatic_phase_identification_and_system_reads(
         pytest.fail("a solved-state read recompiled the declaration")
 
     monkeypatch.setattr(eq, "compile_problem", unexpected_compile)
-    for (name, molar_name), expected, rounding in zip(
-        SYSTEM_READS, (133229.806, 587.37520, 130491.651, 3.9559838e-3), (0.0005, 0.000005, 0.0005, 0.5e-10), strict=True,
+    for (name, molar_name), expected, expected_molar, rounding in zip(
+        SYSTEM_READS,
+        (133229.806, 587.37520, 130491.651, 3.9559838e-3),
+        (66614.903, 293.68760, 65245.826, 1.9779919e-3),
+        (0.0005, 0.000005, 0.0005, 0.5e-10),
+        strict=True,
     ):
         total = check_system_read(evidence, "benzene-toluene", point, compiled, name)
         molar = check_system_read(evidence, "benzene-toluene", point, compiled, name, molar_name)
         assert total == pytest.approx(expected, rel=0.0, abs=rounding)
-        assert molar == pytest.approx(expected / 2.0, rel=0.0, abs=rounding / 2.0)
+        assert molar == pytest.approx(expected_molar, rel=0.0, abs=rounding)
         if name != "SystemEnthalpy":
             direct = eq.derivative(aromatics, result, name, "temperature_k", compiled=compiled)
             assert direct.status == eq.SolvedStateActionStatus.Available and direct.action is not None
@@ -373,6 +380,17 @@ def test_failed_result_and_declaration_refusal(aromatics: Mixture) -> None:
     saved_density = point.density
     with pytest.raises(ParameterError, match="infeasible_inventory"):
         point.update(temperature=450.0, pressure=3e6, phase=eq.Phase("sample", kind="liquid", support=["benzene"]))
+    # Clearing _compiled and property_results on transitions prevents stale-handle reuse.
+    point.update(temperature=450.0, pressure=692155.28)
+    assert point.success and point.SystemEnthalpy is not None and "SystemEnthalpy" in point.property_results
+    assert point._compiled is not None
+    point.update(temperature=450.0, pressure=692155.28, phase=eq.Discover(trial_budget=1))
+    assert not point.success and point._compiled is None and point.property_results == {}
+    point.update(temperature=450.0, pressure=692155.28)
+    assert point.success and point.SystemEnthalpy is not None and point._compiled is not None
+    point.update(temperature=450.0, pressure=3e6, phase="Liquid")
+    assert point.success and point.result is None and point._compiled is None and point.property_results == {}
+    assert point.density == saved_density
     assert point.success and point.density == saved_density
 
 

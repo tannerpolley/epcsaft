@@ -79,6 +79,7 @@ _EQUILIBRIUM_OUTPUTS = {
 }
 _SYSTEM_TOTALS = {"enthalpy": "SystemEnthalpy", "entropy": "SystemEntropy", "internalEnergy": "SystemInternalEnergy",
                   "volume": "SystemVolume"}
+_SYSTEM_NAMES = {value.lower(): value for value in _SYSTEM_TOTALS.values()}
 _EQUILIBRIUM_NATIVE = (
     "PhaseAmount", "PhaseVolume", "EquilibriumIsobaricHeatCapacity", "SolidAmount", "SolidSaturationIndex", *_SYSTEM_TOTALS.values(),
 )
@@ -406,6 +407,7 @@ class StatePoint(_Reads):
         self.result: eq.EquilibriumResult | None = None
         self._compiled: _core.CompiledSystem | None = None
         self._phases: dict[str, _Phase] = {}
+        self.property_results: dict[str, eq.SolvedStateActionResult] = {}
         if spec:
             self.update(**spec)
 
@@ -499,6 +501,7 @@ class StatePoint(_Reads):
                 compiled = prepared if prepared is not None else eq.compile_problem(self._model, result.declaration)
                 phases = self._solved_phases(result, compiled, isinstance(declared, eq.Discover))
         self._feed, self._composition, self._phases, self.result, self._compiled = feed, x, phases, result, compiled
+        self.property_results = {}
 
     def _solved_phases(self, result: eq.EquilibriumResult, compiled: _core.CompiledSystem, discovered: bool) -> dict[str, _Phase]:
         declaration = result.declaration
@@ -653,27 +656,27 @@ class StatePoint(_Reads):
 
     def __getitem__(self, name: str) -> Any:
         self._require_state()
-        result = self.result
-        first = next(iter(self._phases.values()))
+        result, first = self.result, next(iter(self._phases.values()))
         if "." in name:
             if len(self._phases) != 1:
                 raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['multiple']} from {self.phaseLabels}")
             return first[name]
         if name in ("solid_amounts", "solid_affinity_decades") and result is not None:
             return getattr(result, name)
-        key = name if name == "state" or (result is not None and name in _SYSTEM_TOTALS.values()) else _identifier(name)
+        system = _SYSTEM_NAMES.get(name.lower()) if result is not None else None
+        key = "state" if name == "state" else (system or _identifier(name))
         if key == "phaseFraction":
             return (1.0,) if result is None else tuple(result.phase_fractions)
         if key in ("temperature", "pressure"):
             return first[key]
         if result is not None:
             solid_present = any(eq.solid_activities(result))
-            if (molar := key in _SYSTEM_TOTALS) or key in _SYSTEM_TOTALS.values():
+            if (molar := key in _SYSTEM_TOTALS) or system:
                 if molar and solid_present:
                     raise StatePointError(f"{name}: the Mole basis counts fluid phases")
                 assert self._compiled is not None
-                kind = getattr(eq.SolvedStateObservableKind, _SYSTEM_TOTALS.get(key, key))
-                action = result.system_property(self._compiled, kind, molar=molar)
+                kind = getattr(eq.SolvedStateObservableKind, system or _SYSTEM_TOTALS[key])
+                self.property_results[key] = action = result.system_property(self._compiled, kind, molar=molar)
                 return action.value if action.status == eq.SolvedStateActionStatus.Available else None
             if key == "fraction" and result.phase_count > 1:
                 return None if self._chemistry.get("reactions") or solid_present else tuple(result.feed_composition)

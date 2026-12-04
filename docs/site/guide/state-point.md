@@ -127,7 +127,9 @@ properties on an equilibrium phase use the native `PhaseProperty` observable.
 This preserves reacting caloric values when individual species lack thermal
 records. An unavailable native value reads as `None`. For phase properties, inspect
 `state.unavailable_properties`, `state.thermochemistry_status`, or the native
-action in `point.phase(label).property_results[name]` after a caloric read.
+action in `point.phase(label).property_results[name]` after a caloric read;
+overall and extensive equilibrium system reads retain their native action in
+`point.property_results[name]`.
 
 Equilibrium points expose `SystemEnthalpy` (J), `SystemEntropy` (J/K),
 `SystemInternalEnergy` (J) and `SystemVolume` (m³) as extensive native reads.
