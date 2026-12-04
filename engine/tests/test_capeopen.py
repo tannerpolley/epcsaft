@@ -753,7 +753,7 @@ def test_flash_spec_syntax(package: capeopen.PropertyPackage, first: Any, second
     (_TEMPERATURE, (*_PRESSURE, "benzene"), "Unspecified", capeopen.ECapeLimitedImpl, "compound"),
     (_TEMPERATURE, ("phaseFraction", "Mole", "Liquid"), "Unspecified", capeopen.ECapeLimitedImpl, "Vapor label"),
     ((_TEMPERATURE[0], None, "L9"), _PRESSURE, "Unspecified", capeopen.ECapeLimitedImpl, "Overall"),
-    (_TEMPERATURE, ("density", None, "Overall"), "Unspecified", capeopen.ECapeLimitedImpl, "homogeneous state"),
+    (_TEMPERATURE, ("density", None, "Overall"), "Unspecified", capeopen.ECapeLimitedImpl, "homogeneous density"),
 ))
 def test_flash_spec_capability(
     package: capeopen.PropertyPackage, first: Any, second: Any, solution: str, category: type[Exception], reason: str,
@@ -864,3 +864,21 @@ def test_equilibrium_on_foreign_material(package: capeopen.PropertyPackage) -> N
         package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
     assert exc.value.__cause__ is setter_failure
     assert (material._values, material.GetPresentPhases()) == before
+
+
+def test_equilibrium_known_unsupported_identifiers(package: capeopen.PropertyPackage) -> None:
+    material = flash_material(package)
+    package.SetMaterial(material)
+    for ident, reason in (
+        ("flow", "no native state-point property route"),
+        ("totalFlow", "no native state-point property route"),
+        ("pH", "no native state-point property route"),
+        ("pOH", "no native state-point property route"),
+        ("dissociationConstant", "no native state-point property route"),
+        ("massDensity", "only the Mole basis is supported"),
+        ("specificEnthalpy", "only the Mole basis is supported"),
+    ):
+        spec = (ident, None, "Overall")
+        assert package.CheckEquilibriumSpec(spec, _PRESSURE, "Unspecified") is False
+        with pytest.raises(capeopen.ECapeLimitedImpl, match=f"^CalcEquilibrium:.*{reason}"):
+            package.CalcEquilibrium(spec, _PRESSURE, "Unspecified")

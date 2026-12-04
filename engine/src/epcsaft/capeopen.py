@@ -139,9 +139,11 @@ type _Values = tuple[float, ...]
 type _IdentifierColumn = tuple[str | None, ...] | None
 type _FlashSpec = tuple[str, str | None, object, object]
 type _FlashPhase = Phase | tuple[Phase, ...] | Discover | None
-_FLASH_IDENTIFIERS = _NAMES.keys() | _REASONS.keys() | _DERIVATIVE_NAMES.keys() | {
-    name.casefold() for pair in STATE_INPUT_PAIRS for name in pair
-}
+_FLASH_IDENTIFIERS = (
+    _NAMES.keys() | _REASONS.keys() | _DERIVATIVE_NAMES.keys()
+    | {"flow", "totalflow", "ph", "poh", "dissociationconstant"}
+    | {name.casefold() for pair in STATE_INPUT_PAIRS for name in pair}
+)
 
 
 def _flash_specs(method: str, first: object, second: object, solution: object) -> tuple[_FlashSpec, ...]:
@@ -576,7 +578,7 @@ class PropertyPackage:
         self, method: str, material: Any, specs: tuple[_FlashSpec, ...], solution: str,
     ) -> tuple[dict[str, Phase], _FlashPhase, dict[str, str | None]]:
         for key, _, _, _ in specs:
-            if key not in _FLASH_IDENTIFIERS:
+            if key not in _FLASH_IDENTIFIERS and "mass" not in key and not key.startswith("specific"):
                 raise ECapeInvalidArgument(f"{method}: unrecognised identifier {key!r}")
         try:
             labels, _ = material.GetPresentPhases()
@@ -597,8 +599,6 @@ class PropertyPackage:
             phase = phases[0] if len(phases) == 1 else Discover(trials=phases)
         elif "phaseFraction" in pair:
             phase = None
-        elif pair == {"temperature", "density"}:
-            raise ECapeLimitedImpl(f"{method}: temperature and density specify a homogeneous state")
         sources: dict[str, str | None] = {}
         for name, (key, basis, label, compound) in zip(names, specs, strict=True):
             if basis == "mass" or compound:
@@ -606,7 +606,11 @@ class PropertyPackage:
             if key not in _NAMES:
                 derivative = _DERIVATIVE_NAMES.get(key, "")
                 _, reason = STATE_PROPERTY_DERIVATIVES.get(derivative, (None, None))
-                reason = _REASONS.get(key, reason or "unsupported equilibrium input")
+                if reason is None:
+                    reason = (
+                        "only the Mole basis is supported" if "mass" in key or key.startswith("specific")
+                        else _REASONS.get(key, "no native state-point property route")
+                    )
                 raise ECapeLimitedImpl(f"{method}: {name}: {reason}")
             if name == "phaseFraction":
                 if sorted(self._state_of_aggregation(p) for p in phases) != ["Liquid", "Vapor"]:
