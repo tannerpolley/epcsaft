@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from enum import Enum, auto
+from importlib import import_module
 from math import isfinite
 from numbers import Real
 from typing import Any
@@ -19,20 +20,20 @@ type _ObservableName = str | tuple[str, str | int] | tuple[str, str | int, str |
 type _DirectionName = str | tuple[str, Any] | tuple[str, int, int]
 type _PropertyAction = _core.PropertyActionResult | list[_core.PropertyActionResult]
 
-# The native state owns both the value and its availability. On a Problem,
-# total calorics instead use the corresponding native PhaseProperty observable.
+# Each field pairs a native state name with its SI unit. On a Problem, total
+# calorics instead use the corresponding native PhaseProperty observable.
 _FIELDS = {
-    "density": "molar_density",
-    "compressibilityFactor": "compressibility_factor",
-    "compressibility": "isothermal_compressibility",
-    "enthalpy": "total_enthalpy",
-    "entropy": "total_entropy",
-    "internalEnergy": "total_internal_energy",
-    "heatCapacityCp": "total_isobaric_heat_capacity",
-    "heatCapacityCv": "total_isochoric_heat_capacity",
-    "logFugacityCoefficient": "log_fugacity_coefficient",
-    "speedOfSound": "speed_of_sound",
-    "jouleThomsonCoefficient": "joule_thomson_coefficient",
+    "density": ("molar_density", "mol/m**3"),
+    "compressibilityFactor": ("compressibility_factor", ""),
+    "compressibility": ("isothermal_compressibility", "1/Pa"),
+    "enthalpy": ("total_enthalpy", "J/mol"),
+    "entropy": ("total_entropy", "J/(mol*K)"),
+    "internalEnergy": ("total_internal_energy", "J/mol"),
+    "heatCapacityCp": ("total_isobaric_heat_capacity", "J/(mol*K)"),
+    "heatCapacityCv": ("total_isochoric_heat_capacity", "J/(mol*K)"),
+    "logFugacityCoefficient": ("log_fugacity_coefficient", ""),
+    "speedOfSound": ("speed_of_sound", "m/s"),
+    "jouleThomsonCoefficient": ("joule_thomson_coefficient", "K/Pa"),
 }
 _SINGLE = {kind: (eq.Phase(kind[0], kind=kind.lower()),) for kind in ("Liquid", "Vapor")}
 _BRANCH = {DensityBranch.Liquid: "Liquid", DensityBranch.Vapor: "Vapor", DensityBranch.Unspecified: "Unknown"}
@@ -46,7 +47,7 @@ _MOLAR_TARGETS = {
 _MOLAR_CALORIC_TOTALS = {_MOLAR_TARGETS["enthalpy"]: "enthalpy_j", _MOLAR_TARGETS["entropy"]: "entropy_j_per_k"}
 _PROPERTY = _core.PropertyObservable
 _CALORICS = {
-    name: getattr(_PROPERTY, field.title().replace("_", "")) for name, field in _FIELDS.items()
+    name: getattr(_PROPERTY, field.title().replace("_", "")) for name, (field, _) in _FIELDS.items()
     if field.startswith("total_")
 }
 _PRESSURE_PROPERTIES = {**_CALORICS, "logFugacityCoefficient": _PROPERTY.LogFugacityCoefficient}
@@ -80,6 +81,13 @@ _EQUILIBRIUM_OUTPUTS = {
 _SYSTEM_TOTALS = {"enthalpy": "SystemEnthalpy", "entropy": "SystemEntropy", "internalEnergy": "SystemInternalEnergy",
                   "volume": "SystemVolume"}
 _SYSTEM_NAMES = {value.lower(): value for value in _SYSTEM_TOTALS.values()}
+_UNITS = {
+    **{name: unit for name, (_, unit) in _FIELDS.items()},
+    "temperature": "K", "pressure": "Pa", "fraction": "", "phaseFraction": "", "volume": "m**3/mol",
+    "enthalpy_j": "J", "entropy_j_per_k": "J/K",
+    "SystemEnthalpy": "J", "SystemEntropy": "J/K", "SystemInternalEnergy": "J", "SystemVolume": "m**3",
+}
+_QUANTITY_UNITS = {name.lower(): _UNITS[name] for name in (*_NAMES.values(), *_SYSTEM_TOTALS.values())}
 _EQUILIBRIUM_NATIVE = (
     "PhaseAmount", "PhaseVolume", "EquilibriumIsobaricHeatCapacity", "SolidAmount", "SolidSaturationIndex", *_SYSTEM_TOTALS.values(),
 )
@@ -146,6 +154,21 @@ _REASONS = {
 
 class StatePointError(ValueError):
     """A state-point specification or property read has no admitted route."""
+
+
+def _si_value(name: str, value: Any) -> Any:
+    if value is True or value is False:
+        raise StatePointError(f"{name}: expected a real number")
+    if not hasattr(value, "m_as"):
+        return value
+    unit = _UNITS[name.removesuffix("_guess")]
+    try:
+        magnitude = value.m_as(unit)
+    except (TypeError, ValueError) as exc:
+        raise StatePointError(f"{name}: expected {unit or 'dimensionless'}") from exc
+    if isinstance(magnitude, bool) or not isinstance(magnitude, Real) or not isfinite(magnitude):
+        raise StatePointError(f"{name}: expected a finite scalar in {unit or 'dimensionless'}")
+    return magnitude
 
 
 def _identifier(name: str) -> str:
@@ -262,6 +285,21 @@ class _Reads:
             raise AttributeError(name)
         return self[name]
 
+    def quantity(self, name: str) -> Any:
+        """Read a property as a Pint quantity in its canonical SI unit."""
+        base, _, derivative = name.lower().partition(".d")
+        unit = _QUANTITY_UNITS.get(base)
+        if unit is None:
+            raise StatePointError(f"{name}: no state-point quantity unit")
+        try:
+            pint = import_module("pint")
+        except ImportError as exc:
+            raise StatePointError("Pint is required for quantity(); install pint to use this method") from exc
+        value = self[name]
+        if derivative in ("temperature", "pressure"):
+            unit = f"({unit or '1'})/{_UNITS[derivative]}"
+        return None if value is None else pint.get_application_registry().Quantity(value, unit)
+
 
 class _Phase(_Reads):
     """Property view of one phase at the time it was solved."""
@@ -291,7 +329,7 @@ class _Phase(_Reads):
             return self._values[key]
         if key == "volume":
             raise StatePointError("volume: no native molar-volume state field")
-        field = _FIELDS[key]
+        field, _ = _FIELDS[key]
         if self._result is not None and key in _CALORICS:
             observable = eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, self._index, 0, _CALORICS[key])
             return self._observable(key, observable)
@@ -425,11 +463,19 @@ class StatePoint(_Reads):
         phase: _PhaseSpec | None = None,
         fraction: _Composition | None = None,
         basis: str | None = None,
-        temperature_guess: float | None = None,
-        pressure_guess: float | None = None,
-        **pair: float,
+        temperature_guess: Any = None,
+        pressure_guess: Any = None,
+        **pair: Any,
     ) -> None:
-        """Replace the current specification and retain the native result of this call; a raising refusal or native error leaves the previous state unchanged."""
+        """Replace the current specification using plain SI scalars or Pint quantities.
+
+        Retain the native result. A raising refusal or native error leaves the previous state unchanged.
+        """
+        for key, value in pair.items():
+            if (value_type := type(value)) is not float and value_type is not int and key in _UNITS:
+                pair[key] = _si_value(key, value)
+        temperature_guess = None if temperature_guess is None else _si_value("temperature_guess", temperature_guess)
+        pressure_guess = None if pressure_guess is None else _si_value("pressure_guess", pressure_guess)
         route, target, declared = admit_state_input_pair(
             pair, model=self._model, phase=phase, chemistry=self._chemistry, basis=basis
         )
@@ -440,7 +486,7 @@ class StatePoint(_Reads):
                 raise StatePointError(f"{key}_guess: {key} is fixed by {tuple(pair)}")
         if route is _PairRoute.QUALITY:
             declared = _quality_phases(pair["phaseFraction"])
-        targets: dict[str, Any] = {target: value for key, value in pair.items() if target and key != "pressure"}
+        targets: dict[str, Any] = {target: value for key, value in pair.items() if key != "pressure"} if target else {}
         if route in (_PairRoute.TV, _PairRoute.UV):
             targets[_MOLAR_TARGETS["volume"]] = pair["volume"]
         if route is _PairRoute.UV:

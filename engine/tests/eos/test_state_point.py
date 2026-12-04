@@ -1,6 +1,8 @@
 """Check named SI quantities against their native route and retained independent values."""
 
 from dataclasses import replace
+import subprocess
+import sys
 from typing import Any
 
 import numpy as np
@@ -983,6 +985,140 @@ def test_cape_open_missing_thermochemistry() -> None:
     action = point.phase("V").property_results["enthalpy.Dtemperature"]
     assert isinstance(action, PropertyActionResult)
     assert action.action is None and action.status == PropertyActionStatus.MissingThermochemistry
+
+
+@pytest.mark.parametrize(("magnitude", "unit"), [(26.85, "degC"), (80.33, "degF")])
+def test_pint_temperature_and_pressure(magnitude: float, unit: str, evidence: Any) -> None:
+    pint = pytest.importorskip("pint")
+    quantity = pint.get_application_registry().Quantity
+    model = propane()
+    plain = StatePoint(model, temperature=300.0, pressure=1e5, phase="Vapor")
+    inputs = dict(temperature=quantity(magnitude, unit), pressure=quantity(1, "bar"))
+    assert admit_state_input_pair(inputs, model=model, phase="Vapor") == admit_state_input_pair(
+        tuple(inputs), model=model, phase="Vapor"
+    )
+    point = StatePoint(model, phase="Vapor", **inputs)
+    for name, si in (("temperature", "K"), ("pressure", "Pa"), ("density", "mol/m**3")):
+        same(evidence, f"state-point/pint/{unit}/{name}", point[name], plain[name], atol=0.0, rtol=1e-13, unit=si)
+    assert point.quantity("enthalpy") is None
+    assert point.phase("V").quantity("enthalpy.Dtemperature") is None
+    assert point.quantity("PRESSURE").units == pint.get_application_registry().Pa
+    assert point.phase("V").quantity("pressure").to("bar").magnitude == 1.0
+
+
+def test_pint_update_pairs(benzene: Pure) -> None:
+    quantity = pytest.importorskip("pint").get_application_registry().Quantity
+    reference = StatePoint(benzene, temperature=450.0, pressure=3e6, phase="Liquid")
+    plain = StatePoint(benzene)
+    point = StatePoint(benzene)
+    for spec, units in (
+        (dict(temperature=450.0, density=8000.0), dict(temperature=("K", "degC"), density=("mol/m**3", "mol/L"))),
+        (dict(temperature=450.0, phaseFraction=0.3, pressure_guess=9e5),
+         dict(temperature=("K", "K"), phaseFraction=("", "percent"), pressure_guess=("Pa", "bar"))),
+        (dict(internalEnergy=reference.internalEnergy, volume=1 / reference.density, phase="Liquid",
+              temperature_guess=440.0, pressure_guess=2e6),
+         dict(internalEnergy=("J/mol", "kJ/mol"), volume=("m**3/mol", "m**3/mol"),
+              temperature_guess=("K", "degC"), pressure_guess=("Pa", "bar"))),
+        *(
+            (dict(pressure=3e6, phase="Liquid", temperature_guess=440.0, **{name: reference[prop]}),
+             dict(pressure=("Pa", "bar"), temperature_guess=("K", "degC"), **{name: (si, alternate)}))
+            for name, prop, si, alternate in (
+                ("enthalpy", "enthalpy", "J/mol", "kJ/mol"),
+                ("entropy", "entropy", "J/(mol*K)", "kJ/(mol*K)"),
+                ("enthalpy_j", "enthalpy", "J", "kJ"),
+                ("entropy_j_per_k", "entropy", "J/K", "kJ/K"),
+            )
+        ),
+    ):
+        plain.update(**spec)
+        point.update(**(spec | {name: quantity(spec[name], si).to(alternate) for name, (si, alternate) in units.items()}))
+        assert plain.success and point.success, point.result
+        assert (point.temperature, point.pressure, *point.phaseFraction) == pytest.approx(
+            (plain.temperature, plain.pressure, *plain.phaseFraction), rel=1e-13, abs=0.0
+        )
+
+
+def test_pint_property_quantities(benzene: Pure) -> None:
+    registry = pytest.importorskip("pint").get_application_registry()
+    point = StatePoint(benzene, temperature=450.0, pressure=3e6, phase="Liquid")
+    for view in (point, point.phase("L")):
+        for name, unit in (
+            ("density", "mol/m**3"), ("fraction", ""), ("phaseFraction", ""),
+            ("logFugacityCoefficient", ""), ("enthalpy.Dtemperature", "J/(mol*K)"),
+            ("entropy.Dpressure", "J/(mol*K*Pa)"), ("enthalpy.Dmoles", "J/mol"),
+            ("logFugacityCoefficient.Dpressure", "1/Pa"),
+        ):
+            wrapped = view.quantity(name)
+            assert wrapped.units == registry.Unit(unit)
+            np.testing.assert_array_equal(wrapped.magnitude, view[name])
+        with pytest.raises(StatePointError, match="state: no state-point quantity unit"):
+            view.quantity("state")
+    point.update(pressure=point.pressure, enthalpy=point.enthalpy, temperature_guess=440.0, phase="Liquid")
+    assert point.success
+    for (name, _), unit in zip(SYSTEM_READS, ("J", "J/K", "J", "m**3"), strict=True):
+        wrapped = point.quantity(name)
+        assert wrapped.units == registry.Unit(unit)
+        assert wrapped.magnitude == point[name]
+
+
+def test_pint_refusals_before_native_and_state_preservation(benzene: Pure, monkeypatch: pytest.MonkeyPatch) -> None:
+    pint = pytest.importorskip("pint")
+    quantity = pint.get_application_registry().Quantity
+    point = StatePoint(benzene, temperature=450.0, density=8000.0)
+    previous = point.phase("Unknown")
+
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("a refused quantity entered a native route")
+
+    monkeypatch.setattr(eq, "solve_equilibrium", unexpected)
+    monkeypatch.setattr(eq, "compile_problem", unexpected)
+    monkeypatch.setattr(eq, "feed_composition", unexpected)
+    monkeypatch.setattr(Pure, "state", unexpected)
+    for name, unit, spec in (
+        ("temperature", "K", dict(temperature=quantity(1, "bar"), density=8000.0)),
+        ("density", "mol/m**3", dict(temperature=450.0, density=quantity(8000, "kg/m**3"))),
+        ("enthalpy", "J/mol", dict(pressure=3e6, enthalpy=quantity(1, "J/kg"), phase="Liquid")),
+        ("temperature_guess", "K", dict(pressure=3e6, phaseFraction=0.0, temperature_guess=quantity(1, "bar"))),
+    ):
+        for invoke in (lambda **kwargs: StatePoint(benzene, **kwargs), point.update):
+            with pytest.raises(StatePointError, match=name) as failure:
+                invoke(**spec)
+            assert unit in str(failure.value)
+            assert isinstance(failure.value.__cause__, pint.DimensionalityError)
+            assert point.phase("Unknown") is previous
+    for value in (float("nan"), float("inf"), [8.0]):
+        with pytest.raises(StatePointError, match="density: expected a finite scalar"):
+            point.update(temperature=450.0, density=quantity(value, "mol/L"))
+        assert point.phase("Unknown") is previous
+    with pytest.raises(StatePointError, match="phaseFraction: expected a real number"):
+        point.update(temperature=450.0, phaseFraction=True)
+
+
+def test_state_point_without_pint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "pint", None)
+    point = StatePoint(propane(), temperature=np.float64(300.0), density=np.int64(500))
+    assert point.success and point.density == 500.0
+    with pytest.raises(StatePointError, match="install pint"):
+        point.quantity("pressure")
+
+
+def test_plain_state_point_does_not_import_pint() -> None:
+    subprocess.run(
+        [sys.executable, "-c", """
+import sys
+import epcsaft
+import epcsaft.state_point
+
+assert "pint" not in sys.modules
+model = epcsaft.Pure(epcsaft.Parameters.from_packets(
+    sys.argv[1], [("feos-gross-sadowski-2001/1", ["propane"])]
+))
+point = epcsaft.StatePoint(model, temperature=300.0, density=500)
+point.update(temperature=300.0, pressure=1e5, phase="Vapor")
+assert point.success and "pint" not in sys.modules
+""", str(PACKETS)],
+        check=True,
+    )
 
 
 def test_propane_and_methane_ethane_derivatives(evidence: Any) -> None:
