@@ -1004,6 +1004,11 @@ def test_pint_temperature_and_pressure(magnitude: float, unit: str, evidence: An
     assert point.phase("V").quantity("enthalpy.Dtemperature") is None
     assert point.quantity("PRESSURE").units == pint.get_application_registry().Pa
     assert point.phase("V").quantity("pressure").to("bar").magnitude == 1.0
+    from decimal import Decimal
+    point.update(temperature=Decimal("300.0"), pressure=Decimal("100000"), phase="Vapor")
+    assert point.success and point.temperature == 300.0 and point.pressure == 1e5
+    point.update(temperature=quantity(Decimal("26.85"), "degC"), pressure=quantity(Decimal("1"), "bar"), phase="Vapor")
+    assert point.success and (point.temperature, point.pressure) == pytest.approx((300.0, 1e5), rel=1e-13, abs=0.0)
 
 
 def test_pint_update_pairs(benzene: Pure) -> None:
@@ -1050,6 +1055,9 @@ def test_pint_property_quantities(benzene: Pure) -> None:
             ("logFugacityCoefficient", ""), ("speedOfSound", "m/s"), ("jouleThomsonCoefficient", "K/Pa"),
             ("enthalpy.Dtemperature", "J/(mol*K)"), ("enthalpy.Dpressure", "J/(mol*Pa)"),
             ("entropy.Dtemperature", "J/(mol*K**2)"), ("entropy.Dpressure", "J/(mol*K*Pa)"),
+            ("internalEnergy.Dtemperature", "J/(mol*K)"), ("internalEnergy.Dpressure", "J/(mol*Pa)"),
+            ("heatCapacityCp.Dtemperature", "J/(mol*K**2)"), ("heatCapacityCp.Dpressure", "J/(mol*K*Pa)"),
+            ("heatCapacityCv.Dtemperature", "J/(mol*K**2)"), ("heatCapacityCv.Dpressure", "J/(mol*K*Pa)"),
             ("volume.Dtemperature", "m**3/(mol*K)"), ("volume.Dpressure", "m**3/(mol*Pa)"),
             ("enthalpy.Dmoles", "J/mol"), ("entropy.Dmoles", "J/(mol*K)"), ("volume.Dmoles", "m**3/mol"),
             ("logFugacityCoefficient.Dtemperature", "1/K"), ("logFugacityCoefficient.Dpressure", "1/Pa"),

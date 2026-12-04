@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
+from decimal import Decimal
 from enum import Enum, auto
 from importlib import import_module
 from math import isfinite
@@ -159,13 +160,13 @@ class StatePointError(ValueError):
 
 def _si_value(name: str, value: Any) -> Any:
     if not hasattr(value, "m_as"):
-        if isinstance(value, bool) or not isinstance(value, Real):
+        if isinstance(value, bool) or not isinstance(value, (Real, Decimal)):
             raise StatePointError(f"{name}: expected a real number")
         return value
     unit = _UNITS[name.removesuffix("_guess")]
     target = unit or "dimensionless"
     raw = getattr(value, "magnitude", None)
-    if isinstance(raw, bool) or not isinstance(raw, Real):
+    if isinstance(raw, bool) or not isinstance(raw, (Real, Decimal)):
         raise StatePointError(f"{name}: expected a finite scalar in {target}")
     try:
         magnitude = float(value.m_as(unit))
