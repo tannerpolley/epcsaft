@@ -1,7 +1,7 @@
 """Fail closed unless the active interpreter uses the declared unified Engine wheel.
 
-Keep it working on older wheels: time-key-solves and refresh-main-wheel verify wheels from
-earlier commits, so use only the wheel's files and metadata, not newer epcsaft functions."""
+Historical wheels can be checked explicitly for installed byte identity. Public wheel checks
+also validate the Linux dependency inventory and PEP 639 license files."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def normalized_distribution_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def verify(wheel: Path, *, public: bool = False) -> None:
+def verify(wheel: Path, *, public: bool = True) -> None:
     wheel = wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file():
         raise SystemExit(f"Engine wheel does not exist: {wheel}")
@@ -133,9 +133,9 @@ def verify(wheel: Path, *, public: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument("--public", action="store_true", help="require public Linux wheel compliance")
+    parser.add_argument("--legacy", action="store_true", help="check a historical installation without public release qualification")
     arguments = parser.parse_args()
-    verify(arguments.wheel, public=arguments.public)
+    verify(arguments.wheel, public=not arguments.legacy)
 
 
 if __name__ == "__main__":

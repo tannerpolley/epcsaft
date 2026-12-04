@@ -21,8 +21,8 @@ mkdir /src && tar -x -C /src && cd /src/engine
 if [[ $(python -c "import sys; print(sys.version_info.minor)") == 12 ]]; then
     # The repository test environment requires 3.13+. Verify installation and ABI on 3.12.
     uv pip install -q --system pyelftools /wheel/*.whl
-    exec python ../tools/verify-installed-wheel.py --public --wheel /wheel/*.whl
+    exec python ../tools/verify-installed-wheel.py --wheel /wheel/*.whl
 fi
 uv pip install -q --system -r /requirements.txt /wheel/*.whl
-python ../tools/verify-installed-wheel.py --public --wheel /wheel/*.whl
+python ../tools/verify-installed-wheel.py --wheel /wheel/*.whl
 python -m pytest -q -p no:cacheprovider'

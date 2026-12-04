@@ -123,7 +123,7 @@ PY
     rm -f "$records"/*.whl "$records/wheel.sha256" "$records/preparation.json"
     wheel="$(build_wheel "$records")"
     uv pip install --python "$python" --no-deps --reinstall-package epcsaft "$wheel"
-    "$python" tools/verify-installed-wheel.py --public --wheel "$wheel"
+    "$python" tools/verify-installed-wheel.py --wheel "$wheel"
     sha256sum "$wheel" | cut -d ' ' -f 1 >"$records/wheel.sha256"
     printf '{"build_dir": "%s", "wheel": "%s", "wheel_sha256": "%s"}\n' \
         build/engine-meson/shared "$wheel" "$(<"$records/wheel.sha256")" >"$records/preparation.json"
