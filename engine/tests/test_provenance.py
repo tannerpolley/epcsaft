@@ -81,10 +81,35 @@ def test_missing_record_hashes_native_extension(
     assert dist.read_text.call_args_list == [call("direct_url.json"), call("RECORD")]
 
 
-def test_missing_local_wheel_uses_installed_provenance(dist: Mock, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("filename", "exists"), [("engine.tar.gz", True), ("missing.whl", False)])
+def test_local_archive_without_wheel_uses_installed_provenance(
+    dist: Mock, tmp_path: Path, filename: str, exists: bool
+) -> None:
+    path = tmp_path / filename
+    if exists:
+        path.write_bytes(b"source archive")
     direct_url = json.dumps(
-        {"url": (tmp_path / "deleted.whl").as_uri(), "archive_info": {"hashes": {"sha256": "0" * 64}}}
+        {"url": path.as_uri(), "archive_info": {"hashes": {"sha256": "0" * 64}}}
     )
+    record = "epcsaft-0.0.0.dist-info/RECORD,,\n"
+    dist.read_text.side_effect = {"direct_url.json": direct_url, "RECORD": record}.__getitem__
+
+    assert epcsaft.provenance() == (f"installed:{epcsaft.__version__}", hashlib.sha256(record.encode()).hexdigest())
+
+
+@pytest.mark.parametrize(
+    "archive",
+    [
+        {},
+        {"archive_info": "invalid"},
+        {"archive_info": {"hashes": None}},
+        {"archive_info": {"hashes": {"sha512": "0" * 128}}},
+        {"archive_info": {"hashes": {"sha256": 123}}},
+    ],
+    ids=["no-archive-info", "invalid-archive-info", "invalid-hashes", "other-hash", "invalid-sha256"],
+)
+def test_remote_archive_without_sha256_uses_installed_provenance(dist: Mock, archive: dict[str, object]) -> None:
+    direct_url = json.dumps({"url": "https://example.invalid/engine.tar.gz", **archive})
     record = "epcsaft-0.0.0.dist-info/RECORD,,\n"
     dist.read_text.side_effect = {"direct_url.json": direct_url, "RECORD": record}.__getitem__
 

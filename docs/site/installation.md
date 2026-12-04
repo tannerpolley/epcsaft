@@ -10,7 +10,9 @@ an installation with a native pressure closure.
 
 ## Conda package
 
-Prebuilt packages are distributed through conda. PyPI has no ePC-SAFT package.
+Conda is the recommended installation route and provides prebuilt packages.
+PyPI provides source distributions that require the native C++ and Meson
+[build prerequisites](#build-from-source).
 Install release 0.2.1 from the `tannerwpolley` channel. Linux (linux-64) and
 Windows (win-64) support Python 3.12, 3.13 and 3.14. There is no published macOS
 package.

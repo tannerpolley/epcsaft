@@ -14,7 +14,7 @@
  cpp = meson.get_compiler('cpp')
  windows = host_machine.system() == 'windows'
  linux = host_machine.system() == 'linux'
-@@ -64,36 +69,32 @@
+@@ -64,37 +69,32 @@
    version: ['>=2.2.0', '<2.3.0'],
  )
  
@@ -25,11 +25,12 @@
 -from pathlib import Path
 -import sys, tomllib
 -pyproject = Path(sys.argv[1])
--if pyproject.is_file():
--    requirements = tomllib.loads(pyproject.read_text(encoding="utf-8"))["build-system"]["requires"]
--    pin = next((d for d in requirements if d.startswith("nanobind==")), None)
--    if pin is not None and pin != f"nanobind=={nanobind.__version__}":
--        raise SystemExit(f"Expected {pin}, found nanobind=={nanobind.__version__}")
+-requirements = tomllib.loads(pyproject.read_text(encoding="utf-8"))["build-system"]["requires"]
+-pin = next((d for d in requirements if d.startswith("nanobind==")), None)
+-if pin is None:
+-    raise SystemExit("Build requirements must pin nanobind to an exact version")
+-if pin != f"nanobind=={nanobind.__version__}":
+-    raise SystemExit(f"Expected {pin}, found nanobind=={nanobind.__version__}")
 -for path in (nanobind.include_dir(), nanobind.source_dir(), Path(nanobind.__file__).parent / "ext/robin_map/include"):
 -    print(path)
 -''',

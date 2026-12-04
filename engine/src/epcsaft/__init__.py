@@ -148,11 +148,13 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
     url = direct.get("url", "")
     if url.startswith("file:"):
         path = Path(unquote(urlparse(url).path)).resolve()
-        if path.is_file():
+        if path.suffix == ".whl" and path.is_file():
             return path, hashlib.sha256(path.read_bytes()).hexdigest()
     elif url:
-        archive_sha256 = direct.get("archive_info", {}).get("hashes", {}).get("sha256")
-        if archive_sha256:
+        archive_info = direct.get("archive_info")
+        hashes = archive_info.get("hashes") if isinstance(archive_info, dict) else None
+        archive_sha256 = hashes.get("sha256") if isinstance(hashes, dict) else None
+        if isinstance(archive_sha256, str) and archive_sha256:
             return url, archive_sha256
 
     record = dist.read_text("RECORD")
