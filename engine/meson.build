@@ -72,6 +72,19 @@ ceres_dep = dependency(
   version: ['>=2.2.0', '<2.3.0'],
 )
 
+if build_mode != 'native'
+  subdir('bindings')
+  nanobind_support = static_library(
+    'nanobind_support', nanobind_paths[1] / 'nb_combined.cpp',
+    dependencies: [nanobind_dep, py.dependency()],
+    include_directories: include_directories(nanobind_paths[2], is_system: true),
+    cpp_args: windows ? ['/EHsc'] : ['-fno-strict-aliasing', '-ffunction-sections', '-fdata-sections'],
+    override_options: ['b_lto=false'],
+    gnu_symbol_visibility: 'hidden',
+    install: false,
+  )
+endif
+
 # One include root. A layer names its neighbours by path ("properties/density.hpp"),
 # which is what makes the include direction checkable.
 native_inc = include_directories('native')
@@ -220,17 +233,7 @@ else
 endif
 
 if build_mode != 'native'
-  subdir('bindings')
   # Keep the extension beside the ASL library in editable builds.
-  nanobind_support = static_library(
-    'nanobind_support', nanobind_paths[1] / 'nb_combined.cpp',
-    dependencies: [nanobind_dep, py.dependency()],
-    include_directories: include_directories(nanobind_paths[2], is_system: true),
-    cpp_args: windows ? ['/EHsc'] : ['-fno-strict-aliasing', '-ffunction-sections', '-fdata-sections'],
-    override_options: ['b_lto=false'],
-    gnu_symbol_visibility: 'hidden',
-    install: false,
-  )
   core_extension = py.extension_module(
     '_core',
     files('native/bindings/module.cpp', 'native/bindings/eos_bindings.cpp',
