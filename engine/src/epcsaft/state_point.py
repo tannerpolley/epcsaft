@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from enum import Enum, auto
+from math import isfinite
 from numbers import Real
 from typing import Any
 
 from . import _core, equilibrium as eq
 from .eos import DensityBranch, Mixture, State
+from .reference import Reference
 
 type _Composition = Sequence[float] | Mapping[str, float]
 type _PhaseSpec = str | eq.Phase | Sequence[str | eq.Phase] | eq.Discover
@@ -132,7 +134,7 @@ _REASONS = {
             "no native state field",
         ),
         ("enthalpyF enthalpyNF entropyF entropyNF", "the thermal record does not declare its formation convention"),
-        ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", "requires a declared Reference"),
+        ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", "requires a declared Reference from point.reference(...)"),
         ("viscosity thermalConductivity diffusionCoefficient surfaceTension", "transport is an application property"),
     )
     for name in names.split()
@@ -276,11 +278,11 @@ class _Phase(_Reads):
         self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction] = {}
 
     def __getitem__(self, name: str) -> Any:
+        if self.state is None:
+            raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['Solid']}")
         if "." in name:
             return self._property_derivative(name)
         key = _identifier(name)
-        if self.state is None:
-            raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['Solid']}")
         if key in self._values:
             return self._values[key]
         if key == "volume":
@@ -391,7 +393,12 @@ class StatePoint(_Reads):
         }
         if fraction is not None and feed is not None:
             raise StatePointError("composition: supply either fraction or feed")
-        self._feed = feed if fraction is None else self._mole_fractions(fraction)
+        if fraction is not None:
+            self._feed: eq.Feed | None = self._mole_fractions(fraction)
+        elif isinstance(feed, eq.Feed):
+            self._feed = eq.Feed(feed.basis, dict(feed.values), solvent_mass_kg=feed.solvent_mass_kg, solvent=feed.solvent)
+        else:
+            self._feed = feed
         self._composition: tuple[float, ...] | None = None
         self.result: eq.EquilibriumResult | None = None
         self._phases: dict[str, _Phase] = {}
@@ -400,7 +407,7 @@ class StatePoint(_Reads):
 
     def _mole_fractions(self, fraction: _Composition | None) -> eq.MoleFractions:
         if isinstance(fraction, Mapping):
-            return eq.MoleFractions(fraction)
+            return eq.MoleFractions(dict(fraction))
         vector = self._model._composition(fraction)
         if len(vector) != len(self._model.component_ids):
             raise StatePointError(f"fraction: supply one mole fraction for each of {self._model.component_ids}")
@@ -442,14 +449,16 @@ class StatePoint(_Reads):
             # Native compilation admits any support and guesses attached to a Phase.
             if single is not None and not isinstance(phase, str):
                 problem = eq.Problem(T=T, P=pair["pressure"], feed=feed, phases=(single,))
-                x = tuple(eq.compile_problem(self._model, problem).feed_composition)
-            elif x is None:
-                x = tuple(eq.feed_composition(self._model, feed))
+                state_x = tuple(eq.compile_problem(self._model, problem).feed_composition)
+            else:
+                if x is None:
+                    x = tuple(eq.feed_composition(self._model, feed))
+                state_x = x
             if single:
-                state = self._model.state(T, P=pair["pressure"], phase=single.kind, x=x, derived_properties=True)
+                state = self._model.state(T, P=pair["pressure"], phase=single.kind, x=state_x, derived_properties=True)
                 label = single.name
             else:
-                state = self._model.state(T, rho=pair["density"], x=x, derived_properties=True)
+                state = self._model.state(T, rho=pair["density"], x=state_x, derived_properties=True)
                 label = "Unknown"
             kind = _BRANCH[state.returned_density_branch]
             phases[label] = _Phase(
@@ -460,7 +469,7 @@ class StatePoint(_Reads):
                 state,
                 temperature=T,
                 pressure=pair.get("pressure", state.pressure),
-                fraction=x,
+                fraction=state_x,
                 phaseFraction=1.0,
             )
         else:
@@ -531,6 +540,14 @@ class StatePoint(_Reads):
         if label not in self._phases:
             raise StatePointError(f"phase {label!r}: available phases {self.phaseLabels}")
         return self._phases[label]
+
+    def reference(self, **kwargs: Any) -> Reference:
+        """Call Mixture.reference at this point's resolved temperature and pressure."""
+        self._require_state()
+        temperature, pressure = self.temperature, self.pressure
+        if temperature is None or pressure is None or not (isfinite(temperature) and isfinite(pressure)):
+            raise StatePointError("reference: the point requires finite temperature and pressure")
+        return self._model.reference(temperature, pressure, **kwargs)
 
     def derivative(
         self, of: _ObservableName, wrt: _DirectionName
@@ -634,6 +651,8 @@ class StatePoint(_Reads):
             return first[name]
         if name == "SystemEnthalpy" and result is not None:
             return first._observable(name, name)
+        if name in ("solid_amounts", "solid_affinity_decades") and result is not None:
+            return getattr(result, name)
         key = "state" if name == "state" else _identifier(name)
         if key == "phaseFraction":
             return (1.0,) if result is None else tuple(result.phase_fractions)

@@ -2,7 +2,7 @@
 
 Use `StatePoint` to read scalar properties by CAPE-OPEN Thermo 1.1 name.
 Supply plain numbers in base SI. A pure fluid needs two inputs. For mixtures,
-also supply mole fractions in component order or as a mapping by component ID.
+also supply a feed or mole fractions in component order or by component ID.
 
 ```python
 from epcsaft import StatePoint
@@ -17,10 +17,11 @@ branch_changed = point.state.density_branch_mismatch
 A point can also be constructed with a model and composition alone.
 Each update takes a complete new pair and phase specification. It retains the
 composition until another `fraction=` is supplied. To specify the feed basis,
-pass `feed=` at construction, for example `eq.Amounts({"benzene": 2.0})`.
-The native feed resolver converts amounts or fractions. Native discovery runs at
-T–P when `phase` is omitted. Supply a `Discover` object to select its trials or
-mode.
+pass exactly one of `fraction=` and `feed=` at construction. Every admitted route
+accepts `eq.Amounts` in mol, `eq.MoleFractions`, `eq.MassFractions`, or
+`eq.Molalities` in mol/kg solvent. Native feed resolution applies the declared
+basis and checks charge balance. Native discovery runs at T–P when `phase`
+is omitted. Supply a `Discover` object to select its trials or mode.
 
 ```python
 from epcsaft import equilibrium as eq
@@ -60,9 +61,11 @@ flag and stable root count on `point.state`. A native unclassified branch and
 discovered phases report `Unknown`.
 
 Construction accepts `reactions`, `solids`, `neutral_reference`,
-`standard_gibbs_j_per_mol` and `row_tolerance` for equilibrium problems.
-Solids and discovery require fixed T and P. For a reacting solution,
-`fraction` and `density` come from the solved fluid.
+`standard_gibbs_j_per_mol` and `row_tolerance` and forwards them to `eq.Problem`.
+A T–ρ point refuses chemistry. Solids require fixed T and P with declared fluid
+phases (`phase=`); discovery requires fixed T and P without solids.
+A one-phase T–P point with chemistry uses the solved fluid for `fraction`
+and `density`.
 
 Supply `temperature_guess` in K or `pressure_guess` in Pa for a free
 intensive. For P–Q, supply a temperature guess near coexistence if the native
@@ -128,8 +131,10 @@ On a split, read `temperature`, `pressure`, `fraction` and `phaseFraction` on
 the point. The latter is an ordered tuple over fluid phases. Overall
 composition is unavailable for several reacting fluid phases, or for several
 fluid phases with a solid present. Select a fluid label for other properties.
-Each declared solid has its own label. Its native amount and saturation index
-are on `point.result.solid_amounts` and `point.result.solid_affinity_decades`.
+Each declared solid has its own label and state of aggregation `Solid`.
+CAPE-OPEN phase-property reads on a solid raise `StatePointError`. Read the
+native amounts in mol of formula units and saturation indices in decades from
+`point.solid_amounts` and `point.solid_affinity_decades`, in declaration order.
 A present solid excludes overall molar enthalpy, entropy, internal energy and
 volume because the Mole basis counts fluid phases. `point.SystemEnthalpy` on an
 equilibrium point reads the native extensive value in J, including solid
@@ -146,6 +151,28 @@ exceptions propagate. A returned unsuccessful equilibrium solve leaves
 
 For independent arrays of homogeneous inputs use
 [Mixture.states](states-and-properties.md#arrays-of-independent-states).
+
+## Solvent and electrolyte references
+
+Call `point.reference(...)` with the same reference options as
+`model.reference(...)`. It uses the point's resolved temperature and pressure
+and returns the Engine's `Reference`. An unsuccessful point or one without
+finite temperature and pressure raises `StatePointError`. Read activities and
+osmotic coefficients through that reference so their standard state is explicit.
+
+```{doctest}
+>>> from epcsaft import Mixture, Parameters, StatePoint, equilibrium as eq
+>>> ions = ("sodium-cation", "chloride-anion")
+>>> ids = ("water", *ions)
+>>> brine = Mixture(Parameters.from_packets("data/packets", [("held-2014-strategy2/1", ids)]))
+>>> feed = eq.Molalities({ion: 1.0 for ion in ions}, solvent=("water",), solvent_mass_kg=1.0)
+>>> point = StatePoint(brine, feed=feed, temperature=298.15, pressure=1e5, phase="Liquid")
+>>> options = dict(solvent_fractions=(1.0, 0.0, 0.0), ions=ions, stoichiometry=(1, 1))
+>>> activity = point.reference(**options).activity(1.0)
+>>> direct = brine.reference(298.15, 1e5, **options).activity(1.0)
+>>> activity.mean_ionic_molality_scale == direct.mean_ionic_molality_scale
+True
+```
 
 ## Derivatives by CAPE-OPEN name
 
