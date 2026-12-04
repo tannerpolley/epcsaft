@@ -77,8 +77,11 @@ STATE_DERIVATIVE_PHASE_REFUSALS = {
 _EQUILIBRIUM_OUTPUTS = {
     "temperature": "Temperature", "pressure": "Pressure", "fraction": "PhaseMoleFraction", "density": "PhaseMolarDensity",
 }
+_SYSTEM_TOTALS = {"enthalpy": "SystemEnthalpy", "entropy": "SystemEntropy", "internalEnergy": "SystemInternalEnergy",
+                  "volume": "SystemVolume"}
+_SYSTEM_NAMES = {value.lower(): value for value in _SYSTEM_TOTALS.values()}
 _EQUILIBRIUM_NATIVE = (
-    "PhaseAmount", "PhaseVolume", "SystemEnthalpy", "EquilibriumIsobaricHeatCapacity", "SolidAmount", "SolidSaturationIndex",
+    "PhaseAmount", "PhaseVolume", "EquilibriumIsobaricHeatCapacity", "SolidAmount", "SolidSaturationIndex", *_SYSTEM_TOTALS.values(),
 )
 _INTENSIVE_DIRECTIONS = {"temperature": "temperature_k", "pressure": "pressure_pa"}
 _QUALITY_DIRECTION_REFUSAL = "no native equilibrium direction for the pinned phase fraction"
@@ -270,9 +273,10 @@ class _Phase(_Reads):
         index: int,
         kind: str,
         state: State | None,
+        compiled: _core.CompiledSystem | None = None,
         **values: Any,
     ) -> None:
-        self._model, self._result, self._index = model, result, index
+        self._model, self._result, self._index, self._compiled = model, result, index, compiled
         self.stateOfAggregation, self.state = kind, state
         self._values = values
         self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction] = {}
@@ -347,14 +351,14 @@ class _Phase(_Reads):
             directions=[_core.DensityActionDirection(**fields)],
         ).results[0]
 
-    def _observable(self, key: str, observable: eq.SolvedStateObservable | str) -> float | None:
+    def _observable(self, key: str, observable: eq.SolvedStateObservable) -> float | None:
         result = self.property_results.get(key)
         if not isinstance(result, eq.SolvedStateActionResult):
             assert self._result is not None
             zero = eq.SolvedStateActionDirection(
                 0.0, 0.0, [0.0] * len(self._model.component_ids), [0.0] * len(self._model.active_parameter_values)
             )
-            self.property_results[key] = result = eq.derivative(self._model, self._result, observable, zero)
+            self.property_results[key] = result = eq.derivative(self._model, self._result, observable, zero, compiled=self._compiled)
         return result.value
 
 
@@ -401,7 +405,9 @@ class StatePoint(_Reads):
             self._feed = feed
         self._composition: tuple[float, ...] | None = None
         self.result: eq.EquilibriumResult | None = None
+        self._compiled: _core.CompiledSystem | None = None
         self._phases: dict[str, _Phase] = {}
+        self.property_results: dict[str, eq.SolvedStateActionResult] = {}
         if spec:
             self.update(**spec)
 
@@ -442,7 +448,7 @@ class StatePoint(_Reads):
         feed = self._feed if fraction is None and self._feed is not None else self._mole_fractions(fraction)
         x = self._composition if fraction is None else None
         phases: dict[str, _Phase] = {}
-        result = None
+        result = compiled = None
         single = declared[0] if route is _PairRoute.TP and isinstance(declared, tuple) and len(declared) == 1 else None
         if route is _PairRoute.TRHO or (single is not None and not self._chemistry):
             T = pair["temperature"]
@@ -491,24 +497,29 @@ class StatePoint(_Reads):
                         raise StatePointError(f"{tuple(pair)}: molar targets require conserved total moles. Use {total}=")
             result = eq.solve_equilibrium(self._model, problem, prepared=prepared)
             if result.success:
-                phases = self._solved_phases(result, isinstance(declared, eq.Discover))
-        self._feed, self._composition, self._phases, self.result = feed, x, phases, result
+                assert result.declaration is not None
+                compiled = prepared if prepared is not None else eq.compile_problem(self._model, result.declaration)
+                phases = self._solved_phases(result, compiled, isinstance(declared, eq.Discover))
+        self._feed, self._composition, self._phases, self.result, self._compiled = feed, x, phases, result, compiled
+        self.property_results = {}
 
-    def _solved_phases(self, result: eq.EquilibriumResult, discovered: bool) -> dict[str, _Phase]:
+    def _solved_phases(self, result: eq.EquilibriumResult, compiled: _core.CompiledSystem, discovered: bool) -> dict[str, _Phase]:
         declaration = result.declaration
         assert declaration is not None and result.temperature is not None
+        identified = result.identified_phase_states(compiled) if discovered else []
         phases = {}
         fluids = zip(declaration.phases, result.molar_densities, result.phase_fractions, strict=True)
         for k, (fluid, density, share) in enumerate(fluids):
             composition = result.phase_mole_fractions(k)
             state = self._model.state(result.temperature, rho=density, x=composition, derived_properties=True)
-            kind = "Unknown" if discovered else ("Liquid" if fluid.kind == _core.PhaseKind.Liquid else "Vapor")
+            kind = _BRANCH[identified[k]] if discovered else ("Liquid" if fluid.kind == _core.PhaseKind.Liquid else "Vapor")
             phases[fluid.name] = _Phase(
                 self._model,
                 result,
                 k,
                 kind,
                 state,
+                compiled,
                 temperature=result.temperature,
                 pressure=result.pressure,
                 fraction=tuple(composition),
@@ -566,7 +577,9 @@ class StatePoint(_Reads):
         result = self.result
         if result is not None and (declaration := result.declaration) is not None:
             observable = self._equilibrium_observable(key, indices, declaration)
-            return eq.derivative(self._model, result, observable, self._equilibrium_direction(wrt, declaration))
+            return eq.derivative(
+                self._model, result, observable, self._equilibrium_direction(wrt, declaration), compiled=self._compiled
+            )
         self._require_state()
         if indices:
             raise StatePointError(f"{of}: homogeneous derivatives have no phase or component selector")
@@ -643,25 +656,28 @@ class StatePoint(_Reads):
 
     def __getitem__(self, name: str) -> Any:
         self._require_state()
-        result = self.result
-        first = next(iter(self._phases.values()))
+        result, first = self.result, next(iter(self._phases.values()))
         if "." in name:
             if len(self._phases) != 1:
                 raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['multiple']} from {self.phaseLabels}")
             return first[name]
-        if name == "SystemEnthalpy" and result is not None:
-            return first._observable(name, name)
         if name in ("solid_amounts", "solid_affinity_decades") and result is not None:
             return getattr(result, name)
-        key = "state" if name == "state" else _identifier(name)
+        system = _SYSTEM_NAMES.get(name.lower()) if result is not None else None
+        key = "state" if name == "state" else (system or _identifier(name))
         if key == "phaseFraction":
             return (1.0,) if result is None else tuple(result.phase_fractions)
         if key in ("temperature", "pressure"):
             return first[key]
         if result is not None:
             solid_present = any(eq.solid_activities(result))
-            if solid_present and key in ("enthalpy", "entropy", "internalEnergy", "volume"):
-                raise StatePointError(f"{name}: the Mole basis counts fluid phases")
+            if (molar := key in _SYSTEM_TOTALS) or system:
+                if molar and solid_present:
+                    raise StatePointError(f"{name}: the Mole basis counts fluid phases")
+                assert self._compiled is not None
+                kind = getattr(eq.SolvedStateObservableKind, system or _SYSTEM_TOTALS[key])
+                self.property_results[key] = action = result.system_property(self._compiled, kind, molar=molar)
+                return action.value if action.status == eq.SolvedStateActionStatus.Available else None
             if key == "fraction" and result.phase_count > 1:
                 return None if self._chemistry.get("reactions") or solid_present else tuple(result.feed_composition)
             if result.phase_count > 1 or (solid_present and key != "fraction"):

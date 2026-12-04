@@ -57,8 +57,10 @@ compilation admits explicit supports and guesses. Multiple phases can be given
 as a tuple. Phase labels come from the declarations or the native discovery
 result. Strings give the labels `L` and `V`. The point reports the *returned*
 density branch for a direct pressure solve. Read the requested branch, mismatch
-flag and stable root count on `point.state`. A native unclassified branch and
-discovered phases report `Unknown`.
+flag and stable root count on `point.state`. Declared equilibrium phases report
+their declared kind. For discovery, the Engine identifies the density branch
+at each solved fluid composition and reports `Liquid`, `Vapor`, or `Unknown`
+when it cannot identify a side.
 
 Construction accepts `reactions`, `solids`, `neutral_reference`,
 `standard_gibbs_j_per_mol` and `row_tolerance` and forwards them to `eq.Problem`.
@@ -103,7 +105,7 @@ CoolProp and FeOs columns give the corresponding names in those interfaces.
 | temperature | K | Input or equilibrium temperature | T | temperature |
 | pressure | Pa | Input, equilibrium pressure or State.pressure | P | pressure() |
 | density | Mole, mol/m³ | molar_density | Dmolar | density |
-| volume | Mole, m³/mol | T–V and U–V input | — | volume (extensive) |
+| volume | Mole, m³/mol | T–V and U–V input or overall equilibrium molar volume | — | volume (extensive) |
 | fraction | Mole, component vector | Resolved feed on a direct state, solved composition on a fluid phase | mole fraction getters | molefracs |
 | phaseFraction | Mole, dimensionless | Native fluid-phase fractions on equilibrium points, unity on a homogeneous state | Q (vapor only) | PhaseEquilibrium.vapor_phase_fraction |
 | compressibilityFactor | dimensionless | compressibility_factor | Z | compressibility() |
@@ -120,25 +122,48 @@ CoolProp and FeOs columns give the corresponding names in those interfaces.
 | X.Dtemperature, X.Dpressure | [X]/K, [X]/Pa | Native pressure actions at constant composition and the other intensive | first_partial_deriv | Per-property methods such as dln_phi_dt and dln_phi_dp |
 | Ideal and residual contributions, site fractions, branch diagnostics | Engine units | point.state or point.phase(label).state | Hmolar_residual, Smolar_residual | contribution methods |
 
-Every homogeneous state requests derived properties. On equilibrium points, the
-five total caloric properties above use the native `PhaseProperty` observable.
+Every homogeneous state requests derived properties. The five caloric
+properties on an equilibrium phase use the native `PhaseProperty` observable.
 This preserves reacting caloric values when individual species lack thermal
-records. An unavailable native value reads as `None`. Inspect
+records. An unavailable native value reads as `None`. For phase properties, inspect
 `state.unavailable_properties`, `state.thermochemistry_status`, or the native
-action in `point.phase(label).property_results[name]` after a caloric read.
+action in `point.phase(label).property_results[name]` after a caloric read;
+overall and extensive equilibrium system reads retain their native action in
+`point.property_results[name]`.
 
-On a split, read `temperature`, `pressure`, `fraction` and `phaseFraction` on
-the point. The latter is an ordered tuple over fluid phases. Overall
-composition is unavailable for several reacting fluid phases, or for several
-fluid phases with a solid present. Select a fluid label for other properties.
+Equilibrium points expose `SystemEnthalpy` (J), `SystemEntropy` (J/K),
+`SystemInternalEnergy` (J) and `SystemVolume` (m³) as extensive native reads.
+Their overall molar counterparts are `enthalpy`, `entropy`, `internalEnergy`
+and `volume`. The Engine divides by the equilibrium fluid moles. Reactions
+can change this amount from the feed. Missing thermochemistry makes the
+caloric reads `None` while mechanical volume remains available.
+
+```{doctest}
+>>> from epcsaft import Mixture, Parameters, StatePoint, equilibrium as eq
+>>> species = ("benzene", "toluene")
+>>> params = Parameters.from_packets("data/packets", [("feos-gross-sadowski-2001/1", species)],
+...                                 k_ij={("benzene", "toluene"): 0.0})
+>>> point = StatePoint(Mixture(params), feed=eq.Amounts(dict.fromkeys(species, 1.0)),
+...                    temperature=450.0, pressure=692155.2824229583)
+>>> point.stateOfAggregation
+('Liquid', 'Vapor')
+>>> 0 < point.volume < point["SystemVolume"]
+True
+>>> point.SystemEnthalpy is None
+True
+```
+
+On a split, `phaseFraction` is an ordered tuple over fluid phases. Overall
+composition is unavailable for several reacting fluid phases or for several
+fluid phases with a solid present. Use `point.phase(label)` for properties
+specific to a fluid phase.
 Each declared solid has its own label and state of aggregation `Solid`.
 CAPE-OPEN phase-property reads on a solid raise `StatePointError`. Read the
 native amounts in mol of formula units and saturation indices in decades from
 `point.solid_amounts` and `point.solid_affinity_decades`, in declaration order.
 A present solid excludes overall molar enthalpy, entropy, internal energy and
-volume because the Mole basis counts fluid phases. `point.SystemEnthalpy` on an
-equilibrium point reads the native extensive value in J, including solid
-calorics when available.
+volume because the Mole basis counts fluid phases. The extensive system reads
+include solid volume and available solid calorics.
 
 `StatePointError` names a refused pair, basis, phase or identifier. Examples
 include a pinned fluid declaration, formation-specific calorics, mass properties,
@@ -224,7 +249,8 @@ partials at fixed composition.
 
 On an equilibrium point, select a phase or component using a tuple such as
 `("density", "L")` or `("fraction", "V", "methane")`. Native observables
-`PhaseAmount`, `PhaseVolume`, `SystemEnthalpy`, `EquilibriumIsobaricHeatCapacity`,
+`PhaseAmount`, `PhaseVolume`, `SystemEnthalpy`, `SystemEntropy`,
+`SystemInternalEnergy`, `SystemVolume`, `EquilibriumIsobaricHeatCapacity`,
 `SolidAmount` and `SolidSaturationIndex` also work. Feed directions take a
 component ID or index, for example `wrt=("feed_amounts_mol", "methane")`.
 Active parameters take their native index. Reaction-law directions take

@@ -39,6 +39,30 @@ from tests.native_inputs import MEA, decode, halite_calorics, halite_in_water, h
 from tests.packets import PACKETS, parameters_json
 
 
+SYSTEM_READS = (
+    ("SystemEnthalpy", "enthalpy"), ("SystemEntropy", "entropy"),
+    ("SystemInternalEnergy", "internalEnergy"), ("SystemVolume", "volume"),
+)
+
+
+def check_system_read(evidence: Any, case: str, point: StatePoint, compiled: _core.CompiledSystem,
+                      name: str, molar_name: str | None = None) -> float | None:
+    assert point.result is not None
+    native = point.result.system_property(compiled, getattr(eq.SolvedStateObservableKind, name), molar=molar_name is not None)
+    key = molar_name or name
+    value: float | None = point[key]
+    evidence.compare(f"state-point/{case}/{key}", model=value, reference=native.value, unit=native.unit, status=str(native.status))
+    assert getattr(point, key) == value
+    assert point[key.lower()] == value
+    recorded = point.property_results[key]
+    assert recorded.status == native.status and recorded.unit == native.unit and recorded.value == native.value
+    if native.status == eq.SolvedStateActionStatus.Available:
+        assert native.value is not None and value is not None and value.hex() == native.value.hex()
+    else:
+        assert native.status == eq.SolvedStateActionStatus.MissingThermochemistry and value is None and native.value is None
+    return value
+
+
 @pytest.mark.parametrize(
     ("T", "P", "phase", "returned", "mismatch", "roots"),
     [
@@ -242,7 +266,7 @@ def test_equilibrium_mapping_and_updates(aromatics: Mixture, phases: Any) -> Non
     point.update(temperature=T, pressure=P, fraction=x, phase=phases)
     fresh = StatePoint(model, fraction=x, temperature=T, pressure=P, phase=phases)
     assert point.phaseLabels == fresh.phaseLabels == tuple(p.name for p in expected.declaration.phases)
-    assert point.stateOfAggregation == (("Liquid", "Vapor") if isinstance(phases, tuple) else ("Unknown", "Unknown"))
+    assert point.stateOfAggregation == fresh.stateOfAggregation == ("Liquid", "Vapor")
     assert point.temperature == expected.temperature and point.pressure == expected.pressure
     assert point.phaseFraction == fresh.phaseFraction == tuple(expected.phase_fractions)
     assert point.fraction == tuple(expected.feed_composition)
@@ -274,6 +298,54 @@ def test_equilibrium_mapping_and_updates(aromatics: Mixture, phases: Any) -> Non
     assert list(point.stateOfAggregation) == ["Unknown"] and point.result is None
     point.update(temperature=T, pressure=3e6, phase=eq.Phase("sample", kind="liquid"))
     assert point.phase("sample").density == model.state(T, P=3e6, phase="liquid", x=x).molar_density
+
+
+def test_discovered_aromatic_phase_identification_and_system_reads(
+    aromatics: Mixture, evidence: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    point = StatePoint(aromatics, feed=eq.Amounts({"benzene": 1.0, "toluene": 1.0}),
+                       temperature=450.0, pressure=692155.2824229583)
+    result = point.result
+    assert result is not None and result.success and result.declaration is not None
+    compiled = eq.compile_problem(aromatics, result.declaration)
+    assert result.identified_phase_states(compiled) == [_core.DensityBranch.Liquid, _core.DensityBranch.Vapor]
+    assert point.stateOfAggregation == ("Liquid", "Vapor")
+    assert result.fluid_amount_mol == pytest.approx(2.0, rel=1e-10, abs=0.0)
+
+    def unexpected_compile(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("a solved-state read recompiled the declaration")
+
+    monkeypatch.setattr(eq, "compile_problem", unexpected_compile)
+    for (name, molar_name), expected, expected_molar, rounding in zip(
+        SYSTEM_READS,
+        (133229.806, 587.37520, 130491.651, 3.9559838e-3),
+        (66614.903, 293.68760, 65245.826, 1.9779919e-3),
+        (0.0005, 0.000005, 0.0005, 0.5e-10),
+        strict=True,
+    ):
+        total = check_system_read(evidence, "benzene-toluene", point, compiled, name)
+        molar = check_system_read(evidence, "benzene-toluene", point, compiled, name, molar_name)
+        assert total == pytest.approx(expected, rel=0.0, abs=rounding)
+        assert molar == pytest.approx(expected_molar, rel=0.0, abs=rounding)
+        if name != "SystemEnthalpy":
+            direct = eq.derivative(aromatics, result, name, "temperature_k", compiled=compiled)
+            assert direct.status == eq.SolvedStateActionStatus.Available and direct.action is not None
+            check_action(evidence, f"benzene-toluene/{name}/temperature", point.derivative(name, "temperature"), direct)
+    assert point.phase(point.phaseLabels[0]).enthalpy is not None
+
+
+def test_discovered_methane_ethane_without_thermochemistry(evidence: Any) -> None:
+    model = methane_ethane("methane", "ethane")
+    point = StatePoint(model, feed=eq.Amounts({"methane": 0.3, "ethane": 0.7}), temperature=250.0, pressure=3.75e6)
+    result = point.result
+    assert result is not None and result.success and result.declaration is not None
+    compiled = eq.compile_problem(model, result.declaration)
+    assert result.identified_phase_states(compiled) == [_core.DensityBranch.Liquid, _core.DensityBranch.Unspecified]
+    assert point.stateOfAggregation == ("Liquid", "Unknown")
+    for name, molar_name in SYSTEM_READS:
+        total = check_system_read(evidence, "methane-ethane", point, compiled, name)
+        molar = check_system_read(evidence, "methane-ethane", point, compiled, name, molar_name)
+        assert (total is None) == (molar is None) == (name != "SystemVolume")
 
 
 def test_supplied_discovery_support_restricts_the_search(aromatics: Mixture) -> None:
@@ -308,6 +380,18 @@ def test_failed_result_and_declaration_refusal(aromatics: Mixture) -> None:
     saved_density = point.density
     with pytest.raises(ParameterError, match="infeasible_inventory"):
         point.update(temperature=450.0, pressure=3e6, phase=eq.Phase("sample", kind="liquid", support=["benzene"]))
+    assert point.success and point.result is None and point.density == saved_density
+    # Clearing _compiled and property_results on transitions prevents stale-handle reuse.
+    point.update(temperature=450.0, pressure=692155.28)
+    assert point.success and point.SystemEnthalpy is not None and "SystemEnthalpy" in point.property_results
+    assert point._compiled is not None
+    point.update(temperature=450.0, pressure=692155.28, phase=eq.Discover(trial_budget=1))
+    assert not point.success and point._compiled is None and point.property_results == {}
+    point.update(temperature=450.0, pressure=692155.28)
+    assert point.success and point.SystemEnthalpy is not None and point._compiled is not None
+    point.update(temperature=450.0, pressure=3e6, phase="Liquid")
+    assert point.success and point.result is None and point._compiled is None and point.property_results == {}
+    assert point.density == saved_density
     assert point.success and point.density == saved_density
 
 
@@ -373,7 +457,14 @@ def test_reacting_mea_compares_to_solved_phase_and_closes_entropy(evidence: Any)
     native = eq.solve_equilibrium(model, source)
     assert native.success and point.success
     assert point.phaseFraction == (1.0,) and point.fraction == tuple(native.phase_mole_fractions(0))
-    assert point.result is not None
+    assert point.result is not None and point.result.declaration is not None
+    compiled = eq.compile_problem(model, point.result.declaration)
+    assert point.result.identified_phase_states(compiled) == [_core.DensityBranch.Liquid]
+    assert point.stateOfAggregation == ("Liquid",)
+    for name, molar_name in SYSTEM_READS:
+        assert check_system_read(evidence, "MEA", point, compiled, name) is not None
+        assert check_system_read(evidence, "MEA", point, compiled, name, molar_name) is not None
+    same(evidence, "state-point/MEA/molar-enthalpy", point.enthalpy, -279296.09, atol=0.005, rtol=0.0)
     n_eq = point.result.amounts[0]
     same(evidence, "state-point/MEA/equilibrium-moles", n_eq, 8.929778, atol=0.5e-6, rtol=0.0)
     assert point.density == native.molar_densities[0] == pytest.approx(51120.35, rel=0.0, abs=0.005)
@@ -396,7 +487,7 @@ def test_reacting_mea_compares_to_solved_phase_and_closes_entropy(evidence: Any)
             eq.SolvedStateObservableKind.PhaseProperty, 0, 0, getattr(PropertyObservable, prop)
         )
         native_value = eq.derivative(model, native, observable, "temperature_k")
-        assert point[name] == native_value.value
+        assert point.phase("L")[name] == native_value.value
         check_action(evidence, f"MEA/{name}", point.derivative((name, "L"), wrt="temperature"), native_value)
     for of, native_of, wrt, native_wrt in (
         (("fraction", "L", "carbamate-anion"), ("PhaseMoleFraction", "L", "carbamate-anion"),
@@ -631,36 +722,39 @@ def test_solid_phase_and_fluid_basis(evidence: Any) -> None:
         neutral_reference=p.neutral_reference,
     )
     assert native.success and point.success and point.result is not None and native.solid_amounts[0] > 0.0
+    assert point.result.declaration is not None
+    compiled = eq.compile_problem(model, point.result.declaration)
     assert point.phaseLabels == ("L", "halite") and point.stateOfAggregation == ("Liquid", "Solid")
     assert point.phaseFraction == tuple(native.phase_fractions) == (1.0,)
     assert point.solid_amounts == point.result.solid_amounts == native.solid_amounts
     assert point.solid_affinity_decades == point.result.solid_affinity_decades == native.solid_affinity_decades
-    for name in ("enthalpy", "entropy", "internalEnergy", "volume"):
-        with pytest.raises(StatePointError, match="Mole basis counts fluid phases"):
-            _ = point[name]
+    for name, molar_name in SYSTEM_READS:
+        assert check_system_read(evidence, "halite", point, compiled, name) is not None
+        with pytest.raises(StatePointError, match="the Mole basis counts fluid phases"):
+            _ = point[molar_name]
     solid = point.phase("halite")
     assert solid.stateOfAggregation == "Solid"
     for name in ("pressure", "fraction", "phaseFraction", "enthalpy", "activity", "volume.Dpressure", "enthalpy.DmolFraction"):
         with pytest.raises(StatePointError, match=f"{name}: a stoichiometric solid"):
             _ = solid[name]
     assert point.phase("L").density == point.result.molar_densities[0]
-    assert point.SystemEnthalpy is not None
-    assert point.SystemEnthalpy == eq.derivative(model, native, "SystemEnthalpy", "temperature_k").value
-    for name in ("solid_amounts", "solid_affinity_decades", "SystemEnthalpy"):
+    for name in ("solid_amounts", "solid_affinity_decades"):
         evidence.observe(f"state-point/halite/{name}", model=getattr(point, name))
     for observable in ("SolidAmount", "SolidSaturationIndex"):
         check_action(evidence, observable, point.derivative((observable, "halite"), wrt="pressure"),
                      eq.derivative(model, native, (observable, 0), "pressure_pa"))
 
 
-def test_absent_solid_keeps_one_fluid_calorics() -> None:
+def test_absent_solid_keeps_one_fluid_calorics(evidence: Any) -> None:
     model = held(thermochemistry=halite_water_record())
-    p = halite_in_water(1.0, pressure=1e5)
+    p = halite_in_water(1.0, pressure=1e5, calorics=halite_calorics())
     point = StatePoint(model, temperature=p.T, pressure=p.P, feed=p.feed, phase="Liquid",
                        solids=p.solids, neutral_reference=p.neutral_reference)
     assert point.success and point.solid_amounts == [0.0]
     assert point.phaseLabels == ("L", "halite") and point.phaseFraction == (1.0,)
-    assert point.enthalpy == point.phase("L").enthalpy
+    assert point.result is not None and point.result.declaration is not None
+    compiled = eq.compile_problem(model, point.result.declaration)
+    assert check_system_read(evidence, "absent-halite", point, compiled, "SystemEnthalpy", "enthalpy") is not None
 
 
 def test_refused_inputs_before_native_calls(benzene: Pure, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -915,17 +1009,18 @@ def test_propane_and_methane_ethane_derivatives(evidence: Any) -> None:
         ):
             check_action(evidence, f"methane-ethane/{of}/{wrt}", point.derivative(of, wrt=wrt),
                          eq.derivative(mixture, point.result, native_of, native_wrt))
-        if phase:
-            for label, kind in ((liquid, "liquid"), (vapor, "vapor")):
-                view = point.phase(label)
-                expected = mixture.pressure_actions(
-                    view.temperature, view.pressure, x=view.fraction, phase=kind, anchor=view.state,
-                    observables=[PropertyObservable.MolarVolumePressureDerivative], directions=[],
-                ).results[0]
-                assert view["volume.Dpressure"] == expected.value and expected.value is not None
-        else:
-            with pytest.raises(StatePointError, match="Unknown phase has no pressure chart"):
-                _ = point.phase(liquid)["volume.Dpressure"]
+        assert point.stateOfAggregation == ("Liquid", "Unknown" if phase is None else "Vapor")
+        for label in (liquid, vapor):
+            view = point.phase(label)
+            if view.stateOfAggregation == "Unknown":
+                with pytest.raises(StatePointError, match="Unknown phase has no pressure chart"):
+                    _ = view["volume.Dpressure"]
+                continue
+            expected = mixture.pressure_actions(
+                view.temperature, view.pressure, x=view.fraction, phase=view.stateOfAggregation.lower(), anchor=view.state,
+                observables=[PropertyObservable.MolarVolumePressureDerivative], directions=[],
+            ).results[0]
+            assert view["volume.Dpressure"] == expected.value and expected.value is not None
 
 
 def test_derivative_refusals_before_actions(benzene: Pure, monkeypatch: pytest.MonkeyPatch) -> None:
