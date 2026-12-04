@@ -661,9 +661,8 @@ std::vector<DensityBranch> EquilibriumResult::identified_phase_states(const Comp
             const auto root = anchored_root(*compiled.model, *temperature, *pressure, {x, x + n},
                 1.0 / molar_densities[p], declaration->phases[p].kind, diagnostics, "");
             if (root) states[p] = properties::reported_density_branch(root->density_side());
-        } catch (const DensityStructureError&) {
-            // The density scan can leave the side unresolved at an accepted critical state.
-            continue;
+        } catch (const DensityStructureError& error) {
+            if (!error.unresolved_pressure_extremum) throw;
         }
     }
     return states;

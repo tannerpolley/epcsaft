@@ -6,6 +6,43 @@
 
 namespace equilibrium_checks {
 
+void check_phase_identification_permittivity_refusal() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    auto parameters = properties_support::aqueous_electrolyte();
+    parameters.permittivity_form = PermittivityForm::DensityTemperatureIonSuppression;
+    parameters.dielectric_temperature_k[0] = 300.0;
+    parameters.dielectric_volume_m3_per_mol[0] = 1e-4;
+    const HelmholtzModel model(parameters);
+    auto problem = equilibrium_support::flash(3);
+    problem.feed.values = {0.98, 0.01, 0.01};
+    problem.temperature = FreeValue::fixed(600.0);
+    // The supplied point has positive permittivity. The unanchored scan samples beyond its density domain.
+    constexpr double rho = 50.0;
+    const auto state = model.state(problem.temperature.value, rho, problem.feed.values);
+    CHECK(state.bulk_relative_permittivity > 0.0 && state.pressure_density_derivative > 0.0);
+    problem.pressure = FreeValue::fixed(state.pressure);
+    const auto compiled = compile_problem(model, problem);
+    auto result = result_origin(compiled);
+    result.success = true;
+    result.temperature = problem.temperature.value;
+    result.pressure = state.pressure;
+    result.phase_count = 1;
+    result.amounts = {1.0};
+    result.mole_fractions = problem.feed.values;
+    result.molar_densities = {rho};
+    bool refused = false;
+    try {
+        (void)result.identified_phase_states(compiled);
+    } catch (const DensityStructureError& error) {
+        const std::string cause = "invalid bulk relative permittivity";
+        CHECK(std::string(error.what()).find(cause) != std::string::npos);
+        CHECK(error.first_numerical_failure && error.first_numerical_failure->cause.find(cause) != std::string::npos);
+        refused = true;
+    }
+    CHECK(refused);
+}
+
 void check_s6() {
     epcsaft::HelmholtzModel model(equilibrium_support::synthetic_reactive_ternary());
     auto two = equilibrium_support::synthetic_reactive_problem();

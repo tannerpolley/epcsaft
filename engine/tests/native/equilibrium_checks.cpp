@@ -26,6 +26,7 @@ void check_s13();
 void check_c3_availability();
 void check_s16();
 void check_e2_thermal();
+void check_phase_identification_permittivity_refusal();
 void check_e2_reuse();
 void check_e5_neutral();
 void check_e5_pins();
@@ -228,6 +229,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.c3", "C3", "Automatic_fast"}, check_c3_availability},
         {{"native.equilibrium.s16", "S16", "Automatic_fast"}, check_s16},
         {{"native.equilibrium.e2-thermal", "E2-2", "Automatic_fast"}, check_e2_thermal},
+        {{"native.equilibrium.phase-identification-permittivity", "phase-identification-permittivity", "Automatic_fast"}, check_phase_identification_permittivity_refusal},
         {{"native.equilibrium.e2-reuse", "E2-R", "Automatic_fast"}, check_e2_reuse},
         {{"native.equilibrium.e5-neutral", "E5-1", "Automatic_fast"}, check_e5_neutral},
         {{"native.equilibrium.e5-pins", "E5-2", "Automatic_fast"}, check_e5_pins},
