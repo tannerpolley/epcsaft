@@ -187,8 +187,9 @@ the expected unit. Use molar units for molar inputs.
 `point.quantity(name)` and `point.phase(label).quantity(name)` return values
 in canonical SI units using Pint's application registry. They also wrap
 property vectors, extensive system values, and the supported named
-derivatives. Unavailable values still return `None`. Plain SI calls work
-without Pint.
+derivatives. Unavailable values still return `None`, and vectors with partial
+availability return a tuple of quantities and `None` entries. Plain SI calls
+work without Pint.
 
 ```{doctest}
 >>> from epcsaft import Parameters, Pure, StatePoint

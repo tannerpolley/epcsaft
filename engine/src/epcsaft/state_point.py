@@ -157,17 +157,24 @@ class StatePointError(ValueError):
 
 
 def _si_value(name: str, value: Any) -> Any:
-    if value is True or value is False:
+    if isinstance(value, bool) or type(value).__name__ in ("bool", "bool_"):
         raise StatePointError(f"{name}: expected a real number")
     if not hasattr(value, "m_as"):
         return value
     unit = _UNITS[name.removesuffix("_guess")]
+    target = unit or "dimensionless"
+    raw = getattr(value, "magnitude", None)
+    if isinstance(raw, bool) or not isinstance(raw, Real):
+        raise StatePointError(f"{name}: expected a finite scalar in {target}")
+    if hasattr(value, "check") and not value.check(target):
+        err = import_module("pint").DimensionalityError(value.units, target)
+        raise StatePointError(f"{name}: expected {target}") from err
     try:
-        magnitude = value.m_as(unit)
-    except (TypeError, ValueError) as exc:
-        raise StatePointError(f"{name}: expected {unit or 'dimensionless'}") from exc
-    if isinstance(magnitude, bool) or not isinstance(magnitude, Real) or not isfinite(magnitude):
-        raise StatePointError(f"{name}: expected a finite scalar in {unit or 'dimensionless'}")
+        magnitude = float(value.m_as(unit))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise StatePointError(f"{name}: expected a finite scalar in {target}") from exc
+    if not isfinite(magnitude):
+        raise StatePointError(f"{name}: expected a finite scalar in {target}")
     return magnitude
 
 
@@ -298,7 +305,10 @@ class _Reads:
         value = self[name]
         if derivative in ("temperature", "pressure"):
             unit = f"({unit or '1'})/{_UNITS[derivative]}"
-        return None if value is None else pint.get_application_registry().Quantity(value, unit)
+        qty = pint.get_application_registry().Quantity
+        if isinstance(value, Sequence) and any(item is None for item in value):
+            return tuple(None if item is None else qty(item, unit) for item in value)
+        return None if value is None else qty(value, unit)
 
 
 class _Phase(_Reads):
@@ -472,10 +482,12 @@ class StatePoint(_Reads):
         Retain the native result. A raising refusal or native error leaves the previous state unchanged.
         """
         for key, value in pair.items():
-            if (value_type := type(value)) is not float and value_type is not int and key in _UNITS:
+            if type(value) not in (float, int) and key in _UNITS:
                 pair[key] = _si_value(key, value)
-        temperature_guess = None if temperature_guess is None else _si_value("temperature_guess", temperature_guess)
-        pressure_guess = None if pressure_guess is None else _si_value("pressure_guess", pressure_guess)
+        if temperature_guess is not None and type(temperature_guess) not in (float, int):
+            temperature_guess = _si_value("temperature_guess", temperature_guess)
+        if pressure_guess is not None and type(pressure_guess) not in (float, int):
+            pressure_guess = _si_value("pressure_guess", pressure_guess)
         route, target, declared = admit_state_input_pair(
             pair, model=self._model, phase=phase, chemistry=self._chemistry, basis=basis
         )

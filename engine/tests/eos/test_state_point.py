@@ -1043,10 +1043,16 @@ def test_pint_property_quantities(benzene: Pure) -> None:
     point = StatePoint(benzene, temperature=450.0, pressure=3e6, phase="Liquid")
     for view in (point, point.phase("L")):
         for name, unit in (
-            ("density", "mol/m**3"), ("fraction", ""), ("phaseFraction", ""),
-            ("logFugacityCoefficient", ""), ("enthalpy.Dtemperature", "J/(mol*K)"),
-            ("entropy.Dpressure", "J/(mol*K*Pa)"), ("enthalpy.Dmoles", "J/mol"),
-            ("logFugacityCoefficient.Dpressure", "1/Pa"),
+            ("temperature", "K"), ("pressure", "Pa"), ("density", "mol/m**3"),
+            ("fraction", ""), ("phaseFraction", ""), ("compressibilityFactor", ""),
+            ("compressibility", "1/Pa"), ("enthalpy", "J/mol"), ("entropy", "J/(mol*K)"),
+            ("internalEnergy", "J/mol"), ("heatCapacityCp", "J/(mol*K)"), ("heatCapacityCv", "J/(mol*K)"),
+            ("logFugacityCoefficient", ""), ("speedOfSound", "m/s"), ("jouleThomsonCoefficient", "K/Pa"),
+            ("enthalpy.Dtemperature", "J/(mol*K)"), ("enthalpy.Dpressure", "J/(mol*Pa)"),
+            ("entropy.Dtemperature", "J/(mol*K**2)"), ("entropy.Dpressure", "J/(mol*K*Pa)"),
+            ("volume.Dtemperature", "m**3/(mol*K)"), ("volume.Dpressure", "m**3/(mol*Pa)"),
+            ("enthalpy.Dmoles", "J/mol"), ("entropy.Dmoles", "J/(mol*K)"), ("volume.Dmoles", "m**3/mol"),
+            ("logFugacityCoefficient.Dtemperature", "1/K"), ("logFugacityCoefficient.Dpressure", "1/Pa"),
         ):
             wrapped = view.quantity(name)
             assert wrapped.units == registry.Unit(unit)
@@ -1055,15 +1061,24 @@ def test_pint_property_quantities(benzene: Pure) -> None:
             view.quantity("state")
     point.update(pressure=point.pressure, enthalpy=point.enthalpy, temperature_guess=440.0, phase="Liquid")
     assert point.success
-    for (name, _), unit in zip(SYSTEM_READS, ("J", "J/K", "J", "m**3"), strict=True):
-        wrapped = point.quantity(name)
-        assert wrapped.units == registry.Unit(unit)
-        assert wrapped.magnitude == point[name]
+    for (name, molar_name), unit, molar_unit in zip(
+        SYSTEM_READS, ("J", "J/K", "J", "m**3"), ("J/mol", "J/(mol*K)", "J/mol", "m**3/mol"), strict=True
+    ):
+        for key, expected_unit in ((name, unit), (molar_name, molar_unit)):
+            wrapped = point.quantity(key)
+            assert wrapped.units == registry.Unit(expected_unit)
+            assert wrapped.magnitude == point[key]
+    brine = StatePoint(held(), fraction=(1.0, 0.0, 0.0), temperature=298.15, pressure=1e5, phase="Liquid")
+    for view in (brine, brine.phase("L")):
+        partial = view.quantity("logFugacityCoefficient.Dpressure")
+        assert isinstance(partial, tuple) and partial[0] is not None and partial[1] is None and partial[2] is None
+        assert partial[0].to("1/bar").magnitude == pytest.approx(view["logFugacityCoefficient.Dpressure"][0] * 1e5, rel=1e-13)
 
 
 def test_pint_refusals_before_native_and_state_preservation(benzene: Pure, monkeypatch: pytest.MonkeyPatch) -> None:
     pint = pytest.importorskip("pint")
-    quantity = pint.get_application_registry().Quantity
+    registry = pint.get_application_registry()
+    quantity = registry.Quantity
     point = StatePoint(benzene, temperature=450.0, density=8000.0)
     previous = point.phase("Unknown")
 
@@ -1086,12 +1101,24 @@ def test_pint_refusals_before_native_and_state_preservation(benzene: Pure, monke
             assert unit in str(failure.value)
             assert isinstance(failure.value.__cause__, pint.DimensionalityError)
             assert point.phase("Unknown") is previous
-    for value in (float("nan"), float("inf"), [8.0]):
+    with registry.context("chemistry", mw=44.0 * registry.g / registry.mol):
+        with pytest.raises(StatePointError, match="density: expected mol/m\\*\\*3") as failure:
+            point.update(temperature=450.0, density=quantity(1.0, "kg/m**3"))
+        assert isinstance(failure.value.__cause__, pint.DimensionalityError)
+        assert point.phase("Unknown") is previous
+    for value in (float("nan"), float("inf"), [8.0], np.array(8.0), np.bool_(True)):
         with pytest.raises(StatePointError, match="density: expected a finite scalar"):
             point.update(temperature=450.0, density=quantity(value, "mol/L"))
         assert point.phase("Unknown") is previous
-    with pytest.raises(StatePointError, match="phaseFraction: expected a real number"):
-        point.update(temperature=450.0, phaseFraction=True)
+    with pytest.raises(StatePointError, match="pressure: expected a finite scalar in Pa"):
+        point.update(temperature=450.0, pressure=quantity(10**400, "Pa"), phase="Liquid")
+    assert point.phase("Unknown") is previous
+    for flag in (True, np.bool_(True)):
+        with pytest.raises(StatePointError, match="phaseFraction: expected a real number"):
+            point.update(temperature=450.0, phaseFraction=flag)
+        with pytest.raises(StatePointError, match="pressure: expected a real number"):
+            point.update(temperature=450.0, pressure=flag, phase="Liquid")
+        assert point.phase("Unknown") is previous
 
 
 def test_state_point_without_pint(monkeypatch: pytest.MonkeyPatch) -> None:
