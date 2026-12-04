@@ -1,42 +1,65 @@
 #!/usr/bin/env python3
-"""Check the release version in its eight published locations."""
+"""Check or update release metadata against engine/VERSION."""
 
+import argparse
 import json
 import re
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION_FILE = "engine/VERSION"
+RELEASE_VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
+# Each expression captures the prefix and the version, leaving the rest of the file intact.
+METADATA = {
+    ".zenodo.json": (
+        r'^([ \t]*"version": ")([^"]+)(?=",?$)',
+        r'^([ \t]*"title": "ePC-SAFT )([^"]+)(?=",?$)',
+    ),
+    "CITATION.cff": (r"^(version: )(\S+)",),
+    "packaging/conda-forge/recipe.yaml": (r"^(  version: )(?!\$)(\S+)",),
+    "README.md": (
+        r"(\bepcsaft=)([^\s]+)",
+        r"(\bfrom the \*\*)([^*\s]+)(?=\*\* source release\b)",
+        r"(/releases/download/v)([^/]+)(?=/)",
+        r"(\bepcsaft-)([\w.]+?)(?=\.tar\.gz|/data/)",
+    ),
+    "docs/site/installation.md": (
+        r"(\bepcsaft=)([^\s]+)",
+        r"(^Install release )(\S+)(?= from the\b)",
+    ),
+}
 
 
-def read(name):
-    return (ROOT / name).read_text(encoding="utf-8")
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--set", metavar="VERSION", help="set the release version in all release metadata")
+    args = parser.parse_args()
+    version_path = ROOT / VERSION_FILE
+    version = args.set if args.set is not None else version_path.read_text(encoding="utf-8").removesuffix("\n")
+    if not re.fullmatch(RELEASE_VERSION, version):
+        parser.error(f"expected an X.Y.Z release version, got {version!r}")
 
+    updates = {}
+    for name, patterns in METADATA.items():
+        path = ROOT / name
+        content = path.read_text(encoding="utf-8")
+        for pattern in patterns:
+            matches = re.findall(pattern, content, re.MULTILINE)
+            if not matches:
+                raise SystemExit(f"{name}: missing release metadata matching {pattern}")
+            observed = {value for _, value in matches}
+            if args.set is None and observed != {version}:
+                raise SystemExit(f"{name}: expected {version} from {VERSION_FILE}, found {sorted(observed)}")
+            content = re.sub(pattern, lambda match: match[1] + version, content, flags=re.MULTILINE)
+        updates[path] = content
 
-def check():
-    version = tomllib.loads(read("pyproject.toml"))["project"]["version"]
-    lock = tomllib.loads(read("uv.lock"))["package"]
-    observed = {
-        "uv.lock": [item["version"] for item in lock if item["name"] == "epcsaft-workspace"],
-        ".zenodo.json": [json.loads(read(".zenodo.json"))["version"]],
-    }
-    patterns = {
-        "engine/meson.build": r"^  version: '([^']+)',",
-        "CITATION.cff": r"^version: (\S+)",
-        "packaging/conda-forge/recipe.yaml": r"^  version: (?!\$)(\S+)",
-        "README.md": r"\bepcsaft=([^\s]+)",
-        "docs/site/installation.md": r"\bepcsaft=([^\s]+)",
-    }
-    for name, pattern in patterns.items():
-        observed[name] = re.findall(pattern, read(name), re.MULTILINE)
-    # The README also installs a packet directly from the tagged archive.
-    archive_versions = re.findall(r"/releases/download/v([^/]+)/|epcsaft-([\w.]+?)(?:\.tar\.gz|/data/)", read("README.md"))
-    observed["README.md"] += [left or right for left, right in archive_versions]
-    for name, versions in observed.items():
-        if not versions or set(versions) != {version}:
-            raise SystemExit(f"{name}: expected {version} from pyproject.toml, found {versions}")
-    print(f"release version {version} agrees in {len(observed) + 1} locations")
+    json.loads(updates[ROOT / ".zenodo.json"])
+    if args.set is not None:
+        for path, content in updates.items():
+            path.write_text(content, encoding="utf-8")
+        version_path.write_text(f"{version}\n", encoding="utf-8")
+    print(f"release version {version} {'set' if args.set is not None else 'agrees'} in {len(updates) + 1} files")
 
 
 if __name__ == "__main__":
-    check()
+    main()

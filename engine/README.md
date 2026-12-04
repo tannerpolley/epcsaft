@@ -22,8 +22,9 @@ subproject archives (CppAD and HiGHS). `ccache` is optional.
 
 Public releases are source releases from the public release repository. Download
 and unpack the release source archive, then run these commands from its root.
-The archive includes the Engine, documentation, retained analyses and paper
-source; it contains no Git history. The conda-forge recipe is in
+The archive includes the Engine, public documentation and redistributable
+parameter packets. The private validation tree and scientific LaTeX sources
+are excluded from the archive. The conda-forge recipe is in
 `packaging/conda-forge/`; see [Conda package](#conda-package).
 
 ```bash

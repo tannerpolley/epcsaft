@@ -5,8 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       platform:
+        description: Platform to qualify
         type: choice
-        options: [win-64, osx-64, osx-arm64, linux-64]
+        options: [both, win-64, osx-64, osx-arm64, linux-64]
+        default: both
       python:
         type: choice
         options: ['3.12', '3.13', '3.14']
@@ -32,7 +34,8 @@ jobs:
           python-version: '3.13'
       - name: Export and validate the candidate
         run: |
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          python3 tools/check-release-versions.py
+          version="$(cat engine/VERSION)"
           git archive --format=tar --prefix="epcsaft-$version/" HEAD | gzip -n > "epcsaft-$version.tar.gz"
           mkdir source
           tar -xzf "epcsaft-$version.tar.gz" --strip-components=1 -C source
@@ -45,7 +48,7 @@ jobs:
   linux-release:
     name: Linux release tests
     needs: source
-    if: inputs.platform == '' || inputs.platform == 'linux-64'
+    if: inputs.platform == '' || inputs.platform == 'both' || inputs.platform == 'linux-64'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -114,7 +117,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform && format('["{0}"]', inputs.platform) || '["win-64"]') }}
+        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'both' && format('["{0}"]', inputs.platform) || '["win-64"]') }}
     runs-on: ${{ fromJSON('{"win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
     timeout-minutes: 150
     env:

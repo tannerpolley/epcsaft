@@ -50,6 +50,11 @@ paths="$(printf '%s\n' "${changed[@]}")"
 # A tools/ change runs every tools/tests/* script once, in check_tools; the steps that also cover one skip it.
 tools_changed=false
 grep -q '^tools/' <<<"$paths" && tools_changed=true
+reuse=false
+reuse_inputs='^engine/(native/|build/subprojects/)|(^|/)meson(\.build|\.options|_options\.txt)$|^tools/(check-engine-architecture\.py|native_reuse\.py|native-reuse-classifications\.tsv)$'
+if [[ "${EPCSAFT_SKIP_NATIVE_REUSE:-}" != 1 ]] && { [[ "${1:-}" == --all ]] || grep -Eq "$reuse_inputs" <<<"$paths"; }; then
+    reuse=true
+fi
 
 timed versions python3 tools/check-release-versions.py
 [[ ! -f AGENTS.md ]] || timed agent-docs python3 tools/check-agent-docs.py
@@ -69,7 +74,9 @@ check_tools() {
     for script in $(grep -ls '^#!/usr/bin/env bash' tools/* engine/tools/*); do bash -n "$script"; done
     if grep -q '^tools/project-map\.py' <<<"$paths"; then python3 tools/project-map.py --self-test; fi
     [[ "$tools_changed" == true ]] || return 0
-    timed reuse-self-test .venv/bin/python tools/check-engine-architecture.py --build-dir "$(<build/environment-wheel/meson-build-dir)" --reuse-self-test
+    if [[ "$reuse" == true ]]; then
+        timed reuse-self-test .venv/bin/python tools/check-engine-architecture.py --build-dir "$(<build/environment-wheel/meson-build-dir)" --reuse-self-test
+    fi
     for test in tools/tests/*.py tools/tests/*.sh; do
         if [[ "$test" == *.sh ]]; then timed "$test" bash "$test"; else timed "$test" .venv/bin/python "$test"; fi
     done
@@ -148,6 +155,7 @@ timed ruff env -C engine ../.venv/bin/ruff check src tests || failed=1
 timed mypy env -C engine ../.venv/bin/mypy || failed=1
 architecture_args=(--build-dir "$architecture_build")
 [[ "$python_batch" == false ]] || architecture_args+=(--linked)
+[[ "$reuse" == true ]] || architecture_args+=(--skip-reuse)
 timed engine-architecture .venv/bin/python tools/check-engine-architecture.py "${architecture_args[@]}" || failed=1
 wait "$native_pid" || failed=1
 ((failed == 0)) || exit 1
