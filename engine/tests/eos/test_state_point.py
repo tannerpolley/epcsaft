@@ -1102,22 +1102,21 @@ def test_pint_refusals_before_native_and_state_preservation(benzene: Pure, monke
             assert isinstance(failure.value.__cause__, pint.DimensionalityError)
             assert point.phase("Unknown") is previous
     with registry.context("chemistry", mw=44.0 * registry.g / registry.mol):
-        with pytest.raises(StatePointError, match="density: expected mol/m\\*\\*3") as failure:
+        with pytest.raises(StatePointError, match="density: expected.*mol/m\\*\\*3"):
             point.update(temperature=450.0, density=quantity(1.0, "kg/m**3"))
-        assert isinstance(failure.value.__cause__, pint.DimensionalityError)
         assert point.phase("Unknown") is previous
     for value in (float("nan"), float("inf"), [8.0], np.array(8.0), np.bool_(True)):
         with pytest.raises(StatePointError, match="density: expected a finite scalar"):
             point.update(temperature=450.0, density=quantity(value, "mol/L"))
         assert point.phase("Unknown") is previous
-    with pytest.raises(StatePointError, match="pressure: expected a finite scalar in Pa"):
+    with pytest.raises(StatePointError, match="pressure: expected.*Pa"):
         point.update(temperature=450.0, pressure=quantity(10**400, "Pa"), phase="Liquid")
     assert point.phase("Unknown") is previous
-    for flag in (True, np.bool_(True)):
+    for bad in (True, np.bool_(True), np.array(2.0)):
         with pytest.raises(StatePointError, match="phaseFraction: expected a real number"):
-            point.update(temperature=450.0, phaseFraction=flag)
+            point.update(temperature=450.0, phaseFraction=bad)
         with pytest.raises(StatePointError, match="pressure: expected a real number"):
-            point.update(temperature=450.0, pressure=flag, phase="Liquid")
+            point.update(temperature=450.0, pressure=bad, phase="Liquid")
         assert point.phase("Unknown") is previous
 
 

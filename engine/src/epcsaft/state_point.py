@@ -81,12 +81,13 @@ _EQUILIBRIUM_OUTPUTS = {
 _SYSTEM_TOTALS = {"enthalpy": "SystemEnthalpy", "entropy": "SystemEntropy", "internalEnergy": "SystemInternalEnergy",
                   "volume": "SystemVolume"}
 _SYSTEM_NAMES = {value.lower(): value for value in _SYSTEM_TOTALS.values()}
-_UNITS = {
-    **{name: unit for name, (_, unit) in _FIELDS.items()},
-    "temperature": "K", "pressure": "Pa", "fraction": "", "phaseFraction": "", "volume": "m**3/mol",
-    "enthalpy_j": "J", "entropy_j_per_k": "J/K",
-    "SystemEnthalpy": "J", "SystemEntropy": "J/K", "SystemInternalEnergy": "J", "SystemVolume": "m**3",
-}
+_UNITS = {name: unit for name, (_, unit) in _FIELDS.items()} | dict(
+    item.split("=")
+    for item in (
+        "temperature=K pressure=Pa fraction= phaseFraction= volume=m**3/mol enthalpy_j=J entropy_j_per_k=J/K "
+        "SystemEnthalpy=J SystemEntropy=J/K SystemInternalEnergy=J SystemVolume=m**3"
+    ).split()
+)
 _QUANTITY_UNITS = {name.lower(): _UNITS[name] for name in (*_NAMES.values(), *_SYSTEM_TOTALS.values())}
 _EQUILIBRIUM_NATIVE = (
     "PhaseAmount", "PhaseVolume", "EquilibriumIsobaricHeatCapacity", "SolidAmount", "SolidSaturationIndex", *_SYSTEM_TOTALS.values(),
@@ -157,23 +158,20 @@ class StatePointError(ValueError):
 
 
 def _si_value(name: str, value: Any) -> Any:
-    if isinstance(value, bool) or type(value).__name__ in ("bool", "bool_"):
-        raise StatePointError(f"{name}: expected a real number")
     if not hasattr(value, "m_as"):
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise StatePointError(f"{name}: expected a real number")
         return value
     unit = _UNITS[name.removesuffix("_guess")]
     target = unit or "dimensionless"
     raw = getattr(value, "magnitude", None)
     if isinstance(raw, bool) or not isinstance(raw, Real):
         raise StatePointError(f"{name}: expected a finite scalar in {target}")
-    if hasattr(value, "check") and not value.check(target):
-        err = import_module("pint").DimensionalityError(value.units, target)
-        raise StatePointError(f"{name}: expected {target}") from err
     try:
         magnitude = float(value.m_as(unit))
     except (TypeError, ValueError, OverflowError) as exc:
-        raise StatePointError(f"{name}: expected a finite scalar in {target}") from exc
-    if not isfinite(magnitude):
+        raise StatePointError(f"{name}: expected {target}") from exc
+    if (hasattr(value, "check") and not value.check(unit)) or not isfinite(magnitude):
         raise StatePointError(f"{name}: expected a finite scalar in {target}")
     return magnitude
 
@@ -295,17 +293,14 @@ class _Reads:
     def quantity(self, name: str) -> Any:
         """Read a property as a Pint quantity in its canonical SI unit."""
         base, _, derivative = name.lower().partition(".d")
-        unit = _QUANTITY_UNITS.get(base)
-        if unit is None:
+        if (unit := _QUANTITY_UNITS.get(base)) is None:
             raise StatePointError(f"{name}: no state-point quantity unit")
         try:
-            pint = import_module("pint")
+            qty = import_module("pint").get_application_registry().Quantity
         except ImportError as exc:
             raise StatePointError("Pint is required for quantity(); install pint to use this method") from exc
         value = self[name]
-        if derivative in ("temperature", "pressure"):
-            unit = f"({unit or '1'})/{_UNITS[derivative]}"
-        qty = pint.get_application_registry().Quantity
+        unit = f"({unit or '1'})/{_UNITS[derivative]}" if derivative in ("temperature", "pressure") else unit
         if isinstance(value, Sequence) and any(item is None for item in value):
             return tuple(None if item is None else qty(item, unit) for item in value)
         return None if value is None else qty(value, unit)
