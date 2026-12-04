@@ -137,7 +137,10 @@ def derivative(
         phase, component = indices + [0] * (2 - len(indices))
         if isinstance(phase, str) and not kind_name.startswith("Solid"):
             # Without a declaration, native admission refuses the state before using the phase ordinal.
-            phase = [spec.name for spec in declaration.phases].index(phase) if declaration is not None else 0
+            try:
+                phase = [spec.name for spec in declaration.phases].index(phase) if declaration is not None else 0
+            except ValueError as error:
+                raise ValueError(f"unknown phase {phase!r}") from error
         component = _index(model.component_ids, component) if isinstance(component, str) else component
         of = SolvedStateObservable(kind, cast(int, phase), component)
     if not isinstance(wrt, SolvedStateActionDirection):
