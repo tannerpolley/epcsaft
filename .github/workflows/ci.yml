@@ -60,7 +60,7 @@ jobs:
           fi
           echo 'engine=true' >> "$GITHUB_OUTPUT"
           # Release updates use engine/VERSION and published metadata. Build inputs still select the native gate.
-          build='(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^tools/(setup\.sh|build-(engine\.sh|ipopt\.sh|jobs))$'
+          build='(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^tools/(setup\.sh|native-source-cache\.sh|build-(engine\.sh|ipopt\.sh|ceres\.sh|mumps\.sh|jobs))$'
           select_paths() {
             if grep -Eq "$2" "$RUNNER_TEMP/changed"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"

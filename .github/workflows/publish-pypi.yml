@@ -16,6 +16,8 @@ permissions:
 jobs:
   build:
     outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.metadata.outputs.version }}
       commit: ${{ steps.metadata.outputs.commit }}
     runs-on: ubuntu-24.04
     steps:
@@ -59,6 +61,7 @@ jobs:
             echo "HEAD does not match release tag $TAG" >&2
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$tag_commit" >> "$GITHUB_OUTPUT"
           python3 tools/check-release-versions.py
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -117,7 +120,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/linux-engine
         with:
-          cache: release
+          cache: publish-pypi
       - name: Build wheel for the selected ABI
         env:
           PYTHON_VERSION: ${{ matrix.python }}
@@ -135,8 +138,31 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  publish:
+  corresponding-source:
     needs: [build, wheels]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: dist-wheel-*
+          merge-multiple: true
+          path: dist/
+      - name: Match wheel SBOMs to the release source set
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="epcsaft-$VERSION-source-set.tar.gz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+          python3 tools/check_wheel_sources.py "$archive" dist/*.whl
+
+  publish:
+    needs: corresponding-source
     runs-on: ubuntu-24.04
     environment:
       name: pypi

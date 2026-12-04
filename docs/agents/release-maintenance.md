@@ -31,15 +31,19 @@
    lapack for libblas3/liblapack3. On the build image use
    `dpkg-query -W -f='${source:Package}=${source:Version}\n' libgfortran5 liblapack3 libblas3`
    and `apt-get source --download-only <source-package>=<exact-version>`.
-   Include those files in the release source set before publishing.
+   Keep each .dsc beside its listed source files in the release source set.
    Use the candidate archive hash in the included recipe. Verify checksums
    inside the source set and create `SHA256SUMS` for the two release archives.
 5. After qualification is green, tag that exact commit `v<version>`. The tag
    also triggers qualification. Attach the tagged run’s linux-release-wheel
    artifact contents (wheel, checksum and release.json). Confirm release.json’s
    commit with `gh api "repos/tannerpolley/epcsaft/commits/refs/tags/$tag" --jq .sha`. Attach the qualified source archive, the
-   corresponding-source archive and `SHA256SUMS` to the GitHub release so the
-   published source archive matches the tested bytes.
+   corresponding-source archive and `SHA256SUMS` to the draft GitHub release
+   before publishing it or dispatching the PyPI workflow for that tag.
+   The PyPI upload waits for verification of every wheel’s auditwheel SBOM
+   against the attached source set. The gate matches the Debian package
+   versions to the gcc-14 and lapack descriptors and checks the size and
+   SHA-256 of each source file they list.
 6. Update `release_sha256` in the committed conda recipe to the published source
    archive's SHA-256 in a follow-up PR. Dispatch
    [conda-packages](../../.github/workflows/conda-packages.yml) on the ref that
