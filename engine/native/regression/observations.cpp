@@ -277,8 +277,9 @@ bool validate_declaration(const Observation& observation, const HelmholtzModel& 
     // A solid has no caloric record and stability trials refuse it; composition and density kinds read the fluid phases.
     const auto k = observation.kind;
     require(observation.final_problem.solids.empty() && (observation.problem.solids.empty() || k == ObservationKind::PhaseMoleFraction
-        || k == ObservationKind::PhaseAmountRatio || k == ObservationKind::PartialPressure || k == ObservationKind::PhaseDensity),
-        "solids only for phase mole fraction, amount ratio, partial pressure or phase density");
+        || k == ObservationKind::PhaseAmountRatio || k == ObservationKind::PartialPressure || k == ObservationKind::PhaseDensity
+        || k == ObservationKind::LogLinear),
+        "solids only for phase mole fraction, amount ratio, partial pressure or phase density and log-linear combinations thereof");
     require(observation.solvent.has_value() == (k == ObservationKind::PhaseSoluteActivity)
         && (!observation.negative_log10 || observation.solvent), "solute activity reference");
     require((k == ObservationKind::LogLinear) == !observation.log_terms.empty(), "log-linear terms");
