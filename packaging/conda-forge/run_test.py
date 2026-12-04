@@ -6,6 +6,7 @@ from pathlib import Path
 import epcsaft
 from epcsaft import capeopen
 from epcsaft import equilibrium as eq
+from epcsaft.examples.li_bicarbonate.model import case
 
 # Gross and Sadowski (2001), DOI 10.1021/ie0003887, Table 2.
 # Project-authored transcription; k_ij = 0 and neutral/nonassociating choices
@@ -198,3 +199,7 @@ for name in ("feos-gross-sadowski-2001", "feos-gross-sadowski-2002"):
     assert (packet / "parameters" / "parameters.json").is_file()
     assert (packet / "sources" / "record-accounting.csv").is_file()
     assert (packet / "provenance" / "source-origin.toml").is_file()
+
+# The packaged lithium bicarbonate example builds from its installed JSON inputs.
+bicarbonate_mix, bicarbonate_problem = case(298.15, 500000.0)
+assert isinstance(bicarbonate_mix, epcsaft.Mixture) and isinstance(bicarbonate_problem, eq.Problem)

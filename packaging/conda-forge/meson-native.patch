@@ -144,7 +144,7 @@
  endif
  
  contributions_checks = executable(
-@@ -453,18 +426,6 @@
+@@ -453,27 +426,6 @@
  )
  test('specification', specification_checks)
  
@@ -160,6 +160,15 @@
 -)
 -
 -
+-# Inputs for the experimental lithium bicarbonate flash in this development wheel.
+-install_data(
+-  'tests/cases/li-bicarbonate/model.py',
+-  'tests/cases/li-bicarbonate/parameters.json',
+-  'tests/cases/li-bicarbonate/reactions.json',
+-  'tests/cases/li-bicarbonate/README.md',
+-  install_dir: py.get_install_dir() / 'epcsaft' / 'examples' / 'li_bicarbonate',
+-)
+-
  if host_machine.system() == 'windows'
    fit_windows_checks = executable('fit_windows_checks', 'tests/native/fit_windows_checks.cpp',
      cpp_args: native_warnings, include_directories: native_inc, dependencies: cpp.find_library('advapi32'),
@@ -170,7 +179,7 @@
 +  description: 'Build the Engine, stage its native libraries, or build bindings against staged libraries')
 --- /dev/null
 +++ b/engine/bindings/meson.build
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,80 @@
 +nanobind_paths = run_command(
 +  py, '-c',
 +  '''
@@ -241,4 +250,13 @@
 +    'equilibrium/__pycache__',
 +  ],
 +  install_dir: py.get_install_dir(),
++)
++
++# Inputs for the experimental lithium bicarbonate flash in this development wheel.
++install_data(
++  meson.project_source_root() / 'tests/cases/li-bicarbonate/model.py',
++  meson.project_source_root() / 'tests/cases/li-bicarbonate/parameters.json',
++  meson.project_source_root() / 'tests/cases/li-bicarbonate/reactions.json',
++  meson.project_source_root() / 'tests/cases/li-bicarbonate/README.md',
++  install_dir: py.get_install_dir() / 'epcsaft' / 'examples' / 'li_bicarbonate',
 +)
