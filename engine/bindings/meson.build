@@ -20,48 +20,6 @@ for path in (nanobind.include_dir(), nanobind.source_dir(), Path(nanobind.__file
 nanobind_dep = declare_dependency(
   include_directories: include_directories(nanobind_paths[0], is_system: true),
 )
-nanobind_support = static_library(
-  'nanobind_support', nanobind_paths[1] / 'nb_combined.cpp',
-  dependencies: [nanobind_dep, py.dependency()],
-  include_directories: include_directories(nanobind_paths[2], is_system: true),
-  cpp_args: windows ? ['/EHsc'] : ['-fno-strict-aliasing', '-ffunction-sections', '-fdata-sections'],
-  override_options: ['b_lto=false'],
-  gnu_symbol_visibility: 'hidden',
-  install: false,
-)
-
-core_extension = py.extension_module(
-  '_core',
-  files('../native/bindings/module.cpp', '../native/bindings/eos_bindings.cpp',
-        '../native/bindings/diagnostics_bindings.cpp',
-        '../native/bindings/equilibrium_bindings.cpp',
-        '../native/bindings/regression_bindings.cpp'),
-  cpp_args: native_warnings,
-  # Keep binding -O1 for the measured framework comparison; native calculations stay at -O3.
-  override_options: ['optimization=1', 'b_lto=false'],
-  dependencies: [
-    nanobind_dep,
-    native_link_dep,
-    ipopt_headers_dep,
-    eigen_dep,
-    ceres_dep,
-    cppad_headers_dep,
-  ],
-  include_directories: native_inc,
-  install: true,
-  link_args: release_link_args,
-  link_with: nanobind_support,
-  build_rpath: native_rpath,
-  install_rpath: native_rpath,
-  subdir: 'epcsaft',
-)
-if linux
-  # An extension module links with unresolved Python symbols, so a binding call to a symbol without EPC_API fails only
-  # at import. Relinking its objects with every symbol resolved fails the build the way the Windows link does (#41).
-  shared_module('core_export_check', objects: core_extension.extract_all_objects(recursive: false),
-    link_with: nanobind_support, dependencies: [py.dependency(embed: true), native_link_dep, ipopt_headers_dep, ceres_dep],
-    link_args: ['-Wl,-z,defs'], install: false)
-endif
 
 # Python ships alone: the native tree lives outside src/, so there is nothing
 # to exclude but caches.

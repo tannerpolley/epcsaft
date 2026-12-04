@@ -97,132 +97,176 @@ if build_mode == 'python'
   cppad_headers_dep = declare_dependency(include_directories: include_directories(
     'conda-native', 'build/subprojects/CppAD-20250000.3/include', is_system: true,
   ))
-  subdir('bindings')
-  subdir_done()
-endif
-
-cppad_project = subproject('cppad')
-cppad_headers_dep = cppad_project.get_variable('cppad_headers_dep')
-cppad_temp_file = cppad_project.get_variable('cppad_temp_file')
-assert(
-  cppad_project.get_variable('cppad_configuration').get('cppad_tape_id_type') == 'size_t',
-  'Stale CppAD overlay: run meson subprojects packagefiles --apply --sourcedir engine cppad',
-)
-
-# tools/build-engine.sh supplies a shared HiGHS build with these options (#319).
-highs_dep = dependency('epcsaft-highs', method: 'pkg-config', required: false)
-highs_conf_file = []
-if not highs_dep.found()
-  highs_project = subproject(
-    'highs',
-    default_options: [
-      'default_library=static',
-      'do_install=false',
-      'fast_build=true',
-      'highsint64=false',
-      'use_zlib=disabled',
-      'with_pybind11=false',
-      'with_tests=false',
-    ],
-  )
-  highs_dep = highs_project.get_variable('highs_dep')
-  highs_conf_file = highs_project.get_variable('highs_conf_file')
-endif
-
-# The order is the layer order. Nothing here may include nanobind — that is
-# bindings/, and it is the only place. contributions/ is header-only: the terms
-# are templated so one source both evaluates a double and records a tape.
-superancillary_table = custom_target('pcsaft_superancillary',
-  input: 'data/superancillary/pcsaft.json',
-  output: 'pcsaft_superancillary_table.hpp',
-  command: [py, files('tools/pcsaft_superancillary_table.py'), '@INPUT@', '@OUTPUT@'],
-)
-properties_sources = files(
-  'native/properties/helmholtz_model.cpp',
-  'native/properties/density.cpp',
-  'native/properties/infinite_dilution_reference.cpp',
-  'native/properties/thermochemistry.cpp',
-)
-surface_sources = files('native/surface/parameter_builder.cpp')
-equilibrium_sources = files(
-  'native/equilibrium/stoichiometry.cpp',
-  'native/equilibrium/request_compile.cpp',
-  'native/equilibrium/row_evaluation.cpp',
-  'native/equilibrium/gibbs_minimizer.cpp',
-  'native/equilibrium/reaction_activities.cpp',
-  'native/equilibrium/one_component_two_density.cpp',
-  'native/equilibrium/phase_stability.cpp',
-  'native/equilibrium/phase_boundary.cpp',
-  'native/equilibrium/implicit_sensitivity.cpp',
-  'native/equilibrium/singular_value_decompositions.cpp',
-)
-regression_sources = files(
-  'native/regression/coordinates.cpp',
-  'native/regression/observations.cpp',
-  'native/regression/fit.cpp',
-  'native/regression/bootstrap.cpp',
-  'native/regression/minimax.cpp',
-)
-
-worker_platform_dep = []
-if windows
-  worker_platform_dep = [cpp.find_library('advapi32')]
-elif linux
-  worker_platform_dep = [cpp.find_library('dl')]
-endif
-
-native_sources = ['native/core/trace.cpp', properties_sources, superancillary_table, surface_sources,
-  equilibrium_sources, regression_sources, cppad_temp_file, highs_conf_file]
-native_deps = [threads_dep, ipopt_dep, eigen_dep, ceres_dep, highs_dep, cppad_headers_dep, worker_platform_dep]
-
-epcsaft_native = shared_library(
-  'epcsaft_native',
-  native_sources,
-  cpp_args: native_warnings + native_export_args + native_release_args,
-  dependencies: native_deps,
-  include_directories: native_inc,
-  link_args: ipopt_hide_args,
-  link_depends: ipopt_hide_depends,
-  install: build_mode == 'all',
-  install_dir: build_mode == 'all' ? py.get_install_dir() / 'epcsaft' : false,
-  build_rpath: native_rpath,
-  install_rpath: native_rpath,
-)
-
-private_sources = []
-if windows
-  private_sources = native_sources
-  private_options = {
-    'cpp_args': native_warnings + ['-DEPCSAFT_NATIVE_STATIC'],
-    'dependencies': native_deps,
-    'include_directories': native_inc,
-  }
 else
-  private_options = {'objects': epcsaft_native.extract_all_objects(recursive: true)}
-endif
-epcsaft_private = static_library(
-  'epcsaft_native', private_sources,
-  kwargs: private_options,
-  install: false,
-)
+  cppad_project = subproject('cppad')
+  cppad_headers_dep = cppad_project.get_variable('cppad_headers_dep')
+  cppad_temp_file = cppad_project.get_variable('cppad_temp_file')
+  assert(
+    cppad_project.get_variable('cppad_configuration').get('cppad_tape_id_type') == 'size_t',
+    'Stale CppAD overlay: run meson subprojects packagefiles --apply --sourcedir engine cppad',
+  )
 
-asl_export_options = windows ? {'vs_module_defs': files('asl.def')[0]} : {}
-asl_library = shared_library(
-  'epcsaft_asl',
-  'native/bindings/asl_adapter.cpp',
-  cpp_args: native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
-  dependencies: native_deps,
-  include_directories: native_inc,
-  link_args: release_link_args + asl_link_args,
-  kwargs: asl_export_options,
-  link_with: epcsaft_private,
-  install: build_mode == 'all',
-  install_dir: build_mode == 'all' ? py.get_install_dir() / 'epcsaft' : false,
-)
+  # tools/build-engine.sh supplies a shared HiGHS build with these options (#319).
+  highs_dep = dependency('epcsaft-highs', method: 'pkg-config', required: false)
+  highs_conf_file = []
+  if not highs_dep.found()
+    highs_project = subproject(
+      'highs',
+      default_options: [
+        'default_library=static',
+        'do_install=false',
+        'fast_build=true',
+        'highsint64=false',
+        'use_zlib=disabled',
+        'with_pybind11=false',
+        'with_tests=false',
+      ],
+    )
+    highs_dep = highs_project.get_variable('highs_dep')
+    highs_conf_file = highs_project.get_variable('highs_conf_file')
+  endif
 
-if build_mode == 'all'
+  # The order is the layer order. Nothing here may include nanobind — that is
+  # bindings/, and it is the only place. contributions/ is header-only: the terms
+  # are templated so one source both evaluates a double and records a tape.
+  superancillary_table = custom_target('pcsaft_superancillary',
+    input: 'data/superancillary/pcsaft.json',
+    output: 'pcsaft_superancillary_table.hpp',
+    command: [py, files('tools/pcsaft_superancillary_table.py'), '@INPUT@', '@OUTPUT@'],
+  )
+  properties_sources = files(
+    'native/properties/helmholtz_model.cpp',
+    'native/properties/density.cpp',
+    'native/properties/infinite_dilution_reference.cpp',
+    'native/properties/thermochemistry.cpp',
+  )
+  surface_sources = files('native/surface/parameter_builder.cpp')
+  equilibrium_sources = files(
+    'native/equilibrium/stoichiometry.cpp',
+    'native/equilibrium/request_compile.cpp',
+    'native/equilibrium/row_evaluation.cpp',
+    'native/equilibrium/gibbs_minimizer.cpp',
+    'native/equilibrium/reaction_activities.cpp',
+    'native/equilibrium/one_component_two_density.cpp',
+    'native/equilibrium/phase_stability.cpp',
+    'native/equilibrium/phase_boundary.cpp',
+    'native/equilibrium/implicit_sensitivity.cpp',
+    'native/equilibrium/singular_value_decompositions.cpp',
+  )
+  regression_sources = files(
+    'native/regression/coordinates.cpp',
+    'native/regression/observations.cpp',
+    'native/regression/fit.cpp',
+    'native/regression/bootstrap.cpp',
+    'native/regression/minimax.cpp',
+  )
+
+  worker_platform_dep = []
+  if windows
+    worker_platform_dep = [cpp.find_library('advapi32')]
+  elif linux
+    worker_platform_dep = [cpp.find_library('dl')]
+  endif
+
+  native_sources = ['native/core/trace.cpp', properties_sources, superancillary_table, surface_sources,
+    equilibrium_sources, regression_sources, cppad_temp_file, highs_conf_file]
+  native_deps = [threads_dep, ipopt_dep, eigen_dep, ceres_dep, highs_dep, cppad_headers_dep, worker_platform_dep]
+
+  epcsaft_native = shared_library(
+    'epcsaft_native',
+    native_sources,
+    cpp_args: native_warnings + native_export_args + native_release_args,
+    dependencies: native_deps,
+    include_directories: native_inc,
+    link_args: ipopt_hide_args,
+    link_depends: ipopt_hide_depends,
+    install: build_mode == 'all',
+    install_dir: build_mode == 'all' ? py.get_install_dir() / 'epcsaft' : false,
+    build_rpath: native_rpath,
+    install_rpath: native_rpath,
+  )
+
+  private_sources = []
+  if windows
+    private_sources = native_sources
+    private_options = {
+      'cpp_args': native_warnings + ['-DEPCSAFT_NATIVE_STATIC'],
+      'dependencies': native_deps,
+      'include_directories': native_inc,
+    }
+  else
+    private_options = {'objects': epcsaft_native.extract_all_objects(recursive: true)}
+  endif
+  epcsaft_private = static_library(
+    'epcsaft_native', private_sources,
+    kwargs: private_options,
+    install: false,
+  )
+
+  asl_export_options = windows ? {'vs_module_defs': files('asl.def')[0]} : {}
+  asl_library = shared_library(
+    'epcsaft_asl',
+    'native/bindings/asl_adapter.cpp',
+    cpp_args: native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
+    dependencies: native_deps,
+    include_directories: native_inc,
+    link_args: release_link_args + asl_link_args,
+    kwargs: asl_export_options,
+    link_with: epcsaft_private,
+    install: build_mode == 'all',
+    install_dir: build_mode == 'all' ? py.get_install_dir() / 'epcsaft' : false,
+  )
   native_link_dep = declare_dependency(link_with: epcsaft_native)
+endif
+
+if build_mode != 'native'
   subdir('bindings')
+  # Keep the extension beside the ASL library in editable builds.
+  nanobind_support = static_library(
+    'nanobind_support', nanobind_paths[1] / 'nb_combined.cpp',
+    dependencies: [nanobind_dep, py.dependency()],
+    include_directories: include_directories(nanobind_paths[2], is_system: true),
+    cpp_args: windows ? ['/EHsc'] : ['-fno-strict-aliasing', '-ffunction-sections', '-fdata-sections'],
+    override_options: ['b_lto=false'],
+    gnu_symbol_visibility: 'hidden',
+    install: false,
+  )
+  core_extension = py.extension_module(
+    '_core',
+    files('native/bindings/module.cpp', 'native/bindings/eos_bindings.cpp',
+          'native/bindings/diagnostics_bindings.cpp',
+          'native/bindings/equilibrium_bindings.cpp',
+          'native/bindings/regression_bindings.cpp'),
+    cpp_args: native_warnings,
+    # Keep binding -O1 for the measured framework comparison; native calculations stay at -O3.
+    override_options: ['optimization=1', 'b_lto=false'],
+    dependencies: [
+      nanobind_dep,
+      native_link_dep,
+      ipopt_headers_dep,
+      eigen_dep,
+      ceres_dep,
+      cppad_headers_dep,
+    ],
+    include_directories: native_inc,
+    install: true,
+    link_args: release_link_args,
+    link_with: nanobind_support,
+    build_rpath: native_rpath,
+    install_rpath: native_rpath,
+    subdir: 'epcsaft',
+  )
+  if linux
+    # An extension module links with unresolved Python symbols, so a binding call to a symbol without EPC_API fails only
+    # at import. Relinking its objects with every symbol resolved fails the build the way the Windows link does (#41).
+    shared_module('core_export_check', objects: core_extension.extract_all_objects(recursive: false),
+      link_with: nanobind_support, dependencies: [py.dependency(embed: true), native_link_dep, ipopt_headers_dep, ceres_dep],
+      link_args: ['-Wl,-z,defs'], install: false)
+  endif
+endif
+
+if build_mode == 'python'
+  subdir_done()
 endif
 
 contributions_checks = executable(
