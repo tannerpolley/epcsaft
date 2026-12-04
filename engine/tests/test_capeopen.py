@@ -1,6 +1,7 @@
-"""CAPE-OPEN material, compound and single-phase property semantics for issue #362."""
+"""CAPE-OPEN material, compound, property and equilibrium semantics for issue #362."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,7 +10,7 @@ import pytest
 
 from epcsaft import (
     GAS_CONSTANT_J_PER_MOL_K, Mixture, Parameters, PressureActionDirection, PropertyObservable, Pure, StatePoint,
-    _core, capeopen, find_packets,
+    _core, capeopen, equilibrium as eq, find_packets,
 )
 from epcsaft.capeopen import CapePhaseStatus as Status
 from epcsaft.equilibrium import Phase
@@ -500,3 +501,384 @@ def test_single_phase_missing_material_phase_and_unknown_branch_derivative(
     benzene_pkg.SetMaterial(material)
     with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcSinglePhaseProp:.*pressure chart"):
         benzene_pkg.CalcSinglePhaseProp(["volume.Dpressure"], "Liquid")
+
+
+_TEMPERATURE = ("temperature", None, "Overall")
+_PRESSURE = ("pressure", None, "Overall")
+_QUALITY = ("phaseFraction", "Mole", "Vapor")
+_LV = ("Liquid", "Vapor")
+
+
+def flash_material(
+    package: capeopen.PropertyPackage, labels: tuple[str, ...] = _LV, fraction: tuple[float, ...] = (0.5, 0.5),
+) -> capeopen.MaterialObject:
+    material = capeopen.MaterialObject(package)
+    material.SetPresentPhases(labels, (Status.Cape_Estimates,) * len(labels))
+    material.SetOverallProp("fraction", "Mole", fraction)
+    package.SetMaterial(material)
+    return material
+
+
+def assert_flash(material: capeopen.MaterialObject, point: StatePoint, labels: tuple[str, ...]) -> None:
+    assert point.success, point.result.message if point.result is not None else "no solved phase"
+    assert material.GetPresentPhases() == (labels, (Status.Cape_AtEquilibrium,) * len(labels))
+    assert material.GetOverallProp("temperature", None) == (point.temperature,)
+    assert material.GetOverallProp("pressure", None) == (point.pressure,)
+    for label, native in zip(labels, point.phaseLabels, strict=True):
+        view = point.phase(native)
+        for name, basis, expected in (
+            ("temperature", None, (view.temperature,)), ("pressure", None, (view.pressure,)),
+            ("fraction", "Mole", view.fraction), ("phaseFraction", "Mole", (view.phaseFraction,)),
+        ):
+            assert material.GetSinglePhaseProp(name, label, basis) == expected
+
+
+@pytest.mark.parametrize(("pressure", "labels"), ((692155.28, _LV), (3e6, ("Liquid",)), (1e5, ("Vapor",))))
+def test_tp_flash(package: capeopen.PropertyPackage, pressure: float, labels: tuple[str, ...], evidence: Any) -> None:
+    material = flash_material(package)
+    material.SetOverallProp("temperature", None, (450.0,))
+    material.SetOverallProp("pressure", None, (pressure,))
+    package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "unspecified")
+    point = StatePoint(package._model, fraction=(0.5, 0.5), temperature=450.0, pressure=pressure,
+                       phase=eq.Discover(trials=tuple(package._phases.values())))
+    assert_flash(material, point, labels)
+    assert material.GetOverallProp("fraction", "Mole") == (0.5, 0.5)
+    shares = tuple(material.GetSinglePhaseProp("phaseFraction", label, "Mole")[0] for label in labels)
+    evidence.observe(f"capeopen/TP/{pressure:g}", labels=labels, phase_fractions=shares)
+    if labels == _LV:
+        toluene = material.GetSinglePhaseProp("fraction", "Vapor", "Mole")[1]
+        evidence.observe("capeopen/TP/vapor-toluene", value=toluene)
+        assert shares == pytest.approx((0.6, 0.4), abs=5e-7)
+        assert format(toluene, ".6f") == "0.413937"
+
+
+@pytest.mark.parametrize("labels", (_LV, ("Vapor",)))
+def test_flash_refuses_restricted_support(
+    package: capeopen.PropertyPackage, labels: tuple[str, ...], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restricted = capeopen.PropertyPackage(package._model, phases=[
+        Phase("Liquid", kind="liquid"), Phase("Vapor", kind="vapor", support=["benzene"]),
+    ])
+    material = flash_material(restricted, labels)
+    material.SetOverallProp("temperature", None, (450.0,))
+    material.SetOverallProp("pressure", None, (692155.28,))
+    before = material._values.copy(), material.GetPresentPhases()
+
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("restricted support reached StatePoint")
+
+    monkeypatch.setattr(capeopen, "StatePoint", unexpected)
+    assert restricted.CheckEquilibriumSpec(_TEMPERATURE, _PRESSURE, "Unspecified") is False
+    with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcEquilibrium: explicit phase support"):
+        restricted.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    assert (material._values, material.GetPresentPhases()) == before
+
+
+def test_reflash_removes_phase_and_client_edit_resets_status(package: capeopen.PropertyPackage) -> None:
+    material = flash_material(package)
+    material.SetOverallProp("temperature", None, (450.0,))
+    material.SetOverallProp("pressure", None, (692155.28,))
+    package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    material.SetOverallProp("pressure", None, (3e6,))
+    assert material.GetPresentPhases() == (_LV, (Status.Cape_AtEquilibrium,) * 2)
+    package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    point = StatePoint(package._model, fraction=(0.5, 0.5), temperature=450.0, pressure=3e6,
+                       phase=eq.Discover(trials=tuple(package._phases.values())))
+    assert_flash(material, point, ("Liquid",))
+    with pytest.raises(capeopen.ECapeFailedInitialisation, match="^GetSinglePhaseProp:"):
+        material.GetSinglePhaseProp("phaseFraction", "Vapor", "Mole")
+    material.SetSinglePhaseProp("temperature", "Liquid", None, (451.0,))
+    assert material.GetPresentPhases() == (("Liquid",), (Status.Cape_UnknownPhaseStatus,))
+
+
+def test_discovery_uses_identified_state_and_present_label_order(package: capeopen.PropertyPackage) -> None:
+    trials = (Phase("Gas", kind="vapor"), Phase("Overhead", kind="vapor"))
+    gas_labels = capeopen.PropertyPackage(package._model, phases=trials)
+    material = flash_material(gas_labels, ("Overhead", "Gas"))
+    material.SetOverallProp("temperature", None, (600.0,))
+    material.SetOverallProp("pressure", None, (6e6,))
+    point = StatePoint(package._model, fraction=(0.5, 0.5), temperature=600.0, pressure=6e6,
+                       phase=eq.Discover(trials=trials[::-1]))
+    assert point.stateOfAggregation == ("Unknown",)
+    gas_labels.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    assert_flash(material, point, ("Overhead",))
+
+    material.SetPresentPhases(("Overhead", "Gas"), (Status.Cape_Estimates,) * 2)
+    material.SetOverallProp("temperature", None, (450.0,))
+    material.SetOverallProp("pressure", None, (3e6,))
+    point = StatePoint(package._model, fraction=(0.5, 0.5), temperature=450.0, pressure=3e6,
+                       phase=eq.Discover(trials=trials[::-1]))
+    assert point.success and point.stateOfAggregation == ("Liquid",)
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeSolvingError, match=rf"^CalcEquilibrium: .*{point.phaseLabels[0]} \(Liquid\)"):
+        gas_labels.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    assert (material._values, material.GetPresentPhases()) == before
+
+
+@pytest.mark.parametrize(("quality", "pressure", "temperature", "shares"), (
+    (0.0, "719300.24", "365.1928", (1.0, 0.0)), (1.0, "653144.11", "371.4233", (0.0, 1.0)),
+))
+def test_flash_quality_endpoints(
+    package: capeopen.PropertyPackage, quality: float, pressure: str, temperature: str,
+    shares: tuple[float, float], evidence: Any,
+) -> None:
+    feed = eq.MoleFractions({"benzene": 0.5, "toluene": 0.5})
+    bubble_or_dew = (
+        eq.bubble_point(liquid=Phase("L", kind="liquid"), T=450.0, feed=feed) if quality == 0.0 else
+        eq.dew_point(vapor=Phase("V", kind="vapor"), T=450.0, feed=feed)
+    )
+    for fixed, value, free, inputs, problem, printed, precision in (
+        (_TEMPERATURE, 450.0, "pressure", {"temperature": 450.0}, bubble_or_dew, pressure, ".2f"),
+        (_PRESSURE, 1e5, "temperature", {"pressure": 1e5, "temperature_guess": 370.0},
+         replace(bubble_or_dew, T=eq.Free(370.0), P=1e5), temperature, ".4f"),
+    ):
+        material = flash_material(package)
+        material.SetOverallProp(fixed[0], None, (value,))
+        if free == "temperature":
+            material.SetOverallProp(free, None, (370.0,))
+        material.SetSinglePhaseProp("phaseFraction", "Vapor", "Mole", (quality,))
+        spec = ("PHASEFRACTION", None, "vapor")
+        assert package.CheckEquilibriumSpec(fixed, spec, "Unspecified")
+        package.CalcEquilibrium(fixed, spec, "Unspecified")
+        spec_values: dict[str, Any] = inputs
+        point = StatePoint(package._model, fraction=(0.5, 0.5), phaseFraction=quality, **spec_values)
+        native = eq.solve_equilibrium(package._model, problem)
+        assert_flash(material, point, _LV)
+        actual, = material.GetOverallProp(free, None)
+        evidence.observe(f"capeopen/{fixed[0]}-Q{quality:g}/{free}", value=actual, phase_fractions=shares)
+        assert native.success, native.message
+        assert actual == getattr(native, free)
+        assert format(actual, precision) == printed
+        assert tuple(native.phase_fractions) == shares
+        for i, label in enumerate(_LV):
+            assert material.GetSinglePhaseProp("phaseFraction", label, "Mole") == (shares[i],)
+            assert material.GetSinglePhaseProp("fraction", label, "Mole") == tuple(native.phase_mole_fractions(i))
+
+
+def test_flash_caloric_and_volume_closure(benzene: Pure, package: capeopen.PropertyPackage, evidence: Any) -> None:
+    liquid = Phase("Liquid", kind="liquid")
+    pure = capeopen.PropertyPackage(benzene, phases=[liquid])
+    material = flash_material(pure, ("Liquid",), (1.0,))
+    material.SetOverallProp("pressure", None, (3e6,))
+    material.SetOverallProp("temperature", None, (440.0,))
+    material.SetOverallProp("enthalpy", "Mole", (72349.70,))
+    enthalpy = ("enthalpy", None, "Overall", "")
+    pure.CalcEquilibrium(enthalpy, _PRESSURE, "Unspecified")
+    ph = StatePoint(benzene, fraction=(1.0,), phase=liquid, pressure=3e6, enthalpy=72349.70, temperature_guess=440.0)
+    assert_flash(material, ph, ("Liquid",))
+    evidence.observe("capeopen/PH", temperature=ph.temperature)
+    assert format(ph.temperature, ".2f") == "450.00"
+    material.SetOverallProp("enthalpy", "Mass", (72349.70,))
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeFailedInitialisation, match="^CalcEquilibrium: .*enthalpy unavailable"):
+        pure.CalcEquilibrium(enthalpy, _PRESSURE, "Unspecified")
+    assert (material._values, material.GetPresentPhases()) == before
+
+    tp = StatePoint(benzene, fraction=(1.0,), phase=liquid, temperature=450.0, pressure=3e6)
+    material.SetOverallProp("temperature", None, (440.0,))
+    material.SetOverallProp("entropy", "Mole", (tp.entropy,))
+    pure.CalcEquilibrium(_PRESSURE, ("entropy", "Mole", "Overall"), "Unspecified")
+    ps = StatePoint(benzene, fraction=(1.0,), phase=liquid, pressure=3e6, entropy=tp.entropy, temperature_guess=440.0)
+    assert_flash(material, ps, ("Liquid",))
+    evidence.observe("capeopen/PS", temperature=ps.temperature)
+    assert ps.temperature == pytest.approx(450.0, rel=1e-12)
+
+    material.SetOverallProp("temperature", None, (440.0,))
+    material.SetOverallProp("pressure", None, (2e6,))
+    material.SetOverallProp("internalEnergy", "Mole", (ps.internalEnergy,))
+    material.SetOverallProp("volume", "Mole", (ps.volume,))
+    pure.CalcEquilibrium(("internalEnergy", None, "Overall"), ("volume", "Mole", "Overall"), "Unspecified")
+    uv = StatePoint(benzene, fraction=(1.0,), phase=liquid, internalEnergy=ps.internalEnergy, volume=ps.volume,
+                    temperature_guess=440.0, pressure_guess=2e6)
+    assert_flash(material, uv, ("Liquid",))
+    evidence.observe("capeopen/UV", temperature=uv.temperature, pressure=uv.pressure)
+    assert uv.temperature == pytest.approx(450.0, rel=1e-12)
+    assert uv.pressure == pytest.approx(3e6, rel=1e-12)
+
+    material = flash_material(package)
+    split = StatePoint(package._model, fraction=(0.5, 0.5), temperature=450.0, phaseFraction=0.4)
+    material.SetOverallProp("temperature", None, (450.0,))
+    material.SetOverallProp("pressure", None, (split.pressure,))
+    material.SetOverallProp("volume", "Mole", (split.volume,))
+    package.CalcEquilibrium(_TEMPERATURE, ("volume", None, "Overall"), "Unspecified")
+    tv = StatePoint(package._model, fraction=(0.5, 0.5), phase=tuple(package._phases.values()),
+                    temperature=450.0, volume=split.volume, pressure_guess=split.pressure)
+    assert_flash(material, tv, _LV)
+    evidence.observe("capeopen/TV", pressure=tv.pressure, phase_fractions=tv.phaseFraction, reference=split.pressure)
+    assert tv.pressure == pytest.approx(split.pressure, rel=1e-12)
+    assert tv.phaseFraction == pytest.approx(split.phaseFraction, rel=1e-12)
+
+
+def test_ph_flash_refusal_outside_declared_coexistence(benzene: Pure) -> None:
+    phases = (Phase("Liquid", kind="liquid"), Phase("Vapor", kind="vapor"))
+    package = capeopen.PropertyPackage(benzene, phases=phases)
+    material = flash_material(package, fraction=(1.0,))
+    material.SetOverallProp("pressure", None, (1e5,))
+    material.SetOverallProp("temperature", None, (353.08,))
+    material.SetOverallProp("enthalpy", "Mole", (55000.0,))
+    spec = ("enthalpy", "Mole", "Overall")
+    assert package.CheckEquilibriumSpec(_PRESSURE, spec, "Unspecified")
+    reason = "caloric target outside declared coexistence interval"
+    with pytest.raises(ValueError, match=reason):
+        StatePoint(benzene, fraction=(1.0,), phase=phases, pressure=1e5, enthalpy=55000.0, temperature_guess=353.08)
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeSolvingError, match=f"^CalcEquilibrium: {reason}") as exc:
+        package.CalcEquilibrium(_PRESSURE, spec, "Unspecified")
+    assert isinstance(exc.value.__cause__, ValueError)
+    assert (material._values, material.GetPresentPhases()) == before
+
+
+@pytest.mark.parametrize(("first", "second", "solution"), (
+    (("temperature", None), _PRESSURE, "Unspecified"), ((None, None, "Overall"), _PRESSURE, "Unspecified"),
+    (_TEMPERATURE, _PRESSURE, "Fast"), (_TEMPERATURE, _PRESSURE, None), ("TPQ", _PRESSURE, "Unspecified"),
+    ((1, None, "Overall"), _PRESSURE, "Unspecified"), (("", None, "Overall"), _PRESSURE, "Unspecified"),
+    (_TEMPERATURE, (*_PRESSURE, ("benzene",)), "Unspecified"),
+))
+def test_flash_spec_syntax(package: capeopen.PropertyPackage, first: Any, second: Any, solution: Any) -> None:
+    for method in (package.CheckEquilibriumSpec, package.CalcEquilibrium):
+        with pytest.raises(capeopen.ECapeBadInvOrder, match=f"^{method.__name__}:"):
+            method(first, second, solution)
+    flash_material(package)
+    for method in (package.CheckEquilibriumSpec, package.CalcEquilibrium):
+        with pytest.raises(capeopen.ECapeInvalidArgument, match=f"^{method.__name__}:"):
+            method(first, second, solution)
+
+
+@pytest.mark.parametrize(("first", "second", "solution", "category", "reason"), (
+    (("notAProperty", None, "Overall"), _PRESSURE, "Unspecified", capeopen.ECapeInvalidArgument, "identifier"),
+    (_TEMPERATURE, ("enthalpy", None, "Overall"), "Unspecified", capeopen.ECapeLimitedImpl, "caloric targets"),
+    (_TEMPERATURE, _PRESSURE, "Retrograde", capeopen.ECapeLimitedImpl, "Retrograde"),
+    (_TEMPERATURE, _PRESSURE, "normal", capeopen.ECapeLimitedImpl, "normal"),
+    (_TEMPERATURE, ("phaseFraction", "Mass", "Vapor"), "Unspecified", capeopen.ECapeLimitedImpl, "Mole"),
+    (_TEMPERATURE, (*_PRESSURE, "benzene"), "Unspecified", capeopen.ECapeLimitedImpl, "compound"),
+    (_TEMPERATURE, ("phaseFraction", "Mole", "Liquid"), "Unspecified", capeopen.ECapeLimitedImpl, "Vapor label"),
+    ((_TEMPERATURE[0], None, "L9"), _PRESSURE, "Unspecified", capeopen.ECapeLimitedImpl, "Overall"),
+    (_TEMPERATURE, ("density", None, "Overall"), "Unspecified", capeopen.ECapeLimitedImpl, "homogeneous density"),
+))
+def test_flash_spec_capability(
+    package: capeopen.PropertyPackage, first: Any, second: Any, solution: str, category: type[Exception], reason: str,
+) -> None:
+    flash_material(package)
+    assert package.CheckEquilibriumSpec(first, second, solution) is False
+    with pytest.raises(category, match=f"^CalcEquilibrium: .*{reason}"):
+        package.CalcEquilibrium(first, second, solution)
+
+
+def test_flash_initialisation_and_native_cause(package: capeopen.PropertyPackage, monkeypatch: pytest.MonkeyPatch) -> None:
+    material = capeopen.MaterialObject(package)
+    package.SetMaterial(material)
+    for labels in (None, ("L9",)):
+        with monkeypatch.context() as patch:
+            if labels is not None:
+                patch.setattr(material, "GetPresentPhases", lambda: (labels, (Status.Cape_Estimates,)))
+            assert package.CheckEquilibriumSpec(_TEMPERATURE, _PRESSURE, "Unspecified") is False
+            with pytest.raises(capeopen.ECapeFailedInitialisation, match="^CalcEquilibrium:"):
+                package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    material.SetPresentPhases(("Liquid",), (Status.Cape_Estimates,))
+    assert package.CheckEquilibriumSpec(_TEMPERATURE, _PRESSURE, "Unspecified") is True
+    with pytest.raises(capeopen.ECapeFailedInitialisation, match="^CalcEquilibrium: .*fraction"):
+        package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    material.SetOverallProp("fraction", "Mole", (0.4, 0.4))
+    material.SetOverallProp("temperature", None, (450.0,))
+    material.SetOverallProp("pressure", None, (3e6,))
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeFailedInitialisation, match="^CalcEquilibrium: mole fractions must sum to one") as exc:
+        package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    assert isinstance(exc.value.__cause__, _core.ParameterError)
+    assert (material._values, material.GetPresentPhases()) == before
+
+
+def test_flash_density_branch_mismatch() -> None:
+    model = Pure(Parameters.from_packets(PACKETS, [("feos-gross-sadowski-2001/1", ["ethane"])]))
+    liquid = Phase("Liquid", kind="liquid")
+    package = capeopen.PropertyPackage(model, phases=[liquid])
+    material = flash_material(package, ("Liquid",), (1.0,))
+    material.SetOverallProp("temperature", None, (300.0,))
+    material.SetOverallProp("pressure", None, (100.0,))
+    native = StatePoint(model, fraction=(1.0,), phase=liquid, temperature=300.0, pressure=100.0)
+    assert native.state.density_branch_mismatch and format(native.density, ".6f") == "0.040091"
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="^CalcEquilibrium: density_branch_mismatch"):
+        package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    assert (material._values, material.GetPresentPhases()) == before
+
+
+def test_equilibrium_on_foreign_material(package: capeopen.PropertyPackage) -> None:
+    material = flash_material(package)
+    material.SetOverallProp("temperature", None, (450.0,))
+    material.SetSinglePhaseProp("phaseFraction", "Vapor", "Mole", (0.4,))
+    writes: list[tuple[Any, ...]] = []
+    read_count = 0
+    setter_failure = capeopen.ECapeOutOfBounds("foreign setter declined")
+
+    class ForeignMaterial:
+        reject = False
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(material, name)
+
+        def GetOverallProp(self, prop: str, basis: str | None) -> tuple[float, ...]:
+            nonlocal read_count
+            read_count += 1
+            return material.GetOverallProp(prop, basis)
+
+        def GetSinglePhaseProp(self, prop: str, label: str, basis: str | None) -> tuple[float, ...]:
+            nonlocal read_count
+            read_count += 1
+            return material.GetSinglePhaseProp(prop, label, basis)
+
+        def SetSinglePhaseProp(self, prop: str, label: str, basis: str | None, values: tuple[float, ...]) -> None:
+            if self.reject:
+                raise setter_failure
+            writes.append((prop, label, basis, values))
+            material.SetSinglePhaseProp(prop, label, basis, values)
+
+        def SetOverallProp(self, prop: str, basis: str | None, values: tuple[float, ...]) -> None:
+            writes.append((prop, "Overall", basis, values))
+            material.SetOverallProp(prop, basis, values)
+
+        def SetPresentPhases(self, labels: tuple[str, ...], statuses: tuple[Status, ...]) -> None:
+            assert labels == _LV and statuses == (Status.Cape_AtEquilibrium,) * len(labels)
+            writes.append((labels, statuses))
+            material.SetPresentPhases(labels, statuses)
+
+    foreign = ForeignMaterial()
+    package.SetMaterial(foreign)
+    assert package.CheckEquilibriumSpec(_TEMPERATURE, _QUALITY, "Unspecified") is True
+    assert read_count == 0 and writes == []
+    package.CalcEquilibrium(_TEMPERATURE, _QUALITY, "Unspecified")
+    point = StatePoint(package._model, fraction=(0.5, 0.5), temperature=450.0, phaseFraction=0.4)
+    assert_flash(material, point, _LV)
+    expected: list[tuple[Any, ...]] = []
+    for label, native in zip(_LV, point.phaseLabels, strict=True):
+        view = point.phase(native)
+        expected.extend((
+            ("temperature", label, None, (view.temperature,)), ("pressure", label, None, (view.pressure,)),
+            ("fraction", label, "Mole", view.fraction), ("phaseFraction", label, "Mole", (view.phaseFraction,)),
+        ))
+    assert writes == [*expected, ("pressure", "Overall", None, (point.pressure,)), (_LV, (Status.Cape_AtEquilibrium,) * 2)]
+
+    foreign.reject = True
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeOutOfBounds, match="^CalcEquilibrium: foreign setter declined") as exc:
+        package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    assert exc.value.__cause__ is setter_failure
+    assert (material._values, material.GetPresentPhases()) == before
+
+
+def test_equilibrium_known_unsupported_identifiers(package: capeopen.PropertyPackage) -> None:
+    material = flash_material(package)
+    package.SetMaterial(material)
+    for ident, reason in (
+        ("flow", "no native state-point property route"),
+        ("totalFlow", "no native state-point property route"),
+        ("pH", "no native state-point property route"),
+        ("pOH", "no native state-point property route"),
+        ("dissociationConstant", "no native state-point property route"),
+        ("massDensity", "only the Mole basis is supported"),
+        ("specificEnthalpy", "only the Mole basis is supported"),
+    ):
+        spec = (ident, None, "Overall")
+        assert package.CheckEquilibriumSpec(spec, _PRESSURE, "Unspecified") is False
+        with pytest.raises(capeopen.ECapeLimitedImpl, match=f"^CalcEquilibrium:.*{reason}"):
+            package.CalcEquilibrium(spec, _PRESSURE, "Unspecified")

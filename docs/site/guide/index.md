@@ -8,6 +8,7 @@ Guides by calculation capability.
 parameters-and-models
 states-and-properties
 state-point
+cape-open
 declared-equilibrium
 reacting-equilibrium
 stability-and-discovery
