@@ -483,3 +483,20 @@ def test_single_phase_property_on_a_foreign_material(package: capeopen.PropertyP
         package.CalcSinglePhaseProp(["density", "compressibility"], "Liquid")
     assert error.value.__cause__ is failure
     assert calls == [first_write]
+
+
+def test_single_phase_missing_material_phase_and_unknown_branch_derivative(
+    package: capeopen.PropertyPackage, benzene: Pure,
+) -> None:
+    vapor_only_pkg = capeopen.PropertyPackage(package._model, phases=[Phase("Vapor", kind="vapor")])
+    vapor_only = capeopen.MaterialObject(vapor_only_pkg)
+    vapor_only.SetPresentPhases(("Vapor",), (Status.Cape_UnknownPhaseStatus,))
+    package.SetMaterial(vapor_only)
+    with pytest.raises(capeopen.ECapeFailedInitialisation, match="^CalcSinglePhaseProp:"):
+        package.CalcSinglePhaseProp(["density"], "Liquid")
+
+    benzene_pkg = capeopen.PropertyPackage(benzene, phases=[Phase("Liquid", kind="liquid")])
+    material = liquid_material(benzene_pkg, 600.0, 3e6, (1.0,))
+    benzene_pkg.SetMaterial(material)
+    with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcSinglePhaseProp:.*pressure chart"):
+        benzene_pkg.CalcSinglePhaseProp(["volume.Dpressure"], "Liquid")

@@ -471,10 +471,7 @@ class PropertyPackage:
                 )
             values = []
             for name in properties:
-                try:
-                    value = view[name]
-                except StatePointError as error:
-                    raise ECapeThrmPropertyNotAvailable(f"{method}: {error}") from error
+                value = view[name]
                 vector = tuple(value) if isinstance(value, (list, tuple)) else (value,)
                 if any(item is None or not isfinite(item) for item in vector):
                     action = view.property_results.get(name)
@@ -515,7 +512,7 @@ class PropertyPackage:
             raise ECapeLimitedImpl(f"{method}: {prop}: {reason}")
         try:
             inputs = material.GetTPFraction(phase.name)
-        except (ECapeFailedInitialisation, ECapeThrmPropertyNotAvailable) as error:
+        except (ECapeFailedInitialisation, ECapeInvalidArgument, ECapeThrmPropertyNotAvailable) as error:
             raise ECapeFailedInitialisation(f"{method}: {error}") from error
         if inputs is None or any(item is None for item in inputs):
             raise ECapeFailedInitialisation(f"{method}: the phase requires temperature, pressure and composition")
