@@ -1,5 +1,8 @@
 """Issue 320 numerical verification of named first derivatives on a solved equilibrium."""
 
+from enum import Enum
+from typing import Any
+
 import pytest
 
 from epcsaft import Mixture, Parameters, Pure, ThermochemistryPacket, _core, equilibrium as eq, regression
@@ -93,8 +96,9 @@ def test_methane_ethane_flash_and_discovery_derivatives() -> None:
     (Kind.SolidSaturationIndex, 17),
 ])
 def test_legacy_solved_state_observable_values(kind: eq.SolvedStateObservableKind, stored_value: int) -> None:
-    assert kind.value == stored_value
-    assert Observable(Kind(stored_value)).kind == kind
+    kind_enum: Any = Kind
+    assert isinstance(kind, Enum) and kind.value == stored_value
+    assert Observable(kind_enum(stored_value)).kind == kind
 
 
 def test_phase_identification_and_system_properties() -> None:
