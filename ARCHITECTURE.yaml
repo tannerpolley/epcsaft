@@ -11,7 +11,7 @@ version: 17
 # Hard ceilings in executable formatter-normalized runtime lines. docs/scientific/code-budgets.md owns
 # the counting and the band rule.
 # JSON flow mapping is valid YAML and lets the counter use only the stdlib.
-code_budgets: {"core": 1814, "contributions": 2014, "properties": 8771, "equilibrium": 20122, "regression": 6949, "surface": 982, "bindings": 3239, "python": 4669, "total": 48560}
+code_budgets: {"core": 1814, "contributions": 2014, "properties": 8771, "equilibrium": 20122, "regression": 6949, "surface": 982, "bindings": 3239, "python": 4719, "total": 48560}
 
 # Project map: every project file resolves to one owner and one artifact role by
 # the longest matching path prefix. Owners are components or Engine layers.

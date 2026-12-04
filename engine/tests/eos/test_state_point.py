@@ -380,6 +380,7 @@ def test_failed_result_and_declaration_refusal(aromatics: Mixture) -> None:
     saved_density = point.density
     with pytest.raises(ParameterError, match="infeasible_inventory"):
         point.update(temperature=450.0, pressure=3e6, phase=eq.Phase("sample", kind="liquid", support=["benzene"]))
+    assert point.success and point.result is None and point.density == saved_density
     # Clearing _compiled and property_results on transitions prevents stale-handle reuse.
     point.update(temperature=450.0, pressure=692155.28)
     assert point.success and point.SystemEnthalpy is not None and "SystemEnthalpy" in point.property_results
