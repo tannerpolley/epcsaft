@@ -12,7 +12,14 @@
 struct QualificationClock {
     QualificationClock() {
 #ifdef _WIN32
-        static const bool identified = [] { wchar_t path[32768]; auto module=GetModuleHandleW(L"epcsaft_native.dll"); if(!module || !GetModuleFileNameW(module,path,32768)) throw std::runtime_error("native DLL identity unavailable"); if(std::getenv("EPCSAFT_QUALIFICATION_IDENTITY")) std::wcerr << L"native DLL: " << path << L"\n"; return true; }();
+        // The private Engine is statically linked into each qualification executable.
+        static const bool identified = [] {
+            wchar_t path[32768];
+            auto length = GetModuleFileNameW(nullptr, path, 32768);
+            if (!length || length == 32768) throw std::runtime_error("qualification executable identity unavailable");
+            if (std::getenv("EPCSAFT_QUALIFICATION_IDENTITY")) std::wcerr << L"native executable: " << path << L"\n";
+            return true;
+        }();
         (void)identified;
 #endif
     }

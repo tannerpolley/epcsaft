@@ -18,16 +18,10 @@ if sys.argv[1] == '--compile':
 jobs = sys.argv[1]
 for name in ['inputs.txt','near-inputs.txt','compare-endpoints.py']:
  shutil.copy2(Path('packaging/conda-forge/qualification')/name,r/name)
-shutil.copytree('engine/tests',r/'tests',ignore=shutil.ignore_patterns('__pycache__'))
-shutil.copytree('engine/native/bindings',r/'native/bindings')
 shutil.copy2('packaging/conda-forge/run_test.py',r/'conda-test.py')
 
 for name in ['python-callers.py','platform_names.py']:
  shutil.copy2(Path('packaging/conda-forge/qualification')/name,r/name)
-
-p=r/'tests/regression/test_worker_processes.py'
-s=p.read_text().replace('    assert a == b', '    print("serial", json.dumps(a), "parallel", json.dumps(b), flush=True)\n    assert a == b')
-p.write_text(s)
 
 shutil.copy2('packaging/conda-forge/qualification/asl-load.py',r/'asl-load.py')
 
@@ -53,6 +47,10 @@ source = r/'comparison-source'
 source.mkdir()
 for directory in ['tools','data','engine']:
  shutil.copytree(directory,source/directory,ignore=shutil.ignore_patterns('results','__pycache__','build','build-bindings','conda-native','qualification-939','*.png','*.pdf','*.svg','*.ipynb'))
+p=source/'engine/tests/regression/test_worker_processes.py'
+s=p.read_text().replace('    assert a == b', '    print("serial", json.dumps(a), "parallel", json.dumps(b), flush=True)\n    assert a == b')
+p.write_text(s)
+
 import runpy
 for name in runpy.run_path('tools/check-equilibrium-corpora')['RETAINED_INPUTS']:
  target=source/name

@@ -35,9 +35,10 @@ if 'dependency' not in EXCLUDED:run('dependency',[sys.executable,r/'dependency-t
 run('conda',[sys.executable,r/'conda-test.py'])
 run('native-caller',[r/('surface_example'+EXE)])
 if 'fit-processes' not in EXCLUDED:run('fit-processes',[r/('fit_windows_checks'+EXE)])
-run('workers',[sys.executable,'-m','pytest','-s','-vv','tests/regression/test_worker_processes.py'])
+source=r/'comparison-source'
+run('workers',[sys.executable,'-m','pytest','-s','-vv','tests/regression/test_worker_processes.py'],cwd=source/'engine')
 run('e2-solve',[r/('equilibrium_private_checks'+EXE),'E2-6'])
-run('source-reference',[sys.executable,'-m','pytest','-s','-vv','tests/equilibrium/test_neutral_reference.py::test_source_reference_numerical_error'])
+run('source-reference',[sys.executable,'-m','pytest','-s','-vv','tests/equilibrium/test_neutral_reference.py::test_source_reference_numerical_error'],cwd=source/'engine')
 run('asl-python',[sys.executable,r/'python-callers.py',r,out/'python-callers'])
 run('pure-independent',[sys.executable,r/'pure-reference.py',out],env=programs)
 run('traits',[r/('qualification-traits'+EXE)])
@@ -53,7 +54,6 @@ timing = os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1'
 if timing:
  run('timing-summary',[sys.executable,r/'summarize-timing.py',out])
 shutil.copytree(r/'comparison-source/build/development-additional',out/'development-additional')
-source=r/'comparison-source'
 os.environ['EPCSAFT_SOURCE_ROOT']=str(source)
 commands = ['check-equilibrium-corpora']
 if timing:
