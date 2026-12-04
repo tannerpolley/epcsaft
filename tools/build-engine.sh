@@ -11,6 +11,7 @@
 #   --native         configure the Meson tree only: tools/native-run then compiles one native
 #                    program and never the Python module or a wheel
 set -euo pipefail
+shopt -s inherit_errexit
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 python="$PWD/.venv/bin/python"
 [[ -x "$python" ]] || { echo "missing root environment: run bash tools/setup.sh" >&2; exit 1; }
@@ -57,12 +58,14 @@ if [[ ! -f "$highs_prefix/pkgconfig/epcsaft-highs.pc" || ! -f "$highs_library" ]
 fi
 flock -u "$highs_lock_fd"
 
+ceres="$(bash tools/build-ceres.sh "$build_jobs")"
 pkg_path="$(bash tools/build-ipopt.sh "$build_jobs")"
 
 # The HiGHS key hashes the compiler binaries, flags and Meson version. A tree built under another
 # key is wiped, so a compiler or HiGHS change cannot link objects Ninja would not rebuild.
+toolchain_key="$highs_key:$ceres:$pkg_path"
 build_dir="$PWD/build/engine-meson/shared"
-[[ "$(cat "$build_dir/toolchain-key" 2>/dev/null)" == "$highs_key" ]] || rm -rf -- "$build_dir"
+[[ "$(cat "$build_dir/toolchain-key" 2>/dev/null)" == "$toolchain_key" ]] || rm -rf -- "$build_dir"
 records=build/environment-wheel
 mkdir -p "$records"
 printf '%s\n' "$build_dir" >"$records/meson-build-dir"
@@ -70,7 +73,7 @@ pkg_dirs="$highs_prefix/pkgconfig${pkg_path:+,${pkg_path//:/,}}"
 if [[ -f "$build_dir/build.ninja" ]] && ! grep -Fxq "pkg_config_path = $pkg_dirs" "$build_dir/meson-private/cmd_line.txt"; then
     meson setup --reconfigure --clearcache "-Dpkg_config_path=$pkg_dirs" "$build_dir" engine >&2
 fi
-config=(-C "build-dir=$build_dir" -C "setup-args=-Dpkg_config_path=$pkg_dirs"
+config=(-C "setup-args=-Dcmake_prefix_path=$ceres" -C "build-dir=$build_dir" -C "setup-args=-Dpkg_config_path=$pkg_dirs"
     -C "compile-args=-j$build_jobs")
 
 build_wheel() {
@@ -81,7 +84,11 @@ build_wheel() {
     local epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
     rm -rf -- "$1/unrepaired"
     SOURCE_DATE_EPOCH="$epoch" uv build --python "$python" --wheel --no-build-isolation --out-dir "$1/unrepaired" "${config[@]}" engine >&2
-    SOURCE_DATE_EPOCH="$epoch" auditwheel repair --plat manylinux_2_39_x86_64 -w "$1" "$1"/unrepaired/epcsaft-*.whl >&2
+    local repaired="$1/unrepaired/repaired"
+    SOURCE_DATE_EPOCH="$epoch" auditwheel repair --plat manylinux_2_39_x86_64 -w "$repaired" "$1"/unrepaired/epcsaft-*.whl >&2
+    SOURCE_DATE_EPOCH="$epoch" "$python" tools/collect-wheel-licenses.py "$repaired"/epcsaft-*.whl \
+        "$ceres" "$(bash tools/build-mumps.sh "$build_jobs")" "${pkg_path%%/lib/pkgconfig*}" "$highs_prefix/src"
+    mv "$repaired"/epcsaft-*.whl "$1/"
     rm -rf -- "$1/unrepaired"
     find "$1" -maxdepth 1 -name 'epcsaft-*.whl'
 }
@@ -106,7 +113,7 @@ PY
     ;;
 --native)
     [[ -f "$build_dir/build.ninja" ]] ||
-        meson setup -Db_ndebug=if-release "-Dpkg_config_path=$pkg_dirs" "$build_dir" engine >&2
+        meson setup "-Dcmake_prefix_path=$ceres" -Db_ndebug=if-release "-Dpkg_config_path=$pkg_dirs" "$build_dir" engine >&2
     ;;
 --wheel)
     (($# == 2)) && [[ ! -d "$2" || -z "$(ls -A "$2")" ]] || { echo "usage: $0 --wheel <new or empty dir>" >&2; exit 2; }
@@ -116,7 +123,7 @@ PY
     rm -f "$records"/*.whl "$records/wheel.sha256" "$records/preparation.json"
     wheel="$(build_wheel "$records")"
     uv pip install --python "$python" --no-deps --reinstall-package epcsaft "$wheel"
-    "$python" tools/verify-installed-wheel.py --wheel "$wheel"
+    "$python" tools/verify-installed-wheel.py --public --wheel "$wheel"
     sha256sum "$wheel" | cut -d ' ' -f 1 >"$records/wheel.sha256"
     printf '{"build_dir": "%s", "wheel": "%s", "wheel_sha256": "%s"}\n' \
         build/engine-meson/shared "$wheel" "$(<"$records/wheel.sha256")" >"$records/preparation.json"
@@ -126,5 +133,5 @@ PY
     exit 2
     ;;
 esac
-printf '%s\n' "$highs_key" >"$build_dir/toolchain-key"
+printf '%s\n' "$toolchain_key" >"$build_dir/toolchain-key"
 printf '%s\n' "$python" >"$build_dir/python"

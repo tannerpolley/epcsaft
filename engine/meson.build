@@ -55,7 +55,7 @@ if linux
     'Ipopt in ' + ipopt_libdir + ' must be static-only; build it with tools/build-ipopt.sh (#348)')
   ipopt_headers_dep = ipopt_dep.partial_dependency(compile_args: true, includes: true)
   ipopt_hide_args = [
-    '-Wl,--exclude-libs,libipopt.a:libdmumps_seq.a:libmumps_common_seq.a:libpord_seq.a:libmpiseq_seq.a',
+    '-Wl,--exclude-libs,libceres.a:libdmumps.a:libmumps_common.a:libpord.a:libmpiseq.a:libipopt.a:libdmumps_seq.a:libmumps_common_seq.a:libpord_seq.a:libmpiseq_seq.a',
     '-Wl,--version-script=' + meson.current_source_dir() + '/ipopt-hidden.map']
   ipopt_hide_depends = files('ipopt-hidden.map')
 endif

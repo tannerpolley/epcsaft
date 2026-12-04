@@ -11,8 +11,9 @@ an installation with a native pressure closure.
 ## Conda package
 
 Conda is the recommended installation route and provides prebuilt packages.
-PyPI provides source distributions that require the native C++ and Meson
-[build prerequisites](#build-from-source).
+On x86-64 Linux with glibc 2.39 or newer (including Ubuntu 24.04+),
+`python -m pip install epcsaft` selects a public release wheel for CPython
+3.12, 3.13 or 3.14 when available. PyPI also carries the source distribution.
 Install release 0.2.1 from the `tannerwpolley` channel. Linux (linux-64) and
 Windows (win-64) support Python 3.12, 3.13 and 3.14. There is no published macOS
 package.
@@ -41,15 +42,14 @@ installed packets. The NaCl example gives the download command for its packet.
 
 Building from source is supported on Linux with Python 3.13, `uv`, a C and C++
 compiler, Ninja, CMake and pkg-config. Install the native development
-libraries first: static-only Ipopt 3.14.20 (provided by `tools/build-ipopt.sh`),
-Eigen 3.4 and Ceres 2.2. The locked Python
+libraries for Eigen 3.4, BLAS and LAPACK, and install gfortran. The build
+scripts compile the pinned Ceres, Ipopt and sequential MUMPS sources. The locked Python
 environment supplies Meson, meson-python, nanobind and `patchelf`. The first
 build downloads the checksum-pinned CppAD and HiGHS archives, so it needs
 network access. From the root of the unpacked source archive:
 
 ```bash
-uv sync --python 3.13 --locked --all-packages --no-install-workspace
-uv pip install --python .venv/bin/python --no-build-isolation ./engine
+bash tools/setup.sh
 .venv/bin/python -c 'import epcsaft; print(epcsaft.__file__)'
 ```
 

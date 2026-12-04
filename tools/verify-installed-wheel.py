@@ -35,12 +35,15 @@ def normalized_distribution_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def verify(wheel: Path) -> None:
+def verify(wheel: Path, *, public: bool = False) -> None:
     wheel = wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file():
         raise SystemExit(f"Engine wheel does not exist: {wheel}")
 
     with ZipFile(wheel) as archive:
+        if public:
+            from wheel_compliance import verify_licenses
+            verify_licenses(archive)
         members = archive.namelist()
         matches = [
             member
@@ -82,7 +85,7 @@ def verify(wheel: Path) -> None:
     if installed_from != wheel:
         raise SystemExit(f"unexpected Engine install source: {installed_from}")
 
-    installed_root = Path(distribution.locate_file("")).resolve()
+    installed_root = Path(str(distribution.locate_file(""))).resolve()
     # The installed bytes must be the named wheel's bytes, not just its path.
     for path, digest in record.items():
         algorithm, expected = digest.split("=", 1)
@@ -106,12 +109,14 @@ def verify(wheel: Path) -> None:
     )
     if extra:
         raise SystemExit(f"installed epcsaft files absent from {wheel.name} RECORD: {extra}")
-    installed_asl = Path(distribution.locate_file(ASL_MEMBER)).resolve()
+    installed_asl = Path(str(distribution.locate_file(ASL_MEMBER))).resolve()
     if not installed_asl.is_file() or installed_root not in installed_asl.parents:
         raise SystemExit(f"ASL library is outside the installed wheel: {installed_asl}")
     origins = []
     for name in PUBLIC_MODULES:
         module = import_module(name)
+        if module.__file__ is None:
+            raise SystemExit(f"missing module origin for {name}")
         origin = Path(module.__file__).resolve()
         if installed_root not in origin.parents:
             raise SystemExit(f"{name} is outside the installed wheel: {origin}")
@@ -128,8 +133,9 @@ def verify(wheel: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument("--public", action="store_true", help="require public Linux wheel compliance")
     arguments = parser.parse_args()
-    verify(arguments.wheel)
+    verify(arguments.wheel, public=arguments.public)
 
 
 if __name__ == "__main__":

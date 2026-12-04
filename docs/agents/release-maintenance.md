@@ -1,8 +1,5 @@
 # Release maintenance
 
-`tools/refresh-main-wheel` distributes private development wheels and requires
-a private repository. Public source releases do not use that tool.
-
 ## Public release
 
 1. Run `python3 tools/check-release-versions.py --set <version>`, then run the
@@ -27,10 +24,20 @@ a private repository. Public source releases do not use that tool.
    secrets, HSL binaries, journal PDFs and personal paths.
 4. Prepare `epcsaft-<version>-source-set.tar.gz` with the qualified source
    archive, exact dependency sources, Boost headers, notices, patch and recipe.
+   Include the pinned Ceres and MUMPS tarballs from the build scripts. For each
+   wheel ABI, read the Debian package versions from its auditwheel SBOM. With
+   Ubuntu noble deb-src enabled, fetch the matching source packages, including
+   the gcc-14 .dsc, original tarball and Ubuntu changes for libgfortran5, and
+   lapack for libblas3/liblapack3. On the build image use
+   `dpkg-query -W -f='${source:Package}=${source:Version}\n' libgfortran5 liblapack3 libblas3`
+   and `apt-get source --download-only <source-package>=<exact-version>`.
+   Include those files in the release source set before publishing.
    Use the candidate archive hash in the included recipe. Verify checksums
    inside the source set and create `SHA256SUMS` for the two release archives.
 5. After qualification is green, tag that exact commit `v<version>`. The tag
-   also triggers qualification. Attach the qualified source archive, the
+   also triggers qualification. Attach the tagged run’s linux-release-wheel
+   artifact contents (wheel, checksum and release.json). Confirm release.json’s
+   commit with `gh api "repos/tannerpolley/epcsaft/commits/refs/tags/$tag" --jq .sha`. Attach the qualified source archive, the
    corresponding-source archive and `SHA256SUMS` to the GitHub release so the
    published source archive matches the tested bytes.
 6. Update `release_sha256` in the committed conda recipe to the published source
@@ -58,21 +65,10 @@ The ASL record wire formats `epcsaft.asl.equilibrium.v9` and
 existing records. A breaking schema or evaluation change requires an explicit
 version bump.
 
-## Private development wheels
+## Local main wheels
 
-After merges, `tools/refresh-main-wheel` compares retained previous/candidate
-prepared environments before packaging main. Select the retained baseline with
-`EPCSAFT_PREVIOUS_PREPARED`; the candidate defaults to main’s prepared build tree.
-The tool first pushes `main` to `engine-main` in the release repository so the tagged commit exists there.
-Set `EPCSAFT_NUMERICAL_EVIDENCE` to space-separated existing evidence paths.
-Wheels are `auditwheel`-repaired `manylinux_2_39` wheels carrying hidden static Ipopt
-and MUMPS and bundled shared dependencies. Before retaining one it runs
-`tools/check-wheel-container.sh`, which refuses
-any HSL member and runs `verify-installed-wheel.py` and the Python suite in a
-digest-pinned `python:3.13-slim` container without those host libraries.
-It retains the wheel in `build/wheels/main-<short-commit>/`, verifies a draft's
-uploaded bytes and full commit tag, then publishes the private prerelease
-`main-<full-commit>` with `latest=false`; a different identity stops without
-replacement. `build/wheels/main-current/` is updated after confirmed publication.
-The [downstream guide](../../downstream/README.md) owns retries, authenticated
-download and file pins.
+After merges, `tools/refresh-main-wheel` compares the retained build selected by
+`EPCSAFT_PREVIOUS_PREPARED` with the candidate. Set `EPCSAFT_NUMERICAL_EVIDENCE`
+to existing evidence paths. The tool checks the wheel in a clean container,
+retains it in `build/wheels/main-<short8>/` and updates `build/wheels/main-current/`.
+The [downstream guide](../../downstream/README.md) describes public release pins.

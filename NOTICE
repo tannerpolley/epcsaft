@@ -29,7 +29,7 @@ Native dependencies (not all are bundled in the source tree)
 
 * Ipopt 3.14.20: Eclipse Public License 2.0 (EPL-2.0).
   https://github.com/coin-or/Ipopt/blob/releases/3.14.20/LICENSE
-* MUMPS 5.8.2 in conda; 5.6 through the system Ipopt: CeCILL-C v1.
+* MUMPS 5.8.2 in conda; 5.6.2 in the Linux wheels: CeCILL-C v1.
   The distribution separately identifies BSD-3-clause AMD ordering code in
   src/ana_orderings.F and public-domain PORD. Retain those separate notices.
   Source: https://mumps-solver.org/; version-specific distribution notices:
@@ -60,7 +60,7 @@ Native dependencies (not all are bundled in the source tree)
 
 Build-selected transitive dependencies (not bundled in the source tree)
 
-The inspected Ipopt links BLAS/LAPACK; the inspected Ceres links glog and
+Ipopt links BLAS/LAPACK. Distribution-provided Ceres builds can link glog and
 SuiteSparse. These libraries keep their own terms, outside the Ipopt permission.
 Other build environments must retain the notices for their selected distributions.
 
@@ -150,3 +150,16 @@ excerpt of the Esper packet.
 
 Other source attributions and use bases remain in their source ledgers.
 This list does not assign the project's GPL terms to third-party data.
+
+Linux wheel contents and corresponding source
+---------------------------------------------
+The manylinux_2_39_x86_64 wheels bundle libblas, liblapack and libgfortran.
+They statically link Ipopt, sequential MUMPS with PORD, HiGHS and Ceres,
+and include code from CppAD, Eigen, nanobind, robin-map, pdqsort,
+filereaderlp, NIST SAFTsuperanc and the Lucent ASL headers. Their notices
+and licenses are under .dist-info/licenses/.
+
+The epcsaft-<version>-source-set.tar.gz archive on the matching v<version>
+release at https://github.com/tannerpolley/epcsaft/releases provides the
+Engine and dependency sources, including MUMPS, BLAS/LAPACK and the exact
+Ubuntu gcc-14 source package corresponding to the bundled libgfortran5.

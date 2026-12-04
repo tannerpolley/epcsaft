@@ -104,6 +104,36 @@ jobs:
         working-directory: source
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: bash engine/tools/run-native-tests.sh '*'
+      - name: Verify and record the release wheel
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          wheel=(source/build/environment-wheel/*.whl)
+          bash tools/check-wheel-container.sh "${wheel[0]}"
+          mkdir wheel-artifact
+          cp "${wheel[0]}" wheel-artifact/
+          cd wheel-artifact
+          wheel=(*.whl)
+          sha256sum "${wheel[0]}" > "${wheel[0]}.sha256"
+          python3 - <<'PYCODE'
+          import json, os, pathlib, zipfile
+          wheel, = pathlib.Path(".").glob("*.whl")
+          with zipfile.ZipFile(wheel) as archive:
+              member, = (p for p in archive.namelist() if p.endswith(".dist-info/WHEEL"))
+              tags = [s[5:] for s in archive.read(member).decode().splitlines() if s.startswith("Tag: ")]
+          compilers = pathlib.Path("../source/build/engine-meson/shared/meson-info/intro-compilers.json")
+          record = dict(commit=os.environ["GITHUB_SHA"], tag=os.environ["REF_NAME"] if os.environ["REF_TYPE"] == "tag" else None,
+                        wheel=wheel.name, sha256=pathlib.Path(wheel.name + ".sha256").read_text().split()[0],
+                        tags=tags, toolchain=json.loads(compilers.read_text()))
+          pathlib.Path("release.json").write_text(json.dumps(record, indent=2) + "\n")
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release-wheel
+          path: wheel-artifact/
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: '!cancelled()'
         with:

@@ -15,7 +15,10 @@ conda create -n epcsaft -c conda-forge -c tannerwpolley python=3.13 epcsaft
 See [GitHub Releases](https://github.com/tannerpolley/epcsaft/releases) for
 source archives and any wheels attached to a release.
 
-PyPI provides a source distribution. Building it on Linux requires Python
+On x86-64 Linux with glibc 2.39 or newer (including Ubuntu 24.04+),
+`python -m pip install epcsaft` selects a public release wheel for CPython
+3.12, 3.13 or 3.14 when available. PyPI also carries the source distribution.
+Building it on Linux requires Python
 3.12 or later, a C and C++17 toolchain, Ninja, CMake, pkg-config, static-only
 Ipopt 3.14.20, Eigen 3.4.x, and Ceres 2.2.x. Set `PKG_CONFIG_PATH` to the
 Ipopt pkg-config directory before installing. Meson downloads the

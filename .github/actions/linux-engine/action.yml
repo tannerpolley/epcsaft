@@ -19,7 +19,7 @@ runs:
       env:
         SANITIZER: ${{ inputs.sanitizer }}
       run: |
-        packages="build-essential ca-certificates ccache clang-18 clang-format-18 cmake libmumps-seq-dev gfortran file git libceres-dev libeigen3-dev ninja-build pkg-config time"
+        packages="build-essential ca-certificates ccache clang-18 clang-format-18 cmake libblas-dev liblapack-dev gfortran file git libeigen3-dev ninja-build pkg-config time"
         if [[ "$SANITIZER" == true ]]; then
           packages+=" clang-tidy-18 libclang-rt-18-dev"
         fi
@@ -48,7 +48,12 @@ runs:
         read -r -a packages <<< "$NATIVE_PACKAGES"
         nice -n 10 sudo apt-get update -qq
         nice -n 10 sudo apt-get install -y --no-install-recommends "${packages[@]}"
-        dpkg-query -W -f='${Version}\n' libceres-dev | grep -E '^2\.2\.'
+        # auditwheel must resolve the reference BLAS/LAPACK even on runners with OpenBLAS installed.
+        arch=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+        for lib in blas lapack; do
+          sudo update-alternatives --set "lib$lib.so.3-$arch" "/usr/lib/$arch/$lib/lib$lib.so.3"
+          sudo update-alternatives --set "lib$lib.so-$arch" "/usr/lib/$arch/$lib/lib$lib.so"
+        done
         find "$apt_archives" -maxdepth 1 -type f -name '*.deb' -exec cp -t "$cache_dir" -- {} +
     - name: Save native package archives
       if: steps.apt-cache.outputs.cache-hit != 'true'
@@ -70,7 +75,9 @@ runs:
         path: |
           ~/.cache/epcsaft/highs-*
           ~/.cache/epcsaft/ipopt-*
-        key: native-dependencies-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ inputs.cache }}-${{ hashFiles('engine/build/subprojects/highs.wrap', 'tools/build-engine.sh', 'tools/build-ipopt.sh') }}
+          ~/.cache/epcsaft/mumps-*
+          ~/.cache/epcsaft/ceres-*
+        key: native-dependencies-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ inputs.cache }}-${{ hashFiles('engine/build/subprojects/highs.wrap', 'tools/build-engine.sh', 'tools/build-ipopt.sh', 'tools/build-mumps.sh', 'tools/build-ceres.sh', 'tools/native-source-cache.sh') }}
     - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: ~/.cache/ccache

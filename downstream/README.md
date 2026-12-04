@@ -34,43 +34,21 @@ An input-requirements checkpoint does not authorize numerical-kernel implementat
 application adoption or qualification.
 
 All numerical work consumes one explicitly identified, non-editable Engine wheel.
-The private GitHub prerelease `main-<full-40-character-commit>` supplies the wheel,
-its `<wheel-name>.sha256` checksum and `release.json`. Each published release,
-commit tag and local per-commit copy is retained forever. `tools/refresh-main-wheel`
-is the only publisher; an application selects a qualified commit under its own
-adoption authority.
-
-Publisher retries reuse the retained wheel and resume missing assets in the same
-draft after an interruption before an upload. A failed transfer can leave an
-incomplete `starter` asset ([GitHub upload behavior](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset)).
-Incomplete, unequal or unreadable existing assets stop for owner diagnosis;
-the publisher never deletes or replaces assets.
-
-Authenticate with `gh auth login`, then download into the application's persistent
-wheel directory before `uv sync --locked`. Replace the commit below with the
-selected full revision. Keep credentials out of dependency URLs and logs.
+Download the selected public release wheel, checksum and release record before
+running `uv sync --locked`. Set `tag` to the application's adopted version.
 
 ```bash
-commit=<full-40-character-commit>
-tag="main-$commit"
 wheel_dir="build/engine-wheels/$tag"
 mkdir -p "$wheel_dir"
-gh release download "$tag" --repo tannerpolley/epcsaft-dev --dir "$wheel_dir" \
-    --pattern 'epcsaft-*.whl' --pattern '*.sha256' --pattern release.json
-(cd "$wheel_dir" && sha256sum --check --strict ./*.sha256)
-gh api "repos/tannerpolley/epcsaft-dev/releases/tags/$tag" \
-    --jq '.assets[] | select(.name | endswith(".whl")) | .digest'
-gh api "repos/tannerpolley/epcsaft-dev/git/ref/tags/$tag" --jq .object.sha
+gh release download "$tag" --repo tannerpolley/epcsaft --dir "$wheel_dir" \
+    --pattern '*.whl' --pattern '*.whl.sha256' --pattern release.json
+(cd "$wheel_dir" && sha256sum --check --strict ./*.whl.sha256)
+commit=$(gh api "repos/tannerpolley/epcsaft/commits/refs/tags/$tag" --jq .sha)
+test "$commit" = "$(jq -r .commit "$wheel_dir/release.json")"
 ```
 
-The asset `digest` GitHub reports must equal `sha256:` plus the checksum just
-checked, and the returned tag target must equal the selected full commit. Check that
-`release.json` records that commit, the downloaded wheel name and its SHA-256.
-It also records the Python/platform tags, toolchain identity and paths to existing
-numerical evidence; the record itself makes no physical-validation claim. A
-failed checksum or mismatched identity stops adoption. Download retries use a new
-empty directory and compare bytes before retaining a file; never overwrite an
-existing pin with different bytes.
+The commits endpoint resolves annotated tags to their commit. Compare the wheel
+name and SHA-256 to the release record and the application's retained pin.
 
 Pin the exact saved filename in the application's `pyproject.toml`, for example:
 
@@ -79,13 +57,10 @@ Pin the exact saved filename in the application's `pyproject.toml`, for example:
 dependencies = ["epcsaft"]
 
 [tool.uv.sources]
-epcsaft = { path = "build/engine-wheels/main-<full-commit>/epcsaft-<version>-cp313-cp313-manylinux_2_39_x86_64.whl" }
+epcsaft = { path = "build/engine-wheels/v<version>/epcsaft-<version>-cp313-cp313-manylinux_2_39_x86_64.whl" }
 ```
 
-Linux wheels carry hidden static Ipopt and MUMPS, bundle shared dependencies
-in `epcsaft.libs/`, and need glibc 2.39 or newer; HSL is never in the wheel. They are for the owner's
-own use only: sharing one needs a licence review first. Earlier `linux_x86_64`
-wheels need those libraries installed on the host.
+Public Linux wheels require glibc 2.39 or newer on x86-64.
 
 Each application's own thread edits its dependency declaration, regenerates its
 lock with `uv lock`, and runs its existing acceptance checks. Subsequent setup
