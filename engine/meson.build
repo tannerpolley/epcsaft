@@ -73,13 +73,16 @@ nanobind_paths = run_command(
 import nanobind
 from pathlib import Path
 import sys, tomllib
-requirements = tomllib.loads(Path(sys.argv[1]).read_text())["project"]["dependencies"]
-requirement = next(d for d in requirements if d.startswith("nanobind=="))
-assert nanobind.__version__ == requirement.split("==")[1]
+pyproject = Path(sys.argv[1])
+if pyproject.is_file():
+    requirements = tomllib.loads(pyproject.read_text(encoding="utf-8"))["build-system"]["requires"]
+    pin = next((d for d in requirements if d.startswith("nanobind==")), None)
+    if pin is not None and pin != f"nanobind=={nanobind.__version__}":
+        raise SystemExit(f"Expected {pin}, found nanobind=={nanobind.__version__}")
 for path in (nanobind.include_dir(), nanobind.source_dir(), Path(nanobind.__file__).parent / "ext/robin_map/include"):
     print(path)
 ''',
-  meson.project_source_root() / '../pyproject.toml',
+  meson.project_source_root() / 'pyproject.toml',
   check: true,
 ).stdout().strip().split('\n')
 nanobind_dep = declare_dependency(

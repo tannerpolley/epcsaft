@@ -106,20 +106,23 @@ def trace(diagnostics: bool | None = None, ipopt_log: str | None = None, ipopt_p
     return _core.Capture(bool(diagnostics), ipopt_log or "", ipopt_print_level)
 
 
-def provenance() -> tuple[Path, str] | tuple[str, bool]:
+def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
     """Identify the installed Engine and the source used by its editable build.
 
     Returns
     -------
     identity : tuple
         For an editable install, the Git commit string and a Boolean stating
-        whether ``engine/`` has no uncommitted or untracked files. For a wheel,
-        its local ``Path`` and the SHA-256 digest of the wheel's current bytes.
+        whether ``engine/`` has no uncommitted or untracked files. For a local
+        wheel that still exists, its ``Path`` and the SHA-256 digest of its
+        current bytes. For a remote archive with a recorded SHA-256 digest,
+        its URL string and that digest. Otherwise, ``conda:<version>`` when
+        a matching conda package record exists, or ``installed:<version>``
+        for other installs, paired with the SHA-256 digest of the UTF-8
+        distribution RECORD text or the native extension bytes if absent.
 
     Raises
     ------
-    FileNotFoundError
-        A wheel was not installed from a local file, or that file no longer exists.
     importlib.metadata.PackageNotFoundError
         The ``epcsaft`` distribution metadata is unavailable.
     subprocess.CalledProcessError
@@ -127,25 +130,36 @@ def provenance() -> tuple[Path, str] | tuple[str, bool]:
 
     Notes
     -----
-    The import rebuilds the editable extension when needed. This identity does
-    not establish numerical agreement or physical validity. Wheel identity is
-    read from ``direct_url.json``; malformed JSON and file read errors propagate.
+    The import rebuilds the editable extension when needed. Direct URL data
+    comes from ``direct_url.json``. Malformed JSON and file read errors propagate.
     """
     import hashlib
     import json
     import subprocess
     from importlib import metadata
     from urllib.parse import unquote, urlparse
-    url = json.loads(metadata.distribution("epcsaft").read_text("direct_url.json") or "{}")
-    if url.get("dir_info", {}).get("editable"):
+    dist = metadata.distribution("epcsaft")
+    direct = json.loads(dist.read_text("direct_url.json") or "{}")
+    if direct.get("dir_info", {}).get("editable"):
         git = ["git", "-C", str(Path(__file__).resolve().parents[2])]
         commit, changes = (subprocess.run([*git, *args], capture_output=True, text=True, check=True).stdout
                            for args in (["rev-parse", "HEAD"], ["status", "--porcelain", "--", "."]))
         return commit.strip(), not changes
-    path = Path(unquote(urlparse(url.get("url", "")).path)).resolve()
-    if not url.get("url", "").startswith("file:") or not path.is_file():
-        raise FileNotFoundError(f"epcsaft was not installed from a wheel file that still exists: {url!r}")
-    return path, hashlib.sha256(path.read_bytes()).hexdigest()
+    url = direct.get("url", "")
+    if url.startswith("file:"):
+        path = Path(unquote(urlparse(url).path)).resolve()
+        if path.is_file():
+            return path, hashlib.sha256(path.read_bytes()).hexdigest()
+    elif url:
+        archive_sha256 = direct.get("archive_info", {}).get("hashes", {}).get("sha256")
+        if archive_sha256:
+            return url, archive_sha256
+
+    record = dist.read_text("RECORD")
+    content = record.encode("utf-8") if record is not None else Path(_core.__file__).read_bytes()
+    conda_record = (Path(sys.prefix) / "conda-meta").glob(f"epcsaft-{__version__}-*.json")
+    origin = "conda" if next(conda_record, None) is not None else "installed"
+    return f"{origin}:{__version__}", hashlib.sha256(content).hexdigest()
 
 __all__ = (
     "ActiveParameter",

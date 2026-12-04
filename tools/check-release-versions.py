@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check or update release metadata against engine/VERSION."""
+"""Check or update release versions and keep the Engine notice in sync."""
 
 import argparse
 import json
@@ -30,7 +30,7 @@ METADATA = {
 }
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--set", metavar="VERSION", help="set the release version in all release metadata")
     args = parser.parse_args()
@@ -54,11 +54,17 @@ def main():
         updates[path] = content
 
     json.loads(updates[ROOT / ".zenodo.json"])
+    notice = (ROOT / "NOTICE").read_bytes()
+    engine_notice = ROOT / "engine/NOTICE"
     if args.set is not None:
         for path, content in updates.items():
             path.write_text(content, encoding="utf-8")
         version_path.write_text(f"{version}\n", encoding="utf-8")
+        engine_notice.write_bytes(notice)
+    elif not engine_notice.is_file() or engine_notice.read_bytes() != notice:
+        raise SystemExit("engine/NOTICE: expected an exact copy of NOTICE")
     print(f"release version {version} {'set' if args.set is not None else 'agrees'} in {len(updates) + 1} files")
+    print("engine/NOTICE agrees with NOTICE")
 
 
 if __name__ == "__main__":
