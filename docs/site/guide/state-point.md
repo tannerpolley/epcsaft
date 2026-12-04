@@ -62,7 +62,8 @@ discovered phases report `Unknown`.
 
 Construction accepts `reactions`, `solids`, `neutral_reference`,
 `standard_gibbs_j_per_mol` and `row_tolerance` and forwards them to `eq.Problem`.
-A T–ρ point refuses chemistry. Solids and discovery require fixed T and P.
+A T–ρ point refuses chemistry. Solids require fixed T and P with declared fluid
+phases (`phase=`); discovery requires fixed T and P without solids.
 A one-phase T–P point with chemistry uses the solved fluid for `fraction`
 and `density`.
 

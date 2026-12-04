@@ -983,3 +983,17 @@ def test_derivative_refusals_before_actions(benzene: Pure, monkeypatch: pytest.M
         density_point.derivative("pressure", wrt="temperature")
     with pytest.raises(StatePointError, match="no native molar-volume action for this direction"):
         point.derivative("volume", wrt=("composition", (0.0,)))
+
+
+def test_mutated_feed_mapping_stays_consistent_across_routes(aromatics: Mixture) -> None:
+    packet = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-hda-species/1/parameters/nasa9-records.json")
+    model = Mixture(aromatics.parameters, thermochemistry=packet.select(aromatics.component_ids))
+    values = {"benzene": 2.0, "toluene": 2.0}
+    point = StatePoint(model, feed=eq.Amounts(values), temperature=450.0, pressure=3e6, phase="Liquid")
+    target_h = point.enthalpy
+    values["benzene"] = 6.0
+    point.update(temperature=450.0, pressure=3e6, phase="Liquid")
+    assert point.fraction == pytest.approx((0.5, 0.5), abs=1e-15)
+    point.update(pressure=3e6, enthalpy=target_h, phase="Liquid", temperature_guess=450.0)
+    assert point.fraction == pytest.approx((0.5, 0.5), abs=1e-15)
+    assert point.temperature == pytest.approx(450.0, rel=1e-10)
