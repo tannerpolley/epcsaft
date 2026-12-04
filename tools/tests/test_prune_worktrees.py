@@ -70,8 +70,8 @@ cat "$TEST_PLAN"
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.main, env=self.env, text=True).strip()
 
-    def prune(self, *args):
-        report = [{"error": None, "warnings": [], "entries": [self.entry]}]
+    def prune(self, *args, entries=None):
+        report = [{"error": None, "warnings": [], "entries": [self.entry] if entries is None else entries}]
         self.plan.write_text(json.dumps(report), encoding="utf-8")
         result = subprocess.run(
             [sys.executable, self.tools / "prune-worktrees", *args],
@@ -133,6 +133,38 @@ cat "$TEST_PLAN"
         self.assertTrue(self.task.is_dir())
         self.assertEqual(self.git("rev-parse", REF), self.head)
         self.assertEqual(kept.read_text(encoding="utf-8"), "prior results\n")
+
+    def test_unknown_issue_keeps_branch_and_still_deletes_merged_branches(self):
+        self.git("branch", "t3code/583521e1", self.head)
+        self.git("branch", "merged-later", "main")
+        main_head = self.git("rev-parse", "main")
+        entries = [
+            self.entry,
+            {"kind": "branch", "path": None, "branch": "t3code/583521e1", "head": self.head,
+             "action": "keep", "reason": "unmerged (1 ahead)", "proof": None, "remote": False},
+            {"kind": "branch", "path": None, "branch": "merged-later", "head": main_head,
+             "action": "remove", "reason": "ancestor", "proof": "ancestor", "remote": False},
+        ]
+        output = self.prune("--archive-unmerged", entries=entries)
+        self.assertIn("issue 583521 state unknown", output)
+        self.assertIn("deleted branch merged-later", output)
+        self.assertEqual(self.git("rev-parse", "refs/heads/t3code/583521e1"), self.head)
+        self.assertFalse(self.git("for-each-ref", "refs/heads/merged-later"))
+
+    def test_nested_baseline_and_outer_worktree_are_both_removed(self):
+        nested = self.task / "build/base"
+        self.git("worktree", "add", "-q", "--detach", nested, "main")
+        main_head = self.git("rev-parse", "main")
+        entries = [
+            self.entry,
+            {"kind": "worktree", "path": str(nested), "branch": None, "head": main_head,
+             "action": "keep", "reason": f"part of worktree {self.task}", "proof": "ancestor", "remote": False},
+        ]
+        output = self.prune(nested, self.task, entries=entries)
+        self.assertNotIn("kept ", output)
+        self.assertFalse(nested.exists())
+        self.assertFalse(self.task.exists())
+        self.assertFalse(self.git("for-each-ref", REF))
 
 
 if __name__ == "__main__":

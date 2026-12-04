@@ -2,10 +2,10 @@
 """Archive named finished worktrees using the shared pruner's merge proofs."""
 import argparse
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 from host_state import HostState, worktrees
 
@@ -22,7 +22,13 @@ def git(*args):
 
 def archive_unmerged(state, name, head, dry_run):
     issue = re.search(r"(?:issue-|t3code/)(\d+)", name)
-    if not issue or state.issue(issue[1])["state"] != "closed":
+    if not issue:
+        return False
+    try:
+        if state.issue(issue[1])["state"] != "closed":
+            return False
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+        print(f"issue {issue[1]} state unknown ({error!r}); {name} not archived")
         return False
     ref = f"refs/tags/archive/{name}"
     previous = run("git", "rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False).stdout.strip()
@@ -69,11 +75,16 @@ def main():
         archived_tip = False
         if branch in open_heads:
             reason = "open PR"
-        elif entry["action"] == "remove":
+        elif (
+            entry["action"] == "remove"
+            or (entry["proof"] and reason.startswith(("part of worktree", "fresh (")))
+            or (
+                options.archive_unmerged
+                and reason.startswith("unmerged")
+                and (archived_tip := archive_unmerged(state, branch or Path(path).name, head, options.dry_run))
+            )
+        ):
             reason = ""
-        elif options.archive_unmerged and reason.startswith("unmerged"):
-            if archived_tip := archive_unmerged(state, branch or Path(path).name, head, options.dry_run):
-                reason = ""
         if not reason:
             if options.dry_run:
                 print(f"would archive and remove {path}")
@@ -105,9 +116,12 @@ def main():
         head = entry["head"]
         if branch in open_heads or (ref in held and not options.dry_run):
             continue
-        if not entry["proof"] and entry["kind"] == "branch":
-            if not options.archive_unmerged or not archive_unmerged(state, branch, head, options.dry_run):
-                continue
+        if (
+            not entry["proof"]
+            and entry["kind"] == "branch"
+            and (not options.archive_unmerged or not archive_unmerged(state, branch, head, options.dry_run))
+        ):
+            continue
         if options.dry_run:
             print(f"would delete branch {branch}" + (" and its merged remote" if entry["remote"] else ""))
             continue
