@@ -69,10 +69,11 @@ and `Cape_Estimates` (2).
 Both flash methods take two sequences `(identifier, basis, phaseLabel[, compound])`
 and a `solutionType`. Either pair order works. Use `"Unspecified"`, and omit the
 compound or pass `None` or `""`. `"Normal"`, `"Retrograde"`, `"Mass"` and a named
-compound are recognized capability refusals. `"Mole"` or `None` in a specification
-requests the property's table basis. For example, the package reads `enthalpy`
-on `"Mole"` and `pressure` on `None`, regardless of which of the two accepted
-bases the specification uses.
+compound are recognized capability refusals. For standard CAPE-OPEN
+specifications, `"Mole"` or `None` requests the property's table basis (for
+example, `enthalpy` is read on `"Mole"` and `pressure` on `None`). The extensive
+`epcsaft:enthalpy_j` and `epcsaft:entropy_j_per_k` specifications require `None`
+basis and refuse `"Mole"`.
 
 | Pair | Specifications | Present phases and native route |
 |---|---|---|

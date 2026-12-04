@@ -1133,6 +1133,7 @@ def test_halite_flash(present: bool, foreign: bool, evidence: Any) -> None:
     package.SetMaterial(client)
     with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcSinglePhaseProp:"):
         package.CalcSinglePhaseProp(["density"], halite.name)
+    assert package.CalcAndGetLnPhi(halite.name, request.T, request.P, x, 0) == (None, None, None, None)
     with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcAndGetLnPhi:"):
         package.CalcAndGetLnPhi(halite.name, request.T, request.P, x, 1)
     assert package.CheckEquilibriumSpec(_TEMPERATURE, _PRESSURE, "Unspecified")
@@ -1181,3 +1182,63 @@ def test_solid_flash_refusals_leave_material_unchanged(monkeypatch: pytest.Monke
         with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcEquilibrium: solids require"):
             package.CalcEquilibrium(first, second, "Unspecified")
         assert (material._values, material.GetPresentPhases()) == before
+
+
+def test_reacting_vapor_density_missing_phase_and_pv_reason(
+    reacting_mea: tuple[Mixture, Phase, tuple[float, ...], dict[str, Any]],
+    package: capeopen.PropertyPackage,
+) -> None:
+    model, liquid, x, chemistry = reacting_mea
+    vapor = Phase("Vapor", kind="vapor")
+    reacting = capeopen.PropertyPackage(model, phases=[liquid, vapor], **chemistry)
+
+    # Absent phase on a chemistry package is ECapeFailedInitialisation, not ECapeLimitedImpl.
+    empty = capeopen.MaterialObject(reacting)
+    reacting.SetMaterial(empty)
+    with pytest.raises(capeopen.ECapeFailedInitialisation, match="^CalcSinglePhaseProp: .*not present"):
+        reacting.CalcSinglePhaseProp(["density"], "Liquid")
+
+    # Reacting MEA VL flash at 393.15 K and 1 bar publishes both Liquid and Vapor at equilibrium;
+    # single-phase density on the neutral Vapor phase must succeed without ionic reaction support failure.
+    material = flash_material(reacting, _LV, x)
+    material.SetOverallProp("temperature", None, (393.15,))
+    material.SetOverallProp("pressure", None, (1e5,))
+    direct = StatePoint(model, fraction=x, phase=eq.Discover(trials=(liquid, vapor)),
+                        temperature=393.15, pressure=1e5, **chemistry)
+    assert direct.success
+    reacting.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    assert material.GetPresentPhases() == (_LV, (Status.Cape_AtEquilibrium,) * 2)
+
+    reacting.CalcSinglePhaseProp(["density"], "Vapor")
+    v_label = next(label for label in direct.phaseLabels if direct.phase(label).stateOfAggregation == "Vapor")
+    l_label = next(label for label in direct.phaseLabels if direct.phase(label).stateOfAggregation == "Liquid")
+    vapor_density, = material.GetSinglePhaseProp("density", "Vapor", "Mole")
+    assert vapor_density == pytest.approx(direct.phase(v_label).density, rel=1e-12, abs=1e-12)
+    assert vapor_density == pytest.approx(30.7803, rel=0, abs=1e-4)
+
+    reacting.CalcSinglePhaseProp(["density", "enthalpy"], "Liquid")
+    assert material.GetSinglePhaseProp("density", "Liquid", "Mole") == pytest.approx(
+        (direct.phase(l_label).density,), rel=1e-12, abs=1e-12
+    )
+    assert material.GetSinglePhaseProp("enthalpy", "Liquid", "Mole") == pytest.approx(
+        (direct.phase(l_label).enthalpy,), rel=1e-12, abs=1e-12
+    )
+
+    material.SetPresentPhases(_LV, (Status.Cape_AtEquilibrium, Status.Cape_UnknownPhaseStatus))
+    with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcSinglePhaseProp: .*Cape_AtEquilibrium"):
+        reacting.CalcSinglePhaseProp(["density"], "Vapor")
+
+    # P-V on a Gibbs-configured neutral package must surface StatePoint's P-V refusal reason, not chemistry.
+    gibbs = capeopen.PropertyPackage(
+        package._model,
+        phases=[Phase("Liquid", kind="liquid"), Phase("Vapor", kind="vapor")],
+        standard_gibbs_j_per_mol=(0.0, 0.0),
+    )
+    flash_material(gibbs)
+    volume_spec = ("volume", "Mole", "Overall")
+    assert not gibbs.CheckEquilibriumSpec(_PRESSURE, volume_spec, "Unspecified")
+    with pytest.raises(capeopen.ECapeLimitedImpl, match="native volume targets require free pressure"):
+        gibbs.CalcEquilibrium(_PRESSURE, volume_spec, "Unspecified")
+    assert not gibbs.CheckEquilibriumSpec(_TEMPERATURE, volume_spec, "Unspecified")
+    with pytest.raises(capeopen.ECapeLimitedImpl, match="neutral nonreacting"):
+        gibbs.CalcEquilibrium(_TEMPERATURE, volume_spec, "Unspecified")

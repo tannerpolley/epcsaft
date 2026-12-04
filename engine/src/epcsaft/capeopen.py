@@ -543,6 +543,16 @@ class PropertyPackage:
         except StatePointError as error:
             raise ECapeLimitedImpl(f"{method}: {error}") from error
 
+    def _phase_chemistry(self, phase: Phase) -> dict[str, Any]:
+        reactions = self._chemistry.get("reactions") if phase.kind == "vapor" else None
+        if not reactions:
+            return self._chemistry
+        charged = {c for c, z in zip(self._component_ids, self._model.parameters.charge_numbers, strict=True) if z}
+        if not charged:
+            return self._chemistry
+        kept = tuple(r for r in reactions if not any(s in charged and v for s, v in r.stoichiometry.items()))
+        return {**self._chemistry, "reactions": kept} if kept else {}
+
     def CalcSinglePhaseProp(self, props: Sequence[str] | None, phaseLabel: str | None) -> None:
         method = "CalcSinglePhaseProp"
         material = self._require_material(method)
@@ -569,22 +579,24 @@ class PropertyPackage:
         try:
             if self._chemistry:
                 labels, statuses = material.GetPresentPhases()
-                at_equilibrium = any(
-                    label.casefold() == phase.name.casefold() and status == CapePhaseStatus.Cape_AtEquilibrium
-                    for label, status in zip(labels or (), statuses or (), strict=True)
+                status = next(
+                    (s for n, s in zip(labels or (), statuses or (), strict=True) if n.casefold() == phase.name.casefold()),
+                    None,
                 )
-                if not at_equilibrium:
+                if status is not None and status != CapePhaseStatus.Cape_AtEquilibrium:
                     raise ECapeLimitedImpl(f"{method}: chemistry requires the phase to be at Cape_AtEquilibrium")
             inputs = material.GetTPFraction(phase.name)
         except (ECapeFailedInitialisation, ECapeInvalidArgument, ECapeThrmPropertyNotAvailable) as error:
             raise ECapeFailedInitialisation(f"{method}: {error}") from error
+        if self._chemistry and status is None:
+            raise ECapeFailedInitialisation(f"{method}: phase {phase.name!r} is not present")
         if inputs is None or any(item is None for item in inputs):
             raise ECapeFailedInitialisation(f"{method}: the phase requires temperature, pressure and composition")
         temperature, pressure, fraction = inputs
         if len(fraction) != self.GetNumCompounds():
             raise ECapeFailedInitialisation(f"{method}: expected one mole fraction per compound")
         values = self._phase_values(
-            method, phase, (name for name, _ in properties), temperature, pressure, fraction, **self._chemistry
+            method, phase, (name for name, _ in properties), temperature, pressure, fraction, **self._phase_chemistry(phase)
         )
         # A foreign material can retain earlier writes if a setter fails. CAPE-OPEN has no rollback.
         try:
@@ -598,7 +610,7 @@ class PropertyPackage:
     ) -> tuple[_Values | None, _Values | None, _Values | None, None]:
         method = "CalcAndGetLnPhi"
         self._require_material(method)
-        phase = self._fluid_phase(phaseLabel, method)
+        phase = self._phase(phaseLabel, method)
         if not isinstance(fFlags, int) or isinstance(fFlags, bool) or not 0 <= fFlags <= 15:
             raise ECapeInvalidArgument(f"{method}: expected integer flags from 0 to 15")
         if moleNumbers is None or len(moleNumbers) != self.GetNumCompounds():
@@ -607,6 +619,8 @@ class PropertyPackage:
             raise ECapeLimitedImpl(f"{method}: mole-number derivatives are unsupported")
         if not fFlags:
             return None, None, None, None
+        if isinstance(phase, Solid):
+            raise ECapeLimitedImpl(f"{method}: phase properties are unavailable for a pure solid")
         names = ("logFugacityCoefficient", "logFugacityCoefficient.Dtemperature", "logFugacityCoefficient.Dpressure")
         requested = tuple(fFlags & flag for flag in (1, 2, 4))
         properties = (name for name, flag in zip(names, requested, strict=True) if flag)
@@ -638,8 +652,6 @@ class PropertyPackage:
         pair = set(names)
         if solids and (pair != {"temperature", "pressure"} or len(phases) != 1):
             raise ECapeLimitedImpl(f"{method}: solids require temperature, pressure and exactly one fluid phase")
-        if self._chemistry and "volume" in pair:
-            raise ECapeLimitedImpl(f"{method}: volume pairs require a neutral nonreacting declaration")
         phase: _FlashPhase = phases
         if pair == {"temperature", "pressure"}:
             phase = phases[0] if len(phases) == 1 else Discover(trials=phases)
@@ -676,6 +688,8 @@ class PropertyPackage:
             admit_state_input_pair(names, model=self._model, phase=phase, chemistry=self._chemistry)
         except StatePointError as error:
             raise ECapeLimitedImpl(f"{method}: {error}") from error
+        if self._chemistry and "volume" in pair:
+            raise ECapeLimitedImpl(f"{method}: volume pairs require a neutral nonreacting declaration")
         return fluids, solids, phase, sources
 
     def CheckEquilibriumSpec(self, specification1: object, specification2: object, solutionType: str) -> bool:
