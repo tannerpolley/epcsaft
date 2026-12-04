@@ -78,8 +78,8 @@ or `pytest.mark.application`; mark individual parameter rows with `pytest.param`
 Native cases use `Release` or `Application` alongside `Automatic_fast` and
 `Explicit`. GitHub Actions runs the merge checks in the Gates table. Release
 qualification runs pytest without a tier filter and
-`bash engine/tools/run-native-tests.sh '*'` on Linux. Windows and macOS conda
-qualification runs on the same release tags and by manual dispatch.
+`bash engine/tools/run-native-tests.sh '*'` on Linux. See the [release qualification workflow](../.github/workflows/qualification.yml)
+for target platforms and dispatch options.
 The [contributing guide](../docs/site/contributing.md#automatic-and-on-demand-checks)
 describes automatic and on-demand workflows.
 
@@ -347,8 +347,7 @@ metadata it admits unread (`document_id`, `document_version`, `purpose`,
 unread (`reaction_correlations`, `empirical_density_correction`). Adopting reaction sets is
 application work: the adopted MEA set (R1-R5, their standard-state offsets and
 the Born constants `c_shell = c_dielectric = 1.0`, where the packet declares
-0.0) lives in Amine-Thermodynamics, `src/MEA/common/mea_source_contracts.py`
-and `analyses/mea_parameter_bundle/scripts/shared_evaluation.py`.
+0.0) lives in Amine-Thermodynamics, `src/MEA/common/mea_source_contracts.py`.
 
 Actions are order one to three contractions along caller directions and keep the
 observable's unit; an empty direction list returns the values with no action. A state direction holds K, mol/m^3 or Pa, a zero-sum
@@ -653,7 +652,7 @@ Engine build, including the wheels for application pins; A/B comparisons use pre
 
 The package owns one Meson graph and no installed cross-module SDK. Data
 packet materializations are explicit and hash-bound. Installed-wheel analyses
-live in `../analyses/`. See `../AGENTS.md`, `../ARCHITECTURE.yaml`, and
+live in the private validation repository. See `../AGENTS.md`, `../ARCHITECTURE.yaml`, and
 `../docs/scientific/CONTEXT.md`.
 
 Meson discovers threads natively; Ipopt exactly 3.14.20 and Eigen >=3.4,<3.5
@@ -676,7 +675,7 @@ for corresponding source and third-party terms.
 
 The [scientific owner map](../docs/scientific/CONTEXT.md) identifies the
 permanent equations and methods. The
-[GitHub issue roadmap](https://github.com/tannerpolley/ePC-SAFT/milestones)
+[GitHub issue roadmap](https://github.com/tannerpolley/epcsaft/issues)
 records implementation gaps. Do not infer
 availability from historical usage examples or a registered equation.
 
@@ -732,4 +731,4 @@ See the [process-models guide](../docs/site/guide/process-models.md) for units,
 root-domain restrictions, option-file setup and failure delivery, and run
 `docs/site/examples/idaes-vle-flash.py` from the checkout root for a short
 standard IDAES Flash. Detailed numerical assertions belong to
-`analyses/2026-idaes-asl-adapter/scripts/qualify_properties.py`.
+`validation/benchmarks/2026-idaes-asl-adapter/scripts/qualify_properties.py` in the validation checkout.

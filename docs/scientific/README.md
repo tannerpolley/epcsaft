@@ -39,13 +39,13 @@ list, mirrored by the Zotero Companion project `epcsaft-equilibrium`. Start with
 `--global` when the project view is empty) and read exact passages with
 `pse-zotero wiki-evidence <KEY> --query "<terms>" --json`. Equation text and
 stable IDs stay in [equations.md](../../engine/docs/equations.md); Companion
-`implementation_reference` records point to them. Citation keys used by the
+`implementation_reference` records point to them. Read the source paper through Zotero before designating it a numerical
+reference. Citation keys used by the
 Engine docs are listed in `engine/docs/latex/cited_keys.txt`.
 
 ## Status report
 
-`tools/report` writes `build/report.html` from retained test, key-solve and analysis
-records; the [test-system design](test-system-design.md) defines its one-way flow and
+`tools/report` writes `build/report.html` from retained test and key-solve records; the [test-system design](test-system-design.md) defines its one-way flow and
 freshness flags.
 
 ## Maintaining agreement

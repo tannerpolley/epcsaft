@@ -49,7 +49,7 @@ are not observations.
 
 Paper- or figure-specific matrices, digitized curves, direct experimental rows
 kept only to reproduce a named publication, fitted targets, campaign-specific
-partitions, and generated results remain under `analyses/`. Normalizing a table or
+partitions, and generated results remain in the validation repository. Normalizing a table or
 copying it into CSV does not change that ownership. Promotion of a campaign
 record requires a separate review and a new packet version or family; existing
 immutable packets and consumer locks are never rewritten in place.

@@ -8,9 +8,9 @@ verifies their loaded Engine identities without installing packages or building
 wheels. Use the same prepared environment twice for an A=A control.
 
 **Cases.** The declarations are reused, not selected here: the ordinary cases
-from `analyses/2026-tpd-phase-discovery/scripts/baseline.py`, the eight ordered
+from `engine/tests/cases/tpd-phase-discovery/scripts/baseline.py`, the eight ordered
 feeds and previous-result sequence from
-`analyses/2026-khudaida-idaes-settler/scripts/run_fixed_settler.py`, and the
+`engine/tests/cases/khudaida-idaes-settler/scripts/run_fixed_settler.py`, and the
 unloaded-MEA declaration `nominally_unloaded_mea_liquid` in `engine/tests/native_inputs.py`.
 Ionic liquid–liquid equilibrium is Khudaida Figure 2 point 7 (293.15 K,
 100000 Pa); the reacting MEA flash is at 318.15 K and 5918.5286 Pa. Each runs
@@ -64,9 +64,7 @@ The other cases still run. `summary.json` records
 `summary.json`, gate failures included, under `release.json`
 `numerical_evidence` instead of stopping.
 
-The harness self-check (an A=A run on the then-current main wheel) was retained
-in `analyses/2026-key-solve-timing/` until #341 moved this manual here; it
-remains at record commit `21d7a112`.
+The harness self-check (an A=A run on the then-current main wheel) is retained at commit `21d7a112`.
 
 **Reacting F1 evaluation (#497).** The seventh case is the frozen seven-coordinate
 MEA F1 packet in `tools/fixtures/mea-f1.json.gz`: 47 pressure rows, 94 species

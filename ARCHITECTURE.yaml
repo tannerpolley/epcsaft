@@ -11,7 +11,17 @@ version: 17
 # Hard ceilings in executable formatter-normalized runtime lines. docs/scientific/code-budgets.md owns
 # the counting and the band rule.
 # JSON flow mapping is valid YAML and lets the counter use only the stdlib.
-code_budgets: {"core": 1814, "contributions": 2014, "properties": 8771, "equilibrium": 20122, "regression": 6949, "surface": 982, "bindings": 3239, "python": 5159, "total": 48751}
+code_budgets: {
+  "core": 1814,
+  "contributions": 2014,
+  "properties": 8771,
+  "equilibrium": 20122,
+  "regression": 6949,
+  "surface": 982,
+  "bindings": 3239,
+  "python": 5159,
+  "total": 48751
+}
 
 # Project map: every project file resolves to one owner and one artifact role by
 # the longest matching path prefix. Owners are components or Engine layers.
@@ -28,7 +38,6 @@ project_map: {
     "engine.surface": {"name": "Surface", "parent": "engine", "purpose": "Physical input construction, resolution and admission."},
     "engine.bindings": {"name": "Bindings/Python", "parent": "engine", "purpose": "Native-language translation and the public Python input/output interfaces."},
     "data": {"name": "Data", "purpose": "Reusable inputs, provenance, materialization and packet validation."},
-    "analyses": {"name": "Analyses", "purpose": "Scientific question sets, calculations, retained results and interpretation."},
     "applications": {"name": "Applications", "purpose": "Three independent repositories that consume the Engine wheel; local migration drafts only.", "external": ["Lithium_Extraction", "MEA-Absorption-Column", "Amine-Thermodynamics", "epcsaft-pse"]},
     "tooling": {"name": "Tooling", "purpose": "Shared build, checks, wheel preparation and project-map tooling."},
     "documentation": {"name": "Documentation", "purpose": "Project records, doctrine and reviews."},
@@ -58,14 +67,6 @@ project_map: {
     ["data/packet-locks.json", "data", "data"],
     ["data/tools/", "data", "tooling"],
     ["data/", "data", "specification"],
-    ["analyses/**/scripts/**", "analyses", "tooling"],
-    ["analyses/**/tests/**", "analyses", "test"],
-    ["analyses/**/inputs/**", "analyses", "data"],
-    ["analyses/**/README.md", "analyses", "specification"],
-    ["analyses/**/notebook.qmd", "analyses", "evidence"],
-    ["analyses/**/results/**", "analyses", "evidence"],
-    ["analyses/**/figures/**", "analyses", "evidence"],
-    ["analyses/", "analyses", "evidence"],
     ["downstream/", "applications", "external"],
     ["downstream/README.md", "applications", "specification"],
     ["tools/", "tooling", "tooling"],

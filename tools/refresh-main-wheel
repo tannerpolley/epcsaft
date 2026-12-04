@@ -8,9 +8,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
 from zipfile import ZipFile
 
 from host_state import main_checkout
+from timing_lock import acquire, run_timed
 
 
 def command(*args, **kwargs):
@@ -53,6 +55,9 @@ if not api('')['private']:
 short = command('git', 'rev-parse', '--short=8', 'HEAD')
 folder = Path(f'build/wheels/main-{short}')
 folder.mkdir(parents=True, exist_ok=True)
+# Acquire the host timing gate before the revision lock. A caller may already hold
+# the gate, so pass its file description through to the timing subprocess.
+timing_fd = acquire() if sys.platform == 'linux' else None
 lock = (folder / 'refresh.lock').open('w')
 fcntl.flock(lock, fcntl.LOCK_EX)
 record_path = folder / 'release.json'
@@ -74,8 +79,8 @@ else:
     if list(Path('build/wheels/main-current').glob('epcsaft-*.whl')):
         previous = os.environ['EPCSAFT_PREVIOUS_PREPARED']
         comparison = f'build/wheels/key-solves-{short}-{command("date", "+%Y%m%dT%H%M%S")}'
-        compared = subprocess.run(['tools/time-key-solves', previous, 'build/engine-meson/shared',
-                                   '--pairs', '1', '--out', comparison])
+        compared = run_timed(['tools/time-key-solves', previous, 'build/engine-meson/shared',
+                              '--pairs', '1', '--out', comparison], timing_fd)
         if compared.returncode and 'gate_failures' not in json.loads(Path(comparison + '/summary.json').read_text()):
             raise SystemExit(compared.returncode)
         evidence.append(comparison + '/summary.json')
@@ -94,6 +99,8 @@ else:
                   prepared_identity=identity, numerical_evidence=evidence,
                   toolchain=json.loads((Path(identity['meson_build_dir']) / 'meson-info/intro-compilers.json').read_text()))
     record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
+if timing_fd is not None:
+    os.close(timing_fd)
 checksum = folder / (wheel.name + '.sha256')
 expected_checksum = f'{record["sha256"]}  {wheel.name}\n'
 if checksum.exists() and checksum.read_text() != expected_checksum:

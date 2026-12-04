@@ -5065,8 +5065,9 @@ deficient rank or unfinished fit. Known absolute sigmas or covariance supply no
 estimated common variance factor.
 Reconciled-input predictions and original measured-input checks retain separate
 meanings. Fitted model parameters and inputs remain candidates. The frozen
-synthetic comparison is retained in `analyses/2026-errors-in-variables/` when run;
-the known-covariance comparison is in `analyses/2026-correlated-measurement-errors/`.
+synthetic and known-covariance comparisons are retained in the private
+validation repository under `benchmarks/2026-errors-in-variables/` and
+`benchmarks/2026-correlated-measurement-errors/`, respectively.
 
 ### Optional fitting-density offers
 

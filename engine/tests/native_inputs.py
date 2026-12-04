@@ -299,7 +299,7 @@ MEA_REACTIONS = (  # R1-R5: water, CO2 and bicarbonate dissociation, carbamate h
 def mea_mapping(path: Path) -> dict[str, Any]:
     """An MEA document with its historical CO2/MEA omission declared explicitly (#569): no cross edge, not a
     claim that the physical interaction is absent."""
-    mapping: dict[str, Any] = json.loads(path.read_text())
+    mapping: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     mapping["topology"].setdefault("no_cross_association", []).append({
         "component_id_a": "carbon-dioxide", "component_id_b": "monoethanolamine",
         "provenance": {"source_id": mapping["document_id"], "locator": f"{path.relative_to(Path(__file__).resolve().parents[2])}: no CO2/MEA edge"}})

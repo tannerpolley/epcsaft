@@ -5,7 +5,7 @@
 ## Ownership
 
 - Affected repositories:
-- Issue (`Closes #N` or `Refs #N`, per `.agents/skills/manage-github-roadmap/SKILL.md`, which owns closeout):
+- Issue (`Part of #N` for an umbrella slice, `Closes #N` for a completed leaf):
 - Scientific or capability impact (`none` or exact ADR/result):
 - Architecture, Data, or analysis owner updated:
 

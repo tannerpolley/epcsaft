@@ -1,6 +1,16 @@
 # Leading a slice
 
-One accountable lead owns each slice; one writer per file.
+One accountable lead owns each slice. Assign one writer per file.
+
+## Repository navigation
+
+Use [GLOSSARY.md](../../GLOSSARY.md) for domain terms and the [scientific map](../scientific/CONTEXT.md)
+and [decisions](../scientific/decisions/README.md) for accepted boundaries.
+Issues live at [tannerpolley/epcsaft](https://github.com/tannerpolley/epcsaft/issues).
+Use the [roadmap skill](../../.agents/skills/manage-github-roadmap/SKILL.md) for issue
+readiness, scope and closeout. Read the issue with comments and use its body as the
+current plan. GitHub shares issue and PR numbers, so confirm the record type when
+a reference is ambiguous.
 
 ## Before the build
 
@@ -8,9 +18,10 @@ Separate unresolved scientific choices from specified implementation before
 dependent coding. Scope readiness to the slice being built: its equations,
 consumed inputs and falsifying checks come before implementation. Line
 allowances follow [code budgets](../scientific/code-budgets.md). Size a slice to
-deliver within a few rounds; split a growing issue into child issues that merge
-independently. Each PR closes its issue; work left over gets a new issue before
-the merge ([roadmap skill](../../.agents/skills/manage-github-roadmap/SKILL.md#handoff-and-completion)).
+deliver within a few rounds. Track coordinated slices in the umbrella checklist
+and use `Part of #N` on their PRs. Give independently executable work a leaf
+issue and close it once its acceptance is met. Use the issue body for scope and
+readiness and the active task thread for ownership.
 
 **Merge current main at the start of every build round.**
 
@@ -24,9 +35,14 @@ scope change. Handle line ceilings through [code budgets](../scientific/code-bud
 It never loosens a tolerance or adds
 per-case epsilons, application selectors or outer retries; never pushes, opens
 pull requests, merges or edits issue bodies or labels (comments are fine); and
-keeps evidence under `build/` or the analysis leaf, never `/tmp`. A promoted
-study's producer source, unique inputs and run command live in its analysis
-leaf; `build/` holds scratch output and logs only. The current main wheel's
+keeps scratch output and logs under `build/`. A promoted study's producer,
+unique inputs and run command live in its validation case.
+The [native calculation rule](../../AGENTS.md#native-calculation-rule) applies
+to every builder, including study drivers. For performance work, preserve
+the requested density branch and physical acceptance before reducing native
+work. Check which density-root, reference or derivative calls dominate work
+on the affected state before changing them. Run the affected application
+acceptance case on the current wheel before claiming the application is blocked. The current main wheel's
 key-solve comparison is listed under `numerical_evidence` in the main checkout's
 `build/wheels/main-<short-commit>/release.json`.
 
@@ -79,28 +95,21 @@ runs the local timing checks on the frozen downstream wheel candidate. Compare
 prepared Engine environments with verified source and loaded-library identities.
 Use the previous qualified batch environment for A and keep it unchanged.
 
-PRs consisting entirely of allowlisted prose skip the Engine jobs. The
-[CI workflow](../../.github/workflows/ci.yml) defines the allowlist and the
-path rules. Other changes run both Linux jobs in parallel.
+The [CI workflow](../../.github/workflows/ci.yml) owns merge check selection,
+including the prose allowlist, and the
+[qualification workflow](../../.github/workflows/qualification.yml) owns
+release check execution. [Release maintenance](release-maintenance.md) owns
+the supported release targets and archive contract.
 
 | Owner | When | Run |
 |---|---|---|
-| CI | Every Engine PR | Linux build and smoke import. `tools/check-affected.sh --python <PR-base>` runs PR-tier Python tests, the linked architecture check, and the default and affected automatic native tests. Native source and test changes also run the full Explicit suites in one CI step. The architecture checker runs its self-test when its implementation or fixtures change |
-| CI | Every Engine PR | `tools/check-equilibrium-corpora` compares the PR base Engine with the PR head. Attribute changes in success, branch, inventory or values beyond the gate's allowance to the claimed change. Report differences within the allowance without attributing them. Reuse an existing sensitivity diagnosis of the same state and observable when applicable |
-| CI | PR changes to native lifetime and ownership, bindings, buffers, threading, ABI, compiler and build inputs, or the native gate and its CI. Nightly on `main` and manual dispatch on any ref | `tools/check-pr-native` runs clang-tidy and ASan/UBSan. PRs use their base SHA. Nightly and manual runs sweep every native unit |
 | Lead | Lead's batch, when it contains a change to Engine runtime code (`engine/native` or `engine/src`) | `tools/time-key-solves <prepared-A> <prepared-B> --pairs 1 --out build/<dir>` and an A=A control (two workers from A). Exit 0 is the gate. `tools/time-key-solves.md` owns its work-count, value and CPU limits. Falling counts pass and appear as `WORK CHANGE`. Use `--expect-change` only when a slice in the batch declares an intended change in native work. Report the printed A and B counts to the owner alongside the intended change and its slice. Every other count increase the option admits still needs its own explanation. The option preserves the existing value limits, CPU ceilings, and requirements for complete and repeatable evidence. If a batch comparison fails, narrow it down commit by commit using prepared environments for the revisions compared. |
 | Lead | Lead's batch, when it contains a change to fit scheduling, caching, optimizer work, observation composition or derivatives, reference computations, equilibrium solve work, or density algorithms | Add `--fit --control <A=A-summary.json>` to the same key-solve command. First run A=A with `--fit` from the previous qualified batch environment to retain the same-host control. `tools/time-key-solves.md` owns the fit limits and measurement boundaries |
 
 Run steps that share a Meson tree sequentially. Publish the downstream wheel
 after the applicable checks pass.
 
-The [release qualification workflow](../../.github/workflows/qualification.yml)
-runs all three test tiers on Linux with the restored FeOs packets, alongside
-Windows x86-64, macOS Intel and macOS Arm64 conda qualification. It runs on
-pushes of `v[0-9]*` release tags and by manual dispatch. The Windows
-qualification job runs `fit_windows_processes` through its native executable.
-
-Native tests use `MALLOC_PERTURB_=0` (owner, #428); set a nonzero byte to restore
+Native tests use `MALLOC_PERTURB_=0`; set a nonzero byte to restore
 random heap fill.
 
 Work counts are the key-solve gate; `--pairs` above 1 is only for a timing
@@ -142,4 +151,5 @@ After each merge, the lead runs `tools/prune-worktrees WORKTREE ...` (owner,
 2026-10-20) on each task worktree whose agent task is terminal with no queued
 turn and whose pull request is merged or issue closed. Report dirty or active
 worktrees and leave them in place. The lead clears `build/` by hand when disk
-pressure returns, and archives evidence before removing worktrees.
+pressure returns, and archives evidence before removing worktrees. The wrapper uses the shared
+`prune-merged-worktrees` command on PATH for merge proofs.

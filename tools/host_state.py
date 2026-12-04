@@ -30,26 +30,6 @@ class HostState:
                 return items
             page += 1
 
-    def merged_heads(self, branch):
-        _, owner, repo = self.base.split("/")
-        query = """
-        query($owner: String!, $repo: String!, $branch: String!, $endCursor: String) {
-          repository(owner: $owner, name: $repo) {
-            pullRequests(first: 100, after: $endCursor, states: MERGED, baseRefName: "main", headRefName: $branch) {
-              nodes { headRefName headRefOid }
-              pageInfo { hasNextPage endCursor }
-            }
-          }
-        }
-        """
-        result = subprocess.run(
-            ["gh", "api", "graphql", "--paginate", "--jq", ".data.repository.pullRequests.nodes[]",
-             "-f", f"owner={owner}", "-f", f"repo={repo}", "-f", f"branch={branch}", "-f", f"query={query}"],
-            cwd=self.root, check=True, capture_output=True, text=True,
-        )
-        pulls = (json.loads(line) for line in result.stdout.split("\n") if line)
-        return {pr["headRefOid"] for pr in pulls if pr["headRefName"] == branch}
-
     def issue(self, number):
         return self.get(f"/issues/{int(number)}")
 
