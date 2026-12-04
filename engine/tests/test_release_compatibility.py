@@ -13,8 +13,10 @@ from pyomo.environ import ConcreteModel, units  # type: ignore[import-untyped]
 from epcsaft.eos import property_asl_record
 from tests.eos.test_asl_property_record import CHARGED, charged, property_fgh
 from tests.equilibrium.test_asl_equilibrium_record import (
-    G0, THETA0, TP0, callback_row, check_equilibrium_row, record, water_isobutanol,
+    G0, THETA0, TP0, callback_row, check_equilibrium_row, record,
 )
+
+from tests.native_inputs import water_isobutanol
 
 pytestmark = pytest.mark.release
 FIXTURES = Path(__file__).parent / "fixtures" / "asl"
