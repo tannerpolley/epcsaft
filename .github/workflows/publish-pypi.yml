@@ -125,8 +125,10 @@ jobs:
           uv venv --python "$PYTHON_VERSION" .venv
           uv pip install --python .venv/bin/python meson==1.12.0 meson-python==0.20.0 nanobind==2.12.0 auditwheel==6.8.2 patchelf
           tools/build-engine.sh --wheel dist
-          tools/check-wheel-container.sh dist/*.whl
-          uvx twine check --strict dist/*.whl
+          abi="cp${PYTHON_VERSION//./}"
+          wheel="dist/epcsaft-$(cat engine/VERSION)-$abi-$abi-manylinux_2_39_x86_64.whl"
+          tools/check-wheel-container.sh "$wheel"
+          uvx twine check --strict "$wheel"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-wheel-${{ matrix.python }}
