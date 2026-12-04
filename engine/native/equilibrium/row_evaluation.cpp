@@ -340,16 +340,16 @@ template<class Scalar>
 IdealMixtureValue<Scalar> caloric_ideal(const CompiledSystem& compiled, std::size_t phase,
     const Scalar& T, const Scalar& volume, const std::vector<Scalar>& x, double center) {
     const auto& record = *compiled.model->thermochemistry();
-    std::vector<IdealCorrelation> correlations;
+    IdealIntervals selected;
     std::vector<Scalar> fractions;
     for (auto i : compiled.problem.phases[phase].support) {
         const auto& intervals = record.component_intervals[i];
-        const auto selected = std::find_if(intervals.begin(), intervals.end(), [&](const auto& v) {
-            return ideal_interval_contains(v, center); });
-        correlations.push_back(selected->correlation);
+        const auto* interval = ideal_interval(intervals, center);
+        if (!interval) throw ReferenceUnavailable("missing ideal interval for phase component " + std::to_string(i));
+        selected.push_back(interval);
         fractions.push_back(x[i]);
     }
-    return evaluate_ideal_mixture(correlations, record.standard_pressure, T, Scalar(1.0) / volume,
+    return evaluate_ideal_mixture(selected, record.standard_pressure, T, Scalar(1.0) / volume,
         fractions, std::vector<bool>(fractions.size(), true));
 }
 

@@ -1199,7 +1199,7 @@ def test_reacting_vapor_density_missing_phase_and_pv_reason(
         reacting.CalcSinglePhaseProp(["density"], "Liquid")
 
     # Reacting MEA VL flash at 393.15 K and 1 bar publishes both Liquid and Vapor at equilibrium;
-    # single-phase density on the neutral Vapor phase must succeed without ionic reaction support failure.
+    # the neutral vapor has calorics even though absent ions lack ideal-gas records.
     material = flash_material(reacting, _LV, x)
     material.SetOverallProp("temperature", None, (393.15,))
     material.SetOverallProp("pressure", None, (1e5,))
@@ -1209,12 +1209,24 @@ def test_reacting_vapor_density_missing_phase_and_pv_reason(
     reacting.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
     assert material.GetPresentPhases() == (_LV, (Status.Cape_AtEquilibrium,) * 2)
 
-    reacting.CalcSinglePhaseProp(["density"], "Vapor")
+    properties = ["density", "enthalpy", "entropy", "heatCapacityCp", "internalEnergy", "heatCapacityCv"]
+    derivatives = ["enthalpy.Dtemperature", "enthalpy.Dpressure"]
+    reacting.CalcSinglePhaseProp(properties, "Vapor")
+    reacting.CalcSinglePhaseProp(derivatives, "Vapor")
     v_label = next(label for label in direct.phaseLabels if direct.phase(label).stateOfAggregation == "Vapor")
     l_label = next(label for label in direct.phaseLabels if direct.phase(label).stateOfAggregation == "Liquid")
-    vapor_density, = material.GetSinglePhaseProp("density", "Vapor", "Mole")
-    assert vapor_density == pytest.approx(direct.phase(v_label).density, rel=1e-12, abs=1e-12)
-    assert vapor_density == pytest.approx(30.7803, rel=0, abs=1e-4)
+    for name in properties + derivatives:
+        value, = material.GetSinglePhaseProp(name, "Vapor", "Mole")
+        assert value == pytest.approx(direct.phase(v_label)[name], rel=1e-12, abs=1e-12)
+    for name, expected, tolerance in (
+        ("density", 30.7803, 1e-4), ("enthalpy", -233019.58, 0.01),
+        ("entropy", 194.34, 0.01), ("heatCapacityCp", 37.47, 0.01),
+    ):
+        value, = material.GetSinglePhaseProp(name, "Vapor", "Mole")
+        assert value == pytest.approx(expected, rel=0, abs=tolerance)
+    for name in ("enthalpy.Dmoles", "entropy.Dmoles"):
+        with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match=name):
+            reacting.CalcSinglePhaseProp([name], "Vapor")
 
     reacting.CalcSinglePhaseProp(["density", "enthalpy"], "Liquid")
     assert material.GetSinglePhaseProp("density", "Liquid", "Mole") == pytest.approx(

@@ -683,23 +683,6 @@ struct ActionPlan final {
     bool pressure = false, fugacity = false;
 };
 
-std::vector<IdealCorrelation> selected_ideal_correlations(
-    const std::optional<ThermochemistryRecord>& record, double temperature,
-    bool& endpoint
-) {
-    endpoint = false;
-    if (!record.has_value()) return {};
-    std::vector<IdealCorrelation> result;
-    result.reserve(record->component_intervals.size());
-    for (const auto& intervals : record->component_intervals) {
-        const auto* selected = ideal_interval(intervals, temperature);
-        if (selected == nullptr) return {};
-        endpoint = endpoint || temperature == selected->lower || temperature == selected->upper;
-        result.push_back(selected->correlation);
-    }
-    return result;
-}
-
 // {ideal and total entropy, every other result}: a neutral insertion follows its infinite-dilution limit (#73)
 // except through x ln x and in a model with a multipole term, whose A2-only branch with every moment absent
 // omits A3 beyond second composition order (full EOS 4.1); an ionic insertion is singular throughout.
@@ -765,7 +748,7 @@ PropertyActionBatch evaluate_actions(
         if (fugacity) item.component = component;
         const Jet& residual_jet = fugacity ? jets.chemical_potential[component] : jets.residual[index];
         result.maximum_energy_order = std::max(result.maximum_energy_order, item.energy_order);
-        if ((ideal || total) && !context.tape.ideal_available)
+        if ((ideal || total) && ideal_status != PropertyActionStatus::Available)
             item.status = ideal_status;
         else if ((ideal || total) && thermal_boundary && temperature_action)
             item.status = PropertyActionStatus::ThermalBoundary;
@@ -2411,7 +2394,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
 
 // ponytail: retain two signatures for alternating phases; widen only for measured multi-signature churn.
 bool HelmholtzModel::ensure_tape(const std::vector<double>& point, const std::vector<double>& sites,
-    const detail::PredicateSignature& signature, const std::vector<IdealCorrelation>& correlations,
+    const detail::PredicateSignature& signature, const IdealIntervals& correlations,
     double ideal_pressure, bool residual) const {
     const auto matches = [&](const auto& tape) {
         return tape != nullptr && tape->regular_count == point.size() && tape->predicates == signature && tape->residual_available == residual
@@ -2481,17 +2464,29 @@ PropertyActionBatch HelmholtzModel::directional_actions(
     };
     const bool need_ideal = std::any_of(plan.ideal.begin(), plan.ideal.end(), [](bool value) { return value; });
     bool need_residual = pressure_chain || plan.fugacity || std::any_of(plan.residual.begin(), plan.residual.end(), [](bool value) { return value; });
+    IdealIntervals intervals;
+    auto ideal_status = PropertyActionStatus::MissingThermochemistry;
     bool endpoint = false;
-    const auto correlations = need_ideal
-        ? selected_ideal_correlations(thermochemistry_, temperature, endpoint)
-        : std::vector<IdealCorrelation>{};
-    const bool ideal_available = need_ideal && correlations.size() == parameters_.component_count();
-    const bool record_missing = !thermochemistry_.has_value() || std::any_of(
-        thermochemistry_->component_intervals.begin(), thermochemistry_->component_intervals.end(),
-        [](const auto& intervals) { return intervals.empty(); });
-    const auto ideal_status = !need_ideal || ideal_available ? PropertyActionStatus::Available
-        : !record_missing ? PropertyActionStatus::OutsideInterval
-        : PropertyActionStatus::MissingThermochemistry;
+    if (need_ideal && thermochemistry_) {
+        intervals = select_ideal_intervals(*thermochemistry_, temperature);
+        const auto present = [&](std::size_t i) { return mole_fractions[i] > 0.0; };
+        const auto required = [&](std::size_t i) {
+            return present(i) || std::any_of(directions.begin(), directions.end(),
+                [i](const auto& d) { return d.composition[i] != 0.0; });
+        };
+        const auto coverage = ideal_coverage(*thermochemistry_, intervals, required);
+        if (coverage == ThermochemistryStatus::Available) {
+            ideal_status = PropertyActionStatus::Available;
+            for (std::size_t i = 0; i < intervals.size(); ++i)
+                if (required(i) && (temperature == intervals[i]->lower || temperature == intervals[i]->upper))
+                    endpoint = true;
+        } else {
+            if (coverage == ThermochemistryStatus::OutsideInterval) ideal_status = PropertyActionStatus::OutsideInterval;
+            if (ideal_coverage(*thermochemistry_, intervals, present) != ThermochemistryStatus::Available)
+                intervals.clear();
+        }
+    }
+    const bool ideal_available = !intervals.empty();
     core::AssociationObservations observations(true);
     PressureActionCenter local;
     auto& center = shared ? *shared : local;
@@ -2521,7 +2516,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(
         const auto signature = predicate_signature(temperature, mole_fractions, ideal_available);
         core::retain_first(central.first_numerical_failure, first);
         central.recordings = ensure_tape(point, sites, signature,
-            ideal_available ? correlations : std::vector<IdealCorrelation>{},
+            intervals,
             ideal_available ? thermochemistry_->standard_pressure : 0.0, need_residual) ? 1 : 0;
         tape_->site_values = sites;
         observations.drain(central.site_conditioning);
@@ -2711,7 +2706,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(
     for (std::size_t i = 0; i < result.density_action.size(); ++i) result.density_action[i] *= scales[i];
     if (result.density_mixed_action) result.density_mixed_action = *result.density_mixed_action * product;
     result.diagnostics = diagnostics;
-    result.diagnostics.thermal_evaluations = ideal_available ? correlations.size() : 0;
+    result.diagnostics.thermal_evaluations = std::count_if(intervals.begin(), intervals.end(), [](const auto* v) { return v != nullptr; });
     result.diagnostics.directional_paths = context.paths.size();
     result.diagnostics.forward_sweeps = context.forward_sweeps;
     result.diagnostics.site_solves = context.solves;
@@ -3408,8 +3403,15 @@ State HelmholtzModel::state(
         // EqID: partial_molar_volume
         volumes[i] = finite(key("partial_molar_volume", i), -GAS_CONSTANT_J_PER_MOL_K * temperature * (1.0 / volume - phi_nv) / dpressure_dv);
         if (!ideal) continue;
-        const auto thermal = evaluate_ideal_correlation(
-            ideal_interval(thermochemistry_->component_intervals[i], temperature)->correlation,
+        const auto& intervals = thermochemistry_->component_intervals[i];
+        const auto* interval = ideal_interval(intervals, temperature);
+        if (!interval) {
+            const auto cause = intervals.empty() ? PropertyActionStatus::MissingThermochemistry : PropertyActionStatus::OutsideInterval;
+            for (const auto field : {"partial_molar_enthalpy", "partial_molar_entropy"})
+                result.unavailable_properties.emplace_back(key(field, i), cause);
+            continue;
+        }
+        const auto thermal = evaluate_ideal_correlation(interval->correlation,
             temperature, thermochemistry_->standard_pressure);
         // d_i = (d ln phi_i / dT)_P,x on the density chart
         const double d = phi_nt + phi_nv * volume_t + 1.0 / temperature - volume_t / volume;

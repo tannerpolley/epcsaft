@@ -163,6 +163,48 @@ void properties_thermochemistry_p3() {
         }
     }
 
+    {
+        using namespace epcsaft;
+        const auto nasa = std::find_if(forms.begin(), forms.end(), [](const auto& form) {
+            return std::holds_alternative<IdealNASA9>(form.second.form);
+        });
+        CHECK(nasa != forms.end());
+        auto record = p3_record(nasa->second);
+        const auto pure = HelmholtzModel(properties_support::ethane(), {}, record).state(temperature, density, {1.0}, true);
+        record.component_intervals.emplace_back();
+        const std::vector<double> x{1.0, 0.0};
+        const std::vector<PropertyObservable> calorics{
+            PropertyObservable::TotalEnthalpy, PropertyObservable::TotalEntropy, PropertyObservable::TotalInternalEnergy,
+            PropertyObservable::TotalIsobaricHeatCapacity, PropertyObservable::TotalIsochoricHeatCapacity};
+        for (const bool outside : {false, true}) {
+            if (outside) record.component_intervals[1] = {{400., 500., true, true, nasa->second}};
+            HelmholtzModel model(properties_support::identical_ethane_pair(), {}, record);
+            const auto state = model.state(temperature, density, x, true);
+            CHECK(state.thermochemistry_status == ThermochemistryStatus::Available);
+            for (const auto field : {&State::total_enthalpy, &State::total_entropy, &State::total_internal_energy,
+                                     &State::total_isobaric_heat_capacity, &State::total_isochoric_heat_capacity})
+                CHECK(close((state.*field).value(), (pure.*field).value(), 1e-12));
+            for (const auto field : {&State::partial_molar_enthalpy, &State::partial_molar_entropy}) {
+                const auto& partials = (state.*field).value();
+                CHECK(close(partials[0].value(), (pure.*field).value()[0].value(), 1e-12));
+                CHECK(!partials[1]);
+            }
+            for (const PressureActionDirection& direction : {PressureActionDirection{1., 0., {0., 0.}, {}},
+                                                           PressureActionDirection{0., 1e4, {0., 0.}, {}}}) {
+                const auto checks = model.pressure_action_difference(temperature, state.pressure, x, DensityBranch::Vapor,
+                    calorics, direction, 0.01, 1e-6, 10.);
+                CHECK(checks.size() == calorics.size());
+                for (const auto& check : checks) CHECK(check.status == "passed");
+            }
+            CHECK(model.state(temperature, density, {0.9, 0.1}).thermochemistry_status ==
+                  (outside ? ThermochemistryStatus::OutsideInterval : ThermochemistryStatus::MissingRecord));
+            const auto perturbed = model.density_actions(temperature, density, x, calorics, {{0., 0., {-1., 1.}, {}}});
+            for (const auto& item : perturbed.results) {
+                CHECK(item.value && !item.action);
+                CHECK(item.status == (outside ? PropertyActionStatus::OutsideInterval : PropertyActionStatus::MissingThermochemistry));
+            }
+        }
+    }
     const auto binary = epcsaft::evaluate_ideal_properties(
         p3_binary_record(), temperature, density, {0.25, 0.75}
     );
