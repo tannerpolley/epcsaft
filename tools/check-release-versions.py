@@ -19,10 +19,14 @@ METADATA = {
     "packaging/conda-forge/recipe.yaml": (r"^(  version: )(?!\$)(\S+)",),
     "README.md": (
         r"(\bepcsaft=)([^\s]+)",
+        r"(\bfrom the \*\*)([^*\s]+)(?=\*\* source release\b)",
         r"(/releases/download/v)([^/]+)(?=/)",
         r"(\bepcsaft-)([\w.]+?)(?=\.tar\.gz|/data/)",
     ),
-    "docs/site/installation.md": (r"(\bepcsaft=)([^\s]+)",),
+    "docs/site/installation.md": (
+        r"(\bepcsaft=)([^\s]+)",
+        r"(^Install release )(\S+)(?= from the\b)",
+    ),
 }
 
 
