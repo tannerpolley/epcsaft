@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ACTIVE = (
     "AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md",
     "data/AGENTS.md", "downstream/README.md", "engine/README.md",
-    ".agents/**/*.md", ".claude/**/*.md", ".codex/**/*.md", "docs/agents/**/*.md",
+    ".agents/**/*.md", ".claude/**/*.md", ".codex/**/*.md", ".github/**/*.md", "docs/agents/**/*.md",
     "docs/site/*.md", "docs/scientific/README.md", "docs/scientific/CONTEXT.md", "docs/scientific/test-system-design.md",
     "tools/time-key-solves.md",
 )
