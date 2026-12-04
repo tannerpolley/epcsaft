@@ -8,13 +8,18 @@ import pytest
 
 from epcsaft import (
     GAS_CONSTANT_J_PER_MOL_K,
+    DensityActionDirection,
     IdealCorrelation,
     IdealInterval,
     IdealPolynomial,
     Mixture,
     ParameterError,
     Parameters,
+    ParameterActionDirection,
+    PressureActionDirection,
     PropertyObservable,
+    PropertyActionResult,
+    PropertyActionStatus,
     Pure,
     StatePoint,
     StatePointError,
@@ -22,12 +27,14 @@ from epcsaft import (
     ThermochemistryRecord,
     _core,
     equilibrium as eq,
+    regression,
 )
-from epcsaft.state_point import STATE_INPUT_PAIRS, admit_state_input_pair
+from epcsaft.state_point import STATE_DERIVATIVE_PHASE_REFUSALS, STATE_INPUT_PAIRS, STATE_PROPERTY_DERIVATIVES, admit_state_input_pair
 from tests.eos.test_neutral_properties import compare_fixed, neutral_model, new_rows
 from tests.equilibrium.test_declared_starts import _mea_flash
 from tests.equilibrium.test_molar_targets import benzene as benzene
 from tests.equilibrium.test_neutral_coexistence import CASES, SOLVED, package_rows
+from tests.equilibrium.test_solved_state_derivative import methane_ethane, propane
 from tests.native_inputs import MEA, decode, halite_calorics, halite_in_water, halite_water_record, held, mea_cp, mea_mapping, same
 from tests.packets import PACKETS, parameters_json
 
@@ -42,7 +49,7 @@ from tests.packets import PACKETS, parameters_json
     ],
 )
 def test_native_branch_and_property_names(
-    benzene: Pure, T: float, P: float, phase: str, returned: str, mismatch: bool, roots: int
+    benzene: Pure, T: float, P: float, phase: str, returned: str, mismatch: bool, roots: int, evidence: Any
 ) -> None:
     model = benzene
     point = StatePoint(model, temperature=T, pressure=P, phase=phase)
@@ -77,7 +84,9 @@ def test_native_branch_and_property_names(
             .results[0]
             .value
         )
-        assert dv is not None and point.compressibility / point.density == pytest.approx(-dv, rel=1e-10, abs=0.0)
+        assert point["volume.Dpressure"] == dv and dv is not None
+        same(evidence, "state-point/benzene/compressibility-from-volume", -dv, point.compressibility / point.density,
+             atol=0.0, rtol=1e-10, temperature_K=T, pressure_Pa=P)
 
 
 @pytest.fixture(scope="module")
@@ -268,6 +277,23 @@ def test_reacting_mea_compares_to_solved_phase_and_closes_entropy(evidence: Any)
         )
         native_value = eq.derivative(model, native, observable, "temperature_k")
         assert point[name] == native_value.value
+        check_action(evidence, f"MEA/{name}", point.derivative((name, "L"), wrt="temperature"), native_value)
+    for of, native_of, wrt, native_wrt in (
+        (("fraction", "L", "carbamate-anion"), ("PhaseMoleFraction", "L", "carbamate-anion"),
+         ("feed_amounts_mol", "carbon-dioxide"), ("feed_amounts_mol", "carbon-dioxide")),
+        (("fraction", "L", "carbamate-anion"), ("PhaseMoleFraction", "L", "carbamate-anion"), "temperature", "temperature_k"),
+        ("SystemEnthalpy", "SystemEnthalpy", "temperature", "temperature_k"),
+        ("EquilibriumIsobaricHeatCapacity", "EquilibriumIsobaricHeatCapacity", "pressure", "pressure_pa"),
+        (("density", "L"), ("PhaseMolarDensity", "L"), ("reaction_coefficients", 0, 0),
+         eq.SolvedStateActionDirection(0.0, 0.0, [0.0] * len(ids), [], [[1.0, 0.0, 0.0, 0.0]] + [[0.0] * 4 for _ in reactions[1:]])),
+    ):
+        check_action(evidence, f"MEA/{of}/{wrt}", point.derivative(of, wrt=wrt),
+                     eq.derivative(model, point.result, native_of, native_wrt))
+    charged_feed = ("feed_amounts_mol", "carbamate-anion")
+    refused = point.derivative("density", wrt=charged_feed)
+    assert isinstance(refused, eq.SolvedStateActionResult)
+    assert refused.status == eq.SolvedStateActionStatus.IonicInsertion and refused.action is None
+    check_action(evidence, "MEA/charged-feed", refused, eq.derivative(model, point.result, "PhaseMolarDensity", charged_feed))
     assert point.entropy == pytest.approx(52.126859, rel=0.0, abs=0.5e-6)
     s = point.entropy
     point.update(pressure=1e5, entropy_j_per_k=s * n_eq, phase="Liquid", temperature_guess=302.15)
@@ -343,6 +369,12 @@ def test_benzene_pair_closure(benzene: Pure, evidence: Any) -> None:
         errors = eq.equilibrium_numerical_estimates(benzene, point.result)
         split = pair in ("PQ", "TV", "UV-split")
         name = f"state-point/benzene/{pair}"
+        for target, native_target in (("entropy", "entropy_j_per_mol_k"), ("volume", "volume_m3_per_mol"),
+                                      ("internalEnergy", "internal_energy_j_per_mol")):
+            if target in inputs:
+                of = "pressure" if pair == "TV" else "temperature"
+                check_action(evidence, f"benzene/{pair}/{of}/{target}", point.derivative(of, wrt=target),
+                             eq.derivative(benzene, point.result, of.title(), native_target))
         assert errors.temperature.available and errors.pressure.available
         same(evidence, f"{name}/temperature", point.temperature, 450.0, atol=errors.temperature.absolute, rtol=0.0)
         pressure_allowance = errors.pressure.absolute + (sat_errors.pressure.absolute if split else 0.0)
@@ -371,6 +403,24 @@ def test_benzene_molar_enthalpy_feed_basis(benzene: Pure, feed: eq.Feed, amount:
          feed_kind=type(feed).__name__, fluid_amount_mol=ph.result.fluid_amount_mol)
     expected = 1.0 / benzene.parameters.molar_masses[0] if amount is None else amount
     assert ph.result.fluid_amount_mol == pytest.approx(expected, rel=SOLVED, abs=0.0)
+    action = ph.derivative("temperature", wrt="enthalpy")
+    assert isinstance(action, eq.SolvedStateActionResult)
+    check_action(evidence, f"benzene/PH/{amount}/molar", action,
+                 eq.derivative(benzene, ph.result, "Temperature", "enthalpy_j_per_mol"))
+    same(evidence, f"state-point/benzene/PH/{amount}/inverse-Cp", action.action, 1.0 / tp.heatCapacityCp,
+         atol=0.0, rtol=1e-10)
+    if amount == 2.0:
+        ph.update(phase="Liquid", pressure=tp.pressure, enthalpy_j=amount * tp.enthalpy, temperature_guess=440.0)
+        assert ph.result is not None
+        for wrt, native_wrt, reference in (
+            ("enthalpy", "enthalpy_j", 1.0 / (amount * tp.heatCapacityCp)),
+            (("feed_amounts_mol", "benzene"), ("feed_amounts_mol", "benzene"), -tp.enthalpy / (amount * tp.heatCapacityCp)),
+        ):
+            action = ph.derivative("temperature", wrt=wrt)
+            assert isinstance(action, eq.SolvedStateActionResult)
+            check_action(evidence, f"benzene/PH/{wrt}/extensive", action,
+                         eq.derivative(benzene, ph.result, "Temperature", native_wrt))
+            same(evidence, f"state-point/benzene/PH/{wrt}/identity", action.action, reference, atol=0.0, rtol=1e-10)
 
 
 @pytest.mark.parametrize(("quality", "pressure", "temperature"), (
@@ -448,7 +498,7 @@ def test_methane_ethane_tp_and_ph_retained_flash(evidence: Any) -> None:
          target_enthalpy_j_per_mol=target)
 
 
-def test_solid_phase_and_fluid_basis() -> None:
+def test_solid_phase_and_fluid_basis(evidence: Any) -> None:
     model, p = held(thermochemistry=halite_water_record()), halite_in_water(7.5, calorics=halite_calorics())
     assert p.feed is not None
     x = eq.feed_composition(model, p.feed)
@@ -471,6 +521,11 @@ def test_solid_phase_and_fluid_basis() -> None:
     assert point.phase("L").density == point.result.molar_densities[0]
     assert point.SystemEnthalpy is not None
     assert point.SystemEnthalpy == eq.derivative(model, point.result, "SystemEnthalpy", "temperature_k").value
+    for observable in ("SolidAmount", "SolidSaturationIndex"):
+        check_action(evidence, observable, point.derivative((observable, "halite"), wrt="pressure"),
+                     eq.derivative(model, point.result, (observable, 0), "pressure_pa"))
+    with pytest.raises(StatePointError, match="stoichiometric solid"):
+        _ = point.phase("halite")["volume.Dpressure"]
 
 
 def test_refused_inputs_before_native_calls(benzene: Pure, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -563,3 +618,220 @@ def test_unoffered_properties(benzene: Pure) -> None:
             with pytest.raises(StatePointError, match=reason) as failure:
                 _ = point[name]
             assert name in str(failure.value)
+
+
+def check_action(evidence: Any, name: str, action: Any, native: eq.SolvedStateActionResult) -> None:
+    evidence.observe(f"state-point/action/{name}", model=action.action, reference=native.action, value=action.value,
+                     status=action.status.name, unit=action.unit, reason=action.diagnostic_message)
+    assert (action.value, action.action, action.unit, action.status, action.diagnostic_message) == (
+        native.value, native.action, native.unit, native.status, native.diagnostic_message
+    )
+
+
+def test_homogeneous_derivatives(aromatics: Mixture) -> None:
+    parameter = regression.active_parameter(aromatics.parameters, "dispersion_energy_over_k", "benzene")
+    packet = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-hda-species/1/parameters/nasa9-records.json")
+    model = Mixture(aromatics.parameters, thermochemistry=packet.select(aromatics.component_ids),
+                    active_parameters=[parameter])
+    x = (0.5, 0.5)
+    point = StatePoint(model, fraction=x, temperature=450.0, pressure=3e6, phase="Liquid")
+    for name in ("enthalpy", "entropy", "volume"):
+        assert point[f"{name}.Dmoles".upper()] == getattr(point.state, f"partial_molar_{name}")
+    props = {
+        "enthalpy": PropertyObservable.TotalEnthalpy,
+        "entropy": PropertyObservable.TotalEntropy,
+        "internalEnergy": PropertyObservable.TotalInternalEnergy,
+        "heatCapacityCp": PropertyObservable.TotalIsobaricHeatCapacity,
+        "heatCapacityCv": PropertyObservable.TotalIsochoricHeatCapacity,
+        "logFugacityCoefficient": PropertyObservable.LogFugacityCoefficient,
+    }
+    zero_x = (0.0, 0.0)
+    unit_parameter = [ParameterActionDirection(parameter.family, parameter.indices, 1.0)]
+    for name, prop in props.items():
+        for wrt, direction, suffix in (
+            ("temperature", PressureActionDirection(temperature=1.0, composition=zero_x), "Dtemperature"),
+            ("pressure", PressureActionDirection(pressure=1.0, composition=zero_x), "Dpressure"),
+            (("composition", (1.0, -1.0)), PressureActionDirection(composition=(1.0, -1.0)), None),
+            (("active_parameters", parameter), PressureActionDirection(composition=zero_x, parameter=unit_parameter), None),
+        ):
+            expected = model.pressure_actions(450.0, 3e6, x=x, phase="liquid", anchor=point.state,
+                                              observables=[prop], directions=[direction]).results
+            action = point.derivative(name, wrt=wrt)
+            actual = action if isinstance(action, list) else [action]
+            assert [(a.value, a.action, a.status) for a in actual] == [(a.value, a.action, a.status) for a in expected]
+            assert all(a.status == PropertyActionStatus.Available for a in actual)
+            if suffix:
+                assert point[f"{name}.{suffix}"] == ([a.action for a in expected] if len(expected) > 1 else expected[0].action)
+    for wrt, prop in (("temperature", PropertyObservable.MolarVolumeTemperatureDerivative),
+                      ("pressure", PropertyObservable.MolarVolumePressureDerivative)):
+        partial = model.pressure_actions(450.0, 3e6, x=x, phase="liquid", anchor=point.state,
+                                         observables=[prop], directions=[]).results[0]
+        action = point.derivative("volume", wrt=wrt)
+        assert isinstance(action, PropertyActionResult)
+        assert action.value == point[f"volume.D{wrt}"] == partial.value
+    density = point.density
+    point.update(temperature=450.0, density=density)
+    for wrt, density_direction in (
+        ("temperature", DensityActionDirection(temperature=1.0, composition=zero_x)),
+        ("density", DensityActionDirection(molar_density=1.0, composition=zero_x)),
+        (("composition", (1.0, -1.0)), DensityActionDirection(composition=(1.0, -1.0))),
+        (("active_parameters", parameter), DensityActionDirection(composition=zero_x, parameter=unit_parameter)),
+    ):
+        for name in ("enthalpy", "entropy", "internalEnergy", "heatCapacityCp", "heatCapacityCv"):
+            partial = model.density_actions(450.0, density, x=x, observables=[props[name]], directions=[density_direction]).results[0]
+            action = point.derivative(name, wrt=wrt)
+            assert isinstance(action, PropertyActionResult)
+            assert action.action == partial.action and action.status == partial.status == PropertyActionStatus.Available
+
+
+@pytest.mark.parametrize(
+    ("alias", "extensive", "molar"),
+    (("enthalpy", "enthalpy_j", "enthalpy_j_per_mol"), ("entropy", "entropy_j_per_k", "entropy_j_per_mol_k")),
+)
+def test_explicit_molar_direction_on_extensive_target(benzene: Pure, alias: str, extensive: str, molar: str) -> None:
+    tp = StatePoint(benzene, temperature=450.0, pressure=3e6, phase="Liquid")
+    point = StatePoint(
+        benzene, feed=eq.Amounts({"benzene": 2.0}), pressure=tp.pressure, phase="Liquid",
+        temperature_guess=440.0, **{extensive: 2.0 * tp[alias]},
+    )
+    assert point.result is not None and point.success
+    action = point.derivative("temperature", wrt=alias)
+    assert isinstance(action, eq.SolvedStateActionResult)
+    assert action.action == eq.derivative(benzene, point.result, "Temperature", extensive).action
+    with pytest.raises(ParameterError, match="active target's basis") as native:
+        eq.derivative(benzene, point.result, "Temperature", molar)
+    with pytest.raises(ParameterError) as refusal:
+        point.derivative("temperature", wrt=molar)
+    assert str(refusal.value) == str(native.value)
+
+
+def test_derivative_on_failed_discovery(aromatics: Mixture, evidence: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    point = StatePoint(
+        aromatics, fraction=(0.5, 0.5), temperature=450.0, pressure=692155.28, phase=eq.Discover(trial_budget=1)
+    )
+    assert point.result is not None and not point.success and "budget" in point.result.message
+    assert point.result.declaration is not None
+    label = point.result.declaration.phases[0].name
+    for of, native_of in (("temperature", "Temperature"), (("density", label), ("PhaseMolarDensity", label))):
+        native = eq.derivative(aromatics, point.result, native_of, "temperature_k")
+        assert native.status == eq.SolvedStateActionStatus.CentralSolveUnavailable
+        check_action(evidence, f"trial-budget/{of}", point.derivative(of, wrt="temperature"), native)
+
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("an unsupported derivative entered the native route")
+
+    monkeypatch.setattr(eq, "derivative", unexpected)
+    with pytest.raises(StatePointError, match="no native equilibrium derivative observable"):
+        point.derivative("compressibility", wrt="temperature")
+    with pytest.raises(StatePointError, match="no native equilibrium direction for the pinned phase fraction"):
+        point.derivative("temperature", wrt="phaseFraction")
+
+
+def test_cape_open_derivative_metadata() -> None:
+    for name in (
+        "heatCapacityCp.Dtemperature", "internalEnergy.Dpressure", "logFugacityCoefficient.Dpressure",
+        "volume.Dmoles", "density.DmolFraction", "heatCapacityCv.Dmoles", "speedOfSound.Dtemperature",
+    ):
+        assert name in STATE_PROPERTY_DERIVATIVES
+
+
+def test_cape_open_missing_thermochemistry() -> None:
+    point = StatePoint(propane(), temperature=300.0, pressure=1e5, phase="Vapor")
+    assert point["ENTHALPY.DTEMPERATURE"] is None
+    action = point.phase("V").property_results["enthalpy.Dtemperature"]
+    assert isinstance(action, PropertyActionResult)
+    assert action.action is None and action.status == PropertyActionStatus.MissingThermochemistry
+
+
+def test_propane_and_methane_ethane_derivatives(evidence: Any) -> None:
+    base = propane()
+    active = regression.active_parameter(base.parameters, "dispersion_energy_over_k", "propane")
+    model = Pure(base.parameters, active_parameters=[active])
+    point = StatePoint(model, temperature=300.0, phaseFraction=0.0)
+    assert point.result is not None
+    for direction, saturation_wrt in (("temperature", "temperature_k"), (("active_parameters", 0), ("active_parameters", 0))):
+        check_action(evidence, f"propane/bubble/{direction}", point.derivative("pressure", wrt=direction),
+                     eq.derivative(model, point.result, "Pressure", saturation_wrt))
+
+    mixture = methane_ethane("methane", "ethane")
+    point = StatePoint(mixture, feed=eq.Amounts({"methane": 0.3, "ethane": 0.7}))
+    for phase in (("Liquid", "Vapor"), None):
+        point.update(temperature=250.0, pressure=3.75e6, phase=phase)
+        assert point.result is not None and point.success
+        liquid, vapor = point.phaseLabels
+        for of, native_of, wrt, native_wrt in (
+            (("PhaseAmount", vapor), ("PhaseAmount", vapor), ("feed_amounts_mol", "methane"), ("feed_amounts_mol", "methane")),
+            (("fraction", vapor, "methane"), ("PhaseMoleFraction", vapor, "methane"), "temperature", "temperature_k"),
+            (("PhaseVolume", vapor), ("PhaseVolume", vapor), "pressure", "pressure_pa"),
+            (("enthalpy", vapor), eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, 1), "temperature", "temperature_k"),
+        ):
+            check_action(evidence, f"methane-ethane/{of}/{wrt}", point.derivative(of, wrt=wrt),
+                         eq.derivative(mixture, point.result, native_of, native_wrt))
+        if phase:
+            for label, kind in ((liquid, "liquid"), (vapor, "vapor")):
+                view = point.phase(label)
+                expected = mixture.pressure_actions(
+                    view.temperature, view.pressure, x=view.fraction, phase=kind, anchor=view.state,
+                    observables=[PropertyObservable.MolarVolumePressureDerivative], directions=[],
+                ).results[0]
+                assert view["volume.Dpressure"] == expected.value and expected.value is not None
+        else:
+            with pytest.raises(StatePointError, match="Unknown phase has no pressure chart"):
+                _ = point.phase(liquid)["volume.Dpressure"]
+
+
+def test_derivative_refusals_before_actions(benzene: Pure, monkeypatch: pytest.MonkeyPatch) -> None:
+    point = StatePoint(benzene, temperature=450.0, pressure=3e6, phase="Liquid")
+    density_point = StatePoint(benzene, temperature=450.0, density=point.density)
+    equilibrium = StatePoint(benzene, temperature=450.0, phaseFraction=0.0)
+
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("a refused derivative entered the native route")
+
+    monkeypatch.setattr(Mixture, "pressure_actions", unexpected)
+    monkeypatch.setattr(Mixture, "density_actions", unexpected)
+    monkeypatch.setattr(eq, "derivative", unexpected)
+    for names, reason in (
+        ("heatCapacityCp.Dmoles internalEnergy.Dmoles heatCapacityCv.Dmoles", "no native partial molar field"),
+        (
+            "logFugacityCoefficient.Dmoles density.DmolFraction temperature.DmolFraction pressure.DmolFraction "
+            "fraction.DmolFraction phaseFraction.DmolFraction volume.DmolFraction enthalpy.DmolFraction "
+            "entropy.DmolFraction internalEnergy.DmolFraction heatCapacityCp.DmolFraction heatCapacityCv.DmolFraction "
+            "logFugacityCoefficient.DmolFraction compressibilityFactor.DmolFraction compressibility.DmolFraction "
+            "speedOfSound.DmolFraction jouleThomsonCoefficient.DmolFraction",
+            "native composition directions keep total and charge fixed",
+        ),
+        (
+            "compressibilityFactor.Dtemperature compressibilityFactor.Dpressure compressibilityFactor.Dmoles "
+            "compressibility.Dtemperature compressibility.Dpressure compressibility.Dmoles "
+            "speedOfSound.Dtemperature speedOfSound.Dpressure speedOfSound.Dmoles "
+            "jouleThomsonCoefficient.Dtemperature jouleThomsonCoefficient.Dpressure jouleThomsonCoefficient.Dmoles",
+            "no native derivative observable",
+        ),
+    ):
+        for name in names.split():
+            assert STATE_PROPERTY_DERIVATIVES[name] == (None, reason)
+            with pytest.raises(StatePointError, match=reason) as failure:
+                _ = point[name]
+            assert name in str(failure.value)
+    for name, (field, _) in STATE_PROPERTY_DERIVATIVES.items():
+        if field is not None:
+            with pytest.raises(StatePointError, match=STATE_DERIVATIVE_PHASE_REFUSALS["Unknown"]):
+                _ = density_point[name]
+            with pytest.raises(StatePointError, match=STATE_DERIVATIVE_PHASE_REFUSALS["multiple"]):
+                _ = equilibrium[name]
+    for name in ("logFugacityCoefficient", "compressibilityFactor", "compressibility", "speedOfSound", "jouleThomsonCoefficient"):
+        with pytest.raises(StatePointError, match="no native equilibrium derivative observable"):
+            equilibrium.derivative(name, wrt="temperature")
+    for of, wrt, reason in (
+        ("phaseFraction", "temperature", "no native equilibrium phase-fraction derivative observable"),
+        ("temperature", "phaseFraction", "no native equilibrium direction for the pinned phase fraction"),
+        ("temperature", "pressure", "no native input direction on this equilibrium pair"),
+        ("density", "temperature", "select a phase"),
+    ):
+        with pytest.raises(StatePointError, match=reason):
+            equilibrium.derivative(of, wrt=wrt)
+    with pytest.raises(StatePointError, match="no native derivative observable on this state pair"):
+        density_point.derivative("pressure", wrt="temperature")
+    with pytest.raises(StatePointError, match="no native molar-volume action for this direction"):
+        point.derivative("volume", wrt=("composition", (0.0,)))

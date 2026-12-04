@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Archive the ignored files `git worktree remove` would delete, then remove the worktree (#429).
 
-Usage: tools/archive-worktree <worktree-path> [name]
+Usage: tools/archive-worktree [--expected-head SHA] [--expected-branch REF] <worktree-path> [name]
 Writes <main checkout of this script's repository>/build/archive/<name>.tar.zst. A file is left out only if it is a
 regular *.whl file or lies under a directory marked as a Python environment (regular pyvenv.cfg or conda-meta/), a build
 tree (regular build.ninja or meson-private/) or a cache (CACHEDIR.TAG with its standard signature); each omission is
 printed. Commits must be reachable from a local or remote branch: a local branch outlives the worktree.
 """
+import argparse
 import hashlib
 import os
 import stat
@@ -135,10 +136,14 @@ def verify(wt, files, unzstd):
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
-        die("usage: tools/archive-worktree <worktree-path> [name]")
-    wt = os.path.realpath(sys.argv[1])
-    name = sys.argv[2] if len(sys.argv) == 3 else os.path.basename(wt)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--expected-head")
+    parser.add_argument("--expected-branch", help="full branch ref, or empty for detached HEAD")
+    parser.add_argument("worktree")
+    parser.add_argument("name", nargs="?")
+    options = parser.parse_args()
+    wt = os.path.realpath(options.worktree)
+    name = os.path.basename(wt) if options.name is None else options.name
     if name in ("", ".", "..") or "/" in name:
         die(f"invalid archive name {name!r}")
     if not os.path.isdir(wt):
@@ -148,8 +153,12 @@ def main():
         die(f"{wt!r} is a main working tree, not a linked worktree")
     if wt not in registered:
         die(f"{wt!r} is not a registered linked worktree of its repository")
-    if "locked" in registered[wt]:
+    initial = registered[wt]
+    if "locked" in initial:
         die(f"{wt!r} is locked")
+    if ((options.expected_head is not None and initial["HEAD"] != options.expected_head)
+            or (options.expected_branch is not None and initial.get("branch", "") != options.expected_branch)):
+        die(f"{wt!r} HEAD or branch changed after approval; worktree kept")
     for directory, subdirs, names in os.walk(wt, onerror=_raise):
         if directory != wt and ".git" in subdirs + names:
             die(f"{directory!r} is a repository, worktree or submodule inside {wt!r}; worktree kept")
@@ -181,6 +190,9 @@ def main():
     if (retained_files(wt, report=False) != files or stats(wt, files) != verified
             or git(wt, "status", "--porcelain=v1", "-z", "--untracked-files=all")):
         die(f"{wt!r} changed while it was archived; archive kept, worktree kept")
+    current = worktrees(wt).get(wt, {})
+    if current.get("HEAD") != initial["HEAD"] or current.get("branch") != initial.get("branch"):
+        die(f"{wt!r} HEAD or branch changed while it was archived; archive kept, worktree kept")
     subprocess.run(["git", "-C", next(iter(registered)), "worktree", "remove", wt], check=True)
     print(f"removed {wt!r}")
 
