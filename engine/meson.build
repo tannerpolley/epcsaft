@@ -497,6 +497,15 @@ install_subdir(
 )
 
 
+# Inputs for the experimental lithium bicarbonate flash in this development wheel.
+install_data(
+  'tests/cases/li-bicarbonate/model.py',
+  'tests/cases/li-bicarbonate/parameters.json',
+  'tests/cases/li-bicarbonate/reactions.json',
+  'tests/cases/li-bicarbonate/README.md',
+  install_dir: py.get_install_dir() / 'epcsaft' / 'examples' / 'li_bicarbonate',
+)
+
 if host_machine.system() == 'windows'
   fit_windows_checks = executable('fit_windows_checks', 'tests/native/fit_windows_checks.cpp',
     cpp_args: native_warnings, include_directories: native_inc, dependencies: cpp.find_library('advapi32'),
