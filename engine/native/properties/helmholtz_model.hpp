@@ -183,9 +183,10 @@ struct DensityLoopWitnesses {
 
 struct EPC_API DensityStructureError final : std::runtime_error {
     using std::runtime_error::runtime_error;
-    DensityStructureError(const std::string& message, const std::optional<core::Convergence>& first)
-        : std::runtime_error(message) { core::retain_first(first_numerical_failure, first); }
+    DensityStructureError(const std::string& message, const std::optional<core::Convergence>& first, bool marginal_fold = false)
+        : std::runtime_error(message), first_numerical_failure(first), unresolved_pressure_extremum(marginal_fold) {}
     std::optional<core::Convergence> first_numerical_failure;
+    bool unresolved_pressure_extremum = false;
 };
 inline void retain_density_failure(std::optional<core::Convergence>& first, const std::exception& error, const char* operation) {
     if (const auto* structure = dynamic_cast<const DensityStructureError*>(&error))

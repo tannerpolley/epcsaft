@@ -77,6 +77,25 @@ def test_halite_shomate_at_source_pressure(evidence: Any) -> None:
             same(evidence, f"G1/{quantity}", value, reference, atol=1e-6, rtol=0.0, T_K=t, P_Pa=1e5)
 
 
+def test_system_properties_with_halite() -> None:
+    target = brine(7.0, True)
+    mixture = model()
+    state = solve(mixture, target)
+    compiled = eq.compile_problem(mixture, target)
+    # Adding salt at saturation produces one mole of solid at unchanged fluid state.
+    volume = target.solids[0].molar_volume_m3_per_mol
+    for kind, solid_value, rounding in (
+        (Kind.SystemEntropy, 72.109299, 0.5e-6),
+        (Kind.SystemInternalEnergy, SOLID_H[T, P] - P * volume, 0.005),
+        (Kind.SystemVolume, volume, 0.0),
+    ):
+        item, = actions(mixture, target, state, [eq.SolvedStateObservable(kind)], SALT)
+        assert read(item, action=True) == pytest.approx(solid_value, rel=1e-10, abs=rounding)
+        assert state.system_property(compiled, kind).value == pytest.approx(read(item), rel=1e-10, abs=0.0)
+        with pytest.raises(ValueError, match="Mole basis counts fluid phases"):
+            state.system_property(compiled, kind, molar=True)
+
+
 @pytest.mark.parametrize(("t", "p"), SOLID_H)
 def test_saturated_salt_enthalpy_action(evidence: Any, t: float, p: float) -> None:
     """G2. Added salt at fixed T, P and water inventory only increases solid amount."""

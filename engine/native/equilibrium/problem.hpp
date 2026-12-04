@@ -898,6 +898,8 @@ struct IpoptDiagnostics final {
     bool warm_initialized = false, predicted = false, physical_amounts = false;
     std::optional<IpoptPoint> failed_point;
 };
+enum class SolvedStateObservableKind;
+struct SolvedStateActionResult;
 struct EquilibriumResult final {
     Attempt attempt = Attempt::Cold;
     Retry retry = Retry::None;
@@ -929,6 +931,8 @@ struct EquilibriumResult final {
     std::vector<double> feed_composition;
     EPC_API std::optional<double> fluid_amount_mol() const;
     EPC_API std::vector<double> phase_fractions() const;
+    EPC_API std::vector<DensityBranch> identified_phase_states(const CompiledSystem&) const;
+    EPC_API SolvedStateActionResult system_property(const CompiledSystem&, SolvedStateObservableKind, bool molar = false) const;
     std::optional<double> electric_potential_difference_v;  // second liquid minus first
     std::vector<double> mole_fractions;
     std::vector<double> molar_densities;
@@ -1252,7 +1256,8 @@ enum class SolvedStateObservableKind {
     SolidSaturationIndex,
     Loading,
     PhaseBulkRelativePermittivity,
-    AssociationSiteFraction
+    AssociationSiteFraction,
+    SystemEntropy, SystemInternalEnergy, SystemVolume
 };
 
 struct SolvedStateObservable final {
@@ -1304,7 +1309,8 @@ struct ReferenceCalorics final {
         Column column; // raw derivatives of the record-anchored density-standard g, J/mol
     };
     std::vector<Derivative> gibbs;
-    std::vector<std::array<double, 3>> solid_enthalpy; // h at P°, cp and dcp/dT
+    struct SolidCalorics { std::array<double, 3> enthalpy{}, entropy{}; }; // value at P° and first two T derivatives
+    std::vector<SolidCalorics> solid_calorics;
     std::vector<std::vector<double>> reaction_map; // anchored inverse of nu_D by reaction
     std::vector<std::vector<double>> reaction_defect; // I - nu_D nu_D^+, admits combined source motions
     bool thermal_boundary = false;
@@ -1436,7 +1442,9 @@ EPC_API SolvedStateActionBatch solved_state_actions(
     const EquilibriumResult& central,
     const SolvedStateActionRequest& request
 );
-SolvedStateActionResult solved_state_enthalpy_value(const CompiledSystem& compiled, const EquilibriumResult& central);
+inline SolvedStateActionResult solved_state_enthalpy_value(const CompiledSystem& compiled, const EquilibriumResult& central) {
+    return central.system_property(compiled, SolvedStateObservableKind::SystemEnthalpy);
+}
 // The ASL reader resets this workspace before replacing its compiled system or result.
 struct SolvedStateActionWorkspace;
 EPC_API SolvedStateActionBatch solved_state_actions_prepared(const CompiledSystem& compiled, const EquilibriumResult& central,

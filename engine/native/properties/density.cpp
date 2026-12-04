@@ -107,16 +107,16 @@ struct DensityPartition final {
     std::string cause;
     std::map<double, PressurePoint> samples;
     std::size_t evaluations = 0, intervals = 0, stable = 0;
-    bool active = false;
+    bool active = false, marginal_fold = false;
     void consume_evaluation(std::size_t& total) {
         if (evaluations == cap) throw std::runtime_error("enumeration evaluation cap exhausted");
         ++evaluations;
         ++total;
     }
-    DensityStructureError refused(const std::string& cause_now, const std::optional<core::Convergence>& first) const {
+    DensityStructureError refused(const std::string& cause_now, const std::optional<core::Convergence>& first, bool unresolved_extremum = false) const {
         return DensityStructureError("could not resolve the density structure; " + cause + "; enumeration interval=[" + core::optional_number(lower) + "," + core::optional_number(upper)
             + "] mol/m3; cells=" + std::to_string(intervals) + "; stable=" + std::to_string(stable)
-            + "; evaluations=" + std::to_string(evaluations) + "; unresolved: " + cause_now, first);
+            + "; evaluations=" + std::to_string(evaluations) + "; unresolved: " + cause_now, first, unresolved_extremum);
     }
 
 };
@@ -939,6 +939,8 @@ std::vector<DensityRoot> enumerate_roots(
                 }
             }
             part.active = false;
+            part.marginal_fold = roots.empty() && std::any_of(events.begin(), events.end(),
+                [](const PartitionEvent& event) { return event.marginal; });
             return roots;
         }
         previous = std::move(events);
@@ -2101,7 +2103,8 @@ DensityRoot solve_density(
         }
         scope.probe("stable_root_count", static_cast<double>(count));
         if (series.partition && (stable.empty() || (count > 1 && branch == DensityBranch::Unspecified)))
-            throw series.partition->refused("branch ambiguous or not established by finite search; stable=" + std::to_string(count), series.first_numerical_failure);
+            throw series.partition->refused("branch ambiguous or not established by finite search; stable=" + std::to_string(count),
+                series.first_numerical_failure, series.partition->marginal_fold);
         if (count > 1 && branch == DensityBranch::Unspecified)
             throw std::runtime_error("density root is ambiguous (stable count "
                                      + std::to_string(count) + ")");
