@@ -5,6 +5,8 @@ epcsaft.parameters
 
 .. autoapifunction:: epcsaft.parameters.parameter_document
 
+.. autoapiexception:: epcsaft.parameters.DomainWarning
+
 .. autoapiclass:: epcsaft.parameters.Parameters
    :members:
    :undoc-members:
@@ -15,3 +17,4 @@ Re-exported names
 -----------------
 
 * ``epcsaft.parameters.ParameterError`` → :py:obj:`epcsaft._core.ParameterError`
+* ``epcsaft.parameters.OutsideDomain`` → :py:obj:`epcsaft._core.OutsideDomain`

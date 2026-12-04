@@ -2,8 +2,7 @@ Python reference
 ================
 
 Definitions are read statically from Python modules and the checked native
-``_core.pyi`` stub. Source descriptions are being expanded in the later
-parts of the documentation work. Re-exported names link to their definitions.
+``_core.pyi`` stub. Re-exported names link to their definitions.
 
 .. toctree::
    :maxdepth: 1
@@ -11,6 +10,8 @@ parts of the documentation work. Re-exported names link to their definitions.
    epcsaft
    parameters
    eos
+   state_point
+   capeopen
    reference
    equilibrium
    regression

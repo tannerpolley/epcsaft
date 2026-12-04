@@ -51,6 +51,10 @@ its numeric integer value, not a physical quantity.
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.WorkLimit
+   :members:
+   :undoc-members:
+
 .. autoapiclass:: epcsaft._core.Category
    :members:
    :undoc-members:
@@ -106,6 +110,10 @@ its numeric integer value, not a physical quantity.
    :undoc-members:
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.OutsideDomain
+   :members:
+   :undoc-members:
 
 .. autoapiclass:: epcsaft._core.Parameters
    :members:
@@ -166,6 +174,12 @@ its numeric integer value, not a physical quantity.
    :undoc-members:
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.ReactionThermochemistry
+   :members:
+   :undoc-members:
+
+.. autoapifunction:: epcsaft._core.reaction_thermochemistry_density
 
 .. autoapiclass:: epcsaft._core.ReactionLogPolynomial
    :members:
@@ -268,6 +282,26 @@ its numeric integer value, not a physical quantity.
    :undoc-members:
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.StateBatch
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.StateStatus
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.LogFugacityTerms
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.VirialCoefficients
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.VirialCoefficientActions
+   :members:
+   :undoc-members:
 
 .. autoapiclass:: epcsaft._core.DensityDiagnosticPoint
    :members:

@@ -1,4 +1,10 @@
+import json
+import math
+from importlib.metadata import version
+from pathlib import Path
+
 import epcsaft
+from epcsaft import capeopen
 from epcsaft import equilibrium as eq
 
 # Gross and Sadowski (2001), DOI 10.1021/ie0003887, Table 2.
@@ -113,8 +119,6 @@ batch = eq.solved_state_actions(
 )
 print(batch.results[0].action, batch.results[0].status)  # Pa/K
 
-import json, math
-
 assert bubble.success, bubble.message
 assert bubble.requested_tolerance_met
 assert epcsaft._core.linear_solver() == "mumps"
@@ -128,6 +132,31 @@ assert math.isfinite(batch.results[0].action) and batch.results[0].action > 0.0
 vapor = bubble.phase_mole_fractions(1)
 assert math.isclose(sum(vapor), 1.0, abs_tol=1e-10)
 assert all(0.0 <= x <= 1.0 for x in vapor)
+
+point = epcsaft.StatePoint(mix, feed=feed, temperature=200.0, pressure=1e5, phase="Vapor")
+assert point.success
+assert math.isfinite(point.density) and point.density > 0.0
+# This parameter document supplies residual properties without ideal-gas caloric records.
+assert math.isfinite(point.phase("V").state.residual_enthalpy)
+assert len(point.logFugacityCoefficient) == 2
+assert all(map(math.isfinite, point.logFugacityCoefficient))
+
+saturation = epcsaft.StatePoint(mix, feed=feed, temperature=200.0, phaseFraction=0.0)
+assert saturation.success, saturation.result.message
+assert math.isfinite(saturation.pressure)
+assert math.isclose(saturation.pressure, bubble.pressure, rel_tol=1e-10)
+
+package = capeopen.PropertyPackage(mix, phases=[eq.Phase("Vapor", kind="vapor")])
+material = capeopen.MaterialObject(package)
+package.SetMaterial(material)
+assert {"density", "logFugacityCoefficient"} <= set(package.GetSinglePhasePropList())
+material.SetSinglePhaseProp("temperature", "Vapor", None, (200.0,))
+material.SetSinglePhaseProp("pressure", "Vapor", None, (1e5,))
+material.SetSinglePhaseProp("fraction", "Vapor", "Mole", (0.3, 0.7))
+package.CalcSinglePhaseProp(["density"], "Vapor")
+(cape_density,) = material.GetSinglePhaseProp("density", "Vapor", "Mole")
+assert math.isfinite(cape_density) and math.isclose(cape_density, point.density, rel_tol=1e-10)
+
 print(
     json.dumps(
         {
@@ -139,6 +168,9 @@ print(
             "action_maximum_linear_residual": batch.diagnostics.maximum_linear_residual,
             "linear_solver": epcsaft._core.linear_solver(),
             "package_path": epcsaft.__file__,
+            "state_point_bubble_pressure_Pa": saturation.pressure,
+            "state_point_vapor_density_mol_per_m3": point.density,
+            "cape_open_vapor_density_mol_per_m3": cape_density,
         },
         indent=2,
     )
@@ -152,9 +184,6 @@ assert max(map(abs, bubble.residuals)) <= 1e-10
 assert batch.diagnostics.maximum_linear_residual <= 1e-10
 
 # Installed packet and version must be independent of the build checkout.
-from importlib.metadata import version
-from pathlib import Path
-
 assert epcsaft.__version__ == version("epcsaft")
 packet_root = Path(epcsaft.__file__).resolve().parent / "data" / "packets"
 hexane = epcsaft.Parameters.from_packets(packet_root, [("feos-gross-sadowski-2001/1", ["hexane"])])
