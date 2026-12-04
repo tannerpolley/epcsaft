@@ -74,12 +74,11 @@ jobs:
         id: build
         working-directory: source
         run: bash tools/setup.sh --install-wheel
-      - name: Install release smoke dependencies
+      - name: Install cyipopt for the import-order test
         run: |
           sudo apt-get install -y --no-install-recommends coinor-libipopt-dev
-          uv pip install --python source/.venv/bin/python cyipopt==1.7.0
-          uv pip install --python source/.venv/bin/python --no-deps 'git+https://github.com/tannerpolley/epcsaft-pse.git@8878443a80b9b82305a53d84e5e2308730c836e2'
-          source/.venv/bin/python -c 'import cyipopt, epcsaft_pse'
+          uv pip install --python source/.venv/bin/python --no-deps cyipopt==1.7.0
+          source/.venv/bin/python -c 'import cyipopt'
       - name: Provision external IDAES tools
         uses: ./.github/actions/idaes-tools
         env:
@@ -89,6 +88,15 @@ jobs:
         run: |
           mkdir -p build/test-results
           env -C engine ../.venv/bin/python -m pytest -q --junitxml=../build/test-results/pytest.xml
+      - name: Qualify the wheel with the PSE wrapper
+        working-directory: source
+        run: |
+          uv venv --python 3.13 build/pse-smoke
+          uv pip install --python build/pse-smoke/bin/python build/environment-wheel/epcsaft-*.whl \
+            pytest 'epcsaft-pse @ git+https://github.com/tannerpolley/epcsaft-pse.git@8878443a80b9b82305a53d84e5e2308730c836e2'
+          env -C engine ../build/pse-smoke/bin/python -m pytest -q \
+            tests/test_release_compatibility.py::test_pse_wrapper_with_candidate_wheel \
+            --junitxml=../build/test-results/pytest-pse-compatibility.xml
       - name: Native tests
         working-directory: source
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
