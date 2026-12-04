@@ -1,0 +1,205 @@
+# CAPE-OPEN property package
+
+`epcsaft.capeopen` exposes CAPE-OPEN Thermo 1.1 interfaces to Python callers.
+Create a `PropertyPackage` from an Engine model and its fluid phase declarations.
+Attach a `MaterialObject` or a foreign Python material with the same ordered
+compound list and the material methods below. The package runs the calculations
+and the material stores the inputs and results. Simulator integration via COM
+or .NET is outside the Python interface.
+
+Identifiers, bases and phase labels are case-insensitive. Methods return output
+arguments in their CAPE-OPEN order. Property arrays are tuples, including
+one-element tuples for scalars. `None` represents UNDEFINED.
+
+## Interfaces
+
+| Interface | Python methods |
+|---|---|
+| ICapeThermoMaterial | `ClearAllProps`, `CreateMaterial`, `CopyFromMaterial`, `GetPresentPhases`, `SetPresentPhases`, `GetOverallTPFraction`, `GetTPFraction`, and Get/Set pairs for `OverallProp`, `SinglePhaseProp` and `TwoPhaseProp` |
+| ICapeThermoMaterialContext | `SetMaterial`, `UnsetMaterial` |
+| ICapeThermoCompounds | `GetCompoundList`, `GetNumCompounds`, `GetCompoundConstant`, `GetConstPropList`. The T- and P-dependent property lists return `None` and their calculation methods raise `ECapeNoImpl`. |
+| ICapeThermoPhases | `GetNumPhases`, `GetPhaseList`, `GetPhaseInfo` |
+| ICapeThermoPropertyRoutine | `CalcSinglePhaseProp`, `CalcAndGetLnPhi`, `CheckSinglePhasePropSpec`, `GetSinglePhasePropList`. The two-phase list returns `None`, its check returns `False` for valid arguments, and `CalcTwoPhaseProp` raises `ECapeNoImpl`. |
+| ICapeThermoEquilibriumRoutine | `CheckEquilibriumSpec`, `CalcEquilibrium` |
+| ICapeThermoUniversalConstants | `GetUniversalConstantList`, `GetUniversalConstant`, for `molarGasConstant` |
+
+The material also exposes the compound, phase and universal-constant getters.
+
+### Compound constants
+
+`GetCompoundList()` returns the six columns below in order, with components in
+model order. Packet-backed identifiers come from the packet version that
+supplied each component. An entirely unavailable column returns `None`.
+
+| Column | Constant identifier | Source or availability |
+|---|---|---|
+| `compIds` | — | Model component IDs |
+| `formulae` | `chemicalFormula` | Packet formula |
+| `names` | `iupacName` | Packet IUPAC name |
+| `boilTemps` | — | `None` |
+| `molwts` | `molecularWeight` | Relative molar mass, the numerical value of g/mol |
+| `casnos` | `casRegistryNumber` | Packet CAS registry number |
+| — | `charge` | Native species charge number |
+| — | `SMILESformula` | Packet SMILES |
+
+`GetCompoundConstant` returns values grouped by property. Pass `compIds=None`
+to request all compounds. Unknown compounds or an undefined
+property list raise `ECapeInvalidArgument`. Unsupported constants raise
+`ECapeLimitedImpl`. If a requested value is missing,
+`ECapeThrmPropertyNotAvailable.propVals` holds the full tuple with `None` in
+the unavailable positions.
+
+### Material store
+
+| Operation | Effect |
+|---|---|
+| Set or get a property | Each Overall, phase or ordered phase pair holds one value and basis per identifier. Setting another basis replaces the entry. Missing values or a different read basis raise `ECapeThrmPropertyNotAvailable`. |
+| Set a phase or phase-pair property | Adds any absent phase with `Cape_UnknownPhaseStatus`. A Get on an absent phase raises `ECapeFailedInitialisation`. |
+| `SetPresentPhases(labels, statuses)` | Requires one status per distinct label. Retains the listed phases and drops values of removed phases, including pair values. With no phases present, `GetPresentPhases()` returns `(None, None)`. |
+| Set phase `temperature`, `pressure` or `fraction` | Changes a phase at `Cape_AtEquilibrium` to `Cape_UnknownPhaseStatus`. An Overall write leaves phase statuses as they were. |
+| `ClearAllProps`, `CreateMaterial`, `CopyFromMaterial` | Clear values and phases, create an empty material with the same package, or copy from an Engine material with matching compound and phase lists. An incompatible copy raises `ECapeFailedInitialisation`. |
+| Invalid input to a setter | An invalid label, basis, status or required array length raises `ECapeInvalidArgument`. A non-finite value raises `ECapeOutOfBounds`. |
+| `flow`, `totalFlow` | Stored as supplied. |
+
+`CapePhaseStatus` defines `Cape_UnknownPhaseStatus` (0), `Cape_AtEquilibrium` (1)
+and `Cape_Estimates` (2).
+
+## Equilibrium specifications
+
+Both flash methods take two sequences `(identifier, basis, phaseLabel[, compound])`
+and a `solutionType`. Either pair order works. Use `"Unspecified"`, and omit the
+compound or pass `None` or `""`. `"Normal"`, `"Retrograde"`, `"Mass"` and a named
+compound are recognized capability refusals. `"Mole"` or `None` in a specification
+requests the property's table basis. For example, the package reads `enthalpy`
+on `"Mole"` and `pressure` on `None`, regardless of which of the two accepted
+bases the specification uses.
+
+| Pair | Specifications | Present phases and native route |
+|---|---|---|
+| T–P | Overall `temperature` and `pressure` | Use the T–P table below. |
+| P–H | Overall `pressure` and `enthalpy` | Solve with the present phases declared. |
+| P–S | Overall `pressure` and `entropy` | Solve with the present phases declared. |
+| T–Q | Overall `temperature` and vapor `phaseFraction` | One liquid and one vapor. Solve for pressure. |
+| P–Q | Overall `pressure` and vapor `phaseFraction` | One liquid and one vapor. Solve for temperature. |
+| U–V | Overall `internalEnergy` and `volume` | Declare one or two neutral, nonreacting fluid phases. Solve for temperature and pressure. |
+| T–V | Overall `temperature` and `volume` | Declare two neutral, nonreacting fluid phases. Solve for pressure. |
+
+P–H and P–S require thermochemistry for the modeled species. A native refusal
+outside the declared coexistence interval raises `ECapeSolvingError`. T and
+density are a homogeneous [StatePoint](state-point.md) input. Unsupported
+equilibrium pairs such as T–H use the StatePoint refusal reasons.
+
+| Present phases for T–P | Action |
+|---|---|
+| One fluid phase with `support=None` | Evaluate the declared phase. |
+| Two or more fluids, all with `support=None` | Pass the present declarations as native discovery trials. |
+| Any explicit phase support | Refuse the specification. This applies to every equilibrium pair. |
+| No phases or a label outside the package | The check returns `False`. The calculation raises `ECapeFailedInitialisation`. |
+
+`CheckEquilibriumSpec` checks syntax and capability using the present labels
+without reading stored property values. `CalcEquilibrium` repeats these checks,
+then reads Overall `fraction` on `Mole` and the specified values. It also reads
+a stored Overall temperature or pressure as a guess for that intensive when
+the pair leaves it free.
+
+Discovery assigns each phase the first unused present label of its identified
+state. Two liquids take liquid labels in native order. An `Unknown` state
+takes the first unused label, and a result with no matching label raises
+`ECapeSolvingError`. After the solve and label assignment succeed, each found
+phase receives `temperature`, `pressure`, `fraction` and `phaseFraction` in
+that order. The package writes any free Overall temperature or pressure and
+then sets the found phases to `Cape_AtEquilibrium`. The Overall feed fraction
+stays as supplied. At Q = 0 or 1 both phases still receive equilibrium values
+and status, including the phase with zero amount.
+
+### Flash and read phase properties
+
+```{doctest}
+>>> from epcsaft import Mixture, Parameters, capeopen, equilibrium as eq
+>>> ids = ("benzene", "toluene")
+>>> params = Parameters.from_packets(
+...     "data/packets", [("feos-gross-sadowski-2001/1", ids)],
+...     k_ij={("benzene", "toluene"): 0.0},
+... )
+>>> package = capeopen.PropertyPackage(Mixture(params), phases=[
+...     eq.Phase("Liquid", kind="liquid"), eq.Phase("Vapor", kind="vapor"),
+... ])
+>>> material = capeopen.MaterialObject(package)
+>>> package.SetMaterial(material)
+>>> labels = ("Liquid", "Vapor")
+>>> status = capeopen.CapePhaseStatus
+>>> material.SetPresentPhases(labels, (status.Cape_UnknownPhaseStatus,) * 2)
+>>> t, p = ("temperature", None, "Overall"), ("pressure", None, "Overall")
+>>> package.CheckEquilibriumSpec(t, p, "Unspecified")
+True
+>>> material.SetOverallProp("fraction", "Mole", (0.5, 0.5))
+>>> material.SetOverallProp("temperature", None, (450.0,))
+>>> material.SetOverallProp("pressure", None, (692155.28,))
+>>> package.CalcEquilibrium(t, p, "Unspecified")
+>>> material.GetPresentPhases() == (labels, (status.Cape_AtEquilibrium,) * 2)
+True
+>>> round(material.GetSinglePhaseProp("phaseFraction", "Vapor", "Mole")[0], 6)
+0.4
+```
+
+Calculate density on the vapor composition the flash wrote, then reflash at
+3 MPa to obtain the liquid alone.
+
+```{doctest}
+>>> package.CalcSinglePhaseProp(["density"], "Vapor")
+>>> round(material.GetSinglePhaseProp("density", "Vapor", "Mole")[0], 3)
+210.074
+>>> material.SetOverallProp("pressure", None, (3e6,))
+>>> package.CalcEquilibrium(p, t, "Unspecified")
+>>> material.GetPresentPhases() == (("Liquid",), (status.Cape_AtEquilibrium,))
+True
+```
+
+## Vocabulary and bases
+
+| Basis | Identifiers and units |
+|---|---|
+| UNDEFINED (`None`) | `temperature` (K), `pressure` (Pa), `compressibilityFactor` (dimensionless), `compressibility` (1/Pa), `speedOfSound` (m/s), `jouleThomsonCoefficient` (K/Pa) and `logFugacityCoefficient` (dimensionless, in compound order) |
+| `Mole` | `fraction` and `phaseFraction` (dimensionless), `density` (mol/m³), `enthalpy` and `internalEnergy` (J/mol), `entropy`, `heatCapacityCp` and `heatCapacityCv` (J/(mol K)), `volume` (m³/mol, equilibrium specification) |
+| Basis of the base property | `.Dtemperature` and `.Dpressure` for the supported caloric, volume and log-fugacity-coefficient derivatives. `enthalpy.Dmoles`, `entropy.Dmoles` and `volume.Dmoles` return partial molar values. |
+
+Read `GetSinglePhasePropList()` for the calculable identifiers. The flash
+writes temperature, pressure, composition and phase fraction. The
+[StatePoint vocabulary](state-point.md#property-names) lists units and reasons
+for unavailable properties, including transport, formation-specific calorics,
+mass properties and unconstrained composition derivatives. Activity quantities
+are available through `StatePoint.reference()`. Ions are compounds when present
+in the model. Supply Overall mole fractions over the true species. The Engine
+checks electroneutrality where required by the native declaration.
+
+## Method results and exceptions
+
+| Method | Result and exceptions |
+|---|---|
+| `CheckSinglePhasePropSpec` | Boolean for property and package phase support, without requiring a material. An undefined argument raises `ECapeInvalidArgument`. |
+| `CheckTwoPhasePropSpec` | `False` with defined arguments and two labels. Otherwise raises `ECapeInvalidArgument`. |
+| `CalcSinglePhaseProp` | Writes supported properties after all requested values are available. An undefined argument or unknown label raises `ECapeInvalidArgument`. Unsupported properties raise `ECapeLimitedImpl`. Missing phase inputs raise `ECapeFailedInitialisation`. Native solve errors raise `ECapeSolvingError`. A branch mismatch or unavailable value raises `ECapeThrmPropertyNotAvailable`. |
+| `CalcAndGetLnPhi` | Returns `(lnPhi, lnPhiDT, lnPhiDP, lnPhiDn)`. `CapeCalculationCode` flags 1, 2 and 4 request values and T/P derivatives. Unrequested slots are `None`. Flag 0 returns four `None` values. Bit 8 (mole-number derivatives) raises `ECapeLimitedImpl`. An invalid flag mask or label raises `ECapeInvalidArgument`. `moleNumbers` must contain one mole fraction per compound, or the call raises `ECapeFailedInitialisation`. Branch mismatches and unavailable values raise `ECapeThrmPropertyNotAvailable`. |
+| `CheckEquilibriumSpec` | Boolean for a syntactically valid request. Syntax errors raise `ECapeInvalidArgument`. |
+| `CalcEquilibrium` | Writes equilibrium results. Syntax errors and unknown identifiers raise `ECapeInvalidArgument`. Known unsupported specifications raise `ECapeLimitedImpl`. Missing inputs, invalid present labels and native declaration errors raise `ECapeFailedInitialisation`. Native EOS errors, unsuccessful results and unlabelled results raise `ECapeSolvingError`. A single-phase branch mismatch raises `ECapeThrmPropertyNotAvailable` before writes. |
+| Compound constants and material methods | See the compound and material tables above. |
+| `GetUniversalConstant` | Returns the Engine's molar gas constant in J/(mol K). An unknown identifier raises `ECapeInvalidArgument`. |
+
+`CheckEquilibriumSpec`, `CalcEquilibrium`, `CalcSinglePhaseProp` and
+`CalcAndGetLnPhi` raise `ECapeBadInvOrder` when no material is attached.
+Exceptions include the method name, and translated errors retain their cause
+in `__cause__`. With a foreign material, a setter error can leave earlier
+successful writes in place.
+
+## Interface-to-Engine routes
+
+| Method | Engine route |
+|---|---|
+| `GetCompoundList`, `GetCompoundConstant` | Model component IDs, native masses and charges, and the supplying packet's identifiers |
+| `GetPhaseList`, `GetPhaseInfo` | Labels and aggregation states from the package's fluid declarations |
+| `CheckSinglePhasePropSpec`, `GetSinglePhasePropList` | StatePoint property and derivative tables |
+| `CalcSinglePhaseProp` | Material `GetTPFraction`, one-phase StatePoint, then a property read and `SetSinglePhaseProp` per requested identifier |
+| `CalcAndGetLnPhi` | One-phase StatePoint from the arguments and the requested logarithmic fugacity coefficient reads |
+| `CheckEquilibriumSpec` | StatePoint pair admission and the material's present phase declarations |
+| `CalcEquilibrium` | Material inputs, native StatePoint flash or discovery, then solved phase and intensive values written to the material |
+| `GetUniversalConstant` | Native `GAS_CONSTANT_J_PER_MOL_K` |

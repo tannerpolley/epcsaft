@@ -9,12 +9,12 @@ from typing import Any, NamedTuple, cast
 
 from . import _core
 from .eos import GAS_CONSTANT_J_PER_MOL_K, Mixture
-from .equilibrium import NeutralReference, Phase, Reaction, Solid
+from .equilibrium import Discover, NeutralReference, Phase, Reaction, Solid
 from .packet_lookup import find_packets
 from .parameters import Parameters
 from .state_point import (
-    STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _CALORICS, _DERIVATIVE_NAMES, _FIELDS, _MOLAR_TARGETS,
-    _NO_OBSERVABLE, _identifier,
+    STATE_INPUT_PAIRS, STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _CALORICS, _DERIVATIVE_NAMES, _FIELDS,
+    _MOLAR_TARGETS, _NAMES, _NO_OBSERVABLE, _REASONS, _identifier, admit_state_input_pair,
 )
 
 type _Constant = str | float | int
@@ -137,6 +137,33 @@ _SINGLE_PHASE_PROPS = {
 type _Owner = str | tuple[str, str] | None
 type _Values = tuple[float, ...]
 type _IdentifierColumn = tuple[str | None, ...] | None
+type _FlashSpec = tuple[str, str | None, object, object]
+type _FlashPhase = Phase | tuple[Phase, ...] | Discover | None
+_FLASH_IDENTIFIERS = _NAMES.keys() | _REASONS.keys() | _DERIVATIVE_NAMES.keys() | {
+    name.casefold() for pair in STATE_INPUT_PAIRS for name in pair
+}
+
+
+def _flash_specs(method: str, first: object, second: object, solution: object) -> tuple[_FlashSpec, ...]:
+    if not isinstance(solution, str) or solution.casefold() not in ("unspecified", "normal", "retrograde"):
+        raise ECapeInvalidArgument(f"{method}: invalid solutionType {solution!r}")
+    specs = []
+    for spec in (first, second):
+        if not isinstance(spec, Sequence) or isinstance(spec, (str, bytes)) or len(spec) not in (3, 4):
+            raise ECapeInvalidArgument(f"{method}: each specification requires three or four items")
+        key, basis = MaterialObject._qualifiers(method, spec[0], spec[1])
+        compound = spec[3] if len(spec) == 4 else None
+        if compound is not None and not isinstance(compound, str):
+            raise ECapeInvalidArgument(f"{method}: expected a single compound identifier")
+        specs.append((key, basis, spec[2], compound))
+    return tuple(specs)
+
+
+def _check_density_branch(method: str, state: _core.State) -> None:
+    if state.density_branch_mismatch:
+        raise ECapeThrmPropertyNotAvailable(
+            f"{method}: density_branch_mismatch ({state.requested_density_branch} to {state.returned_density_branch})"
+        )
 
 
 class _CompoundRow(NamedTuple):
@@ -465,10 +492,7 @@ class PropertyPackage:
             view = point.phase(phase.name)
             state = view.state
             assert state is not None
-            if state.density_branch_mismatch:
-                raise ECapeThrmPropertyNotAvailable(
-                    f"{method}: density_branch_mismatch ({state.requested_density_branch} to {state.returned_density_branch})"
-                )
+            _check_density_branch(method, state)
             values = []
             for name in properties:
                 value = view[name]
@@ -547,3 +571,140 @@ class PropertyPackage:
         values = iter(self._phase_values(method, phase, properties, temperature, pressure, moleNumbers))
         ln_phi, d_temperature, d_pressure = (next(values) if flag else None for flag in requested)
         return ln_phi, d_temperature, d_pressure, None
+
+    def _equilibrium_route(
+        self, method: str, material: Any, specs: tuple[_FlashSpec, ...], solution: str,
+    ) -> tuple[dict[str, Phase], _FlashPhase, dict[str, str | None]]:
+        for key, _, _, _ in specs:
+            if key not in _FLASH_IDENTIFIERS:
+                raise ECapeInvalidArgument(f"{method}: unrecognised identifier {key!r}")
+        try:
+            labels, _ = material.GetPresentPhases()
+            present = {label: self._phase(label, method) for label in labels or ()}
+        except ECapeRoot as error:
+            raise ECapeFailedInitialisation(f"{method}: {error}") from error
+        if not present:
+            raise ECapeFailedInitialisation(f"{method}: no phases are present")
+        phases = tuple(present.values())
+        if any(phase.support is not None for phase in phases):
+            raise ECapeLimitedImpl(f"{method}: explicit phase support is unsupported in equilibrium")
+        if solution.casefold() != "unspecified":
+            raise ECapeLimitedImpl(f"{method}: solutionType {solution!r} is unsupported")
+        names = tuple(_NAMES.get(key, key) for key, *_ in specs)
+        pair = set(names)
+        phase: _FlashPhase = phases
+        if pair == {"temperature", "pressure"}:
+            phase = phases[0] if len(phases) == 1 else Discover(trials=phases)
+        elif "phaseFraction" in pair:
+            phase = None
+        elif pair == {"temperature", "density"}:
+            raise ECapeLimitedImpl(f"{method}: temperature and density specify a homogeneous state")
+        sources: dict[str, str | None] = {}
+        for name, (key, basis, label, compound) in zip(names, specs, strict=True):
+            if basis == "mass" or compound:
+                raise ECapeLimitedImpl(f"{method}: only Mole or undefined basis and no compound are supported")
+            if key not in _NAMES:
+                derivative = _DERIVATIVE_NAMES.get(key, "")
+                _, reason = STATE_PROPERTY_DERIVATIVES.get(derivative, (None, None))
+                reason = _REASONS.get(key, reason or "unsupported equilibrium input")
+                raise ECapeLimitedImpl(f"{method}: {name}: {reason}")
+            if name == "phaseFraction":
+                if sorted(self._state_of_aggregation(p) for p in phases) != ["Liquid", "Vapor"]:
+                    raise ECapeLimitedImpl(f"{method}: quality requires one Liquid and one Vapor")
+                vapor = next(label for label, p in present.items() if p.kind == "vapor")
+                if not isinstance(label, str) or label.casefold() != vapor.casefold():
+                    raise ECapeLimitedImpl(f"{method}: phaseFraction must specify the present Vapor label")
+                sources[name] = vapor
+            elif isinstance(label, str) and label.casefold() == "overall":
+                sources[name] = None
+            else:
+                raise ECapeLimitedImpl(f"{method}: {name} must be specified on Overall")
+        try:
+            admit_state_input_pair(names, model=self._model, phase=phase)
+        except StatePointError as error:
+            raise ECapeLimitedImpl(f"{method}: {error}") from error
+        return present, phase, sources
+
+    def CheckEquilibriumSpec(self, specification1: object, specification2: object, solutionType: str) -> bool:
+        """Check flash syntax and capability for the present phases."""
+        method = "CheckEquilibriumSpec"
+        material = self._require_material(method)
+        specs = _flash_specs(method, specification1, specification2, solutionType)
+        try:
+            self._equilibrium_route(method, material, specs, solutionType)
+        except (ECapeInvalidArgument, ECapeLimitedImpl, ECapeFailedInitialisation):
+            return False
+        return True
+
+    def CalcEquilibrium(self, specification1: object, specification2: object, solutionType: str) -> None:
+        """Flash the attached material and publish the phases at equilibrium."""
+        method = "CalcEquilibrium"
+        material = self._require_material(method)
+        specs = _flash_specs(method, specification1, specification2, solutionType)
+        present, phase, sources = self._equilibrium_route(method, material, specs, solutionType)
+        free = [name for name in ("temperature", "pressure") if name not in sources]
+        try:
+            fraction = material.GetOverallProp("fraction", "Mole")
+            targets = {
+                name: material.GetOverallProp(name, "Mole" if name in _MOLAR_TARGETS else None)
+                if label is None else material.GetSinglePhaseProp(name, label, "Mole")
+                for name, label in sources.items()
+            }
+            guesses = {}
+            for name in free:
+                try:
+                    guess = material.GetOverallProp(name, None)
+                except ECapeThrmPropertyNotAvailable:
+                    continue
+                if guess and guess[0] is not None:
+                    guesses[f"{name}_guess"] = guess[0]
+        except ECapeRoot as error:
+            raise ECapeFailedInitialisation(f"{method}: {error}") from error
+        if fraction is None or len(fraction) != self.GetNumCompounds() or None in fraction:
+            raise ECapeFailedInitialisation(f"{method}: expected one Overall mole fraction per compound")
+        for name, values in targets.items():
+            if values is None or len(values) != 1 or values[0] is None:
+                raise ECapeFailedInitialisation(f"{method}: {name} requires a defined scalar")
+        try:
+            point = StatePoint(self._model, fraction=fraction, phase=phase,
+                               **guesses, **{name: values[0] for name, values in targets.items()})
+        except _core.ParameterError as error:
+            raise ECapeFailedInitialisation(f"{method}: {error}") from error
+        except _core.EosError as error:
+            raise ECapeSolvingError(f"{method}: {error}") from error
+        except StatePointError as error:
+            raise ECapeLimitedImpl(f"{method}: {error}") from error
+        except ValueError as error:
+            # shortcut: nanobind exposes this domain error as ValueError, use its type when the binding provides one.
+            if str(error) != "caloric target outside declared coexistence interval":
+                raise
+            raise ECapeSolvingError(f"{method}: {error}") from error
+        if not point.success:
+            message = point.result.message if point.result is not None else "no solved phases"
+            raise ECapeSolvingError(f"{method}: {message}")
+        views = [point.phase(label) for label in point.phaseLabels]
+        if len(views) == 1 and views[0].state is not None:
+            _check_density_branch(method, views[0].state)
+        found = []
+        for native, view in zip(point.phaseLabels, views, strict=True):
+            for label, declaration in present.items():
+                if phase is None or isinstance(phase, Discover):
+                    matches = view.stateOfAggregation in ("Unknown", self._state_of_aggregation(declaration))
+                else:
+                    matches = native == declaration.name
+                if matches and label not in found:
+                    found.append(label)
+                    break
+            else:
+                raise ECapeSolvingError(f"{method}: no present label for {native} ({view.stateOfAggregation})")
+        try:
+            for label, view in zip(found, views, strict=True):
+                material.SetSinglePhaseProp("temperature", label, None, (view.temperature,))
+                material.SetSinglePhaseProp("pressure", label, None, (view.pressure,))
+                material.SetSinglePhaseProp("fraction", label, "Mole", view.fraction)
+                material.SetSinglePhaseProp("phaseFraction", label, "Mole", (view.phaseFraction,))
+            for name in free:
+                material.SetOverallProp(name, None, (point[name],))
+            material.SetPresentPhases(tuple(found), (CapePhaseStatus.Cape_AtEquilibrium,) * len(found))
+        except ECapeRoot as error:
+            raise type(error)(f"{method}: {error}") from error
