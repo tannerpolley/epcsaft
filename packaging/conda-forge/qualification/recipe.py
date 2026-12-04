@@ -5,27 +5,26 @@ script, its development-record host packages and the installed qualification tes
 Usage: recipe.py [ARCHIVE REVISION]. A candidate archive replaces the release source; its SHA-256 and revision
 become the recorded source identity, and rattler-build refuses an archive that does not match that SHA-256.
 """
-import hashlib
 import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from render_recipe import PLACEHOLDER, render
+
 recipe = Path(__file__).resolve().parents[1] / 'recipe.yaml'
 text = recipe.read_text()
-candidate = []
+
 if len(sys.argv) == 3:
-    archive, revision = Path(sys.argv[1]).resolve(), sys.argv[2]
-    sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
-    candidate = [('  source_sha256: ${{ release_sha256 }}\n', f'  source_sha256: {sha256}\n'),
-                 ('  - url: https://github.com/tannerpolley/epcsaft/releases/download/v${{ version }}/epcsaft-${{ version }}.tar.gz\n',
-                  f'  - path: "{archive.as_posix()}"\n'),
-                 ('EPCSAFT_SOURCE_REVISION: v${{ version }}\n', f'EPCSAFT_SOURCE_REVISION: {revision}\n')]
+    text = render(text, local_archive=Path(sys.argv[1]), revision=sys.argv[2])
+elif len(sys.argv) == 1 and PLACEHOLDER in text:
+    raise SystemExit("unrendered recipe: supply the candidate ARCHIVE and REVISION")
 elif len(sys.argv) != 1:
     raise SystemExit('usage: recipe.py [ARCHIVE REVISION]')
 timing = os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1')
 if timing not in {'0', '1'}:
     raise SystemExit('EPCSAFT_QUALIFICATION_TIMING must be 0 or 1')
-for old, new in candidate + [
+for old, new in [
     ('          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}',
      '          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}\n'
      '          IPOPT_PROBE_EVIDENCE: ${{ env.get("IPOPT_PROBE_EVIDENCE", default="") }}\n'

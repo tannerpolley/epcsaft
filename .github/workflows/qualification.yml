@@ -1,5 +1,12 @@
 name: qualification
 on:
+  workflow_call:
+    inputs:
+      commit: {type: string}
+      candidate_artifact: {type: string}
+      release_tag: {type: string}
+      platform: {type: string, default: both}
+      python: {type: string, default: '3.13'}
   push:
     tags: ['v[0-9]*']
   workflow_dispatch:
@@ -22,11 +29,13 @@ concurrency:
 
 jobs:
   source:
+    if: inputs.candidate_artifact == ''
     name: Candidate source archive
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
@@ -40,7 +49,7 @@ jobs:
           mkdir source
           tar -xzf "epcsaft-$version.tar.gz" --strip-components=1 -C source
           uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: candidate-source
           path: epcsaft-*.tar.gz
@@ -48,7 +57,9 @@ jobs:
   linux-release:
     name: Linux release tests
     needs: source
-    if: inputs.platform == '' || inputs.platform == 'both' || inputs.platform == 'linux-64'
+    if: >-
+      !cancelled() && (needs.source.result == 'success' || needs.source.result == 'skipped') &&
+      (inputs.platform == '' || inputs.platform == 'both' || inputs.platform == 'linux-64')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -61,13 +72,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/linux-engine
         with:
           cache: release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: candidate-source
+          name: ${{ inputs.candidate_artifact || 'candidate-source' }}
       - name: Extract candidate
         run: |
           mkdir source
@@ -106,6 +118,8 @@ jobs:
         run: bash engine/tools/run-native-tests.sh '*'
       - name: Verify and record the release wheel
         env:
+          REVISION: ${{ inputs.commit || github.sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -123,18 +137,18 @@ jobs:
               member, = (p for p in archive.namelist() if p.endswith(".dist-info/WHEEL"))
               tags = [s[5:] for s in archive.read(member).decode().splitlines() if s.startswith("Tag: ")]
           compilers = pathlib.Path("../source/build/engine-meson/shared/meson-info/intro-compilers.json")
-          record = dict(commit=os.environ["GITHUB_SHA"], tag=os.environ["REF_NAME"] if os.environ["REF_TYPE"] == "tag" else None,
+          record = dict(commit=os.environ["REVISION"], tag=os.environ["RELEASE_TAG"] or (os.environ["REF_NAME"] if os.environ["REF_TYPE"] == "tag" else None),
                         wheel=wheel.name, sha256=pathlib.Path(wheel.name + ".sha256").read_text().split()[0],
                         tags=tags, toolchain=json.loads(compilers.read_text()))
           pathlib.Path("release.json").write_text(json.dumps(record, indent=2) + "\n")
           PYCODE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-release-wheel
           path: wheel-artifact/
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: '!cancelled()'
         with:
           name: linux-release-test-results
@@ -143,7 +157,9 @@ jobs:
 
   qualification:
     needs: source
-    if: inputs.platform != 'linux-64'
+    if: >-
+      !cancelled() && (needs.source.result == 'success' || needs.source.result == 'skipped') &&
+      (inputs.platform != 'linux-64')
     strategy:
       fail-fast: false
       matrix:
@@ -158,11 +174,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: candidate-source
+          name: ${{ inputs.candidate_artifact || 'candidate-source' }}
       - name: Prepare qualification recipe
         shell: bash
         run: |
@@ -197,7 +213,7 @@ jobs:
           mkdir -p evidence
           ./rattler-build build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform ${{ matrix.platform }} \
             --variant-config packaging/conda-forge/variants-${{ matrix.platform }}.yaml --variant "python=$PYTHON_VARIANT" -c conda-forge --output-dir out 2>&1 | tee evidence/build.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: qualification-${{ matrix.platform }}-py${{ env.PYTHON_VERSION }}

@@ -1,7 +1,19 @@
 name: conda-packages
 on:
+  workflow_call:
+    inputs:
+      platform: {type: string, required: true}
+      source_mode: {type: string, default: release}
+      commit: {type: string}
+      candidate_artifact: {type: string}
+      archive_sha256: {type: string}
+      upload_to_anaconda: {type: boolean, default: false}
+      anaconda_owner: {type: string, default: tannerwpolley}
+    secrets:
+      ANACONDA_API_TOKEN: {required: false}
   workflow_dispatch:
     inputs:
+      source_mode: {type: choice, options: [release, archive], default: release}
       platform:
         type: choice
         default: win-64
@@ -27,7 +39,36 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.source_mode == 'archive' && inputs.candidate_artifact != ''
+        with:
+          name: ${{ inputs.candidate_artifact }}
+      - name: Render build recipe
+        shell: bash
+        env:
+          MODE: ${{ inputs.source_mode }}
+          ARTIFACT: ${{ inputs.candidate_artifact }}
+          DIGEST: ${{ inputs.archive_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(cat engine/VERSION)
+          archive="epcsaft-$version.tar.gz"
+          if [[ "$MODE" == archive ]]; then
+            if [[ -z "$ARTIFACT" ]]; then
+              git archive --prefix="epcsaft-$version/" HEAD | gzip -n > "$archive"
+              DIGEST=$(sha256sum "$archive" | cut -d' ' -f1)
+            fi
+            args=(--local-archive "$archive" --revision "$(git rev-parse HEAD)" --expected-sha256 "$DIGEST")
+          elif [[ "$MODE" == release ]]; then
+            gh release download "v$version" -p SHA256SUMS
+            args=(--release-sha256 "$(awk -v name="$archive" '$2 == name {print $1}' SHA256SUMS)")
+          else
+            exit 1
+          fi
+          python packaging/conda-forge/render_recipe.py "${args[@]}" --output packaging/conda-forge/build-recipe.yaml
       - name: Configure rattler cache
         shell: bash
         run: echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
@@ -43,7 +84,7 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-pc-windows-msvc.exe -OutFile rattler-build.exe
-          ./rattler-build.exe build --recipe packaging/conda-forge/recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-win-64.yaml -c conda-forge --output-dir out
+          ./rattler-build.exe build --recipe packaging/conda-forge/build-recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-win-64.yaml -c conda-forge --output-dir out
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $packages = @(Get-ChildItem out/win-64/*.conda | Sort-Object Name)
           if ($packages.Count -eq 0) { throw 'No conda packages built' }
@@ -56,9 +97,9 @@ jobs:
           set -euo pipefail
           curl -fsSL -o rattler-build https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-unknown-linux-musl
           chmod +x rattler-build
-          ./rattler-build build --recipe packaging/conda-forge/recipe.yaml --target-platform linux-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-linux-64.yaml -c conda-forge --output-dir out
+          ./rattler-build build --recipe packaging/conda-forge/build-recipe.yaml --target-platform linux-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-linux-64.yaml -c conda-forge --output-dir out
           (cd out/linux-64 && sha256sum ./*.conda | sed 's|  \./|  |' > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: conda-packages-${{ inputs.platform || 'win-64' }}
           path: |

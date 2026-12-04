@@ -1,6 +1,10 @@
 name: Publish to PyPI
 
 on:
+  workflow_call:
+    inputs:
+      commit: {type: string, required: true}
+      version: {type: string, required: true}
   release:
     types: [published]
   workflow_dispatch:
@@ -15,6 +19,8 @@ permissions:
 
 jobs:
   build:
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.metadata.outputs.version }}
@@ -24,12 +30,15 @@ jobs:
       - name: Validate release tag
         id: release
         env:
+          INPUT_VERSION: ${{ inputs.version }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           RELEASE_TAG: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "$EVENT" == workflow_dispatch ]]; then
+          if [[ -n "$INPUT_VERSION" ]]; then
+            tag="v$INPUT_VERSION"
+          elif [[ "$EVENT" == workflow_dispatch ]]; then
             tag="$INPUT_TAG"
           elif [[ "$EVENT" == release && "$REF_TYPE" == tag ]]; then
             tag="$RELEASE_TAG"
@@ -44,11 +53,12 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ steps.release.outputs.tag }}
+          ref: ${{ inputs.commit || format('refs/tags/{0}', steps.release.outputs.tag) }}
           persist-credentials: false
       - name: Verify release metadata
         id: metadata
         env:
+          INPUT_COMMIT: ${{ inputs.commit }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           version=$(cat engine/VERSION)
@@ -56,7 +66,8 @@ jobs:
             echo "Release tag $TAG does not match engine/VERSION ($version)" >&2
             exit 1
           fi
-          tag_commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          tag_commit=$INPUT_COMMIT
+          if [[ -z "$tag_commit" ]]; then tag_commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}"); fi
           if [[ "$(git rev-parse HEAD)" != "$tag_commit" ]]; then
             echo "HEAD does not match release tag $TAG" >&2
             exit 1
@@ -110,6 +121,8 @@ jobs:
           if-no-files-found: error
 
   wheels:
+    permissions:
+      contents: read
     needs: build
     runs-on: ubuntu-24.04
     strategy:
@@ -141,6 +154,9 @@ jobs:
           if-no-files-found: error
 
   corresponding-source:
+    permissions:
+      contents: read
+    if: inputs.commit == ''
     needs: [build, wheels]
     runs-on: ubuntu-24.04
     steps:
@@ -164,6 +180,7 @@ jobs:
           python3 tools/check_wheel_sources.py "$archive" dist/*.whl
 
   publish:
+    if: inputs.commit == ''
     needs: corresponding-source
     runs-on: ubuntu-24.04
     environment:

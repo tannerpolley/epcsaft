@@ -53,6 +53,10 @@ def main() -> None:
             content = re.sub(pattern, lambda match: match[1] + version, content, flags=re.MULTILINE)
         updates[path] = content
 
+    recipe = updates[ROOT / "packaging/conda-forge/recipe.yaml"].splitlines()
+    source_hashes = [line for line in recipe if line.lstrip().startswith(("release_sha256:", "source_sha256:"))]
+    if source_hashes != ["  source_sha256: UNSET_FILL_AT_RELEASE"]:
+        raise SystemExit("recipe.yaml must retain the release-time source_sha256 placeholder")
     json.loads(updates[ROOT / ".zenodo.json"])
     notice = (ROOT / "NOTICE").read_bytes()
     engine_notice = ROOT / "engine/NOTICE"
