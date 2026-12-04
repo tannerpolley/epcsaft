@@ -77,7 +77,8 @@ check_tools() {
     if [[ "$reuse" == true ]]; then
         timed reuse-self-test .venv/bin/python tools/check-engine-architecture.py --build-dir "$(<build/environment-wheel/meson-build-dir)" --reuse-self-test
     fi
-    for test in tools/tests/*.py tools/tests/*.sh; do
+    timed tool-pytest .venv/bin/python -m pytest -q tools/tests/
+    for test in tools/tests/test-*.py tools/tests/*.sh; do
         if [[ "$test" == *.sh ]]; then timed "$test" bash "$test"; else timed "$test" .venv/bin/python "$test"; fi
     done
 }

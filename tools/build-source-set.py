@@ -18,8 +18,6 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import urlopen
 
-import yaml
-
 from check_wheel_sources import verify, wheel_sources
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/conda-forge"))
@@ -46,9 +44,34 @@ HOST_PINNED_SOURCES = {
 }
 
 
+def recipe_sources(recipe: str) -> list[dict[str, str]]:
+    """Read the recipe's source list of flat scalar mappings, rejecting unsupported syntax."""
+    lines = iter(recipe.splitlines())
+    if not any(line.rstrip() == "source:" for line in lines):
+        raise ValueError("missing recipe source list")
+    entries: list[dict[str, str]] = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if re.fullmatch(r"[\w-]+:.*", line):
+            break
+        field = re.fullmatch(r"(  - |    )([\w-]+): +(.+)", line)
+        if field is None:
+            raise ValueError(f"unsupported recipe source field: {line}")
+        indent, key, value = field.groups()
+        if indent == "  - ":
+            entries.append({})
+        if not entries or key in entries[-1]:
+            raise ValueError(f"misplaced or duplicate recipe source field: {key}")
+        entries[-1][key] = re.split(r"\s+#", value, maxsplit=1)[0].strip().strip("\"'")
+    if not entries or any("url" not in entry or "sha256" not in entry for entry in entries):
+        raise ValueError("each recipe source requires a URL and SHA-256")
+    return entries
+
+
 def pins(root: Path) -> dict[str, tuple[str, str]]:
     recipe = (root / "packaging/conda-forge/recipe.yaml").read_text()
-    entries = yaml.safe_load(recipe)["source"]
+    entries = recipe_sources(recipe)
     if entries[0]["sha256"] != "${{ source_sha256 }}":
         raise ValueError("expected candidate archive as the first source")
     sources = {}
@@ -60,7 +83,7 @@ def pins(root: Path) -> dict[str, tuple[str, str]]:
     result = {}
     for name in ("ipopt", "ceres", "mumps"):
         script = (root / f"tools/build-{name}.sh").read_text()
-        values = dict(re.findall(r'^(version|digest|url)="?([^"\n]+)"?$', script, re.M))
+        values = dict(re.findall(r'^(version|digest|url)="?([^"\n]+)"?$', script, re.MULTILINE))
         version, digest = values["version"], values["digest"]
         if name == "ipopt":
             url = f"https://github.com/coin-or/Ipopt/archive/refs/tags/releases/{version}.tar.gz"
@@ -113,7 +136,7 @@ def ubuntu(source: str, version: str, directory: Path, supplied: Path | None) ->
         location = supplied or Path(tmp)
         if supplied is None:
             proc = subprocess.run(
-                ["apt-get", "source", "--download-only", "--only-source", f"{source}={version}"], cwd=location
+                ["apt-get", "source", "--download-only", "--only-source", f"{source}={version}"], cwd=location, check=False
             )
             if proc.returncode:
                 query = urlencode(
@@ -164,19 +187,22 @@ def pack(tree: Path, output: Path, epoch: int) -> None:
     manifest.write_text(
         "".join(f"{sha(p)}  {p.relative_to(tree).as_posix()}\n" for p in paths if p.is_file())
     )
-    with output.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
-        with tarfile.open(fileobj=gz, mode="w|") as tar:
-            for p in [tree, *sorted([*paths, manifest])]:
-                info = tar.gettarinfo(str(p), p.relative_to(tree.parent).as_posix())
-                info.uid = info.gid = 0
-                info.uname = info.gname = ""
-                info.mtime = epoch
-                info.mode = 0o755 if p.is_dir() or info.mode & 0o111 else 0o644
-                if p.is_dir():
-                    tar.addfile(info)
-                else:
-                    with p.open("rb") as stream:
-                        tar.addfile(info, stream)
+    with (
+        output.open("wb") as raw,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w|") as tar,
+    ):
+        for p in [tree, *sorted([*paths, manifest])]:
+            info = tar.gettarinfo(str(p), p.relative_to(tree.parent).as_posix())
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            info.mtime = epoch
+            info.mode = 0o755 if p.is_dir() or info.mode & 0o111 else 0o644
+            if p.is_dir():
+                tar.addfile(info)
+            else:
+                with p.open("rb") as stream:
+                    tar.addfile(info, stream)
     with tarfile.open(output, "r|gz") as tar:
         actual = []
         stored = b""
@@ -257,7 +283,7 @@ def build(
                     (entry,) = (m for m in tar.getmembers() if m.name.partition("/")[2] == suffix)
                     data = member_bytes(tar, entry.name)
                     if suffix.endswith(".h"):
-                        comment = re.match(rb"/\*.*?\*/", data, re.S)
+                        comment = re.match(rb"/\*.*?\*/", data, re.DOTALL)
                         if comment is None:
                             raise ValueError("missing robin-map license header")
                         data = comment[0] + b"\n"

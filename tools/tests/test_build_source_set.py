@@ -9,7 +9,6 @@ import tarfile
 from pathlib import Path
 
 import pytest
-
 from test_check_wheel_sources import verify, wheel
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -43,7 +42,7 @@ def test_live_pins_reordered_keys_and_drift(tmp_path: Path) -> None:
             shutil.copyfile(src, dst)
     recipe = tmp_path / "packaging/conda-forge/recipe.yaml"
     reordered, count = re.subn(
-        r"^  - (url: [^\n]+)\n    (sha256: [^\n]+)", r"  - \2\n    \1", recipe.read_text(), flags=re.M
+        r"^  - (url: [^\n]+)\n    (sha256: [^\n]+)", r"  - \2\n    \1", recipe.read_text(), flags=re.MULTILINE
     )
     assert count > 1
     recipe.write_text(reordered)

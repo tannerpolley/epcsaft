@@ -5,8 +5,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import yaml
-
 
 def test_retry_after_tag_push(tmp_path: Path) -> None:
     def git(*args: str) -> str:
@@ -36,9 +34,7 @@ case "$*" in
 esac
 """)
     gh.chmod(0o755)
-    path = Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"
-    steps = yaml.safe_load(path.read_text())["jobs"]["publish-release"]["steps"]
-    (script,) = (s["run"] for s in steps if s.get("name", "").startswith("Tag the approved commit"))
+    script = Path(__file__).resolve().parents[1] / "publish-release.sh"
 
     def publish(draft: bool = True, patch_status: int = 0) -> int:
         env = dict(
@@ -52,7 +48,7 @@ esac
             DRAFT=str(draft).lower(),
             PATCH_STATUS=str(patch_status),
         )
-        return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env).returncode
+        return subprocess.run(["bash", script], cwd=tmp_path, env=env, check=False).returncode
 
     assert publish(patch_status=22) == 22
     remote_tag = git("ls-remote", "--refs", "origin", ref)
