@@ -1,9 +1,9 @@
 """One timing gate on the Linux host, shared with the wheel publisher."""
 
 import os
-from pathlib import Path
-import sys
 import subprocess
+import sys
+from pathlib import Path
 
 if sys.platform == "linux":
     import fcntl
@@ -30,4 +30,4 @@ def acquire():
 
 def run_timed(args, lock):
     """Keep the caller's lock available to a timing subprocess."""
-    return subprocess.run(args, pass_fds=() if lock is None else (lock,))
+    return subprocess.run(args, pass_fds=() if lock is None else (lock,), check=False)

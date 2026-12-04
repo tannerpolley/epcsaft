@@ -21,7 +21,7 @@ OUT = ROOT / "build/report.html"
 
 
 def git(*args, cwd=ROOT):
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False).stdout.strip()
 
 
 def source():

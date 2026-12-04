@@ -117,7 +117,7 @@ def self_test() -> None:
         (root / "tools/project-map.py").write_bytes(Path(__file__).read_bytes())
         declared["rules"].append(["tools/project-map.py", "workspace", "configuration"])
         (root / "ARCHITECTURE.yaml").write_text("project_map: " + json.dumps(declared), encoding="utf-8")
-        result = subprocess.run([sys.executable, root / "tools/project-map.py"], capture_output=True, text=True)
+        result = subprocess.run([sys.executable, root / "tools/project-map.py"], capture_output=True, text=True, check=False)
         assert result.returncode == 1 and result.stderr.strip() == "empty component: empty"
     print("project map self-test passed")
 

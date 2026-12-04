@@ -2,12 +2,12 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
 BRANCH = "issue-452"
@@ -39,8 +39,10 @@ class PruneWorktreesTest(unittest.TestCase):
         binary = root / "bin"
         binary.mkdir()
         self.plan = root / "plan.json"
-        self.entry = dict(kind="worktree", path=str(self.task), branch=BRANCH, head=self.head,
-                          action="remove", reason="pr-head-sha #17", proof="pr-head-sha #17", remote=True)
+        self.entry = {
+            "kind": "worktree", "path": str(self.task), "branch": BRANCH, "head": self.head,
+            "action": "remove", "reason": "pr-head-sha #17", "proof": "pr-head-sha #17", "remote": True,
+        }
         self.env.update(PATH=f"{binary}{os.pathsep}{self.env['PATH']}", TEST_GIT=shutil.which("git"),
                         TEST_PLAN=str(self.plan))
         for name, script in {
