@@ -27,7 +27,7 @@ try:mix.state(200,P=-1,x=[0.3,0.7],phase='liquid')
 except Exception as error:result['exception']={'type':type(error).__name__,'message':str(error)}
 else:raise AssertionError('negative pressure was not refused')
 callback=ExternalFunction(library=str(Path(epcsaft._core.__file__).parent/ASL),function='epcsaft_pressure_property')
-sys.path.insert(0,str((root).resolve()))
+sys.path.insert(0,str(root.resolve()/'comparison-source/engine'))
 from tests.native_inputs import record,p3_forms
 thermal=epcsaft.Mixture(d['parameters'],thermochemistry=record(p3_forms()['nasa9'],p3_forms()['nasa9'],lower=150,upper=450))
 text=property_asl_record(thermal)

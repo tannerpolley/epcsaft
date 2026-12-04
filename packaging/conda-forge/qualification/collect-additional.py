@@ -4,13 +4,13 @@ b,out=map(lambda x:Path(x).resolve(),sys.argv[1:3]);out.mkdir(parents=True)
 q=Path(__file__).resolve().parent
 sys.path.insert(0,str(q))
 from platform_names import EXE,NATIVE,library_environment
-# Executables sit outside the Engine directory, so the library search path selects only this interpreter's Engine.
+# Resolve shared dependencies from the selected installation. The private Engine is in each driver.
 from epcsaft import _core
 native=Path(_core.__file__).resolve().parent
 os.environ.update(EPCSAFT_QUALIFICATION_IDENTITY='1',OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1')
 os.environ.update(library_environment(native))
 import hashlib
-(out/'implementation.json').write_text(json.dumps(dict(native=str(native/NATIVE),sha256=hashlib.sha256((native/NATIVE).read_bytes()).hexdigest()),indent=2))
+implementation=dict(native=str(native/NATIVE),sha256=hashlib.sha256((native/NATIVE).read_bytes()).hexdigest(),drivers={})
 import shutil
 timing = os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1'
 drivers = ['r2-qualify', 'r2-frozen']
@@ -19,6 +19,8 @@ if timing:
 drivers.append('timing-pure-reference')
 for driver in drivers:
  exe=out/('qualification-939-'+driver+EXE);shutil.copy2(b/exe.name,exe)
+ implementation['drivers'][exe.name]=hashlib.sha256(exe.read_bytes()).hexdigest()
+ (out/'implementation.json').write_text(json.dumps(implementation,indent=2))
  name='software-'+driver[3:] if driver.startswith('r2-') else driver
  args=[exe] if driver.endswith('pure-reference') else [exe,q/'near-inputs.txt',out/(driver+'-events.csv')]
  stderr=out/(name+'-identity.log')
