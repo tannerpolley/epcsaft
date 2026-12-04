@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from enum import Enum, auto
+from math import isfinite
 from numbers import Real
 from typing import Any
 
 from . import _core, equilibrium as eq
 from .eos import DensityBranch, Mixture, State
+from .reference import Reference
 
 type _Composition = Sequence[float] | Mapping[str, float]
 type _PhaseSpec = str | eq.Phase | Sequence[str | eq.Phase] | eq.Discover
@@ -132,7 +134,7 @@ _REASONS = {
             "no native state field",
         ),
         ("enthalpyF enthalpyNF entropyF entropyNF", "the thermal record does not declare its formation convention"),
-        ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", "requires a declared Reference"),
+        ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", "requires a declared Reference from point.reference(...)"),
         ("viscosity thermalConductivity diffusionCoefficient surfaceTension", "transport is an application property"),
     )
     for name in names.split()
@@ -276,11 +278,11 @@ class _Phase(_Reads):
         self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction] = {}
 
     def __getitem__(self, name: str) -> Any:
+        if self.state is None:
+            raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['Solid']}")
         if "." in name:
             return self._property_derivative(name)
         key = _identifier(name)
-        if self.state is None:
-            raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['Solid']}")
         if key in self._values:
             return self._values[key]
         if key == "volume":
@@ -532,6 +534,14 @@ class StatePoint(_Reads):
             raise StatePointError(f"phase {label!r}: available phases {self.phaseLabels}")
         return self._phases[label]
 
+    def reference(self, **kwargs: Any) -> Reference:
+        """Call Mixture.reference at this point's resolved temperature and pressure."""
+        self._require_state()
+        temperature, pressure = self.temperature, self.pressure
+        if temperature is None or pressure is None or not (isfinite(temperature) and isfinite(pressure)):
+            raise StatePointError("reference: the point requires finite temperature and pressure")
+        return self._model.reference(temperature, pressure, **kwargs)
+
     def derivative(
         self, of: _ObservableName, wrt: _DirectionName
     ) -> eq.SolvedStateActionResult | _PropertyAction:
@@ -634,6 +644,8 @@ class StatePoint(_Reads):
             return first[name]
         if name == "SystemEnthalpy" and result is not None:
             return first._observable(name, name)
+        if name in ("solid_amounts", "solid_affinity_decades") and result is not None:
+            return getattr(result, name)
         key = "state" if name == "state" else _identifier(name)
         if key == "phaseFraction":
             return (1.0,) if result is None else tuple(result.phase_fractions)
