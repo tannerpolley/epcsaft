@@ -1,0 +1,59 @@
+name: conda-packages
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        default: win-64
+        options: [win-64, linux-64]
+permissions:
+  contents: read
+
+concurrency:
+  group: conda-packages-${{ github.ref }}-${{ inputs.platform || 'win-64' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ${{ inputs.platform == 'linux-64' && 'ubuntu-24.04' || 'windows-2022' }}
+    timeout-minutes: ${{ inputs.platform == 'linux-64' && 90 || 120 }}
+    env:
+      RATTLER_CACHE_DIR: ${{ runner.temp }}/rattler-cache
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Restore rattler downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/rattler-cache/pkgs
+            ${{ runner.temp }}/rattler-cache/repodata
+          key: rattler-0.79.0-packages-${{ inputs.platform || 'win-64' }}-${{ hashFiles('packaging/conda-forge/recipe.yaml', 'packaging/conda-forge/variants*.yaml') }}
+      - name: Build and test Windows packages
+        if: inputs.platform != 'linux-64'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-pc-windows-msvc.exe -OutFile rattler-build.exe
+          ./rattler-build.exe build --recipe packaging/conda-forge/recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-win-64.yaml -c conda-forge --output-dir out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $packages = @(Get-ChildItem out/win-64/*.conda | Sort-Object Name)
+          if ($packages.Count -eq 0) { throw 'No conda packages built' }
+          $checksums = $packages | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)" }
+          [System.IO.File]::WriteAllLines("$PWD/out/win-64/SHA256SUMS", [string[]]$checksums, [System.Text.UTF8Encoding]::new($false))
+      - name: Build and test Linux packages
+        if: inputs.platform == 'linux-64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o rattler-build https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-unknown-linux-musl
+          chmod +x rattler-build
+          ./rattler-build build --recipe packaging/conda-forge/recipe.yaml --target-platform linux-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-linux-64.yaml -c conda-forge --output-dir out
+          (cd out/linux-64 && sha256sum ./*.conda | sed 's|  \./|  |' > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conda-packages-${{ inputs.platform || 'win-64' }}
+          path: |
+            out/${{ inputs.platform || 'win-64' }}/*.conda
+            out/${{ inputs.platform || 'win-64' }}/SHA256SUMS
+          retention-days: 14
