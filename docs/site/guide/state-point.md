@@ -177,6 +177,32 @@ exceptions propagate. A returned unsuccessful equilibrium solve leaves
 For independent arrays of homogeneous inputs use
 [Mixture.states](states-and-properties.md#arrays-of-independent-states).
 
+### Optional Pint quantities
+
+Install `pint` to supply quantities for scalar state inputs and guesses. The
+point converts them to the SI units in the tables above, including offset
+temperatures. Incompatible dimensions raise `StatePointError` and report
+the expected unit. Use molar units for molar inputs.
+
+`point.quantity(name)` and `point.phase(label).quantity(name)` return values
+in canonical SI units using Pint's application registry. They also wrap
+property vectors, extensive system values, and the supported named
+derivatives. Unavailable values still return `None`, and vectors with partial
+availability return a tuple of quantities and `None` entries. Plain SI calls
+work without Pint.
+
+```{doctest}
+>>> from epcsaft import Parameters, Pure, StatePoint
+>>> from pint import get_application_registry
+>>> Q_ = get_application_registry().Quantity
+>>> propane = Pure(Parameters.from_packets("data/packets", [("feos-gross-sadowski-2001/1", ["propane"])]))
+>>> point = StatePoint(propane, temperature=Q_(26.85, "degC"), pressure=Q_(1, "bar"), phase="Vapor")
+>>> point.quantity("temperature").to("K").magnitude
+300.0
+>>> point.phase("V").quantity("pressure").to("bar").magnitude
+1.0
+```
+
 ## Solvent and electrolyte references
 
 Call `point.reference(...)` with the same reference options as
