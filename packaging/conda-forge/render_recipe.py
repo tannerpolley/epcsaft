@@ -27,14 +27,20 @@ def render(
 ) -> str:
     if (local_archive is None) == (release_sha256 is None):
         raise ValueError("select one archive mode")
-    if text.count("source:\n" + URL) != 1:
+    first = re.search(r"^source:\n(  - [^\n]+\n(?:    [^\n]*\n)*)", text, re.MULTILINE)
+    url_line = URL if first and first[1].startswith(URL) else URL.replace("  - ", "    ", 1)
+    if first is None or url_line not in first[1].splitlines(keepends=True):
         raise ValueError("expected release URL as the first recipe source")
     if local_archive is not None:
         with local_archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if expected_sha256 is not None and digest != expected_sha256:
             raise ValueError("archive SHA-256 mismatch")
-        text = replace_once(text, URL, f"  - path: {json.dumps(local_archive.resolve().as_posix())}\n")
+        text = replace_once(
+            text,
+            url_line,
+            url_line.partition("url:")[0] + f"path: {json.dumps(local_archive.resolve().as_posix())}\n",
+        )
         if revision is not None:
             if not re.fullmatch("[0-9a-f]{40}", revision):
                 raise ValueError("expected a full commit SHA")

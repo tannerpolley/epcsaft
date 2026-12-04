@@ -29,8 +29,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: conda-packages-${{ github.ref }}-${{ inputs.platform || 'win-64' }}
-  cancel-in-progress: true
+  group: conda-packages-${{ inputs.candidate_artifact != '' && github.run_id || 'standalone' }}-${{ github.ref }}-${{ inputs.platform || 'win-64' }}
+  cancel-in-progress: ${{ inputs.candidate_artifact == '' }}
 
 jobs:
   build:

@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.dry_run && format('dry-run-{0}', github.sha) || 'production' }}
   cancel-in-progress: false
 
 jobs:
@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.source.outputs.version }}
+      tag: ${{ steps.source.outputs.tag }}
       digest: ${{ steps.source.outputs.digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -37,6 +38,8 @@ jobs:
           python3 tools/check-release-versions.py
           version=$(cat engine/VERSION)
           tag="v$version"
+          if [[ "$DRY_RUN" == true ]]; then tag="dry-run-$tag-$GITHUB_SHA"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" > refs.json
           jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)' refs.json
           archive="epcsaft-$version.tar.gz"
@@ -61,7 +64,7 @@ jobs:
     with:
       commit: ${{ github.sha }}
       candidate_artifact: candidate-source
-      release_tag: v${{ needs.candidate.outputs.version }}
+      release_tag: ${{ needs.candidate.outputs.tag }}
 
   conda:
     strategy:
@@ -119,7 +122,8 @@ jobs:
         run: |
           sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update -qq
-          python3 tools/build-source-set.py --archive epcsaft-*.tar.gz --revision "$GITHUB_SHA" --wheels wheels/*.whl --output-dir bundle
+          sudo apt-get install -y --no-install-recommends python3-yaml
+          /usr/bin/python3 tools/build-source-set.py --archive epcsaft-*.tar.gz --revision "$GITHUB_SHA" --wheels wheels/*.whl --output-dir bundle
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-source-set
@@ -155,6 +159,7 @@ jobs:
         working-directory: assets
         env:
           VERSION: ${{ needs.candidate.outputs.version }}
+          TAG: ${{ needs.candidate.outputs.tag }}
           ARCHIVE_SHA: ${{ needs.candidate.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -170,7 +175,7 @@ jobs:
               with p.open("rb") as stream:
                   return hashlib.file_digest(stream, "sha256").hexdigest()
           record = json.loads(Path("../qualification/release.json").read_text())
-          assert (record["commit"], record["tag"]) == (os.environ["GITHUB_SHA"], "v" + version)
+          assert (record["commit"], record["tag"]) == (os.environ["GITHUB_SHA"], os.environ["TAG"])
           wheels = []
           for abi in ("cp312", "cp313", "cp314"):
               p, = Path().glob(f"epcsaft-{version}-{abi}-{abi}-*.whl")
@@ -186,7 +191,7 @@ jobs:
                         source_set_sha256=digest(Path(f"epcsaft-{version}-source-set.tar.gz")))
           Path("release.json").write_text(json.dumps(record, indent=2) + "\n")
           PY
-          tag="v$VERSION"
+          tag=$TAG
           api="repos/$GITHUB_REPOSITORY/releases"
           gh api --paginate "$api" | jq -r --arg tag "$tag" '.[] | select(.draft and .tag_name==$tag) | .id' > ../drafts
           while read -r id; do
@@ -226,9 +231,15 @@ jobs:
           gh api "$api" | jq -e --arg t "$tag" --arg sha "$GITHUB_SHA" '.draft and .tag_name==$t and .target_commitish==$sha'
           gh api "$api/assets" | jq -r '.[] | (.digest|ltrimstr("sha256:"))+"  "+.name' | sort > assets.txt
           echo "$DIGEST  assets.txt" | sha256sum -c -
-          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" | jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)'
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com tag -a "$tag" "$GITHUB_SHA" -m "ePC-SAFT $VERSION"
-          git push origin "refs/tags/$tag"
+          ref="refs/tags/$tag"
+          remote=$(git ls-remote --refs origin "$ref")
+          if [[ -z "$remote" ]]; then
+            git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com tag -a "$tag" "$GITHUB_SHA" -m "ePC-SAFT $VERSION"
+            git push origin "$ref"
+          else
+            git fetch --no-tags origin "$ref"
+            test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          fi
           gh api -X PATCH "$api" -F draft=false --jq .html_url
 
       - name: Look up the Zenodo version DOI

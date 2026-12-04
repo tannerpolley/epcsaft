@@ -24,8 +24,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: conda-qualification-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: conda-qualification-${{ inputs.candidate_artifact != '' && github.run_id || github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ inputs.candidate_artifact == '' }}
 
 jobs:
   source:

@@ -8,7 +8,8 @@
    It qualifies the candidate on Linux and Windows, builds the conda packages,
    sdist and three Python wheels, matches their SBOMs to the corresponding
    source, and checks the documentation. A successful run creates a draft
-   GitHub release. For a rehearsal, select `dry_run` and inspect the draft.
+   GitHub release. For a rehearsal, select `dry_run` and inspect the separate
+   draft named `dry-run-v<version>-<commit>`.
 3. Review the draft assets and edit the notes as needed. Approve the release
    environment to tag the candidate commit and publish the draft. The selected
    publication jobs upload the tested packages and deploy the checked site.

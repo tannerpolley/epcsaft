@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +28,7 @@ def tarball(path: Path, members: dict[str, bytes]) -> None:
             tar.addfile(info, io.BytesIO(data))
 
 
-def test_live_pins_and_drift(tmp_path: Path) -> None:
+def test_live_pins_reordered_keys_and_drift(tmp_path: Path) -> None:
     sources = builder.pins(builder.ROOT)
     assert len(sources) == 9
     for pattern in (
@@ -40,6 +41,14 @@ def test_live_pins_and_drift(tmp_path: Path) -> None:
             dst = tmp_path / src.relative_to(builder.ROOT)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
+    recipe = tmp_path / "packaging/conda-forge/recipe.yaml"
+    reordered, count = re.subn(
+        r"^  - (url: [^\n]+)\n    (sha256: [^\n]+)", r"  - \2\n    \1", recipe.read_text(), flags=re.M
+    )
+    assert count > 1
+    recipe.write_text(reordered)
+    assert builder.pins(tmp_path) == sources
+    assert "UNSET_FILL_AT_RELEASE" not in builder.render(reordered, release_sha256="a" * 64)
     for path, old, new, error in [
         ("engine/pyproject.toml", "nanobind==", "nanobind>=", "nanobind"),
         ("engine/build/subprojects/highs.wrap", "source_hash = ", "source_hash = 0", "highs"),
@@ -105,3 +114,17 @@ def test_offline_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         for cwd in (inner, output):
             subprocess.run(["sha256sum", "--check", "--strict", "SHA256SUMS"], cwd=cwd, check=True)
     assert bundles[0] == bundles[1]
+
+    # Damage the copied candidate, leaving the verified input and inner bundle intact.
+    copyfile = shutil.copyfile
+    corrupted = tmp_path / "corrupt"
+
+    def damage_copy(src: Path, dst: Path, **kwargs: bool) -> Path:
+        saved = copyfile(src, dst, **kwargs)
+        if dst == corrupted / archive.name:
+            dst.write_bytes(b"truncated during copy")
+        return saved
+
+    monkeypatch.setattr(shutil, "copyfile", damage_copy)
+    with pytest.raises(ValueError, match="outer SHA256SUMS"):
+        builder.build(archive, "a" * 40, wheels, corrupted, 123456, ubuntu, cache)

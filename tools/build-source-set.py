@@ -18,6 +18,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import urlopen
 
+import yaml
+
 from check_wheel_sources import verify, wheel_sources
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/conda-forge"))
@@ -46,7 +48,15 @@ HOST_PINNED_SOURCES = {
 
 def pins(root: Path) -> dict[str, tuple[str, str]]:
     recipe = (root / "packaging/conda-forge/recipe.yaml").read_text()
-    sources = dict(re.findall(r"^  - url: (\S+)\n    sha256: ([a-f0-9]{64})$", recipe, re.M))
+    entries = yaml.safe_load(recipe)["source"]
+    if entries[0]["sha256"] != "${{ source_sha256 }}":
+        raise ValueError("expected candidate archive as the first source")
+    sources = {}
+    for entry in entries[1:]:
+        url, digest = entry["url"], entry["sha256"]
+        if url in sources or not re.fullmatch("[0-9a-f]{64}", str(digest)):
+            raise ValueError(f"duplicate or invalid recipe source: {url}")
+        sources[url] = digest
     result = {}
     for name in ("ipopt", "ceres", "mumps"):
         script = (root / f"tools/build-{name}.sh").read_text()
@@ -266,7 +276,14 @@ def build(
         (tree / "README.md").write_text(
             f"# ePC-SAFT {version}\n\nRevision {revision}\n\n"
             + "\n".join(sorted(sources) + [f"{s} {v}" for s, v in required])
-            + "\n\nBuild with `rattler-build build --recipe recipe/recipe.yaml -c conda-forge`.\n"
+            + "\n\nBuild on the matching platform using rattler-build 0.79.0.\n\n"
+            + "\n".join(
+                f"- {platform}: `rattler-build build --recipe recipe/recipe.yaml --target-platform {platform} "
+                f"--variant-config recipe/variants.yaml --variant-config recipe/variants-{platform}.yaml "
+                "-c conda-forge`"
+                for platform in ("linux-64", "win-64")
+            )
+            + "\n"
         )
         bundle = Path(temp) / f"{prefix}-source-set.tar.gz"
         pack(tree, bundle, source_date_epoch)
@@ -274,10 +291,13 @@ def build(
         if archive.resolve() != (output_dir / archive.name).resolve():
             shutil.copyfile(archive, output_dir / archive.name)
         shutil.copyfile(recipe, output_dir / "rendered-recipe.yaml")
+        bundle_digest = sha(bundle)
         bundle.replace(output_dir / bundle.name)
-        (output_dir / "SHA256SUMS").write_text(
-            f"{digest}  {archive.name}\n{sha(output_dir / bundle.name)}  {bundle.name}\n"
-        )
+        manifest = output_dir / "SHA256SUMS"
+        manifest.write_text(f"{digest}  {archive.name}\n{bundle_digest}  {bundle.name}\n")
+        actual = "".join(f"{sha(output_dir / name)}  {name}\n" for name in (archive.name, bundle.name))
+        if manifest.read_text() != actual:
+            raise ValueError("outer SHA256SUMS differs from the release archives")
 
 
 if __name__ == "__main__":
