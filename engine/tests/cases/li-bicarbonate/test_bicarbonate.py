@@ -1,10 +1,27 @@
 import csv
+import json
 import math
 
 import pytest
 
 from model import B, C, GAS, H, HERE, LI, OH, eq, case
 from study import study
+
+
+def test_parameter_source_references_resolve():
+    def source_ids(node):
+        if isinstance(node, dict):
+            if "source_id" in node:
+                yield node["source_id"]
+            for value in node.values():
+                yield from source_ids(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from source_ids(value)
+
+    packet = json.loads((HERE / "parameters.json").read_text())
+    declared = {entry["source_id"] for entry in packet.pop("sources")}
+    assert not (unresolved := set(source_ids(packet)) - declared), sorted(unresolved)
 
 
 def test_formal_carbonate_replay():

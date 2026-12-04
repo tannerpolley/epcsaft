@@ -203,6 +203,11 @@
       "use_basis": "Limited-domain working record: 30 wt% MEA on unloaded-solvent basis, 313.15\u2013353.15 K (40\u201380 \u00b0C). 142 fitted targets: 48 pressure + 94 species (40 B\u00f6ttinger + 54 Matin). Matin 18 HCO3\u2212 + CO3\u00b2\u2212 pool targets report-only; measurement 21 \u00b0C, packet 20 \u00b0C. SSM+DS narrow 4.6% local optimum advantage over Original Born; HCO3\u2212\u2013water k=+0.5 upper bound, no global optimum or uncertainty band. Poor 15/45 wt% transfer; carbonate comparison only retained nine points; 100\u2013120 \u00b0C outside working qualification. R4 source range 293.15\u2013323.15 K; inherited reaction-source extrapolation. No independent physical validation, caloric or process-column qualification. Two unavailable Born probe solves have undetermined cause under Engine investigation. Inherited pressure bounds are computational, not physically qualified. Historical 160-target SSM+DS: six attempted starts, five converged, one initial evaluation failed. 142-target P5 warm continuation: one further update, function tolerance 1e-12 relative, zero trial failures; not six independent starts. f66d972c S1 remains ancestry."
     },
     {
+      "source_id": "joint-recalibration-170",
+      "citation": "Amine-Thermodynamics, joint recalibration, https://github.com/tannerpolley/Amine-Thermodynamics/issues/170",
+      "use_basis": "A7 CO2 dispersion energy and CO2/water reciprocal-temperature interaction slope. Each coefficient cites its issue comment."
+    },
+    {
       "citation": "Yang2024 Eqs.1a/2a/2b Table6; AgieienkoBuchner2024 ESI S1/S2",
       "source_id": "joint-recalibration-170-stage5",
       "use_basis": "Measured Schreckenberg coefficient calibration on the revised neutral binary, retaining both roots; no parameter adoption."
