@@ -1,0 +1,2 @@
+option('epcsaft_build', type: 'combo', choices: ['all', 'native', 'python'], value: 'all',
+  description: 'Build the Engine, stage its native libraries, or build bindings against staged libraries')

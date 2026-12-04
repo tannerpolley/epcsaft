@@ -4,7 +4,7 @@ source "$RECIPE_DIR/build-env.sh"
 jobs=$("$PYTHON" "$RECIPE_DIR/build-jobs.py" bindings-ninja)
 "$PYTHON" -m pip install ./engine -vv --no-deps --no-build-isolation \
     --config-settings=setup-args=--wrap-mode=nodownload \
-    --config-settings=setup-args=-Depcsaft_build=bindings \
+    --config-settings=setup-args=-Depcsaft_build=python \
     --config-settings=compile-args=-j"$jobs"
 mkdir -p "$SP_DIR/epcsaft/data/packets"
 cp "$SRC_DIR/data/packet-index.json" "$SP_DIR/epcsaft/data/"

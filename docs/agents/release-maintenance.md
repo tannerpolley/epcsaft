@@ -23,7 +23,7 @@
    `license_or_use_basis` entries and inspect the archive for CC BY-NC data,
    secrets, HSL binaries, journal PDFs and personal paths.
 4. Prepare `epcsaft-<version>-source-set.tar.gz` with the qualified source
-   archive, exact dependency sources, Boost headers, notices, patch and recipe.
+   archive, exact dependency sources, Boost headers, notices and recipe.
    Include the pinned Ceres and MUMPS tarballs from the build scripts. For each
    wheel ABI, read the Debian package versions from its auditwheel SBOM. With
    Ubuntu noble deb-src enabled, fetch the matching source packages, including
@@ -51,6 +51,8 @@
    builds and tests the package variants and retains each platform's packages
    and checksums. Set `upload_to_anaconda` to publish the tested packages with
    the repository's `ANACONDA_API_TOKEN`. The default owner is `tannerwpolley`.
+   Use a recipe ref with the split Meson build in its pinned source archive.
+   For v0.2.1, use the earlier recipe ref that built that release.
 7. Publish and verify the versioned Zenodo software record using the qualified
    source archive and the release metadata in `.zenodo.json`. Record the
    version DOI in the release notes and retain the concept DOI in

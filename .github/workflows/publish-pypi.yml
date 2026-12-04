@@ -95,6 +95,8 @@ jobs:
               "data/superancillary/LICENSE-NIST.md",
               "build/subprojects/packagefiles/asl/funcadd.h",
               "build/subprojects/packagefiles/asl/stdio1.h",
+              "bindings/meson.build",
+              "meson.options",
               "VERSION",
               "PYPI_README.md",
           }

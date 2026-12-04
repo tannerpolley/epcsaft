@@ -41,8 +41,6 @@ jobs:
           python3 engine/tools/sync_equation_registry.py --check
           python3 tools/check-release-versions.py
           python3 tools/check-agent-docs.py
-      - name: Check the conda Meson patch
-        run: git apply --check packaging/conda-forge/meson-native.patch
       - id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -73,7 +71,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          git diff --check "$BASE...HEAD" -- . ':!*.patch'
+          git diff --check "$BASE...HEAD"
           shopt -s globstar nullglob
           for script in packaging/**/*.sh; do
             bash -n "$script"
