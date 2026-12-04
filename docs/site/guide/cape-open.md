@@ -69,16 +69,19 @@ and `Cape_Estimates` (2).
 Both flash methods take two sequences `(identifier, basis, phaseLabel[, compound])`
 and a `solutionType`. Either pair order works. Use `"Unspecified"`, and omit the
 compound or pass `None` or `""`. `"Normal"`, `"Retrograde"`, `"Mass"` and a named
-compound are recognized capability refusals. `"Mole"` or `None` in a specification
-requests the property's table basis. For example, the package reads `enthalpy`
-on `"Mole"` and `pressure` on `None`, regardless of which of the two accepted
-bases the specification uses.
+compound are recognized capability refusals. For standard CAPE-OPEN
+specifications, `"Mole"` or `None` requests the property's table basis (for
+example, `enthalpy` is read on `"Mole"` and `pressure` on `None`). The extensive
+`epcsaft:enthalpy_j` and `epcsaft:entropy_j_per_k` specifications require `None`
+basis and refuse `"Mole"`.
 
 | Pair | Specifications | Present phases and native route |
 |---|---|---|
 | T–P | Overall `temperature` and `pressure` | Use the T–P table below. |
 | P–H | Overall `pressure` and `enthalpy` | Solve with the present phases declared. |
 | P–S | Overall `pressure` and `entropy` | Solve with the present phases declared. |
+| Reacting P–H | Overall `pressure` and `epcsaft:enthalpy_j` | Use a total in J per mole of Overall feed, with `None` basis. |
+| Reacting P–S | Overall `pressure` and `epcsaft:entropy_j_per_k` | Use a total in J/K per mole of Overall feed, with `None` basis. |
 | T–Q | Overall `temperature` and vapor `phaseFraction` | One liquid and one vapor. Solve for pressure. |
 | P–Q | Overall `pressure` and vapor `phaseFraction` | One liquid and one vapor. Solve for temperature. |
 | U–V | Overall `internalEnergy` and `volume` | Declare one or two neutral, nonreacting fluid phases. Solve for temperature and pressure. |
@@ -88,11 +91,16 @@ P–H and P–S require thermochemistry for the modeled species. A native refusa
 outside the declared coexistence interval raises `ECapeSolvingError`. T and
 density are a homogeneous [StatePoint](state-point.md) input. Unsupported
 equilibrium pairs such as T–H use the StatePoint refusal reasons.
+For the standard molar caloric pairs and interior quality, the check reports
+pair support. The calculation raises `ECapeLimitedImpl` if the native
+declaration does not conserve total moles.
 
 | Present phases for T–P | Action |
 |---|---|
 | One fluid phase with `support=None` | Evaluate the declared phase. |
-| Two or more fluids, all with `support=None` | Pass the present declarations as native discovery trials. |
+| One fluid phase with `support=None` and present solids | Solve with the fluid and the solid labels present on the material. |
+| Two or more fluids, all with `support=None`, and no present solids | Pass the present declarations as native discovery trials. |
+| Present solids with any other fluid count or specification pair | Refuse the specification. |
 | Any explicit phase support | Refuse the specification. This applies to every equilibrium pair. |
 | No phases or a label outside the package | The check returns `False`. The calculation raises `ECapeFailedInitialisation`. |
 
@@ -106,9 +114,9 @@ Discovery assigns each phase the first unused present label of its identified
 state. Two liquids take liquid labels in native order. An `Unknown` state
 takes the first unused label, and a result with no matching label raises
 `ECapeSolvingError`. After the solve and label assignment succeed, each found
-phase receives `temperature`, `pressure`, `fraction` and `phaseFraction` in
+fluid phase receives `temperature`, `pressure`, `fraction` and `phaseFraction` in
 that order. The package writes any free Overall temperature or pressure and
-then sets the found phases to `Cape_AtEquilibrium`. The Overall feed fraction
+sets the found phases to `Cape_AtEquilibrium` as its final write. The Overall feed fraction
 stays as supplied. At Q = 0 or 1 both phases still receive equilibrium values
 and status, including the phase with zero amount.
 
@@ -172,6 +180,24 @@ are available through `StatePoint.reference()`. Ions are compounds when present
 in the model. Supply Overall mole fractions over the true species. The Engine
 checks electroneutrality where required by the native declaration.
 
+A chemistry package forwards its reactions, neutral reference, and standard
+Gibbs energies to the Engine for equilibrium and single-phase property
+calculations. `CalcSinglePhaseProp` requires `Cape_AtEquilibrium` so the
+properties refer to the stored phase composition. `CalcAndGetLnPhi` uses the
+supplied composition directly, independent of phase status or chemistry.
+
+On the Engine's `MaterialObject`, a chemistry flash stores `epcsaft:amounts`
+with `None` basis on each fluid phase in mol per mol of Overall feed.
+`phaseFraction` on `Mole` is the share of the total equilibrium fluid amount.
+
+Configured solids appear as `Solid` with type `PureSolid`. Each solid present
+before a T–P flash stays present at equilibrium with temperature and pressure.
+The Engine's material also stores `epcsaft:solid_amounts` in mol of formula
+units per mol of feed and `epcsaft:solid_affinity_decades` in decades, both
+with `None` basis. Solid composition, phase fraction, and calculated
+single-phase properties are unavailable. Foreign materials receive standard
+values only.
+
 ## Method results and exceptions
 
 | Method | Result and exceptions |
@@ -196,7 +222,7 @@ successful writes in place.
 | Method | Engine route |
 |---|---|
 | `GetCompoundList`, `GetCompoundConstant` | Model component IDs, native masses and charges, and the supplying packet's identifiers |
-| `GetPhaseList`, `GetPhaseInfo` | Labels and aggregation states from the package's fluid declarations |
+| `GetPhaseList`, `GetPhaseInfo` | Labels and aggregation states from the package's fluid and solid declarations |
 | `CheckSinglePhasePropSpec`, `GetSinglePhasePropList` | StatePoint property and derivative tables |
 | `CalcSinglePhaseProp` | Material `GetTPFraction`, one-phase StatePoint, then a property read and `SetSinglePhaseProp` per requested identifier |
 | `CalcAndGetLnPhi` | One-phase StatePoint from the arguments and the requested logarithmic fugacity coefficient reads |

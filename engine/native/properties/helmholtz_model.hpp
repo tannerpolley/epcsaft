@@ -689,7 +689,7 @@ private:
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double>, std::optional<DensityRoot>*, PressureActionCenter*) const;
     PropertyActionBatch directional_actions(double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
-    bool ensure_tape(const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&, const std::vector<IdealCorrelation>&, double, bool) const;
+    bool ensure_tape(const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&, const IdealIntervals&, double, bool) const;
     HelmholtzDerivatives pure_state_derivatives(double temperature, double volume) const;
     HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool, bool) const;
     struct EnergyActionCenter;

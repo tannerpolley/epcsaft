@@ -73,24 +73,17 @@ IdealPropertiesEvaluation evaluate_ideal_properties(
     if (!std::isfinite(temperature) || temperature <= 0.0 || !std::isfinite(molar_density) || molar_density <= 0.0)
         throw std::invalid_argument("invalid ideal state");
     validate_composition(mole_fractions);
-    if (std::any_of(record.component_intervals.begin(), record.component_intervals.end(),
-                    [](const auto& intervals) { return intervals.empty(); }))
-        return {std::nullopt, ThermochemistryStatus::MissingRecord};
-    if (std::any_of(record.component_intervals.begin(), record.component_intervals.end(),
-                    [temperature](const auto& intervals) { return ideal_interval(intervals, temperature) == nullptr; }))
-        return {std::nullopt, ThermochemistryStatus::OutsideInterval};
-
+    auto selected = select_ideal_intervals(record, temperature);
+    std::vector<bool> supported;
+    for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
+        supported.push_back(mole_fractions[i] > 0.0);
+        if (!supported[i]) selected[i] = nullptr;
+    }
+    const auto status = ideal_coverage(record, selected, [&](std::size_t i) { return supported[i]; });
+    if (status != ThermochemistryStatus::Available) return {std::nullopt, status};
     try {
-        std::vector<IdealCorrelation> correlations;
-        std::vector<bool> supported;
-        correlations.reserve(mole_fractions.size());
-        supported.reserve(mole_fractions.size());
-        for (std::size_t component = 0; component < mole_fractions.size(); ++component) {
-            correlations.push_back(ideal_interval(record.component_intervals[component], temperature)->correlation);
-            supported.push_back(mole_fractions[component] > 0.0);
-        }
         const auto result = evaluate_ideal_mixture(
-            correlations, record.standard_pressure, temperature, molar_density,
+            selected, record.standard_pressure, temperature, molar_density,
             mole_fractions, supported);
         if (!std::isfinite(result.enthalpy) || !std::isfinite(result.internal_energy)
             || !std::isfinite(result.entropy) || !std::isfinite(result.isobaric_heat_capacity)

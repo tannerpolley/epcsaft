@@ -734,7 +734,7 @@ equations:
     source: "Ideal-gas mixture calorics on declared component pressure-standard records"
     status: "Exact derivation"
     description: "Molar ideal enthalpy is the linear mixture of component standard enthalpies."
-    change_note: "Every component record must be available on its selected source interval."
+    change_note: "Every positive-fraction component, and any zero-fraction component perturbed by a composition direction, must have an available record on its selected source interval."
     math: "h^{id}=\\sum_i x_i h_i^{\\circ}(T,P_0)."
   - eqid: "ideal_entropy"
     section: "Reference thermochemistry"

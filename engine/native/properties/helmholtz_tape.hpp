@@ -114,7 +114,7 @@ struct HelmholtzTape final {
         const std::vector<double>& point,
         const std::vector<double>& site_fractions,
         PredicateSignature predicates,
-        const std::vector<IdealCorrelation>& ideal_correlations = {},
+        const IdealIntervals& ideal_correlations = {},
         double ideal_pressure = 0.0,
         bool include_residual = true,
         bool reference_insertion = false

@@ -17,6 +17,25 @@ struct ThermochemistryRecord final {
     double standard_pressure = 0.0;
     std::vector<std::vector<IdealInterval>> component_intervals;
 };
+using IdealIntervals = std::vector<const IdealInterval*>;
+inline IdealIntervals select_ideal_intervals(const ThermochemistryRecord& record, double temperature) {
+    IdealIntervals selected;
+    selected.reserve(record.component_intervals.size());
+    for (const auto& intervals : record.component_intervals)
+        selected.push_back(ideal_interval(intervals, temperature));
+    return selected;
+}
+template <class Required>
+ThermochemistryStatus ideal_coverage(const ThermochemistryRecord& record, const IdealIntervals& selected,
+                                           const Required& required) {
+    auto status = ThermochemistryStatus::Available;
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+        if (selected[i] || !required(i)) continue;
+        if (record.component_intervals[i].empty()) return ThermochemistryStatus::MissingRecord;
+        status = ThermochemistryStatus::OutsideInterval;
+    }
+    return status;
+}
 template <typename Scalar>
 struct IdealMixtureValue final {
     Scalar enthalpy = Scalar(0.0);
@@ -33,19 +52,20 @@ struct IdealPropertiesEvaluation final {
 
 template <typename Scalar>
 IdealMixtureValue<Scalar> evaluate_ideal_mixture(
-    const std::vector<IdealCorrelation>& correlations, double pressure,
+    const IdealIntervals& selected, double pressure,
     const Scalar& temperature, const Scalar& molar_density,
     const std::vector<Scalar>& mole_fractions,
     const std::vector<bool>& supported
 ) {
-    if (correlations.size() != mole_fractions.size()
+    if (selected.size() != mole_fractions.size()
         || supported.size() != mole_fractions.size())
         throw std::invalid_argument("ideal mixture size");
     IdealMixtureValue<Scalar> result;
     const Scalar gas_constant = Scalar(GAS_CONSTANT_J_PER_MOL_K);
     for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
-        const auto thermal = evaluate_ideal_correlation(
-            correlations[i], temperature, pressure);
+        // An absent species with a record still contributes to enthalpy and Cp insertion actions.
+        if (!selected[i]) continue;
+        const auto thermal = evaluate_ideal_correlation(selected[i]->correlation, temperature, pressure);
         result.enthalpy += mole_fractions[i] * thermal.h;
         // EqID: ideal_heat_capacity_cp
         result.isobaric_heat_capacity += mole_fractions[i] * thermal.cp;
