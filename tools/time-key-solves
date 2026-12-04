@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import platform
 if os.name != "nt":
-    import fcntl
     import resource
 import statistics
 import subprocess
@@ -20,6 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from equilibrium_state_comparison import STATE_TOLERANCE, scaled_state_differences
+from timing_lock import acquire
 
 ORDINARY = ('case-6/figure-2-point-7', 'case-7/flash-5918.5286-Pa')
 COUNTS = ('iterations', 'evaluations', 'hessian_calls')
@@ -475,16 +475,7 @@ def main():
     if args.prepared_A is None or args.prepared_B is None:
         parser.error('select two prepared environments or --collect-only')
     if LINUX:
-        # One timing run at a time on this host (owner, 2026-11-09); held until this process exits.
-        # Reuse a handle inherited from an outer `flock` on the same file; a new handle would wait on that parent.
-        path = '/tmp/epcsaft-timing-gate.lock'
-        held = [int(fd.name) for fd in Path('/proc/self/fd').iterdir() if os.path.realpath(fd) == path]
-        lock = os.fdopen(held[0], closefd=False) if held else open(path, 'w')
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print('waiting for /tmp/epcsaft-timing-gate.lock', flush=True)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        acquire()  # Held until the timing controller exits.
     begun = time.perf_counter()
     if os.name != "nt" and os.getpriority(os.PRIO_PROCESS, 0) > 10:
         parser.error('inherited niceness exceeds 10; cannot lower it without new authority')

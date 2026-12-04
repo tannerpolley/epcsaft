@@ -22,9 +22,9 @@ criterion.
 ## One-way flow
 
 ```text
-test / check / key-solve comparison / analysis
+test / check / key-solve comparison
         ↓
-JUnit XML, summary.json, analyses/README.md index and retained figures
+JUnit XML, summary.json
         ↓
 tools/report.py (read-only projection, standard library only)
         ↓
@@ -33,8 +33,7 @@ build/report.html (one static page, opened from disk)
 
 `tools/check-affected.sh` writes the page at its end, pass or fail, without changing
 its exit status; `tools/report` rewrites it on demand. Writing it never builds
-or imports the Engine, runs a test or solve, or renders a notebook. Each
-`analyses/**/notebook.qmd` stays its analysis's record and renders on its own.
+or imports the Engine or runs a test or solve.
 
 ## Freshness
 
@@ -44,7 +43,6 @@ Each section states the commit and time of its data:
 |---|---|---|
 | Tests | `build/test-results/native.xml`, `pytest.xml` | The `.source` line written beside each XML (commit, `engine/` clean or dirty); file modification time |
 | Key solves | main checkout `build/wheels/key-solves-*/summary.json`, written by `tools/refresh-main-wheel` | `source_commit`; the directory's timestamp |
-| Analyses | `analyses/README.md` index | Last commit touching the leaf; uncommitted changes in the leaf |
 
 Data from a commit other than HEAD, or from a dirty tree, is flagged. A flag
 says only that the record may not describe the current code. An old pass never

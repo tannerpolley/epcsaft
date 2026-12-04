@@ -73,8 +73,7 @@ The Engine uses the solid record and its dissolution law to complete the neutral
 The Khudaida analysis in `benchmarks/2026-khudaida-idaes-settler/README.md` owns
 the nonreactive qualification. Its pressure-property function transports pressure-chart
 density, total enthalpy and component `ln(phi_i)` with exact first/second
-derivatives in `(T, P, w)` and the model's active EOS parameters; [#73](https://github.com/tannerpolley/ePC-SAFT/issues/73)
-owns its qualification. It also returns each declared pure solid's saturation
+derivatives in `(T, P, w)` and the model's active EOS parameters. The ASL adapter benchmark owns its qualification. It also returns each declared pure solid's saturation
 right side `l_s(T, P; theta)`, so a flowsheet writes the solid's saturation row with the
 `ln(phi_i)` rows; the flowsheet owns the solid amount and its presence. An explicit affine feed map, supports, reaction
 targets and phase-identity criterion are caller inputs, not application
@@ -85,9 +84,7 @@ reactive Lithium by implication.
 ## Engine responsibilities
 
 The private repository's study index, `index.qmd`, organizes the validation
-studies. The index at `analyses/README.md` in the private repository's
-`archive/analyses-2026-11-13` tag points to the #234 native conversions and
-retirements. A zero `scipy.optimize` count verifies the absence of that text.
+studies.
 
 Native dependencies run downward in `ARCHITECTURE.yaml`; the root
 [native calculation rule](../../AGENTS.md#native-calculation-rule) owns execution.
@@ -230,8 +227,7 @@ source-parameter validity ranges are the caller's responsibility. Mathematical
 input validity and numerical diagnostics remain Engine responsibilities.
 Phase counts/types/supports are declared unless the caller explicitly requests
 `Discover()` at fixed T/P. Native tangent-plane testing and phase discovery are
-implemented under [#223](https://github.com/tannerpolley/ePC-SAFT/issues/223),
-with retained numerical qualification on the stated neutral and admitted
+implemented with retained numerical qualification on the stated neutral and admitted
 ionic/reacting cases; the independent delivered review supports those cases
 and stated limits.
 Only an explicit `stability_test(...)` call tests a declared result, including
@@ -281,8 +277,7 @@ remaining work.
   fixed-T/P discovery has retained numerical qualification on the stated cases.
 - Requests declare phase counts, types and supports or explicitly select fixed-T/P
   discovery. Discover at initialization, then reuse its declared topology where
-  that reuse is qualified. Since [#243](https://github.com/tannerpolley/ePC-SAFT/issues/243) the retained 100 mol neutral
-  case keeps its split from cold and reused starts. Native finite searches admit charge-neutral trials and conserved
+  that reuse is qualified. The retained 100 mol neutral case keeps its split from cold and reused starts. Native finite searches admit charge-neutral trials and conserved
   donor splits with estimated uncertainty; they supply no global certificate.
   Mechanical and local checks remain available; a declared result implies no
   unperformed search. [ADR 0012](decisions/0012-native-tangent-plane-phase-discovery.md)

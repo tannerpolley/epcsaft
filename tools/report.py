@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write build/report.html from retained records: tests, key-solve work and the analysis index.
+"""Write build/report.html from retained records: tests and key-solve work.
 
 Reads files only; never builds, imports the Engine, runs a solve or renders a notebook.
   tools/report [BUILD]      test results from BUILD (default build/); key solves from BUILD/wheels,
@@ -7,7 +7,6 @@ Reads files only; never builds, imports the Engine, runs a solve or renders a no
   tools/report --stamp XML  write XML.source: the commit and engine/ state that produced XML
 """
 import json
-import re
 import subprocess
 import sys
 import time
@@ -136,37 +135,6 @@ def key_solves(wheels, head):
               f"work counts are the gate.</p>" + table(head_row, rows))
 
 
-def link(path, text):
-    return f'<a href="../{escape(path.relative_to(ROOT).as_posix())}">{text}</a>'
-
-
-def analyses():
-    index = ROOT / "analyses/README.md"
-    row = re.compile(r"^\| \[([^]]+)\]\(([^)]+)\) \| (.*) \| ([^|]+) \|$")
-    image = re.compile(r"\]\(([^)\s]+\.(?:png|svg|jpe?g|gif|webp))\)", re.IGNORECASE)
-    dirty = git("status", "--porcelain", "--", "analyses")
-    rows = []
-    for match in filter(None, map(row.match, index.read_text().splitlines() if index.exists() else [])):
-        name, rel, question, status = match.groups()
-        leaf = (index.parent / rel).resolve()
-        readme = leaf / "README.md"
-        figure = None
-        if readme.exists():
-            figure = next((leaf / m for m in image.findall(readme.read_text()) if (leaf / m).exists()), None)
-        if figure is None and (leaf / "figures").is_dir():
-            figure = next(iter(sorted(p for p in (leaf / "figures").iterdir() if p.is_file())), None)
-        commit, date = (git("log", "-1", "--format=%h %cs", "--", str(leaf)).split() + ["", ""])[:2]
-        changed = f"analyses/{rel.rstrip('/')}/" in dirty
-        rows.append((link(readme if readme.exists() else leaf, escape(name)), escape(question), escape(status),
-                     link(figure, escape(figure.name)) if figure else "–",
-                     f"{commit} {date}" + (' <b class="flag">dirty</b>' if changed else "")))
-    if not rows:
-        return "<p class='none'>no data</p>"
-    return ("<p>From <code>analyses/README.md</code>; the figure is the first image the README links, "
-            "otherwise the first file in <code>figures/</code>. Last change is the last commit touching the leaf.</p>"
-            + table(["Leaf", "Question", "Status", "Figure", "Last change"], rows))
-
-
 def main(args):
     if args[:1] == ["--stamp"]:
         Path(args[1] + ".source").write_text(" ".join(source()) + "\n")
@@ -178,8 +146,7 @@ def main(args):
         wheels = Path(main_checkout(ROOT)) / "build/wheels"
     commit, state = source()
     head = commit, int(git("log", "-1", "--format=%ct"))
-    sections = [("Tests", tests(build / "test-results", head)), ("Key solves", key_solves(wheels, head)),
-                ("Analyses", analyses())]
+    sections = [("Tests", tests(build / "test-results", head)), ("Key solves", key_solves(wheels, head))]
     subject = escape(git("log", "-1", "--format=%s"))
     page = f"""<!doctype html><html><head><meta charset="utf-8"><title>ePC-SAFT report</title><style>
 body{{font:14px system-ui,sans-serif;margin:1.5em auto;max-width:1200px;padding:0 1em;color:#111}}

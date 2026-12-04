@@ -3,10 +3,7 @@
 Reviewers apply these judgement calls to every change, and builders meet them
 before asking for review. Mechanical rules are owned by their checks:
 `tools/check-engine-architecture.py` (layers, trace payloads, policy entries),
-`tools/check-analysis-layout.py` and `tools/check-analysis-declarations.py`
-(analysis structure and Engine declarations), `tools/check-notebook-numbers.py`
-(hand-typed notebook numbers) and `python3 tools/diffstat.py --budgets` (code
-budgets). The [native calculation rule](AGENTS.md#native-calculation-rule) is
+`python3 tools/diffstat.py --budgets` (code budgets). The [native calculation rule](AGENTS.md#native-calculation-rule) is
 owned by `AGENTS.md`.
 
 ## Numerical verification
@@ -75,7 +72,7 @@ Use Numerical Verification-Driven Development:
 - Homogeneous numerical rows are retained once in CSV/TSV; JSON stays compact
   and carries diagnostics, provenance, failures and claim limits.
 - Retained evidence applies to its stated inputs, domain and inspected snapshot.
-- Expensive installed-wheel replays belong in `analyses/`.
+- Expensive installed-wheel replays belong in the private validation repository.
 
 ## Engine runtime shape
 

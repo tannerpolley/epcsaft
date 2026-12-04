@@ -14,6 +14,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -81,11 +82,13 @@ def project_map(root: Path = ROOT) -> dict[str, Any]:
         if conflict:
             ambiguous.append(path)
         nodes[owner]["files"].setdefault(role, []).append(path)
+    empty = [name for name, node in nodes.items() if not node["files"]]
     return {
+        "empty": empty,
         "nodes": list(nodes.values()),
         "unmapped": unmapped,
         "ambiguous": ambiguous,
-        "complete": not unmapped and not ambiguous,
+        "complete": not (unmapped or ambiguous or empty),
     }
 
 
@@ -97,11 +100,25 @@ def self_test() -> None:
     assert resolve("README.md", rules) == ("documentation", "specification", False)
     assert resolve("README.md.bak", rules) == (None, None, False)
     assert resolve(
-        "analyses/case/scripts/run.py",
-        [["analyses/", "analyses", "evidence"], ["analyses/**/scripts/**", "analyses", "tooling"]],
-    ) == ("analyses", "tooling", False)
+        "study/case/scripts/run.py",
+        [["study/", "study", "evidence"], ["study/**/scripts/**", "study", "tooling"]],
+    ) == ("study", "tooling", False)
     live = project_map()
     assert any(node["id"] == "engine.core" and node["files"].get("runtime") for node in live["nodes"])
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        subprocess.run(["git", "init", "-q", root], check=True)
+        declared = {
+            "components": {"workspace": {}, "empty": {}},
+            "roles": ["configuration"],
+            "rules": [["ARCHITECTURE.yaml", "workspace", "configuration"]],
+        }
+        (root / "tools").mkdir()
+        (root / "tools/project-map.py").write_bytes(Path(__file__).read_bytes())
+        declared["rules"].append(["tools/project-map.py", "workspace", "configuration"])
+        (root / "ARCHITECTURE.yaml").write_text("project_map: " + json.dumps(declared), encoding="utf-8")
+        result = subprocess.run([sys.executable, root / "tools/project-map.py"], capture_output=True, text=True)
+        assert result.returncode == 1 and result.stderr.strip() == "empty component: empty"
     print("project map self-test passed")
 
 
@@ -116,7 +133,7 @@ def main() -> int:
     for node in result["nodes"]:
         counted = sum(len(files) for files in node["files"].values())
         print(f"{node['id']:22} {counted:5} files  " + ", ".join(f"{role}={len(files)}" for role, files in sorted(node["files"].items())))
-    for label, paths in (("unmapped", result["unmapped"]), ("ambiguous", result["ambiguous"])):
+    for label, paths in (("unmapped", result["unmapped"]), ("ambiguous", result["ambiguous"]), ("empty component", result["empty"])):
         for path in paths:
             print(f"{label}: {path}", file=sys.stderr)
     if not result["complete"]:

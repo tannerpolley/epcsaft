@@ -43,12 +43,7 @@ language_backend: LSP
 # The first language server is the default language and the respective language server will be used as a fallback.
 # Note that when using the JetBrains backend, language servers are not used and this list is correspondingly ignored.
 language_servers:
-- python
 - cpp
-- bash
-- powershell
-- html
-- r
 
 # the encoding used by text files in the project
 # For a list of possible encodings, see https://docs.python.org/3.11/library/codecs.html#standard-encodings
@@ -80,7 +75,6 @@ ignore_all_files_in_gitignore: true
 #     - "**/obj/**"
 # Note: global ignored_paths from serena_config.yml are also applied additively.
 ignored_paths:
-- analyses
 - data/packets
 - engine/build
 - engine/docs/latex

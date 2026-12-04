@@ -6,18 +6,29 @@ a private repository. Public source releases do not use that tool.
 The public repository is the release source. Update the version in
 `pyproject.toml`, `engine/meson.build`, `CITATION.cff`, `.zenodo.json`,
 `packaging/conda-forge/recipe.yaml`, the install lines in `README.md` and
-`docs/site/installation.md`, and `uv.lock`. Commit the candidate, then use
-`git archive --format=tar --prefix=epcsaft-<version>/ <commit>` with an explicit
-list of tracked paths, excluding all `AGENTS.md` and `CLAUDE.md` files,
-`.agents/`, `.claude/`, `.serena/`, `analyses/`, `validation/`, `build/` and
-`docs/scientific/latex/`. Compress with `gzip -n` and retain the exact bytes.
-Do not use the removed `tools/release-snapshot`. Ignored local files are never
+`docs/site/installation.md`, and `uv.lock`. Commit the candidate, then run
+`git archive --format=tar --prefix=epcsaft-<version>/ <commit> | gzip -n`.
+[.gitattributes](../../.gitattributes) owns the export exclusions. Use the
+candidate archive from the [qualification workflow](../../.github/workflows/qualification.yml)
+for publication so the qualified and shipped bytes are identical.
+Ignored local files are never
 inputs to `git archive`; verify that no CC BY-NC packet or analysis input is
 tracked or exported. Check each exported packet's `license_or_use_basis` and
-run `data/tools/validate_packets.py` in the extracted tree. Packet locks and the
+run `data/tools/validate_packets.py` in the extracted tree with the locked
+Python development dependencies. Packet locks and the
 parameter index already describe the public tree; do not regenerate them unless
 validation demonstrates a mismatch. Check the archive for secrets, HSL binaries,
 journal PDFs and personal paths before publication.
+
+Release 0.2 targets Linux and Windows ([#446](https://github.com/tannerpolley/epcsaft/issues/446)).
+macOS qualification remains available by manual dispatch. Intel macOS work is
+tracked under [#3](https://github.com/tannerpolley/epcsaft/issues/3), which
+absorbed [#365](https://github.com/tannerpolley/epcsaft/issues/365).
+
+The ASL record wire formats `epcsaft.asl.equilibrium.v9` and
+`epcsaft.asl.property.v5` are frozen. Preserve the meaning and evaluation of
+existing records. A breaking schema or evaluation change requires an explicit
+version bump.
 
 Retain the archive, candidate revision, membership/exclusion report and checks
 under the task's `build/issue-<number>/`. Build and test the conda recipe against

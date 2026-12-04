@@ -19,8 +19,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  source:
+    name: Candidate source archive
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.11.28'
+          python-version: '3.13'
+      - name: Export and validate the candidate
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          git archive --format=tar --prefix="epcsaft-$version/" HEAD | gzip -n > "epcsaft-$version.tar.gz"
+          mkdir source
+          tar -xzf "epcsaft-$version.tar.gz" --strip-components=1 -C source
+          uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-source
+          path: epcsaft-*.tar.gz
+
   linux-release:
     name: Linux release tests
+    needs: source
+    if: inputs.platform == '' || inputs.platform == 'linux-64'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -37,35 +62,51 @@ jobs:
       - uses: ./.github/actions/linux-engine
         with:
           cache: release
-      - name: Build Engine
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-source
+      - name: Extract candidate
+        run: |
+          mkdir source
+          tar -xzf epcsaft-*.tar.gz --strip-components=1 -C source
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Build and install candidate wheel
         id: build
-        run: bash tools/setup.sh
-      - name: Restore non-commercial test packets
-        run: bash data/tools/restore_feos.sh
+        working-directory: source
+        run: bash tools/setup.sh --install-wheel
+      - name: Install release smoke dependencies
+        run: |
+          sudo apt-get install -y --no-install-recommends coinor-libipopt-dev
+          uv pip install --python source/.venv/bin/python cyipopt==1.7.0
+          uv pip install --python source/.venv/bin/python --no-deps 'git+https://github.com/tannerpolley/epcsaft-pse.git@8878443a80b9b82305a53d84e5e2308730c836e2'
+          source/.venv/bin/python -c 'import cyipopt, epcsaft_pse'
       - name: Provision external IDAES tools
         uses: ./.github/actions/idaes-tools
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Python tests
+        working-directory: source
         run: |
           mkdir -p build/test-results
           env -C engine ../.venv/bin/python -m pytest -q --junitxml=../build/test-results/pytest.xml
       - name: Native tests
+        working-directory: source
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: bash engine/tools/run-native-tests.sh '*'
       - uses: actions/upload-artifact@v4
         if: '!cancelled()'
         with:
           name: linux-release-test-results
-          path: build/test-results/*.xml
+          path: source/build/test-results/*.xml
           retention-days: 14
 
   qualification:
+    needs: source
     if: inputs.platform != 'linux-64'
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform && format('["{0}"]', inputs.platform) || '["win-64","osx-64","osx-arm64"]') }}
+        platform: ${{ fromJSON(inputs.platform && format('["{0}"]', inputs.platform) || '["win-64"]') }}
     runs-on: ${{ fromJSON('{"win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
     timeout-minutes: 150
     env:
@@ -78,13 +119,15 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-source
       - name: Prepare qualification recipe
         shell: bash
         run: |
           python=python3
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
-          git archive --prefix=epcsaft/ -o candidate.tar.gz HEAD
-          "$python" packaging/conda-forge/qualification/recipe.py candidate.tar.gz "$(git rev-parse HEAD)"
+          "$python" packaging/conda-forge/qualification/recipe.py epcsaft-*.tar.gz "$(git rev-parse HEAD)"
           echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
       - name: Restore rattler downloads
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5

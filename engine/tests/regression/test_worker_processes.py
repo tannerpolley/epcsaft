@@ -100,7 +100,7 @@ def _running(pid: int) -> bool:
     if sys.platform == 'darwin':
         return pid in (rows := _ps()) and not rows[pid][1].startswith('Z')
     try:
-        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+        return Path(f'/proc/{pid}/stat').read_text(encoding="utf-8").rsplit(')', 1)[1].split()[0] != 'Z'
     except (FileNotFoundError, ProcessLookupError):
         return False
 

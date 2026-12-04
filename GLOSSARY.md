@@ -145,7 +145,7 @@ Source: IAPWS TGD9-18, Table 2, p.15 (ideal concentration constants); `engine/do
 
 **Effective-water amount**:
 The free water amount plus all declared ionic species amounts, used with preserved free molecular amounts.
-Source: Nasrifar and Tafazzol (2010), section 6, p.7627; `analyses/reproduction/2010-nasrifar-mdea/README.md` effective-water conversion.
+Source: Nasrifar and Tafazzol (2010), section 6, p.7627; `validation/reproductions/2010-nasrifar-mdea/README.md` effective-water conversion.
 
 **Diffusive spinodal**:
 A local stability-limit state at specified temperature and composition with one lowest zero eigenvalue of the normalized Helmholtz amount Hessian and positive remaining eigenvalues. It need not be a mechanical pressure-slope zero or a critical candidate.

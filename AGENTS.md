@@ -63,7 +63,7 @@ owns the per-checkout `.venv` with its editable Engine install.
 All ePC-SAFT equation-of-state, equilibrium and parameter regression calculations
 run natively in C++ through the Engine, including fits, optimizers, root finds,
 Newton or corrector loops, continuation and stability searches. Python (the
-Engine package, `analyses/` and Engine tests) only declares inputs and reads
+Engine package, validation studies and Engine tests) only declares inputs and reads
 results. Finite differences are allowed only to verify exact derivatives.
 Process-level IDAES/Pyomo models using Engine derivatives through the ASL adapter
 are exempt. [ALG-FIT](engine/docs/science/algorithms.md#alg-fit) owns fitting methods.
@@ -76,6 +76,6 @@ are exempt. [ALG-FIT](engine/docs/science/algorithms.md#alg-fit) owns fitting me
 - **Gates and the no-slowdown gate:** `docs/agents/workflow.md` "Gates"; commands and environment: `engine/README.md` "Checks".
 - **Code budgets:** `docs/scientific/code-budgets.md`.
 - **Application work:** `downstream/README.md`.
-- **Skill configuration** (domain docs, issue tracker, triage labels): `docs/agents/`.
+- **Skill configuration and GitHub issues:** [Leading a slice](docs/agents/workflow.md#repository-navigation).
 
 PSE execution mode: direct.

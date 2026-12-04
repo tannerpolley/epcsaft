@@ -310,9 +310,9 @@ def solve_with_diagnostics(
             raise RuntimeError(str(result.solver))
     except Exception as error:
         if solver._log:
-            logfile.write_text(solver._log)
+            logfile.write_text(solver._log, encoding="utf-8")
         messages = (
-            [line for line in logfile.read_text().splitlines() if "epcsaft_property:" in line]
+            [line for line in logfile.read_text(encoding="utf-8").splitlines() if "epcsaft_property:" in line]
             if logfile.exists()
             else []
         )

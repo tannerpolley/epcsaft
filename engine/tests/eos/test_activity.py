@@ -135,7 +135,7 @@ def _figiel_model_reference() -> dict[str, Any]:
 
 
 def _csv_rows(path: Path) -> list[dict[str, Any]]:
-    with path.open(newline="") as stream:
+    with path.open(encoding="utf-8", newline="") as stream:
         return [
             {key: value if key == "salt" else float(value) for key, value in row.items()}
             for row in csv.DictReader(stream)

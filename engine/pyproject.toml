@@ -26,11 +26,25 @@ junit_log_passing_tests = true
 
 [tool.ruff]
 target-version = "py313"
+preview = true
 # Relocated qualification drivers retain their source formatting and imports.
 extend-exclude = ["tests/cases"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+explicit-preview-rules = true
+select = ["E4", "E7", "E9", "F", "PLW1514", "TID251"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"scipy.optimize".msg = "Run optimization in the native Engine."
+"cyipopt".msg = "Run optimization in the native Engine."
+"nlopt".msg = "Run optimization in the native Engine."
+"pyomo.opt".msg = "Use native Engine optimization or the downstream process adapter."
+"cvxpy".msg = "Run optimization in the native Engine."
+"pyomo.environ.SolverFactory".msg = "Use native Engine optimization or the downstream process adapter."
+"sympy.solvers".msg = "Run root finding in the native Engine."
 
 [tool.mypy]
 files = ["src/epcsaft", "tests"]

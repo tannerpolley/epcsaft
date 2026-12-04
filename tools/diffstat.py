@@ -288,7 +288,7 @@ int inactive;
         (root / "engine/src/epcsaft").mkdir(parents=True)
         (root / "engine/src/epcsaft/packed.py").write_text("x = 1; y = 2\n")
         limits = {"core": 102, "python": 2, "total": 104} | dict.fromkeys(layers, 0)
-        (root / "ARCHITECTURE.yaml").write_text(f"code_budgets: {json.dumps(limits)}\nlayers: {json.dumps(['core', *layers])}")
+        (root / "ARCHITECTURE.yaml").write_text(f"code_budgets: {json.dumps(limits, indent=2)}\nlayers: {json.dumps(['core', *layers])}")
         source = root / "engine/native/core/untracked.cpp"
         with contextlib.redirect_stdout(io.StringIO()):
             # Packed statements count as the formatter lays them out: two per line here, two lines each.

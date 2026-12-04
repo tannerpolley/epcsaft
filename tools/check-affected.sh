@@ -51,53 +51,31 @@ paths="$(printf '%s\n' "${changed[@]}")"
 tools_changed=false
 grep -q '^tools/' <<<"$paths" && tools_changed=true
 
-notebooks=()
-for path in "${changed[@]}"; do
-    [[ "$path" == analyses/*/notebook.qmd || "$path" == analyses/*/README.md ]] && notebooks+=("$path")
-done
-((${#notebooks[@]} == 0)) || timed notebook-numbers python3 tools/check-notebook-numbers.py --base "$base_ref" "${notebooks[@]}"
+timed versions python3 tools/check-release-versions.py
+[[ ! -f AGENTS.md ]] || timed agent-docs python3 tools/check-agent-docs.py
 
 # Setup first: the budget count formats Python with the locked .venv Ruff. Only --python builds the extension.
 setup_args=(--native)
 [[ "$python_batch" == false ]] || setup_args=()
 timed setup bash tools/setup.sh "${setup_args[@]}"
 timed readiness bash -e -c '
-python3 engine/tools/sync_equation_registry.py --check
+[[ "${EPCSAFT_REGISTRY_CHECKED:-}" == 1 ]] || python3 engine/tools/sync_equation_registry.py --check
 python3 tools/diffstat.py --budgets
 python3 tools/project-map.py
 [[ "$1" == true ]] || python3 tools/tests/test-time-key-solves-gate.py
 .venv/bin/python data/tools/validate_packets.py' readiness "$tools_changed"
-if [[ -d analyses ]] && grep -Eq '^(analyses/|docs/|engine/docs/|engine/src/|engine/tests/.*\.py$|tools/|ARCHITECTURE\.yaml)' <<<"$paths"; then
-    timed analysis-layout python3 tools/check-analysis-layout.py
-fi
-
-declarations_affected=false
-analysis_checkers='^tools/(check-analysis-declarations\.py|analysis-declarations-excluded\.tsv|check-notebook-numbers\.py|tests/test-analysis-checks\.py)'
-if grep -Eq "^(analyses/|data/|engine/|pyproject\.toml$|uv\.lock$|\.codex/)|$analysis_checkers" <<<"$paths"; then
-    declarations_affected=true
-fi
-check_declarations() {
-    # With tools changed, tools/tests/test-analysis-checks.py in check_tools runs the full check.
-    if [[ -d analyses && "$declarations_affected" == true && "$tools_changed" == false ]]; then
-        timed declarations .venv/bin/python tools/check-analysis-declarations.py
-    fi
-}
-
 check_tools() {
     grep -Eq '^(engine/)?tools/' <<<"$paths" || return 0
     for script in $(grep -ls '^#!/usr/bin/env bash' tools/* engine/tools/*); do bash -n "$script"; done
     if grep -q '^tools/project-map\.py' <<<"$paths"; then python3 tools/project-map.py --self-test; fi
     [[ "$tools_changed" == true ]] || return 0
     timed reuse-self-test .venv/bin/python tools/check-engine-architecture.py --build-dir "$(<build/environment-wheel/meson-build-dir)" --reuse-self-test
-    for test in tools/tests/*; do
-        [[ -d analyses || "$test" != tools/tests/test-analysis-checks.py ]] || continue
+    for test in tools/tests/*.py tools/tests/*.sh; do
         if [[ "$test" == *.sh ]]; then timed "$test" bash "$test"; else timed "$test" .venv/bin/python "$test"; fi
     done
 }
 
-check_declarations
 check_tools
-while read -r script; do [[ ! -f "$script" ]] || bash -n "$script"; done < <(grep -E '^analyses/.*\.sh$' <<<"$paths")
 
 slow_tests=()
 if grep -Eq '^engine/(native/|tests/native/|build/subprojects/|meson\.build)' <<<"$paths"; then
