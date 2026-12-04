@@ -1,24 +1,52 @@
-# Private release maintenance
+# Release maintenance
 
 `tools/refresh-main-wheel` distributes private development wheels and requires
 a private repository. Public source releases do not use that tool.
 
-The public repository is the release source. Update the version in
-`pyproject.toml`, `engine/meson.build`, `CITATION.cff`, `.zenodo.json`,
-`packaging/conda-forge/recipe.yaml`, the install lines in `README.md` and
-`docs/site/installation.md`, and `uv.lock`. Commit the candidate, then run
-`git archive --format=tar --prefix=epcsaft-<version>/ <commit> | gzip -n`.
-[.gitattributes](../../.gitattributes) owns the export exclusions. Use the
-candidate archive from the [qualification workflow](../../.github/workflows/qualification.yml)
-for publication so the qualified and shipped bytes are identical.
-Ignored local files are never
-inputs to `git archive`; verify that no CC BY-NC packet or analysis input is
-tracked or exported. Check each exported packet's `license_or_use_basis` and
-run `data/tools/validate_packets.py` in the extracted tree with the locked
-Python development dependencies. Packet locks and the
-parameter index already describe the public tree; do not regenerate them unless
-validation demonstrates a mismatch. Check the archive for secrets, HSL binaries,
-journal PDFs and personal paths before publication.
+## Public release
+
+1. Run `python3 tools/check-release-versions.py --set <version>`, then run the
+   same script without arguments to check the metadata. Meson and the Python
+   package read the release version from `engine/VERSION`. The private
+   workspace version stays fixed. Commit the release candidate.
+2. Dispatch [qualification](../../.github/workflows/qualification.yml) on the
+   candidate ref and verify the run uses the candidate commit. The default
+   `both` selection runs Linux release tests and Windows conda qualification
+   against the same source archive. Linux builds the candidate wheel, runs
+   Python and native tests, and checks the wheel with the pinned
+   `epcsaft-pse` revision. Update the pin when qualifying a new wrapper
+   revision. Use the test result to confirm the wrapper version or
+   compatibility range stated in the release notes.
+3. Download the green run's candidate archive and retain it with the candidate
+   revision, archive membership and qualification results under
+   `build/issue-<number>/`. Qualification creates the archive with
+   `git archive --format=tar --prefix=epcsaft-<version>/ <commit> | gzip -n` and
+   validates packets with the locked development dependencies.
+   [.gitattributes](../../.gitattributes) owns the export exclusions. Check packet
+   `license_or_use_basis` entries and inspect the archive for CC BY-NC data,
+   secrets, HSL binaries, journal PDFs and personal paths.
+4. Prepare `epcsaft-<version>-source-set.tar.gz` with the qualified source
+   archive, exact dependency sources, Boost headers, notices, patch and recipe.
+   Use the candidate archive hash in the included recipe. Verify checksums
+   inside the source set and create `SHA256SUMS` for the two release archives.
+5. After qualification is green, tag that exact commit `v<version>`. The tag
+   also triggers qualification. Attach the qualified source archive, the
+   corresponding-source archive and `SHA256SUMS` to the GitHub release so the
+   published source archive matches the tested bytes.
+6. Update `release_sha256` in the committed conda recipe to the published source
+   archive's SHA-256 in a follow-up PR. Dispatch
+   [conda-packages](../../.github/workflows/conda-packages.yml) on the ref that
+   contains that hash, once for `linux-64` and once for `win-64`. The workflow
+   builds and tests the package variants and retains each platform's packages
+   and checksums. Set `upload_to_anaconda` to publish the tested packages with
+   the repository's `ANACONDA_API_TOKEN`. The default owner is `tannerwpolley`.
+7. Publish and verify the versioned Zenodo software record using the qualified
+   source archive and the release metadata in `.zenodo.json`. Record the
+   version DOI in the release notes and retain the concept DOI in
+   `CITATION.cff`. Link the corresponding-source archive for the distributed
+   binaries.
+
+Tags, uploads, releases and Windows probe branches require release authority.
 
 Release 0.2 targets Linux and Windows ([#446](https://github.com/tannerpolley/epcsaft/issues/446)).
 macOS qualification remains available by manual dispatch. Intel macOS work is
@@ -30,16 +58,7 @@ The ASL record wire formats `epcsaft.asl.equilibrium.v9` and
 existing records. A breaking schema or evaluation change requires an explicit
 version bump.
 
-Retain the archive, candidate revision, membership/exclusion report and checks
-under the task's `build/issue-<number>/`. Build and test the conda recipe against
-that local archive with its SHA-256, outside the home directory. Prepare the
-corresponding-source set with the archive, exact dependency sources, Boost
-headers, notices, patch and recipe, and verify its inner and outer checksums.
-The committed recipe keeps the previous published archive hash until the new
-asset exists; the local test recipe and source-set recipe use the candidate hash.
-After publication, a follow-up PR sets the committed recipe hash to the
-published archive's SHA-256.
-Tags, uploads, releases and Windows probe branches require release authority.
+## Private development wheels
 
 After merges, `tools/refresh-main-wheel` compares retained previous/candidate
 prepared environments before packaging main. Select the retained baseline with

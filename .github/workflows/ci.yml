@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-pr-merge-gates-${{ github.ref }}
+  group: ci-pr-merge-gates-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -41,31 +41,48 @@ jobs:
           python3 engine/tools/sync_equation_registry.py --check
           python3 tools/check-release-versions.py
           python3 tools/check-agent-docs.py
+      - name: Check the conda Meson patch
+        run: git apply --check packaging/conda-forge/meson-native.patch
       - id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git diff --name-only --no-renames "$BASE...HEAD" > "$RUNNER_TEMP/changed"
           prose='^((docs/(agents|scientific|site)|engine/docs)/.+\.(md|rst)|(AGENTS|CODING_STANDARDS|GLOSSARY|README|CHANGELOG|CONTRIBUTING)\.md|(data|downstream|engine)/AGENTS\.md|(downstream|engine)/README\.md)$'
-          if ! grep -Eqv "$prose" "$RUNNER_TEMP/changed"; then exit 0; fi
-          echo 'engine=true' >> "$GITHUB_OUTPUT"
           ci='^\.github/(workflows/ci\.yml$|actions/linux-engine/)'
+          packaging='^(packaging/|\.github/(workflows|actions)/|\.zenodo\.json$|CITATION\.cff$|engine/VERSION$)'
+          if ! grep -Eq "$ci" "$RUNNER_TEMP/changed" && ! grep -Eqv "$prose|$packaging" "$RUNNER_TEMP/changed"; then
+            if grep -Eq "$packaging" "$RUNNER_TEMP/changed"; then
+              echo 'packaging=true' >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          echo 'engine=true' >> "$GITHUB_OUTPUT"
+          # Release updates use engine/VERSION and published metadata. Build inputs still select the native gate.
           build='(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^tools/(setup\.sh|build-(engine\.sh|ipopt\.sh|jobs))$'
-          abi='^engine/(asl\.def|native/(core/export\.hpp|bindings/asl_adapter\.cpp))$'
-          # Existing owners of retained state, work buffers, and thread or process resources.
-          ownership='^engine/native/(core/(retained\.hpp|trace\.(cpp|hpp))|equilibrium/(gibbs_minimizer\.(cpp|hpp)|ipopt\.hpp|problem\.hpp|phase_stability\.cpp|implicit_sensitivity\.cpp)|properties/(density\.cpp|helmholtz_model\.(cpp|hpp)|helmholtz_tape\.hpp|infinite_dilution_reference\.cpp)|regression/(fit\.(cpp|hpp)|fit_(windows|worker)\.hpp|observations\.(cpp|hpp)|bootstrap\.[^/]+|minimax\.cpp))$'
           select_paths() {
             if grep -Eq "$2" "$RUNNER_TEMP/changed"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"
             fi
           }
           select_paths explicit '^engine/(native|tests/native)/'
-          select_paths instrumented "^engine/native/bindings/|$ownership|$abi|$build|(^|/)\.clang-tidy$|^\.codex/environments/|^tools/check-pr-native$|$ci"
+          select_paths instrumented "^engine/(native/|bindings/|asl\.def$)|$build|(^|/)\.clang-tidy$|^\.codex/environments/|^tools/check-pr-native$|$ci"
+      - name: Lint packaging scripts and workflows
+        if: steps.paths.outputs.packaging == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --check "$BASE...HEAD"
+          shopt -s globstar nullglob
+          for script in packaging/**/*.sh; do
+            bash -n "$script"
+          done
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck=''
 
   build:
     name: Build and test
     needs: paths
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.paths.outputs.engine == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || needs.paths.outputs.engine == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -89,13 +106,18 @@ jobs:
       - name: Python suite and affected C++ tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'pull_request' }}
         run: EPCSAFT_REGISTRY_CHECKED=1 bash tools/check-affected.sh --python "${BASE:-HEAD}"
+      - name: Nightly Python suite
+        if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'schedule' }}
+        env:
+          EPCSAFT_SKIP_NATIVE_REUSE: '1'
+        run: bash tools/check-affected.sh --python --all
       - name: Explicit C++ tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && needs.paths.outputs.explicit == 'true' }}
         run: bash engine/tools/run-native-tests.sh 'equilibrium/Explicit/*' 'regression/Explicit/*'
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'schedule') }}
         with:
-          name: pr-test-results
+          name: ${{ github.event_name == 'schedule' && 'nightly-test-results' || 'pr-test-results' }}
           path: |
             build/test-results/pytest.xml
             build/test-results/pytest-halite-sylvite.xml

@@ -1,5 +1,6 @@
 [project]
 name = "epcsaft-workspace"
+# Fixed workspace metadata. The release version lives in engine/VERSION.
 version = "0.2.1"
 description = "Private development workspace for the unified ePC-SAFT project"
 license = { file = "LICENSE" } # GPLv3 with the Ipopt section 7 permission
