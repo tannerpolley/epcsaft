@@ -54,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version=$(cat engine/VERSION)
+          version=$(cat engine/VERSION.txt)
           archive="epcsaft-$version.tar.gz"
           if [[ "$MODE" == archive ]]; then
             if [[ -z "$ARTIFACT" ]]; then

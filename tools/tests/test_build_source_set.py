@@ -64,10 +64,10 @@ def test_live_pins_reordered_keys_and_drift(tmp_path: Path) -> None:
 def test_offline_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cache = tmp_path / "cache"
     cache.mkdir()
-    version = (builder.ROOT / "engine/VERSION").read_text().strip()
+    version = (builder.ROOT / "engine/VERSION.txt").read_text().strip()
     prefix = f"epcsaft-{version}"
     archive = tmp_path / (prefix + ".tar.gz")
-    tarball(archive, {prefix + "/engine/VERSION": version.encode()})
+    tarball(archive, {prefix + "/engine/VERSION.txt": version.encode()})
     tarball(
         cache / "HiGHS-test.tar.gz",
         {"highs/extern/pdqsort/license.txt": b"pdq", "highs/highs/io/filereaderlp/LICENSE": b"lp"},

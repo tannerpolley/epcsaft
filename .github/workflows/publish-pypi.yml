@@ -61,9 +61,9 @@ jobs:
           INPUT_COMMIT: ${{ inputs.commit }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
-          version=$(cat engine/VERSION)
+          version=$(cat engine/VERSION.txt)
           if [[ "$TAG" != "v$version" ]]; then
-            echo "Release tag $TAG does not match engine/VERSION ($version)" >&2
+            echo "Release tag $TAG does not match engine/VERSION.txt ($version)" >&2
             exit 1
           fi
           tag_commit=$INPUT_COMMIT
@@ -89,15 +89,16 @@ jobs:
       - name: Build and check source distribution
         run: |
           uv build --sdist --out-dir dist engine
-          uvx twine check --strict "dist/epcsaft-$(cat engine/VERSION).tar.gz"
+          uvx twine check --strict "dist/epcsaft-$(cat engine/VERSION.txt).tar.gz"
           python3 - <<'PY'
           import tarfile
           from pathlib import Path
 
-          version = Path("engine/VERSION").read_text(encoding="utf-8").strip()
+          version = Path("engine/VERSION.txt").read_text(encoding="utf-8").strip()
           archive = Path("dist") / f"epcsaft-{version}.tar.gz"
-          if set(archive.parent.iterdir()) != {archive}:
-              raise SystemExit(f"Expected only {archive}")
+          found = {p for p in archive.parent.iterdir() if p.name != ".gitignore"}
+          if found != {archive}:
+              raise SystemExit(f"Expected only {archive}, found {sorted(map(str, found))}")
           with tarfile.open(archive) as sdist:
               files = {member.name.partition("/")[2] for member in sdist if member.isfile()}
           required = {
@@ -108,7 +109,7 @@ jobs:
               "build/subprojects/packagefiles/asl/stdio1.h",
               "bindings/meson.build",
               "meson.options",
-              "VERSION",
+              "VERSION.txt",
               "PYPI_README.md",
           }
           if missing := required - files:
@@ -117,7 +118,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist
-          path: dist/
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   wheels:
@@ -144,7 +145,7 @@ jobs:
           uv pip install --python .venv/bin/python meson==1.12.0 meson-python==0.20.0 nanobind==2.12.0 auditwheel==6.8.2 patchelf
           tools/build-engine.sh --wheel dist
           abi="cp${PYTHON_VERSION//./}"
-          wheel="dist/epcsaft-$(cat engine/VERSION)-$abi-$abi-manylinux_2_39_x86_64.whl"
+          wheel="dist/epcsaft-$(cat engine/VERSION.txt)-$abi-$abi-manylinux_2_39_x86_64.whl"
           tools/check-wheel-container.sh "$wheel"
           uvx twine check --strict "$wheel"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

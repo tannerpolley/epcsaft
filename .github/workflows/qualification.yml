@@ -44,7 +44,7 @@ jobs:
       - name: Export and validate the candidate
         run: |
           python3 tools/check-release-versions.py
-          version="$(cat engine/VERSION)"
+          version="$(cat engine/VERSION.txt)"
           git archive --format=tar --prefix="epcsaft-$version/" HEAD | gzip -n > "epcsaft-$version.tar.gz"
           mkdir source
           tar -xzf "epcsaft-$version.tar.gz" --strip-components=1 -C source

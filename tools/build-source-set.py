@@ -232,14 +232,14 @@ def build(
     download_cache: Path | None,
 ) -> None:
     sources = pins(ROOT)
-    version = (ROOT / "engine/VERSION").read_text().strip()
+    version = (ROOT / "engine/VERSION.txt").read_text().strip()
     prefix = f"epcsaft-{version}"
     if archive.name != prefix + ".tar.gz" or not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("unexpected candidate filename or revision")
     with tarfile.open(archive) as tar:
         if (
             any(m.name.split("/")[0] != prefix for m in tar)
-            or member_bytes(tar, prefix + "/engine/VERSION").decode().strip() != version
+            or member_bytes(tar, prefix + "/engine/VERSION.txt").decode().strip() != version
         ):
             raise ValueError("candidate archive differs from checkout version")
     required = sorted({pair for wheel in wheels for pair in wheel_sources(wheel)})

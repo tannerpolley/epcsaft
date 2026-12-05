@@ -2,7 +2,7 @@ project(
   'epcsaft',
   'c',
   'cpp',
-  version: files('VERSION'),
+  version: files('VERSION.txt'),
   meson_version: '>=1.8',
   subproject_dir: 'build/subprojects',
   default_options: [

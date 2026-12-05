@@ -36,7 +36,7 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main || ("$DRY_RUN" == true && "$GITHUB_REF_TYPE" == branch) ]]
           python3 tools/check-release-versions.py
-          version=$(cat engine/VERSION)
+          version=$(cat engine/VERSION.txt)
           tag="v$version"
           if [[ "$DRY_RUN" == true ]]; then tag="dry-run-$tag-$GITHUB_SHA"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

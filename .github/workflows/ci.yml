@@ -49,7 +49,7 @@ jobs:
           prose='^((docs/(agents|scientific|site)|engine/docs)/.+\.(md|rst)|(AGENTS|CODING_STANDARDS|GLOSSARY|README|CHANGELOG|CONTRIBUTING)\.md|(data|downstream|engine)/AGENTS\.md|(downstream|engine)/README\.md)$'
           ci='^\.github/(workflows/ci\.yml$|actions/linux-engine/)'
           smoke='^packaging/conda-forge/run_test\.py$'
-          packaging='^(packaging/|\.github/(workflows|actions)/|\.zenodo\.json$|CITATION\.cff$|engine/VERSION$)'
+          packaging='^(packaging/|\.github/(workflows|actions)/|\.zenodo\.json$|CITATION\.cff$|engine/VERSION\.txt$)'
           if grep -Eq "$packaging" "$RUNNER_TEMP/changed"; then
             echo 'packaging=true' >> "$GITHUB_OUTPUT"
           fi
@@ -57,7 +57,7 @@ jobs:
             exit 0
           fi
           echo 'engine=true' >> "$GITHUB_OUTPUT"
-          # Release updates use engine/VERSION and published metadata. Build inputs still select the native gate.
+          # Release updates use engine/VERSION.txt and published metadata. Build inputs still select the native gate.
           build='(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^tools/(setup\.sh|native-source-cache\.sh|build-(engine\.sh|ipopt\.sh|ceres\.sh|mumps\.sh|jobs))$'
           select_paths() {
             if grep -Eq "$2" "$RUNNER_TEMP/changed"; then

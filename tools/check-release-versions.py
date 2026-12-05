@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION_FILE = "engine/VERSION"
+VERSION_FILE = "engine/VERSION.txt"
 RELEASE_VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 # Each expression captures the prefix and the version, leaving the rest of the file intact.
 METADATA = {
