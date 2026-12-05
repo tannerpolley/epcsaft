@@ -1,7 +1,7 @@
 schema_version: 1
 
 context:
-  version: 0.2.1
+  version: 0.2.2
   source_sha256: UNSET_FILL_AT_RELEASE
 
 recipe:

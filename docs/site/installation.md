@@ -14,7 +14,7 @@ Conda is the recommended installation route and provides prebuilt packages.
 On x86-64 Linux with glibc 2.39 or newer (including Ubuntu 24.04+),
 `python -m pip install epcsaft` selects a public release wheel for CPython
 3.12, 3.13 or 3.14 when available. PyPI also carries the source distribution.
-Install release 0.2.1 from the `tannerwpolley` channel. Linux (linux-64) and
+Install release 0.2.2 from the `tannerwpolley` channel. Linux (linux-64) and
 Windows (win-64) support Python 3.12, 3.13 and 3.14. There is no published macOS
 package.
 
@@ -22,7 +22,7 @@ Replace `python=3.13` below with `python=3.12` or `python=3.14` to choose
 another supported version:
 
 ```bash
-conda create -n epcsaft -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.1
+conda create -n epcsaft -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.2
 conda activate epcsaft
 python -c 'import epcsaft; print(epcsaft.__file__)'
 ```
