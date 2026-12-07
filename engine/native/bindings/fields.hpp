@@ -80,3 +80,34 @@ inline std::string epcsaft_repr(nanobind::handle self, const char* name, std::in
     return result + ")";
 }
 #define EPCSAFT_REPR(T, ...) .def("__repr__", [](nanobind::handle self) { return epcsaft_repr(self, #T, {__VA_ARGS__}); })
+
+namespace epcsaft::bindings {
+
+template <class E, class Name>
+void named_enum(nanobind::module_& module, const char* name, E first, E last, Name label) {
+    nanobind::enum_<E> values(module, name);
+    for (int i = static_cast<int>(first); i <= static_cast<int>(last); ++i) {
+        const auto value = static_cast<E>(i);
+        values.value(label(value), value);
+    }
+}
+
+template <class T, class M> auto copy_optional(M T::*member) {
+    return [member](const T& value) -> nanobind::object {
+        const auto& item = value.*member;
+        return item ? nanobind::cast(*item) : nanobind::none();
+    };
+}
+
+}  // namespace epcsaft::bindings
+
+// A result publishes read-only fields. A declaration also supports default construction and editing.
+#define EPCSAFT_CLASS(module, T) nanobind::class_<T>(module, #T)
+#define EPCSAFT_RESULT(module, T, ...) EPCSAFT_RESULT_AS(module, T, #T, __VA_ARGS__)
+#define EPCSAFT_RESULT_AS(module, T, name, ...) nanobind::class_<T>(module, name) EPCSAFT_READONLY(T, __VA_ARGS__)
+#define EPCSAFT_RECORD(module, T, ...) EPCSAFT_RECORD_AS(module, T, #T, __VA_ARGS__)
+#define EPCSAFT_RECORD_AS(module, T, name, ...) nanobind::class_<T>(module, name).def(nanobind::init<>()) EPCSAFT_READWRITE(T, __VA_ARGS__)
+#define EPCSAFT_ENUM(module, T, ...) EPCSAFT_ENUM_AS(module, T, #T, __VA_ARGS__)
+#define EPCSAFT_ENUM_AS(module, T, name, ...) nanobind::enum_<T>(module, name) EPCSAFT_VALUES(T, __VA_ARGS__)
+#define EPCSAFT_OPTIONAL_COPY_ONE(T, name) .def_prop_ro(#name, epcsaft::bindings::copy_optional(&T::name))
+#define EPCSAFT_OPTIONAL_COPY(T, ...) EPCSAFT_EACH(EPCSAFT_OPTIONAL_COPY_ONE, T, __VA_ARGS__)
