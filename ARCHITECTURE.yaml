@@ -19,8 +19,8 @@ code_budgets: {
   "regression": 6949,
   "surface": 982,
   "bindings": 3239,
-  "python": 5159,
-  "total": 48751
+  "python": 5175,
+  "total": 48767
 }
 
 # Project map: every project file resolves to one owner and one artifact role by
