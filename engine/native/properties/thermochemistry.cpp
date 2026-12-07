@@ -5,6 +5,7 @@
 #include "core/trace.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
@@ -12,44 +13,26 @@
 namespace epcsaft {
 namespace {
 
-void validate_identity(const std::string& identity) {
-    if (identity.empty()) throw std::invalid_argument("missing standard-state identity");
-}
 void validate_composition(const std::vector<double>& composition) {
     if (!all_finite(composition) || !std::all_of(composition.begin(), composition.end(), [](double value) { return value >= 0.0; })) throw std::invalid_argument("invalid thermochemistry composition");
     if (std::abs(std::accumulate(composition.begin(), composition.end(), 0.0) - 1.0)
         > policy::COMPOSITION_SUM_TOLERANCE.value)
         throw std::invalid_argument("invalid thermochemistry composition sum");
 }
-void validate_correlation(const ReactionLogPolynomial& correlation) {
-    const bool finite = std::isfinite(correlation.a) && std::isfinite(correlation.b)
-        && std::isfinite(correlation.c) && std::isfinite(correlation.d)
-        && std::isfinite(correlation.e) && std::isfinite(correlation.f)
-        && std::isfinite(correlation.reference_temperature)
-        && std::isfinite(correlation.temperature_min) && std::isfinite(correlation.temperature_max);
-    if (!finite || correlation.reference_temperature <= 0.0 || correlation.temperature_min <= 0.0
-        || correlation.temperature_max < correlation.temperature_min)
+void validate_correlation(const ReactionLogPolynomial& law, double temperature) {
+    if (!all_finite(std::array{law.a, law.b, law.c, law.d, law.e, law.f,
+            law.reference_temperature, law.temperature_min, law.temperature_max})
+        || law.reference_temperature <= 0.0 || law.temperature_min <= 0.0 || law.temperature_max < law.temperature_min)
         throw std::invalid_argument("invalid reaction correlation");
-    validate_identity(correlation.standard_state_id);
-}
-void validate_correlation_temperature(const ReactionLogPolynomial& correlation, double temperature) {
-    validate_correlation(correlation);
-    if (!std::isfinite(temperature) || temperature < correlation.temperature_min || temperature > correlation.temperature_max)
+    if (law.standard_state_id.empty()) throw std::invalid_argument("missing standard-state identity");
+    if (!std::isfinite(temperature) || temperature < law.temperature_min || temperature > law.temperature_max)
         throw std::invalid_argument("temperature outside reaction correlation; T=" + std::to_string(temperature)
-            + " K; interval=[" + std::to_string(correlation.temperature_min) + ","
-            + std::to_string(correlation.temperature_max) + "] K");
+            + " K; interval=[" + std::to_string(law.temperature_min) + "," + std::to_string(law.temperature_max) + "] K");
 }
-ReactionProperties make_reaction_properties(
-    double ln_k, double derivative, double enthalpy, const std::string& identity,
-    double second_derivative, double third_derivative
-) {
-    validate_identity(identity);
-    const double k = std::exp(ln_k);
-    if (!std::isfinite(ln_k) || !std::isfinite(derivative) || !std::isfinite(enthalpy)
-        || !std::isfinite(second_derivative) || !std::isfinite(third_derivative))
-        throw std::domain_error("nonfinite reaction properties");
-    return {ln_k, derivative, enthalpy, second_derivative, third_derivative,
-            std::isfinite(k) && k > 0.0 ? std::optional<double>(k) : std::nullopt, identity};
+
+std::optional<double> representable_exponential(double logarithm) {
+    const double value = std::exp(logarithm);
+    return std::isfinite(value) && value > 0.0 ? std::optional<double>(value) : std::nullopt;
 }
 
 }  // namespace
@@ -85,21 +68,23 @@ IdealPropertiesEvaluation evaluate_ideal_properties(
         const auto result = evaluate_ideal_mixture(
             selected, record.standard_pressure, temperature, molar_density,
             mole_fractions, supported);
-        if (!std::isfinite(result.enthalpy) || !std::isfinite(result.internal_energy)
-            || !std::isfinite(result.entropy) || !std::isfinite(result.isobaric_heat_capacity)
-            || !std::isfinite(result.isochoric_heat_capacity))
+        if (!all_finite(std::array{result.enthalpy, result.internal_energy, result.entropy,
+                result.isobaric_heat_capacity, result.isochoric_heat_capacity}))
             return {std::nullopt, ThermochemistryStatus::Nonfinite};
         return {result, ThermochemistryStatus::Available};
     } catch (const std::domain_error&) { return {std::nullopt, ThermochemistryStatus::Nonfinite}; }
 }
 
 ReactionProperties evaluate_reaction_properties(const ReactionLogPolynomial& correlation, double temperature) {
-    validate_correlation_temperature(correlation, temperature);
+    validate_correlation(correlation, temperature);
+    const double ln_k = reaction_log_value(correlation, temperature);
     const double derivative = reaction_log_value(correlation, temperature, 1);
+    const double second = reaction_log_value(correlation, temperature, 2);
+    const double third = reaction_log_value(correlation, temperature, 3);
     const double enthalpy = GAS_CONSTANT_J_PER_MOL_K * temperature * temperature * derivative;
-    return make_reaction_properties(reaction_log_value(correlation, temperature), derivative, enthalpy,
-        correlation.standard_state_id, reaction_log_value(correlation, temperature, 2),
-        reaction_log_value(correlation, temperature, 3));
+    if (!all_finite(std::array{ln_k, derivative, enthalpy, second, third}))
+        throw std::domain_error("nonfinite reaction properties");
+    return {ln_k, derivative, enthalpy, second, third, representable_exponential(ln_k), correlation.standard_state_id};
 }
 
 ReactionThermochemistry reaction_thermochemistry_density(
@@ -140,15 +125,13 @@ ReactionThermochemistry reaction_thermochemistry_density(
     result.heat_capacity = cp - delta_nu * GAS_CONSTANT_J_PER_MOL_K;
     result.pressure_gibbs = gp.c[0]; result.ln_k_pressure = -gp.c[0] / rt.c[0]; result.ln_k_density = -g.c[0] / rt.c[0];
     result.gibbs_derivatives = {g.c[0], g.c[1], 2 * g.c[2], 6 * g.c[3]};
-    if (!std::isfinite(result.enthalpy) || !std::isfinite(result.heat_capacity) || !std::isfinite(result.ln_k_pressure)
-        || !std::isfinite(result.ln_k_density) || !std::all_of(result.gibbs_derivatives.begin(), result.gibbs_derivatives.end(),
-            [](double v) { return std::isfinite(v); })) {
+    if (!all_finite(std::array{result.enthalpy, result.heat_capacity, result.ln_k_pressure, result.ln_k_density})
+        || !all_finite(result.gibbs_derivatives)) {
         result.status = ThermochemistryStatus::Nonfinite; result.cause = "Nonfinite reaction thermochemistry at T=" + std::to_string(temperature) + " K";
         return result;
     }
-    for (auto item : {std::pair{result.ln_k_pressure, &result.k_pressure}, std::pair{result.ln_k_density, &result.k_density}}) {
-        const double k = std::exp(item.first); if (std::isfinite(k) && k > 0.0) *item.second = k;
-    }
+    result.k_pressure = representable_exponential(result.ln_k_pressure);
+    result.k_density = representable_exponential(result.ln_k_density);
     result.status = ThermochemistryStatus::Available;
     return result;
 }

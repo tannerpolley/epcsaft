@@ -35,7 +35,7 @@ namespace epcsaft {
 
 struct AssociationJacobian;
 struct AssociationWorkspace;
-namespace detail { struct HelmholtzTape; struct HelmholtzEvaluation; }
+namespace detail { struct HelmholtzTape; struct HelmholtzEvaluation; struct StateContributions; }
 // Successful third-order volume evaluations for one model, temperature and composition.
 class DensityScanCache final {
     friend class HelmholtzModel;
@@ -689,9 +689,11 @@ private:
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double>, std::optional<DensityRoot>*, PressureActionCenter*) const;
     PropertyActionBatch directional_actions(double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
-    bool ensure_tape(const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&, const IdealIntervals&, double, bool) const;
+    bool ensure_tape(const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
+        const IdealIntervals&, double, bool) const;
     HelmholtzDerivatives pure_state_derivatives(double temperature, double volume) const;
-    HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool, bool) const;
+    HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool, bool,
+        detail::StateContributions* = nullptr) const;
     struct EnergyActionCenter;
     ResidualEnergyAction energy_action_locked(double, double, const std::vector<double>&,
         const std::vector<std::vector<double>>&, const std::vector<std::size_t>* = nullptr, std::vector<double>* = nullptr, EnergyActionCenter* = nullptr) const;

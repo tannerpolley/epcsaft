@@ -3,6 +3,7 @@
 
 #include "contributions/ideal.hpp"
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <stdexcept>

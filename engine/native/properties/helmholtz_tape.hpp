@@ -12,6 +12,7 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -94,19 +95,25 @@ inline ParameterRecord<Scalar> make_tape_parameters(
         const auto target = family_values(result, item, source.second);
         for (std::size_t i = 0; i < source.second; ++i) target.first[i] = Scalar(source.first[i]);
     }
-    for (std::size_t i = 0; !coordinates.empty() && i < active.size(); ++i)
-        for (const auto index : active[i].indices) family_values(result, active[i].family).first[index] = coordinates[i];
+    for (std::size_t i = 0; !coordinates.empty() && i < active.size(); ++i) {
+        auto* values = family_values(result, active[i].family).first;
+        for (const auto index : active[i].indices) values[index] = coordinates[i];
+    }
     static_cast<FixedParameters&>(result) = parameters;
     return result;
 }
 
 struct HelmholtzTape final {
+    enum Contribution { HardChain, Dispersion, Association, Screening, Born, Dipolar, CationMixing, Permittivity, ContributionCount };
+    using Contributions = std::array<double, ContributionCount>;
+
     CppAD::ADFun<double> function, site_equations;
     PredicateSignature predicates;
-    std::size_t regular_count = 0, site_count = 0, ideal_offset = 0;
+    std::size_t regular_count = 0, site_count = 0, ideal_offset = 0, contribution_offset = 0;
     bool residual_available = true, ideal_available = false;
     std::vector<double> site_values;
-    std::vector<double> zero_point, zero_value;
+    std::vector<double> zero_point, zero_value, site_zero_point;
+    std::vector<double> taylor_input, packed_input, residual_scales;
     const HelmholtzModel* quotient_model = nullptr;
 
     static std::unique_ptr<HelmholtzTape> record(
@@ -123,6 +130,7 @@ struct HelmholtzTape final {
         const std::size_t components = parameters.component_count();
         const std::size_t point_size = point.size();
         const std::size_t sites_count = include_residual ? site_fractions.size() : 0;
+        const bool include_contributions = include_residual && !reference_insertion;
         double total_value = 0.0;
         for (std::size_t component = 0; component < components; ++component) {
             total_value += point[2 + component];
@@ -176,9 +184,13 @@ struct HelmholtzTape final {
                 diameter);
             const auto products = association_products(density, composition, tape_parameters, sites, delta);
             const auto& residuals = products.second;
-            dependent.push_back(extensive_residual_helmholtz(total, residual_helmholtz(independent[0], density, composition,
-                tape_parameters, sigma, diameter, sites, products), electrolyte.screening, born, parameters));
+            const auto terms = residual_helmholtz(independent[0], density, composition,
+                tape_parameters, sigma, diameter, sites, products);
+            dependent.push_back(extensive_residual_helmholtz(total, terms, electrolyte.screening, born, parameters));
             dependent.insert(dependent.end(), residuals.begin(), residuals.end());
+            if (include_contributions) dependent.insert(dependent.end(), {
+                terms.hard_chain, terms.dispersion, terms.association, electrolyte.screening,
+                born, terms.dipolar, terms.cation_mixing, electrolyte.bulk_relative_permittivity});
         }
         if (!ideal_correlations.empty()) {
             std::vector<bool> supported;
@@ -202,7 +214,9 @@ struct HelmholtzTape final {
             result->quotient_model = &model;
         result->regular_count = point_size;
         result->site_count = sites_count;
+        result->contribution_offset = include_contributions ? 1 + sites_count : 0;
         result->ideal_offset = include_residual ? 1 + sites_count : 0;
+        if (include_contributions) result->ideal_offset += ContributionCount;
         result->residual_available = include_residual;
         result->ideal_available = !ideal_correlations.empty();
         result->site_values = include_residual ? site_fractions : std::vector<double>{};
@@ -232,18 +246,35 @@ struct HelmholtzTape final {
         return zero_value;
     }
 
-    // Project the recorded model onto its site equations. The implicit solve needs
-    // their coefficients before the energy at the corrected sites can be evaluated.
-    void prepare_site_equations(const std::vector<double>& point) {
-        if (site_equations.Domain()) return;
-        auto lifted = function.base2ad();
-        std::vector<AD> variables(point.begin(), point.end());
-        CppAD::Independent(variables);
-        RecordingOwner recording;
-        const auto y = lifted.Forward(0, variables);
-        site_equations.Dependent(variables, std::vector<AD>(y.begin() + 1, y.begin() + 1 + site_count));
-        recording.active = false;
-        site_equations.optimize("no_cumulative_sum_op");
+    Contributions contribution_values() const {
+        Contributions result;
+        std::copy_n(zero_value.begin() + contribution_offset, result.size(), result.begin());
+        return result;
+    }
+
+    std::vector<double> contribution_gradient(Contribution contribution, std::vector<double>& weights) {
+        weights.assign(function.Range(), 0.0);
+        weights[contribution_offset + contribution] = 1.0;
+        return function.Reverse(1, weights);
+    }
+
+    void forward_sites_zero(const std::vector<double>& point, std::size_t* forward_count) {
+        if (core::bitwise_equal(site_zero_point, point)) return;
+        if (!site_equations.Domain()) {
+            // Project onto the site equations needed before the corrected energy.
+            auto lifted = function.base2ad();
+            std::vector<AD> variables(point.begin(), point.end());
+            CppAD::Independent(variables);
+            RecordingOwner recording;
+            const auto y = lifted.Forward(0, variables);
+            site_equations.Dependent(variables, std::vector<AD>(y.begin() + 1, y.begin() + 1 + site_count));
+            recording.active = false;
+            site_equations.optimize("no_cumulative_sum_op");
+        }
+        site_zero_point.clear();
+        site_equations.Forward(0, point);
+        site_zero_point = point;
+        if (forward_count) ++*forward_count;
     }
 
     std::vector<double> implicit_taylor(
@@ -261,17 +292,25 @@ struct HelmholtzTape final {
         core::Scope scope("implicit_taylor"), evaluation("evaluate");
         scope.probe("derivative_order", static_cast<double>(order));
         const std::size_t input_count = regular_count + site_count;
-        std::vector<double> input(input_count), output;
+        auto& input = taylor_input;
+        std::vector<double> output;
         if (output_prefix != nullptr) output_prefix->resize(first_order);
         if (site_coefficients) site_coefficients->resize(first_order * site_count);
         if (right_coefficients) right_coefficients->resize(first_order * site_count);
         // Without U, callers may consume only the site-independent Ideal outputs.
         // The site equations determine one coefficient at a time. Once these are known,
         // the scalar energy tape can propagate all orders in one traversal.
-        const bool pack = paths == 1 && first_order == 0 && order > 1 && site_count && factorization;
+        const bool solve_sites = site_count && factorization;
+        const bool pack = paths == 1 && first_order == 0 && order > 1 && solve_sites;
         const auto orders = order + 1;
-        std::vector<double> coefficients(pack ? input_count * orders : 0);
-        std::vector<double> scales(pack && coefficient_residual ? orders : 0, 1.0);
+        auto& coefficients = packed_input;
+        auto& scales = residual_scales;
+        if (pack) coefficients.resize(input_count * orders);
+        if (pack && coefficient_residual) scales.resize(orders);
+        const auto save_residual = [&](double value, double scale) {
+            *coefficient_residual = std::max(*coefficient_residual,
+                std::isfinite(scale) && std::isfinite(value) ? std::abs(value) / scale : std::numeric_limits<double>::infinity());
+        };
         const auto save_input = [&](std::size_t k) {
             for (std::size_t i = 0; i < input_count; ++i) coefficients[i * orders + k] = input[i];
         };
@@ -282,11 +321,7 @@ struct HelmholtzTape final {
                 std::copy(site_values.begin(), site_values.end(), input.begin() + regular_count);
                 output = forward_zero(input, forward_count);
                 if (pack) save_input(0);
-                if (order && site_count && factorization) {
-                    prepare_site_equations(input);
-                    site_equations.Forward(0, input);
-                    if (forward_count) ++*forward_count;
-                }
+                if (order && solve_sites) forward_sites_zero(input, forward_count);
                 if (output_prefix != nullptr) output_prefix->push_back(output);
                 if (site_coefficients) site_coefficients->insert(site_coefficients->end(), input.begin() + regular_count, input.end());
                 if (right_coefficients) for (std::size_t a = 0; a < site_count; ++a) right_coefficients->push_back(-output[1+a]);
@@ -296,45 +331,34 @@ struct HelmholtzTape final {
                 if (forward_count) ++*forward_count;
                 return paths == 1 ? tape.Forward(current, input) : tape.Forward(current, paths, input);
             };
-            const bool solve_sites = site_count && factorization;
             const auto known = forward(solve_sites ? site_equations : function);
             const std::size_t offset = solve_sites ? 0 : 1;
-            for (std::size_t path = 0; site_count && factorization && path < paths; ++path) {
+            for (std::size_t path = 0; solve_sites && path < paths; ++path) {
                 const auto rhs = [&](std::size_t s) { return -known[(offset + s) * paths + path]; };
                 const auto put = [&](std::size_t s, double v) { input[(regular_count + s) * paths + path] = v; };
                 if (current == 1 && association && association->tangent(rhs, put)) continue;
-                Eigen::VectorXd right(site_count);
-                for (std::size_t s = 0; s < site_count; ++s) right[s] = rhs(s);
+                const Eigen::VectorXd right = Eigen::VectorXd::NullaryExpr(site_count, rhs);
                 const Eigen::VectorXd coefficient = factorization->solve(right);
                 for (std::size_t s = 0; s < site_count; ++s) put(s, coefficient[s]);
                 if (solve_count) ++*solve_count;
             }
-            if (solve_sites) {
-                if (current < order && std::any_of(input.begin() + regular_count * paths, input.end(), [](double x) { return x != 0.0; }))
-                    forward(site_equations);
-                if (pack) {
-                    save_input(current);
-                    if (coefficient_residual)
-                        for (double value : known)
-                            scales[current] = std::isfinite(value) ? std::max(scales[current], std::abs(value))
-                                                                  : std::numeric_limits<double>::infinity();
-                } else output = forward(function);
-            } else output = known;
+            if (solve_sites && current < order
+                && std::any_of(input.begin() + regular_count * paths, input.end(), [](double x) { return x != 0.0; }))
+                forward(site_equations);
+            if (pack) save_input(current);
+            else output = solve_sites ? forward(function) : known;
             if (!pack && output_prefix) output_prefix->push_back(output);
             if (site_coefficients) site_coefficients->insert(site_coefficients->end(), input.begin() + regular_count, input.end());
             if (right_coefficients) for (std::size_t a = 0; a < site_count; ++a) right_coefficients->push_back(-known[offset+a]);
-            for (std::size_t path = 0; !pack && coefficient_residual && site_count && factorization && path < paths; ++path) {
+            for (std::size_t path = 0; coefficient_residual && solve_sites && path < paths; ++path) {
                 double scale = 1.0;
-                for (std::size_t site = 0; site < site_count; ++site)
-                    scale = std::max(scale, std::abs(known[(offset + site) * paths + path]));
                 for (std::size_t site = 0; site < site_count; ++site) {
-                    const auto index = (1 + site) * paths + path;
-                    const double residual = std::isfinite(known[(offset + site) * paths + path])
-                        && std::isfinite(output[index])
-                        ? std::abs(output[index]) / scale
-                        : std::numeric_limits<double>::infinity();
-                    *coefficient_residual = std::max(*coefficient_residual, residual);
+                    const double value = known[site * paths + path];
+                    scale = std::isfinite(value) ? std::max(scale, std::abs(value)) : std::numeric_limits<double>::infinity();
                 }
+                if (pack) scales[current] = scale;
+                else for (std::size_t site = 0; site < site_count; ++site)
+                    save_residual(output[(1 + site) * paths + path], scale);
             }
         }
         if (pack) {
@@ -345,12 +369,8 @@ struct HelmholtzTape final {
                 if (output_prefix || k == order)
                     for (std::size_t i = 0; i < output.size(); ++i) output[i] = values[i * orders + k];
                 if (output_prefix) output_prefix->push_back(output);
-                if (coefficient_residual) for (std::size_t site = 0; site < site_count; ++site) {
-                    const double coefficient = values[(1 + site) * orders + k];
-                    const double residual = std::isfinite(scales[k]) && std::isfinite(coefficient)
-                        ? std::abs(coefficient) / scales[k] : std::numeric_limits<double>::infinity();
-                    *coefficient_residual = std::max(*coefficient_residual, residual);
-                }
+                if (coefficient_residual) for (std::size_t site = 0; site < site_count; ++site)
+                    save_residual(values[(1 + site) * orders + k], scales[k]);
             }
         }
         return output;

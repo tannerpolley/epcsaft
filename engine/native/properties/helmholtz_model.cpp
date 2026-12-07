@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <bitset>
+#include <cstring>
 #include <cmath>
 #include <condition_variable>
 #include <limits>
@@ -90,6 +91,11 @@ struct detail::HelmholtzEvaluation final {
     std::vector<double> composition, point, weights, direction, site_weights;
     PredicateSignature signature;
     std::vector<std::size_t> coordinates;
+};
+
+struct detail::StateContributions final {
+    HelmholtzTape::Contributions values{};
+    std::vector<double> permittivity_gradient;
 };
 
 HelmholtzModel::~HelmholtzModel() = default;
@@ -251,7 +257,42 @@ void require_law_domain(double T, const Parameters& parameters, std::vector<doub
         temperature_law_value(T, parameters, laws, TemperatureLaw(kind), slot, kind > 2 ? sites : components);
 }
 
-using Jet = std::vector<double>;
+PropertyActionDiagnostics replayed_diagnostics(PropertyActionDiagnostics diagnostics, std::size_t recordings = 0) {
+    if (diagnostics.site_conditioning)
+        diagnostics.site_conditioning = std::make_shared<core::NumericalRank>(*diagnostics.site_conditioning);
+    diagnostics.site_factorizations = diagnostics.site_solves = diagnostics.pressure_factorizations = diagnostics.pressure_solves = 0;
+    diagnostics.directional_paths = diagnostics.forward_sweeps = diagnostics.thermal_evaluations = 0;
+    diagnostics.recordings = recordings;
+    return diagnostics;
+}
+
+std::vector<double> prepare_association(const Parameters& parameters, const policy::SolverOptions& options,
+    const AssociationPlan& plan, double temperature, double density, const std::vector<double>& composition,
+    const detail::SegmentGeometry<double>& geometry, AssociationWorkspace& scratch, core::Convergence* record,
+    std::optional<core::Convergence>& first, std::optional<AssociationAction>& action) {
+    require_law_domain(temperature, parameters, &scratch.strength.laws);
+    scratch.delta = central_strength(parameters, temperature, density, composition,
+        geometry, std::move(scratch.delta), &scratch.strength);
+    if (parameters.site_component.empty()) return {};
+    return solve_site_fractions(temperature, density, composition, parameters, geometry.sigma, geometry.diameter,
+        record, nullptr, &scratch.delta, false, options, &first, nullptr, &scratch, &action, &plan);
+}
+
+// At most three requested directions and one amount insertion label.
+struct Jet final {
+    std::array<double, 16> coefficients{};
+    std::size_t count = 0;
+
+    Jet() = default;
+    explicit Jet(std::size_t size) : count(size) {}
+    std::size_t size() const { return count; }
+    bool empty() const { return count == 0; }
+    double& operator[](std::size_t i) { return coefficients[i]; }
+    double operator[](std::size_t i) const { return coefficients[i]; }
+    double& front() { return coefficients[0]; }
+    double front() const { return coefficients[0]; }
+    double back() const { return coefficients[count - 1]; }
+};
 
 Jet jet_add(const Jet& left, const Jet& right, double sign = 1.0) {
     Jet result(left.size());
@@ -260,11 +301,11 @@ Jet jet_add(const Jet& left, const Jet& right, double sign = 1.0) {
 }
 Jet jet_scale(const Jet& value, double scale) {
     Jet result = value;
-    for (double& item : result) item *= scale;
+    for (std::size_t i = 0; i < result.size(); ++i) result[i] *= scale;
     return result;
 }
-Jet jet_multiply(const Jet& left, const Jet& right) {
-    Jet result(left.size(), 0.0);
+Jet operator*(const Jet& left, const Jet& right) {
+    Jet result(left.size());
     for (std::size_t mask = 0; mask < result.size(); ++mask) {
         for (std::size_t subset = mask;; subset = (subset - 1) & mask) {
             result[mask] += left[subset] * right[mask ^ subset];
@@ -273,15 +314,18 @@ Jet jet_multiply(const Jet& left, const Jet& right) {
     }
     return result;
 }
-// EqID: residual_enthalpy; residual internal energy plus the residual pressure-volume term.
-Jet residual_enthalpy(const Jet& internal, const Jet& temperature, const Jet& volume, const Jet& phi_v) {
-    return jet_add(internal, jet_scale(jet_multiply(jet_multiply(temperature, volume), phi_v),
-        -GAS_CONSTANT_J_PER_MOL_K));
+Jet operator+(const Jet& left, const Jet& right) { return jet_add(left, right); }
+Jet operator-(const Jet& left, const Jet& right) { return jet_add(left, right, -1.0); }
+Jet operator*(double scale, const Jet& value) { return jet_scale(value, scale); }
+Jet operator-(Jet value, double constant) {
+    value.front() -= constant;
+    return value;
 }
+
 Jet jet_inverse(const Jet& value) {
     if (value.empty() || !std::isfinite(value.front()) || value.front() == 0.0)
         throw std::domain_error("nonfinite jet inverse");
-    Jet result(value.size(), 0.0);
+    Jet result(value.size());
     result.front() = 1.0 / value.front();
     for (std::size_t mask = 1; mask < value.size(); ++mask) {
         double known = 0.0;
@@ -291,14 +335,55 @@ Jet jet_inverse(const Jet& value) {
     }
     return result;
 }
+Jet operator/(const Jet& left, const Jet& right) { return left * jet_inverse(right); }
+
+// EqIDs: pressure, compressibility_factor, residual_enthalpy, residual_internal_energy,
+// residual_entropy, residual_heat_capacity_cv, residual_heat_capacity_cp
+double log_pressure_compressibility(double pressure, double temperature, double density) {
+    return std::log(pressure / (GAS_CONSTANT_J_PER_MOL_K * temperature * density));
+}
+
+template<class S>
+S pressure_value(const S& t, const S& rho, const S& phi_v) {
+    return (GAS_CONSTANT_J_PER_MOL_K * t) * (rho - phi_v);
+}
+template<class S>
+S pressure_temperature(const S& t, const S& rho, const S& phi_v, const S& phi_tv) {
+    return GAS_CONSTANT_J_PER_MOL_K * ((rho - phi_v) - t * phi_tv);
+}
+template<class S>
+S pressure_volume(const S& t, const S& rho, const S& phi_vv) {
+    return (-GAS_CONSTANT_J_PER_MOL_K * t) * (rho * rho + phi_vv);
+}
+template<class S>
+S residual_internal_energy(const S& t, const S& phi_t) {
+    return -GAS_CONSTANT_J_PER_MOL_K * ((t * t) * phi_t);
+}
+template<class S>
+S residual_enthalpy(const S& u, const S& t, const S& v, const S& phi_v) {
+    return u - GAS_CONSTANT_J_PER_MOL_K * ((t * v) * phi_v);
+}
+template<class S>
+S residual_entropy(const S& t, const S& phi, const S& phi_t) {
+    return -GAS_CONSTANT_J_PER_MOL_K * (phi + t * phi_t);
+}
+template<class S>
+S residual_cv(const S& t, const S& phi_t, const S& phi_tt) {
+    return -GAS_CONSTANT_J_PER_MOL_K * (2.0 * (t * phi_t) + (t * t) * phi_tt);
+}
+template<class S>
+S residual_cp(const S& t, const S& cv, const S& p_t, const S& v_p) {
+    return cv - t * ((p_t * p_t) * v_p) - GAS_CONSTANT_J_PER_MOL_K;
+}
+
 // log(v0 (1 + u)), v0 > 0, with nilpotent u: the series ends at the jet's direction count.
 Jet jet_log(const Jet& value) {
-    Jet u = jet_scale(value, 1.0 / value.front()), power, result(value.size(), 0.0);
+    Jet u = jet_scale(value, 1.0 / value.front()), power, result(value.size());
     u.front() = 0.0;
     power = u;
     for (std::size_t k = 1; (std::size_t(1) << (k - 1)) < value.size(); ++k) {
         result = jet_add(result, power, (k % 2 ? 1.0 : -1.0) / static_cast<double>(k));
-        power = jet_multiply(power, u);
+        power = power * u;
     }
     result.front() = std::log(value.front());
     return result;
@@ -309,45 +394,23 @@ struct ActionDirection final {
     std::vector<double> composition, parameter;
 };
 
-std::vector<std::vector<double>> action_coefficients(
-    const std::vector<double>& point, double molar_density,
-    const std::vector<ActionDirection>& directions, std::size_t extra_temperature,
-    std::size_t extra_volume, std::size_t order
-) {
-    std::vector<std::vector<double>> result(order + 1, std::vector<double>(point.size()));
-    result.front() = point;
-    const std::size_t components = directions.empty()
-        ? point.size() - 2 : directions.front().composition.size();
-    const std::size_t parameters = directions.empty()
-        ? point.size() - 2 - components : directions.front().parameter.size();
-    double temperature = 0.0, density = 0.0;
-    std::vector<double> composition(components), parameter(parameters);
-    for (const auto& direction : directions) {
-        temperature += direction.temperature;
-        density += direction.molar_density;
-        for (std::size_t i = 0; i < components; ++i) composition[i] += direction.composition[i];
-        for (std::size_t i = 0; i < parameters; ++i) parameter[i] += direction.parameter[i];
-    }
-    if (order != 0) {
-        result[1][0] = temperature + static_cast<double>(extra_temperature) * point[0];
-        result[1][1] = -density / (molar_density * molar_density)
-            + static_cast<double>(extra_volume) / molar_density;
-        for (std::size_t i = 0; i < components; ++i) result[1][2 + i] = composition[i];
-        for (std::size_t i = 0; i < parameters; ++i)
-            result[1][2 + components + i] = parameter[i];
-    }
-    for (std::size_t k = 2; k <= order; ++k)
-        result[k][1] = (k & 1 ? -1.0 : 1.0)
-            * std::pow(density, static_cast<int>(k))
-            / std::pow(molar_density, static_cast<int>(k + 1));
-    return result;
-}
-
 struct TaylorPath {
     std::vector<std::vector<double>> outputs;
     double residual = 0.0;
 };
-using TaylorPaths = std::map<std::string, TaylorPath>;
+
+struct TaylorPathKey {
+    std::size_t order = 0;
+    double density_motion = 0.0;
+    std::vector<double> tangent;
+
+    bool operator<(const TaylorPathKey& other) const {
+        if (order != other.order) return order < other.order;
+        const int density = std::memcmp(&density_motion, &other.density_motion, sizeof(double));
+        return density ? density < 0 : ReferenceTaylorKeyLess{}(tangent, other.tangent);
+    }
+};
+using TaylorPaths = std::map<TaylorPathKey, TaylorPath>;
 
 struct ActionContext final {
     detail::HelmholtzTape& tape;
@@ -358,56 +421,71 @@ struct ActionContext final {
     std::vector<std::size_t> unit_ids = {};  // e_i amount directions at fixed T and V, for mu_i
     struct CachedPath final {
         std::size_t order = 0;
-        std::vector<std::vector<double>> outputs;
+        TaylorPath local;
+        const TaylorPath* path = nullptr;
     };
     std::map<std::tuple<std::size_t, std::size_t, std::size_t>, CachedPath> paths;
     std::size_t forward_sweeps = 0, solves = 0;
     std::size_t maximum_order = 0;
     bool planning = false;
     double coefficient_residual = 0.0;
-    std::vector<double> planned_output = std::vector<double>(tape.function.Range());
     const AssociationAction* association = nullptr;
     TaylorPaths* shared_paths = nullptr;
 
+    std::vector<std::vector<double>> coefficients = {};
+    TaylorPathKey shared_key{};
+
     void run() {
         for (auto& [key, entry] : paths) {
-            if (!entry.outputs.empty()) continue;
+            if (entry.path) continue;
             const auto [mask, temperature, volume] = key;
-            std::vector<ActionDirection> selected;
-            for (std::size_t i = 0; i < directions.size(); ++i)
-                if (mask & (std::size_t(1) << i)) selected.push_back(directions[i]);
-            const auto coefficients = action_coefficients(point, molar_density, selected, temperature, volume, entry.order);
-            std::string bits;
-            // The coefficient bytes include the order and distinguish signed zeros.
-            if (shared_paths) for (const auto& row : coefficients)
-                bits.append(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(double));
-            TaylorPath local;
-            auto& path = shared_paths ? (*shared_paths)[std::move(bits)] : local;
+            coefficients.resize(entry.order + 1);
+            coefficients[0] = point;
+            double density_motion = 0.0;
+            for (std::size_t k = 1; k <= entry.order; ++k) coefficients[k].assign(point.size(), 0.0);
+            if (entry.order) {
+                auto& tangent = coefficients[1];
+                for (std::size_t i = 0; i < directions.size(); ++i) {
+                    if (!(mask & (std::size_t(1) << i))) continue;
+                    const auto& direction = directions[i];
+                    tangent[0] += direction.temperature;
+                    density_motion += direction.molar_density;
+                    std::size_t coordinate = 2;
+                    for (double value : direction.composition) tangent[coordinate++] += value;
+                    for (double value : direction.parameter) tangent[coordinate++] += value;
+                }
+                tangent[0] += static_cast<double>(temperature) * point[0];
+                tangent[1] = -density_motion / (molar_density * molar_density) + static_cast<double>(volume) / molar_density;
+            }
+            for (std::size_t k = 2; k <= entry.order; ++k)
+                coefficients[k][1] = (k & 1 ? -1.0 : 1.0)
+                    * std::pow(density_motion, static_cast<int>(k)) / std::pow(molar_density, static_cast<int>(k + 1));
+            auto& path = [&]() -> TaylorPath& {
+                if (!shared_paths) return entry.local;
+                // The common center is fixed. The tangent and density motion determine every higher coefficient.
+                shared_key.order = entry.order;
+                shared_key.density_motion = entry.order > 1 ? density_motion : 0.0;
+                if (entry.order) shared_key.tangent = coefficients[1];
+                else shared_key.tangent.clear();
+                return shared_paths->try_emplace(shared_key).first->second;
+            }();
             if (path.outputs.empty())
                 tape.implicit_taylor(coefficients, entry.order, factorization, &solves, &forward_sweeps,
                     &path.residual, &path.outputs, nullptr, nullptr, association);
             coefficient_residual = std::max(coefficient_residual, path.residual);
-            if (shared_paths) entry.outputs = path.outputs;
-            else entry.outputs.swap(local.outputs);
+            entry.path = &path;
         }
         planning = false;
     }
 
-    const std::vector<double>& path(
-        std::size_t mask, std::size_t extra_temperature, std::size_t extra_volume,
-        std::size_t required_order
-    ) {
-        const auto key = std::make_tuple(mask, extra_temperature, extra_volume);
-        auto [entry, inserted] = paths.try_emplace(key);
-        if (planning) {
-            const auto order = mask == 0 && extra_temperature + extra_volume != 0
-                ? std::max(required_order, maximum_order) : required_order;
-            if (entry->second.order < order && !entry->second.outputs.empty())
-                throw std::logic_error("action path order was not planned");
-            entry->second.order = std::max(entry->second.order, order);
-            return planned_output;
-        }
-        return entry->second.outputs.at(required_order);
+    double coefficient(std::size_t mask, std::size_t temperature, std::size_t volume,
+        std::size_t order, std::size_t output) {
+        auto& entry = paths[{mask, temperature, volume}];
+        if (!planning) return entry.path->outputs.at(order)[output];
+        if (mask == 0 && temperature + volume != 0) order = std::max(order, maximum_order);
+        if (entry.path && entry.order < order) throw std::logic_error("action path order was not planned");
+        entry.order = std::max(entry.order, order);
+        return 0.0;
     }
 
     Jet extract(
@@ -417,31 +495,30 @@ struct ActionContext final {
         const std::size_t combinations = std::size_t(1) << ids.size();
         const double temperature_scale = extra_temperature == 0 ? 1.0
             : extra_temperature == 1 ? point[0] : point[0] * point[0];
-        Jet result(combinations, 0.0);
+        Jet result(combinations);
         for (std::size_t target = 0; target < combinations; ++target) {
-            std::vector<std::size_t> selected_ids;
+            std::array<std::size_t, 4> selected_ids;
+            std::size_t selected_count = 0;
             for (std::size_t i = 0; i < ids.size(); ++i)
-                if (target & (std::size_t(1) << i)) selected_ids.push_back(ids[i]);
-            const std::size_t labels = selected_ids.size()
-                + extra_temperature + extra_volume;
+                if (target & (std::size_t(1) << i)) selected_ids[selected_count++] = ids[i];
+            const std::size_t labels = selected_count + extra_temperature + extra_volume;
             double value = 0.0;
             const std::size_t subsets = std::size_t(1) << labels;
             for (std::size_t selected = 1; selected < subsets; ++selected) {
                 std::size_t mask = 0, temperature = 0, volume = 0;
-                for (std::size_t i = 0; i < selected_ids.size(); ++i)
+                for (std::size_t i = 0; i < selected_count; ++i)
                     if (selected & (std::size_t(1) << i))
                         mask |= std::size_t(1) << selected_ids[i];
-                for (std::size_t i = selected_ids.size(); i < labels; ++i) {
+                for (std::size_t i = selected_count; i < labels; ++i) {
                     if (!(selected & (std::size_t(1) << i))) continue;
-                    if (i < selected_ids.size() + extra_temperature) ++temperature;
+                    if (i < selected_count + extra_temperature) ++temperature;
                     else ++volume;
                 }
-                const double sign = std::bitset<std::numeric_limits<std::size_t>::digits>(
-                    selected).count() % 2
+                const double sign = std::bitset<std::numeric_limits<std::size_t>::digits>(selected).count() % 2
                     == labels % 2 ? 1.0 : -1.0;
-                value += sign * path(mask, temperature, volume, labels)[output];
+                value += sign * coefficient(mask, temperature, volume, labels, output);
             }
-            if (labels == 0) value = path(0, 0, 0, 0)[output];
+            if (labels == 0) value = coefficient(0, 0, 0, 0, output);
             result[target] = (extra_volume
                 ? value * std::pow(molar_density, static_cast<int>(extra_volume)) : value)
                 / temperature_scale;
@@ -451,7 +528,7 @@ struct ActionContext final {
 };
 
 Jet temperature_jet(const ActionContext& context, const std::vector<std::size_t>& ids) {
-    Jet result(std::size_t(1) << ids.size(), 0.0);
+    Jet result(std::size_t(1) << ids.size());
     result.front() = context.point[0];
     for (std::size_t i = 0; i < ids.size(); ++i)
         result[std::size_t(1) << i] = context.directions[ids[i]].temperature;
@@ -459,7 +536,7 @@ Jet temperature_jet(const ActionContext& context, const std::vector<std::size_t>
 }
 
 Jet volume_jet(const ActionContext& context, const std::vector<std::size_t>& ids) {
-    Jet result(std::size_t(1) << ids.size(), 0.0);
+    Jet result(std::size_t(1) << ids.size());
     result.front() = context.point[1];
     for (std::size_t mask = 1; mask < result.size(); ++mask) {
         const std::size_t order =
@@ -497,57 +574,44 @@ PropertyJets property_jets(
     const bool cp = need_residual[3], cv = need_residual[4];
     if (!std::any_of(need_residual.begin(), need_residual.end(), [](bool value) { return value; })
         && !need_pressure && !need_fugacity) return result;
-    const double gas_constant = GAS_CONSTANT_J_PER_MOL_K;
     const auto temperature = temperature_jet(context, ids);
     const auto volume = volume_jet(context, ids);
-    const auto temperature_square = jet_multiply(temperature, temperature);
-    Jet phi, phi_t, phi_v, phi_tt, phi_tv, phi_vv, inverse_volume;
-    if (s) phi = context.extract(ids, 0, 0, 0);
-    if (h || u || s || cp || cv)
-        phi_t = context.extract(ids, 1, 0, 0);
-    if (h || cp || need_pressure) phi_v = context.extract(ids, 0, 1, 0);
-    if (cv || cp) phi_tt = context.extract(ids, 2, 0, 0);
-    if (cp) {
-        phi_tv = context.extract(ids, 1, 1, 0);
-        phi_vv = context.extract(ids, 0, 2, 0);
-    }
-    if (cp || need_pressure) inverse_volume = jet_inverse(volume);
-    Jet internal;
-    if (h || u) {
-        internal = jet_scale(jet_multiply(temperature_square, phi_t), -gas_constant);
-    }
-    if (u) result.residual[1] = internal;
-    if (h) result.residual[0] = residual_enthalpy(internal, temperature, volume, phi_v);
-    if (s) result.residual[2] = jet_scale(jet_add(
-        phi, jet_multiply(temperature, phi_t)), -gas_constant);
-    if (cv || cp) result.residual[4] = jet_scale(jet_add(
-        jet_scale(jet_multiply(temperature, phi_t), 2.0),
-        jet_multiply(temperature_square, phi_tt)), -gas_constant);
-    if (cp) {
-        const Jet pressure_volume = jet_scale(jet_multiply(temperature,
-            jet_add(jet_multiply(inverse_volume, inverse_volume), phi_vv)), -gas_constant);
-        result.pressure_slope = -pressure_volume.front() * context.point[1] * context.point[1];
-        const Jet pressure_temperature = jet_scale(jet_add(jet_add(
-            inverse_volume, phi_v, -1.0),
-            jet_multiply(temperature, phi_tv), -1.0), gas_constant);
-        result.volume_pressure = jet_inverse(pressure_volume);
-        result.volume_temperature =
-            jet_scale(jet_multiply(pressure_temperature, result.volume_pressure), -1.0);
-        result.residual[3] = jet_add(result.residual[4], jet_scale(
-            jet_multiply(temperature, jet_multiply(jet_multiply(
-                pressure_temperature, pressure_temperature), jet_inverse(pressure_volume))),
-            -1.0));
-        result.residual[3].front() -= gas_constant;
-    }
-    if (need_pressure) result.pressure = jet_scale(jet_multiply(temperature,
-        jet_add(inverse_volume, phi_v, -1.0)), gas_constant);
-    // EqID: log_fugacity_coefficient -- the d(A_res/RT)/dn_i term at T, V, n_j.
+    const auto derivative = [&](std::size_t t, std::size_t v) { return context.extract(ids, t, v, 0); };
+    const auto phi = s ? derivative(0, 0) : Jet();
+    const auto phi_t = h || u || s || cp || cv ? derivative(1, 0) : Jet();
+    const auto phi_v = h || cp || need_pressure ? derivative(0, 1) : Jet();
+    const auto phi_tt = cp || cv ? derivative(2, 0) : Jet();
+    const auto phi_tv = cp ? derivative(1, 1) : Jet();
+    const auto phi_vv = cp ? derivative(0, 2) : Jet();
+    // EqID: log_fugacity_coefficient -- d(A_res/RT)/dn_i at fixed T, V and other amounts.
     auto unit = ids;
     unit.push_back(0);
     for (std::size_t k = 0; need_fugacity && k < context.unit_ids.size(); ++k) {
         unit.back() = context.unit_ids[k];
         const Jet mu = context.extract(unit, 0, 0, 0);
-        result.chemical_potential[k].assign(mu.begin() + static_cast<std::ptrdiff_t>(temperature.size()), mu.end());
+        if (context.planning) continue;
+        auto& potential = result.chemical_potential[k];
+        potential = Jet(temperature.size());
+        std::copy_n(mu.coefficients.begin() + potential.size(), potential.size(), potential.coefficients.begin());
+    }
+    if (context.planning) return result;
+
+    const auto internal = h || u ? residual_internal_energy(temperature, phi_t) : Jet();
+    if (u) result.residual[1] = internal;
+    if (h) result.residual[0] = residual_enthalpy(internal, temperature, volume, phi_v);
+    if (s) result.residual[2] = residual_entropy(temperature, phi, phi_t);
+    if (cv || cp) result.residual[4] = residual_cv(temperature, phi_t, phi_tt);
+    const auto density = cp || need_pressure ? jet_inverse(volume) : Jet();
+    if (need_pressure) result.pressure = pressure_value(temperature, density, phi_v);
+    if (cp) {
+        const auto p_v = pressure_volume(temperature, density, phi_vv);
+        result.pressure_slope = -p_v.front() * context.point[1] * context.point[1];
+        if (std::isfinite(p_v.front()) && p_v.front() != 0.0) {
+            const auto p_t = pressure_temperature(temperature, density, phi_v, phi_tv);
+            result.volume_pressure = jet_inverse(p_v);
+            result.volume_temperature = -1.0 * (p_t * result.volume_pressure);
+            result.residual[3] = residual_cp(temperature, result.residual[4], p_t, result.volume_pressure);
+        }
     }
     return result;
 }
@@ -589,16 +653,14 @@ void validate_parameter_coordinate(
     const auto& values = detail::family_values(parameters, family);
     require(!indices.empty(), "parameter indices");
     for (const auto index : indices) require(index < values.second, "parameter index");
-    const bool association = family == ParameterFamily::AssociationEnergyOverK
-        || family == ParameterFamily::AssociationVolume;
-    const bool slope = family == ParameterFamily::KijReciprocalTemperatureSlope;
-    const bool pair = association || slope || family == ParameterFamily::Kij || family == ParameterFamily::Lij;
-    if (!pair) {
+    using detail::SlotLayout;
+    const auto& metadata = detail::family_storage<Parameters>(family);
+    const bool association = metadata.layout == SlotLayout::SitePair;
+    if (!association && metadata.layout != SlotLayout::ComponentPair) {
         require(indices.size() == 1, "scalar parameter coordinate");
-        if (family == ParameterFamily::BornDiameter || family == ParameterFamily::DebyeHuckelDiameter
-            || family == ParameterFamily::PackingDiameter || family == ParameterFamily::IonSuppressionCoefficient)
+        if (metadata.layout == SlotLayout::Charged)
             require(parameters.charge_number[indices.front()] != 0, "electrolyte coordinate needs charged slot");
-        if (family == ParameterFamily::DielectricVolume || family == ParameterFamily::DielectricTemperature)
+        if (metadata.layout == SlotLayout::NeutralDielectric)
             require(parameters.charge_number[indices.front()] == 0 && density_temperature_permittivity(parameters.permittivity_form),
                 "dielectric coordinate needs a neutral density-temperature slot");
         return;
@@ -612,14 +674,12 @@ void validate_parameter_coordinate(
             && indices[1] == column * size + row, "reciprocal parameter coordinate");
     }
     // A law owns its slot and a thermal combining rule its edge, so their stored constants are unconsumed.
-    const auto owner = family == ParameterFamily::Lij ? TemperatureLaw::Lij
-        : family == ParameterFamily::AssociationEnergyOverK ? TemperatureLaw::AssociationEnergyOverK
-        : family == ParameterFamily::AssociationVolume ? TemperatureLaw::AssociationVolume : TemperatureLaw::Kij;
+    const bool slope = family == ParameterFamily::KijReciprocalTemperatureSlope;
     for (const auto index : indices) {
         require(!active || !association || parameters.association_active[index] != 0, "inactive association coordinate");
         require(!active || !slope || parameters.k_ij_reference_temperature_k[index] > 0.0, "k_ij slope without reference temperature");
         for (const auto& [target, slot, law] : parameters.temperature_law_slot)
-            require(!active || target != static_cast<int>(owner) || static_cast<std::size_t>(slot) != index, "unconsumed law-owned coordinate");
+            require(!active || target != static_cast<int>(metadata.law) || static_cast<std::size_t>(slot) != index, "unconsumed law-owned coordinate");
         for (const auto& rule : parameters.association_thermal_rule)
             require(!active || !association || static_cast<std::size_t>(rule[0]) != index, "unconsumed law-owned coordinate");
     }
@@ -712,23 +772,24 @@ bool ionic_insertion_value(const Parameters& p, const std::vector<double>& x, st
     return false;
 }
 
-PropertyActionBatch evaluate_actions(
-    ActionContext& context, const std::vector<std::size_t>& ids,
-    const std::vector<PropertyObservable>& observables, const ActionPlan& plan,
+PropertyJets action_jets(ActionContext& context, const std::vector<std::size_t>& ids,
+    const ActionPlan& plan, PropertyActionStatus association_status, bool pressure = false) {
+    auto residual = plan.residual;
+    const bool association_available = association_status == PropertyActionStatus::Available;
+    if (!context.tape.residual_available) residual.fill(false);
+    else if (!association_available) residual[3] = residual[4] = false;
+    return property_jets(context, ids, plan.ideal, residual, pressure,
+        plan.fugacity && context.tape.residual_available && association_available);
+}
+
+PropertyActionBatch publish_actions(
+    const ActionContext& context, const std::vector<std::size_t>& ids,
+    const std::vector<PropertyObservable>& observables, const ActionPlan& plan, const PropertyJets& jets,
     std::array<PropertyActionStatus, 2> support, PropertyActionStatus ideal_status,
     PropertyActionStatus association_status, bool thermal_boundary,
     bool temperature_action, bool pressure_chart, double pressure_slope
 ) {
     const bool association_available = association_status == PropertyActionStatus::Available;
-    auto residual = plan.residual;
-    if (!context.tape.residual_available) {
-        residual.fill(false);
-    } else if (!association_available) {
-        residual[3] = false;
-        residual[4] = false;
-    }
-    const auto jets = property_jets(context, ids, plan.ideal, residual, false,
-        plan.fugacity && context.tape.residual_available && association_available);
     const bool zero_action = std::any_of(ids.begin(), ids.end(), [&](std::size_t id) {
         const auto& direction = context.directions[id];
         return direction.temperature == 0.0 && direction.molar_density == 0.0
@@ -948,29 +1009,18 @@ HelmholtzModel::HelmholtzModel(
     const std::size_t terms = parameters_.temperature_law_term_law.size();
     require(parameters_.temperature_law_coefficient.size() == terms && parameters_.temperature_law_term_power.size() == terms
         && all_finite(parameters_.temperature_law_coefficient), "temperature_law_coefficient");
-    for (const int component : parameters_.site_component) {
-        require(component >= 0 && static_cast<std::size_t>(component) < components,
-                "site_component");
-    }
-    for (const int active : parameters_.association_active) {
-        require(active >= 0 && active <= 2, "association_active");
-    }
+    const auto indices_valid = [components](const auto& indices, const char* field) {
+        for (int component : indices) require(component >= 0 && static_cast<std::size_t>(component) < components, field);
+    };
+    indices_valid(parameters_.site_component, "site_component");
+    for (const int active : parameters_.association_active) require(active >= 0 && active <= 2, "association_active");
     for (std::size_t pair = 0; pair < site_pairs; ++pair) {
-        if (parameters_.association_active[pair] != 0) {
-            require(parameters_.association_energy_over_k[pair] >= 0.0,
-                    "association_energy_over_k");
-            require(parameters_.association_volume[pair] >= 0.0,
-                    "association_volume");
-        }
+        if (!parameters_.association_active[pair]) continue;
+        require(parameters_.association_energy_over_k[pair] >= 0.0, "association_energy_over_k");
+        require(parameters_.association_volume[pair] >= 0.0, "association_volume");
     }
-    for (const int component : parameters_.sigma_term_component) {
-        require(component >= 0 && static_cast<std::size_t>(component) < components,
-                "sigma_term_component");
-    }
-    for (const int component : parameters_.permittivity_term_component) {
-        require(component >= 0 && static_cast<std::size_t>(component) < components,
-                "permittivity_term_component");
-    }
+    indices_valid(parameters_.sigma_term_component, "sigma_term_component");
+    indices_valid(parameters_.permittivity_term_component, "permittivity_term_component");
     for (std::size_t component = 0; component < components; ++component) {
         if (parameters_.charge_number[component] == 0) {
             continue;
@@ -1295,16 +1345,13 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     for (double amount : amounts) composition.push_back(amount / total);
     auto& geometry = scratch.geometry;
     geometry = detail::admitted_segment_geometry(temperature, parameters_, std::move(geometry));
-    require_law_domain(temperature, parameters_, &scratch.association.strength.laws);
     core::Convergence site_record;
-    auto& delta = scratch.association.delta;
-    delta = central_strength(parameters_, temperature, density, composition, geometry, std::move(delta), &scratch.association.strength);
     std::optional<AssociationAction> association;
-    if (!parameters_.site_component.empty())
-        result.site_fractions = solve_site_fractions(temperature, density,
-            composition, parameters_, geometry.sigma, geometry.diameter,
-            &site_record, nullptr, &delta, false, solver_options_, &result.first_numerical_failure, nullptr, &scratch.association, &association, &association_plan_);
-    else (void)packing_fraction_from_geometry(density, composition, parameters_, geometry.diameter);
+    result.site_fractions = prepare_association(parameters_, solver_options_, association_plan_, temperature,
+        density, composition, geometry, scratch.association, &site_record, result.first_numerical_failure, association);
+    if (result.site_fractions.empty())
+        (void)packing_fraction_from_geometry(density, composition, parameters_, geometry.diameter);
+    const auto& delta = scratch.association.delta;
     const auto& sites = result.site_fractions;
     // The gradient floor propagates the achieved site residual, not the site tolerance.
     const double site_residual = std::max(site_record.residual, site_record.floor.value_or(0.0));
@@ -1346,7 +1393,7 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
     if (order == DerivativeOrder::Value) return finish(std::move(result));
 
     const std::size_t sites_count = sites.size();
-    const std::size_t output_count = 1 + sites_count + (tape_->ideal_available ? 5 : 0);
+    const std::size_t output_count = tape_->function.Range();
     auto& factorization = scratch.derivative;
     properties::site_factorization(factorization,
         sites, composition, parameters_, density * NUMBER_DENSITY_PER_ANGSTROM3, delta, nullptr, &scratch.association);
@@ -1417,29 +1464,16 @@ HelmholtzDerivatives HelmholtzModel::evaluate_locked(
         // Site partials of the requested columns from the cheaper of forward and reverse sweeps.
         auto& partials = scratch.partials;
         partials.resize(sites_count, width);
-        if (!have_site_sensitivity && sites_count) {
-            tape_->prepare_site_equations(point);
-            tape_->site_equations.Forward(0, point);
-            ++counters_.forward;
-        }
-        if (!have_site_sensitivity && width > 1 && width <= sites_count) {
+        if (!have_site_sensitivity && sites_count) tape_->forward_sites_zero(point, &counters_.forward);
+        if (!have_site_sensitivity && width <= sites_count) {
             auto& direction = scratch.direction;
             direction.assign(point.size() * width, 0.0);
             for (std::size_t k = 0; k < width; ++k) direction[coordinates[k] * width + k] = 1.0;
-            const auto first = tape_->site_equations.Forward(1, width, direction);
+            const auto first = width == 1 ? tape_->site_equations.Forward(1, direction)
+                : tape_->site_equations.Forward(1, width, direction);
             ++counters_.forward;
             for (std::size_t site = 0; site < sites_count; ++site)
                 for (std::size_t k = 0; k < width; ++k) partials(site, k) = first[site * width + k];
-        } else if (!have_site_sensitivity && width <= sites_count) {
-            auto& direction = scratch.direction;
-            direction.assign(point.size(), 0.0);
-            for (std::size_t k = 0; k < width; ++k) {
-                direction[coordinates[k]] = 1.0;
-                const auto first = tape_->site_equations.Forward(1, direction);
-                direction[coordinates[k]] = 0.0;
-                ++counters_.forward;
-                for (std::size_t site = 0; site < sites_count; ++site) partials(site, k) = first[site];
-            }
         } else if (!have_site_sensitivity && sites_count) {
             auto& site_weight = scratch.site_weights;
             site_weight.assign(sites_count, 0.0);
@@ -1566,6 +1600,7 @@ static std::vector<double> coefficient_errors(const Parameters& p, detail::Helmh
     using AD = CppAD::AD<double>;
     std::vector<AD> independent(coefficients.begin(), coefficients.end()), output;
     CppAD::Independent(independent);
+    detail::RecordingOwner recording;
     auto lifted = tape.function.base2ad();
     for (std::size_t k = 0; k < count; ++k) {
         std::vector<AD> argument(regular[k].begin(), regular[k].end());
@@ -1574,7 +1609,7 @@ static std::vector<double> coefficient_errors(const Parameters& p, detail::Helmh
         output.insert(output.end(), value.begin(), value.begin() + 1 + ns);
     }
     CppAD::ADFun<double> map(independent, output);
-    map.Forward(0, coefficients);
+    recording.active = false;
     const auto jacobian = map.Jacobian(coefficients);
     // Absolute convolution terms of X_a + X_a rho_N sum_b x_b nu_b X_b Delta_ab - 1.
     using Series = Taylor<5>;
@@ -1603,6 +1638,7 @@ static std::vector<double> coefficient_errors(const Parameters& p, detail::Helmh
     const auto strength = association_delta(regular[0][0], total / regular[0][1], composition, p, sigma, diameter);
     const Eigen::MatrixXd matrix = mass_action_jacobian(composition, p, sites,
         total / regular[0][1] * NUMBER_DENSITY_PER_ANGSTROM3, strength, bonded_densities(composition, p, sites, strength));
+    const Eigen::MatrixXd inverse = lu.solve(Eigen::MatrixXd::Identity(ns, ns)).cwiseAbs();
     Eigen::VectorXd previous = Eigen::VectorXd::Zero(count * ns);
     const double epsilon = std::numeric_limits<double>::epsilon();
     for (std::size_t k = 0; k < count; ++k) {
@@ -1615,10 +1651,7 @@ static std::vector<double> coefficient_errors(const Parameters& p, detail::Helmh
             for (std::size_t j = 0; j < k * ns; ++j)
                 right[a] += std::abs(jacobian[((k * (ns + 1) + 1 + a) * count * ns) + j]) * previous[j];
         }
-        Eigen::VectorXd result = Eigen::VectorXd::Zero(right.size());
-        for (std::ptrdiff_t i = 0; i < right.size(); ++i)
-            result += lu.solve(Eigen::VectorXd::Unit(right.size(), i)).cwiseAbs() * right[i];
-        previous.segment(k * ns, ns) = result;
+        previous.segment(k * ns, ns).noalias() = inverse * right;
         // The gradient's base-site contribution is the achieved-residual floor below.
         for (std::size_t j = k == 1 && !blocks ? ns : 0; j < (k + 1) * ns; ++j)
             errors[k] += std::abs(jacobian[k * (ns + 1) * count * ns + j]) * previous[j];
@@ -1660,7 +1693,6 @@ std::vector<double> HelmholtzModel::residual_coefficient_errors(
     if (width != physical && width != physical + active_.size()) throw std::invalid_argument("coefficient error width");
     std::vector<double> errors(count, 0.0);
     if (ns == 0) return errors;
-    core::CalculationWork::energy_evaluation();
     std::lock_guard<std::mutex> lock(mutex_);
     // The tape evaluates the row's active parameters, so the admission and the site system use them too.
     const auto p = detail::make_tape_parameters<double>(parameters_, active_,
@@ -1675,19 +1707,9 @@ std::vector<double> HelmholtzModel::residual_coefficient_errors(
         total / regular[0][1] * NUMBER_DENSITY_PER_ANGSTROM3,
         association_delta(regular[0][0], total / regular[0][1], composition, p, sigma, diameter));
     ensure_tape(regular[0], sites, predicate_signature(regular[0][0], composition), {}, 0.0, true);
-    std::vector<double> coefficients(count * ns, 0.0), input(width + ns), known(count * ns, 0.0);
-    std::copy(sites.begin(), sites.end(), coefficients.begin());
-    for (std::size_t k = 0; k < count; ++k) {
-        std::copy(regular[k].begin(), regular[k].end(), input.begin());
-        std::fill(input.begin() + width, input.end(), 0.0);
-        if (k == 0) std::copy(sites.begin(), sites.end(), input.begin() + width);
-        auto value = k == 0 ? tape_->forward_zero(input) : tape_->function.Forward(k, input);
-        for (std::size_t a = 0; a < ns; ++a) known[k * ns + a] = -value[1 + a];
-        if (k == 0) continue;
-        const Eigen::VectorXd next = lu.solve(Eigen::Map<const Eigen::VectorXd>(known.data() + k * ns, ns));
-        for (std::size_t a = 0; a < ns; ++a) input[width + a] = coefficients[k * ns + a] = next[a];
-        tape_->function.Forward(k, input);
-    }
+    tape_->site_values = sites;
+    std::vector<double> coefficients, known;
+    tape_->implicit_taylor(regular, count - 1, &lu, nullptr, nullptr, nullptr, nullptr, &coefficients, &known);
     return coefficient_errors(p, *tape_, regular, sites, coefficients, known, lu);
 }
 
@@ -1773,14 +1795,9 @@ ResidualEnergyAction HelmholtzModel::energy_action_locked(double temperature, do
     if (!center.prepared) {
         const auto refreshed = evaluate_locked(temperature, volume, amounts, DerivativeOrder::Value);
         core::retain_first(result.diagnostics.first_numerical_failure, refreshed.first_numerical_failure);
-        const double density = total / volume;
-        std::vector<double> composition(amounts); for (double& amount : composition) amount /= total;
-        result.diagnostics.recordings = ensure_tape(point, refreshed.site_fractions,
-            predicate_signature(temperature, composition), {}, 0.0, true) ? 1 : 0;
         observations.drain(result.diagnostics.site_conditioning);
-        center.factorization = association_factorization(parameters_, density, refreshed.site_fractions,
-            central_strength(parameters_, temperature, density, composition),
-            composition, result.status, result.diagnostics, solver_options_);
+        center.factorization = association_factorization(parameters_, total / volume, refreshed.site_fractions,
+            evaluation_->association.delta, evaluation_->composition, result.status, result.diagnostics, solver_options_);
         if (result.status != PropertyActionStatus::Available) return association_result(std::move(result), observations);
         center.prepared = true;
     }
@@ -1794,13 +1811,19 @@ ResidualEnergyAction HelmholtzModel::energy_action_locked(double temperature, do
                 if (normalized[i] == normalized[j] && normalized[3 - i - j] != normalized[i])
                     repeated = {{3 - i - j, i}};
     }
+    auto& diagnostics = result.diagnostics;
+    const auto evaluate_path = [&](const auto& path, std::size_t degree, std::size_t first = 0, std::size_t count = 1) {
+        diagnostics.directional_paths += count;
+        return tape_->implicit_taylor(path, degree, factorization.get(), &diagnostics.site_solves,
+            &diagnostics.forward_sweeps, &diagnostics.association_residual, nullptr, nullptr, nullptr, nullptr, first, count);
+    };
     double coefficient = 0.0, unscaled_coefficient = 0.0, s = 1.0;
     if (coordinates) {
         // EqID: repeated_direction_energy_gradient
         // D3F[v,v,.] = 2 dL/dp on the order-two path along v, L = a2 - l2.g2 - l1.g1 - l0.g0, each multiplier making L
         // stationary in the site coefficient of its order in turn (G0' l_k = dL/dX_k so far); one reverse sweep each.
-        tape_->implicit_taylor({point, normalized[0], std::vector<double>(width, 0.0)}, 2, factorization.get(),
-            &result.diagnostics.site_solves, &result.diagnostics.forward_sweeps, &result.diagnostics.association_residual);
+        const std::vector<std::vector<double>> path{point, normalized[0], std::vector<double>(width)};
+        evaluate_path(path, 2);
         const std::size_t sites = tape_->site_count;
         std::vector<double> weight(3 * tape_->function.Range(), 0.0), adjoint(3 * (width + sites), 0.0);
         weight[2] = 1.0;
@@ -1824,7 +1847,6 @@ ResidualEnergyAction HelmholtzModel::energy_action_locked(double temperature, do
             for (std::size_t a = 0; a < sites; ++a) weight[3 * (1 + a) + 2 - sweep] = -multiplier[a];
         }
         for (const std::size_t k : *coordinates) gradient->push_back(2.0 * adjoint[3 * k] * norms[0] * norms[1]);
-        ++result.diagnostics.directional_paths;
     } else if (repeated.has_value()) {
         // EqID: repeated_direction_energy_third
         // [t^5](F(p+v*t+u*t^3)-F(p+v*t-u*t^3)) = D3F[u,v,v].
@@ -1843,12 +1865,9 @@ ResidualEnergyAction HelmholtzModel::energy_action_locked(double temperature, do
             for (std::size_t i = 0; i < width; ++i) series[1][i] = s * normalized[repeated->second][i];
             for (std::size_t i = 0; i < width; ++i)
                 series[3][i] = sign * normalized[repeated->first][i];
-            const double path_coefficient = tape_->implicit_taylor(series, 5, factorization.get(),
-                &result.diagnostics.site_solves, &result.diagnostics.forward_sweeps,
-                &result.diagnostics.association_residual, nullptr, nullptr, nullptr, nullptr, sign < 0 ? 3 : 0).front();
+            const double path_coefficient = evaluate_path(series, 5, sign < 0 ? 3 : 0).front();
             coefficient += sign * path_coefficient / (s * s);
             unscaled_coefficient += sign * path_coefficient;
-            ++result.diagnostics.directional_paths;
         }
     } else if (shared && order == 3) {
         // D³A on three directions uses the same four signed Taylor paths, advanced together.
@@ -1858,10 +1877,8 @@ ResidualEnergyAction HelmholtzModel::energy_action_locked(double temperature, do
         for (std::size_t i = 0; i < width; ++i) for (std::size_t path = 0; path < paths; ++path)
             series[1][i * paths + path] = normalized[0][i] + (path & 1 ? -normalized[1][i] : normalized[1][i])
                 + (path & 2 ? -normalized[2][i] : normalized[2][i]);
-        const auto values = tape_->implicit_taylor(series, order, factorization.get(), &result.diagnostics.site_solves,
-            &result.diagnostics.forward_sweeps, &result.diagnostics.association_residual, nullptr, nullptr, nullptr, nullptr, 0, paths);
+        const auto values = evaluate_path(series, order, 0, paths);
         coefficient = values[0] - values[1] - values[2] + values[3];
-        result.diagnostics.directional_paths += paths;
     } else for (std::size_t mask = 0; mask < (std::size_t(1) << (order - 1)); ++mask) {
         // Half of the 2^q linear sign paths, weighted by their sign products.
         std::vector<std::vector<double>> series(order + 1, std::vector<double>(width, 0.0));
@@ -1872,9 +1889,7 @@ ResidualEnergyAction HelmholtzModel::energy_action_locked(double temperature, do
             weight *= sign;
             for (std::size_t i = 0; i < width; ++i) series[1][i] += sign * normalized[direction][i];
         }
-        coefficient += weight * tape_->implicit_taylor(series, order, factorization.get(), &result.diagnostics.site_solves,
-            &result.diagnostics.forward_sweeps, &result.diagnostics.association_residual).front();
-        ++result.diagnostics.directional_paths;
+        coefficient += weight * evaluate_path(series, order).front();
     }
     counters_.directional_paths += result.diagnostics.directional_paths; counters_.forward += result.diagnostics.forward_sweeps;
     counters_.maximum_energy_order = std::max(counters_.maximum_energy_order, coordinates ? 3 : order);
@@ -2129,13 +2144,8 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
     if (const auto stored = reference_series_.find(series_key); stored != reference_series_.end()) {
         if (error) *error = stored->second.second;
         result = stored->second.first;
-        auto& d = result.diagnostics;
-        d.site_factorizations = d.site_solves = d.pressure_factorizations = d.pressure_solves = 0;
-        d.directional_paths = d.forward_sweeps = d.recordings = 0;
-        if (d.site_conditioning) {
-            d.site_conditioning = std::make_shared<core::NumericalRank>(*d.site_conditioning);
-            core::AssociationObservations::publish(*d.site_conditioning);
-        }
+        result.diagnostics = replayed_diagnostics(std::move(result.diagnostics));
+        if (result.diagnostics.site_conditioning) core::AssociationObservations::publish(*result.diagnostics.site_conditioning);
         return result;
     }
     std::shared_ptr<ReferenceTaylorPreparation> prepared;
@@ -2206,16 +2216,20 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
     const auto& factorization = prepared->factorization;
     if (result.status != PropertyActionStatus::Available) return association_result(std::move(result), observations);
     if (reuse) {
-        const auto recordings = result.diagnostics.recordings;
-        result.diagnostics = prepared->diagnostics;
-        if (result.diagnostics.site_conditioning)
-            result.diagnostics.site_conditioning = std::make_shared<core::NumericalRank>(*result.diagnostics.site_conditioning);
-        result.diagnostics.recordings = recordings;
-        result.diagnostics.site_factorizations = result.diagnostics.site_solves = 0;
-        result.diagnostics.pressure_factorizations = result.diagnostics.pressure_solves = 0;
-        result.diagnostics.directional_paths = result.diagnostics.forward_sweeps = 0;
+        result.diagnostics = replayed_diagnostics(prepared->diagnostics, result.diagnostics.recordings);
         if (error) *error = prepared->error;
     }
+    const double delta = std::accumulate(stoichiometry.begin(), stoichiometry.end(), 0.0);
+    std::vector<double> insertion_direction(width);
+    std::copy(stoichiometry.begin(), stoichiometry.end(), insertion_direction.begin() + 2);
+    const auto publish = [&](const auto& path) {
+        result.volume.resize(order + 1);
+        for (std::size_t k = 0; k <= order; ++k) {
+            const double scale = std::pow(norm, int(k));
+            result.contraction[k] *= scale;
+            result.volume[k] = path[k][1] * scale;
+        }
+    };
     if (!signed_insertion) {
         if (!reuse) {
             prepared->path.assign(order + 1, std::vector<double>(width));
@@ -2236,17 +2250,11 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
             }
             prepared->diagnostics = result.diagnostics;
         }
-        std::vector<double> u(width);
-        std::copy(stoichiometry.begin(), stoichiometry.end(), u.begin() + 2);
-        const double delta = std::accumulate(stoichiometry.begin(), stoichiometry.end(), 0.0);
         result.contraction = reference_degree(order, [&](auto degree) {
-            return reference_contraction<degree>(parameters_, active_, composition, infinite_dilution, *prepared, u, delta, result.diagnostics);
+            return reference_contraction<degree>(parameters_, active_, composition, infinite_dilution,
+                *prepared, insertion_direction, delta, result.diagnostics);
         });
-        result.volume.resize(order + 1);
-        for (std::size_t k = 0; k <= order; ++k) {
-            result.contraction[k] *= std::pow(norm, int(k));
-            result.volume[k] = prepared->path[k][1] * std::pow(norm, int(k));
-        }
+        publish(prepared->path);
     } else {
         [[maybe_unused]] const core::ScopedX87Precision precision;
         auto& tape = infinite_dilution ? *reference_tape : *tape_;
@@ -2297,6 +2305,12 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
             return gradient;
         };
         const auto inverse_log = [&]() { return inverse_log_series<double>(path, order); };
+        const auto pressure_coefficient = [&](const auto& inverse, const auto& phi_v, std::size_t k) {
+            using Scalar = std::decay_t<decltype(inverse[0])>;
+            const Scalar t = temperature, v = volume, t1 = motion[0], r = gas;
+            if (!k) return r * t * (inverse[0] - phi_v[0] / v);
+            return r * (t * (inverse[k] - phi_v[k] / v) + t1 * (inverse[k - 1] - phi_v[k - 1] / v));
+        };
         std::vector<double> u(width, 0.0); u[1] = volume;
         if (reuse) path = prepared->path;
         else {
@@ -2310,8 +2324,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
                 }
                 const auto g = gradient_series(u, k);
                 const auto inverse = inverse_log().first;
-                const double known = gas * (temperature * (inverse[k] - g[k] / volume)
-                    + motion[0] * (inverse[k-1] - g[k-1] / volume));
+                const double known = pressure_coefficient(inverse, g, k);
                 path[k][1] = ((k == 1 ? direction.pressure / norm : 0.0) - known) / pv;
                 ++result.diagnostics.pressure_solves;
             }
@@ -2324,20 +2337,17 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
                 for (std::size_t k = 0; k <= order; ++k) {
                     const WiderScalar r = gas, t = temperature, v = volume, t1 = motion[0];
                     const auto& wi = wide_series.first;
-                    const WiderScalar pressure_wide = k ? r * (t * (wi[k] - paired_wide[k] / v)
-                        + t1 * (wi[k-1] - paired_wide[k-1] / v)) : r * t * (wi[0] - paired_wide[0] / v);
+                    const WiderScalar pressure_wide = pressure_coefficient(wi, paired_wide, k);
                     const WiderScalar scale = wide_math::abs(r * t) * (wide_math::abs(wi[k]) + paired_scale[k] / v)
                         + (k ? wide_math::abs(r * t1) * (wide_math::abs(wi[k-1]) + paired_scale[k-1] / v) : 0.0L);
-                    error->pressure[k] = k ? gas * (temperature * (inverse[k] - g[k] / volume)
-                        + motion[0] * (inverse[k-1] - g[k-1] / volume)) : gas * temperature * (inverse[0] - g[0] / volume);
+                    error->pressure[k] = pressure_coefficient(inverse, g, k);
                     error->pressure_floor[k] = precision_estimate(error->pressure[k], pressure_wide, scale, operation_count)
                         + wide_math::abs(gas * temperature / volume) * paired_site[k]
                         + (k ? wide_math::abs(gas * motion[0] / volume) * paired_site[k-1] : 0.0);
                 }
             }
             for (std::size_t k = 1; k <= order; ++k) {
-                const double residual = gas * (temperature * (inverse[k] - g[k] / volume)
-                    + motion[0] * (inverse[k-1] - g[k-1] / volume)) - (k == 1 ? direction.pressure / norm : 0.0);
+                const double residual = pressure_coefficient(inverse, g, k) - (k == 1 ? direction.pressure / norm : 0.0);
                 result.diagnostics.pressure_residual = std::max(result.diagnostics.pressure_residual,
                     wide_math::abs(residual) / std::max(pressure, wide_math::abs(pv * path[k][1])));
             }
@@ -2347,15 +2357,9 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volu
         }
         capture_error = error != nullptr;
         const auto logarithm = inverse_log().second;
-        u.assign(width, 0.0);
-        std::copy(stoichiometry.begin(), stoichiometry.end(), u.begin() + 2);
-        result.contraction = gradient_series(u, order);
-        const double delta = std::accumulate(stoichiometry.begin(), stoichiometry.end(), 0.0);
-        result.volume.resize(order + 1);
-        for (std::size_t k = 0; k <= order; ++k) {
-            result.contraction[k] = (result.contraction[k] - delta * logarithm[k]) * std::pow(norm, int(k));
-            result.volume[k] = path[k][1] * std::pow(norm, int(k));
-        }
+        result.contraction = gradient_series(insertion_direction, order);
+        for (std::size_t k = 0; k <= order; ++k) result.contraction[k] -= delta * logarithm[k];
+        publish(path);
         if (error) {
             const auto wide_series = inverse_log_series<WiderScalar>(path, order);
             const WiderScalar wide_delta = std::accumulate(stoichiometry.begin(), stoichiometry.end(), WiderScalar(0));
@@ -2497,15 +2501,16 @@ PropertyActionBatch HelmholtzModel::directional_actions(
         center = {};
         density = molar_density;
         std::optional<core::Convergence> first;
-        std::vector<double> sites, strength;
-        const auto geometry = detail::admitted_segment_geometry(temperature, parameters_);
+        std::vector<double> sites;
+        if (!evaluation_) evaluation_ = std::make_unique<detail::HelmholtzEvaluation>();
+        auto& scratch = *evaluation_;
+        auto& geometry = scratch.geometry;
+        geometry = detail::admitted_segment_geometry(temperature, parameters_, std::move(geometry));
         (void)packing_fraction_from_geometry(molar_density, mole_fractions, parameters_, geometry.diameter);  // ideal-only actions too
         if (need_residual) {
-            require_law_domain(temperature, parameters_);
-            strength = central_strength(parameters_, temperature, molar_density, mole_fractions, geometry);
             try {
-                sites = solve_site_fractions(temperature, molar_density, mole_fractions, parameters_, geometry.sigma,
-                    geometry.diameter, nullptr, nullptr, strength.empty() ? nullptr : &strength, false, solver_options_, &first, nullptr, nullptr, &association, &association_plan_);
+                sites = prepare_association(parameters_, solver_options_, association_plan_, temperature,
+                    molar_density, mole_fractions, geometry, scratch.association, nullptr, first, association);
             } catch (const core::ConvergenceFailure& error) {
                 retain_density_failure(first, error, "density action association");
                 association_refusal = error.record;
@@ -2521,15 +2526,10 @@ PropertyActionBatch HelmholtzModel::directional_actions(
         tape_->site_values = sites;
         observations.drain(central.site_conditioning);
         factorization = need_residual ? association_factorization(parameters_, molar_density,
-            tape_->site_values, strength, mole_fractions, association_status, central, solver_options_) : nullptr;
+            tape_->site_values, scratch.association.delta, mole_fractions, association_status, central, solver_options_) : nullptr;
     }
     PropertyActionBatch result;
-    result.diagnostics = central;
-    if (!fresh) {  // shared setup work is charged once, to the action that did it; rank and conditioning carry over
-        auto& d = result.diagnostics;
-        d.site_factorizations = d.site_solves = d.pressure_factorizations = d.pressure_solves = 0;
-        d.thermal_evaluations = d.recordings = d.directional_paths = d.forward_sweeps = 0;
-    }
+    auto diagnostics = fresh ? central : replayed_diagnostics(central);
     ActionContext context{*tape_, point, molar_density, all,
         association_status == PropertyActionStatus::Available ? factorization.get() : nullptr};
     context.association = association ? &*association : nullptr;
@@ -2546,18 +2546,15 @@ PropertyActionBatch HelmholtzModel::directional_actions(
     }
     const bool temperature_action = std::any_of(all.begin(), all.end(),
         [](const auto& direction) { return direction.temperature != 0.0; });
-    auto diagnostics = result.diagnostics;
     for (std::size_t i = 0; i < directions.size(); ++i) scales[i] = normalize(all[i]);
     if (!pressure_chain || association_status != PropertyActionStatus::Available) {
         std::vector<std::size_t> ids(directions.size());
         for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = i;
         context.planning = true;
-        (void)evaluate_actions(context, ids, observables, plan, result_support,
-            ideal_status, association_status, endpoint, temperature_action,
-            root != nullptr, root != nullptr ? root->pressure_density_derivative : 0.0);
+        (void)action_jets(context, ids, plan, association_status);
         context.run();
-        result = evaluate_actions(context, ids, observables, plan, result_support,
-            ideal_status, association_status, endpoint, temperature_action,
+        result = publish_actions(context, ids, observables, plan, action_jets(context, ids, plan, association_status),
+            result_support, ideal_status, association_status, endpoint, temperature_action,
             root != nullptr, root != nullptr ? root->pressure_density_derivative : 0.0);
         if (pressure_chain) {
             result.density_status = association_status;
@@ -2582,12 +2579,15 @@ PropertyActionBatch HelmholtzModel::directional_actions(
         std::vector<std::size_t> lifted_ids;
         std::vector<ActionDirection> lifted;
         lifted.reserve(directions.size());
+        Jet rho(std::size_t(1) << directions.size());
+        rho.front() = molar_density;
         for (std::size_t i = 0; i < directions.size(); ++i) {
             const double density = density_solve(pressure_directions[i] / scales[i] - pressure_of({base_ids[i]}));
             lifted.push_back({all[i].temperature, density, all[i].composition, all[i].parameter});
             scales[i] *= normalize(lifted.back());
+            rho[std::size_t(1) << i] = lifted.back().molar_density;
+            lifted_ids.push_back(all.size());
             all.push_back(lifted.back());
-            lifted_ids.push_back(all.size() - 1);
         }
         const std::size_t radial_id = all.size();
         all.push_back({0.0, molar_density,
@@ -2595,111 +2595,93 @@ PropertyActionBatch HelmholtzModel::directional_actions(
         const auto status = support_status(*this, mole_fractions, lifted);
         const bool temperature_action = std::any_of(lifted.begin(), lifted.end(),
             [](const auto& direction) { return direction.temperature != 0.0; });
+        const bool mixed_required = directions.size() >= 2 && !observables.empty();
+        const bool third_order = directions.size() == 3;
+        const auto request = [&](const auto& ids, bool pressure = false) {
+            return action_jets(context, ids, plan, association_status, pressure);
+        };
         context.planning = true;
-        (void)property_jets(context, lifted_ids, plan.ideal, plan.residual, true, plan.fugacity);
-        if (directions.size() >= 2 && !observables.empty())
-            (void)property_jets(context, {radial_id}, plan.ideal, plan.residual, false, plan.fugacity);
-        if (directions.size() == 3 && !observables.empty()) {
-            for (const auto id : lifted_ids)
-                (void)property_jets(context, {id, radial_id}, plan.ideal, plan.residual, true, plan.fugacity);
+        (void)request(lifted_ids, true);
+        if (mixed_required) {
+            (void)request(std::vector<std::size_t>{radial_id});
+            if (third_order)
+                for (const auto id : lifted_ids) (void)request(std::vector<std::size_t>{id, radial_id}, true);
         }
         context.run();
-        result = evaluate_actions(context, lifted_ids, observables, plan, status,
-            ideal_status, association_status, endpoint, temperature_action, true,
-            root->pressure_density_derivative);
+        const auto property = [&](const auto& ids, const PropertyJets& jets,
+            std::array<PropertyActionStatus, 2> support, bool thermal_motion) {
+            return publish_actions(context, ids, observables, plan, jets, support,
+                ideal_status, association_status, endpoint, thermal_motion, true, root->pressure_density_derivative);
+        };
+        const auto jets = request(lifted_ids, true);
+        result = property(lifted_ids, jets, status, temperature_action);
+        for (const auto& d : lifted) result.density_action.push_back(d.molar_density);
         result.molar_density = molar_density;
         result.density_status = status[1];
-        for (const auto& direction : lifted) result.density_action.push_back(direction.molar_density);
         if (!all_finite(result.density_action)) result.density_status = PropertyActionStatus::Nonfinite;
-        std::array<double, 3> density_pairs{};
-        if (directions.size() >= 2 && !observables.empty()) {
-            density_pairs[0] = density_solve(-pressure_of({lifted_ids[0], lifted_ids[1]}));
-        }
-        if (directions.size() == 3 && !observables.empty()) {
-            density_pairs[1] = density_solve(-pressure_of({lifted_ids[0], lifted_ids[2]}));
-            density_pairs[2] = density_solve(-pressure_of({lifted_ids[1], lifted_ids[2]}));
-        }
-        PropertyActionBatch radial;
-        std::vector<PropertyActionBatch> mixed;
-        double density_123 = 0.0;
-        if (directions.size() >= 2 && !observables.empty()) {
-            radial = evaluate_actions(context, {radial_id}, observables, plan,
-                {}, ideal_status, association_status,
-                endpoint, false, true, root->pressure_density_derivative);
-            if (directions.size() == 3) {
-                const double pressure_123 = pressure_of(lifted_ids);
-                density_123 = -pressure_123;
-                for (std::size_t i = 0; i < 3; ++i) {
-                    const std::array<std::size_t, 2> ids = {lifted_ids[i], radial_id};
-                    const double pressure_ir = pressure_of({ids[0], ids[1]});
-                    density_123 -= pressure_ir * density_pairs[2 - i]
-                        / molar_density;
-                    mixed.push_back(evaluate_actions(context, {ids[0], ids[1]}, observables,
-                        plan, status, ideal_status, association_status, endpoint,
-                        temperature_action, true, root->pressure_density_derivative));
+        if (mixed_required) {
+            // Close each mixed density coefficient by the same central pressure slope.
+            for (std::size_t mask = 1; mask < rho.size(); ++mask)
+                if (std::bitset<3>(mask).count() == 2) rho[mask] = density_solve(-jets.pressure[mask]);
+            const std::vector<std::size_t> radial{radial_id};
+            const auto radial_properties = property(radial, request(radial), {}, false);
+            std::array<PropertyActionBatch, 3> mixed;
+            if (third_order) {
+                double right = -jets.pressure.back();
+                for (std::size_t i = 0; i < lifted_ids.size(); ++i) {
+                    const std::vector<std::size_t> ids{lifted_ids[i], radial_id};
+                    const auto part = request(ids, true);
+                    right -= part.pressure.back() * rho[7 ^ (std::size_t(1) << i)] / molar_density;
+                    mixed[i] = property(ids, part, status, temperature_action);
                 }
-                density_123 = density_solve(density_123);
+                rho[7] = density_solve(right);
             }
-            result.density_mixed_action = directions.size() == 2 ? density_pairs[0] : density_123;
+            result.density_mixed_action = rho.back();
+            for (std::size_t row = 0; row < result.results.size(); ++row) {
+                auto& item = result.results[row];
+                if (item.status != PropertyActionStatus::Available) continue;
+                const auto add = [&](const PropertyActionBatch& batch, double coefficient) {
+                    if (!item.action) return;
+                    const auto& derivative = batch.results[row];
+                    if (derivative.status == PropertyActionStatus::Available && derivative.action)
+                        *item.action += *derivative.action * coefficient / molar_density;
+                    else {
+                        item.action.reset();
+                        item.status = derivative.status;
+                    }
+                };
+                add(radial_properties, rho.back());
+                if (third_order)
+                    for (std::size_t i = 0; i < mixed.size(); ++i)
+                        add(mixed[i], rho[7 ^ (std::size_t(1) << i)]);
+                if (item.action && !std::isfinite(*item.action)) {
+                    item.action.reset();
+                    item.status = PropertyActionStatus::Nonfinite;
+                }
+            }
         }
         diagnostics.pressure_factorizations = 1;
         diagnostics.pressure_solves = pressure_solves;
-        for (std::size_t row = 0; row < result.results.size() && directions.size() >= 2; ++row) {
-            if (result.results[row].status != PropertyActionStatus::Available) continue;
-            const auto usable = [&](const PropertyActionBatch& batch) {
-                return batch.results[row].status == PropertyActionStatus::Available
-                    && batch.results[row].action.has_value();
-            };
-            if (!usable(radial)) {
-                result.results[row].action.reset();
-                result.results[row].status = radial.results[row].status;
-                continue;
+        if (plan.fugacity) {
+            // The imposed pressure avoids cancellation in 1 - V phi_V in a dense liquid.
+            Jet p(rho.size()), t(rho.size());
+            p.front() = pressure;
+            t.front() = temperature;
+            for (std::size_t i = 0; i < directions.size(); ++i) {
+                p[std::size_t(1) << i] = pressure_directions[i] / scales[i];
+                t[std::size_t(1) << i] = lifted[i].temperature;
             }
-            double action = *result.results[row].action
-                + *radial.results[row].action * density_pairs[0] / molar_density;
-            if (directions.size() == 3) {
-                bool available = true;
-                for (const auto& batch : mixed) available = available && usable(batch);
-                if (!available) {
-                    result.results[row].action.reset();
-                    for (const auto& batch : mixed) {
-                        if (!usable(batch)) { result.results[row].status = batch.results[row].status; break; }
-                    }
-                    continue;
-                }
-                action = *result.results[row].action + (
-                    mixed[0].results[row].action.value() * density_pairs[2]
-                    + mixed[1].results[row].action.value() * density_pairs[1]
-                    + mixed[2].results[row].action.value() * density_pairs[0]
-                    + radial.results[row].action.value() * density_123)
-                    / molar_density;
-            }
-            result.results[row].action = std::isfinite(action)
-                ? std::optional<double>(action) : std::nullopt;
-            if (!result.results[row].action.has_value())
-                result.results[row].status = PropertyActionStatus::Nonfinite;
+            const Jet log_z = jet_log(p / (t * rho));
+            for (auto& item : result.results)
+                if (is_fugacity(item.observable) && item.action) *item.action -= log_z.back();
         }
-        // ln(phi_i) = mu_i - ln Z with Z = P / (R T rho) on the pressure-closed path: 1 - V phi_V
-        // cancels in a dense liquid, while the total density actions above are well conditioned.
-        Jet p(std::size_t(1) << directions.size(), 0.0), t = p, rho = p;
-        p.front() = pressure; t.front() = temperature; rho.front() = molar_density;
-        for (std::size_t i = 0; i < directions.size(); ++i) {
-            p[std::size_t(1) << i] = pressure_directions[i] / scales[i];
-            t[std::size_t(1) << i] = lifted[i].temperature;
-            rho[std::size_t(1) << i] = lifted[i].molar_density;
-        }
-        for (std::size_t k = 0; k < directions.size() * (directions.size() - 1) / 2; ++k) rho[k == 0 ? 3 : 4 + k] = density_pairs[k];
-        if (directions.size() == 3) rho[7] = density_123;
-        const Jet log_z = jet_log(jet_multiply(p, jet_inverse(jet_multiply(t, rho))));
-        for (auto& item : result.results)
-            if (is_fugacity(item.observable) && item.action) *item.action -= log_z.back();
     }
     const bool charged = detail::charged_support(mole_fractions, parameters_);
     for (auto& item : result.results)  // fixed-pressure value, as state_at_pressure, which has no absent-ion value
         if (is_fugacity(item.observable) && ionic_insertion_value(parameters_, mole_fractions, *item.component, charged))
             item = {item.observable, item.component, std::nullopt, std::nullopt, PropertyActionStatus::IonicInsertion, item.energy_order};
         else if (is_fugacity(item.observable) && item.value)
-            *item.value -= std::log(pressure / (GAS_CONSTANT_J_PER_MOL_K * temperature * molar_density));
+            *item.value -= log_pressure_compressibility(pressure, temperature, molar_density);
     const double product = std::accumulate(scales.begin(), scales.end(), 1.0, std::multiplies<>());
     // An empty direction list asks for values only: its order-zero jet is the value, not an action.
     for (auto& item : result.results) if (item.action) item.action = directions.empty() ? std::nullopt : std::optional<double>(*item.action * product);
@@ -2991,19 +2973,17 @@ NeutralPropertyDerivatives HelmholtzModel::neutral_property(
     const auto& phi_hessian = energy.hessian;
     const double phi_v = phi_gradient[1];
 
-    result.value = GAS_CONSTANT_J_PER_MOL_K * temperature
-        * (molar_density - phi_v);
+    result.value = pressure_value(temperature, molar_density, phi_v);
     if (order == DerivativeOrder::Value) return result;
     const double phi_tv = phi_hessian[1];
     const double phi_vv = phi_hessian[4];
-    const double p_t = GAS_CONSTANT_J_PER_MOL_K * (molar_density - phi_v)
-        - GAS_CONSTANT_J_PER_MOL_K * temperature * phi_tv;
-    const double p_rho = GAS_CONSTANT_J_PER_MOL_K * temperature * (1.0 - phi_vv * v1);
-    result.gradient = {p_t, p_rho};
+    result.gradient = {pressure_temperature(temperature, molar_density, phi_v, phi_tv),
+        pressure_density_slope(temperature, molar_density, phi_vv)};
     if (order == DerivativeOrder::Gradient) return result;
 
     std::vector<double> point = {temperature, volume, 1.0};
-    const std::vector<double> weight = {1.0};
+    std::vector<double> weight(tape_->function.Range());
+    weight.front() = 1.0;
     auto third = [&](std::size_t direction) {
         core::CalculationWork::energy_evaluation();
         core::Scope scope("pressure_third_derivative"), evaluation("evaluate");
@@ -3121,26 +3101,56 @@ bool HelmholtzModel::pure_volume_series(bool fixed_parameters) const {
 }
 
 HelmholtzDerivatives HelmholtzModel::state_derivatives(double temperature, double volume,
-    const std::vector<double>& mole_fractions, bool diagnostics, bool fixed_parameters) const {
+    const std::vector<double>& mole_fractions, bool diagnostics, bool fixed_parameters,
+    detail::StateContributions* contributions) const {
+    using Tape = detail::HelmholtzTape;
     if (pure_volume_series(fixed_parameters) && mole_fractions[0] == 1.0) {
         validate_point(temperature, volume, mole_fractions);
         require_law_domain(temperature, parameters_);
-        return pure_state_derivatives(temperature, volume);
+        auto result = pure_state_derivatives(temperature, volume);
+        if (contributions) {
+            core::CalculationWork::energy_evaluation();
+            core::Scope scope("state_residual_recompute"), evaluation("evaluate");
+            const auto sigma = segment_sigma(temperature, parameters_);
+            const auto terms = residual_helmholtz(temperature, 1.0 / volume, mole_fractions,
+                parameters_, sigma, segment_diameter(temperature, parameters_, sigma), {}, {});
+            contributions->values = {terms.hard_chain, terms.dispersion, terms.association,
+                0.0, 0.0, terms.dipolar, terms.cation_mixing, 0.0};
+        }
+        return result;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    return evaluate_locked(temperature, volume, mole_fractions,
-        diagnostics ? (fixed_parameters ? DerivativeOrder::FixedParameterHessian : DerivativeOrder::Hessian)
-                    : (fixed_parameters ? DerivativeOrder::FixedParameterStateHessian : DerivativeOrder::StateHessian));
-}
-
-// EqID: pressure
-static double pressure_from_volume(double temperature, double volume, double phi_v) {
-    return GAS_CONSTANT_J_PER_MOL_K * temperature * (1.0 / volume - phi_v);
+    std::lock_guard lock(mutex_);
+    const auto order = diagnostics ? (fixed_parameters ? DerivativeOrder::FixedParameterHessian : DerivativeOrder::Hessian)
+        : (fixed_parameters ? DerivativeOrder::FixedParameterStateHessian : DerivativeOrder::StateHessian);
+    auto result = evaluate_locked(temperature, volume, mole_fractions, order);
+    if (!contributions) return result;
+    contributions->values = tape_->contribution_values();
+    if (!parameters_.permittivity_form.declared()) return result;
+    // Preserve the scalar electrostatic admission checks at the accepted site/tape point.
+    const auto& composition = evaluation_->composition;
+    const bool charged = detail::charged_support(composition, parameters_);
+    double solvent_mass = 0.0;
+    for (std::size_t i = 0; i < composition.size(); ++i)
+        if (dielectric_solvent_component(i, parameters_))
+            solvent_mass += composition[i] * parameters_.molar_mass_kg_per_mol[i];
+    if (charged && !ion_only_permittivity(parameters_.permittivity_form)
+        && !(solvent_mass > 0.0 && std::isfinite(solvent_mass)))
+        throw core::FluidDomainError("electrolyte state has no solvent mass");
+    const double eps = contributions->values[Tape::Permittivity];
+    if ((charged || solvent_mass != 0.0) && !(eps > 0.0 && std::isfinite(eps)))
+        throw core::FluidDomainError("bulk relative permittivity is nonpositive");
+    if (charged && born_charging(parameters_.electrolyte_form))
+        (void)born_contribution(temperature, composition, parameters_, eps);
+    if (!fixed_parameters && !active_.empty() && eps != 0.0) {
+        contributions->permittivity_gradient = tape_->contribution_gradient(Tape::Permittivity, evaluation_->weights);
+        ++counters_.reverse;
+    }
+    return result;
 }
 
 std::optional<double> HelmholtzModel::state_pressure(double temperature, double rho, const std::vector<double>& x) const try {
     const double volume = 1.0 / rho;
-    return pressure_from_volume(temperature, volume, state_derivatives(temperature, volume, x, false, false).gradient[1]);
+    return pressure_value(temperature, 1.0 / volume, state_derivatives(temperature, volume, x, false, false).gradient[1]);
 } catch (const std::runtime_error&) {
     return std::nullopt;
 } catch (const std::invalid_argument&) {
@@ -3160,22 +3170,10 @@ State HelmholtzModel::state(
     if (!composition_admitted) validate_composition(mole_fractions);
     require_molar_density(molar_density);
     const double volume = 1.0 / molar_density;
-    const auto derivatives = state_derivatives(temperature, volume, mole_fractions, scope.diagnostics_on(), fixed_parameters);
+    detail::StateContributions contributions;
+    const auto derivatives = state_derivatives(temperature, volume, mole_fractions,
+        scope.diagnostics_on(), fixed_parameters, &contributions);
     const auto& sites = derivatives.site_fractions;
-    const auto [electro, born, terms] = [&] {
-        core::CalculationWork::energy_evaluation();
-        core::Scope scope("state_residual_recompute"), evaluation("evaluate");
-        const auto sigma = segment_sigma(temperature, parameters_);
-        const auto diameter = segment_diameter(temperature, parameters_, sigma);
-        const auto [electro, born] = detail::supported_electrostatics(
-            temperature, molar_density,
-            mole_fractions, mole_fractions, parameters_, &sigma
-        );
-        const auto terms = residual_helmholtz(
-            temperature, molar_density, mole_fractions, parameters_, sigma, diameter,
-            sites, association_products(molar_density, mole_fractions, parameters_, sites, parameters_.ideal_gas ? std::vector<double>{} : association_delta(temperature, molar_density, mole_fractions, parameters_, sigma, diameter)));
-        return std::tuple{electro, born, terms};
-    }();
     // EqID: residual_chemical_potential
     const double phi_v = derivatives.gradient[1];
     const double phi_t = derivatives.gradient[0];
@@ -3183,25 +3181,22 @@ State HelmholtzModel::state(
     const double phi_tv = derivatives.hessian[1];
     // EqID: compressibility_factor
     const double z = 1.0 - volume * phi_v;
-    const double pressure = pressure_from_volume(temperature, volume, phi_v);
-    const double dpressure_dt = pressure / temperature
-        - GAS_CONSTANT_J_PER_MOL_K * temperature * phi_tv;
-    const double dpressure_dv = GAS_CONSTANT_J_PER_MOL_K * temperature
-        * (-molar_density * molar_density - phi_vv);
+    const double pressure = pressure_value(temperature, 1.0 / volume, phi_v);
+    const double dpressure_dt = pressure_temperature(temperature, 1.0 / volume, phi_v, phi_tv);
+    const double dpressure_dv = pressure_volume(temperature, molar_density, phi_vv);
     const double dpressure_drho = pressure_density_slope(temperature, molar_density, phi_vv);
-    const double cv_over_r = -2.0 * temperature * phi_t
-        - temperature * temperature * derivatives.hessian[0];
     core::retain_first(result.first_numerical_failure, derivatives.first_numerical_failure);
     result.solver_options = solver_options_;
-    result.hard_chain = terms.hard_chain;
-    result.dispersion = terms.dispersion;
-    result.association = terms.association;
-    if (msa_screening(parameters_.electrolyte_form)) result.msa = electro.screening;
-    else result.debye_huckel = electro.screening;
+    auto& screening = msa_screening(parameters_.electrolyte_form) ? result.msa : result.debye_huckel;
+    const auto [chain, dispersion, association, electrostatic, born, polar, mixing, permittivity] = contributions.values;
+    result.hard_chain = chain;
+    result.dispersion = dispersion;
+    result.association = association;
+    screening = electrostatic;
     result.born = born;
-    result.dipolar = terms.dipolar;
-    result.cation_mixing = terms.cation_mixing;
-    result.bulk_relative_permittivity = electro.bulk_relative_permittivity;
+    result.dipolar = polar;
+    result.cation_mixing = mixing;
+    result.bulk_relative_permittivity = permittivity;
     result.residual_helmholtz = derivatives.value;
     result.compressibility_factor = z;
     result.pressure = pressure;
@@ -3254,42 +3249,33 @@ State HelmholtzModel::state(
         }
     }
     if (columns && parameters_.permittivity_form.declared()) {
-            std::vector<detail::AD> input{molar_density};
-            const auto values = active_parameter_values();
-            input.insert(input.end(), values.begin(), values.end());
-            CppAD::Independent(input);
-            detail::RecordingOwner recording;
-            const auto record = detail::make_tape_parameters(parameters_, active_, {input.begin() + 1, input.end()});
-            const auto eps = bulk_relative_permittivity(detail::AD(temperature), input[0],
-                std::vector<detail::AD>(mole_fractions.begin(), mole_fractions.end()), record);
-            CppAD::ADFun<double> tape(input, std::vector<detail::AD>{eps});
-            recording.active = false;
-            std::vector<double> point{molar_density};
-            point.insert(point.end(), values.begin(), values.end());
-            const auto jacobian = tape.Jacobian(point);
+        const auto& gradient = contributions.permittivity_gradient;
         for (std::size_t a = 0; a < columns; ++a) {
-            const auto& density = result.density_parameter_derivative[a];
-            result.permittivity_parameter_derivative[a] = finite(key("permittivity_parameter_derivative", a),
-                density ? jacobian[1 + a] + jacobian[0] * *density : NAN,
+            double derivative = NAN;
+            if (const auto& density = result.density_parameter_derivative[a]) {
+                if (gradient.empty()) {
+                    // With no solvent or ion support the electrolyte output is zero, but a
+                    // standalone dielectric correlation can still have parameter derivatives.
+                    std::vector<double> direction(columns);
+                    direction[a] = 1.0;
+                    std::vector<std::vector<double>> composition;
+                    for (double x : mole_fractions) composition.push_back({x, 0.0});
+                    derivative = bulk_relative_permittivity_series({temperature, 0.0}, {molar_density, *density},
+                        composition, direction)[1];
+                } else derivative = gradient[2 + mole_fractions.size() + a] - gradient[1] * volume * volume * *density;
+            }
+            result.permittivity_parameter_derivative[a] = finite(key("permittivity_parameter_derivative", a), derivative,
                 closure == PropertyActionStatus::Available ? PropertyActionStatus::Nonfinite : closure);
         }
     }
-    // EqID: residual_entropy
-    result.residual_entropy = GAS_CONSTANT_J_PER_MOL_K * (-derivatives.value - temperature * phi_t);
-    // EqID: residual_internal_energy
-    result.residual_internal_energy = -GAS_CONSTANT_J_PER_MOL_K * temperature * temperature * phi_t;
-    // EqID: residual_enthalpy
-    result.residual_enthalpy = residual_enthalpy(
-        {result.residual_internal_energy}, {temperature}, {volume}, {phi_v}).front();
-    // EqID: residual_heat_capacity_cv
-    result.residual_isochoric_heat_capacity = GAS_CONSTANT_J_PER_MOL_K * cv_over_r;
-    if (std::isfinite(dpressure_drho) && dpressure_drho > 0.0) {
-        // EqID: residual_heat_capacity_cp
-        const double cp = result.residual_isochoric_heat_capacity
-            - temperature * dpressure_dt * dpressure_dt
-                / dpressure_dv - GAS_CONSTANT_J_PER_MOL_K;
-        result.residual_isobaric_heat_capacity = finite("residual_isobaric_heat_capacity", cp);
-    } else result.unavailable_properties.emplace_back("residual_isobaric_heat_capacity", PropertyActionStatus::PressureSingular);
+    result.residual_entropy = residual_entropy(temperature, derivatives.value, phi_t);
+    result.residual_internal_energy = residual_internal_energy(temperature, phi_t);
+    result.residual_enthalpy = residual_enthalpy(result.residual_internal_energy, temperature, volume, phi_v);
+    result.residual_isochoric_heat_capacity = residual_cv(temperature, phi_t, derivatives.hessian[0]);
+    if (std::isfinite(dpressure_drho) && dpressure_drho > 0.0)
+        result.residual_isobaric_heat_capacity = finite("residual_isobaric_heat_capacity",
+            residual_cp(temperature, result.residual_isochoric_heat_capacity, dpressure_dt, 1.0 / dpressure_dv));
+    else result.unavailable_properties.emplace_back("residual_isobaric_heat_capacity", PropertyActionStatus::PressureSingular);
     if (thermochemistry_.has_value()) {
         const auto ideal = evaluate_ideal_properties(
             *thermochemistry_, temperature, molar_density, mole_fractions
@@ -3434,52 +3420,32 @@ LogFugacityTerms HelmholtzModel::log_fugacity_terms(
     double temperature, double molar_density, const std::vector<double>& mole_fractions
 ) const {
     core::Scope scope("log_fugacity_terms");
-    using detail::AD;
+    using Tape = detail::HelmholtzTape;
     validate_electroneutrality(mole_fractions);
     require_molar_density(molar_density);
     const double volume = 1.0 / molar_density;
-    validate_point(temperature, volume, mole_fractions);
-    require_law_domain(temperature, parameters_);
-    const auto sigma = segment_sigma(temperature, parameters_);
-    const auto diameter = segment_diameter(temperature, parameters_, sigma);
-    const auto sites = solve_site_fractions(temperature, molar_density, mole_fractions, parameters_, sigma, diameter,
-        nullptr, nullptr, nullptr, false, solver_options_, nullptr, nullptr, nullptr, nullptr, &association_plan_);
-    // Declared pathway blocks are not stationary in X: the association term also carries the implicit site chain,
-    // the complete residual gradient less the fixed-site terms. Evaluated before this function records its tape.
     const bool blocks = !parameters_.site_pathway.empty() || !parameters_.site_correction.empty();
-    const auto complete = blocks ? evaluate(temperature, volume, mole_fractions, DerivativeOrder::Gradient).gradient : std::vector<double>{};
-    std::vector<double> point{volume};
-    point.insert(point.end(), mole_fractions.begin(), mole_fractions.end());
-    std::vector<AD> input(point.begin(), point.end());
-    CppAD::Independent(input);
-    detail::RecordingOwner recording;
-    const auto parameters = detail::make_tape_parameters(parameters_, {}, std::vector<AD>{});
-    const AD t(temperature);
-    AD total(0.0);
-    for (std::size_t i = 1; i < input.size(); ++i) total += input[i];
-    const AD density = total / input[0];
-    std::vector<AD> composition;
-    for (std::size_t i = 1; i < input.size(); ++i) composition.push_back(input[i] / total);
-    const auto sigma_ad = segment_sigma(t, parameters);
-    const auto diameter_ad = segment_diameter(t, parameters, sigma_ad);
-    const auto [electrolyte, born] = detail::supported_electrostatics(t, density, composition, mole_fractions, parameters, &sigma_ad);
-    const std::vector<AD> site(sites.begin(), sites.end());
-    const auto delta = parameters_.ideal_gas ? std::vector<AD>{} : association_delta(t, density, composition,
-        parameters, sigma_ad, diameter_ad);
-    const auto a = residual_helmholtz(t, density, composition, parameters, sigma_ad, diameter_ad, site,
-        association_products(density, composition, parameters, site, delta));
-    CppAD::ADFun<double> function(input, std::vector<AD>{total * a.hard_chain, total * a.dispersion,
-        total * a.association, total * electrolyte.screening, total * born, total * a.dipolar, total * a.cation_mixing});
-    recording.active = false;
-    auto jacobian = function.Jacobian(point);
-    const std::size_t width = point.size();
-    for (std::size_t j = 0; blocks && j < width; ++j) {
-        double fixed = 0.0;
-        for (std::size_t k = 0; k < 7; ++k) fixed += jacobian[k * width + j];
-        jacobian[2 * width + j] += complete[1 + j] - fixed;
+    std::lock_guard lock(mutex_);
+    const auto center = evaluate_locked(temperature, volume, mole_fractions,
+        blocks ? DerivativeOrder::Gradient : DerivativeOrder::Value);
+    const auto values = tape_->contribution_values();
+    const double total = std::accumulate(mole_fractions.begin(), mole_fractions.end(), 0.0);
+    std::array<std::vector<double>, Tape::Permittivity> gradients;
+    for (std::size_t k = 0; k < gradients.size(); ++k) {
+        auto& gradient = gradients[k];
+        gradient = tape_->contribution_gradient(static_cast<Tape::Contribution>(k), evaluation_->weights);
+        for (double& component : gradient) component *= total;
+        for (std::size_t i = 0; i < mole_fractions.size(); ++i) gradient[2 + i] += values[k];
     }
-    double phi_v = 0.0;
-    for (std::size_t k = 0; k < 7; ++k) phi_v += jacobian[k * width];
+    counters_.reverse += gradients.size();
+    // Put the implicit site derivative of nonstationary pathway blocks in association.
+    const auto complete = [&](std::size_t column) {
+        if (blocks) return center.gradient[column];
+        double fixed = 0.0;
+        for (const auto& term : gradients) fixed += term[column];
+        return fixed;
+    };
+    const double phi_v = complete(1);
     const double z = 1.0 - volume * phi_v;
     require(std::isfinite(z) && z > 0.0, "compressibility factor");
     LogFugacityTerms result;
@@ -3493,10 +3459,16 @@ LogFugacityTerms HelmholtzModel::log_fugacity_terms(
         if (!ionic_insertion_value(parameters_, mole_fractions, i, charged)) inactive[i] = 0.0;
     std::vector<std::optional<double>>* const fields[] = {&result.hard_chain, &result.dispersion,
         &result.association, &screening, &result.born, &result.dipolar, &result.cation_mixing};
-    for (std::size_t k = 0; k < 7; ++k) {
-        fields[k]->resize(mole_fractions.size());
-        for (std::size_t i = 0; i < mole_fractions.size(); ++i)
-            if (!ionic_insertion_value(parameters_, mole_fractions, i, charged)) (*fields[k])[i] = jacobian[k * width + 1 + i];
+    for (auto* field : fields) field->resize(mole_fractions.size());
+    for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
+        if (ionic_insertion_value(parameters_, mole_fractions, i, charged)) continue;
+        double fixed = 0.0;
+        for (std::size_t k = 0; k < gradients.size(); ++k) {
+            const double value = gradients[k][2 + i];
+            (*fields[k])[i] = value;
+            fixed += value;
+        }
+        if (blocks) *result.association[i] += center.gradient[2 + i] - fixed;
     }
     return result;
 }
@@ -3530,7 +3502,7 @@ State HelmholtzModel::state_at_pressure_cached(
     State result = state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters);
     if (result.log_fugacity_coefficient) {
         // Fixed-pressure fugacity uses the prescribed P; EOS pressure retains the root residual.
-        const double log_z = std::log(pressure / (GAS_CONSTANT_J_PER_MOL_K * temperature * root.molar_density));
+        const double log_z = log_pressure_compressibility(pressure, temperature, root.molar_density);
         for (std::size_t i = 0; i < mole_fractions.size(); ++i) if (result.residual_chemical_potential_over_rt[i])
             (*result.log_fugacity_coefficient)[i] = *result.residual_chemical_potential_over_rt[i] - log_z;
     }
