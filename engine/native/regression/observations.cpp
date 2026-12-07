@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 
 namespace epcsaft::regression {
 
@@ -84,13 +85,6 @@ double mean_molar_mass(const Parameters& parameters, const double* composition, 
     return result;
 }
 
-double component_amount(const equilibrium::EquilibriumResult& state, std::size_t phase,
-                        const std::vector<std::size_t>& species) {
-    double value = 0.0;
-    for (const auto i : species) value += state.amounts[phase] * state.mole_fractions[phase * (state.mole_fractions.size() / state.phase_count) + i];
-    return value;
-}
-
 void finish(Prediction& prediction, const Observation& observation, double value) {
     if (!std::isfinite(value)) {
         prediction.status = ObservationStatus::Nonfinite;
@@ -103,29 +97,52 @@ void finish(Prediction& prediction, const Observation& observation, double value
     if (prediction.status == ObservationStatus::Nonfinite) prediction.message = "the residual is not finite";
 }
 
-bool same_feed(const Observation& a, const Observation& b) {
+bool same_pressure_point(const Observation& a, const Observation& b) {
     return core::bitwise_equal(std::array{a.temperature, a.pressure}, std::array{b.temperature, b.pressure})
-        && core::bitwise_equal(a.composition, b.composition) && a.branch == b.branch && a.mass_basis == b.mass_basis;
+        && core::bitwise_equal(a.composition, b.composition) && a.branch == b.branch;
 }
+enum class Endpoint { Initial, Final, Feed };
+
+const char* endpoint_name(Endpoint endpoint) {
+    constexpr const char* names[] = {"initial", "final", "feed"};
+    return names[static_cast<std::size_t>(endpoint)];
+}
+
+void select_heat_endpoint(Observation& row, Endpoint endpoint, const equilibrium::EquilibriumProblem* final_request = nullptr) {
+    row.kind = endpoint == Endpoint::Feed ? ObservationKind::FeedEnthalpy : ObservationKind::SystemEnthalpy;
+    if (endpoint == Endpoint::Final) row.problem = final_request ? *final_request : row.final_problem;
+    row.form = ResidualForm::Difference;
+    row.scale = 1.0;
+    row.observed = 0.0;
+}
+
+bool same_heat_endpoint(const Observation& a, const Observation& b, bool feed) {
+    return feed ? same_pressure_point(a, b) && a.mass_basis == b.mass_basis : same_state(a, b);
+}
+
+template <typename Result>
+bool heat_refused(Result& endpoint, Endpoint kind, std::optional<core::Convergence>& first) {
+    core::retain_first(endpoint.first_numerical_failure, first, true);
+    core::retain_first(first, endpoint.first_numerical_failure);
+    if (endpoint.status == ObservationStatus::Available) return false;
+    std::string prefix = std::string(endpoint_name(kind)) + ":";
+    if constexpr (std::is_same_v<Result, Prediction>) {
+        if (!endpoint.refused_operation && endpoint.status == ObservationStatus::ThermochemistryUnavailable)
+            endpoint.refused_operation = Operation::thermochemistry;
+        prefix += std::string(observation_status_name(endpoint.status)) + ": ";
+    }
+    endpoint.message = prefix + endpoint.message;
+    return true;
+}
+
 }  // namespace
 
 const char* observation_status_name(ObservationStatus status) noexcept {
-    switch (status) {
-    case ObservationStatus::NotEvaluated: return "not_evaluated";
-    case ObservationStatus::ReferenceUnavailable: return "reference_unavailable";
-    case ObservationStatus::Available: return "available";
-    case ObservationStatus::ThermochemistryUnavailable: return "thermochemistry_unavailable";
-    case ObservationStatus::DensityUnavailable: return "density_unavailable";
-    case ObservationStatus::CentralSolveUnavailable: return "central_solve_unavailable";
-    case ObservationStatus::TopologyEvent: return "topology_event";
-    case ObservationStatus::MissingMolarMass: return "missing_molar_mass";
-    case ObservationStatus::NonpositiveLogArgument: return "nonpositive_log_argument";
-    case ObservationStatus::ActionUnavailable: return "action_unavailable";
-    case ObservationStatus::Nonfinite: return "nonfinite";
-    case ObservationStatus::InadmissibleTrial: return "inadmissible_trial";
-    case ObservationStatus::HeldSpecies: return "held_species";
-    }
-    return "unknown";
+    constexpr const char* names[] = {"not_evaluated", "available", "reference_unavailable", "density_unavailable",
+        "central_solve_unavailable", "topology_event", "missing_molar_mass", "thermochemistry_unavailable",
+        "nonpositive_log_argument", "action_unavailable", "nonfinite", "inadmissible_trial", "held_species"};
+    const auto index = static_cast<std::size_t>(status);
+    return index < std::size(names) ? names[index] : "unknown";
 }
 
 std::optional<double> residual(const Observation& observation, double value, ObservationStatus& status) {
@@ -162,10 +179,12 @@ Observation pressure_reference_row(const Observation& observation) {
     return reference;
 }
 
+static bool formula_activity(ObservationKind kind) {
+    return kind == ObservationKind::MeanIonicActivityCoefficient || kind == ObservationKind::OsmoticCoefficient;
+}
+
 static bool same_electrolyte_inputs(const Observation& left, const Observation& right) {
-    return core::bitwise_equal(std::array{left.temperature, left.pressure, left.molality},
-                                   std::array{right.temperature, right.pressure, right.molality})
-            && left.branch == right.branch && core::bitwise_equal(left.composition, right.composition)
+    return same_pressure_point(left, right) && core::bitwise_equal(left.molality, right.molality)
             && left.ion_indices == right.ion_indices && left.stoichiometry == right.stoichiometry
             && core::bitwise_equal(left.reference_composition, right.reference_composition)
             && left.finite_solute_molalities.has_value() == right.finite_solute_molalities.has_value()
@@ -177,11 +196,8 @@ bool same_state(const Observation& left, const Observation& right) {
     if (left.countercurrent || right.countercurrent) return false;
     if (left.kind == ObservationKind::Stability || right.kind == ObservationKind::Stability) return false;
     if (electrolyte_observation(left.kind) || electrolyte_observation(right.kind)) {
-        const auto activity = [](ObservationKind kind) {
-            return kind == ObservationKind::MeanIonicActivityCoefficient || kind == ObservationKind::OsmoticCoefficient;
-        };
         return electrolyte_observation(left.kind) && electrolyte_observation(right.kind)
-            && (left.kind == right.kind || (activity(left.kind) && activity(right.kind) && left.molality > 0.0))
+            && (left.kind == right.kind || (formula_activity(left.kind) && formula_activity(right.kind) && left.molality > 0.0))
             && same_electrolyte_inputs(left, right);
     }
     // Pressure closures stay singletons; equilibrium projection and residual metadata do not select physics.
@@ -222,7 +238,7 @@ struct ElectrolyteKey final {
         if (!operands) return true;
         const auto& row = request.row;
         if (request.input_actions)
-            return (row.kind == ObservationKind::MeanIonicActivityCoefficient || row.kind == ObservationKind::OsmoticCoefficient)
+            return formula_activity(row.kind)
                 && row.molality > 0.0 && operands->reference && operands->activity;
         switch (row.kind) {
         case ObservationKind::BulkRelativePermittivity:
@@ -245,6 +261,7 @@ struct ElectrolyteKey final {
         return Entry::publish({model.identity(), row}, std::move(value));
     }
     static auto resolve(const Entry& entry, const Request& request) { return entry.resolve(request); }
+
 };
 
 }  // namespace
@@ -424,13 +441,12 @@ static void validate_compiled(const Observation& observation, const HelmholtzMod
         validate(fixed, model, &initial);
         return;
     }
-    const auto owned = prepared ? std::optional<equilibrium::CompiledSystem>()
-                                : equilibrium::compile_problem(model, observation.problem);
-    const auto& compiled = prepared ? *prepared : *owned;
+    std::optional<equilibrium::CompiledSystem> owned;
+    const auto& compiled = prepared ? *prepared : owned.emplace(equilibrium::compile_problem(model, observation.problem));
     if (observation.kind == ObservationKind::AdditionEnthalpy) {
         require(std::isfinite(observation.feed_amount) && observation.feed_amount > 0.0, "feed amount");
-        const auto owned_final = final_prepared ? std::optional<equilibrium::CompiledSystem>() : equilibrium::compile_problem(model, observation.final_problem);
-        const auto& final = final_prepared ? *final_prepared : *owned_final;
+        std::optional<equilibrium::CompiledSystem> owned_final;
+        const auto& final = final_prepared ? *final_prepared : owned_final.emplace(equilibrium::compile_problem(model, observation.final_problem));
         require(compiled.problem.reactions.size() == final.problem.reactions.size(), "endpoint reaction count");
         for (std::size_t r = 0; r < compiled.problem.reactions.size(); ++r)
             require(same_reaction(compiled.problem.reactions[r], final.problem.reactions[r]), "endpoint reaction declaration");
@@ -511,6 +527,12 @@ static double stage_amount(const equilibrium::EquilibriumResult& stage, std::siz
     return stage.amounts[phase] * stage.mole_fractions[phase * components + species];
 }
 
+template <typename Visit>
+static void countercurrent_links(const Countercurrent& stages, std::size_t stage, Visit visit) {
+    if (stage > 0) visit(stage - 1, 0, stages.aqueous_transfer);
+    if (stage + 1 < stages.stages.size()) visit(stage + 1, 1, stages.organic_transfer);
+}
+
 static Prediction predict_countercurrent(const HelmholtzModel& model, const Observation& row, const Prediction* prior,
     std::chrono::steady_clock::time_point deadline) {
     const auto& linked = *row.countercurrent;
@@ -565,14 +587,12 @@ static Prediction predict_countercurrent(const HelmholtzModel& model, const Obse
             if (!solve_stage(i, linked.stages[i].feed.values)) return result;
     const auto linked_feed = [&](std::size_t i) {
         auto feed = linked.fixed_feeds[i];
-        const auto transfer = [&](std::size_t from, std::size_t phase, const auto& map) {
+        countercurrent_links(linked, i, [&](std::size_t from, std::size_t phase, const auto& map) {
             for (auto j : linked.stages[from].phases[phase].support) {
                 const double amount = stage_amount(*center->solved[from], phase, j, components);
                 for (std::size_t k = 0; k < components; ++k) feed[k] += map[j][k] * amount;
             }
-        };
-        if (i > 0) transfer(i - 1, 0, linked.aqueous_transfer);
-        if (i + 1 < count) transfer(i + 1, 1, linked.organic_transfer);
+        });
         return feed;
     };
     core::Convergence closure;
@@ -689,8 +709,7 @@ static bool admits_solved_prediction(const HelmholtzModel& model, const Observat
     return equilibrium::same_solved_problem(*result.solved_request, effective);
 }
 
-static std::optional<double> row_density(const HelmholtzModel& model, const Observation& row, const Prediction& prediction) {
-    const auto& state = prediction.state;
+static std::optional<double> row_density(const HelmholtzModel& model, const Observation& row, const std::optional<State>& state) {
     if (state && state->closed_at(model.identity(), row.temperature, row.pressure, row.composition)
         && state->requested_density_branch == row.branch) return state->molar_density;
     return {};
@@ -793,17 +812,15 @@ Prediction ObservationPredictor::run(
                 result.reference = reference(observation.composition, previous && previous->reference ? &*previous->reference : nullptr);
                 if (observation.kind == ObservationKind::TransferGibbsEnergy) result.second_reference = reference(observation.reference_composition,
                     previous && previous->second_reference ? &*previous->second_reference : nullptr);
-                if (observation.kind == ObservationKind::MeanIonicActivityCoefficient || observation.kind == ObservationKind::OsmoticCoefficient) {
-                    if (observation.molality > 0.0) {
-                        const auto x = formula_composition(observation.composition, model.parameters(), observation.ion_indices, observation.stoichiometry, observation.molality, observation.finite_solute_molalities);
-                        const auto old_x = previous_model ? formula_composition(observation.composition, previous_model->parameters(),
-                            observation.ion_indices, observation.stoichiometry, observation.molality, observation.finite_solute_molalities) : x;
-                        const State* old = previous && previous->activity ? &previous->activity->state : nullptr;
-                        const auto anchor = prior(old, x, old_x, DensityBranch::Liquid);
-                        result.activity = electrolyte_activity(model, observation.temperature, observation.pressure,
-                            observation.composition, observation.ion_indices, observation.stoichiometry, observation.molality, *result.reference, anchor, observation.finite_solute_molalities);
-                        accepted(result.activity->state, old, anchor);
-                    }
+                if (formula_activity(observation.kind) && observation.molality > 0.0) {
+                    const auto x = formula_composition(observation.composition, model.parameters(), observation.ion_indices, observation.stoichiometry, observation.molality, observation.finite_solute_molalities);
+                    const auto old_x = previous_model ? formula_composition(observation.composition, previous_model->parameters(),
+                        observation.ion_indices, observation.stoichiometry, observation.molality, observation.finite_solute_molalities) : x;
+                    const State* old = previous && previous->activity ? &previous->activity->state : nullptr;
+                    const auto anchor = prior(old, x, old_x, DensityBranch::Liquid);
+                    result.activity = electrolyte_activity(model, observation.temperature, observation.pressure,
+                        observation.composition, observation.ion_indices, observation.stoichiometry, observation.molality, *result.reference, anchor, observation.finite_solute_molalities);
+                    accepted(result.activity->state, old, anchor);
                 }
             }
             result.electrolyte_center = std::make_shared<const Prediction::ElectrolyteCenter>(model, observation,
@@ -873,8 +890,7 @@ Prediction ObservationPredictor::run(
     }
     if (observation.kind == ObservationKind::AdditionEnthalpy) {
         auto item = observation;
-        item.kind = ObservationKind::SystemEnthalpy;
-        item.form = ResidualForm::Difference; item.scale = 1.0; item.observed = 0.0;
+        select_heat_endpoint(item, Endpoint::Initial);
         std::optional<equilibrium::CompiledSystem> final_prepared;
         if (!admission.empty()) {
             if (!prepared) prepared = equilibrium::compile_problem(model, observation.problem);
@@ -885,7 +901,7 @@ Prediction ObservationPredictor::run(
             const bool share = references && !capped_seed && (feed || !start || references->previous_initial);
             const auto seed = !feed && start && share ? references->previous_initial : nullptr;
             if (share) for (const auto& e : references->heat)
-                if (e.feed == feed && e.start == seed && (feed ? same_feed(e.row, item) : same_state(e.row, item))
+                if (e.feed == feed && e.start == seed && same_heat_endpoint(e.row, item, feed)
                     && e.center.status == ObservationStatus::Available && e.center.value.has_value()) {
                     identity = e.identity;
                     return e.center;
@@ -901,17 +917,8 @@ Prediction ObservationPredictor::run(
         std::shared_ptr<const char> initial_identity;
         auto initial = endpoint(false, initial_identity);
         initial.initial_heat_endpoint = std::move(initial_identity);
-        const auto failed = [&](Prediction& p, const char* source) {
-            core::retain_first(p.first_numerical_failure, initial.first_numerical_failure, true);
-            core::retain_first(initial.first_numerical_failure, p.first_numerical_failure);
-            if (p.status == ObservationStatus::Available) return false;
-            if (!p.refused_operation && p.status == ObservationStatus::ThermochemistryUnavailable)
-                p.refused_operation = Operation::thermochemistry;
-            p.message = std::string(source) + ":" + observation_status_name(p.status) + ": " + p.message;
-            return true;
-        };
-        if (failed(initial, "initial")) return initial;
-        item.problem = observation.final_problem;
+        if (heat_refused(initial, Endpoint::Initial, initial.first_numerical_failure)) return initial;
+        select_heat_endpoint(item, Endpoint::Final);
         auto compiled = final_prepared ? std::move(*final_prepared) : equilibrium::compile_problem(model, item.problem);
         const auto& a = initial.compiled->problem.phases;
         const auto& b = compiled.problem.phases;
@@ -930,10 +937,10 @@ Prediction ObservationPredictor::run(
             final = predict(model, item, seed, std::move(compiled),
                 nullptr, nullptr, nullptr, false, deadline, {}, false, nullptr, limits);
         }
-        if (failed(final, "final")) return final;
-        item.kind = ObservationKind::FeedEnthalpy;
+        if (heat_refused(final, Endpoint::Final, initial.first_numerical_failure)) return final;
+        select_heat_endpoint(item, Endpoint::Feed);
         auto feed = endpoint(true, initial.feed_heat_endpoint);
-        if (failed(feed, "feed")) return feed;
+        if (heat_refused(feed, Endpoint::Feed, initial.first_numerical_failure)) return feed;
         initial.enthalpy_difference = *final.value - *initial.value;
         finish(initial, observation, *initial.enthalpy_difference / observation.feed_amount - *feed.value);
         initial.unit = "J/mol";
@@ -946,7 +953,6 @@ Prediction ObservationPredictor::run(
     result.solver_options = observation.problem.solver_options.resolved(model.solver_options());
     result.compiled = std::move(prepared);
     const auto& parameters = model.parameters();
-    bool missing_mass = false;
     if (pressure_closed(observation.kind)) {
         result.unit = observation.kind == ObservationKind::FeedEnthalpy ? "J/mol"
             : observation.kind == ObservationKind::IsobaricHeatCapacity ? "J/(mol K)"
@@ -984,15 +990,14 @@ Prediction ObservationPredictor::run(
                 : thermal_status == ThermochemistryStatus::OutsideInterval ? "outside_interval" : "nonfinite";
             return result;
         }
-        double value = observation.kind == ObservationKind::Density ? state.molar_density : *caloric;
-        if (observation.mass_basis)
-            value *= mean_molar_mass(parameters, observation.composition.data(), missing_mass);
+        bool missing_mass = false;
+        const double mass = observation.mass_basis ? mean_molar_mass(parameters, observation.composition.data(), missing_mass) : 1.0;
         if (missing_mass) {
             result.status = ObservationStatus::MissingMolarMass;
-            return result;
+        } else {
+            finish(result, observation, caloric && observation.kind != ObservationKind::Density ? *caloric : state.molar_density * mass);
+            result.state = std::move(state);
         }
-        finish(result, observation, value);
-        result.state = std::move(state);
         return result;
     }
     if (observation.kind == ObservationKind::LogEquilibriumConstant) {
@@ -1057,22 +1062,16 @@ Prediction ObservationPredictor::run(
     result.convergence = solved.convergence;
     core::retain_first(result.first_numerical_failure, solved.first_numerical_failure);
     if (!solved.success) core::retain_first(result.first_numerical_failure, solved.convergence);
-    if (!solved.success || !solved.has_state() || solved.topology_event != equilibrium::TopologyEvent::None) {
+    result.requested_tolerance_met = solved.requested_tolerance_met;
+    result.message = solved.solver_status + ": " + solved.message;
+    const bool topology_event = solved.topology_event != equilibrium::TopologyEvent::None;
+    if (topology_event || !solved.success || !solved.has_state()) {
         result.refused_operation = recovery_refusal ? Operation::source_recovery : operation;
         result.refusal_convergence = recovery_refusal.value_or(equilibrium::solve_refusal(solved));
         if (limits) limits->retain_denial(*result.refusal_convergence);
-    }
-    result.requested_tolerance_met = solved.requested_tolerance_met;
-    result.message = solved.solver_status + ": " + solved.message;
-    // The driver sets the topology fields before its acceptance gate, so a vanished or
-    // coalesced phase names the cause whatever `success` says.
-    if (solved.topology_event != equilibrium::TopologyEvent::None) {
-        result.status = ObservationStatus::TopologyEvent;
-        return result;
-    }
-    if (!solved.success || !solved.has_state()) {
-        result.status = ObservationStatus::CentralSolveUnavailable;
-        if (recover_bubble && observation.kind == ObservationKind::EquilibriumPressure) result.solved = std::move(solved);
+        result.status = topology_event ? ObservationStatus::TopologyEvent : ObservationStatus::CentralSolveUnavailable;
+        if (!topology_event && recover_bubble && observation.kind == ObservationKind::EquilibriumPressure)
+            result.solved = std::move(solved);
         return result;
     }
     // A declared free solid absent at the solved state is a phase-set change, never a fit value.
@@ -1167,11 +1166,135 @@ static double activity_log_scale(const Observation& observation) {
     return observation.negative_log10 ? -1.0 / std::log(10.0) : 1.0;
 }
 
+enum class ProjectionRule { Sum, Product, Ratio, Fraction };
+
+struct ProjectionOperand {
+    SolvedStateObservable observable;
+    double center;
+    double weight = 1.0;
+    std::size_t slot = 0;
+};
+
+struct SolvedProjection {
+    const char* unit = "1";
+    ProjectionRule rule = ProjectionRule::Sum;
+    std::vector<ProjectionOperand> operands;
+    std::size_t split = 0;  // first term of the second sum, or numerator index for a phase fraction
+    bool missing_mass = false;
+
+    template <typename Column>
+    std::array<double, 2> sums(Column column) const {
+        std::array<double, 2> result{};
+        for (std::size_t i = 0; i < operands.size(); ++i) {
+            const auto group = (rule == ProjectionRule::Product || rule == ProjectionRule::Ratio) && i >= split;
+            const double term = column(i) * operands[i].weight;
+            result[group] += term;
+            if (rule == ProjectionRule::Fraction && i == split) result[1] = term;
+        }
+        if (rule == ProjectionRule::Fraction) std::swap(result[0], result[1]);
+        return result;
+    }
+
+    std::array<double, 2> centers() const {
+        return sums([&](std::size_t i) { return operands[i].center; });
+    }
+
+    double value() const {
+        const auto [a, b] = centers();
+        if (rule == ProjectionRule::Product) return a * b;
+        if (rule == ProjectionRule::Ratio || rule == ProjectionRule::Fraction) return a / b;
+        return a;
+    }
+
+    double action(const std::array<double, 2>& center, const std::vector<double>& column) const {
+        const auto [da, db] = sums([&](std::size_t i) { return column[i]; });
+        const auto [a, b] = center;
+        if (rule == ProjectionRule::Product) return da * b + a * db;
+        if (rule == ProjectionRule::Ratio || rule == ProjectionRule::Fraction) return (da * b - a * db) / (b * b);
+        return da;
+    }
+};
+
+static SolvedProjection solved_projection(const Observation& row, const equilibrium::EquilibriumResult& solved,
+    const Parameters& parameters) {
+    SolvedProjection projection;
+    const auto phase = row.phase;
+    const auto components = parameters.component_count();
+    const auto fraction = [&](std::size_t p, std::size_t i) { return solved.mole_fractions[p * components + i]; };
+    const auto add = [&](Kind kind, std::size_t p, double value, std::size_t i = 0, double weight = 1.0) {
+        projection.operands.push_back({observable(kind, p, i), value, weight});
+    };
+    switch (row.kind) {
+    case ObservationKind::EquilibriumPressure:
+        projection.unit = "Pa";
+        add(Kind::Pressure, 0, *solved.pressure);
+        break;
+    case ObservationKind::EquilibriumTemperature:
+        projection.unit = "K";
+        add(Kind::Temperature, 0, *solved.temperature);
+        break;
+    case ObservationKind::PhaseMoleFraction:
+    case ObservationKind::PhaseConcentration:
+    case ObservationKind::PartialPressure:
+        for (const auto i : row.species) add(Kind::PhaseMoleFraction, phase, fraction(phase, i), i);
+        if (row.kind != ObservationKind::PhaseMoleFraction) {
+            const bool pressure = row.kind == ObservationKind::PartialPressure;
+            projection.unit = pressure ? "Pa" : "mol/m^3";
+            projection.rule = ProjectionRule::Product;
+            projection.split = projection.operands.size();
+            if (pressure) add(Kind::Pressure, 0, *solved.pressure);
+            else add(Kind::PhaseMolarDensity, phase, solved.molar_densities[phase]);
+        }
+        break;
+    case ObservationKind::PhaseDensity:
+        projection.unit = row.mass_basis ? "kg/m^3" : "mol/m^3";
+        add(Kind::PhaseMolarDensity, phase, solved.molar_densities[phase]);
+        if (row.mass_basis) {
+            projection.rule = ProjectionRule::Product;
+            projection.split = 1;
+            for (std::size_t i = 0; i < components; ++i) {
+                const double x = fraction(phase, i);
+                const double mass = parameters.molar_mass_kg_per_mol[i];
+                if (x > 0.0 && !(mass > 0.0)) projection.missing_mass = true;
+                add(Kind::PhaseMoleFraction, phase, x, i, mass);
+            }
+        }
+        break;
+    case ObservationKind::PhaseAmountRatio: {
+        projection.rule = ProjectionRule::Ratio;
+        const auto amounts = [&](std::size_t p, const auto& species) {
+            for (const auto i : species)
+                add(Kind::PhaseComponentAmount, p, solved.amounts[p] * fraction(p, i), i);
+        };
+        amounts(phase, row.species);
+        projection.split = projection.operands.size();
+        amounts(row.denominator_phase, row.denominator_species);
+        break;
+    }
+    case ObservationKind::PhaseFraction:
+        projection.rule = ProjectionRule::Fraction;
+        projection.split = phase;
+        for (std::size_t p = 0; p < solved.phase_count; ++p) add(Kind::PhaseAmount, p, solved.amounts[p]);
+        break;
+    case ObservationKind::SystemEnthalpy: add(Kind::SystemEnthalpy, 0, 0.0); break;
+    case ObservationKind::EquilibriumIsobaricHeatCapacity: add(Kind::EquilibriumIsobaricHeatCapacity, 0, 0.0); break;
+    case ObservationKind::PhaseSoluteActivity:
+    case ObservationKind::PhaseSolventActivity:
+        add(Kind::PhaseLogActivity, phase, 0.0, row.species[0]);
+        break;
+    case ObservationKind::PhaseBulkRelativePermittivity: add(Kind::PhaseBulkRelativePermittivity, phase, 0.0); break;
+    case ObservationKind::AssociationSiteFraction:
+        projection.operands.push_back({{Kind::AssociationSiteFraction, phase, 0, {}, row.site}, 0.0});
+        break;
+    default: break;
+    }
+    return projection;
+}
+
 static void project_solved(const HelmholtzModel& model, const Observation& observation, Prediction& result,
     const equilibrium::EquilibriumResult& solved, const equilibrium::CompiledSystem& compiled) {
     const auto& parameters = model.parameters();
     const auto components = parameters.component_count();
-    bool missing_mass = false;
     const auto phase = observation.phase;
     const double* fractions = solved.mole_fractions.data() + phase * components;
     const auto held = [&](std::size_t p, const std::vector<std::size_t>& species) {
@@ -1183,17 +1306,22 @@ static void project_solved(const HelmholtzModel& model, const Observation& obser
         for (const auto i : species) result.message += " " + std::to_string(i);
         return true;
     };
+    const auto projection = solved_projection(observation, solved, parameters);
+    const auto central_action = [&](bool caloric) {
+        equilibrium::SolvedStateActionDirection zero;
+        zero.feed_amounts_mol.resize(components);
+        zero.active_parameters.resize(model.active_parameters().size());
+        const auto& property = projection.operands.front().observable;
+        return caloric && model.solver_options().nested_solve
+            ? equilibrium::solved_state_first_actions(compiled, solved, {property}, {zero},
+                &result.caloric_center).front().results.front()
+            : equilibrium::solved_state_actions(compiled, solved, {{property}, {zero}}).results.front();
+    };
     double value = 0.0;
     switch (observation.kind) {
     case ObservationKind::EquilibriumIsobaricHeatCapacity:
     case ObservationKind::SystemEnthalpy: {
-        equilibrium::SolvedStateActionDirection zero{0.0, 0.0, std::vector<double>(components), std::vector<double>(model.active_parameters().size())};
-        const auto kind = observation.kind == ObservationKind::SystemEnthalpy
-            ? Kind::SystemEnthalpy : Kind::EquilibriumIsobaricHeatCapacity;
-        const auto entry = model.solver_options().nested_solve
-            ? equilibrium::solved_state_first_actions(compiled, solved, {observable(kind, 0)}, {zero},
-                &result.caloric_center).front().results.front()
-            : equilibrium::solved_state_actions(compiled, solved, {{observable(kind, 0)}, {zero}}).results.front();
+        const auto entry = central_action(true);
         if (!entry.value) {
             result.status = entry.status == equilibrium::SolvedStateActionStatus::MissingThermochemistry
                 || entry.status == equilibrium::SolvedStateActionStatus::OutsideInterval
@@ -1209,26 +1337,6 @@ static void project_solved(const HelmholtzModel& model, const Observation& obser
         result.unit = entry.unit;
         break;
     }
-    case ObservationKind::EquilibriumPressure:
-        result.unit = "Pa";
-        value = *solved.pressure;
-        break;
-    case ObservationKind::EquilibriumTemperature:
-        result.unit = "K";
-        value = *solved.temperature;
-        break;
-    case ObservationKind::PhaseMoleFraction:
-    case ObservationKind::PhaseConcentration:
-    case ObservationKind::PartialPressure:
-        if (held(phase, observation.species)) return;
-        for (const auto species : observation.species) value += fractions[species];
-        result.unit = observation.kind == ObservationKind::PartialPressure ? "Pa" : "1";
-        if (observation.kind == ObservationKind::PartialPressure) value *= *solved.pressure;
-        if (observation.kind == ObservationKind::PhaseConcentration) {
-            result.unit = "mol/m^3";
-            value *= solved.molar_densities[phase];
-        }
-        break;
     case ObservationKind::PhaseSolventActivity:
     case ObservationKind::PhaseSoluteActivity: {
         if (held(phase, observation.species)) return;
@@ -1236,9 +1344,7 @@ static void project_solved(const HelmholtzModel& model, const Observation& obser
         const auto solvent = observation.solvent.value_or(species);
         if (!project_solvent_reference(model, solved, solvent, result)) return;
         const auto& reference = *result.reference;
-        equilibrium::SolvedStateActionDirection zero{0.0, 0.0, std::vector<double>(components), std::vector<double>(model.active_parameters().size())};
-        const auto entry = equilibrium::solved_state_actions(compiled, solved,
-            {{observable(Kind::PhaseLogActivity, phase, species)}, {zero}}).results.front();
+        const auto entry = central_action(false);
         if (entry.property_diagnostics) core::retain_first(result.first_numerical_failure, entry.property_diagnostics->first_numerical_failure);
         if (!entry.value) {
             result.status = ObservationStatus::ActionUnavailable;
@@ -1300,19 +1406,8 @@ static void project_solved(const HelmholtzModel& model, const Observation& obser
             value += coefficient * std::log(*operand.value);
         }
         break;
-    case ObservationKind::PhaseAmountRatio:
-        if (held(phase, observation.species) || held(observation.denominator_phase, observation.denominator_species)) return;
-        result.unit = "1";
-        value = component_amount(solved, phase, observation.species)
-              / component_amount(solved, observation.denominator_phase, observation.denominator_species);
-        break;
-    case ObservationKind::PhaseFraction: {
-        result.unit = "1";
-        value = solved.amounts[phase] / std::accumulate(solved.amounts.begin(), solved.amounts.end(), 0.0);
-        break;
-    }
     case ObservationKind::AssociationSiteFraction: {
-        result.unit = "1";
+        result.unit = projection.unit;
         try {
             const auto evaluated = equilibrium::phase_site_values(model, solved, phase);
             core::retain_first(result.first_numerical_failure, evaluated.first_numerical_failure);
@@ -1330,24 +1425,20 @@ static void project_solved(const HelmholtzModel& model, const Observation& obser
         result.unit = "1";
         break;
     }
-    case ObservationKind::PhaseDensity:
-        result.unit = observation.mass_basis ? "kg/m^3" : "mol/m^3";
-        value = solved.molar_densities[phase];
-        if (observation.mass_basis) value *= mean_molar_mass(parameters, fractions, missing_mass);
-        break;
-    case ObservationKind::SaturationCappedAdditionEnthalpy:
-    case ObservationKind::AdditionEnthalpy:
-    case ObservationKind::FeedEnthalpy:
-    case ObservationKind::IsobaricHeatCapacity:
-    case ObservationKind::LogEquilibriumConstant:
-    case ObservationKind::Density:
+    case ObservationKind::PhaseMoleFraction:
+    case ObservationKind::PhaseConcentration:
+    case ObservationKind::PartialPressure:
+    case ObservationKind::PhaseAmountRatio:
+        if (held(phase, observation.species) || (observation.kind == ObservationKind::PhaseAmountRatio
+            && held(observation.denominator_phase, observation.denominator_species))) return;
+        [[fallthrough]];
+    default:
+        result.unit = projection.unit;
+        value = projection.value();
         break;
     }
-    if (missing_mass) {
-        result.status = ObservationStatus::MissingMolarMass;
-        return;
-    }
-    finish(result, observation, value);
+    if (projection.missing_mass) result.status = ObservationStatus::MissingMolarMass;
+    else finish(result, observation, value);
 }
 
 void project_prediction(const HelmholtzModel& model, const Observation& observation, Prediction& result) {
@@ -1381,6 +1472,93 @@ void project_prediction(const HelmholtzModel& model, const Observation& observat
         finish(result, observation, *result.stability->value); return;
     }
     project_solved(model, observation, result, *result.solved, *result.compiled);
+}
+
+// Independent columns share the density closure and pressure-center coefficients.
+static PredictionGradient pressure_gradient(
+    const HelmholtzModel& model, const Observation& row, const Prediction& prediction,
+    const std::vector<ObservationInputDirection>& inputs = {}, std::size_t reaction_columns = 0
+) {
+    if (prediction.status != ObservationStatus::Available)
+        return {{}, prediction.status, prediction.message, {}, prediction.first_numerical_failure};
+    const auto& parameters = model.parameters();
+    const auto& active = model.active_parameters();
+    const bool density = row.kind == ObservationKind::Density;
+    const auto center = row_density(model, row, prediction.state);
+    const auto anchor = row.branch != DensityBranch::Unspecified && center
+        && properties::regular_density(*center, prediction.state->pressure_density_derivative,
+            prediction.state->density_convergence) ? center : std::nullopt;
+    bool missing_mass = false;
+    const double mass = row.mass_basis ? mean_molar_mass(parameters, row.composition.data(), missing_mass) : 1.0;
+    PredictionGradient gradient;
+    std::vector<PressureActionDirection> directions;
+    directions.reserve(std::max(active.size(), inputs.size()));
+    for (const bool measured : {false, true}) {
+        directions.clear();
+        if (measured) {
+            gradient.value.resize(active.size() + reaction_columns, 0.0);
+            for (const auto& input : inputs)
+                directions.push_back({input.state.temperature_k, input.state.pressure_pa, input.state.feed_amounts_mol, {}});
+        } else {
+            for (const auto& parameter : active)
+                directions.push_back({0.0, 0.0, std::vector<double>(parameters.component_count()),
+                    {{parameter.family, parameter.indices, 1.0}}});
+        }
+        if (directions.empty()) continue;
+        core::Scope scope("fit_density_column");
+        // Feed endpoints are never measured-input rows in the fitter. Preserve the group API's input observable.
+        const std::vector<PropertyObservable> requested = density ? std::vector<PropertyObservable>{}
+            : std::vector{!measured && row.kind == ObservationKind::FeedEnthalpy
+                ? PropertyObservable::ResidualEnthalpy : PropertyObservable::TotalIsobaricHeatCapacity};
+        const auto evaluate = [&](const std::vector<PressureActionDirection>& columns, std::optional<double> start) {
+            return model.pressure_first_actions(row.temperature, row.pressure, row.composition, row.branch, requested, columns, start);
+        };
+        // An anchored closure can refuse before any other parameter column is needed.
+        const bool probe = !measured && anchor && directions.size() > 1;
+        auto batches = probe ? evaluate({directions.front()}, anchor) : evaluate(directions, measured ? center : anchor);
+        const auto& first = batches.front();
+        core::retain_first(gradient.first_numerical_failure, first.diagnostics.first_numerical_failure);
+        if (!measured && anchor && !first.density_structure_refused) {
+            const bool retry = first.density_status != PropertyActionStatus::Available || !first.molar_density
+                || !properties::regular_density(*first.molar_density, first.diagnostics.pressure_density_derivative, first.density_convergence);
+            if (retry) {
+                if (first.density_convergence) scope.finish(*first.density_convergence);
+                scope.probe("anchor_failure", {*anchor}, 0, first.density_status == PropertyActionStatus::Available
+                    ? "target density regularity unavailable or exceeds w/100" : !first.density_message.empty() ? first.density_message.c_str()
+                    : equilibrium::solved_state_status_name(equilibrium::solved_state_status(first.density_status)));
+            }
+            if (probe || retry) batches = evaluate(directions, retry ? std::nullopt : anchor);
+        }
+        for (std::size_t k = 0; k < batches.size(); ++k) {
+            const auto& batch = batches[k];
+            core::retain_first(gradient.first_numerical_failure, batch.diagnostics.first_numerical_failure);
+            const auto status = batch.density_status != PropertyActionStatus::Available || density
+                ? batch.density_status : batch.results.front().status;
+            if (batch.density_structure_refused || status != PropertyActionStatus::Available) {
+                if (measured || batch.density_status != PropertyActionStatus::Available || batch.density_structure_refused)
+                    gradient.refusal_convergence = batch.density_convergence;
+                gradient.message = measured ? "pressure input action: " + batch.density_message
+                    : equilibrium::solved_state_status_name(equilibrium::solved_state_status(status));
+                if (!measured && batch.density_status != PropertyActionStatus::Available && !batch.density_message.empty())
+                    gradient.message += ": " + batch.density_message;
+                gradient.value.clear();
+                return gradient;
+            }
+            double value = (density ? batch.density_action.front() : *batch.results.front().action) * mass;
+            if (measured && row.mass_basis) {
+                const auto& composition = directions[k].composition;
+                value += *batch.molar_density * std::inner_product(composition.begin(), composition.end(),
+                    parameters.molar_mass_kg_per_mol.begin(), 0.0);
+            }
+            if (measured && !std::isfinite(value)) {
+                gradient.value.clear();
+                return gradient;
+            }
+            gradient.value.push_back(value);
+        }
+    }
+    gradient.status = ObservationStatus::Available;
+    return gradient;
 }
 
 PredictionGradient differentiate(
@@ -1452,63 +1630,7 @@ PredictionGradient differentiate(
         return {{}, prediction.status, prediction.message, {}, prediction.first_numerical_failure};
     if (!pressure_closed(observation.kind))
         return differentiate_group(model, {&observation}, prediction).front();
-    PredictionGradient gradient;
-    const auto& active = model.active_parameters();
-    const auto& parameters = model.parameters();
-    const auto components = parameters.component_count();
-    const std::size_t width = active.size();
-    gradient.value.assign(width, 0.0);
-    const auto unavailable = [&](const std::string& what) {
-        gradient.value.clear();
-        gradient.status = ObservationStatus::ActionUnavailable;
-        gradient.message = what;
-        return gradient;
-    };
-    bool missing_mass = false;
-    const double factor = observation.mass_basis
-        ? mean_molar_mass(parameters, observation.composition.data(), missing_mass) : 1.0;
-    const bool caloric = observation.kind != ObservationKind::Density;
-    const std::size_t count = caloric ? 1 : 3;
-    const std::vector<PropertyObservable> observables = caloric
-        ? std::vector<PropertyObservable>{observation.kind == ObservationKind::FeedEnthalpy
-            ? PropertyObservable::ResidualEnthalpy : PropertyObservable::TotalIsobaricHeatCapacity} : std::vector<PropertyObservable>{};
-    for (std::size_t first = 0; first < width; first += count) {
-        std::vector<PressureActionDirection> directions;
-        for (std::size_t k = first; k < width && k < first + count; ++k)
-            directions.push_back({0.0, 0.0, std::vector<double>(components, 0.0),
-                                  {{active[k].family, active[k].indices, 1.0}}});
-        core::Scope scope("fit_density_column");
-        const auto& center = prediction.state;
-        const auto anchor = observation.branch != DensityBranch::Unspecified && center
-            && properties::regular_density(center->molar_density, center->pressure_density_derivative, center->density_convergence)
-            ? row_density(model, observation, prediction) : std::nullopt;
-        auto batch = model.pressure_actions(observation.temperature, observation.pressure,
-            observation.composition, observation.branch, observables, directions, anchor);
-        core::retain_first(gradient.first_numerical_failure, batch.diagnostics.first_numerical_failure);
-        const auto density_unavailable = [&] {
-            gradient.refusal_convergence = batch.density_convergence;
-            std::string name = equilibrium::solved_state_status_name(equilibrium::solved_state_status(batch.density_status));
-            return unavailable(batch.density_message.empty() ? name : name + ": " + batch.density_message);
-        };
-        if (batch.density_structure_refused) return density_unavailable();
-        if (anchor && (batch.density_status != PropertyActionStatus::Available || !batch.molar_density
-            || !properties::regular_density(*batch.molar_density, batch.diagnostics.pressure_density_derivative, batch.density_convergence))) {
-            if (batch.density_convergence) scope.finish(*batch.density_convergence);
-            scope.probe("anchor_failure", {*anchor}, 0, batch.density_status == PropertyActionStatus::Available
-                ? "target density regularity unavailable or exceeds w/100" : !batch.density_message.empty() ? batch.density_message.c_str()
-                : equilibrium::solved_state_status_name(equilibrium::solved_state_status(batch.density_status)));
-            batch = model.pressure_actions(observation.temperature, observation.pressure,
-                observation.composition, observation.branch, observables, directions);
-            core::retain_first(gradient.first_numerical_failure, batch.diagnostics.first_numerical_failure);
-        }
-        if (batch.density_status != PropertyActionStatus::Available) return density_unavailable();
-        if (caloric && batch.results[0].status != PropertyActionStatus::Available)
-            return unavailable(equilibrium::solved_state_status_name(equilibrium::solved_state_status(batch.results[0].status)));
-        for (std::size_t k = 0; k < directions.size(); ++k)
-            gradient.value[first + k] = (caloric ? *batch.results[0].action : batch.density_action[k]) * factor;
-    }
-    gradient.status = ObservationStatus::Available;
-    return gradient;
+    return pressure_gradient(model, observation, prediction);
 }
 
 static std::vector<ReactionCoordinate> reaction_coordinates(const CoordinateSet& coordinates) {
@@ -1571,17 +1693,19 @@ static PredictionGradient differentiate_countercurrent(const HelmholtzModel& mod
     const auto active = model.active_parameters().size();
     const auto reactions = reaction_coordinates(coordinates);
     const auto width = active + reactions.size();
+    result.status = ObservationStatus::Available;
+    if (width == 0) return result;
     const auto at = [components](std::size_t stage, std::size_t phase, std::size_t species) {
         return static_cast<Eigen::Index>((stage * 2 + phase) * components + species);
     };
     const auto dimension = at(count, 0, 0);
     Eigen::MatrixXd jacobian = Eigen::MatrixXd::Identity(dimension, dimension);
     Eigen::MatrixXd right = Eigen::MatrixXd::Zero(dimension, static_cast<Eigen::Index>(width));
-    for (std::size_t i = 0; width > 0 && i < count; ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
         const auto& problem = center.compiled[i]->problem;
         auto directions = parameter_directions(problem, reactions, active, components);
         std::vector<Eigen::Index> columns;
-        const auto append_links = [&](std::size_t from, std::size_t phase, const auto& map) {
+        countercurrent_links(linked, i, [&](std::size_t from, std::size_t phase, const auto& map) {
             for (auto j : center.compiled[from]->problem.phases[phase].support) {
                 if (std::all_of(map[j].begin(), map[j].end(), [](double v) { return v == 0.0; })) continue;
                 equilibrium::SolvedStateActionDirection direction;
@@ -1590,9 +1714,7 @@ static PredictionGradient differentiate_countercurrent(const HelmholtzModel& mod
                 directions.push_back(std::move(direction));
                 columns.push_back(at(from, phase, j));
             }
-        };
-        if (i > 0) append_links(i - 1, 0, linked.aqueous_transfer);
-        if (i + 1 < count) append_links(i + 1, 1, linked.organic_transfer);
+        });
         std::vector<SolvedStateObservable> amounts;
         for (std::size_t phase = 0; phase < 2; ++phase)
             for (auto j : problem.phases[phase].support) amounts.push_back(observable(Kind::PhaseComponentAmount, phase, j));
@@ -1601,6 +1723,7 @@ static PredictionGradient differentiate_countercurrent(const HelmholtzModel& mod
             for (std::size_t a = 0; a < amounts.size(); ++a) {
                 const auto& action = batches[d].results[a];
                 if (!action.action || !std::isfinite(*action.action) || action.status != equilibrium::SolvedStateActionStatus::Available) {
+                    result.status = ObservationStatus::ActionUnavailable;
                     result.message = "countercurrent stage " + std::to_string(i + 1) + " action: "
                         + action.diagnostic_message.value_or(equilibrium::solved_state_status_name(action.status));
                     result.refusal_convergence = result.first_numerical_failure = action.refusal;
@@ -1613,8 +1736,6 @@ static PredictionGradient differentiate_countercurrent(const HelmholtzModel& mod
         }
     }
     // s = S(b + M s, q): the assembled Jacobian is I - S_f M; right contains S_q.
-    result.status = ObservationStatus::Available;
-    if (width == 0) return result;
     const auto refuse = [&](std::string cause, core::Stop stop) {
         result.value.clear();
         result.status = ObservationStatus::ActionUnavailable;
@@ -1661,12 +1782,13 @@ std::vector<PredictionGradient> differentiate_group(
     const std::vector<ObservationInputDirection>& inputs, const std::function<void(const double*, double*)>& optimizer_action, ReferenceCache* references
 ) {
     if (references) references->bind(model);
-    if (observations.front()->countercurrent)
-        return {differentiate_countercurrent(model, *observations.front(), prediction, coordinates, inputs)};
-    if (addition(observations.front()->kind)) {
+    const auto& row = *observations.front();
+    const auto kind = row.kind;
+    if (row.countercurrent) return {differentiate_countercurrent(model, row, prediction, coordinates, inputs)};
+    if (addition(kind)) {
         if (prediction.status != ObservationStatus::Available)
             return {{{}, prediction.status, prediction.message, {}, prediction.first_numerical_failure, prediction.refusal_convergence}};
-        const bool capped = observations.front()->kind == ObservationKind::SaturationCappedAdditionEnthalpy;
+        const bool capped = kind == ObservationKind::SaturationCappedAdditionEnthalpy;
         if (!prediction.final_solved_request || !prediction.enthalpy_difference || (capped && (!prediction.added_amount || !prediction.endpoint_loading))
             || (prediction.saturation_loading && (!prediction.saturation || !prediction.saturation->accepted
                 || *prediction.saturation->accepted >= prediction.saturation->candidates.size())))
@@ -1675,73 +1797,57 @@ std::vector<PredictionGradient> differentiate_group(
     if (prediction.solved && std::any_of(observations.begin(), observations.end(), [&](const auto* row) {
         return !admits_solved_prediction(model, *row, prediction);
     })) return std::vector<PredictionGradient>(observations.size(), {{}, ObservationStatus::ActionUnavailable, "prediction model or state mismatch"});
-    if (electrolyte_observation(observations.front()->kind) || pressure_closed(observations.front()->kind)) {
+    if (pressure_closed(kind) || electrolyte_observation(kind)) {
         std::vector<PredictionGradient> result;
+        const auto reaction_columns = std::count_if(coordinates.coordinates.begin(), coordinates.coordinates.end(),
+            [](const auto& c) { return c.reaction.has_value(); });
         for (const auto* row : observations) {
-            auto gradient = differentiate(model, *row, prediction);
-            if (gradient.status != ObservationStatus::Available) { result.push_back(std::move(gradient)); continue; }
-            if (row->finite_solute_molalities && !inputs.empty()) {
-                PredictionGradient unavailable;
-                unavailable.message = "full solute input actions are not declared";
-                result.push_back(std::move(unavailable)); continue;
-            }
-            const auto outcome = electrolyte_observation(row->kind) && !inputs.empty() ? electrolyte_outcome(model, *row, prediction, true) : nullptr;
-            const auto* operands = outcome ? std::get_if<ElectrolyteOperands>(outcome.get()) : nullptr;
-            if (electrolyte_observation(row->kind) && !inputs.empty() && !operands) {
-                result.push_back({{}, ObservationStatus::ActionUnavailable, "electrolyte input action operands unavailable"});
+            if (pressure_closed(row->kind)) {
+                result.push_back(pressure_gradient(model, *row, prediction, inputs, reaction_columns));
                 continue;
             }
-            const auto parameter_width = model.active_parameters().size()
-                + std::count_if(coordinates.coordinates.begin(), coordinates.coordinates.end(), [](const auto& c) { return c.reaction.has_value(); });
-            gradient.value.resize(parameter_width, 0.0);
-            for (std::size_t j = 0; j < inputs.size(); ++j) {
-                const auto& d = inputs[j].state;
-                double value = NAN;
-                if (electrolyte_observation(row->kind)) {
-                    auto action = electrolyte_input_action(model, row->temperature, row->pressure, row->composition,
-                        row->ion_indices, row->stoichiometry, row->molality, *operands->reference, *operands->activity,
-                        {d.temperature_k, d.pressure_pa, inputs[j].molality});
-                    core::retain_first(gradient.first_numerical_failure, action.first_numerical_failure);
-                    gradient.refusal_convergence = std::move(action.refusal_convergence);
-                    value = row->kind == ObservationKind::MeanIonicActivityCoefficient ? action.mean_ionic : action.osmotic;
-                    if (action.status != PropertyActionStatus::Available) gradient.message = action.message;
-                } else {
-                    const bool density = row->kind == ObservationKind::Density;
-                    const auto batch = model.pressure_actions(row->temperature, row->pressure, row->composition, row->branch,
-                        density ? std::vector<PropertyObservable>{} : std::vector<PropertyObservable>{PropertyObservable::TotalIsobaricHeatCapacity},
-                        {{d.temperature_k, d.pressure_pa, d.feed_amounts_mol, {}}}, row_density(model, *row, prediction));
-                    core::retain_first(gradient.first_numerical_failure, batch.diagnostics.first_numerical_failure);
-                    if (batch.density_status == PropertyActionStatus::Available && (density || batch.results[0].status == PropertyActionStatus::Available)) {
-                        value = density ? batch.density_action[0] : *batch.results[0].action;
-                        if (row->mass_basis) {
-                            bool missing = false;
-                            value *= mean_molar_mass(model.parameters(), row->composition.data(), missing);
-                            value += *batch.molar_density * std::inner_product(d.feed_amounts_mol.begin(), d.feed_amounts_mol.end(),
-                                model.parameters().molar_mass_kg_per_mol.begin(), 0.0);
-                        }
-                    } else {
-                        gradient.refusal_convergence = batch.density_convergence;
-                        gradient.message = "pressure input action: " + batch.density_message;
-                    }
+            auto& gradient = result.emplace_back(differentiate(model, *row, prediction));
+            if (gradient.status != ObservationStatus::Available) continue;
+            if (row->finite_solute_molalities && !inputs.empty()) {
+                gradient = {{}, ObservationStatus::ActionUnavailable, "full solute input actions are not declared"};
+                continue;
+            }
+            const auto outcome = inputs.empty() ? nullptr : electrolyte_outcome(model, *row, prediction, true);
+            const auto* operands = outcome ? std::get_if<ElectrolyteOperands>(outcome.get()) : nullptr;
+            if (!inputs.empty() && !operands) {
+                gradient = {{}, ObservationStatus::ActionUnavailable, "electrolyte input action operands unavailable"};
+                continue;
+            }
+            gradient.value.resize(model.active_parameters().size() + reaction_columns, 0.0);
+            for (const auto& input : inputs) {
+                const auto& d = input.state;
+                auto action = electrolyte_input_action(model, row->temperature, row->pressure, row->composition,
+                    row->ion_indices, row->stoichiometry, row->molality, *operands->reference, *operands->activity,
+                    {d.temperature_k, d.pressure_pa, input.molality});
+                core::retain_first(gradient.first_numerical_failure, action.first_numerical_failure);
+                gradient.refusal_convergence = std::move(action.refusal_convergence);
+                if (action.status != PropertyActionStatus::Available) gradient.message = action.message;
+                const double value = row->kind == ObservationKind::MeanIonicActivityCoefficient ? action.mean_ionic : action.osmotic;
+                if (!std::isfinite(value)) {
+                    gradient.status = ObservationStatus::ActionUnavailable;
+                    gradient.value.clear();
+                    break;
                 }
-                if (!std::isfinite(value)) { gradient.status = ObservationStatus::ActionUnavailable; gradient.value.clear(); break; }
                 gradient.value.push_back(value);
             }
-            result.push_back(std::move(gradient));
         }
         return result;
     }
     const auto& parameters = model.parameters();
     const auto components = parameters.component_count();
-    const auto& problem = prediction.compiled ? prediction.compiled->problem : observations.front()->problem;
+    const auto& problem = prediction.compiled ? prediction.compiled->problem : row.problem;
     const auto active_width = model.active_parameters().size();
     auto reactions = reaction_coordinates(coordinates);
     auto directions = parameter_directions(problem, reactions, active_width, components);
     const auto parameter_width = directions.size(), width = parameter_width + inputs.size();
     for (const auto& input : inputs) directions.push_back(input.state);
-    if (observations.front()->kind == ObservationKind::Stability) {
+    if (kind == ObservationKind::Stability) {
         PredictionGradient out;
-        const auto& row = *observations.front();
         if (!prediction.stability || !prediction.solved || !prediction.solved->has_state()
             || prediction.solved->model_identity != model.identity()
             || !equilibrium::same_stability_options(prediction.stability->options, row.stability_options)) {
@@ -1755,7 +1861,6 @@ std::vector<PredictionGradient> differentiate_group(
             out.status = ObservationStatus::Available;
             if (!measure.event.empty()) return {out};
         }
-        using Kind = equilibrium::SolvedStateObservableKind;
         if (row.pressure_reference) {
             const auto& reference = *prediction.pressure_reference;
             auto reference_row = pressure_reference_row(row);
@@ -1776,11 +1881,14 @@ std::vector<PredictionGradient> differentiate_group(
             const auto& trial = measure.report.trials[j];
             const double v = trial.quantities.at("volume_m3_per_mol");
             std::vector<double> gradient(width);
+            if (width == 0) return gradient;
+            const auto eos = model.evaluate(T, v, trial.composition, DerivativeOrder::Gradient);
+            std::vector<double> tangent(2 + components + active_width, 0.0);
             for (std::size_t k = 0; k < directions.size(); ++k) {
                 const auto& d = directions[k];
-                std::vector<double> tangent(2 + components + active_width, 0.0); tangent[0] = *actions[k].results[0].action;
+                tangent[0] = *actions[k].results[0].action;
+                std::fill(tangent.begin() + 2 + components, tangent.end(), 0.0);
                 std::copy(d.active_parameters.begin(), d.active_parameters.end(), tangent.begin() + 2 + components);
-                const auto eos = model.evaluate(T, v, trial.composition, DerivativeOrder::Gradient);
                 double value = std::inner_product(tangent.begin(), tangent.end(), eos.gradient.begin(), 0.0)
                     + v / rt * (*actions[k].results[1].action - P / T * tangent[0]);
                 for (std::size_t i = 0; i < components; ++i)
@@ -1823,10 +1931,10 @@ std::vector<PredictionGradient> differentiate_group(
         if (!measure.report.no_descent_in_trial_set) out.value = out.raw_minimum;
         out.status = ObservationStatus::Available; return {out};
     }
-    if (addition(observations.front()->kind)) {
-        auto item = *observations.front();
+    if (addition(kind)) {
+        auto item = row;
         const bool capped = item.kind == ObservationKind::SaturationCappedAdditionEnthalpy;
-        std::vector<double> loading_gradient(width, 0);
+        std::vector<double> loading_gradient;
         if (capped) item.feed_amount = *prediction.added_amount;
         if (capped && prediction.saturation_loading) {
             const auto& search = *prediction.saturation;
@@ -1841,16 +1949,16 @@ std::vector<PredictionGradient> differentiate_group(
             if (prediction.cap_branch == "saturation_cap") {
                 const auto columns = directions.empty() ? std::vector<equilibrium::SolvedStateActionBatch>()
                     : equilibrium::solved_state_first_actions(c, root, {{equilibrium::SolvedStateObservableKind::Loading}}, directions);
-                for (std::size_t k = 0; k < width; ++k) {
-                    if (!columns[k].results[0].action)
+                for (const auto& column : columns) {
+                    const auto& action = column.results.front();
+                    if (!action.action)
                         return {{{}, ObservationStatus::ActionUnavailable, std::string("saturation:")
-                            + equilibrium::solved_state_status_name(columns[k].results[0].status) + ":"
-                            + columns[k].results[0].diagnostic_message.value_or("")}};
-                    loading_gradient[k] = *columns[k].results[0].action;
+                            + equilibrium::solved_state_status_name(action.status) + ":" + action.diagnostic_message.value_or("")}};
+                    loading_gradient.push_back(*action.action);
                 }
             }
         }
-        item.kind = ObservationKind::SystemEnthalpy;
+        select_heat_endpoint(item, Endpoint::Initial);
         if (references && !std::equal(reactions.begin(), reactions.end(),
                 references->reaction_columns.begin(), references->reaction_columns.end(), [](const auto& a, const auto& b) {
                     return a.name == b.name && a.coefficient == b.coefficient
@@ -1862,12 +1970,11 @@ std::vector<PredictionGradient> differentiate_group(
         const auto endpoint_gradient = [&](const auto& identity, auto calculate) {
             if (references && identity) for (auto& endpoint : references->heat) {
                 if (endpoint.identity != identity) continue;
-                const bool admitted = endpoint.feed == (item.kind == ObservationKind::FeedEnthalpy) && (endpoint.feed
-                    ? same_feed(endpoint.row, item)
-                    : same_state(endpoint.row, item) && prediction.solved
+                const bool admitted = endpoint.feed == (item.kind == ObservationKind::FeedEnthalpy)
+                    && same_heat_endpoint(endpoint.row, item, endpoint.feed) && (endpoint.feed || (prediction.solved
                         && prediction.solved->has_state()
                         && prediction.solved->declaration == endpoint.center.solved->declaration
-                        && core::bitwise_equal(prediction.solved->coordinates, endpoint.center.solved->coordinates));
+                        && core::bitwise_equal(prediction.solved->coordinates, endpoint.center.solved->coordinates)));
                 if (admitted && endpoint.gradient) return *endpoint.gradient;
                 auto value = calculate();
                 if (admitted && value.status == ObservationStatus::Available) endpoint.gradient = value;
@@ -1877,158 +1984,102 @@ std::vector<PredictionGradient> differentiate_group(
         };
         auto initial = endpoint_gradient(prediction.initial_heat_endpoint,
             [&] { return differentiate_group(model, {&item}, prediction, coordinates).front(); });
-        if (initial.status != ObservationStatus::Available) { initial.message = "initial:" + initial.message; return {initial}; }
-        auto center = prediction;
-        std::swap(center.caloric_center, center.final_caloric_center);
-        std::swap(center.solved, center.final_solved); std::swap(center.compiled, center.final_compiled);
-        std::swap(center.solved_request, center.final_solved_request);
-        item.problem = capped ? *center.solved_request : item.final_problem;
+        if (heat_refused(initial, Endpoint::Initial, initial.first_numerical_failure)) return {initial};
+        Prediction center;
+        center.caloric_center = prediction.final_caloric_center;
+        center.solved = prediction.final_solved;
+        center.compiled = prediction.final_compiled;
+        center.solved_request = prediction.final_solved_request;
+        select_heat_endpoint(item, Endpoint::Final, capped ? center.solved_request.get() : nullptr);
         auto final = differentiate_group(model, {&item}, center, coordinates).front();
-        core::retain_first(final.first_numerical_failure, initial.first_numerical_failure, true);
-        if (final.status != ObservationStatus::Available) { final.message = "final:" + final.message; return {final}; }
-        item.kind = ObservationKind::FeedEnthalpy;
-        auto feed = endpoint_gradient(prediction.feed_heat_endpoint, [&] { return differentiate(model, item, prediction); });
-        core::retain_first(feed.first_numerical_failure, final.first_numerical_failure, true);
-        if (feed.status != ObservationStatus::Available) { feed.message = "feed:" + feed.message; return {feed}; }
-        core::retain_first(initial.first_numerical_failure, feed.first_numerical_failure);
+        if (heat_refused(final, Endpoint::Final, initial.first_numerical_failure)) return {final};
+        select_heat_endpoint(item, Endpoint::Feed);
+        auto feed = endpoint_gradient(prediction.feed_heat_endpoint, [&] { return pressure_gradient(model, item, prediction); });
+        if (heat_refused(feed, Endpoint::Feed, initial.first_numerical_failure)) return {feed};
         for (std::size_t k = 0; k < width; ++k)
             initial.value[k] = (final.value[k] - initial.value[k]) / item.feed_amount - (k < feed.value.size() ? feed.value[k] : 0.0);
-        if (capped) {
-            if (prediction.cap_branch == "saturation_cap") for (std::size_t k = 0; k < width; ++k) {
-                initial.value[k] -= *prediction.enthalpy_difference / item.feed_amount / *prediction.endpoint_loading * loading_gradient[k];
-            }
+        if (!loading_gradient.empty()) {
+            const double slope = *prediction.enthalpy_difference / item.feed_amount / *prediction.endpoint_loading;
+            for (std::size_t k = 0; k < width; ++k) initial.value[k] -= slope * loading_gradient[k];
         }
         return {initial};
     }
-    const auto* solved = prediction.solved ? &*prediction.solved : nullptr;
+    const auto& solved = prediction.solved;
     // Expand log-linear selectors into the same native first-action batch as ordinary rows.
-    std::vector<const Observation*> leaves;
-    std::vector<std::optional<Prediction>> operands;
-    std::vector<std::size_t> ends;
-    if (solved && std::any_of(observations.begin(), observations.end(), [](const auto* row) {
-        return row->kind == ObservationKind::LogLinear;
-    })) {
-        for (const auto* row : observations) {
-            if (row->kind != ObservationKind::LogLinear) {
-                leaves.push_back(row);
-                operands.emplace_back();
-            } else for (const auto& [coefficient, term] : row->log_terms) {
-                leaves.push_back(&term);
-                auto& operand = operands.emplace_back(std::in_place).value();
-                project_solved(model, term, operand, *solved, *prediction.compiled);
-            }
-            ends.push_back(leaves.size());
-        }
-    }
-    const auto& rows = leaves.empty() ? observations : leaves;
-    std::vector<std::vector<std::size_t>> slots(rows.size());
+    struct Leaf {
+        const Observation* row;
+        std::unique_ptr<Prediction> center;
+        SolvedProjection projection;
+    };
+    std::vector<std::vector<Leaf>> leaves;
+    leaves.reserve(observations.size());
     std::vector<SolvedStateObservable> observables;
-    for (std::size_t row = 0; row < rows.size(); ++row) {
-        const auto& observation = *rows[row];
-        const auto phase = observation.phase;
-        const auto add = [&](const SolvedStateObservable& item) {
+    const auto append = [&](std::vector<Leaf>& group, const Observation& row, bool log_term) {
+        auto& leaf = group.emplace_back(Leaf{&row, {}, {}});
+        if (!solved) return;
+        if (log_term) {
+            leaf.center = std::make_unique<Prediction>();
+            project_solved(model, row, *leaf.center, *solved, *prediction.compiled);
+        }
+        leaf.projection = solved_projection(row, *solved, parameters);
+        for (auto& operand : leaf.projection.operands) {
+            const auto& item = operand.observable;
             const auto found = std::find_if(observables.begin(), observables.end(), [&](const auto& prior) {
                 return std::tie(prior.kind, prior.phase, prior.component, prior.property, prior.site)
                     == std::tie(item.kind, item.phase, item.component, item.property, item.site);
             });
-            slots[row].push_back(static_cast<std::size_t>(found - observables.begin()));
+            operand.slot = static_cast<std::size_t>(found - observables.begin());
             if (found == observables.end()) observables.push_back(item);
-        };
-        switch (observation.kind) {
-        case ObservationKind::EquilibriumIsobaricHeatCapacity:
-            add(observable(Kind::EquilibriumIsobaricHeatCapacity, 0));
-            break;
-        case ObservationKind::SystemEnthalpy:
-            add(observable(Kind::SystemEnthalpy, 0));
-            break;
-        case ObservationKind::EquilibriumPressure: add(observable(Kind::Pressure, 0)); break;
-        case ObservationKind::EquilibriumTemperature: add(observable(Kind::Temperature, 0)); break;
-        case ObservationKind::PhaseMoleFraction:
-        case ObservationKind::PhaseConcentration:
-        case ObservationKind::PartialPressure:
-            for (const auto species : observation.species)
-                add(observable(Kind::PhaseMoleFraction, phase, species));
-            if (observation.kind == ObservationKind::PartialPressure) add(observable(Kind::Pressure, 0));
-            if (observation.kind == ObservationKind::PhaseConcentration) add(observable(Kind::PhaseMolarDensity, phase));
-            break;
-        case ObservationKind::PhaseSoluteActivity:
-        case ObservationKind::PhaseSolventActivity:
-            add(observable(Kind::PhaseLogActivity, phase, observation.species[0]));
-            break;
-        case ObservationKind::PhaseAmountRatio:
-            for (const auto i : observation.species) add(observable(Kind::PhaseComponentAmount, phase, i));
-            for (const auto i : observation.denominator_species)
-                add(observable(Kind::PhaseComponentAmount, observation.denominator_phase, i));
-            break;
-        case ObservationKind::PhaseFraction:
-            // NOLINTNEXTLINE(clang-analyzer-core.NullDereference): only a LogEquilibriumConstant row lacks a solved state, and same_state never groups it.
-            for (std::size_t q = 0; q < solved->phase_count; ++q) add(observable(Kind::PhaseAmount, q));
-            break;
-        case ObservationKind::PhaseBulkRelativePermittivity:
-            add(observable(Kind::PhaseBulkRelativePermittivity, phase));
-            break;
-        case ObservationKind::AssociationSiteFraction: add({Kind::AssociationSiteFraction, phase, 0, {}, observation.site}); break;
-        case ObservationKind::PhaseDensity:
-            add(observable(Kind::PhaseMolarDensity, phase));
-            if (observation.mass_basis)
-                for (std::size_t i = 0; i < components; ++i)
-                    add(observable(Kind::PhaseMoleFraction, phase, i));
-            break;
-        case ObservationKind::SaturationCappedAdditionEnthalpy:
-    case ObservationKind::AdditionEnthalpy:
-        case ObservationKind::FeedEnthalpy:
-        case ObservationKind::IsobaricHeatCapacity:
-        case ObservationKind::LogEquilibriumConstant:
-        case ObservationKind::LogLinear:
-        case ObservationKind::Density: break;
         }
+    };
+    for (const auto* row : observations) {
+        auto& group = leaves.emplace_back();
+        if (row->kind != ObservationKind::LogLinear || !solved || row->log_terms.empty()) append(group, *row, false);
+        else for (const auto& term : row->log_terms) append(group, term.second, true);
     }
     auto caloric = prediction.caloric_center;
     const auto batches = !solved || width == 0 ? std::vector<equilibrium::SolvedStateActionBatch>()
         : equilibrium::solved_state_first_actions(*prediction.compiled, *solved, observables, directions, caloric ? &caloric : nullptr);
-    std::vector<PredictionGradient> gradients(rows.size());
-    for (std::size_t row = 0; row < rows.size(); ++row) {
-        const auto& observation = *rows[row];
-        const auto phase = observation.phase;
-        const double* fractions = solved ? solved->mole_fractions.data() + phase * components : nullptr;
-        bool missing_mass = false;
-        const double mass = solved && observation.mass_basis ? mean_molar_mass(parameters, fractions, missing_mass) : 1.0;
-        auto& gradient = gradients[row];
-        const auto& projection = !operands.empty() && operands[row] ? *operands[row] : prediction;
+    const auto differentiate_leaf = [&](const Leaf& leaf) -> PredictionGradient {
+        const auto& observation = *leaf.row;
+        const auto center = leaf.projection.centers();
+        PredictionGradient gradient;
+        const auto& projection = leaf.center ? *leaf.center : prediction;
         std::optional<Prediction> solute_reference;
         if (solved && observation.kind == ObservationKind::PhaseSoluteActivity && (active_width || !inputs.empty())) {
             auto& prepared = solute_reference.emplace();
             prepared.reference = projection.reference;
             if (!project_solvent_reference(model, *solved, *observation.solvent, prepared)) {
-                gradient = {{}, prepared.status, prepared.message, {},
+                return {{}, prepared.status, prepared.message, {},
                     prepared.first_numerical_failure, prepared.refusal_convergence};
-                continue;
             }
         }
-        gradient.value.assign(width, 0.0);
+        gradient.value.resize(width);
         gradient.status = ObservationStatus::Available;
-        for (std::size_t k = 0; k < width; ++k) {
-            if (observation.kind == ObservationKind::LogEquilibriumConstant) {
-                for (std::size_t j = 0; j < problem.reactions.size(); ++j)
-                    if (problem.reactions[j].name == observation.reaction) {
-                        const auto& law = problem.reactions[j].correlation;
-                        if (k >= active_width && k < parameter_width) {
-                            const auto& d = directions[k].reaction_coefficients[j];
-                            gradient.value[k] = reaction_log_value(ReactionLogPolynomial{d[0], d[1], d[2], d[3],
-                                law ? law->reference_temperature : 1.0, 0, 0, {}}, problem.temperature.value);
-                        } else if (law && k >= parameter_width) {
-                            gradient.value[k] = directions[k].temperature_k * reaction_log_value(*law, problem.temperature.value, 1);
-                        }
-                    }
-                continue;
+        if (observation.kind == ObservationKind::LogEquilibriumConstant) {
+            for (const auto& reaction : problem.reactions) {
+                if (reaction.name != observation.reaction) continue;
+                const auto j = &reaction - problem.reactions.data();
+                const auto& law = reaction.correlation;
+                for (std::size_t k = active_width; k < parameter_width; ++k) {
+                    const auto& d = directions[k].reaction_coefficients[j];
+                    gradient.value[k] = reaction_log_value(ReactionLogPolynomial{d[0], d[1], d[2], d[3],
+                        law ? law->reference_temperature : 1.0, 0, 0, {}}, problem.temperature.value);
+                }
+                if (law)
+                    for (std::size_t k = parameter_width; k < width; ++k)
+                        gradient.value[k] = directions[k].temperature_k * reaction_log_value(*law, problem.temperature.value, 1);
             }
+            return gradient;
+        }
+        std::vector<double> action(leaf.projection.operands.size());
+        for (std::size_t k = 0; k < width; ++k) {
             if (!solved) {
                 gradient.value.clear(); gradient.status = ObservationStatus::ActionUnavailable;
                 gradient.message = "central solved state unavailable"; break;
             }
-            std::vector<double> action;
-            for (const auto j : slots[row]) {
-                const auto& item = batches[k].results[j];
+            for (std::size_t i = 0; i < action.size(); ++i) {
+                const auto& item = batches[k].results[leaf.projection.operands[i].slot];
                 if (item.property_diagnostics) core::retain_first(gradient.first_numerical_failure, item.property_diagnostics->first_numerical_failure);
                 if (item.status != equilibrium::SolvedStateActionStatus::Available || !item.action.has_value()) {
                     gradient.value.clear();
@@ -2038,7 +2089,7 @@ std::vector<PredictionGradient> differentiate_group(
                     gradient.message = std::string(equilibrium::solved_state_status_name(item.status)) + ": " + item.diagnostic_message.value_or("");
                     break;
                 }
-                action.push_back(*item.action);
+                action[i] = *item.action;
             }
             if (gradient.status != ObservationStatus::Available) break;
             double value = 0.0;
@@ -2072,55 +2123,26 @@ std::vector<PredictionGradient> differentiate_group(
                 const auto solvent = observation.species[0];
                 if (!projection.reference || !projection.reference->pure_solvent_state || !projection.value
                     || directions[k].temperature_k != 0.0 || directions[k].pressure_pa != 0.0) {
-                    gradient.value.clear(); gradient.status = ObservationStatus::ActionUnavailable;
-                    gradient.message = "fixed-T/P pure solvent action unavailable"; break;
+                    gradient.status = ObservationStatus::ActionUnavailable;
+                    gradient.message = "fixed-T/P pure solvent action unavailable";
+                    break;
                 }
                 double reference_action = 0.0;
                 if (k < active_width) {
                     const auto& pure = *projection.reference->pure_solvent_state;
                     const auto column = pure.log_fugacity_parameter_derivative.at(solvent * active_width + k);
                     if (!column) {
-                        gradient.value.clear(); gradient.status = ObservationStatus::ActionUnavailable;
-                        gradient.message = "pure solvent parameter action unavailable"; break;
+                        gradient.status = ObservationStatus::ActionUnavailable;
+                        gradient.message = "pure solvent parameter action unavailable";
+                        break;
                     }
                     reference_action = *column;
                 }
                 value = *projection.value * (action[0] - reference_action);
                 break;
             }
-            case ObservationKind::PhaseAmountRatio: {
-                const double A = component_amount(*solved, phase, observation.species);
-                const double B = component_amount(*solved, observation.denominator_phase, observation.denominator_species);
-                double dA = 0.0, dB = 0.0;
-                for (std::size_t i = 0; i < action.size(); ++i)
-                    (i < observation.species.size() ? dA : dB) += action[i];
-                value = (dA * B - A * dB) / (B * B);
-                break;
-            }
-            case ObservationKind::PhaseFraction: {
-                double total = 0.0, total_action = 0.0;
-                for (std::size_t q = 0; q < solved->phase_count; ++q) {
-                    total += solved->amounts[q];
-                    total_action += action[q];
-                }
-                value = (action[phase] * total - solved->amounts[phase] * total_action) / (total * total);
-                break;
-            }
-            case ObservationKind::PhaseDensity:
-                value = action[0] * mass;
-                for (std::size_t i = 0; observation.mass_basis && i < components; ++i)
-                    value += solved->molar_densities[phase] * parameters.molar_mass_kg_per_mol[i] * action[1 + i];
-                break;
-            case ObservationKind::PhaseConcentration:
-            case ObservationKind::PartialPressure: {
-                const double factor = observation.kind == ObservationKind::PartialPressure
-                    ? *solved->pressure : solved->molar_densities[phase];
-                for (const auto species : observation.species) value += fractions[species] * action.back();
-                for (std::size_t i = 0; i + 1 < action.size(); ++i) value += factor * action[i];
-                break;
-            }
             default:
-                for (const auto item : action) value += item;
+                value = leaf.projection.action(center, action);
             }
             if (gradient.status != ObservationStatus::Available) {
                 gradient.value.clear();
@@ -2128,35 +2150,35 @@ std::vector<PredictionGradient> differentiate_group(
             }
             gradient.value[k] = value;
         }
-    }
-    if (ends.empty()) return gradients;
+        return gradient;
+    };
     std::vector<PredictionGradient> combined;
-    std::size_t first = 0;
-    for (std::size_t row = 0; row < ends.size(); ++row) {
-        const auto& terms = observations[row]->log_terms;
-        if (terms.empty()) combined.push_back(std::move(gradients[first]));
-        else {
-            auto& output = combined.emplace_back();
-            output.status = ObservationStatus::Available;
-            output.value.assign(width, 0.0);
-            for (std::size_t i = first; i < ends[row]; ++i) {
-                auto& gradient = gradients[i];
-                const auto& operand = *operands[i];
-                core::retain_first(output.first_numerical_failure, operand.first_numerical_failure);
-                core::retain_first(output.first_numerical_failure, gradient.first_numerical_failure);
-                if (!operand.value || !(*operand.value > 0.0) || gradient.status != ObservationStatus::Available) {
-                    output.value.clear();
-                    output.status = !operand.value ? operand.status : !(*operand.value > 0.0)
-                        ? ObservationStatus::NonpositiveLogArgument : gradient.status;
-                    output.message = !operand.value ? operand.message : !(*operand.value > 0.0)
-                        ? "log-linear term is nonpositive" : gradient.message;
-                    break;
-                }
-                for (std::size_t k = 0; k < width; ++k)
-                    output.value[k] += terms[i - first].first * (gradient.value[k] / *operand.value);
-            }
+    for (std::size_t row = 0; row < leaves.size(); ++row) {
+        const auto& group = leaves[row];
+        if (!group.front().center) {
+            combined.push_back(differentiate_leaf(group.front()));
+            continue;
         }
-        first = ends[row];
+        auto& output = combined.emplace_back();
+        output.status = ObservationStatus::Available;
+        output.value.resize(width);
+        for (std::size_t i = 0; i < group.size(); ++i) {
+            const auto& operand = *group[i].center;
+            const auto gradient = differentiate_leaf(group[i]);
+            core::retain_first(output.first_numerical_failure, operand.first_numerical_failure);
+            core::retain_first(output.first_numerical_failure, gradient.first_numerical_failure);
+            if (!operand.value || !(*operand.value > 0.0) || gradient.status != ObservationStatus::Available) {
+                output.value.clear();
+                output.status = !operand.value ? operand.status : !(*operand.value > 0.0)
+                    ? ObservationStatus::NonpositiveLogArgument : gradient.status;
+                output.message = !operand.value ? operand.message : !(*operand.value > 0.0)
+                    ? "log-linear term is nonpositive" : gradient.message;
+                break;
+            }
+            const double coefficient = observations[row]->log_terms[i].first;
+            for (std::size_t k = 0; k < width; ++k)
+                output.value[k] += coefficient * (gradient.value[k] / *operand.value);
+        }
     }
     return combined;
 }
