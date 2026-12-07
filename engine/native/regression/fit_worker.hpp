@@ -29,7 +29,7 @@ const int native_image = open_image(reinterpret_cast<const void*>(&interrupted))
 
 // Every member of a request aggregate in declaration order, named by position: the structured binding stops
 // compiling when a member is added or removed, so a worker's request cannot silently omit one.
-#define FIELDS(T, ...) auto fields(T& item) { auto& [__VA_ARGS__] = item; return std::tie(__VA_ARGS__); }
+#define FIELDS(T, ...) template<class Record> auto fields(Record& item, const T*) { auto& [__VA_ARGS__] = item; return std::tie(__VA_ARGS__); }
 FIELDS(ResidualEnergyAction, action, status, diagnostics)
 FIELDS(PropertyActionDiagnostics, site_rank, site_factorizations, site_solves, site_pivot_ratio, association_residual,
     pressure_density_derivative, pressure_residual, stability_determinant, pressure_factorizations, pressure_solves, thermal_evaluations,
@@ -57,7 +57,7 @@ FIELDS(equilibrium::AffineLoading, a, b, c, d, e, f)
 FIELDS(Countercurrent, stages, fixed_feeds, aqueous_transfer, organic_transfer, volume_m3, link_tolerance, max_sweeps)
 FIELDS(Observation, a, b, c, d, e, f, g, analytical_solute_molality, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z, stability_options, pressure_reference, pressure_ratio, site, solvent, negative_log10, log_terms, countercurrent)
 // Declaration validation refuses prepared trials before worker serialization.
-auto fields(equilibrium::StabilityOptions& item) {
+template<class Record> auto fields(Record& item, const equilibrium::StabilityOptions*) {
     auto& [a, b, prepared, c, d, e, f, g, plane_value_errors] = item;
     return std::tie(a, b, c, d, e, f, g, plane_value_errors);
 }
@@ -83,7 +83,7 @@ FIELDS(RefitStart, status, termination, message, usable, cost, seconds, projecte
 FIELDS(PredictionUncertainty, outcome, message, value, variance, status, sandwich_variance)
 FIELDS(BootstrapRecord, index, process, outcome, message, multiplicities, starts, selected, predictions)
 // Admission refuses discovery and spinodal conditions before this transport.
-auto fields(equilibrium::EquilibriumProblem& item) {
+template<class Record> auto fields(Record& item, const equilibrium::EquilibriumProblem*) {
     auto& [origin, a, b, c, d, prescribed, e, f, g, h, discovery, j, k, volume_m3, internal_energy_j,
         molar_enthalpy, molar_entropy, molar_volume, molar_internal_energy, spinodal, l, m, loading, n, o, solids] = item;
     return std::tie(origin, a, b, c, d, prescribed, e, f, g, h, j, k, volume_m3, internal_energy_j,
@@ -102,7 +102,7 @@ FIELDS(equilibrium::IpoptDiagnostics, a, b, c, d, e, f, g, h, i, j)
 FIELDS(equilibrium::SaturationNode, a, b, c, d, e, f, g, h, i, j, k, l)
 FIELDS(equilibrium::SaturationSearch, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w)
 FIELDS(equilibrium::EquilibriumResult::HeldSpecies, phase, species, fraction, chemical_row, complementarity, response)
-auto fields(equilibrium::EquilibriumResult& v) {
+template<class Record> auto fields(Record& v, const equilibrium::EquilibriumResult*) {
     return std::tie(v.declaration, v.success, v.message, v.solver_status, v.temperature, v.pressure,
         v.amounts, v.feed_composition, v.mole_fractions, v.molar_densities, v.packing_fractions, v.residuals, v.classified_residuals,
         v.coordinates, v.phase_count, v.iterations, v.evaluations, v.hessian_calls, v.convergence,
@@ -110,15 +110,17 @@ auto fields(equilibrium::EquilibriumResult& v) {
         v.topology_event, v.topology_phase, v.topology_pair, v.solver_settings, v.numerical_estimates,
         v.ipopt_diagnostics, v.recovered_ipopt_diagnostics, v.held_species, v.attempt);
 }
-auto fields(Prediction& v) {
+template<class Record> auto fields(Record& v, const Prediction*) {
     return std::tie(v.solver_options, v.value, v.unit, v.status, v.message, v.residual, v.first_numerical_failure, v.refusal_convergence, v.refused_operation,
         v.saturation, v.saturation_loading, v.endpoint_loading, v.added_amount, v.cap_branch,
         v.stability, v.pressure_reference, v.stability_raw_gradient, v.analytical_osmotic_coefficient, v.analytical_osmotic_cause);
 }
 // A derived record cannot be bound as a whole; its size pins the scalar and vector members listed here.
-auto fields(Parameters& v) {
+template<class Record> auto fields(Record& v, const Parameters*) {
     static_assert(sizeof(Parameters) == sizeof(FixedParameters) + 2 * sizeof(double) + 18 * sizeof(std::vector<double>));
-    return std::tuple_cat(fields(static_cast<FixedParameters&>(v)), std::tie(v.ionic_region_relative_permittivity,
+    using Base = std::conditional_t<std::is_const_v<Record>, const FixedParameters, FixedParameters>;
+    auto& fixed = static_cast<Base&>(v);
+    return std::tuple_cat(fields(fixed, &fixed), std::tie(v.ionic_region_relative_permittivity,
         v.born_c_dielectric, v.packing_diameter_angstrom, v.debye_huckel_diameter_angstrom, v.born_diameter_angstrom,
         v.ion_suppression_coefficient, v.segment_count, v.sigma_constant, v.dispersion_energy_over_k, v.k_ij,
         v.k_ij_reciprocal_temperature_slope, v.l_ij, v.association_energy_over_k, v.association_volume,
@@ -128,76 +130,97 @@ auto fields(Parameters& v) {
 
 // Whole values in one message, written or read in memory: trivially copyable bytes; a size, then the elements of
 // a vector or string; a flag or alternative index, then the value; or every member of an aggregate above.
+template<class T, template<class...> class Template> constexpr bool instance_of = false;
+template<template<class...> class Template, class... T> constexpr bool instance_of<Template<T...>, Template> = true;
+
+template<bool Writing>
 struct Wire final {
     std::string& message;
-    bool out;
     std::size_t at = 0;
-    template <class... T> void operator()(T&... values) { (one(values), ...); }
-    template <class T> void one(T& value) {
-        if constexpr (std::is_trivially_copyable_v<T>) bytes(&value, sizeof(T));
-        else std::apply(*this, fields(value));
-    }
-    void one(core::Convergence& v) {
-        auto& [residual, criterion, floor, amplification, contraction, iterations, evaluations, stop, cause, rank, backward_error, limit] = v;
-        (*this)(residual, floor, amplification, contraction, iterations, evaluations, stop, cause, rank, backward_error, limit);
-        std::string name = criterion ? criterion->name : "";
-        double target = criterion ? criterion->value : 0;
-        (*this)(name, target);
-        if (!out) {
-            v.criterion.reset();
-            for (const auto* entry : policy::ENTRIES) if (name == entry->name) {
-                auto owned = std::make_shared<policy::Tolerance>(*entry); owned->value = target;
-                v.criterion = std::move(owned); break;
-            }
-            if (!name.empty() && !v.criterion) throw std::runtime_error("fit worker criterion name");
+    template<class... T> void operator()(T&... values) { (one(values), ...); }
+    template<class T> void bytes(T* data, std::size_t size) {
+        if constexpr (Writing) {
+            if (size) message.append(reinterpret_cast<const char*>(data), size);
+        } else {
+            if (size > message.size() - at) throw std::runtime_error("fit worker message size");
+            if (size) std::memcpy(data, message.data() + at, size);
+            at += size;
         }
     }
-    void one(policy::SolverOptions& options) { for (auto& v : options.values) one(v); }
-    template <class T, std::size_t N> void one(std::array<T, N>& values) { for (auto& v : values) one(v); }
-    template <class T> void one(std::shared_ptr<T>& value) {
-        bool present = static_cast<bool>(value); one(present);
-        if (present) {
-            using Value = std::remove_const_t<T>;
-            if (!out) { auto owned = std::make_shared<Value>(); one(*owned); value = std::move(owned); }
-            else if constexpr (std::is_const_v<T>) { auto copy = *value; one(copy); }
-            else one(*value);
-        } else if (!out) value.reset();
+    template<class T, std::size_t N> void one(const std::array<T, N>& values) { for (auto& value : values) one(value); }
+    template<class T, std::size_t N> void one(std::array<T, N>& values) { for (auto& value : values) one(value); }
+    template<class V> void one(V& value) {
+        using T = std::remove_cv_t<V>;
+        if constexpr (instance_of<T, std::vector> || std::is_same_v<T, std::string>) {
+            auto size = value.size();
+            one(size);
+            using Element = typename T::value_type;
+            if constexpr (!Writing) {
+                const auto minimum = std::is_trivially_copyable_v<Element> ? sizeof(Element) : 1;
+                if (size > (message.size() - at) / minimum) throw std::runtime_error("fit worker message size");
+                value.resize(size);
+            }
+            if constexpr (std::is_trivially_copyable_v<Element>) bytes(value.data(), size * sizeof(Element));
+            else for (auto& element : value) one(element);
+        } else if constexpr (instance_of<T, std::optional> || instance_of<T, std::shared_ptr>) {
+            bool present = static_cast<bool>(value);
+            one(present);
+            if constexpr (Writing) {
+                if (present) one(*value);
+            } else if (!present) value.reset();
+            else if constexpr (instance_of<T, std::optional>) one(value.emplace());
+            else {
+                auto owned = std::make_shared<std::remove_const_t<typename T::element_type>>();
+                one(*owned);
+                value = std::move(owned);
+            }
+        } else if constexpr (instance_of<T, std::variant>) {
+            auto index = value.index();
+            one(index);
+            if constexpr (!Writing) select(value, index, std::make_index_sequence<std::variant_size_v<T>>{});
+            std::visit([&](auto& item) { one(item); }, value);
+        } else if constexpr (instance_of<T, std::pair>) (*this)(value.first, value.second);
+        else if constexpr (instance_of<T, std::map>) {
+            auto size = value.size();
+            one(size);
+            if constexpr (Writing) for (const auto& entry : value) one(entry);
+            else {
+                value.clear();
+                while (size--) {
+                    std::pair<typename T::key_type, typename T::mapped_type> entry;
+                    one(entry);
+                    value.insert(std::move(entry));
+                }
+            }
+        } else if constexpr (std::is_same_v<T, core::Convergence>) {
+            auto& [residual, criterion, floor, amplification, contraction, iterations, evaluations, stop, cause, rank, backward_error, limit] = value;
+            (*this)(residual, floor, amplification, contraction, iterations, evaluations, stop, cause, rank, backward_error, limit);
+            std::string name = criterion ? criterion->name : "";
+            double target = criterion ? criterion->value : 0;
+            (*this)(name, target);
+            if constexpr (!Writing) {
+                criterion.reset();
+                for (const auto* entry : policy::ENTRIES) if (name == entry->name) {
+                    auto owned = std::make_shared<policy::Tolerance>(*entry);
+                    owned->value = target;
+                    criterion = std::move(owned);
+                    break;
+                }
+                if (!name.empty() && !criterion) throw std::runtime_error("fit worker criterion name");
+            }
+        } else if constexpr (std::is_same_v<T, ObservationEvaluation>) {
+            RowLayout{}.visit([&](auto member, std::size_t) { one(value.*member); });
+            (*this)(value.first_numerical_failure, value.first_numerical_failure_observation);
+        } else if constexpr (std::is_same_v<T, policy::SolverOptions>) one(value.values);
+        else if constexpr (std::is_trivially_copyable_v<T>) bytes(&value, sizeof(T));
+        else std::apply(*this, fields(value, static_cast<const T*>(nullptr)));
     }
-    template <class A, class B> void one(std::pair<A, B>& value) { (*this)(value.first, value.second); }
-    template <class K, class V> void one(std::map<K, V>& value) {
-        std::size_t size = value.size(); one(size);
-        if (out) for (const auto& entry : value) { auto key = entry.first; auto item = entry.second; (*this)(key, item); }
-        else { value.clear(); for (std::size_t i = 0; i < size; ++i) { K key; V item; (*this)(key, item); value.emplace(std::move(key), std::move(item)); } }
-    }
-    template <class T> void one(std::optional<T>& value) {
-        bool present = value.has_value();
-        one(present);
-        if (present) one(out ? *value : value.emplace());
-    }
-    template <class... T> void one(std::variant<T...>& value) {
-        std::size_t index = value.index(), k = 0;
-        one(index);
-        ((k++ == index ? one(out ? std::get<T>(value) : value.template emplace<T>()) : void()), ...);
-    }
-    template <class T> void one(std::vector<T>& values) { sequence(values); }
-    void one(std::string& value) { sequence(value); }
-    // Every element takes at least one byte, so a received count beyond the unread bytes is refused before
-    // allocation, and the byte count below cannot overflow.
-    template <class C> void sequence(C& values) {
-        std::size_t size = values.size();
-        one(size);
-        if (!out && size > message.size() - at) throw std::runtime_error("fit worker message size");
-        values.resize(size);
-        if constexpr (std::is_trivially_copyable_v<typename C::value_type>) bytes(values.data(), size * sizeof(*values.data()));
-        else for (auto& value : values) one(value);
-    }
-    void bytes(void* data, std::size_t size) {
-        if (out) return void(message.append(static_cast<const char*>(data), size));
-        if (size > message.size() - at) throw std::runtime_error("fit worker message size");
-        std::memcpy(data, message.data() + at, size);
-        at += size;
+    template<class T, std::size_t... I> void select(T& value, std::size_t index, std::index_sequence<I...>) {
+        if (!((index == I && (value.template emplace<I>(), true)) || ...))
+            throw std::runtime_error("fit worker variant index");
     }
 };
+using Reader = Wire<false>;
 
 // Bytes over a worker socket; a wait polls the fit's cancellation every 0.1 s.
 #ifndef _WIN32
@@ -217,9 +240,9 @@ void transfer(int fd, char* at, std::size_t left, bool out) {
 }
 #endif
 // One message: its byte count, then the values.
-template <class... T> void put(Channel fd, T... values) {
+template <class... T> void put(Channel fd, const T&... values) {
     std::string message(sizeof(std::size_t), '\0');
-    Wire{message, true}(values...);
+    Wire<true>{message}(values...);
     const std::size_t size = message.size() - sizeof(std::size_t);
     std::memcpy(message.data(), &size, sizeof size);
     transfer(fd, message.data(), message.size(), true);
@@ -233,7 +256,7 @@ std::string read_message(Channel fd) {
 }
 template <class... T> void get(Channel fd, T&... values) {
     auto message = read_message(fd);
-    Wire{message, false}(values...);
+    Reader{message}(values...);
 }
 
 // Ipopt 3.11.9 drives MUMPS 5.6, whose Fortran modules and C I/O state are process-global (#380), so concurrent

@@ -80,6 +80,8 @@ public:
                 return false;
             }
             out.values.resize(out.rows.size());
+            if (columns) slopes_.resize(out.rows.size());
+            double target_maximum = 0.0;
             if (columns) out.jacobian.assign(out.rows.size() * out.point.size(), 0.0);
             for (std::size_t r = 0; r < out.rows.size(); ++r) {
                 const auto& row = out.rows[r];
@@ -88,6 +90,8 @@ public:
                     const auto [error, slope] = check_error(row.metric, request_.observations.at(row.row), evaluation.predictions.at(row.row));
                     if (!std::isfinite(error) || !std::isfinite(slope)) return false;
                     value += row.sign * error;
+                    if (columns) slopes_[r] = slope;
+                    if (row.kind == "target") target_maximum = std::max(target_maximum, std::abs(error));
                     for (std::size_t c = 0; columns && c < u_; ++c)
                         out.jacobian[r * out.point.size() + c] = row.sign * slope
                             * evaluation.optimizer_gradient.at(row.row * u_ + c) / row.scale;
@@ -102,6 +106,7 @@ public:
                 out.values[r] = value / row.scale;
                 if (!std::isfinite(out.values[r])) return false;
             }
+            target_maximum_ = target_maximum;
             evaluation_ = std::move(evaluation);
             return true;
         } catch (const core::ConvergenceFailure& error) { core::retain_failure(result_.first_numerical_failure, error, "minimax callback"); throw; }
@@ -196,13 +201,12 @@ public:
         for (const auto* operands : {&out.multipliers, &out.z_lower, &out.z_upper, &out.jacobian})
             require(std::all_of(operands->begin(), operands->end(), [](double x) { return std::isfinite(x); }), "minimax nonfinite KKT operands");
         const std::size_t n = out.point.size(), physical = evaluation_.chart.physical.size();
+        const auto independent = request_.coordinates.active_parameters().size();
         std::vector<double> stationarity(n, 0.0), full(physical, 0.0);
         stationarity[u_] = 1.0 / spec_.q;
         out.t = out.point[u_];
         out.availability = "available";
-        for (const auto r : spec_.targets)
-            out.target_maximum = std::max(out.target_maximum, std::abs(check_error(CheckMetric::AbsoluteLog10Ratio,
-                request_.observations.at(r), evaluation_.predictions.at(r)).first));
+        out.target_maximum = target_maximum_;
         out.gap = out.t - out.target_maximum;
         for (std::size_t r = 0; r < out.rows.size(); ++r) {
             const auto& row = out.rows[r];
@@ -214,13 +218,13 @@ public:
             for (std::size_t c = 0; c < n; ++c) stationarity[c] += lambda * out.jacobian[r * n + c];
             double root_error = 0.0;
             if (row.members.empty()) {
-                const double slope = check_error(row.metric, request_.observations.at(row.row), evaluation_.predictions.at(row.row)).second;
+                const double slope = slopes_[r];
                 for (std::size_t p = 0; p < physical; ++p)
                     full[p] += multiplier * row.sign * slope * evaluation_.gradient.at(row.row * physical + p);
                 for (std::size_t h = 0; h < evaluation_.chart.holds.size(); ++h) {
                     const auto& hold = evaluation_.chart.holds[h];
                     root_error += std::abs(slope * evaluation_.gradient.at(row.row * physical
-                        + request_.coordinates.active_parameters().size() + h) / row.scale)
+                        + independent + h) / row.scale)
                         * hold.uncertainty;
                 }
             }
@@ -228,24 +232,20 @@ public:
         }
         for (std::size_t c = 0; c < n; ++c) {
             const double zl = out.z_lower[c], zu = out.z_upper[c];
-            out.physical_z_lower.push_back(spec_.q * zl);
-            out.physical_z_upper.push_back(spec_.q * zu);
-            const double dl = out.point[c] - out.lower[c], du = out.upper[c] - out.point[c];
-            out.lower_distances.push_back(dl / variable_scales_[c]); out.upper_distances.push_back(du / variable_scales_[c]);
-            if (std::isfinite(dl)) {
-                out.primal = std::max(out.primal, -dl / variable_scales_[c]);
-                out.complementarity = std::max(out.complementarity, std::abs(zl * dl));
-                if (dl / variable_scales_[c] <= spec_.activity_distance) out.active_lower.push_back(c);
-            }
-            if (std::isfinite(du)) {
-                out.primal = std::max(out.primal, -du / variable_scales_[c]);
-                out.complementarity = std::max(out.complementarity, std::abs(zu * du));
-                if (du / variable_scales_[c] <= spec_.activity_distance) out.active_upper.push_back(c);
-            }
+            const auto bound = [&](double z, double distance, auto& multipliers, auto& distances, auto& active) {
+                multipliers.push_back(spec_.q * z);
+                const double scaled = distance / variable_scales_[c];
+                distances.push_back(scaled);
+                if (!std::isfinite(distance)) return;
+                out.primal = std::max(out.primal, -scaled);
+                out.complementarity = std::max(out.complementarity, std::abs(z * distance));
+                if (scaled <= spec_.activity_distance) active.push_back(c);
+            };
+            bound(zl, out.point[c] - out.lower[c], out.physical_z_lower, out.lower_distances, out.active_lower);
+            bound(zu, out.upper[c] - out.point[c], out.physical_z_upper, out.upper_distances, out.active_upper);
             out.dual_sign = std::max({out.dual_sign, -zl, -zu});
             out.stationarity = std::max(out.stationarity, std::abs(stationarity[c] - zl + zu));
         }
-        const auto independent = request_.coordinates.active_parameters().size();
         for (std::size_t h = 0; h < evaluation_.chart.holds.size(); ++h) {
             const auto& hold = evaluation_.chart.holds[h];
             const auto& declaration = request_.holds.at(h);
@@ -276,7 +276,8 @@ private:
     const ObservationFunction& evaluate_;
     const MinimaxRequest& spec_;
     std::size_t u_;
-    std::vector<double> variable_scales_;
+    std::vector<double> variable_scales_, slopes_;
+    double target_maximum_ = 0.0;
     ObservationEvaluation evaluation_;
 };
 // The Ipopt solve with its outcome values left unlabelled, for fit_minimax to add the acceptance.
