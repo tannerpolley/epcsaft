@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -26,7 +25,10 @@ extern template class Eigen::JacobiSVD<Eigen::MatrixXd>;
 extern template class Eigen::JacobiSVD<Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>;
 
 namespace epcsaft::equilibrium {
-namespace { constexpr double bound_infinity = 1.0e19; }
+namespace {
+constexpr double bound_infinity = 1.0e19;
+using RowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+}
 
 HelmholtzSpectrum helmholtz_spectrum(const HelmholtzDerivatives& derivative,
     const std::vector<double>& x, const std::vector<std::size_t>& support, const std::vector<double>& normalization) {
@@ -54,7 +56,7 @@ namespace {
 // chart. The decision reads the congruent equilibration D = diag(S)^-1/2, S = |objective| + |weighted constraint|
 // curvature, whose inertia is the same, against the rounding band eps (n ||DSD|| + 2 kappa(AD) ||DHD||)
 // (ALG-EQUILIBRIUM, #159): trace log-chart directions have curvature far below eps ||H||.
-struct Curvature final { double minimum = 0.0, equilibrated = 1.0, band = 0.0, scale = 0.0; };
+struct Curvature final { double minimum = 0.0, equilibrated = 1.0, band = 0.0; };
 
 Curvature reduced_curvature_at(const CompiledSystem& compiled, const PhasePoint& at, const std::vector<double>& multipliers,
     std::vector<double>& jacobian) {
@@ -96,7 +98,7 @@ Curvature reduced_curvature_at(const CompiledSystem& compiled, const PhasePoint&
     const auto [equilibrated, kappa] = reduce(scaled, constraints * d.asDiagonal());
     const double dsd = (d.asDiagonal() * magnitude * d.asDiagonal()).norm(), rounding = static_cast<double>(n) * dsd;
     return {reduce(hessian, constraints).first, equilibrated,
-            std::numeric_limits<double>::epsilon() * (rounding + 2.0 * kappa * scaled.norm()), dsd};
+            std::numeric_limits<double>::epsilon() * (rounding + 2.0 * kappa * scaled.norm())};
 }
 
 // Extensive-objective constraint weights from the row multipliers of `point`: a material row (B n - b)/N_feed
@@ -151,109 +153,71 @@ std::string local_phase_instability(const CompiledSystem& compiled, const PhaseP
     return {};
 }
 
-bool valid_previous_phase(
-    const EquilibriumResult& start, std::size_t phase, std::size_t components
-) {
-    if (!start.success || phase >= start.phase_count
-        || start.mole_fractions.size() != start.phase_count * components
-        || start.molar_densities.size() != start.phase_count) return false;
-    if (!(std::isfinite(start.molar_densities[phase])
-          && start.molar_densities[phase] > 0.0)) return false;
-    for (std::size_t species = 0; species < components; ++species) {
-        const double value = start.mole_fractions[phase * components + species];
-        if (!std::isfinite(value) || value < 0.0) return false;
-    }
-    return true;
+bool valid_previous_phase(const EquilibriumResult& start, std::size_t p, std::size_t n) {
+    if (!start.success || p >= start.phase_count || start.mole_fractions.size() != start.phase_count * n
+        || start.molar_densities.size() != start.phase_count
+        || !(std::isfinite(start.molar_densities[p]) && start.molar_densities[p] > 0)) return false;
+    const auto first = start.mole_fractions.begin() + p * n;
+    return std::all_of(first, first + n, [](double x) { return std::isfinite(x) && x >= 0; });
 }
 
-void copy_previous_phase(
-    const CompiledSystem& compiled, const EquilibriumResult& start,
-    std::size_t phase, std::vector<double>& point) {
-    const auto& spec = compiled.problem.phases[phase];
-    const auto& layout = compiled.shape[phase];
-    const auto nc = compiled.component_count();
-    const auto first = start.mole_fractions.begin() + phase * nc;
-    const std::vector<double> composition(first, first + nc);
-    for (std::size_t i = 0; i < spec.support.size(); ++i) point[layout.x[i]] = std::log(composition[spec.support[i]]);
-    if (layout.amount && start.amounts.size() == start.phase_count && std::isfinite(start.amounts[phase]) && start.amounts[phase] > 0.0)
-        point[*layout.amount] = start.amounts[phase];
-    double density = start.molar_densities[phase];
-    if (spec.amount.kind == AmountKind::Pinned && start.temperature && start.pressure) {
-        const auto branch = branch_of(spec.kind);
-        density = solve_density(*compiled.model, *start.temperature, *start.pressure,
-                                composition, branch, std::nullopt).molar_density;
+std::vector<double> start_point(const CompiledSystem& c, const EquilibriumResult& start, std::vector<double> point) {
+    if (start.phase_count != c.shape.size()) return point;
+    const auto n = c.component_count();
+    const bool prescribed = c.problem.prescribed_liquid_composition.has_value();
+    c.pin_liquid_composition(point);
+    const double t = prescribed ? c.seed_temperature() : start.temperature.value_or(c.seed_temperature());
+    for (std::size_t p = 0; p < c.shape.size(); ++p) {
+        if (!valid_previous_phase(start, p, n)) continue;
+        const auto& phase = c.problem.phases[p];
+        const auto& layout = c.shape[p];
+        const auto first = start.mole_fractions.begin() + p * n;
+        const auto x = prescribed && p == 0 ? *c.problem.prescribed_liquid_composition : std::vector<double>(first, first + n);
+        if (!prescribed || p != 0)
+            for (std::size_t j = 0; j < layout.x.size(); ++j) point[layout.x[j]] = std::log(x[phase.support[j]]);
+        if (layout.amount && start.amounts.size() == c.shape.size() && std::isfinite(start.amounts[p]) && start.amounts[p] > 0)
+            point[*layout.amount] = start.amounts[p];
+        double density = start.molar_densities[p];
+        if (!prescribed && phase.is_pinned() && start.temperature && start.pressure)
+            density = solve_density(*c.model, t, *start.pressure, x, branch_of(phase.kind), std::nullopt).molar_density;
+        const double coefficient = c.model->parameters().ideal_gas ? 1 : c.model->packing_fraction_coefficient(t, x);
+        point[layout.volume] = std::log(coefficient * density);
     }
-    point[layout.volume] = std::log((compiled.model->parameters().ideal_gas ? 1.0 : compiled.model->packing_fraction_coefficient(
-        start.temperature.value_or(compiled.problem.temperature.value),
-        composition)) * density);
-}
-
-std::vector<double> start_point(
-    const CompiledSystem& compiled, const EquilibriumResult& start,
-    std::vector<double> point
-) {
-    const std::size_t components = compiled.model->parameters().component_count();
-    if (start.phase_count != compiled.problem.phases.size()) return point;
-    if (compiled.problem.prescribed_liquid_composition) {
-        compiled.pin_liquid_composition(point);
-        const auto components = compiled.component_count();
-        const std::vector<double> b(start.mole_fractions.begin() + components, start.mole_fractions.end());
-        const auto& support = compiled.problem.phases[1].support;
-        for (std::size_t i = 0; i < support.size(); ++i) point[compiled.shape[1].x[i]] = std::log(b[support[i]]);
-        for (std::size_t p = 0; p < 2; ++p) {
-            const auto& x = p == 0 ? *compiled.problem.prescribed_liquid_composition : b;
-            point[compiled.shape[p].volume] = std::log(compiled.model->packing_fraction_coefficient(compiled.seed_temperature(), x)
-                * start.molar_densities[p]);
-        }
-        point[compiled.primal_size - 1] = *start.pressure;
-        if (start.multipliers.size() == compiled.rank + 1)
-            std::copy(start.multipliers.begin(), start.multipliers.end(), point.begin() + compiled.primal_size);
-        return point;
-    }
-    for (std::size_t phase = 0; phase < start.phase_count; ++phase)
-        if (valid_previous_phase(start, phase, components)) copy_previous_phase(compiled, start, phase, point);
-    std::size_t intensive = compiled.primal_size - compiled.free_intensive_count;
-    if (compiled.problem.temperature.free && start.temperature) point[intensive++] = *start.temperature;
-    if (compiled.problem.pressure.free && start.pressure) point[intensive++] = *start.pressure;
-    if (compiled.feasibility_cell() && start.multipliers.size() == compiled.rank + compiled.charge_row_count) {
-        std::copy(start.multipliers.begin(), start.multipliers.end(), point.begin() + compiled.primal_size);
-    }
+    auto i = c.primal_size - c.free_intensive_count;
+    if (c.problem.temperature.free && start.temperature) point[i++] = *start.temperature;
+    if (c.problem.pressure.free && start.pressure) point[i] = *start.pressure;
+    if (c.feasibility_cell() && start.multipliers.size() == c.rank + c.charge_row_count)
+        std::copy(start.multipliers.begin(), start.multipliers.end(), point.begin() + c.primal_size);
     return point;
 }
 
-bool usable_start(const CompiledSystem& compiled, const EquilibriumResult& start) {
-    if (compiled.problem.prescribed_liquid_composition) {
-        if (!start.has_state() || start.model_identity != compiled.model->identity() || !start.declaration
-            || !start.declaration->prescribed_liquid_composition || start.declaration->phases.size() != 2
-            || !start.amounts.empty() || !(*start.pressure > 0) || !std::isfinite(*start.pressure)) return false;
-        for (std::size_t p = 0; p < 2; ++p) {
-            if (start.declaration->phases[p].support != compiled.problem.phases[p].support
-                || !valid_previous_phase(start, p, compiled.component_count())) return false;
-            for (auto i : compiled.problem.phases[p].support)
-                if (!(start.mole_fractions[p * compiled.component_count() + i] > 0)) return false;
-        }
-        return all_numeric(start.multipliers);
+bool usable_start(const CompiledSystem& c, const EquilibriumResult& start) {
+    const bool prescribed = c.problem.prescribed_liquid_composition.has_value();
+    if (start.phase_count != c.shape.size()) return false;
+    if (prescribed) {
+        if (!start.has_state() || !start.belongs_to(*c.model) || !start.declaration || !start.declaration->prescribed_liquid_composition
+            || start.declaration->phases.size() != c.shape.size() || !std::isfinite(*start.pressure) || *start.pressure <= 0
+            || !all_numeric(start.multipliers)) return false;
+    } else if (!supports_split_seed(c) || start.amounts.size() != c.shape.size()) {
+        return false;
     }
-    if (!supports_split_seed(compiled) || !start.success
-        || start.phase_count != compiled.problem.phases.size()
-        || start.amounts.size() != start.phase_count) return false;
-    const std::size_t components = compiled.model->parameters().component_count();
-    for (std::size_t phase = 0; phase < start.phase_count; ++phase) {
-        if (!valid_previous_phase(start, phase, components)
-            || !(std::isfinite(start.amounts[phase]) && start.amounts[phase] > 0.0)) return false;
-        std::vector<double> composition(components);
-        for (std::size_t i = 0; i < components; ++i) {
-            composition[i] = start.mole_fractions[phase * components + i];
-            if (!(composition[i] > 0.0)) return false;
+    const auto n = c.component_count();
+    for (std::size_t p = 0; p < c.shape.size(); ++p) {
+        if (!valid_previous_phase(start, p, n)) return false;
+        const auto first = start.mole_fractions.begin() + p * n;
+        if (prescribed) {
+            const auto& support = c.problem.phases[p].support;
+            if (start.declaration->phases[p].support != support
+                || !std::all_of(support.begin(), support.end(), [&](auto i) { return first[i] > 0; })) return false;
+        } else {
+            if (!(std::isfinite(start.amounts[p]) && start.amounts[p] > 0)
+                || !std::all_of(first, first + n, [](double x) { return x > 0; })) return false;
+            const double coefficient = c.model->packing_fraction_coefficient(start.temperature.value_or(c.seed_temperature()), {first, first + n});
+            if (!admitted_packing_fraction(coefficient * start.molar_densities[p])) return false;
         }
-        const double packing = compiled.model->packing_fraction_coefficient(
-            start.temperature.value_or(compiled.problem.temperature.value),
-            composition) * start.molar_densities[phase];
-        if (!admitted_packing_fraction(packing)) return false;
     }
     return true;
 }
-
 }  // namespace
 
 void require_solution_shape(
@@ -340,7 +304,6 @@ std::vector<double> add_multipliers(
         ++row;
     }
     const auto factor = matrix.colPivHouseholderQr();
-    if (observations) core::retain_rank(observations->rank_records, factor, "weighted_multiplier_lift");
     Eigen::Map<Eigen::VectorXd>(result.data() + point.size(), width) = factor.solve(rhs);
     return result;
 }
@@ -373,53 +336,52 @@ EquilibriumProblem optimizer_declaration(EquilibriumProblem p) {
 GibbsMinimizer::~GibbsMinimizer() = default;
 
 bool GibbsMinimizer::initialize_warm(const OptimizerState& state, double cap, bool predicted) {
-    const auto refuse = [&](const char* cause) { if (scope_) scope_->probe("warm_ineligible", {}, 0, cause); return false; };
-    if (compiled_.ideal) return refuse("ideal previous-result starts unsupported");
-    if (!(cap > 0.0)) return refuse("explicit options file or nonpositive effective multiplier cap");
+    if (compiled_.ideal) return false;
+    if (!(cap > 0.0)) return false;
     if (state.identity != compiled_.optimizer_identity() || state.basis != compiled_.B
-        || !declaration_difference(state.declaration, optimizer_declaration(compiled_.problem)).empty()) return refuse("layout changed");
+        || !declaration_difference(state.declaration, optimizer_declaration(compiled_.problem)).empty()) {
+        if (scope_) scope_->probe("warm_ineligible", {}, 0, "layout changed");
+        return false;
+    }
     const auto n = chart_.size(), m = constraint_rows_.size();
     if (state.point.size() != n || state.lower.size() != n || state.upper.size() != n || state.lambda.size() != m)
-        return refuse("tuple shape");
+        return false;
     auto chart = chart_;
     auto start = predicted ? std::vector<double>(start_.begin(), start_.begin() + n) : state.point;
     if (!predicted && !compiled_.feasibility_cell()) for (auto i : amount_columns_)
         chart[i] = std::max(start[i], policy::PHASE_DISAPPEARANCE_AMOUNT.value * compiled_.feed_total);
     std::vector<double> lower(n), upper(n), gl(m), gu(m);
-    if (!get_bounds_info(n, lower.data(), upper.data(), m, gl.data(), gu.data())) return refuse("bounds unavailable");
+    if (!get_bounds_info(n, lower.data(), upper.data(), m, gl.data(), gu.data())) return false;
     const double a = 1.0 / compiled_.feed_total, push = policy::EQUILIBRIUM_WARM_PUSH.value;
-    double minimum = INFINITY, maximum = 0.0, sum = 0.0, products = 0.0;
     warm_lower_.assign(n, 0.0); warm_upper_.assign(n, 0.0); warm_lambda_.resize(m);
     for (std::size_t j = 0; j < m; ++j) {
         warm_lambda_[j] = state.lambda[j] / a;
-        if (!std::isfinite(warm_lambda_[j]) || std::abs(state.lambda[j]) > cap) return refuse("equality multiplier cap or nonfinite");
+        if (!std::isfinite(warm_lambda_[j]) || std::abs(state.lambda[j]) > cap) return false;
     }
     for (std::size_t i = 0; i < n; ++i) {
         double y = start[i] / chart[i];
         const bool lo = lower[i] > -bound_infinity, hi = upper[i] < bound_infinity;
         const double width = hi && lo ? upper[i] - lower[i] : INFINITY;
-        if (!(width > 0.0)) return refuse("fixed bound");
+        if (!(width > 0.0)) return false;
         if (lo) y = std::max(y, lower[i] + std::min(push * std::max(1.0, std::abs(lower[i])), push * width));
         if (hi) y = std::min(y, upper[i] - std::min(push * std::max(1.0, std::abs(upper[i])), push * width));
-        if (!std::isfinite(y) || (lo && !(y > lower[i])) || (hi && !(y < upper[i]))) return refuse("unrepresentable interior");
+        if (!std::isfinite(y) || (lo && !(y > lower[i])) || (hi && !(y < upper[i]))) return false;
         const double unit = std::find(amount_columns_.begin(), amount_columns_.end(), i) != amount_columns_.end() ? compiled_.feed_total : 1.0;
         for (int side = 0; side < 2; ++side) {
             if (!(side == 0 ? lo : hi)) continue;
             const double slack = side == 0 ? y - lower[i] : upper[i] - y;
             double z = (side == 0 ? state.lower[i] : state.upper[i]) * chart[i] / unit;
-            if (!(z >= 0.0) || !std::isfinite(z)) return refuse("invalid bound multiplier");
+            if (!(z >= 0.0) || !std::isfinite(z)) return false;
             z = std::max(z, push);
             const double product = z * slack;
-            if (!std::isfinite(product) || z > cap) return refuse("bound multiplier cap or nonfinite product");
+            if (!std::isfinite(product) || z > cap) return false;
             (side == 0 ? warm_lower_[i] : warm_upper_[i]) = z / a;
-            minimum = std::min(minimum, product); maximum = std::max(maximum, product); sum += product; ++products;
         }
         start[i] = y * chart[i];
     }
     std::copy(start.begin(), start.end(), start_.begin());
     chart_ = std::move(chart);
     warm_ = true;
-    if (scope_) scope_->probe("warm_initialized", {minimum, products ? sum / products : 0.0, maximum});
     return true;
 }
 
@@ -439,7 +401,6 @@ GibbsMinimizer::GibbsMinimizer(
         chart_[compiled_.primal_size - 1] = pressure_scale(start_[compiled_.primal_size - 1]);
     if (!cell && !physical_amounts) for (const auto i : amount_columns_)
         chart_[i] = std::max(start_[i], policy::PHASE_DISAPPEARANCE_AMOUNT.value * compiled_.feed_total);
-    if (scope_) scope_->probe("amount_chart", {}, 0, physical_amounts ? "physical_mol" : cell ? "physical_cell" : "start_amount");
 }
 
 bool GibbsMinimizer::get_nlp_info(
@@ -482,9 +443,7 @@ bool GibbsMinimizer::get_bounds_info(
     // cells cap the box at a fraction of each species' attainable inventory u_i/N_feed, the LP
     // max y_i s.t. B y = b/N_feed, y >= 0 on the supports (B has mixed signs, so no row ratio
     // bounds y_i): the phases are never forced to hold a trace species that does not exist (#172).
-    if (limits_ && limits_->expired()) return false;
     const auto box = composition_box(compiled_);
-    if (limits_ && limits_->expired()) return false;
     for (std::size_t p = 0; p < compiled_.problem.phases.size(); ++p) {
         const auto& phase = compiled_.problem.phases[p];
         // ALG-EQUILIBRIUM: a one-species phase's normalization row fixes ln x = 0, so an upper bound there is always
@@ -552,20 +511,18 @@ bool GibbsMinimizer::get_starting_point(
 bool GibbsMinimizer::step_admitted(const Ipopt::Number* x) {
     if (limits_) limits_->check();
     // ALG-EQUILIBRIUM: a trial point keeps at least kappa_N of each free amount's distance to its relaxed lower bound.
-    if (!base_.empty()) {
-        bool refused = false;
-        for (const std::size_t i : amount_columns_) {
-            if (x[i] == base_[i]) continue;
-            if (!std::isfinite(lower_[i])) {
-                step_rule_error_ = "phase amount lower slack unavailable for a changed amount";
-                return false;
-            }
-            refused = refused || (base_[i] > lower_[i]
-                && x[i] - lower_[i] < policy::EQUILIBRIUM_AMOUNT_STEP_RETENTION.value * (base_[i] - lower_[i]));
+    if (base_.empty()) return true;
+    bool admitted = true;
+    for (auto i : amount_columns_) {
+        if (x[i] == base_[i]) continue;
+        if (!std::isfinite(lower_[i])) {
+            step_rule_error_ = "phase amount lower slack unavailable for a changed amount";
+            return false;
         }
-        if (refused) return false;
+        if (base_[i] > lower_[i] && x[i] - lower_[i] < policy::EQUILIBRIUM_AMOUNT_STEP_RETENTION.value * (base_[i] - lower_[i]))
+            admitted = false;
     }
-    return true;
+    return admitted;
 }
 
 template <typename Evaluate>
@@ -647,77 +604,57 @@ bool GibbsMinimizer::eval_g(
     });
 }
 
-bool GibbsMinimizer::eval_jac_g(
-    Ipopt::Index n, const Ipopt::Number* x, bool /*new_x*/,
-    Ipopt::Index m, Ipopt::Index nele_jac, Ipopt::Index* iRow,
-    Ipopt::Index* jCol, Ipopt::Number* values
-) {
-    core::Scope callback("ipopt_eval_jac_g");
-    if (values == nullptr) {
-        Ipopt::Index entry = 0;
-        for (Ipopt::Index row = 0; row < m; ++row) {
-            for (Ipopt::Index column = 0; column < n; ++column) {
-                iRow[entry] = row;
-                jCol[entry++] = column;
-            }
+bool GibbsMinimizer::eval_jac_g(Ipopt::Index n, const Ipopt::Number* x, bool,
+    Ipopt::Index m, Ipopt::Index entries, Ipopt::Index* row, Ipopt::Index* column, Ipopt::Number* values) {
+    if (entries != m * n) return false;
+    if (!values) {
+        for (Ipopt::Index i = 0; i < entries; ++i) {
+            row[i] = i / n;
+            column[i] = i % n;
         }
-        return entry == nele_jac;
+        return true;
     }
     return evaluate_callback(x, "eval_jac_g", [&] {
-        const bool constraints_only = !core::CalculationWork::active_limit() && !compiled_.feasibility_cell() && !compiled_.problem.envelope && !compiled_.problem.azeotrope;
-        const auto jacobian = compiled_.jacobian_at(prepared(n, x, !constraints_only), constraints_only);
-        Ipopt::Index entry = 0;
-        for (const std::size_t row : constraint_rows_) {
-            for (Ipopt::Index column = 0; column < n; ++column) {
-                values[entry++] = jacobian[row * static_cast<std::size_t>(n) + static_cast<std::size_t>(column)] * chart_[column];
-            }
-        }
-        return entry == nele_jac;
+        const bool constraints = !core::CalculationWork::active_limit() && !compiled_.feasibility_cell()
+            && !compiled_.problem.envelope && !compiled_.problem.azeotrope;
+        const auto jacobian = compiled_.jacobian_at(prepared(n, x, !constraints), constraints);
+        for (auto r : constraint_rows_)
+            for (Ipopt::Index j = 0; j < n; ++j) *values++ = jacobian[r * n + j] * chart_[j];
+        return true;
     });
 }
 
-bool GibbsMinimizer::eval_h(
-    Ipopt::Index n, const Ipopt::Number* x, bool /*new_x*/,
-    Ipopt::Number obj_factor, Ipopt::Index m, const Ipopt::Number* lambda,
-    bool /*new_lambda*/, Ipopt::Index nele_hess, Ipopt::Index* iRow,
-    Ipopt::Index* jCol, Ipopt::Number* values
-) {
-    core::Scope callback("ipopt_eval_h");
-    if (limits_ && !limits_->spend(limits_->hessian_calls, limits_->hessian_cap)) return false;
+bool GibbsMinimizer::eval_h(Ipopt::Index n, const Ipopt::Number* x, bool,
+    Ipopt::Number objective, Ipopt::Index m, const Ipopt::Number* lambda, bool,
+    Ipopt::Index entries, Ipopt::Index* row, Ipopt::Index* column, Ipopt::Number* values) {
+    core::Scope scope("ipopt_eval_h");
+    if (entries != n * (n + 1) / 2 || (limits_ && !limits_->spend(limits_->hessian_calls, limits_->hessian_cap))) return false;
     ++hessian_calls_;
-    if (values == nullptr) {
-        Ipopt::Index entry = 0;
-        for (Ipopt::Index row = 0; row < n; ++row) {
-            for (Ipopt::Index column = 0; column <= row; ++column) {
-                iRow[entry] = row;
-                jCol[entry++] = column;
+    if (!values) {
+        for (Ipopt::Index i = 0; i < n; ++i)
+            for (Ipopt::Index j = 0; j <= i; ++j) {
+                *row++ = i;
+                *column++ = j;
             }
-        }
-        return entry == nele_hess;
+        return true;
     }
     return evaluate_callback(x, "eval_h", [&] {
-        const auto& point = prepared(n, x, true);
-        // Objective curvature is multiplier independent; the weighted constraint curvature is
-        // recombined whenever the optimizer multipliers change at the same point.
-        if (!objective_hessian_ && (!compiled_.feasibility_cell() || compiled_.ideal || callback.on()
-            || core::CalculationWork::active_limit()))
-            objective_hessian_ = compiled_.hessian_at(point, {});
+        const auto& at = prepared(n, x, true);
+        if (!objective_hessian_ && (!compiled_.feasibility_cell() || compiled_.ideal || scope.on()
+            || core::CalculationWork::active_limit())) objective_hessian_ = compiled_.hessian_at(at, {});
         if (!constraint_hessian_ || !std::equal(lambda, lambda + m, constraint_hessian_multipliers_.begin(),
                 constraint_hessian_multipliers_.end())) {
+            constraint_hessian_.reset();
             constraint_hessian_multipliers_.assign(lambda, lambda + m);
-            constraint_hessian_.reset();  // a failed recombination must never mark the old Hessian current
-            constraint_hessian_ = compiled_.constraint_hessian_at(point, constraint_hessian_multipliers_);
+            constraint_hessian_ = compiled_.constraint_hessian_at(at, constraint_hessian_multipliers_);
         }
-        Ipopt::Index entry = 0;
-        for (Ipopt::Index row = 0; row < n; ++row) {
-            for (Ipopt::Index column = 0; column <= row; ++column) {
-                const std::size_t index = static_cast<std::size_t>(row) * n
-                    + static_cast<std::size_t>(column);
-                values[entry++] = (obj_factor * (objective_hessian_ ? (*objective_hessian_)[index] : 0.0)
-                    + (*constraint_hessian_)[index]) * chart_[row] * chart_[column];
+        for (Ipopt::Index i = 0; i < n; ++i)
+            for (Ipopt::Index j = 0; j <= i; ++j) {
+                const auto k = static_cast<std::size_t>(i) * n + j;
+                const auto f = objective_hessian_ ? (*objective_hessian_)[k] : 0.0;
+                *values++ = (objective * f + (*constraint_hessian_)[k]) * chart_[i] * chart_[j];
             }
-        }
-        return entry == nele_hess;
+        return true;
     });
 }
 
@@ -728,8 +665,10 @@ bool GibbsMinimizer::intermediate_callback(
     Ipopt::Number alpha_du, Ipopt::Number alpha_pr, Ipopt::Index ls_trials,
     const Ipopt::IpoptData* ip_data, Ipopt::IpoptCalculatedQuantities* ip_cq
 ) {
-    core::Scope callback("ipopt_intermediate");
-    observe_ipopt(*observations_.ipopt_diagnostics, scope_, {int(mode), iter, ls_trials, obj_value, inf_pr, inf_du, mu, d_norm, regularization_size, alpha_du, alpha_pr});
+    if (auto* log = ipopt_iteration_log())
+        log->push_back({(log->empty() ? 0 : log->back().run) + (iter == 0),
+            {int(mode), iter, ls_trials, obj_value, inf_pr, inf_du, mu, d_norm, regularization_size, alpha_du, alpha_pr}});
+    if (scope_ && core::CalculationWork::active_limit()) scope_->probe("ipopt_iteration", obj_value, iter);
     restored_ = restored_ || mode == Ipopt::RestorationPhaseMode;
     if (amount_limited()) {
         // The public callbacks return the original-variable block in restoration mode.
@@ -861,7 +800,6 @@ EquilibriumResult structural_result(const CompiledSystem& compiled, core::Scope&
     result.unknown_count = compiled.unknown_count();
     result.jacobian_rank = compiled.jacobian_rank;
     result.last_rank = compiled.last_rank;
-    result.rank_records = compiled.rank_records;
     result.generic_nullity = compiled.generic_nullity;
     if (!compiled.feasible) {
         // Structural rank loss at the generic point: no start, no optimizer, no candidate.
@@ -982,300 +920,181 @@ static TopologyCheck endpoint_topology(const CompiledSystem& compiled, const std
     return result;
 }
 
+
 static bool solid_violates(const CompiledSystem& compiled, const PhasePoint& at, std::size_t s) {
     const auto& solid = compiled.solids[s];
     return solid.column && !(solid.present ? at.point[*solid.column] > 0.0
         : compiled.solid_affinity(at, s) <= compiled.problem.solver_options.value(policy::row));
 }
 
-static void append_name(std::string& names, const std::string& name) {
-    if (!names.empty()) names += ", ";
-    names += name;
-}
 
-static EquilibriumResult publish_endpoint(const CompiledSystem& compiled, const PhasePoint& prepared,
+static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhasePoint& at,
     EquilibriumResult result, core::Scope& scope, const DriverLimits* limits, const TopologyCheck& topology) {
-    const auto* model = compiled.model;
-    const auto& full = prepared.point;
-    const double row_tolerance = compiled.problem.solver_options.value(policy::row);
-    const auto expired = [&] { return limits && limits->expired(); };
-    const double temperature = prepared.temperature;
-    std::string topology_failure, cause;
-    // One Engine verdict: a rejected point that classified as converged stops as infeasible; other stops stand.
-    const auto infeasible = [&result](const char* reason) {
-        auto& stop = result.convergence.stop;
-        if (stop != core::Stop::converged && stop != core::Stop::converged_to_floor) return;
-        stop = core::Stop::infeasible;
-        result.convergence.cause = reason;
-    };
-    const auto& compositions = topology.compositions;
+    const auto& full = at.point;
     const auto& amounts = topology.amounts;
+    const auto& x = topology.compositions;
+    const auto& problem = c.problem;
+    const auto tolerance = problem.solver_options.value(policy::row);
+    const auto reject = [&](std::string message, const char* cause, core::Stop stop = core::Stop::infeasible,
+                            Candidate disposition = Candidate::Refused) {
+        result.message = std::move(message);
+        if (result.candidate == Candidate::Admitted) {
+            result.convergence.stop = stop;
+            result.convergence.cause = cause;
+        }
+        refuse(result, disposition);
+        return std::move(result);
+    };
     result.topology_event = topology.event;
     result.topology_phase = topology.phase;
     result.topology_pair = topology.pair;
-    for (std::size_t phase = 0; !compiled.ideal && phase < compiled.problem.phases.size(); ++phase) {
-        if (topology.event == TopologyEvent::PhaseDisappeared && topology.phase == phase) {
-            cause = "phase_disappeared";
-            if (compiled.has_reaction && compiled.problem.phases[phase].kind == PhaseKind::Liquid) {
-                if (reservoir_applicable(compiled, phase)) result.vanished_composition = compositions[phase];
-                result.vanished_amount = amounts[phase];
-            }
-        }
+    if (topology.phase && c.has_reaction && problem.phases[*topology.phase].kind == PhaseKind::Liquid) {
+        const auto p = *topology.phase;
+        if (reservoir_applicable(c, p)) result.vanished_composition = x[p];
+        result.vanished_amount = amounts[p];
     }
-    for (const double distance : topology.distances) scope.probe("phase_distance", distance);
-    if (topology.event == TopologyEvent::PhasesCoalesced) {
-        cause = "phases_coalesced";
-        topology_failure = "phases_coincide: phase distance between "
-            + compiled.problem.phases[topology.pair->first].name + " and "
-            + compiled.problem.phases[topology.pair->second].name + " is too small: "
-            + core::optional_number(topology.distance);
+    if (topology.event != TopologyEvent::None) {
+        auto message = topology_sentence(c, topology);
+        if (problem.prescribed_liquid_composition) message = "unresolved separation: " + message;
+        return reject(std::move(message), topology.phase ? "phase_disappeared" : "phases_coalesced");
     }
-    // The recomputed rows classify: a criterion-meeting point is accepted after any non-error
-    // stop (error stops never classify as converged); a floor-limited point needs success.
-    std::string present, violations;
-    for (std::size_t s = 0; s < compiled.solids.size(); ++s) {
-        const auto& name = compiled.problem.solids[s].name;
-        if (compiled.solids[s].present) append_name(present, name);
-        if (solid_violates(compiled, prepared, s)) append_name(violations, name);
+    if (result.candidate != Candidate::Admitted) {
+        refuse(result, result.candidate);
+        return result;
     }
-    if (!violations.empty()) {
-        cause = "solid_classification";
-        topology_failure = "solid classification violated after one flip round: " + violations;
-    } else if (!present.empty()) {
-        const auto info = inspect_sensitivity(compiled, full);
+    if (limits && limits->expired()) {
+        result.message = "elapsed work budget exhausted";
+        reject_elapsed(result, scope, limits);
+        return result;
+    }
+    bool present_solid = false;
+    for (std::size_t s = 0; s < c.solids.size(); ++s) {
+        if (solid_violates(c, at, s))
+            return reject("solid classification violated after one flip round: " + problem.solids[s].name, "solid_classification");
+        present_solid |= c.solids[s].present;
+    }
+    if (present_solid || c.ideal || problem.prescribed_liquid_composition) {
+        const auto info = inspect_sensitivity(c, full);
         result.last_rank = core::NumericalRank{"canonical", full.size(), info.rank, info.threshold};
-        if (!info.nonsingular) {
-            result.convergence.stop = core::Stop::singular;
-            cause = "present_solid_rank";
-            topology_failure = "rank-deficient classified equations with present solids: " + present;
-        }
+        if (c.ideal) result.jacobian_rank = info.rank;
+        if (!info.nonsingular) return reject("rank-deficient classified equations", "endpoint_rank", core::Stop::singular);
     }
-    // Share the full-width defining rows across the rank and curvature checks.
-    using Matrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    std::vector<double> jacobian;
     const auto n = static_cast<Eigen::Index>(full.size());
-    std::vector<double> physical;
-    Eigen::FullPivLU<Matrix> numerical;
-    const auto factor = [&] { if (physical.empty()) physical = compiled.jacobian_at(prepared); numerical.compute(Eigen::Map<const Matrix>(compiled.numerical_rows(prepared, physical, full.size()).data(), n, n)); };
-    if (result.candidate == Candidate::Admitted && cause.empty() && !result.held_species.empty()
-        && !check_held_responses(compiled, [&]() -> Eigen::MatrixXd {
-            physical = compiled.jacobian_at(prepared);
-            return Eigen::Map<const Matrix>(physical.data(), static_cast<Eigen::Index>(compiled.rows.size()), n);
-        }, coordinate_scale(compiled, prepared, n), result)) {
+    if (!c.log_charge_rows.empty() || !result.held_species.empty()) jacobian = c.jacobian_at(at);
+    if (!result.held_species.empty() && !check_held_responses(c, [&]() -> Eigen::MatrixXd {
+        return Eigen::Map<const RowMatrix>(jacobian.data(), c.rows.size(), n);
+    }, coordinate_scale(c, at, n), result)) {
         refuse(result);
         return result;
     }
-    if (!compiled.log_charge_rows.empty()) {
-        factor();
-        const auto raw = Eigen::Map<const Matrix>(physical.data(), n, n).fullPivLu();
-        const auto physical_rank = raw.rank();
-        core::retain_rank(result.rank_records, core::conditioning(raw, "raw_charge_endpoint", 0, "endpoint"), full);
-        result.last_rank = core::conditioning(numerical, "log_charge", 0, "endpoint");
-        const auto numerical_rank = static_cast<Eigen::Index>(result.last_rank->rank);
-        scope.probe("charge_endpoint_ranks", {static_cast<double>(physical_rank), static_cast<double>(numerical_rank)});
-        if (numerical_rank != n) { cause = "log_charge_rank"; topology_failure = "rank-deficient log-charge equations"; }
+    if (!c.log_charge_rows.empty()) {
+        const auto entries = c.numerical_rows(at, jacobian, full.size());
+        const auto lu = Eigen::Map<const RowMatrix>(entries.data(), n, n).fullPivLu();
+        result.last_rank = core::numerical_rank(lu, "log_charge");
+        if (lu.rank() != n)
+            return reject("rank-deficient log-charge equations", "log_charge_rank", core::Stop::singular);
     }
-    const bool admitted = !expired() && result.candidate == Candidate::Admitted;
-    Candidate disposition = result.candidate == Candidate::Admitted ? Candidate::Refused : result.candidate;
-    if (admitted && cause.empty()) {
-        topology_failure = local_phase_instability(compiled, prepared, disposition);
-        if (!topology_failure.empty())
-            cause = disposition == Candidate::Unstable ? "local_phase_instability" : "phase_spectrum_unavailable";
-    }
-    if (!admitted || !cause.empty()) {
-        if (!cause.empty()) {
-            if (result.convergence.cause == result.solver_status && !result.convergence.cause.empty()
-                && cause != "phases_coalesced" && cause != "phase_disappeared") {
-                if (cause == "present_solid_rank" || cause == "log_charge_rank") result.convergence.stop = core::Stop::singular;
-                result.convergence.cause = cause;
-            }
-            infeasible(cause.c_str());
-            result.message = cause == "phases_coalesced" && compiled.problem.prescribed_liquid_composition ? "unresolved separation: " + topology_failure
-                : cause == "phases_coalesced" ? topology_sentence(compiled, topology) + "; " + topology_failure
-                : cause == "phase_disappeared" ? topology_sentence(compiled, topology) : topology_failure;
-        }
-        refuse(result, disposition);
-        return result;
-    }
-    if (result.requested_tolerance_met.has_value() && !*result.requested_tolerance_met) {
-        result.message += "; requested row tolerance " + core::optional_number(row_tolerance)
-            + " not met by an available floor-limited state";
-    }
-    result.candidate = Candidate::Published; result.success = true;
-    result.prepared_endpoint = std::make_shared<const PhasePoint>(prepared);
-    result.temperature = temperature;
-    result.pressure = prepared.pressure;
-    if (!prepared.standard.reference_diagnostics.empty()) {
-        result.reference_diagnostics = prepared.standard.reference_diagnostics;
-    }
-    if (!compiled.problem.prescribed_liquid_composition) result.amounts = amounts;
-    std::vector<double> volumes;
-    for (std::size_t phase = 0; phase < compositions.size(); ++phase) {
-        const auto& x = compositions[phase];
-        if (model) {
-            const double coefficient = model->packing_fraction_coefficient(temperature, x);
-            const double volume = model->parameters().ideal_gas ? prepared.volume[phase] / sum(prepared.composition[phase])
-                : coefficient / std::exp(topology.log_packing[phase]);
-            volumes.push_back(volume);
-            result.molar_densities.push_back(1.0 / volume);
-            result.packing_fractions.push_back(coefficient / volume);
-        }
-        result.mole_fractions.insert(result.mole_fractions.end(), x.begin(), x.end());
-    }
-    result.multipliers.assign(full.begin() + static_cast<std::ptrdiff_t>(compiled.primal_size), full.end());
-    // Constraint multipliers at the returned (polished) point; the raw optimizer values stay a trace probe.
-    const bool moiety_only = compiled.problem.volume_m3.has_value();
-    std::vector<double> physical_weights;
-    if (!compiled.feasibility_cell() || moiety_only) physical_weights = constraint_weights(compiled, prepared, full, moiety_only);
-    if (!compiled.feasibility_cell()) result.constraint_multipliers = physical_weights;
-    result.coordinates = full;
-    if (expired()) { result.message = "elapsed work budget exhausted"; reject_elapsed(result, scope, limits); return result; }
-    if (compiled.ideal) {
-        const auto info = inspect_sensitivity(compiled, full);
-        result.jacobian_rank = info.rank;
-        result.last_rank = core::NumericalRank{"canonical", full.size(), info.rank, info.threshold};
-        if (!info.nonsingular) {
-             result.message = "rank-deficient ideal endpoint";
-            result.convergence.stop = core::Stop::singular; refuse(result); return result;
-        }
-    }
-    if (compiled.problem.internal_energy_j) for (std::size_t p = 0; p < amounts.size(); ++p) {
-        const auto cv = model->state(temperature, 1.0 / volumes[p], compositions[p]).total_isochoric_heat_capacity;
-        if (!cv || !(*cv > 0.0)) throw std::domain_error("UV phase has no positive isochoric heat capacity");
-    }
-    const bool caloric = compiled.has_caloric_condition() && !compiled.problem.internal_energy_j;
-    const bool restricted = caloric && !(model->parameters().component_count() == 1 && compiled.problem.phases.size() == 2);
-    if (caloric && !restricted) {
-        if (!(amounts[0] > 0.0 && amounts[1] > 0.0) || volumes[0] == volumes[1]) {
+    Candidate disposition = Candidate::Refused;
+    if (auto cause = local_phase_instability(c, at, disposition); !cause.empty())
+        return reject(std::move(cause), "local_phase_instability", core::Stop::infeasible, disposition);
 
-            infeasible("caloric_split");
-            result.message = "caloric coexistence requires an interior distinct split";
-            refuse(result);
-            return result;
-        }
-        result.message += "; coexistence equality root; fixed-TP Gibbs split is analytically flat";
-    }
-    // A caloric mixture checks curvature in the corresponding fixed-T,P Gibbs problem.
-    const auto certify = [&](const PhasePoint& at, const std::vector<double>& point) {
-        std::vector<double> jacobian;
-        if (!restricted) return reduced_curvature_at(compiled, at, physical_weights, physical);
-        auto diagnostic = compiled.problem;
-        diagnostic.enthalpy_j.reset();
-        diagnostic.entropy_j_per_k.reset();
-        diagnostic.temperature = FreeValue::fixed(at.temperature);
-        const auto tp = compile_problem(*model, diagnostic);
-        auto* failure = &result.first_numerical_failure;
-        auto point_tp = tp.generic_point();
-        const auto& layout = tp.shape;
-        for (std::size_t p = 0; p < layout.size(); ++p) {
-            for (std::size_t i = 0; i < layout[p].x.size(); ++i) point_tp[layout[p].x[i]] = point[at.shape[p].x[i]];
-            point_tp[layout[p].volume] = point[at.shape[p].volume];
-            point_tp[*layout[p].amount] = at.amount[p];
-        }
-        point_tp.resize(tp.primal_size);
-        point_tp = add_multipliers(tp, point_tp, &result);
-        const auto at_tp = tp.prepare(point_tp, false, failure);
-        return reduced_curvature_at(tp, at_tp, constraint_weights(tp, at_tp, point_tp, true), jacobian);
-    };
-    const Curvature curvature = certify(prepared, full);
-    const bool decides = !compiled.feasibility_cell() || compiled.has_caloric_condition() || compiled.problem.volume_m3;
-    result.reduced_hessian_minimum = curvature.minimum;
-    scope.probe("reduced_hessian_equilibrated", curvature.equilibrated);
-    double band = curvature.band;
-    if (decides && curvature.scale > 0.0 && all_numeric(result.residuals)) {
-        if (numerical.rows() != n) factor();
-        const auto rows = compiled.numerical_rows(prepared, result.residuals);
-        const Eigen::VectorXd step = numerical.solve(-Eigen::Map<const Eigen::VectorXd>(rows.data(), n));
-        const auto scale = coordinate_scale(compiled, prepared, n);
-        const auto primal = static_cast<Eigen::Index>(compiled.primal_size);
-        // In a near-flat direction a small row defect can still move the state enough
-        // to obscure the sign. Use the local correction scale without a second endpoint.
-        band += curvature.scale * step.head(primal).cwiseQuotient(scale.head(primal)).lpNorm<Eigen::Infinity>();
-    }
-    scope.probe("reduced_hessian_band", band);
-    if (decides && !(curvature.equilibrated > band)) {
-        const bool unresolved = curvature.equilibrated >= -band;
-        const bool finite = std::isfinite(curvature.equilibrated);
-        if (unresolved || !finite)
-            result.convergence.stop = finite ? core::Stop::singular : core::Stop::nonfinite;
-        infeasible("reduced_hessian_not_positive_definite");
-        result.message = std::string("reduced_hessian_stability ")
-            + (unresolved ? "is indeterminate" : "is not positive definite") + ": equilibrated minimum "
-            + core::optional_number(curvature.equilibrated) + ", local band " + core::optional_number(band);
-        refuse(result, finite && !unresolved ? Candidate::Unstable : Candidate::Refused);
-        return result;
-    }
-    if (expired()) { result.message = "elapsed work budget exhausted";
-        reject_elapsed(result, scope, limits); return result; }
-    scope.probe("returned_temperature", *result.temperature);
-    scope.probe("returned_pressure", *result.pressure);
-    scope.probe("returned_amounts", result.amounts);
-    scope.probe("returned_mole_fractions", result.mole_fractions);
-    scope.probe("returned_densities", result.molar_densities);
-    for (std::size_t s = 0; s < compiled.solids.size(); ++s) {  // EqID solid_saturation_index
-        result.solid_amounts.push_back(compiled.solids[s].column ? full[*compiled.solids[s].column] : 0.0);
-        result.solid_affinity_decades.push_back(compiled.solid_affinity(prepared, s) / std::log(10.0));
-    }
-    if (!all_numeric(result.residuals) || result.rows.empty()) {
-        throw std::runtime_error("equilibrium result has invalid residuals");
-    }
-    require_solution_shape(result, compiled.problem.phases.size(), compiled.component_count());
-    if (const auto& prescribed = compiled.problem.prescribed_liquid_composition) {
-        const auto reject = [&](const char* cause) {
-            infeasible(cause);
-            result.message = cause;
-            refuse(result);
-        };
-        const double tolerance = policy::COMPOSITION_SUM_TOLERANCE.value;
-        for (const auto& x : compositions) {
-            const auto& charges = model->parameters().charge_number;
-            if (std::abs(std::inner_product(x.begin(), x.end(), charges.begin(), 0.0)) > tolerance) {
-                reject("prescribed liquid state charge unresolved");
-                return result;
+    const bool volume = problem.volume_m3.has_value();
+    std::vector<double> weights;
+    if (!c.feasibility_cell() || volume) weights = constraint_weights(c, at, full, volume);
+    if (!c.feasibility_cell()) result.constraint_multipliers = weights;
+    const bool caloric = c.has_caloric_condition() && !problem.internal_energy_j;
+    const bool pure_split = caloric && c.component_count() == 1 && amounts.size() == 2;
+    if (pure_split && (!(amounts[0] > 0 && amounts[1] > 0) || at.volume[0] == at.volume[1]))
+        return reject("caloric coexistence requires an interior distinct split", "caloric_split");
+    if (!c.feasibility_cell() || volume || (caloric && !pure_split)) {
+        Curvature curvature;
+        if (!volume && caloric) {
+            // The PH/PS endpoint also has to minimize Gibbs energy at its solved T and P.
+            auto fixed = problem;
+            fixed.enthalpy_j.reset();
+            fixed.entropy_j_per_k.reset();
+            fixed.temperature = FreeValue::fixed(at.temperature);
+            const auto tp = compile_problem(*c.model, fixed);
+            auto point = tp.generic_point();
+            for (std::size_t p = 0; p < tp.shape.size(); ++p) {
+                for (std::size_t i = 0; i < tp.shape[p].x.size(); ++i) point[tp.shape[p].x[i]] = full[at.shape[p].x[i]];
+                point[tp.shape[p].volume] = full[at.shape[p].volume];
+                point[*tp.shape[p].amount] = amounts[p];
             }
+            point.resize(tp.primal_size);
+            point = add_multipliers(tp, point, &result);
+            const auto prepared = tp.prepare(point, false, &result.first_numerical_failure);
+            std::vector<double> entries;
+            curvature = reduced_curvature_at(tp, prepared, constraint_weights(tp, prepared, point, true), entries);
+        } else {
+            curvature = reduced_curvature_at(c, at, weights, jacobian);
         }
-        if (largest_difference(*prescribed, compositions[0]) > tolerance) {
-            reject("prescribed liquid composition unresolved");
-            return result;
-        }
-        const auto error = equilibrium_numerical_estimates(compiled, result, &prepared, true);
-        if (error.rank != full.size()) {
-            reject("prescribed liquid endpoint Jacobian unresolved");
-            return result;
-        }
-        const auto c = compiled.component_count();
-        const double resolution = policy::PHASE_COINCIDENCE_DISTANCE.value;
-        bool separated = false;
-        if (error.cause.empty()) {
-            separated = std::abs(topology.log_packing[0] - topology.log_packing[1])
-                > std::max(resolution, error.packing[0].chart + error.packing[1].chart);
-            for (std::size_t i = 0; i < c; ++i)
-                separated = separated || std::abs(compositions[0][i] - compositions[1][i])
-                    > std::max(resolution, error.composition[i].absolute + error.composition[c + i].absolute);
-        }
-        if (!separated) {
-            reject("unresolved separation: phase distance does not exceed projected error");
-            return result;
+        result.reduced_hessian_minimum = curvature.minimum;
+        scope.probe("reduced_hessian_equilibrated", curvature.equilibrated);
+        if (!(curvature.equilibrated > curvature.band)) {
+            const bool negative = curvature.equilibrated < -curvature.band;
+            return reject("reduced_hessian_stability: equilibrated minimum " + core::optional_number(curvature.equilibrated),
+                "reduced_hessian_not_positive_definite", negative ? core::Stop::infeasible : core::Stop::singular,
+                negative ? Candidate::Unstable : Candidate::Refused);
         }
     }
-    const auto& phases = compiled.problem.phases;
-    if (phases.size() == 2 && phases[0].kind == PhaseKind::Liquid && phases[1].kind == PhaseKind::Liquid
-        && compiled.charge_row_count == 1) {
-        const auto& charges = model->parameters().charge_number;
-        for (std::size_t i = 0; i < charges.size(); ++i) {
-            if (charges[i] == 0 || compositions[0][i] <= 0.0 || compositions[1][i] <= 0.0) continue;
-            // EqID interphase_potential_equality: the omitted charge row fixes its multiplier to zero.
-            const double phi = result.multipliers[compiled.rank];
-            result.electric_potential_difference_v = GAS_CONSTANT_J_PER_MOL_K * temperature / FARADAY_C_PER_MOL
-                * (compiled.charge_row[0] ? phi : -phi);
+    if (const auto& prescribed = problem.prescribed_liquid_composition) {
+        const auto& charge = c.model->parameters().charge_number;
+        if (largest_difference(*prescribed, x[0]) > policy::COMPOSITION_SUM_TOLERANCE.value)
+            return reject("prescribed liquid composition unresolved", "prescribed_liquid_composition");
+        for (const auto& composition : x)
+            if (std::abs(std::inner_product(composition.begin(), composition.end(), charge.begin(), 0.0))
+                > policy::COMPOSITION_SUM_TOLERANCE.value)
+                return reject("prescribed liquid state charge unresolved", "prescribed_liquid_charge");
+    }
+    if (!result.requested_tolerance_met.value_or(true))
+        result.message += "; requested row tolerance " + core::optional_number(tolerance)
+            + " not met by an available floor-limited state";
+    result.temperature = at.temperature;
+    result.pressure = at.pressure;
+    if (!at.standard.reference_diagnostics.empty()) result.reference_diagnostics = at.standard.reference_diagnostics;
+    if (!problem.prescribed_liquid_composition) result.amounts = amounts;
+    for (std::size_t phase = 0; phase < x.size(); ++phase) {
+        const auto& composition = x[phase];
+        result.mole_fractions.insert(result.mole_fractions.end(), composition.begin(), composition.end());
+        if (!c.model) continue;
+        const double coefficient = c.model->packing_fraction_coefficient(at.temperature, composition);
+        const double volume = c.model->parameters().ideal_gas ? at.volume[phase] / sum(at.composition[phase])
+            : coefficient / std::exp(topology.log_packing[phase]);
+        if (problem.internal_energy_j) {
+            const auto cv = c.model->state(at.temperature, 1.0 / volume, composition).total_isochoric_heat_capacity;
+            if (!cv || !(*cv > 0.0)) throw std::domain_error("UV phase has no positive isochoric heat capacity");
+        }
+        result.molar_densities.push_back(1.0 / volume);
+        result.packing_fractions.push_back(coefficient / volume);
+    }
+    result.multipliers.assign(full.begin() + c.primal_size, full.end());
+    result.coordinates = full;
+    for (std::size_t s = 0; s < c.solids.size(); ++s) {
+        result.solid_amounts.push_back(c.solids[s].column ? full[*c.solids[s].column] : 0.0);
+        result.solid_affinity_decades.push_back(c.solid_affinity(at, s) / std::log(10.0));
+    }
+    if (x.size() == 2 && problem.phases[0].kind == PhaseKind::Liquid && problem.phases[1].kind == PhaseKind::Liquid
+        && c.charge_row_count == 1) {
+        const auto& charge = c.model->parameters().charge_number;
+        for (std::size_t i = 0; i < charge.size(); ++i) if (charge[i] != 0 && x[0][i] > 0 && x[1][i] > 0) {
+            const double phi = c.charge_row[0] ? result.multipliers[c.rank] : -result.multipliers[c.rank];
+            result.electric_potential_difference_v = GAS_CONSTANT_J_PER_MOL_K * at.temperature / FARADAY_C_PER_MOL * phi;
             break;
         }
     }
+    require_solution_shape(result, x.size(), c.component_count());
+    if (limits) limits->check();
+    result.prepared_endpoint = std::make_shared<const PhasePoint>(at);
+    result.candidate = Candidate::Published;
+    result.success = true;
     return result;
 }
 
-EquilibriumResult publish_candidate(const CompiledSystem& compiled, const PhasePoint& prepared,
+EquilibriumResult publish_candidate(const CompiledSystem& c, const PhasePoint& at,
     EquilibriumResult result, core::Scope& scope, const DriverLimits* limits) {
-    return publish_endpoint(compiled, prepared, std::move(result), scope, limits, check_topology(compiled, prepared.point));
+    return admit_and_publish(c, at, std::move(result), scope, limits, check_topology(c, at.point));
 }
 
 EquilibriumResult spinodal_search_failure(const CompiledSystem& compiled, EquilibriumResult result, const std::string& cause, const SpinodalSearch* attempted) {
@@ -1306,101 +1125,95 @@ Retry retry_after(Attempt kind, bool reaction, bool non_error, bool fatal, Ipopt
             && (topology == TopologyEvent::PhasesCoalesced || candidate == Candidate::Unstable))) ? Retry::Source : Retry::None;
 }
 
-using RowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 
+namespace {
 struct CorrectorPoint {
     PhasePoint phase;
     PointEvaluation rows;
 };
 
-static CorrectorPoint correct_rows(const CompiledSystem& c, std::vector<double> point, EquilibriumResult& result,
-    core::Scope& scope, const DriverLimits* limits, bool newton, bool trial, const std::vector<double>& lower, const std::vector<double>& upper) {
-    const auto evaluate = [&](const std::vector<double>& x) {
-        if (core::CalculationWork::stop_at("row correction")) throw BudgetExhausted("calculation work budget");
-        if (limits) {
-            limits->check();
-            if (!limits->spend(limits->evaluations, limits->evaluation_cap))
-                throw BudgetExhausted("row evaluation limit");
-        }
-        ++result.evaluations;
-        auto at = c.prepare_values(x, true, &result.first_numerical_failure, {}, {}, false);
-        if (limits && limits->admit)
-            if (const auto cause = limits->admit(at)) throw std::domain_error(*cause);
-        auto rows = c.evaluate_at(at);
-        return CorrectorPoint{std::move(at), std::move(rows)};
+CorrectorPoint evaluate_point(const CompiledSystem& c, const std::vector<double>& x, EquilibriumResult& result,
+    const DriverLimits* limits, bool complete) {
+    if (core::CalculationWork::stop_at("row evaluation")) throw BudgetExhausted("calculation work budget");
+    if (limits) {
+        limits->check();
+        if (!limits->spend(limits->evaluations, limits->evaluation_cap)) throw BudgetExhausted("row evaluation limit");
+    }
+    ++result.evaluations;
+    auto at = complete ? c.prepare(x, false, &result.first_numerical_failure)
+        : c.prepare_values(x, true, &result.first_numerical_failure, {}, {}, false);
+    if (limits && limits->admit)
+        if (const auto cause = limits->admit(at)) throw std::domain_error(*cause);
+    auto rows = c.evaluate_at(at);
+    return {std::move(at), std::move(rows)};
+}
+
+CorrectorPoint polish(const CompiledSystem& c, std::vector<double> point, EquilibriumResult& result,
+    core::Scope& scope, const DriverLimits* limits, bool newton, bool trial,
+    const std::vector<double>& lower, const std::vector<double>& upper) {
+    const auto bounded = [&](std::vector<double>& x) {
+        c.pin_liquid_composition(x);
+        if (!all_numeric(x)) return false;
+        if (lower.empty()) return true;
+        for (const auto& phase : c.shape)
+            for (auto i : phase.x)
+                if (x[i] > upper[i] && x[i] <= 4 * std::numeric_limits<double>::epsilon()) x[i] = upper[i];
+        for (std::size_t i = 0; i < x.size(); ++i)
+            if (x[i] < lower[i] || x[i] > upper[i]) return false;
+        return true;
     };
-    const auto branch_admitted = [&](const PhasePoint& phase) {
+    const auto on_branch = [&](const PhasePoint& at) {
         if (!trial || c.log_charge_rows.empty()) return true;
         EquilibriumResult view;
-        view.coordinates = phase.point;
-        for (std::size_t p = 0; p < phase.shape.size(); ++p) {
-            const double total = sum(phase.composition[p]);
+        view.coordinates = at.point;
+        for (std::size_t p = 0; p < at.shape.size(); ++p) {
+            const double total = sum(at.composition[p]);
             if (!(total > 0.0 && std::isfinite(total))) return false;
-            for (const auto i : phase.shape[p].x) view.coordinates[i] -= std::log(total);
+            for (auto i : at.shape[p].x) view.coordinates[i] -= std::log(total);
         }
         const auto branch = check_density_branches(c, view, {}, true, scope, limits);
         if (!branch.accepted) core::retain_failure(result.first_numerical_failure, branch.message, "trial branch admission");
         return branch.accepted;
     };
-    const double tolerance = c.problem.solver_options.value(policy::row);
-    const bool bounded = !lower.empty();
-    const auto within_bounds = [&](std::vector<double>& x) {
-        if (!all_numeric(x)) return false;
-        if (!bounded) return true;
-        for (const auto& phase : c.shape)
-            for (const auto i : phase.x)
-                if (x[i] > upper[i] && x[i] <= 4.0 * std::numeric_limits<double>::epsilon()) x[i] = upper[i];
-        for (std::size_t i = 0; i < x.size(); ++i)
-            if (!(x[i] >= lower[i] && x[i] <= upper[i])) return false;
-        return true;
-    };
-    c.pin_liquid_composition(point);
-    if (!within_bounds(point)) throw std::domain_error("Newton seed bounds");
-    auto at = evaluate(point);
-    if (!branch_admitted(at.phase)) throw std::domain_error("trial seed left its density branch");
-    const auto classify = [&](const CorrectorPoint& p) {
-        return maximum_abs(c.classified_residuals(p.phase, p.rows.values));
+    if (!bounded(point)) throw std::domain_error("Newton seed bounds");
+    auto current = evaluate_point(c, point, result, limits, false);
+    if (!on_branch(current.phase)) throw std::domain_error("trial seed left its density branch");
+    const auto classified = [&](const CorrectorPoint& at) {
+        return maximum_abs(c.classified_residuals(at.phase, at.rows.values));
     };
     std::optional<CorrectorPoint> best;
-    double best_norm = classify(at);
-    double next_damping = 1.0;
-    const auto max_steps = static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value);
+    const double tolerance = c.problem.solver_options.value(policy::row);
     const auto n = static_cast<Eigen::Index>(point.size());
-    for (std::size_t k = 0; k < max_steps; ++k) {
+    double damping = 1.0;
+    for (std::size_t step = 0; step < policy::EQUILIBRIUM_MAX_ITERATIONS.value; ++step) {
         if (limits) {
             limits->check();
             if (newton && limits->iterations_spent()) throw BudgetExhausted("Newton iteration limit");
         }
-        const auto rows = c.numerical_rows(at.phase, at.rows.values);
+        const auto rows = c.numerical_rows(current.phase, current.rows.values);
         const double norm = maximum_abs(rows);
-        const bool ready = norm <= tolerance && classify(at) <= tolerance;
-        auto entries = c.numerical_rows(at.phase, c.jacobian_at(at.phase), point.size());
+        const bool ready = norm <= tolerance && classified(current) <= tolerance;
+        const auto entries = c.numerical_rows(current.phase, c.jacobian_at(current.phase), n);
         const Eigen::Map<const RowMatrix> jacobian(entries.data(), n, n);
-        if (!jacobian.allFinite() || !std::isfinite(norm)) break;
-        const auto factor = jacobian.fullPivLu();
-        result.last_rank = core::numerical_rank(factor, "numerical");
-        if (factor.rank() != n && (newton || !c.log_charge_rows.empty())) {
-            auto rank = core::refusal("Newton defining Jacobian is rank deficient");
-            rank.stop = core::Stop::singular;
-            rank.residual = norm;
-            rank.rank = std::make_shared<core::NumericalRank>(*result.last_rank);
-            core::retain_first(result.first_numerical_failure, rank);
+        if (!std::isfinite(norm) || !jacobian.allFinite()) break;
+        const auto lu = jacobian.fullPivLu();
+        result.last_rank = core::numerical_rank(lu, "numerical");
+        if (lu.rank() != n && (newton || !c.log_charge_rows.empty())) {
+            auto failure = core::refusal("Newton defining Jacobian is rank deficient");
+            failure.stop = core::Stop::singular;
+            failure.residual = norm;
+            core::retain_first(result.first_numerical_failure, failure);
             break;
         }
-        const Eigen::VectorXd delta = factor.solve(-Eigen::Map<const Eigen::VectorXd>(rows.data(), n));
+        const Eigen::VectorXd delta = lu.solve(-Eigen::Map<const Eigen::VectorXd>(rows.data(), n));
         if (!delta.allFinite()) break;
-        const double step = delta.cwiseQuotient(coordinate_scale(c, at.phase, n)).lpNorm<Eigen::Infinity>();
-        if (ready && step <= policy::EQUILIBRIUM_POLISH_CORRECTION.value && (!newton || k > 0 || step == 0)) {
-            if (!c.problem.solver_options.nested_solve && factor.rank() == n)
-                result.last_rank = core::conditioning(factor, "numerical", k, "endpoint", {at.phase.temperature, at.phase.pressure});
-            break;
-        }
-        double damping = next_damping;
+        const double relative = delta.cwiseQuotient(coordinate_scale(c, current.phase, n)).lpNorm<Eigen::Infinity>();
+        if (ready && relative <= policy::EQUILIBRIUM_POLISH_CORRECTION.value && (!newton || step || relative == 0)) break;
         if (trial) {
             double largest = 0.0;
-            for (const auto& p : c.shape) {
-                for (auto i : p.x) largest = std::max(largest, std::abs(delta[i]));
-                largest = std::max(largest, std::abs(delta[p.volume]));
+            for (const auto& phase : c.shape) {
+                for (auto i : phase.x) largest = std::max(largest, std::abs(delta[i]));
+                largest = std::max(largest, std::abs(delta[phase.volume]));
             }
             if (largest > policy::EQUILIBRIUM_TRIAL_LOG_STEP.value)
                 damping = std::min(damping, policy::EQUILIBRIUM_TRIAL_LOG_STEP.value / largest);
@@ -1411,23 +1224,17 @@ static CorrectorPoint correct_rows(const CompiledSystem& c, std::vector<double> 
         }
         bool moved = false;
         for (int backtrack = 0; backtrack < (trial ? 12 : 4); ++backtrack, damping *= 0.5) {
-            auto candidate = shifted_coordinates(at.phase.point, delta, damping);
-            c.pin_liquid_composition(candidate);
-            if (!within_bounds(candidate) || candidate == at.phase.point) continue;
+            auto next = shifted_coordinates(current.phase.point, delta, damping);
+            if (!bounded(next) || next == current.phase.point) continue;
             try {
-                auto tested = evaluate(candidate);
-                const double tested_norm = maximum_abs(c.numerical_rows(tested.phase, tested.rows.values, 1, &at.phase));
-                const double classified = classify(tested);
-                if (!(tested_norm < norm || (ready && tested_norm <= tolerance && classified <= tolerance))
-                    || !branch_admitted(tested.phase)) continue;
-                if (classified <= std::max(best_norm, tolerance)) {
-                    best_norm = classified;
-                    best.reset();
-                } else if (!best) {
-                    best = std::move(at);
-                }
-                at = std::move(tested);
-                next_damping = std::min(1.0, 2.0 * damping);
+                auto at = evaluate_point(c, next, result, limits, false);
+                const auto metric = maximum_abs(c.numerical_rows(at.phase, at.rows.values, 1, &current.phase));
+                const double residual = classified(at);
+                if (!(metric < norm || (ready && metric <= tolerance && residual <= tolerance)) || !on_branch(at.phase)) continue;
+                if (residual <= std::max(tolerance, classified(best ? *best : current))) best.reset();
+                else if (!best) best.emplace(std::move(current));
+                current = std::move(at);
+                damping = std::min(1.0, 2 * damping);
                 moved = true;
                 break;
             } catch (const BudgetExhausted&) {
@@ -1439,33 +1246,108 @@ static CorrectorPoint correct_rows(const CompiledSystem& c, std::vector<double> 
         }
         if (!moved || (newton && ready && !best)) break;
     }
-    if (result.last_rank) core::retain_rank(result.rank_records, *result.last_rank);
-    return best ? std::move(*best) : std::move(at);
+    return best ? std::move(*best) : std::move(current);
 }
 
-// The full-row endpoint is the only producer of the declared state. Ipopt and the
-// eligible Newton attempt use the same corrector and endpoint admission.
-static EquilibriumResult run_driver_once(
-    const CompiledSystem& declared, std::vector<double> initial, EquilibriumResult result, core::Scope& scope,
-    std::vector<double>* attempt, const DriverLimits* limits, Attempt kind,
-    std::shared_ptr<const OptimizerState> warm, bool predicted, bool trial, EquilibriumAttemptReporting reporting = {}) {
-    core::AssociationObservations observations;
-    result.attempt = kind == Attempt::Warm ? Attempt::Cold : kind;
-    result.retry = Retry::None;
-    result.convergence.residual = NAN;
-    core::stopping_criterion(result.convergence, declared.problem.solver_options, policy::row);
-    const double tolerance = result.convergence.criterion->value;
-    const bool newton = kind == Attempt::Newton;
-    const bool physical = kind == Attempt::PhysicalAmounts;
-    const bool gibbs = !declared.feasibility_cell();
-    Ipopt::SmartPtr<GibbsMinimizer> nlp;
-    const auto finish = [&] {
-        result.convergence.iterations = result.iterations;
-        result.convergence.evaluations = result.evaluations;
-        scope.finish(result.convergence);
-        observations.merge(result.rank_records);
-        return std::move(result);
+bool classify_held(CompiledSystem& c, CorrectorPoint& point, EquilibriumResult& result,
+    const std::vector<double>& optimizer, core::Scope& scope, const DriverLimits* limits, bool trial) {
+    const double tolerance = c.problem.solver_options.value(policy::row);
+    const auto residual = c.classified_residuals(point.phase, point.rows.values);
+    if (maximum_abs(residual) <= tolerance) return true;
+    const auto box = composition_box(c);
+    const double push = result.solver_settings.at("bound_push");
+    auto seed = point.phase.point;
+    const bool eligible = !trial && !c.reaction_relaxed_split && result.attempt != Attempt::Warm
+        && endpoint_topology(c, seed, &point.phase).event == TopologyEvent::None;
+    std::vector<std::size_t> held;
+    for (std::size_t i = 0; i < c.rows.size(); ++i) {
+        auto& row = c.rows[i];
+        if (row.kind != RowKind::Chemical || residual[i] <= tolerance) continue;
+        const auto& support = c.problem.phases[row.phase].support;
+        const auto column = c.shape[row.phase].x[std::find(support.begin(), support.end(), row.index) - support.begin()];
+        const double bound = std::log(box[row.index]);
+        if (optimizer[column] - bound > push * std::max(1.0, std::abs(bound))) continue;
+        if (trial) result.bound_species.push_back(row.index);
+        if (!eligible) continue;
+        row.held_column = column;
+        seed[column] = std::log(policy::EQUILIBRIUM_HELD_FRACTION.value);
+        held.push_back(i);
+    }
+    if (held.empty()) return true;
+    point = polish(c, seed, result, scope, limits, false, false, {}, {});
+    if (maximum_abs(point.rows.values) > tolerance) return false;
+    const auto affinity = [&](const Row& row) {
+        return c.chemical_row(point.phase, row.phase, row.index, point.phase.composition[row.phase][row.index]);
     };
+    bool released = false;
+    for (auto i : held) if (affinity(c.rows[i]) <= 0.0) {
+        c.rows[i].held_column.reset();
+        released = true;
+    }
+    if (released) point = polish(c, point.phase.point, result, scope, limits, false, false, {}, {});
+    for (auto i : held) {
+        const auto& row = c.rows[i];
+        const double a = affinity(row), x = point.phase.composition[row.phase][row.index];
+        const double violation = point.phase.amount[row.phase] * x / c.feed_total_at(point.phase) * a;
+        if (row.held_column && a > 0.0 && violation <= tolerance)
+            result.held_species.push_back({row.phase, row.index, x, a, violation});
+        else if (row.held_column || std::abs(a) > tolerance) return false;
+    }
+    return true;
+}
+
+bool admit_branch(const CompiledSystem& c, EquilibriumResult& result, core::Scope& scope, const DriverLimits* limits) {
+    if (!result.success) return false;
+    try {
+        const auto branch = c.mode_count ? admit_null_mode(c, result) : check_density_branches(c, result, {}, true, scope, limits);
+        if (branch.accepted) return true;
+        result.message = branch.message;
+        core::retain_failure(result.first_numerical_failure, branch.message, "density branch admission");
+    } catch (const BudgetExhausted& error) {
+        result.message = error.what();
+        reject_elapsed(result, scope, limits);
+        return false;
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
+        result.message = error.what();
+        core::retain_failure(result.first_numerical_failure, error, "density branch admission");
+    }
+    refuse(result);
+    return false;
+}
+
+// A failed stage contributes its actual work and first cause to the selected attempt.
+struct StageState {
+    StageWork work;
+    std::optional<core::Convergence> limit;
+
+    void add(const EquilibriumResult& result, Work counts = Work::Accumulated) {
+        if (counts == Work::Accumulated) work.add_counts(result.iterations, result.evaluations, result.hessian_calls);
+        core::retain_first(work.first_numerical_failure, result.first_numerical_failure);
+        if (!result.success) retain_limit(limit, solve_refusal(result));
+    }
+
+    EquilibriumResult finish(EquilibriumResult result) {
+        add(result);
+        result.iterations = work.iterations;
+        result.evaluations = work.evaluations;
+        result.hessian_calls = work.hessian_calls;
+        result.first_numerical_failure = std::move(work.first_numerical_failure);
+        if (!result.success) result.limit_record = std::move(limit);
+        return result;
+    }
+};
+
+EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std::vector<double>& initial,
+    EquilibriumResult result, core::Scope& scope, std::vector<double>* attempt, const DriverLimits* limits, Attempt kind,
+    const std::shared_ptr<const OptimizerState>& warm, bool predicted, bool trial, EquilibriumAttemptReporting reporting) {
+    auto& record = result.convergence;
+    record.residual = NAN;
+    core::stopping_criterion(record, declared.problem.solver_options, policy::row);
+    const double tolerance = record.criterion->value;
+    const bool newton = kind == Attempt::Newton, physical = kind == Attempt::PhysicalAmounts, gibbs = !declared.feasibility_cell();
+    result.attempt = kind;
+    Ipopt::SmartPtr<GibbsMinimizer> nlp;
     try {
         if (limits) {
             if (limits->attempt_cap && limits->attempts >= limits->attempt_cap)
@@ -1474,64 +1356,52 @@ static EquilibriumResult run_driver_once(
             ++limits->attempts;
         }
         if (core::CalculationWork::stop_at("driver attempt")) throw BudgetExhausted("calculation work budget");
-        if (declared.problem.spinodal) {
-            try { spinodal_search(declared, limits); }
-            catch (const std::exception& error) {
-                rethrow_driver_defect(error);
-                return spinodal_search_failure(declared, std::move(result), error.what());
-            }
-        }
+        if (declared.problem.spinodal) spinodal_search(declared, limits);
         nlp = new GibbsMinimizer(declared, initial, &scope, limits, physical, reporting.log_packing_lower_bound);
         Ipopt::SolverReturn status = Ipopt::SUCCESS;
         bool fatal = false;
-        std::size_t remaining = 0;
         const auto cap = limits ? limits->attempt_iterations : static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value);
+        const auto remaining = limits ? limits->iterations - std::min(limits->iterations, limits->consumed) : cap;
         if (!newton) {
-            const auto warm_start = [&](double multiplier_cap) {
-                if (!warm || !nlp->initialize_warm(*warm, multiplier_cap, predicted)) return false;
+            result.solver_status = solver_status_name(Ipopt::UNASSIGNED);
+            if (const char* file = std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE")) {
+                result.diagnostic_options_file = file;
+                nlp->begin_ipopt();
+            }
+            const auto warm_start = [&](double bound) {
+                if (!warm || !nlp->initialize_warm(*warm, bound, predicted)) return false;
                 result.attempt = Attempt::Warm;
                 return true;
             };
-            remaining = limits ? limits->iterations - std::min(limits->iterations, limits->consumed) : cap;
-            if (const char* file = std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE")) result.diagnostic_options_file = file;
-            nlp->begin_ipopt();
-            result.solver_status = solver_status_name(Ipopt::UNASSIGNED);
+            const double seconds = limits ? std::max(0.0, std::chrono::duration<double>(
+                limits->deadline - std::chrono::steady_clock::now()).count()) : 0.0;
             const auto [initialized, returned] = run_ipopt(nlp,
                 tolerance * (gibbs ? policy::EQUILIBRIUM_INNER_TOLERANCE_FACTOR.value : 1.0),
-                static_cast<int>(std::min(remaining, cap)),
-                limits ? std::max(0.0, std::chrono::duration<double>(limits->deadline - std::chrono::steady_clock::now()).count()) : 0.0,
-                true, 1.0 / declared.feed_total, &result.solver_settings, tolerance, warm_start, &result.linear_solver,
-                nlp->amount_limited(), !gibbs, declared.problem.pressure.free,
-                !declared.has_reaction && declared.problem.phases.size() > 1, reporting.positive_liquid_restart && !physical);
-            nlp->finish_ipopt(int(initialized), int(returned), predicted, physical);
-            nlp->publish_observations(result);
+                static_cast<int>(std::min(remaining, cap)), seconds, true, 1.0 / declared.feed_total,
+                &result.solver_settings, tolerance, warm_start, &result.linear_solver, nlp->amount_limited(),
+                !gibbs, declared.problem.pressure.free, !declared.has_reaction && declared.problem.phases.size() > 1,
+                reporting.positive_liquid_restart && !physical);
             result.iterations = nlp->iterations();
             result.evaluations = nlp->evaluations();
             result.hessian_calls = nlp->hessian_calls();
-            result.convergence.amplification = nlp->regularization_size();
             status = nlp->status();
-            fatal = initialized != Ipopt::Solve_Succeeded ||
-                (returned <= Ipopt::Invalid_Problem_Definition && returned != Ipopt::Invalid_Number_Detected);
+            fatal = initialized != Ipopt::Solve_Succeeded
+                || (returned <= Ipopt::Invalid_Problem_Definition && returned != Ipopt::Invalid_Number_Detected);
             result.solver_status = solver_status_name(status);
-            if (fatal) result.solver_status += (initialized != Ipopt::Solve_Succeeded ? "; Initialize returned "
-                : "; OptimizeTNLP returned ") + application_return_name(returned);
+            if (fatal) result.solver_status += "; Ipopt returned " + application_return_name(returned);
+            nlp->publish_observations(result);
             nlp->rethrow_callback_defects();
             if (nlp->step_rule_error()) throw PhaseAmountStepError(*nlp->step_rule_error());
-            if (nlp->last_rows()) {
-                result.residuals = nlp->last_rows()->values;
-                result.classified_residuals = nlp->last_classified();
-                result.convergence.residual = maximum_abs(result.classified_residuals);
-            }
+            if (nlp->last_prepared() && nlp->last_rows())
+                retain_endpoint_rows(declared, *nlp->last_prepared(), *nlp->last_rows(), result, record);
         }
-        if (limits) limits->check();
-        const bool acceptable = !fatal && (status == Ipopt::SUCCESS || status == Ipopt::STOP_AT_ACCEPTABLE_POINT
-            || status == Ipopt::STOP_AT_TINY_STEP || status == Ipopt::FEASIBLE_POINT_FOUND
-            || status == Ipopt::RESTORATION_FAILURE || status == Ipopt::MAXITER_EXCEEDED || status == Ipopt::CPUTIME_EXCEEDED);
-        if (core::CalculationWork::stop_at("optimizer endpoint")) throw BudgetExhausted("calculation work budget");
+        const bool budget = status == Ipopt::MAXITER_EXCEEDED || status == Ipopt::CPUTIME_EXCEEDED;
+        const bool correct = !fatal && (budget || status == Ipopt::SUCCESS || status == Ipopt::STOP_AT_ACCEPTABLE_POINT
+            || status == Ipopt::STOP_AT_TINY_STEP || status == Ipopt::FEASIBLE_POINT_FOUND || status == Ipopt::RESTORATION_FAILURE);
         const auto& optimizer = nlp->solution();
         const auto& cached = nlp->last_prepared();
         const auto& cached_rows = nlp->last_rows();
-        const bool reuse = !optimizer.empty() && cached && cached_rows && cached->point == optimizer;
+        const bool reuse = cached && cached_rows && cached->point == optimizer;
         auto full = optimizer.empty() ? initial : optimizer;
         if (gibbs) full = add_multipliers(declared, full, &result, reuse ? &*cached : nullptr, reuse ? &*cached_rows : nullptr);
         if (attempt && !fatal && (newton || !optimizer.empty())) *attempt = full;
@@ -1550,132 +1420,59 @@ static EquilibriumResult run_driver_once(
             if (!nlp->physical_bounds(lower, upper)) throw BudgetExhausted("Newton bounds evaluation");
             if (gibbs && check_topology(c, full).event != TopologyEvent::None) throw std::domain_error("Newton seed topology");
         }
-        const auto prepare = [&](const std::vector<double>& x) {
-            if (limits && !limits->spend(limits->evaluations, limits->evaluation_cap))
-                throw BudgetExhausted("endpoint evaluation limit");
-            ++result.evaluations;
-            auto at = c.prepare(x, false, &result.first_numerical_failure);
-            auto rows = c.evaluate_at(at);
-            return CorrectorPoint{std::move(at), std::move(rows)};
+        const auto correct_from = [&](const auto& point) {
+            return polish(c, point, result, scope, limits, newton, trial, lower, upper);
         };
-        auto endpoint = acceptable ? correct_rows(c, full, result, scope, limits, newton, trial, lower, upper) : prepare(full);
-        bool flipped = false;
-        for (std::size_t s = 0; acceptable && s < c.solids.size(); ++s) {
-            auto& solid = c.solids[s];
-            if (!solid.column || !solid_violates(c, endpoint.phase, s)) continue;
-            if (!flipped) full = endpoint.phase.point;
-            flipped = true;
-            solid.present = !solid.present;
-            if (!solid.present) full[*solid.column] = 0.0;
+        auto at = correct ? correct_from(full) : evaluate_point(c, full, result, limits, true);
+        if (correct && !c.solids.empty()) {
+            auto flipped = at.phase.point;
+            bool changed = false;
+            for (std::size_t s = 0; s < c.solids.size(); ++s) if (solid_violates(c, at.phase, s)) {
+                auto& solid = c.solids[s];
+                solid.present = !solid.present;
+                if (!solid.present) flipped[*solid.column] = 0.0;
+                changed = true;
+            }
+            if (changed) at = correct_from(flipped);
         }
-        if (flipped) endpoint = correct_rows(c, full, result, scope, limits, newton, trial, lower, upper);
         if (trial && status == Ipopt::SUCCESS && !newton) {
-            const auto before = check_topology(c, full);
-            const auto after = check_topology(c, endpoint.phase.point);
-            const auto distance = std::max(largest_difference(before.log_packing, after.log_packing),
-                largest_difference(before.compositions.front(), after.compositions.front()));
-            if (distance > policy::PHASE_COINCIDENCE_DISTANCE.value) {
-                auto original = prepare(full);
-                if (original.rows.objective < std::min(0.0, endpoint.rows.objective)) endpoint = std::move(original);
+            const auto before = check_topology(c, full), after = endpoint_topology(c, at.phase.point, &at.phase);
+            if (std::max(largest_difference(before.log_packing, after.log_packing),
+                largest_difference(before.compositions.front(), after.compositions.front())) > policy::PHASE_COINCIDENCE_DISTANCE.value) {
+                auto original = evaluate_point(c, full, result, limits, true);
+                if (original.rows.objective < std::min(0.0, at.rows.objective)) at = std::move(original);
             }
         }
-        retain_endpoint_rows(c, endpoint.phase, endpoint.rows, result, result.convergence);
-        auto topology = endpoint_topology(c, endpoint.phase.point, &endpoint.phase);
-        if (attempt && !fatal && (newton || !optimizer.empty())) *attempt = endpoint.phase.point;
-        std::vector<std::size_t> held;
-        if (gibbs && !newton && status == Ipopt::SUCCESS && !optimizer.empty() && result.diagnostic_options_file.empty()
-            && result.convergence.residual > tolerance) {
-            const auto box = composition_box(c);
-            const auto push = result.solver_settings.at("bound_push");
-            full = endpoint.phase.point;
-            for (std::size_t i = 0; i < c.rows.size(); ++i) {
-                auto& r = c.rows[i];
-                if (r.kind != RowKind::Chemical || result.classified_residuals[i] <= tolerance) continue;
-                const auto& phase = c.problem.phases[r.phase];
-                const auto j = std::find(phase.support.begin(), phase.support.end(), r.index) - phase.support.begin();
-                const auto column = c.shape[r.phase].x[j];
-                const double bound_x = std::log(box[r.index]);
-                if (optimizer[column] - bound_x > push * std::max(1.0, std::abs(bound_x))) continue;
-                if (trial) result.bound_species.push_back(r.index);
-                if (trial || c.reaction_relaxed_split || kind == Attempt::Warm || topology.event != TopologyEvent::None) continue;
-                held.push_back(i);
-                r.held_column = column;
-                full[column] = std::log(policy::EQUILIBRIUM_HELD_FRACTION.value);
-            }
-        }
-        bool held_valid = true;
-        std::optional<CorrectorPoint> unheld;
-        if (!held.empty()) {
-            unheld.emplace(std::move(endpoint));
-            endpoint = correct_rows(c, full, result, scope, limits, false, false, {}, {});
-            if (maximum_abs(endpoint.rows.values) > tolerance) held_valid = false;
-            bool released = false;
-            for (const auto i : held) {
-                auto& r = c.rows[i];
-                const double x = endpoint.phase.composition[r.phase][r.index];
-                if (c.chemical_row(endpoint.phase, r.phase, r.index, x) <= 0.0) {
-                    r.held_column.reset();
-                    released = true;
-                }
-            }
-            if (held_valid && released) endpoint = correct_rows(c, endpoint.phase.point, result, scope, limits, false, false, {}, {});
-            for (const auto i : held) {
-                const auto& r = c.rows[i];
-                const auto& at = endpoint.phase;
-                const double x = at.composition[r.phase][r.index], affinity = c.chemical_row(at, r.phase, r.index, x);
-                const double violation = at.amount[r.phase] * x / c.feed_total_at(at) * affinity;
-                if (!r.held_column) held_valid &= std::abs(affinity) <= tolerance;
-                else if (affinity > 0.0 && violation <= tolerance)
-                    result.held_species.push_back({r.phase, r.index, x, affinity, violation});
-                else held_valid = false;
-            }
-        }
-        // Reprepare the published coordinates with full supported property derivatives.
-        if (core::CalculationWork::stop_at("endpoint publication")) throw BudgetExhausted("calculation work budget");
-        endpoint = prepare(endpoint.phase.point);
-        auto& convergence = result.convergence;
-        retain_endpoint_rows(c, endpoint.phase, std::move(endpoint.rows), result, convergence);
-        topology = endpoint_topology(c, endpoint.phase.point, &endpoint.phase);
-        if (attempt && !fatal && (newton || !optimizer.empty()) && held.empty()) *attempt = endpoint.phase.point;
-        const bool budget = status == Ipopt::MAXITER_EXCEEDED || status == Ipopt::CPUTIME_EXCEEDED;
-        convergence.stop = acceptable ? core::classify(convergence.residual, *convergence.criterion, convergence.floor, {}, budget)
+        const bool held_ok = !gibbs || newton || status != Ipopt::SUCCESS || optimizer.empty()
+            || !result.diagnostic_options_file.empty() || classify_held(c, at, result, optimizer, scope, limits, trial);
+        if (correct) at = evaluate_point(c, at.phase.point, result, limits, true);
+        if (attempt && !fatal && (newton || !optimizer.empty()) && result.held_species.empty()) *attempt = at.phase.point;
+        retain_endpoint_rows(c, at.phase, std::move(at.rows), result, record);
+        record.stop = correct ? core::classify(record.residual, *record.criterion, record.floor, {}, budget)
             : status == Ipopt::INVALID_NUMBER_DETECTED ? core::Stop::nonfinite
             : status == Ipopt::DIVERGING_ITERATES ? core::Stop::left_domain
             : fatal || status == Ipopt::TOO_FEW_DEGREES_OF_FREEDOM ? core::Stop::infeasible : core::Stop::stalled;
-        result.requested_tolerance_met = convergence.residual <= tolerance;
-        result.message = core::describe(convergence);
-        if (!held_valid) held_refusal(result, core::Stop::stalled, "held_complementarity", "held classification did not settle");
-        const bool admitted = held_valid && acceptable && (convergence.stop == core::Stop::converged
-            || (!newton && status == Ipopt::SUCCESS && convergence.stop == core::Stop::converged_to_floor));
-        result.candidate = admitted ? Candidate::Admitted : fatal ? Candidate::Absent : Candidate::Refused;
-        if (newton && admitted) result.solver_status = "NEWTON_CONVERGED";
-        if (!gibbs) result.constraint_multipliers = newton ? std::vector<double>(c.rows.size()) : nlp->constraint_multipliers();
-        result = publish_endpoint(c, endpoint.phase, std::move(result), scope, limits, topology);
-        if (result.success && !held.empty()) {
-            const auto branches = check_density_branches(declared, result, {}, true, scope, limits);
-            if (!branches.accepted) {
-                result.message = branches.message;
-                refuse(result);
-            }
+        result.requested_tolerance_met = record.residual <= tolerance;
+        result.message = core::describe(record);
+        if (!held_ok) held_refusal(result, core::Stop::stalled, "held_complementarity", "held classification did not settle");
+        if (held_ok && correct && (record.stop == core::Stop::converged
+            || (!newton && status == Ipopt::SUCCESS && record.stop == core::Stop::converged_to_floor))) {
+            result.candidate = Candidate::Admitted;
+            if (newton) result.solver_status = "NEWTON_CONVERGED";
+            if (!gibbs) result.constraint_multipliers = newton ? std::vector<double>(c.rows.size()) : nlp->constraint_multipliers();
         }
-        if (unheld) {
-            if (result.success) {
-                if (attempt) *attempt = endpoint.phase.point;
-            } else {
-                result.held_species.clear();
-                retain_endpoint_rows(declared, unheld->phase, std::move(unheld->rows), result, result.convergence);
-                result.requested_tolerance_met = result.convergence.residual <= tolerance;
-            }
+        result = admit_and_publish(c, at.phase, std::move(result), scope, limits, endpoint_topology(c, at.phase.point, &at.phase));
+        if (result.success && !result.held_species.empty()) {
+            if (admit_branch(declared, result, scope, limits) && attempt) *attempt = at.phase.point;
         }
         if (!result.success) {
-            auto& stop = result.convergence;
-            if (status == Ipopt::CPUTIME_EXCEEDED) stop.limit = core::WorkLimit::deadline;
-            if (status == Ipopt::MAXITER_EXCEEDED
-                && result.solver_settings.at("max_iter") == static_cast<double>(std::min(remaining, cap)))
-                stop.limit = limits && remaining <= cap ? core::WorkLimit::iterations : core::WorkLimit::attempt_iterations;
-            result.retry = retry_after(result.attempt, declared.has_reaction, acceptable, fatal, status,
-                result.topology_event, stop.stop, result.candidate);
-        } else if (!newton && held.empty() && *result.requested_tolerance_met) {
+            result.held_species.clear();
+            if (status == Ipopt::CPUTIME_EXCEEDED) record.limit = core::WorkLimit::deadline;
+            if (status == Ipopt::MAXITER_EXCEEDED && result.solver_settings.at("max_iter") == static_cast<double>(std::min(remaining, cap)))
+                record.limit = limits && remaining <= cap ? core::WorkLimit::iterations : core::WorkLimit::attempt_iterations;
+            result.retry = retry_after(result.attempt, declared.has_reaction, correct, fatal, status,
+                result.topology_event, record.stop, result.candidate);
+        } else if (!newton && result.held_species.empty() && *result.requested_tolerance_met) {
             result.optimizer_state = nlp->optimizer_state();
         }
     } catch (const BudgetExhausted& error) {
@@ -1683,111 +1480,75 @@ static EquilibriumResult run_driver_once(
         reject_elapsed(result, scope, limits);
     } catch (const std::exception& error) {
         rethrow_driver_defect(error);
-        if (Ipopt::IsValid(nlp)) nlp->publish_observations(result);
         core::retain_failure(result.first_numerical_failure, error, "equilibrium driver");
         result.message = error.what();
+        if (Ipopt::IsValid(nlp)) nlp->publish_observations(result);
         refuse(result);
         if (!newton) result.failure = std::current_exception();
     }
-    return finish();
+    record.iterations = result.iterations;
+    record.evaluations = result.evaluations;
+    if (!result.success && record.stop != core::Stop::budget_exhausted && !core::CalculationWork::stopped())
+        core::retain_first(result.first_numerical_failure, record);
+    scope.finish(record);
+    return result;
 }
+} // namespace
 
-EquilibriumResult recover_physical_amounts(
-    const CompiledSystem& compiled, EquilibriumResult result, bool eligible, core::Scope& scope,
-    const std::vector<double>* restart, const DriverLimits* limits, std::vector<double>* attempt,
-    bool admit_density, std::size_t* declarations, std::size_t declaration_budget,
-    bool* invoked, Work counts, EquilibriumAttemptReporting reporting
-) {
-    const auto exhausted = [&] {
-        return core::CalculationWork::stop_at("physical amount retry")
-            || (limits && (limits->expired() || limits->iterations_spent()
-                || (limits->recovery && limits->caps_spent())));
-    };
-    if (result.success || !eligible || !compiled.has_reaction || compiled.feasibility_cell()
-        || !compiled.solids.empty() || exhausted()
+EquilibriumResult recover_physical_amounts(const CompiledSystem& c, EquilibriumResult result, bool eligible,
+    core::Scope& scope, const std::vector<double>* restart, const DriverLimits* limits, std::vector<double>* attempt,
+    bool admit_density, std::size_t* declarations, std::size_t declaration_budget, bool* invoked, Work counts,
+    EquilibriumAttemptReporting reporting) {
+    if (result.success || !eligible || !c.has_reaction || c.feasibility_cell() || !c.solids.empty()
+        || core::CalculationWork::stop_at("physical amount retry")
+        || (limits && (limits->expired() || limits->iterations_spent() || (limits->recovery && limits->caps_spent())))
         || (declarations && *declarations >= declaration_budget)) return result;
     if (declarations) ++*declarations;
     if (invoked) *invoked = false;
-    core::Scope retry_scope("reacting_physical_amount_retry");
-    StageWork work;
-    work.add(result, counts);
-    auto retried = structural_result(compiled, scope);
-    retried.convergence.residual = std::numeric_limits<double>::quiet_NaN();
+    StageState stages;
+    stages.add(result, counts);
+    auto retry = structural_result(c, scope);
     std::vector<double> raw;
-    const char* stage = "initialization";
-    std::optional<std::string> cause;  // the failed stage's cause
     try {
-        auto initial = restart ? *restart : boundary_start(compiled, true, limits, &work);
-        if (exhausted()) cause = "work budget exhausted before physical-mol retry";
-        else {
-            stage = "driver";
-            if (invoked) *invoked = true;
-            auto driven = run_driver_once(compiled, std::move(initial), retried, retry_scope,
-                &raw, limits, Attempt::PhysicalAmounts, {}, false, false, reporting);
-            if (driven.failure) { cause = std::move(driven.message); driven.message = retried.message; }
-            retried = std::move(driven);
-        }
-        if (!cause && retried.success && admit_density) {
-            stage = "density branch admission";
-            auto branches = check_density_branches(compiled, retried, {}, true, retry_scope, limits);
-            if (!branches.accepted) cause = std::move(branches.message);
-        }
-        if (!cause && limits && limits->expired()) cause = "elapsed work budget exhausted";
+        const auto seed = restart ? *restart : boundary_start(c, true, limits, &stages.work);
+        if (limits) limits->check();
+        if (invoked) *invoked = true;
+        retry = run_ipopt_or_newton(c, seed, std::move(retry), scope, &raw, limits,
+            Attempt::PhysicalAmounts, {}, false, false, reporting);
+        if (admit_density) admit_branch(c, retry, scope, limits);
+        if (retry.failure) refuse(retry);
     } catch (const std::exception& error) {
         rethrow_driver_defect(error);
-        core::retain_failure(retried.first_numerical_failure, error, "physical amount retry");
-        cause = error.what();
-    }
-    if (cause) {
-        if (!core::CalculationWork::stopped())
-            core::retain_failure(retried.first_numerical_failure, *cause, "physical amount retry");
-        retried.message = std::string(stage) + " failed: " + *cause + "; driver: " + retried.message;
-        refuse(retried);
+        core::retain_failure(retry.first_numerical_failure, error, "physical amount retry");
+        retry.message = error.what();
     }
     if (attempt && !raw.empty()) *attempt = std::move(raw);
-    else if (attempt) {
-        retried.topology_event = result.topology_event;
-        retried.topology_phase = result.topology_phase;
-        retried.topology_pair = result.topology_pair;
-    }
-    retried.message += "; amount chart physical_mol; retry after start_amount: " + result.message;
-    return std::move(work).select(std::move(retried));
+    retry.message += "; amount chart physical_mol; retry after start_amount: " + result.message;
+    return stages.finish(std::move(retry));
 }
 
-EquilibriumResult run_driver(
-    const CompiledSystem& compiled,
-    std::vector<double> initial, EquilibriumResult result, core::Scope& scope,
-    std::vector<double>* attempt, const DriverLimits* limits, Attempt kind,
-    std::shared_ptr<const OptimizerState> warm, bool predicted, bool refine_trial, Retry runs, EquilibriumAttemptReporting reporting
-) {
+EquilibriumResult run_driver(const CompiledSystem& c, std::vector<double> initial, EquilibriumResult structural,
+    core::Scope& scope, std::vector<double>* attempt, const DriverLimits* limits, Attempt kind,
+    std::shared_ptr<const OptimizerState> warm, bool predicted, bool trial, Retry runs, EquilibriumAttemptReporting reporting) {
+    DriverLimits shared{static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value), std::chrono::steady_clock::time_point::max()};
     if (kind == Attempt::Newton) warm.reset();
-    DriverLimits shared{static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value),
-                        std::chrono::steady_clock::time_point::max()};
     const auto* work = limits ? limits : warm ? &shared : nullptr;
-    auto selected = [&] {
-        if (!warm) return run_driver_once(compiled, initial, result, scope, attempt, work, kind, {}, predicted, refine_trial, reporting);
-        core::Scope warm_scope("equilibrium_warm_attempt");
-        return run_driver_once(compiled, initial, result, warm_scope, attempt, work, Attempt::Warm, warm, predicted, refine_trial, reporting);
-    }();
-    if (!selected.success && warm && (selected.attempt == Attempt::Warm || selected.failure)) {
-        if (core::CalculationWork::stop_at("warm fallback") || (work && work->expired())) return selected;
-        StageWork stages;
-        stages.add(selected);
-        core::Scope cold_scope("equilibrium_cold_fallback");
-        return std::move(stages).select(run_driver_once(compiled, std::move(initial), std::move(result), cold_scope,
-            attempt, work, Attempt::Cold, {}, predicted, refine_trial, reporting));
+    std::optional<core::Scope> warm_scope;
+    if (warm) warm_scope.emplace("equilibrium_warm_attempt");
+    auto result = run_ipopt_or_newton(c, initial, structural, warm_scope ? *warm_scope : scope, attempt, work, kind, warm, predicted, trial, reporting);
+    warm_scope.reset();
+    if (!result.success && warm && (result.attempt == Attempt::Warm || result.failure)
+        && !core::CalculationWork::stop_at("warm fallback") && !work->expired()) {
+        StageState stages;
+        stages.add(result);
+        return stages.finish(run_ipopt_or_newton(c, initial, std::move(structural), scope, attempt, work, kind, {}, predicted, trial, reporting));
     }
-    if (runs == Retry::PhysicalAmounts && kind != Attempt::Newton && selected.retry == Retry::PhysicalAmounts)
-        return recover_physical_amounts(compiled, std::move(selected), true, scope, &initial, work, attempt, false,
+    if (runs == Retry::PhysicalAmounts && result.retry == Retry::PhysicalAmounts)
+        return recover_physical_amounts(c, std::move(result), true, scope, &initial, work, attempt, false,
             nullptr, 0, nullptr, Work::Accumulated, reporting);
-    return selected;
+    return result;
 }
 
-
-// Direct admission of a critical-equation candidate (EqID critical_equations) in place of the density-root
-// rule, which refuses P_rho = 0: a regular augmented Jacobian and one lowest zero eigenvalue of M, read from the
-// mode rows' u columns, within |lambda| <= ||M u||/||u|| + C eps ||M||, above no resolved negative one. No
-// stability certificate; the record is retained either way.
 BranchCheck admit_null_mode(const CompiledSystem& compiled, EquilibriumResult& result) {
     using Dense = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
     const auto n = static_cast<Eigen::Index>(result.coordinates.size()), c = static_cast<Eigen::Index>(compiled.mode_count);
@@ -1974,18 +1735,6 @@ TopologyCheck check_topology(const CompiledSystem& compiled, const std::vector<d
 }
 
 // Observe only frozen returned states; isolated work never enters search accounting.
-template <typename Model>
-static void observe_endpoint(const Model& model, const CompiledSystem* compiled,
-    EquilibriumResult& result, core::Scope& scope, std::uint32_t attempt = 0) noexcept {
-    if (!scope.diagnostics_on() || !result.has_state() || result.numerical_estimates) return;
-    scope.observe([&] {
-        result.numerical_estimates = compiled ? equilibrium_numerical_estimates(*compiled, result)
-            : equilibrium_numerical_estimates(model, result);
-        const auto& e = *result.numerical_estimates;
-        scope.probe("solved_endpoint_jacobian", {static_cast<double>(e.dimension), static_cast<double>(e.dimension),
-            static_cast<double>(e.rank), e.condition}, attempt, e.cause.c_str());
-    });
-}
 
 EquilibriumResult solve_equilibrium(const HelmholtzModel& model, const EquilibriumProblem& request,
                                     const std::optional<EquilibriumResult>& start, const std::vector<std::string>& component_ids,
@@ -2034,8 +1783,6 @@ EquilibriumResult solve_equilibrium_retaining_compiled(const HelmholtzModel& mod
     auto result = request.discovery ? discover_phases(model, request) : solve_compiled(*compiled, start, &scope, nullptr,
         !request.prescribed_liquid_composition && start && start->belongs_to(model) && start->success && start->requested_tolerance_met.value_or(false)
             ? start->optimizer_state : nullptr, !start, true, reporting);
-    if (scope.diagnostics_on() && !scope.nested("solve_equilibrium"))
-        observe_endpoint(model, (!request.discovery || request.prescribed_liquid_composition) && compiled ? &*compiled : nullptr, result, scope);
     return result;
 }
 
@@ -2051,7 +1798,6 @@ EquilibriumResult solve_equilibrium(const IdealMoleFraction& model, const Equili
     core::Scope scope("solve_equilibrium");
     const auto compiled = compile_problem(model, request);
     auto result = solve_compiled(compiled, std::nullopt, &scope);
-    observe_endpoint(model, &compiled, result, scope);
     return result;
 }
 
@@ -2072,49 +1818,46 @@ bool one_component_two_density_eligible(const CompiledSystem& c) {
         && c.problem.phases[1].support == std::vector<std::size_t>{0};
 }
 
+
 namespace {
+// Fixed-T coexistence in ln density after eliminating pressure, composition, and amount.
 template<class Real>
-struct TwoDensityRows {
-    Eigen::Matrix<Real, 2, 1> values;
+struct SaturationRows {
+    Eigen::Matrix<Real, 2, 1> residual;
     Eigen::Matrix<Real, 2, 2, Eigen::RowMajor> jacobian;
     Real floor;
 };
 
-// Fixed-T coexistence after eliminating pressure, the common chemical multiplier,
-// normalization and the feed amount. The two coordinates are ln(rho).
 template<class Real>
-TwoDensityRows<Real> two_density_rows(const PureIsothermalValues<Real>& l, const PureIsothermalValues<Real>& v,
+SaturationRows<Real> saturation_rows(const PureIsothermalValues<Real>& l, const PureIsothermalValues<Real>& v,
     Real vl, Real vv, Real ul, Real uv, Real temperature) {
     const Real rt = GAS_CONSTANT_J_PER_MOL_K * temperature;
     const Real dp = (l.pressure - v.pressure) * vl / rt;
-    const Real gl = vl * l.derivative.gradient[1];
-    const Real gv = vv * v.derivative.gradient[1];
+    const Real gl = vl * l.derivative.gradient[1], gv = vv * v.derivative.gradient[1];
     const Real dm = (ul - uv) + (l.derivative.value - v.derivative.value) - (gl - gv);
-    const Real kl = l.pressure_density_derivative / rt;
-    const Real kv = v.pressure_density_derivative / rt;
+    const Real kl = l.pressure_density_derivative / rt, kv = v.pressure_density_derivative / rt;
     const Real scale = 1.0 + wide_math::abs(ul - uv) + wide_math::abs(l.derivative.value)
         + wide_math::abs(v.derivative.value) + wide_math::abs(gl) + wide_math::abs(gv);
-    TwoDensityRows<Real> rows;
-    rows.values << dp, dm;
+    SaturationRows<Real> rows;
+    rows.residual << dp, dm;
     rows.jacobian << kl - dp, -vl / vv * kv, kl, -kv;
-    rows.floor = std::numeric_limits<Real>::epsilon() * scale
-        + vl * l.derivative.gradient_floor + vv * v.derivative.gradient_floor;
+    rows.floor = std::numeric_limits<Real>::epsilon() * scale + vl * l.derivative.gradient_floor + vv * v.derivative.gradient_floor;
     return rows;
 }
 
-template<class Real, class Factor>
-LinearSolveDiagnostics two_density_diagnostics(const TwoDensityRows<Real>& rows, const Factor& factor,
-    std::size_t refinements = 0, Real export_shift = 0) {
-    const Eigen::Matrix<Real, 2, 2> inverse = factor.inverse();
-    const Real inverse_norm = inverse.cwiseAbs().rowwise().sum().maxCoeff();
-    const Real norm = rows.values.cwiseAbs().maxCoeff();
-    return {"one_component_two_density_reduction", "", double(norm), double(rows.floor), double(inverse_norm),
-        double(rows.jacobian.cwiseAbs().rowwise().sum().maxCoeff() * inverse_norm),
-        double(inverse_norm * (norm + rows.floor) + export_shift), std::numeric_limits<Real>::digits,
-        refinements, "endpoint"};
+template<class Matrix>
+void retain_precision(EquilibriumResult& result, const Matrix& j, double norm, double floor, double export_shift = 0) {
+    using Real = typename Matrix::Scalar;
+    const auto lu = j.fullPivLu();
+    if (lu.rank() != 2) throw std::domain_error("two-density Jacobian rank");
+    const double inverse = double(lu.inverse().cwiseAbs().rowwise().sum().maxCoeff());
+    const double error = inverse * (norm + floor) + export_shift;
+    const double condition = double(j.cwiseAbs().rowwise().sum().maxCoeff()) * inverse;
+    result.linear_solve_diagnostics = LinearSolveDiagnostics{"one_component_two_density_reduction",
+        "", norm, floor, inverse, condition, error, std::numeric_limits<Real>::digits, 0, "endpoint"};
 }
 
-void spend_saturation_evaluation(EquilibriumResult& result, const DriverLimits* limits) {
+void saturation_evaluation(EquilibriumResult& result, const DriverLimits* limits) {
     if (limits) {
         limits->check();
         if (!limits->spend(limits->evaluations, limits->evaluation_cap)) throw BudgetExhausted("two-density evaluation limit");
@@ -2122,213 +1865,183 @@ void spend_saturation_evaluation(EquilibriumResult& result, const DriverLimits* 
     ++result.evaluations;
 }
 
-void spend_saturation_iteration(EquilibriumResult& result, const DriverLimits* limits) {
+void saturation_iteration(EquilibriumResult& result, const DriverLimits* limits) {
     if (result.iterations >= policy::EQUILIBRIUM_MAX_ITERATIONS.value
-        || (limits && (limits->expired() || limits->iterations_spent())))
-        throw BudgetExhausted("two-density iteration limit");
+        || (limits && (limits->expired() || limits->iterations_spent()))) throw BudgetExhausted("two-density iteration limit");
     if (limits) ++limits->consumed;
     ++result.iterations;
 }
 
-// Near coalescence, a small mechanical and chemical defect can still move both
-// roots materially. Keep the same two rows and factorization in a wider chart
-// only when binary64 cannot resolve the returned log densities.
-PhasePoint refine_two_density(const CompiledSystem& c, const PhasePoint& at, const std::vector<double>& logs,
+PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std::vector<double>& logs,
     std::size_t vapor, double shift, EquilibriumResult& result, const DriverLimits* limits) {
     using Real = WiderScalar;
     using Vector = Eigen::Matrix<Real, 2, 1>;
     [[maybe_unused]] const core::ScopedX87Precision precision;
-    const std::size_t liquid = 1 - vapor;
+    const auto liquid = 1 - vapor;
     const Real t = at.temperature;
     const auto evaluate = [&](const Vector& u) {
-        spend_saturation_evaluation(result, limits);
-        if (!(u[0] > u[1])) throw std::domain_error("two-density ordering");
-        const Real vl = wide_math::exp(-u[0]);
-        const Real vv = wide_math::exp(-u[1]);
-        const auto l = c.model->pure_isothermal(t, vl);
-        const auto v = c.model->pure_isothermal(t, vv);
+        saturation_evaluation(result, limits);
+        const Real vl = wide_math::exp(-u[0]), vv = wide_math::exp(-u[1]);
+        const auto l = c.model->pure_isothermal(t, vl), v = c.model->pure_isothermal(t, vv);
         core::retain_first(result.first_numerical_failure, l.derivative.first_numerical_failure);
         core::retain_first(result.first_numerical_failure, v.derivative.first_numerical_failure);
-        return std::tuple{two_density_rows(l, v, vl, vv, u[0], u[1], t), v.pressure, v.chemical_potential_over_rt};
+        return std::tuple{saturation_rows(l, v, vl, vv, u[0], u[1], t), v.pressure, v.chemical_potential_over_rt};
     };
     Vector u{Real(logs[liquid]), Real(logs[vapor])};
-    auto evaluated = evaluate(u);
-    for (std::size_t k = 0;; ++k) {
-        if (limits) limits->check();
-        const auto& [rows, pressure, potential] = evaluated;
-        const auto factor = rows.jacobian.fullPivLu();
-        if (factor.rank() != 2) throw std::domain_error("two-density Jacobian rank");
-        const Vector d = factor.solve(-rows.values);
-        const Real norm = rows.values.cwiseAbs().maxCoeff();
-        if (norm <= rows.floor || d.cwiseAbs().maxCoeff() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value) {
-            auto x = at.point;
-            x[c.shape[liquid].volume] = double(u[0] + shift);
-            x[c.shape[vapor].volume] = double(u[1] + shift);
-            x[c.primal_size - 1] = double(pressure);
-            x[c.primal_size] = double(potential + at.standard.derivative[0][0]);
-            spend_saturation_evaluation(result, limits);
-            auto endpoint = c.prepare(x, true, &result.first_numerical_failure);
-            Vector exported(wide_math::log(Real(1.0 / endpoint.volume[liquid])),
-                            wide_math::log(Real(1.0 / endpoint.volume[vapor])));
-            const auto observed = std::get<0>(evaluate(exported));
-            const auto returned = observed.jacobian.fullPivLu();
-            if (returned.rank() != 2) throw std::domain_error("exported two-density Jacobian rank");
-            result.linear_solve_diagnostics =
-                two_density_diagnostics(observed, returned, k, Real((exported - u).cwiseAbs().maxCoeff()));
+    auto sample = evaluate(u);
+    for (;;) {
+        const auto& [rows, pressure, potential] = sample;
+        const auto lu = rows.jacobian.fullPivLu();
+        if (lu.rank() != 2) throw std::domain_error("two-density Jacobian rank");
+        const Vector delta = lu.solve(-rows.residual);
+        const Real norm = rows.residual.cwiseAbs().maxCoeff();
+        if (norm <= rows.floor || delta.cwiseAbs().maxCoeff() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value) {
+            auto point = std::move(at.point);
+            point[c.shape[liquid].volume] = double(u[0] + shift);
+            point[c.shape[vapor].volume] = double(u[1] + shift);
+            point[c.primal_size - 1] = double(pressure);
+            point[c.primal_size] = double(potential + at.standard.derivative[0][0]);
+            saturation_evaluation(result, limits);
+            auto endpoint = c.prepare(point, true, &result.first_numerical_failure);
+            const Vector exported(wide_math::log(Real(1.0 / endpoint.volume[liquid])), wide_math::log(Real(1.0 / endpoint.volume[vapor])));
+            const auto checked = std::get<0>(evaluate(exported));
+            retain_precision(result, checked.jacobian, double(checked.residual.cwiseAbs().maxCoeff()),
+                double(checked.floor), double((exported - u).cwiseAbs().maxCoeff()));
             return endpoint;
         }
-        spend_saturation_iteration(result, limits);
-        bool accepted = false;
+        saturation_iteration(result, limits);
+        bool moved = false;
         for (double alpha : {1.0, 0.5, 0.25}) {
-            const Vector next = u + Real(alpha) * d;
+            const Vector next = u + Real(alpha) * delta;
             if (!(next[0] > next[1]) || next == u) continue;
-            auto trial = evaluate(next);
-            if (std::get<1>(trial) > 0 && std::get<0>(trial).values.cwiseAbs().maxCoeff() < norm) {
-                u = next;
-                evaluated = std::move(trial);
-                accepted = true;
-                break;
-            }
+            auto tested = evaluate(next);
+            if (std::get<1>(tested) <= 0 || std::get<0>(tested).residual.cwiseAbs().maxCoeff() >= norm) continue;
+            u = next;
+            sample = std::move(tested);
+            moved = true;
+            break;
         }
-        if (!accepted) throw std::domain_error("two-density correction did not contract at working precision");
+        if (!moved) throw std::domain_error("two-density correction did not contract at working precision");
     }
 }
-}  // namespace
+
+void saturation_pressures(const CompiledSystem& c, EquilibriumResult& result) {
+    if (result.success && result.phase_pressures.empty())
+        for (const double rho : result.molar_densities)
+            result.phase_pressures.push_back(c.model->pure_isothermal(*result.temperature, 1.0 / rho).pressure);
+}
+} // namespace
 
 OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem& c, const std::vector<double>& u,
-    std::optional<core::Convergence>* first, const PhasePoint* layout, std::optional<double> log_coefficient) {
+    std::optional<core::Convergence>* first, const PhasePoint* layout, std::optional<double> shift) {
+    const std::size_t liquid = c.problem.phases[0].kind == PhaseKind::Liquid ? 0 : 1, vapor = 1 - liquid;
     if (u.size() != 2) throw std::invalid_argument("two-density point requires two log densities");
-    const std::size_t liquid = c.problem.phases[0].kind == PhaseKind::Liquid ? 0 : 1;
-    const auto vapor = 1 - liquid;
     if (!all_numeric(u) || !(u[liquid] > u[vapor])) throw std::domain_error("two-density ordering");
     const double t = c.problem.temperature.value;
-    const double shift = log_coefficient ? *log_coefficient : std::log(c.model->packing_fraction_coefficient(t, {1.0}));
+    const double packing = shift ? *shift : std::log(c.model->packing_fraction_coefficient(t, {1.0}));
     auto point = layout ? layout->point : c.generic_point();
     for (std::size_t p = 0; p < 2; ++p) {
-        const auto& shape = c.shape[p];
-        point[shape.x.front()] = 0.0;
-        point[shape.volume] = shift + u[p];
-        if (shape.amount) point[*shape.amount] = c.feed_total;
+        point[c.shape[p].x.front()] = 0;
+        point[c.shape[p].volume] = packing + u[p];
+        if (const auto i = c.shape[p].amount) point[*i] = c.feed_total;
     }
     auto at = c.prepare(point, true, first);
-    const auto& l = at.pure[liquid];
     const auto& v = at.pure[vapor];
-    auto rows = two_density_rows(l, v, at.volume[liquid], at.volume[vapor], u[liquid], u[vapor], t);
+    auto rows = saturation_rows(at.pure[liquid], v, at.volume[liquid], at.volume[vapor], u[liquid], u[vapor], t);
     if (liquid != 0) rows.jacobian.col(0).swap(rows.jacobian.col(1));
     at.point[c.primal_size] = v.chemical_potential_over_rt + at.standard.derivative[0][0];
     at.pressure = at.point[c.primal_size - 1] = v.pressure;
-    return {std::move(at), {rows.values[0], rows.values[1]},
-        std::vector<double>(rows.jacobian.data(), rows.jacobian.data() + 4), rows.floor};
+    return {std::move(at), {rows.residual[0], rows.residual[1]}, {rows.jacobian.data(), rows.jacobian.data() + 4}, rows.floor};
 }
 
 EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, const std::vector<double>& initial,
     const EquilibriumResult& structural, core::Scope& scope, const DriverLimits* limits) {
     auto result = structural;
+    auto& record = result.convergence;
     result.attempt = Attempt::Newton;
-    result.convergence.residual = NAN;
-    core::stopping_criterion(result.convergence, c.problem.solver_options, policy::row);
-    const auto evaluate = [&](const std::vector<double>& x, const PhasePoint* layout, double shift) {
-        spend_saturation_evaluation(result, limits);
-        return one_component_two_density_point(c, x, &result.first_numerical_failure, layout, shift);
-    };
+    record.residual = NAN;
+    core::stopping_criterion(record, c.problem.solver_options, policy::row);
     try {
         const double shift = std::log(c.model->packing_fraction_coefficient(c.problem.temperature.value, {1.0}));
         std::vector<double> u{initial[c.shape[0].volume] - shift, initial[c.shape[1].volume] - shift};
         const std::size_t vapor = c.problem.phases[0].kind == PhaseKind::Vapor ? 0 : 1;
-        auto at = evaluate(u, nullptr, shift);
+        saturation_evaluation(result, limits);
+        auto at = one_component_two_density_point(c, u, &result.first_numerical_failure, nullptr, shift);
+        const auto improve = [&](std::vector<double> point) {
+            try {
+                saturation_evaluation(result, limits);
+                auto candidate = one_component_two_density_point(c, point, &result.first_numerical_failure, &at.phase, shift);
+                if (candidate.phase.pressure > 0 && maximum_abs(candidate.rows) < maximum_abs(at.rows)) {
+                    u = std::move(point);
+                    at = std::move(candidate);
+                    return true;
+                }
+            } catch (const BudgetExhausted&) {
+                throw;
+            } catch (const std::exception& error) {
+                rethrow_driver_defect(error);
+                core::retain_failure(result.first_numerical_failure, error, "two-density correction");
+            }
+            return false;
+        };
         auto substituted = u;
         substituted[vapor] += at.rows[1];
-        try {
-            auto candidate = evaluate(substituted, &at.phase, shift);
-            if (candidate.phase.pressure > 0.0 && maximum_abs(candidate.rows) < maximum_abs(at.rows)) {
-                u = std::move(substituted);
-                at = std::move(candidate);
-            }
-        } catch (const BudgetExhausted&) {
-            throw;
-        } catch (const std::exception& error) {
-            rethrow_driver_defect(error);
-            core::retain_failure(result.first_numerical_failure, error, "two-density vapor seed");
-        }
-        const double tolerance = result.convergence.criterion->value;
-        const auto cap = static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value);
-        for (std::size_t step = 0; step < cap; ++step) {
+        improve(std::move(substituted));
+        for (;;) {
             if (limits && (limits->expired() || limits->iterations_spent())) throw BudgetExhausted("two-density work limit");
-            auto& convergence = result.convergence;
-            retain_endpoint_rows(c, at.phase, c.evaluate_at(at.phase), result, convergence);
+            retain_endpoint_rows(c, at.phase, c.evaluate_at(at.phase), result, record);
             const double norm = maximum_abs(at.rows);
-            using Matrix = Eigen::Matrix<double, 2, 2, Eigen::RowMajor>;
-            const Eigen::Map<const Matrix> j(at.jacobian.data());
-            if (!j.allFinite() || !std::isfinite(norm)) throw std::domain_error("two-density nonfinite rows or Jacobian");
-            const auto factor = j.fullPivLu();
-            result.last_rank = core::numerical_rank(factor, "log_density");
-            if (factor.rank() != 2) throw std::domain_error("two-density Jacobian rank");
-            const Eigen::Vector2d delta = factor.solve(-Eigen::Vector2d(at.rows[0], at.rows[1]));
-            const bool ready = convergence.residual <= tolerance && at.phase.pressure > 0.0;
-            if (ready && (delta.lpNorm<Eigen::Infinity>() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
-                || norm <= at.floor || u == shifted_coordinates(u, delta, 1.0))) {
-                result.linear_solve_diagnostics = two_density_diagnostics(
-                    TwoDensityRows<double>{Eigen::Vector2d(at.rows[0], at.rows[1]), j, at.floor}, factor);
-                if (result.linear_solve_diagnostics->forward_error_estimate > policy::TWO_DENSITY_FORWARD_ERROR.value
+            const Eigen::Map<const Eigen::Matrix<double, 2, 2, Eigen::RowMajor>> jacobian(at.jacobian.data());
+            if (!std::isfinite(norm) || !jacobian.allFinite()) throw std::domain_error("nonfinite two-density rows or Jacobian");
+            const auto lu = jacobian.fullPivLu();
+            if (lu.rank() != 2) throw std::domain_error("two-density Jacobian rank");
+            const Eigen::Vector2d delta = lu.solve(-Eigen::Vector2d(at.rows[0], at.rows[1]));
+            if (record.residual <= record.criterion->value && at.phase.pressure > 0
+                && (delta.lpNorm<Eigen::Infinity>() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
+                    || norm <= at.floor || u == shifted_coordinates(u, delta, 1.0))) {
+                retain_precision(result, jacobian, norm, at.floor);
+                const double error = result.linear_solve_diagnostics->forward_error_estimate;
+                auto rank = core::numerical_rank(lu, "log_density");
+                if (error > policy::TWO_DENSITY_FORWARD_ERROR.value
                     && std::numeric_limits<WiderScalar>::digits > std::numeric_limits<double>::digits) {
                     core::ConditioningObservation warning{"two-density saturation", "", "infinity", "inverse action"};
                     warning.controls = {at.phase.temperature};
-                    warning.error = result.linear_solve_diagnostics->forward_error_estimate;
+                    warning.error = error;
                     warning.criterion = policy::TWO_DENSITY_FORWARD_ERROR.name;
                     warning.criterion_value = policy::TWO_DENSITY_FORWARD_ERROR.value;
-                    core::observe_conditioning(*result.last_rank, warning, u);
-                    at.phase = refine_two_density(c, at.phase, u, vapor, shift, result, limits);
-                    retain_endpoint_rows(c, at.phase, c.evaluate_at(at.phase), result, convergence);
-                    if (!(convergence.residual <= tolerance)) throw std::domain_error("two-density exported rows miss the caller criterion");
+                    core::observe_conditioning(rank, warning, u);
+                    at.phase = refine_two_density(c, std::move(at.phase), u, vapor, shift, result, limits);
+                    retain_endpoint_rows(c, at.phase, c.evaluate_at(at.phase), result, record);
+                    if (!(record.residual <= record.criterion->value)) throw std::domain_error("two-density exported rows miss the caller criterion");
                 }
-                auto& rank = *result.last_rank;
+                const auto& precision = *result.linear_solve_diagnostics;
                 rank.observation.point_kind = "endpoint";
-                rank.observation.available = std::isfinite(result.linear_solve_diagnostics->forward_error_estimate);
-                rank.observation.precision_bits = result.linear_solve_diagnostics->precision_bits;
-                rank.observation.condition = result.linear_solve_diagnostics->condition_estimate;
-                rank.observation.error = result.linear_solve_diagnostics->forward_error_estimate;
-                core::retain_rank(result.rank_records, rank);
-                convergence.stop = core::Stop::converged;
-                convergence.iterations = result.iterations;
-                convergence.evaluations = result.evaluations;
-                result.last_full_evaluation = convergence;
-                result.requested_tolerance_met = true;
-                result.candidate = Candidate::Admitted;
-                result.solver_status = "NEWTON_CONVERGED";
-                result.constraint_multipliers.assign(c.rows.size(), 0.0);
-                result.message = core::describe(convergence);
-                result = publish_candidate(c, at.phase, std::move(result), scope, limits);
-                if (result.success) {
-                    const auto branch = check_density_branches(c, result, {}, true, scope, limits);
-                    if (!branch.accepted) throw std::domain_error(branch.message);
-                    for (const auto rho : result.molar_densities)
-                        result.phase_pressures.push_back(c.model->pure_isothermal(*result.temperature, 1.0 / rho).pressure);
-                }
-                scope.finish(result.convergence);
-                return result;
+                rank.observation.available = std::isfinite(precision.forward_error_estimate);
+                rank.observation.precision_bits = precision.precision_bits;
+                rank.observation.condition = precision.condition_estimate;
+                rank.observation.error = precision.forward_error_estimate;
+                result.last_rank = rank;
+                result.rank_records.push_back(std::move(rank));
+                break;
             }
-            if (!delta.allFinite()) throw std::domain_error("two-density nonfinite direction");
-            spend_saturation_iteration(result, limits);
+            if (!delta.allFinite()) throw std::domain_error("nonfinite two-density direction");
+            saturation_iteration(result, limits);
             bool moved = false;
-            for (double damping : {1.0, 0.5, 0.25, 0.125}) {
-                auto trial = shifted_coordinates(u, delta, damping);
-                try {
-                    auto candidate = evaluate(trial, &at.phase, shift);
-                    if (candidate.phase.pressure <= 0.0 || !(maximum_abs(candidate.rows) < norm)) continue;
-                    u = std::move(trial);
-                    at = std::move(candidate);
-                    moved = true;
-                    break;
-                } catch (const BudgetExhausted&) {
-                    throw;
-                } catch (const std::exception& error) {
-                    rethrow_driver_defect(error);
-                    core::retain_failure(result.first_numerical_failure, error, "two-density correction");
-                }
+            for (double alpha : {1., .5, .25, .125}) if (improve(shifted_coordinates(u, delta, alpha))) {
+                moved = true;
+                break;
             }
             if (!moved) throw std::domain_error("two-density rows did not contract");
         }
-        throw BudgetExhausted("two-density iteration limit");
+        record.stop = core::Stop::converged;
+        result.requested_tolerance_met = true;
+        result.candidate = Candidate::Admitted;
+        result.solver_status = "NEWTON_CONVERGED";
+        result.constraint_multipliers.assign(c.rows.size(), 0);
+        result.message = core::describe(record);
+        result = publish_candidate(c, at.phase, std::move(result), scope, limits);
+        admit_branch(c, result, scope, limits);
+        saturation_pressures(c, result);
     } catch (const BudgetExhausted& error) {
         result.message = error.what();
         reject_elapsed(result, scope, limits);
@@ -2338,21 +2051,16 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
         result.message = error.what();
         refuse(result);
     }
-    result.convergence.iterations = result.iterations;
-    result.convergence.evaluations = result.evaluations;
+    record.iterations = result.iterations;
+    record.evaluations = result.evaluations;
+    scope.finish(record);
     return result;
 }
 
 EquilibriumResult solve_saturation(const CompiledSystem& c) {
     if (!one_component_two_density_eligible(c)) return solve_compiled(c);
     core::Scope scope("solve_saturation");
-    auto result = structural_result(c, scope);
-    try {
-        result = continue_compiled(c, {}, scope, nullptr, {}, false, result);
-    } catch (const std::exception& error) {
-        rethrow_driver_defect(error);
-        result.failure = std::current_exception();
-    }
+    auto result = continue_compiled(c, {}, scope, nullptr, {}, false, structural_result(c, scope));
     if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
         core::retain_failure(result.first_numerical_failure, error, "saturation");
         if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) result.terminal_numerical_failure = failure->record;
@@ -2360,11 +2068,10 @@ EquilibriumResult solve_saturation(const CompiledSystem& c) {
         refuse(result);
     });
     if (!result.success) result = recover_from_source(c, std::move(result));
-    if (result.success && result.phase_pressures.empty())
-        for (const auto rho : result.molar_densities)
-            result.phase_pressures.push_back(c.model->pure_isothermal(*result.temperature, 1.0 / rho).pressure);
+    saturation_pressures(c, result);
     return result;
 }
+
 
 static bool free_amount_newton_eligible(const CompiledSystem& compiled, bool discovery = false) {
     const auto& p = compiled.problem;
@@ -2388,31 +2095,16 @@ bool discovery_newton_eligible(const CompiledSystem& compiled) {
         && !std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE") && free_amount_newton_eligible(compiled, true);
 }
 
-EquilibriumResult newton_attempt(const CompiledSystem& compiled, const std::vector<double>& initial,
+
+EquilibriumResult newton_attempt(const CompiledSystem& c, const std::vector<double>& initial,
     const EquilibriumResult& structural, const DriverLimits* limits, std::vector<double>* attempt) {
     core::Scope scope("newton_fast_path");
-    auto fast = structural;
-    std::vector<double> coordinates;
-    try {
-        fast = run_driver(compiled, initial, structural, scope, &coordinates, limits, Attempt::Newton);
-        const auto branch = fast.success ? check_density_branches(compiled, fast, {}, true, scope, limits) : BranchCheck{};
-        const bool accepted = fast.success && branch.accepted;
-        if (fast.success && !accepted && !core::CalculationWork::stopped())
-            core::retain_failure(fast.first_numerical_failure, branch.message, "Newton admission");
-        scope.probe("newton_fast_path_outcome", {static_cast<double>(fast.evaluations)}, 0,
-            accepted ? "accepted" : fast.success ? "admission" : fast.message.c_str());
-        if (accepted) { if (attempt) *attempt = std::move(coordinates); return fast; }
-    } catch (const std::exception& error) {
-        rethrow_driver_defect(error);
-        core::retain_failure(fast.first_numerical_failure, error, "Newton attempt");
-        scope.probe("newton_fast_path_outcome", {static_cast<double>(fast.evaluations)}, 0, error.what());
-    }
-    refuse(fast);
-    return fast;
+    auto result = run_driver(c, initial, structural, scope, nullptr, limits, Attempt::Newton);
+    if (admit_branch(c, result, scope, limits) && attempt) *attempt = result.coordinates;
+    return result;
 }
 
-// The #565 recovery domain: a neutral nonreacting non-associating L+V boundary or TP flash on the full positive feed,
-// never an azeotrope cell.
+
 bool recovery_eligible(const CompiledSystem& compiled) {
     if (compiled.ideal) return false;
     const auto& p = compiled.problem;
@@ -2423,212 +2115,151 @@ bool recovery_eligible(const CompiledSystem& compiled) {
         && std::all_of(compiled.n_feed.begin(), compiled.n_feed.end(), [](double n) { return n > 0.0; });
 }
 
+
 EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::optional<EquilibriumResult>& start,
     core::Scope& scope, const DriverLimits* limits, std::shared_ptr<const OptimizerState> warm,
-    bool recover, const EquilibriumResult& structural, StageWork stages,
-    std::optional<std::vector<double>> original, std::shared_ptr<const EquilibriumResult> rejected, bool select_endpoint,
-    EquilibriumAttemptReporting reporting) {
-    std::optional<CompiledSystem> selected_crossing;
+    bool recover, const EquilibriumResult& structural, StageWork work, std::optional<std::vector<double>> original,
+    std::shared_ptr<const EquilibriumResult>, bool select_endpoint, EquilibriumAttemptReporting reporting) {
+    std::optional<CompiledSystem> crossing;
     if (declared.problem.spinodal && start && start->has_state() && start->spinodal && start->belongs_to(*declared.model)
         && start->declaration && start->declaration->spinodal && valid_previous_phase(*start, 0, declared.component_count())
         && declaration_difference(*start->declaration, declared.problem).empty()) {
         SpinodalSearch scan;
-        try { selected_crossing = spinodal_corrector(declared, limits, start->molar_densities[0], &start->spinodal->search, scan); }
-        catch (const std::exception& error) {
+        try {
+            crossing = spinodal_corrector(declared, limits, start->molar_densities[0], &start->spinodal->search, scan);
+        } catch (const std::exception& error) {
             rethrow_driver_defect(error);
             return spinodal_search_failure(declared, structural, error.what(), &scan);
         }
     }
-    const auto& compiled = selected_crossing ? *selected_crossing : declared;
-    const auto& model = *compiled.model;
-    const bool pure_source = start && start->success && limits && limits->recovery && one_component_two_density_eligible(compiled);
-    const bool use_start = pure_source || (start.has_value() && usable_start(compiled, *start));
-    // A previous result that start_point copies replaces the start's composition; skip its speciation.
-    const bool copied = start.has_value() && start->phase_count == compiled.problem.phases.size()
-        && valid_previous_phase(*start, 0, model.parameters().component_count());
-    auto cold = start && !use_start ? std::make_optional(compiled) : std::nullopt;
-    if (cold && start->phase_count == cold->problem.phases.size()) {
-        for (std::size_t phase = 0; phase < start->phase_count; ++phase) {
-            if (valid_previous_phase(*start, phase, model.parameters().component_count()))
-                cold->problem.phases[phase].declared_composition_guess = false;
-        }
-    }
-    const bool prescribed = compiled.problem.prescribed_liquid_composition.has_value();
-    auto liquid_start = start || original || warm ? std::nullopt : zero_pinned_liquid_start(compiled, scope, limits, stages);
-    auto seeded = start || original || liquid_start ? std::nullopt : speciated_start(compiled, limits, stages, true);
-    if (prescribed && use_start) seeded = start_point(compiled, *start, compiled.generic_point());
-    EquilibriumResult result;
-    std::optional<core::Convergence> limit_record;
-    bool admission_refused = false;
-    const auto admit_branches = [&](EquilibriumResult& candidate, core::Scope& trace) {
-        BranchCheck branches;
+    const auto& c = crossing ? *crossing : declared;
+    const bool reduced = one_component_two_density_eligible(c);
+    const bool pure_source = reduced && start && start->success && limits && limits->recovery;
+    const bool prescribed = c.problem.prescribed_liquid_composition.has_value();
+    const bool use_previous = start && (pure_source || usable_start(c, *start));
+    StageState stages{std::move(work), {}};
+    auto seeded = start || original || warm ? std::nullopt : zero_pinned_liquid_start(c, scope, limits, stages.work);
+    if (!seeded && !start && !original) seeded = speciated_start(c, limits, stages.work, true);
+    if (prescribed && use_previous) seeded = start_point(c, *start, c.generic_point());
+
+    auto result = structural;
+    bool branch_refused = false;
+    for (bool preferred = seeded.has_value(); !core::CalculationWork::stop_at("next start"); preferred = false) {
+        std::vector<double> initial;
         try {
-            branches = compiled.mode_count ? admit_null_mode(compiled, candidate)
-                : check_density_branches(compiled, candidate, {}, true, trace, limits);
+            if (original) initial = *original;
+            else if (preferred) initial = std::move(*seeded);
+            else {
+                if (use_previous && !prescribed) initial = c.generic_point();
+                else if (start && start->phase_count == c.problem.phases.size() && !prescribed) {
+                    auto cold = c;
+                    for (std::size_t p = 0; p < start->phase_count; ++p)
+                        if (valid_previous_phase(*start, p, c.component_count()))
+                            cold.problem.phases[p].declared_composition_guess = false;
+                    initial = boundary_start(cold, !valid_previous_phase(*start, 0, c.component_count()), limits, &stages.work);
+                } else initial = boundary_start(c, true, limits, &stages.work);
+                if (start && !prescribed) initial = start_point(c, *start, std::move(initial));
+                if (pure_source) {
+                    const auto& model = *c.model;
+                    const double shift = std::log(model.packing_fraction_coefficient(c.seed_temperature(), {1.0})
+                        / model.packing_fraction_coefficient(*start->temperature, {1.0}));
+                    for (const auto& phase : c.shape) initial[phase.volume] += shift;
+                }
+            }
+        } catch (const BudgetExhausted& error) {
+            result.message = error.what();
+            reject_elapsed(result, scope, limits);
+            return stages.finish(std::move(result));
         } catch (const std::exception& error) {
             rethrow_driver_defect(error);
-            branches.message = std::string("density branch admission failed: ") + error.what();
-        }
-        if (!branches.accepted) {
-            candidate.message = branches.message;
-            refuse(candidate);
-        }
-        return branches.accepted;
-    };
-    // The speciated seed when there is one; the caller's start alone or after the seed's failure.
-    for (int attempt = seeded ? 0 : 1; attempt < 2 && !result.success && !core::CalculationWork::stop_at("next start"); ++attempt) {
-        stages.add(result);  // a failed seeded attempt
-        std::vector<double> initial;
-        if (original) initial = *original;
-        else if (attempt == 0) {
-            initial = std::move(*seeded);
-        } else if (liquid_start) {
-            initial = std::move(*liquid_start);
-        } else {
-            try { initial = use_start && !prescribed ? compiled.generic_point() : boundary_start(cold ? *cold : compiled, !copied, limits, &stages); }
-            catch (const std::exception& error) {
-                rethrow_driver_defect(error);
-                core::retain_failure(stages.first_numerical_failure, error, "solve initialization");
-                if (compiled.problem.spinodal && compiled.spinodal_diagnostics()) {
-                    result = spinodal_search_failure(compiled, structural, error.what());
-                    return std::move(stages).select(std::move(result));
-                }
-                result = structural;
-                result.limit_record = limit_record;
-                stages.report_observations(result);
+            core::retain_failure(result.first_numerical_failure, error, "solve initialization");
+            if (c.problem.spinodal && c.spinodal_diagnostics())
+                result = spinodal_search_failure(c, std::move(result), error.what());
+            else {
                 result.message = error.what();
                 result.failure = std::current_exception();
-                return result;
             }
-            if (start.has_value() && !prescribed) initial = start_point(compiled, *start, std::move(initial));
-            if (pure_source) {
-                const double shift = std::log(model.packing_fraction_coefficient(compiled.seed_temperature(), {1.0})
-                    / model.packing_fraction_coefficient(*start->temperature, {1.0}));
-                for (const auto& phase : compiled.shape) initial[phase.volume] += shift;
-            }
+            return stages.finish(std::move(result));
         }
-        const bool reduced = one_component_two_density_eligible(compiled);
-        if (!original && (reduced || newton_eligible(compiled)
-            || (!warm && !std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE") && free_amount_newton_eligible(compiled)))) {
-            auto fast = reduced ? one_component_two_density_attempt(compiled, initial, structural, scope, limits)
-                                : newton_attempt(compiled, initial, structural, limits);
-            if (fast.success) {
-                fast.rejected_reduction = rejected;
-                return std::move(stages).select(std::move(fast));
-            }
+        if (!original && (reduced || newton_eligible(c)
+            || (!warm && !std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE") && free_amount_newton_eligible(c)))) {
+            auto fast = reduced ? one_component_two_density_attempt(c, initial, structural, scope, limits)
+                : newton_attempt(c, initial, structural, limits);
+            if (fast.success) return stages.finish(std::move(fast));
             stages.add(fast);
-            if (reduced) rejected = std::make_shared<const EquilibriumResult>(std::move(fast));
         }
-        result = run_driver(compiled, std::move(initial), structural, scope, nullptr, limits, Attempt::Cold, warm, false, false, Retry::None, reporting);
-        if (!result.success) retain_limit(limit_record, solve_refusal(result));
-        if (result.failure && attempt == 0) continue;  // the seeded attempt's failure falls back to the declared start
-        if (result.failure) {
-            std::move(stages).report(result);
-            result.rejected_reduction = rejected;
-            result.limit_record = std::move(limit_record);
-            return result;
+        result = run_driver(c, std::move(initial), structural, scope, nullptr, limits, Attempt::Cold, warm, false, false, Retry::None, reporting);
+        if (result.success) {
+            if (admit_branch(c, result, scope, limits)) return stages.finish(std::move(result));
+            branch_refused = true;
         }
-        if (result.success && !admit_branches(result, scope)) admission_refused = true;
+        if (!preferred || original) break;
+        stages.add(result);
+        result = structural;
     }
-    if (!result.declaration) result = structural;
-    std::move(stages).report(result);
-    const bool retry = result.retry == Retry::PhysicalAmounts && !admission_refused;
-    const auto vanished_phase = result.topology_event == TopologyEvent::PhaseDisappeared ? result.topology_phase : std::nullopt;
-    auto primary_disappearance = retry && vanished_phase ? std::make_optional(result) : std::nullopt;
+    result = stages.finish(std::move(result));
+    if (result.failure || branch_refused) return result;
+
+    const bool physical = result.retry == Retry::PhysicalAmounts;
+    const auto disappeared = result.topology_phase;
     const auto vanished = result.vanished_composition;
-    result = recover_physical_amounts(compiled, std::move(result), retry,
-        scope, original ? &*original : nullptr, limits, nullptr, true, nullptr, 0, nullptr, Work::Accumulated, reporting);
-    if (!result.success) retain_limit(limit_record, solve_refusal(result));
-    if (!result.success) result.limit_record = std::move(limit_record);
-    result.rejected_reduction = rejected;
-    // ALG-EQUILIBRIUM recovery work: its own caps, within any caller remainder.
+    result = recover_physical_amounts(c, std::move(result), physical, scope, original ? &*original : nullptr,
+        limits, nullptr, true, nullptr, 0, nullptr, Work::Accumulated, reporting);
+    if (result.success) return result;
     const auto allowance = [&] {
-        const auto cap = static_cast<std::size_t>(policy::EQUILIBRIUM_RECOVERY_WORK.value);
-        const auto left = limits ? limits->iterations - std::min(limits->consumed, limits->iterations) : cap;
-        const auto deadline = limits ? limits->deadline : std::chrono::steady_clock::time_point::max();
-        return DriverLimits::recovery_allowance(deadline, std::min(cap, left));
+        const auto max = static_cast<std::size_t>(policy::EQUILIBRIUM_RECOVERY_WORK.value);
+        return DriverLimits::recovery_allowance(limits ? limits->deadline : std::chrono::steady_clock::time_point::max(),
+            limits ? std::min(max, limits->iterations - std::min(limits->iterations, limits->consumed)) : max);
     };
-    // ALG-STABILITY: a vanished declared phase at fixed T and P is named from the surviving declaration under that
-    // allowance. The reservoir may follow a conserved transfer to the declared split.
-    const auto retry_phase = result.topology_event == TopologyEvent::PhaseDisappeared ? result.topology_phase : std::nullopt;
-    const auto can_test_phase = [&](std::size_t phase) {
-        return recover || (retry && select_endpoint && start && !limits && reservoir_applicable(compiled, phase));
-    };
-    const auto phase = vanished_phase && can_test_phase(*vanished_phase) ? vanished_phase : retry_phase;
-    const auto test_vanished_phase = [&](std::size_t trial_phase) {
-        auto probe = allowance();
-        auto report = vanished_phase_stability(compiled, trial_phase, probe,
-            trial_phase == vanished_phase ? vanished : std::vector<double>{}, result);
+    const auto phase = disappeared ? disappeared : result.topology_phase;
+    if (phase && c.problem.phases.size() > 1 && !c.free_intensive_count && !c.model->parameters().ideal_gas && c.solids.empty()
+        && (recover || (physical && select_endpoint && start && !limits && reservoir_applicable(c, *phase)))) {
+        const auto probe = allowance();
+        auto first = result.first_numerical_failure;
+        auto report = vanished_phase_stability(c, *phase, probe, vanished, result);
+        core::retain_first(first, report.first_numerical_failure);
+        core::retain_first(first, result.first_numerical_failure);
+        result.first_numerical_failure = std::move(first);
         if (limits) limits->consumed += probe.consumed;
-        const bool restore_primary = !result.success && primary_disappearance && trial_phase == vanished_phase
-            && trial_phase != retry_phase && report.no_descent_in_trial_set;
-        if (restore_primary) {
-            auto& primary = *primary_disappearance;
-            primary.iterations = result.iterations;
-            primary.evaluations = result.evaluations;
-            primary.hessian_calls = result.hessian_calls;
-            primary.limit_record = std::move(result.limit_record);
-            StageWork::publish_observations(result, primary);
-            primary.message += "; physical-mol retry: " + result.message;
-            result = std::move(primary);
-        }
-        // Driver plus tangent-plane work, as the report keeps them; the original solve's work is the remainder.
-        auto& w = report.work;
-        result.iterations += static_cast<std::size_t>(w["iterations"] + w["trial_tangent_plane_iterations"]);
-        result.evaluations += static_cast<std::size_t>(w["evaluations"] + w["trial_tangent_plane_evaluations"]);
-        result.hessian_calls += static_cast<std::size_t>(w["hessian_calls"] + w["trial_tangent_plane_hessian_evaluations"]);
-        const bool selected_report = result.success || restore_primary || !retry_phase || trial_phase == retry_phase;
-        if (selected_report) {
-            result.message += "; " + report.message;
-            result.vanished_phase_stability = std::make_shared<const StabilityReport>(std::move(report));
-        } else {
-            result.message += "; trial search for " + compiled.problem.phases[trial_phase].name + ": " + report.message;
-        }
-        return selected_report;
-    };
-    if (!result.success && phase && compiled.problem.phases.size() > 1 && !compiled.problem.temperature.free && !compiled.problem.pressure.free
-        && !compiled.ideal && !model.parameters().ideal_gas && compiled.problem.solids.empty() && can_test_phase(*phase)) {
-        if (!test_vanished_phase(*phase) && retry_phase && can_test_phase(*retry_phase))
-            test_vanished_phase(*retry_phase);
-    }
-    if (result.success || !recover || one_component_two_density_eligible(compiled) || admission_refused || (limits && (limits->expired() || limits->iterations_spent()))
-        || !recovery_eligible(compiled) || result.retry != Retry::Source) return result;
-    // Neutral recovery: both causes and all work are kept.
-    auto work = allowance();
-    // ALG-STABILITY (#987): after coalescence at fixed T and P, the finite trial search under the same allowance
-    // construction; no descent in it ends the solve without recovery. It is not a global stability certificate.
-    if (result.topology_event == TopologyEvent::PhasesCoalesced && !compiled.problem.temperature.free
-        && !compiled.problem.pressure.free && !model.parameters().ideal_gas && compiled.problem.solids.empty()) {
-        auto probe = work;  // the same allowance construction; recovery's remainder shrinks by its use below
-        result.recovery_stability = std::make_shared<const StabilityReport>(recovery_stability(compiled, probe));
-        if (limits) limits->consumed += probe.consumed;
-        if (limits) work.iterations = std::min(work.iterations, limits->iterations - limits->consumed);
         result.iterations += probe.consumed;
         result.evaluations += probe.evaluations;
         result.hessian_calls += probe.hessian_calls;
+        result.message += "; " + report.message;
+        result.vanished_phase_stability = std::make_shared<const StabilityReport>(std::move(report));
+        return result;
+    }
+    if (!recover || reduced || result.retry != Retry::Source || !recovery_eligible(c)
+        || (limits && (limits->expired() || limits->iterations_spent()))) return result;
+    auto budget = allowance();
+    if (result.topology_event == TopologyEvent::PhasesCoalesced && !c.free_intensive_count
+        && !c.model->parameters().ideal_gas && c.solids.empty()) {
+        result.recovery_stability = std::make_shared<const StabilityReport>(recovery_stability(c, budget));
         result.message += "; " + result.recovery_stability->message;
         if (result.recovery_stability->no_descent_in_trial_set) {
-            result.message += "; not a global stability certificate: a split outside this finite trial set is not excluded; recovery not run";
+            if (limits) limits->consumed += budget.consumed;
+            result.iterations += budget.consumed;
+            result.evaluations += budget.evaluations;
+            result.hessian_calls += budget.hessian_calls;
             return result;
         }
     }
-    auto recovered = recover_from_source(compiled, work);
-    StageWork history;
+    auto recovered = recover_from_source(c, budget);
+    if (limits) limits->consumed += budget.consumed;
+    StageState history;
     history.add(result);
-    history.observe(recovered);
-    history.add_counts(work.consumed, work.evaluations, work.hessian_calls);
-    if (limits) limits->consumed += work.consumed;
     if (recovered.success) {
-        recovered.rejected_reduction = rejected;
-        recovered.recovery_stability = result.recovery_stability;
-        recovered.message += "; recovered after: " + result.message;
+        recovered.recovery_stability = std::move(result.recovery_stability);
         result = std::move(recovered);
-    } else result.message += "; recovery: " + recovered.message;
-    std::move(history).publish(result);
-    return result;
+    } else {
+        core::retain_first(result.first_numerical_failure, recovered.first_numerical_failure);
+        result.message += "; recovery: " + recovered.message;
+    }
+    result.iterations = budget.consumed;
+    result.evaluations = budget.evaluations;
+    result.hessian_calls = budget.hessian_calls;
+    return history.finish(std::move(result));
 }
 
-// Reduced temperature and packing starts; coefficients are initialization heuristics (ALG-EQUILIBRIUM).
 static std::vector<std::array<double, 2>> critical_seed_scales(const HelmholtzModel& model) {
     const auto& p = model.parameters();
     const double theta = p.dispersion_energy_over_k[0], base = theta * (1 + 0.35 * p.segment_count[0]);
@@ -2644,80 +2275,58 @@ static std::vector<std::array<double, 2>> critical_seed_scales(const HelmholtzMo
     return seeds;
 }
 
-// One driver, finite physical starts, and no selection between distinguishable critical candidates.
-static EquilibriumResult recover_critical(const CompiledSystem& compiled, EquilibriumResult original, core::Scope& scope) {
-    auto search = std::make_shared<CriticalSearch>();
-    search->seeds.push_back({compiled.seed_temperature(), compiled.problem.critical->density_guess_mol_per_m3});
-    search->results.push_back(original);
-    search->added_work.push_back({0, 0, 0});
-    const auto seeds = critical_seed_scales(*compiled.model);
-    search->scheduled = seeds.size();
-    const auto cap = static_cast<std::size_t>(policy::EQUILIBRIUM_RECOVERY_WORK.value);
-    auto work = DriverLimits::recovery_allowance(std::chrono::steady_clock::time_point::max(), cap);
-    StageWork stages;
-    stages.add(original);
+
+static EquilibriumResult recover_critical(const CompiledSystem& c, EquilibriumResult original, core::Scope& scope) {
+    auto budget = DriverLimits::recovery_allowance(std::chrono::steady_clock::time_point::max(), policy::EQUILIBRIUM_RECOVERY_WORK.value);
+    const auto agree = [](Quantity quantity, double x, double y, const NumericalEstimate& a, const NumericalEstimate& b) {
+        return a.resolved && b.resolved && compare_equilibrium_quantity(quantity, x, y, 0, a, b, {}, ComparisonMode::EstimatedError).judgment != "failed";
+    };
+    std::optional<EquilibriumResult> selected;
     bool comparable = true;
-    for (const auto& seed : seeds) {
-        if (work.expired() || work.caps_spent()) break;
-        auto declaration = compiled.problem;
+    for (const auto& seed : critical_seed_scales(*c.model)) {
+        if (budget.expired() || budget.caps_spent()) break;
+        auto declaration = c.problem;
         declaration.temperature = FreeValue::variable(seed[0]);
         declaration.critical->mode_guess.clear();
-        EquilibriumResult result;
-        double rho = NAN;
         try {
-            rho = seed[1] / compiled.model->packing_fraction_coefficient(seed[0], compiled.feed_composition);
-            declaration.critical->density_guess_mol_per_m3 = rho;
-            const auto cell = compile_problem(*compiled.model, declaration);
-            result = try_solve_compiled(cell, {}, &scope, &work);
-            if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
-                core::retain_failure(result.first_numerical_failure, error, "critical start");
-                result.message = std::string("; critical start: ") + error.what(); });
-            if (result.success && work.spend(work.evaluations, work.evaluation_cap) && !work.expired()) {
-                result.numerical_estimates = equilibrium_numerical_estimates(cell, result);
-                work.check();
+            declaration.critical->density_guess_mol_per_m3 = seed[1] / c.model->packing_fraction_coefficient(seed[0], c.feed_composition);
+            const auto cell = compile_problem(*c.model, declaration);
+            auto result = try_solve_compiled(cell, {}, &scope, &budget);
+            core::retain_first(original.first_numerical_failure, result.first_numerical_failure);
+            if (!result.has_state() || !budget.spend(budget.evaluations, budget.evaluation_cap)) continue;
+            auto estimate = equilibrium_numerical_estimates(cell, result);
+            budget.check();
+            if (!estimate.cause.empty() || !estimate.temperature.resolved || !estimate.pressure.resolved
+                || estimate.densities.empty() || !estimate.densities[0].resolved) {
+                comparable = false;
+                break;
+            }
+            if (!selected) {
+                result.numerical_estimates = std::move(estimate);
+                selected = std::move(result);
+            } else {
+                const auto& a = *selected->numerical_estimates;
+                comparable = agree(Quantity::Linear, *selected->temperature, *result.temperature, a.temperature, estimate.temperature)
+                    && agree(Quantity::Linear, *selected->pressure, *result.pressure, a.pressure, estimate.pressure)
+                    && agree(Quantity::Positive, selected->molar_densities[0], result.molar_densities[0], a.densities[0], estimate.densities[0]);
+                if (!comparable) break;
             }
         } catch (const std::exception& error) {
             rethrow_driver_defect(error);
-            core::retain_failure(result.first_numerical_failure, error, "critical start");
-            result.message += std::string("; critical start: ") + error.what();
-        }
-        stages.observe(result);
-        search->seeds.push_back({seed[0], rho});
-        search->results.push_back(std::move(result));
-        search->added_work.push_back({work.consumed, work.evaluations, work.hessian_calls});
-        const auto index = search->results.size() - 1;
-        const auto& current = search->results.back();
-        if (!current.has_state()) continue;
-        const auto& estimate = current.numerical_estimates;
-        if (!estimate || !estimate->cause.empty() || !estimate->temperature.resolved || !estimate->pressure.resolved
-            || estimate->densities.empty() || !estimate->densities[0].resolved) comparable = false;
-        if (!search->selected) search->selected = index;
-        if (!comparable) continue;
-        const auto& b = *estimate;
-        const auto agrees = [](equilibrium::Quantity quantity, double x, double y, const equilibrium::NumericalEstimate& ex, const equilibrium::NumericalEstimate& ey) {
-            return equilibrium::compare_equilibrium_quantity(quantity, x, y, 0, ex, ey, {}, equilibrium::ComparisonMode::EstimatedError).judgment != "failed";
-        };
-        for (std::size_t i = 1; comparable && i < index; ++i) {
-            const auto& previous = search->results[i];
-            if (!previous.has_state()) continue;
-            const auto& a = *previous.numerical_estimates;
-            comparable = agrees(equilibrium::Quantity::Linear, *previous.temperature, *current.temperature, a.temperature, b.temperature)
-                && agrees(equilibrium::Quantity::Linear, *previous.pressure, *current.pressure, a.pressure, b.pressure)
-                && agrees(equilibrium::Quantity::Positive, previous.molar_densities[0], current.molar_densities[0], a.densities[0], b.densities[0]);
+            core::retain_failure(original.first_numerical_failure, error, "critical start");
         }
     }
-    search->budget_exhausted = work.expired() || work.caps_spent();
-    if (!comparable) search->selected.reset();
-    auto result = search->selected ? search->results[*search->selected] : std::move(original);
-    if (!search->selected) { refuse(result); }
-    result.message += search->selected ? "; finite critical start search" : "; critical starts unresolved or no admitted candidate";
-    if (search->budget_exhausted) result.message += "; critical start allowance exhausted";
-    result.iterations = work.consumed;
-    result.evaluations = work.evaluations;
-    result.hessian_calls = work.hessian_calls;
-    std::move(stages).report(result);
-    result.critical_search = std::move(search);
-    return result;
+    if (!comparable) selected.reset();
+    if (selected) selected->numerical_estimates.reset();
+    StageState stages;
+    stages.add(original);
+    auto result = selected ? std::move(*selected) : std::move(original);
+    result.iterations = budget.consumed;
+    result.evaluations = budget.evaluations;
+    result.hessian_calls = budget.hessian_calls;
+    if (!selected) refuse(result);
+    result.message += selected ? "; finite critical start search" : "; critical starts unresolved or no admitted candidate";
+    return stages.finish(std::move(result));
 }
 
 EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::optional<EquilibriumResult>& start,
@@ -2729,8 +2338,7 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
     if (warm && (!compiled.model || warm->model != compiled.model->identity())) warm.reset();
     const EquilibriumResult structural = structural_result(compiled, scope);
     if (!compiled.feasible) return structural;
-    if (compiled.ideal) return run_driver_once(compiled, compiled.generic_point(), structural, scope,
-        nullptr, limits, Attempt::Cold, {}, false, false);
+    if (compiled.ideal) return run_driver(compiled, compiled.generic_point(), structural, scope, nullptr, limits);
     const bool automatic_recovery = recover && !limits && !start && !warm && !std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE");
     const bool pure_recovery = automatic_recovery && one_component_two_density_eligible(compiled);
     const bool critical = recover && !start && !limits && !warm && compiled.problem.critical
@@ -2769,186 +2377,172 @@ EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::opti
     return result;
 }
 
-EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model,
-    const EquilibriumProblem& problem, const std::vector<EquilibriumStart>& starts,
-    const EquilibriumWorkLimits& limits) {
-    core::Scope scope("solve_equilibrium_starts");
-    using Clock = std::chrono::steady_clock;
-    const auto begun = Clock::now();
-    const auto deadline_at = [](Clock::time_point now, const std::optional<double>& seconds) {
-        if (seconds && (!std::isfinite(*seconds) || *seconds < 0.0))
-            throw std::invalid_argument("work seconds must be finite and nonnegative");
-        if (!seconds || *seconds >= std::chrono::duration<double>(Clock::time_point::max() - now).count())
-            return Clock::time_point::max();
-        return now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(*seconds));
+
+namespace {
+std::vector<double> ordered_seed(const CompiledSystem& c, const EquilibriumStart& seed, const DriverLimits& work, StageWork& stages) {
+    const auto require = [](bool ok, const std::string& field) {
+        if (!ok) throw std::domain_error("invalid declared seed: " + field);
     };
-    const auto deadline = deadline_at(begun, limits.seconds);
-    deadline_at(begun, limits.attempt_seconds);  // validate even an unattempted set
+    const auto& problem = c.problem;
+    const auto phases = problem.phases.size();
+    auto point = seed.coordinates;
+    if (!point.empty() || seed.previous) {
+        require(seed.compositions.empty() && seed.packing_fractions.empty() && seed.amounts.empty()
+            && !seed.temperature && !seed.pressure && (!seed.previous || point.empty()),
+            "coordinates or a previous state exclude every other seed field");
+        if (seed.previous) {
+            require(seed.previous->has_state(), "previous state has no solved state");
+            point = seed.previous->coordinates;
+        }
+    } else {
+        require(seed.compositions.empty() || seed.compositions.size() == phases, "compositions: one entry per declared phase");
+        require(seed.packing_fractions.empty() || seed.packing_fractions.size() == phases, "packing_fractions: one entry per declared phase");
+        require(seed.amounts.empty() || seed.amounts.size() == phases, "amounts: one entry per declared phase");
+        auto seeded = c;
+        if (seed.temperature) {
+            require(problem.temperature.free, "temperature seed on a fixed temperature");
+            seeded.problem.temperature = FreeValue::variable(*seed.temperature);
+        }
+        if (seed.pressure) {
+            require(problem.pressure.free, "pressure seed on a fixed pressure");
+            seeded.problem.pressure = FreeValue::variable(*seed.pressure);
+        }
+        std::vector<bool> compositions(phases), packings(phases);
+        bool complete = (!seed.amounts.empty() || phases == c.pinned_count)
+            && (seed.temperature || !problem.temperature.free) && (seed.pressure || !problem.pressure.free);
+        for (std::size_t p = 0; p < phases; ++p) {
+            auto& phase = seeded.problem.phases[p];
+            compositions[p] = !seed.compositions.empty() && !seed.compositions[p].empty();
+            packings[p] = !seed.packing_fractions.empty() && seed.packing_fractions[p].has_value();
+            if (compositions[p]) {
+                require(seed.compositions[p].size() == c.declared_supports[p].size()
+                    && std::all_of(seed.compositions[p].begin(), seed.compositions[p].end(), [](double x) { return x >= 0 && x <= 1; }),
+                    "composition for phase " + phase.name + ": one fraction in [0, 1] per declared species");
+                phase.composition_guess = seed.compositions[p];
+                phase.declared_composition_guess = false;
+                restrict_composition_guess(phase, c.declared_supports[p]);
+            }
+            require(!c.model->parameters().ideal_gas || !packings[p], "ideal-gas packing seeds are undefined");
+            if (packings[p]) phase.packing_guess = seed.packing_fractions[p];
+            require(phase.composition_guess.empty() || (phase.composition_guess.size() == phase.support.size()
+                && std::all_of(phase.composition_guess.begin(), phase.composition_guess.end(), [](double x) { return x > 0 && x <= 1; })),
+                "composition for phase " + phase.name + " is outside the admitted range");
+            require(!phase.packing_guess || admitted_packing_fraction(*phase.packing_guess),
+                "packing for phase " + phase.name + " is outside the admitted range");
+            if (!seed.amounts.empty()) require(std::isfinite(seed.amounts[p]) && seed.amounts[p] >= 0
+                && (!phase.is_pinned() || seed.amounts[p] == c.phase_amount(phase)), "amount for phase " + phase.name + " conflicts with its domain or pin");
+            complete = complete && compositions[p] && packings[p];
+        }
+        work.check("elapsed work budget exhausted in initialization");
+        const bool speciate = std::none_of(compositions.begin(), compositions.end(), [](bool supplied) { return supplied; });
+        auto chemistry = !complete && speciate ? speciated_start(seeded, &work, stages) : std::nullopt;
+        point = complete ? seeded.generic_point() : chemistry ? std::move(*chemistry)
+            : boundary_start(seeded, speciate, &work, &stages, packings);
+        for (std::size_t p = 0; p < phases; ++p) {
+            const auto& shape = c.shape[p];
+            if (compositions[p]) for (std::size_t j = 0; j < shape.x.size(); ++j)
+                point[shape.x[j]] = std::log(seeded.problem.phases[p].composition_guess[j]);
+            if (shape.amount && !seed.amounts.empty()) point[*shape.amount] = seed.amounts[p];
+            if (packings[p]) point[shape.volume] = std::log(*seed.packing_fractions[p]);
+        }
+        auto intensive = c.primal_size - c.free_intensive_count;
+        if (problem.temperature.free) {
+            if (seed.temperature) point[intensive] = *seed.temperature;
+            ++intensive;
+        }
+        if (seed.pressure) point[intensive] = *seed.pressure;
+    }
+    require(point.size() == c.unknown_count() && all_numeric(point), "coordinates: one finite value per unknown");
+    for (const auto& phase : c.shape) {
+        for (auto i : phase.x) require(std::exp(point[i]) > 0.0, "composition coordinate is not positive");
+        if (phase.amount) require(point[*phase.amount] >= 0.0, "negative phase amount");
+        const double eta = std::exp(point[phase.volume]);
+        require(c.model->parameters().ideal_gas ? std::isfinite(eta) && eta > 0 : admitted_packing_fraction(eta),
+            "packing coordinate is outside the admitted range");
+    }
+    for (auto i = c.primal_size - c.free_intensive_count; i < c.primal_size; ++i)
+        require(point[i] > 0, "free temperature or pressure is not positive");
+    return point;
+}
+} // namespace
+
+EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model, const EquilibriumProblem& problem,
+    const std::vector<EquilibriumStart>& starts, const EquilibriumWorkLimits& limits) {
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    const auto deadline_at = [](Clock::time_point origin, const std::optional<double>& seconds) {
+        if (seconds && (!std::isfinite(*seconds) || *seconds < 0)) throw std::invalid_argument("work seconds must be finite and nonnegative");
+        if (!seconds || *seconds >= std::chrono::duration<double>(Clock::time_point::max() - origin).count())
+            return Clock::time_point::max();
+        return origin + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(*seconds));
+    };
+    const auto deadline = deadline_at(now, limits.seconds);
+    deadline_at(now, limits.attempt_seconds);
     EquilibriumStartsResult out;
-    std::optional<std::size_t> first_published;
-    out.results.resize(starts.size()); out.causes.assign(starts.size(), "unattempted");
-    out.attempt_seconds.resize(starts.size(), 0.0);
-    const auto exhausted = [&] { return Clock::now() >= deadline
-        || (limits.iterations && out.iterations >= *limits.iterations); };
-    std::optional<CompiledSystem> retained;
+    out.results.resize(starts.size());
+    out.causes.assign(starts.size(), "unattempted");
+    out.attempt_seconds.resize(starts.size());
+    const auto exhausted = [&] { return Clock::now() >= deadline || (limits.iterations && out.iterations >= *limits.iterations); };
+    std::optional<std::size_t> floor_limited;
     if (!exhausted()) {
-        auto& compiled = retained.emplace(compile_problem(model, problem));
-        const auto declaration = compiled.declaration();
+        const auto c = compile_problem(model, problem);
+        const auto declaration = c.declaration();
         for (const auto& seed : starts) if (seed.previous) {
             const auto& old = *seed.previous;
-            if (!old.declaration || old.model_identity != model.identity())
-                throw std::invalid_argument("previous start model/parameters or declaration differs");
-            if (const auto difference = declared_state_difference(*old.declaration, declaration); !difference.empty())
-                throw std::invalid_argument("previous start: " + difference);
+            if (!old.declaration || !old.belongs_to(model)) throw std::invalid_argument("previous start model/parameters or declaration differs");
+            if (const auto reason = declared_state_difference(*old.declaration, declaration); !reason.empty())
+                throw std::invalid_argument("previous start: " + reason);
         }
         for (std::size_t i = 0; i < starts.size(); ++i) {
-            if (exhausted() || (limits.attempts && i >= *limits.attempts)) { out.budget_exhausted = true; break; }
-            core::Scope scope("equilibrium_start_attempt");
-            scope.probe("declared_start_index", static_cast<double>(i));
-            const auto& seed = starts[i];
-            const auto attempt_begun = Clock::now();
-            DriverLimits work{std::min(limits.attempt_iterations.value_or(static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value)),
+            if (exhausted() || (limits.attempts && i >= *limits.attempts)) {
+                out.budget_exhausted = true;
+                break;
+            }
+            const auto begun = Clock::now();
+            DriverLimits work{std::min(limits.attempt_iterations.value_or(policy::EQUILIBRIUM_MAX_ITERATIONS.value),
                 limits.iterations ? *limits.iterations - out.iterations : std::numeric_limits<std::size_t>::max()),
-                std::min(deadline, deadline_at(Clock::now(), limits.attempt_seconds))};
-            if (work.iterations == 0 || work.expired()) { out.causes[i] = "attempt budget exhausted"; continue; }
-            std::optional<EquilibriumResult> audit;
-            StageWork stages;
+                std::min(deadline, deadline_at(begun, limits.attempt_seconds))};
+            if (!work.iterations || work.expired()) {
+                out.causes[i] = "attempt budget exhausted";
+                continue;
+            }
+            core::Scope scope("equilibrium_start_attempt");
+            StageState stages;
+            auto& result = out.results[i];
             try {
-                auto initial = seed.coordinates;
-                const auto check = [](bool ok, const std::string& text) { if (!ok) throw std::domain_error(text); };
-                const auto field = [](const std::string& text) { return "invalid declared seed: " + text; };
-                check((initial.empty() && !seed.previous) || (seed.compositions.empty() && seed.packing_fractions.empty()
-                    && seed.amounts.empty() && !seed.temperature && !seed.pressure && !(seed.previous && !initial.empty())),
-                    field("coordinates or a previous state exclude every other seed field"));
-                if (seed.previous) { check(seed.previous->has_state(), field("previous state has no solved state")); initial = seed.previous->coordinates; }
-                else if (initial.empty()) {
-                    auto seeded = compiled;
-                    check(seed.compositions.empty() || seed.compositions.size() == compiled.problem.phases.size(),
-                          field("compositions: one entry per declared phase"));
-                    check(seed.packing_fractions.empty() || seed.packing_fractions.size() == compiled.problem.phases.size(),
-                          field("packing_fractions: one entry per declared phase"));
-                    check(seed.amounts.empty() || seed.amounts.size() == compiled.problem.phases.size(),
-                          field("amounts: one entry per declared phase"));
-                    // Complete: the seed supplies every coordinate the plain solve's cold start would generate.
-                    bool uncomposed = true, complete = (!seed.amounts.empty() || compiled.problem.phases.size() == compiled.pinned_count)
-                        && (seed.temperature || !problem.temperature.free) && (seed.pressure || !problem.pressure.free);
-                    const auto composed = [&](std::size_t p) { return !seed.compositions.empty() && !seed.compositions[p].empty(); };
-                    const auto packed = [&](std::size_t p) { return !seed.packing_fractions.empty() && seed.packing_fractions[p]; };
-                    for (std::size_t p = 0; p < seeded.problem.phases.size(); ++p) {
-                        auto& phase = seeded.problem.phases[p];
-                        if (composed(p)) {
-                            check(seed.compositions[p].size() == compiled.declared_supports[p].size()
-                                  && std::all_of(seed.compositions[p].begin(), seed.compositions[p].end(), [](double x) { return std::isfinite(x) && x >= 0.0 && x <= 1.0; }),
-                                  field("composition for phase " + phase.name + ": one fraction in [0, 1] per declared species"));
-                            phase.composition_guess = seed.compositions[p];
-                            phase.declared_composition_guess = false;
-                            restrict_composition_guess(phase, compiled.declared_supports[p]);
-                        }
-                        check(!model.parameters().ideal_gas || !packed(p), "ideal-gas packing seeds are undefined");
-                        if (packed(p)) phase.packing_guess = seed.packing_fractions[p];
-                        check(phase.composition_guess.empty() || phase.composition_guess.size() == phase.support.size(),
-                              field("composition for phase " + phase.name + " does not match its species support"));
-                        for (const double x : phase.composition_guess)
-                            check(std::isfinite(x) && x > 0.0 && x <= 1.0,
-                                  "composition for phase " + phase.name + " is outside the admitted range");
-                        check(!phase.packing_guess || admitted_packing_fraction(*phase.packing_guess),
-                              "packing for phase " + phase.name + " is outside the admitted range");
-                        if (!seed.amounts.empty() && (!std::isfinite(seed.amounts[p]) || seed.amounts[p] < 0.0
-                            || (phase.is_pinned() && seed.amounts[p] != compiled.phase_amount(phase))))
-                            throw std::domain_error("amount for phase " + phase.name + " is nonfinite, negative or conflicts with its pin");
-                        complete = complete && composed(p) && packed(p);
-                        uncomposed = uncomposed && !composed(p);
-                    }
-                    if (seed.temperature) { check(problem.temperature.free, field("temperature seed on a fixed temperature")); seeded.problem.temperature = FreeValue::variable(*seed.temperature); }
-                    if (seed.pressure) { check(problem.pressure.free, field("pressure seed on a fixed pressure")); seeded.problem.pressure = FreeValue::variable(*seed.pressure); }
-                    work.check("elapsed work budget exhausted in initialization");
-                    auto speciated = complete || !uncomposed ? std::nullopt : speciated_start(seeded, &work, stages);
-                    std::vector<bool> packings(seeded.problem.phases.size());
-                    for (std::size_t p = 0; p < packings.size(); ++p) packings[p] = packed(p);
-                    initial = complete ? seeded.generic_point() : speciated ? std::move(*speciated)
-                        : boundary_start(seeded, uncomposed, &work, &stages, packings);
-                    for (std::size_t p = 0; p < seeded.problem.phases.size(); ++p) {
-                        const auto& phase = seeded.problem.phases[p];
-                        const auto& layout = seeded.shape[p];
-                        if (composed(p)) for (std::size_t j = 0; j < layout.x.size(); ++j)
-                            initial[layout.x[j]] = std::log(phase.composition_guess[j]);
-                        if (layout.amount && !seed.amounts.empty()) initial[*layout.amount] = seed.amounts[p];
-                        if (packed(p)) initial[layout.volume] = std::log(*phase.packing_guess);
-                    }
-                    auto cursor = compiled.primal_size - compiled.free_intensive_count;
-                    if (problem.temperature.free) { if (seed.temperature) initial[cursor] = *seed.temperature; ++cursor; }
-                    if (problem.pressure.free && seed.pressure) initial[cursor] = *seed.pressure;
-                }
-                if (work.consumed >= work.iterations) throw std::runtime_error("iteration budget exhausted by the seed solves");
-                check(initial.size() == compiled.unknown_count() && all_numeric(initial), field("coordinates: one finite value per unknown"));
-                for (std::size_t p = 0; p < compiled.shape.size(); ++p) {
-                    const auto& layout = compiled.shape[p];
-                    const auto& name = compiled.problem.phases[p].name;
-                    for (const auto i : layout.x)
-                        if (!(std::exp(initial[i]) > 0.0)) throw std::domain_error(field("composition coordinate for phase " + name + " is not positive"));
-                    if (layout.amount && initial[*layout.amount] < 0.0)
-                        throw std::domain_error(field("amount for phase " + name + " is negative"));
-                    const double eta = std::exp(initial[layout.volume]);
-                    if (!(model.parameters().ideal_gas ? std::isfinite(eta) && eta > 0.0 : admitted_packing_fraction(eta)))
-                        throw std::domain_error(field("packing for phase " + name + " is outside the admitted range"));
-                }
-                for (auto j = compiled.primal_size - compiled.free_intensive_count; j < compiled.primal_size; ++j)
-                    check(initial[j] > 0.0, field("free temperature or pressure is not positive"));
-                audit = structural_result(compiled, scope);
-                audit->convergence.residual = std::numeric_limits<double>::quiet_NaN();
-                if (compiled.feasible) audit = run_driver(compiled, std::move(initial), std::move(*audit), scope, nullptr, &work);
-                if (audit->failure) std::rethrow_exception(audit->failure);  // the attempt's one failure handler below
-                std::move(stages).report(*audit);
-                auto& result = *audit;
-                if (work.expired()) { result.message += "; elapsed work budget exhausted";
-                    reject_elapsed(result, scope); }
-                if (result.success) {
-                    BranchCheck branch;
-                    try {
-                        branch = compiled.mode_count ? admit_null_mode(compiled, result)
-                              : check_density_branches(compiled, result, {}, true, scope, &work);
-                        if (!branch.accepted || work.expired()) {
-                            result.message = (work.expired() ? "elapsed work budget exhausted in admission" : branch.message) + "; driver: " + result.message;
-                            if (work.expired()) reject_elapsed(result, scope); else refuse(result);
-                        }
-                    } catch (const std::exception& error) {
-                        rethrow_driver_defect(error);
-                        const bool budget = dynamic_cast<const BudgetExhausted*>(&error);
-                        result.message = std::string(budget ? "elapsed work budget exhausted in admission" : error.what()) + "; driver: " + result.message;
-                        if (budget) reject_elapsed(result, scope); else refuse(result);
-                    }
-                }
-                scope.finish(result.convergence);
-                out.causes[i] = result.message;
-                out.results[i] = std::move(audit);
-                if (out.results[i]->success) {
-                    if (out.results[i]->requested_tolerance_met.value_or(false)) out.selected = i;
-                    else if (!first_published) first_published = i;
+                auto point = ordered_seed(c, starts[i], work, stages.work);
+                if (work.iterations_spent()) throw BudgetExhausted("iteration budget exhausted by the seed solves");
+                result = structural_result(c, scope);
+                if (c.feasible) *result = run_driver(c, std::move(point), *result, scope, nullptr, &work);
+                if (result->failure) std::rethrow_exception(result->failure);
+                admit_branch(c, *result, scope, &work);
+                work.check("elapsed work budget exhausted in admission");
+                out.causes[i] = result->message;
+                if (result->success) {
+                    if (result->requested_tolerance_met.value_or(false)) out.selected = i;
+                    else if (!floor_limited) floor_limited = i;
                 }
             } catch (const std::exception& error) {
                 rethrow_driver_defect(error);
-                const bool budget = dynamic_cast<const BudgetExhausted*>(&error);
-                out.causes[i] = std::string(audit ? "driver/post-driver: " : "initialization: ") + error.what();
-                if (budget) out.causes[i] += "; elapsed deadline exhausted";
-                if (audit) { audit->message = out.causes[i]; std::move(stages).report(*audit);
-                    if (budget) reject_elapsed(*audit, scope); else refuse(*audit);
-                    out.results[i] = std::move(audit); }
+                out.causes[i] = std::string(result ? "driver/post-driver: " : "initialization: ") + error.what();
+                if (result) {
+                    result->message = out.causes[i];
+                    if (dynamic_cast<const BudgetExhausted*>(&error)) reject_elapsed(*result, scope, &work);
+                    else refuse(*result);
+                }
             }
-            if (out.results[i]) for (auto& rank : out.results[i]->rank_records)
-                if (rank.first_conditioning_warning && !rank.first_conditioning_warning->attempt) (rank.first_conditioning_warning = std::make_shared<core::ConditioningObservation>(*rank.first_conditioning_warning))->attempt = i;
+            if (result) *result = stages.finish(std::move(*result));
             out.iterations += work.consumed;
-            out.attempt_seconds[i] = std::chrono::duration<double>(Clock::now() - attempt_begun).count();
+            out.attempt_seconds[i] = std::chrono::duration<double>(Clock::now() - begun).count();
             if (out.selected) break;
         }
-    } else out.budget_exhausted = true;
-    out.budget_exhausted = out.budget_exhausted || (!out.selected && exhausted());
-    if (!out.selected) out.selected = first_published;
-    out.seconds = std::chrono::duration<double>(Clock::now() - begun).count();
-    out.overrun_seconds = limits.seconds ? std::max(0.0, out.seconds - *limits.seconds) : 0.0;
-    if (limits.attempt_seconds) for (const double t : out.attempt_seconds)
-        out.overrun_seconds = std::max(out.overrun_seconds, t - *limits.attempt_seconds);
-    if (scope.diagnostics_on() && retained) for (std::size_t i = 0; i < out.results.size(); ++i)
-        if (out.results[i]) observe_endpoint(model, &*retained, *out.results[i], scope, i);
+    }
+    out.budget_exhausted |= !out.selected && exhausted();
+    if (!out.selected) out.selected = floor_limited;
+    out.seconds = std::chrono::duration<double>(Clock::now() - now).count();
+    if (limits.seconds) out.overrun_seconds = std::max(0.0, out.seconds - *limits.seconds);
+    if (limits.attempt_seconds) for (const auto seconds : out.attempt_seconds)
+        out.overrun_seconds = std::max(out.overrun_seconds, seconds - *limits.attempt_seconds);
     return out;
 }
 
