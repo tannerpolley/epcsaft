@@ -26,6 +26,12 @@ class MsaScreeningAtomic final : public CppAD::atomic_four<double> {
 
     template <typename Base>
     bool forward_coefficients(std::size_t low, std::size_t up, const CppAD::vector<Base>& x, CppAD::vector<Base>& y) {
+        if constexpr (std::is_same_v<Base, double>) {
+            if (low == 0 && up > 0) return at_order(up, [&](auto order) {
+                const auto gamma = msa_gamma(series<order>(x));
+                std::copy(gamma.c.begin(), gamma.c.end(), y.begin());
+            });
+        }
         if (low == 0) {
             std::vector<Base> central;
             for (std::size_t i = 0; i < x.size(); i += up + 1) central.push_back(x[i]);

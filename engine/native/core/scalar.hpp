@@ -136,17 +136,17 @@ auto scalar_lead(const Scalar& value) {
 template <typename Scalar>
 // EqExclude: scalar utility dispatch
 Scalar scalar_log1p(const Scalar& value) {
-    if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::log1p(value);
-    else if constexpr (is_taylor<Scalar>) return log_series(value, scalar_log1p(value.c[0]), 1.0);
-    else return CppAD::log1p(value);
+    using wide_math::log1p;
+    if constexpr (is_taylor<Scalar>) return log_series(value, scalar_log1p(value.c[0]), 1.0);
+    else return log1p(value);
 }
 
 template <typename Scalar>
 // EqExclude: scalar utility dispatch
 Scalar scalar_expm1(const Scalar& value) {
-    if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::expm1(value);
-    else if constexpr (is_taylor<Scalar>) return exp_series(value, scalar_expm1(value.c[0]), 1.0);
-    else return CppAD::expm1(value);
+    using wide_math::expm1;
+    if constexpr (is_taylor<Scalar>) return exp_series(value, scalar_expm1(value.c[0]), 1.0);
+    else return expm1(value);
 }
 
 template <typename Scalar>
@@ -161,25 +161,24 @@ Scalar scalar_select_less(const Scalar& left, const Scalar& right,
 template <typename Scalar>
 // EqExclude: scalar utility dispatch
 Scalar scalar_log(const Scalar& value) {
-    if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::log(value);
-    else if constexpr (is_taylor<Scalar>) return log_series(value, scalar_log(value.c[0]), 0.0);
-    else return CppAD::log(value);
+    using wide_math::log;
+    if constexpr (is_taylor<Scalar>) return log_series(value, scalar_log(value.c[0]), 0.0);
+    else return log(value);
 }
 
 template <typename Scalar>
 // EqExclude: scalar utility dispatch
 Scalar scalar_exp(const Scalar& value) {
-    if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::exp(value);
-    else if constexpr (is_taylor<Scalar>) return exp_series(value, scalar_exp(value.c[0]), 0.0);
-    else return CppAD::exp(value);
+    using wide_math::exp;
+    if constexpr (is_taylor<Scalar>) return exp_series(value, scalar_exp(value.c[0]), 0.0);
+    else return exp(value);
 }
 
 template <typename Scalar>
 // EqExclude: scalar utility dispatch
 Scalar scalar_sqrt(const Scalar& value) {
-    if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return wide_math::sqrt(value);
-    else if constexpr (is_taylor<Scalar>) return sqrt(value);
-    else return CppAD::sqrt(value);
+    using wide_math::sqrt;
+    return sqrt(value);
 }
 
 }  // namespace epcsaft

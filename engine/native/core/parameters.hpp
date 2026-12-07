@@ -140,9 +140,9 @@ struct FixedParameters {
     std::vector<double> quadrupole_count;
 
     std::vector<int> form_identity() const {
-        std::vector<int> result = {static_cast<int>(ideal_gas), electrolyte_form.declared() ? static_cast<int>(electrolyte_form.require("electrolyte")) : 0,
-                ionic_dispersion.declared() ? static_cast<int>(ionic_dispersion.require("dispersion")) : 0,
-                permittivity_form.declared() ? static_cast<int>(permittivity_form.require("permittivity")) : 0};
+        const auto selector = [](const auto& form) { return form.declared() ? static_cast<int>(form.require("form")) : 0; };
+        std::vector<int> result = {static_cast<int>(ideal_gas), selector(electrolyte_form),
+            selector(ionic_dispersion), selector(permittivity_form)};
         for (const auto& record : cation_mixing) result.insert(result.end(), record.begin(), record.end());
         if (solvent_weighted_permittivity(permittivity_form)) {
             result.push_back(permittivity_solvent_normalized);

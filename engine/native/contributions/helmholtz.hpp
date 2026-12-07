@@ -235,13 +235,15 @@ template <std::size_t Count = 4, typename Fixed, typename ParameterSet>
 std::array<Fixed, Count> composition_moments(const std::vector<Fixed>& x,
     const ParameterSet& parameters, const std::vector<Fixed>& diameter) {
     std::array<Fixed, Count> moments{};
-    for (std::size_t order = 0; order < Count; ++order) {
-        for (std::size_t i = 0; i < x.size(); ++i) {
-            Fixed power = Fixed(1.0);
-            for (std::size_t exponent = 0; exponent < order; ++exponent) power *= diameter[i];
-            // EqID: mean_segment_count; preserve its recording without a multiply by one.
-            if constexpr (Count == 1) moments[order] += x[i] * parameters.segment_count[i];
-            else moments[order] += x[i] * parameters.segment_count[i] * power;
+    if constexpr (Count == 0) return moments;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const Fixed segments = x[i] * parameters.segment_count[i];
+        // EqID: mean_segment_count
+        moments[0] += segments;
+        Fixed power(1.0);
+        for (std::size_t order = 1; order < Count; ++order) {
+            power *= diameter[i];
+            moments[order] += segments * power;
         }
     }
     return moments;
@@ -410,6 +412,16 @@ Scalar multipole_helmholtz(
         / scalar_select_less(Scalar(0.0), a2 * a2, a2 - a3, Scalar(1.0));
 }
 
+template <typename Scalar>
+Scalar centered_temperature_power(const Scalar& temperature, double reference, int power) {
+    Scalar basis(1.0);
+    if (power > 0) {
+        const Scalar shift = temperature - Scalar(reference);
+        for (int p = 0; p < power; ++p) basis *= shift;
+    }
+    return basis;
+}
+
 // EqID: pair_parameter_temperature_law
 // q(T) = a_0 + a_1 (T - T_r) + a_2 (T - T_r)^2 + a_3 (T - T_r)^3 + s (1/T - 1/T_r) of every declared law.
 template <typename Fixed, typename ParameterSet>
@@ -419,8 +431,8 @@ std::vector<Fixed> temperature_law_values(const Fixed& temperature, const Parame
         const auto law = static_cast<std::size_t>(parameters.temperature_law_term_law[term]);
         const double reference = parameters.temperature_law_reference_k[law];
         const int power = parameters.temperature_law_term_power[term];
-        Fixed basis = power < 0 ? Fixed(1.0) / temperature - Fixed(1.0) / Fixed(reference) : Fixed(1.0);
-        for (int p = 0; p < power; ++p) basis *= temperature - Fixed(reference);
+        const Fixed basis = power < 0 ? Fixed(1.0) / temperature - Fixed(1.0) / Fixed(reference)
+            : centered_temperature_power(temperature, reference, power);
         values[law] += parameters.temperature_law_coefficient[term] * basis;
     }
     return values;
@@ -589,6 +601,11 @@ std::vector<Scalar> bonded_densities(
     return bonded;
 }
 
+template <typename Scalar>
+Scalar mass_action_residual(const Scalar& site, const Scalar& bonded_fraction) {
+    return site * (Scalar(1.0) + bonded_fraction) - Scalar(1.0);
+}
+
 template <typename Scalar, typename ParameterSet, typename Fixed>
 std::pair<std::vector<Scalar>, std::vector<Scalar>> association_products(const Scalar& density,
     const std::vector<Fixed>& x, const ParameterSet& p, const std::vector<Scalar>& sites,
@@ -599,7 +616,7 @@ std::pair<std::vector<Scalar>, std::vector<Scalar>> association_products(const S
     residuals.resize(q.size());
     for (std::size_t a = 0; a < q.size(); ++a) {
         q[a] *= density * NUMBER_DENSITY_PER_ANGSTROM3;
-        residuals[a] = sites[a] * (Scalar(1.0) + q[a]) - Scalar(1.0);
+        residuals[a] = mass_action_residual(sites[a], q[a]);
     }
     return products;
 }

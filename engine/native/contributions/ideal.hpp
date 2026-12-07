@@ -63,8 +63,7 @@ inline void validate_ideal_intervals(const std::vector<IdealInterval>& intervals
         std::visit([&](const auto& c) {
             using C = std::decay_t<decltype(c)>;
             if (c.coefficients.empty()) throw std::invalid_argument("missing ideal coefficients");
-            for (double value : c.coefficients)
-                if (!std::isfinite(value)) throw std::invalid_argument("nonfinite ideal coefficient");
+            if (!all_finite(c.coefficients)) throw std::invalid_argument("nonfinite ideal coefficient");
             if constexpr (std::is_same_v<C, IdealPolynomial> || std::is_same_v<C, IdealDIPPR107>) {
                 if (!(c.reference_temperature > 0.0) || !std::isfinite(c.reference_temperature)
                     || !std::isfinite(c.reference_enthalpy) || !std::isfinite(c.reference_entropy))
@@ -187,18 +186,19 @@ IdealThermalValue<Scalar> evaluate_ideal_correlation(
                     + a[2]*t3/3.0 + a[3]*t4/4.0 - a[4]/t + a[5] - a[7]),
                 a[0]*scalar_log(t) + a[1]*t + a[2]*t2/2.0 + a[3]*t3/3.0
                     - a[4]/(2.0*t2) + a[6]};
-        } else if constexpr (std::is_same_v<C, IdealNASA7>) {
-            const Scalar t2 = T*T, t3 = t2*T, t4 = t3*T;
-            return {R*(a[0]+a[1]*T+a[2]*t2+a[3]*t3+a[4]*t4),
-                R*(a[0]*T+a[1]*t2/2.0+a[2]*t3/3.0+a[3]*t4/4.0+a[4]*t4*T/5.0+a[5]),
-                R*(a[0]*scalar_log(T)+a[1]*T+a[2]*t2/2.0+a[3]*t3/3.0+a[4]*t4/4.0+a[6])};
-        } else if constexpr (std::is_same_v<C, IdealNASA9>) {
-            const Scalar t2 = T*T, t3 = t2*T, t4 = t3*T;
-            return {R*(a[0]/t2+a[1]/T+a[2]+a[3]*T+a[4]*t2+a[5]*t3+a[6]*t4),
-                R*(-a[0]/T+a[1]*scalar_log(T)+a[2]*T+a[3]*t2/2.0
-                    +a[4]*t3/3.0+a[5]*t4/4.0+a[6]*t4*T/5.0+a[7]),
-                R*(-a[0]/(2.0*t2)-a[1]/T+a[2]*scalar_log(T)+a[3]*T
-                    +a[4]*t2/2.0+a[5]*t3/3.0+a[6]*t4/4.0+a[8])};
+        } else if constexpr (std::is_same_v<C, IdealNASA7> || std::is_same_v<C, IdealNASA9>) {
+            const Scalar t2 = T*T, t3 = t2*T, t4 = t3*T, log_t = scalar_log(T);
+            constexpr std::size_t offset = std::tuple_size_v<std::decay_t<decltype(a)>> - 7;
+            const auto* poly = a.data() + offset;
+            IdealThermalValue<Scalar> value{Scalar(poly[0]), poly[0]*T, poly[0]*log_t};
+            if constexpr (offset == 2) {
+                value.cp = a[0]/t2 + a[1]/T + value.cp;
+                value.h = -a[0]/T + a[1]*log_t + value.h;
+                value.s = -a[0]/(2.0*t2) - a[1]/T + value.s;
+            }
+            return {R*(value.cp+poly[1]*T+poly[2]*t2+poly[3]*t3+poly[4]*t4),
+                R*(value.h+poly[1]*t2/2.0+poly[2]*t3/3.0+poly[3]*t4/4.0+poly[4]*t4*T/5.0+poly[5]),
+                R*(value.s+poly[1]*T+poly[2]*t2/2.0+poly[3]*t3/3.0+poly[4]*t4/4.0+poly[6])};
         } else {
             // Even arguments; remove constant primitive offsets before taking
             // differences. exp(-2u) never overflows at large positive u.
@@ -237,10 +237,9 @@ IdealThermalValue<Scalar> evaluate_ideal_correlation(
 
 // EqExclude: source-declared interval selection over intervals admitted by validate_ideal_intervals
 inline const IdealInterval* ideal_interval(const std::vector<IdealInterval>& intervals, double T) {
-    const IdealInterval* selected = nullptr;
     for (const auto& interval : intervals)
-        if (ideal_interval_contains(interval, T)) selected = &interval;
-    return selected;
+        if (ideal_interval_contains(interval, T)) return &interval;
+    return nullptr;
 }
 
 } // namespace epcsaft

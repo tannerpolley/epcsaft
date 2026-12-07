@@ -44,18 +44,13 @@ Scalar born_contribution(
 
     Fixed fraction_sum = Fixed(0.0);
     Fixed weighted_solvation = Fixed(0.0);
-    const auto accumulate = [&](std::size_t component) {
-        const Fixed solvation_factor = Fixed(parameters.solvation_factor[component]);
-        fraction_sum += mole_fractions[component];
-        weighted_solvation += mole_fractions[component] * solvation_factor;
-    };
     const auto& membership = parameters.born_solvation_membership;
-    if (membership.empty()) {
-        for (std::size_t component = 0; component < mole_fractions.size(); ++component)
-            accumulate(component);
-    } else {
-        for (std::size_t component = 0; component < mole_fractions.size(); ++component)
-            if (membership[component]) accumulate(component);
+    for (std::size_t component = 0; component < mole_fractions.size(); ++component) {
+        if (!membership.empty() && !membership[component]) continue;
+        fraction_sum += mole_fractions[component];
+        weighted_solvation += mole_fractions[component] * Fixed(parameters.solvation_factor[component]);
+    }
+    if (!membership.empty()) {
         // A solvent-free, ion-free phase uses the unexpanded Born shell for ion insertion.
         if constexpr (std::is_arithmetic_v<Fixed> || std::is_same_v<Fixed, WiderScalar> || is_taylor<Fixed>) {
             if (fraction_sum == Fixed(0.0)) weighted_solvation = fraction_sum = Fixed(1.0);

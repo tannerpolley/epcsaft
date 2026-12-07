@@ -51,6 +51,8 @@ Real backward_error(Real residual, Real jacobian_norm, Real solution, Real right
     return residual == 0.0 ? 0.0 : denominator > 0.0 ? residual / denominator : std::numeric_limits<double>::infinity();
 }
 
+template <typename Real>
+Real product_residual(Real a, Real b, Real p) { return std::fma(a, b, -p); }
 #ifdef EPCSAFT_SOFTWARE_WIDER
 inline WiderScalar product_residual(WiderScalar a, WiderScalar b, WiderScalar p) {
     using Product = boost::multiprecision::number<boost::multiprecision::cpp_bin_float<128,
@@ -71,12 +73,7 @@ typename Right::PlainObject compensated_defect(const Matrix& matrix, const Solut
         Real sum = right(row), error = 0.0;
         for (std::ptrdiff_t column = 0; column < solution.size(); ++column) {
             const Real term = -matrix(row, column) * solution(column), next = sum + term, part = next - sum;
-#ifdef EPCSAFT_SOFTWARE_WIDER
-            if constexpr (std::is_same_v<Real, WiderScalar>)
-                error += (sum - (next - part)) + (term - part) + product_residual(-matrix(row, column), solution(column), term);
-            else
-#endif
-            error += (sum - (next - part)) + (term - part) + std::fma(-matrix(row, column), solution(column), -term);
+            error += (sum - (next - part)) + (term - part) + product_residual(-matrix(row, column), solution(column), term);
             sum = next;
         }
         result(row) = sum + error;
@@ -116,7 +113,7 @@ LinearError<typename Residual::PlainObject> linear_error(const Jacobian& j, cons
         out.cause = "nonfinite_or_unavailable_rows"; return out;
     }
     const Matrix a = row.asDiagonal() * j * column.asDiagonal();
-    if (a.rows() != a.cols() || !a.allFinite() || !f.allFinite() || !eta.allFinite()
+    if (!a.allFinite() || !f.allFinite() || !eta.allFinite()
         || !g.allFinite() || (eta.array() < 0).any()) { out.cause = "nonfinite_or_unavailable_rows"; return out; }
     std::optional<Factor> owned;
     const auto& lu = supplied ? *supplied : owned.emplace(a);
