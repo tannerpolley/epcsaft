@@ -1,846 +1,626 @@
 #include "surface/parameter_builder.hpp"
-
-#include "core/trace.hpp"
 #include "core/numerical_policy.hpp"
-#include "properties/helmholtz_model.hpp"
+#include "core/trace.hpp"
+#include "properties/parameter_families.hpp"
 
 #include <algorithm>
-#include <array>
 #include <charconv>
+#include <climits>
 #include <cmath>
-#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <map>
-#include <optional>
 #include <numeric>
 #include <set>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <tuple>
-#include <utility>
 
 namespace epcsaft {
 namespace {
-
+using P = Parameters;
+using F = detail::ParameterFamily;
+constexpr F fixed = F(detail::PARAMETER_FAMILY_COUNT);
+using Entry = ParameterEntry;
 using Index = std::vector<std::size_t>;
+using Law = TemperatureLaw;
+// The volume correction multiplies a combining-rule edge and has no independent native law slot.
+constexpr int correction_target = static_cast<int>(Law::AssociationVolume) + 1;
+using Entries = std::map<std::string, std::map<Index, const Entry *>>;
+using Owners = std::array<std::map<std::size_t, int>, correction_target + 1>;
+using D = std::vector<double> P::*;
+using I = std::vector<int> P::*;
+// Fitted fields take their native member from the same family table as active coordinates.
+struct Storage {
+    D values{};
+    I integers{};
+    double P::*scalar{};
+    F family = fixed;
+    Storage() = default;
+    Storage(D v) : values(v) {}
+    Storage(I v) : integers(v) {}
+    Storage(double P::*v) : scalar(v) {}
+    Storage(F f)
+        : values(detail::family_storage<P>(f).values), scalar(detail::family_storage<P>(f).scalar), family(f) {}
+};
+struct Layout {
+    Index bounds;
+    std::size_t size = 0, width = 0;
+};
+enum Value { Any, Nonnegative, Positive, Flag, One };
+struct Use {
+    int required = 0, allowed = 7;
+    Value range = Any;
+};
+struct Field {
+    const char *name;
+    const Layout &layout;
+    const char *unit;
+    Storage target{};
+    Use use{};
+    int law = -1;
+};
 
-[[noreturn]] void reject(const std::string& message) {
+[[noreturn]] void reject(const std::string &message) {
     throw std::invalid_argument(message);
 }
-
-std::string where(const ParameterEntry& entry) {
-    return entry.identity.empty() ? entry.field : entry.identity;
+const std::string &id(const Entry &e) {
+    return e.identity.empty() ? e.field : e.identity;
 }
 
-using Family = detail::ParameterFamily;
-enum class Kind { Component, Pair, Site, Scalar, Cation, Term, Correction };
-enum class Admission { Always, Born, DielectricLaw, Suppression, VolumeWeighted, DensityTemperature,
-    Dipolar, Dipole, Quadrupole };
-
-// Document fields stored one value per component, component pair or site pair, and the fitted families.
-struct Field final {
-    const char* name;
-    Kind kind;
-    const char* unit;
-    std::vector<double> Parameters::* values;
-    std::optional<Family> family;
-    Admission admission = Admission::Always;
-    double Parameters::* scalar = nullptr;
-    int law_target = -1;
-    int power_index = 0;  // zero: constant, negative: reciprocal, positive: index carrying the power
-
-
-    int power(const ParameterEntry& entry) const {
-        return power_index > 0 ? static_cast<int>(entry.index[power_index]) : power_index;
-    }
-    bool reciprocal() const { return kind == Kind::Pair || kind == Kind::Site || kind == Kind::Correction; }
-    bool nonnegative() const { return admission == Admission::Dipole || admission == Admission::Quadrupole; }
-};
-constexpr Field FIELDS[] = {
-    {"molar_mass", Kind::Component, "molar mass", &Parameters::molar_mass_kg_per_mol, std::nullopt},
-    {"segment_count", Kind::Component, "dimensionless", &Parameters::segment_count, Family::SegmentCount},
-    {"sigma_constant", Kind::Component, "length", &Parameters::sigma_constant, Family::SigmaConstant},
-    {"dispersion_energy_over_k", Kind::Component, "kelvin", &Parameters::dispersion_energy_over_k, Family::DispersionEnergyOverK},
-    {"solvation_factor", Kind::Component, "dimensionless", &Parameters::solvation_factor, std::nullopt, Admission::Born},
-    {"relative_permittivity", Kind::Component, "dimensionless", &Parameters::relative_permittivity, std::nullopt, Admission::DielectricLaw},
-    {"solvent_molar_volume", Kind::Component, "molar volume", &Parameters::solvent_molar_volume_m3_per_mol, std::nullopt, Admission::VolumeWeighted},
-    {"packing_diameter", Kind::Component, "length", &Parameters::packing_diameter_angstrom, Family::PackingDiameter},
-    {"debye_huckel_diameter", Kind::Component, "length", &Parameters::debye_huckel_diameter_angstrom, Family::DebyeHuckelDiameter},
-    {"born_diameter", Kind::Component, "length", &Parameters::born_diameter_angstrom, Family::BornDiameter, Admission::Born},
-    {"ion_suppression_coefficient", Kind::Component, "dimensionless", &Parameters::ion_suppression_coefficient, Family::IonSuppressionCoefficient, Admission::Suppression},
-    {"permittivity_reference_temperature", Kind::Component, "kelvin", &Parameters::permittivity_reference_temperature_k, std::nullopt, Admission::DielectricLaw},
-    {"dielectric_volume", Kind::Component, "molar volume", &Parameters::dielectric_volume_m3_per_mol, Family::DielectricVolume, Admission::DensityTemperature},
-    {"dielectric_temperature", Kind::Component, "kelvin", &Parameters::dielectric_temperature_k, Family::DielectricTemperature, Admission::DensityTemperature},
-    {"dipole_scaling", Kind::Component, "debye ** 2", &Parameters::dipole_scaling_debye2, std::nullopt, Admission::Dipolar},
-    {"polarizability_scaling", Kind::Component, "angstrom ** 3", &Parameters::polarizability_scaling_angstrom3, std::nullopt, Admission::Dipolar},
-    {"correlation_integral_parameter", Kind::Component, "dimensionless", &Parameters::correlation_integral_parameter, std::nullopt, Admission::Dipolar},
-    {"dipole_moment", Kind::Component, "debye", &Parameters::dipole_moment_debye, std::nullopt, Admission::Dipole},
-    {"dipole_count", Kind::Component, "dimensionless", &Parameters::dipole_count, std::nullopt, Admission::Dipole},
-    {"quadrupole_moment", Kind::Component, "debye * angstrom", &Parameters::quadrupole_moment_debye_angstrom, std::nullopt, Admission::Quadrupole},
-    {"quadrupole_count", Kind::Component, "dimensionless", &Parameters::quadrupole_count, std::nullopt, Admission::Quadrupole},
-    {"k_ij", Kind::Pair, "dimensionless", &Parameters::k_ij, Family::Kij, Admission::Always, nullptr, 1},
-    {"l_ij", Kind::Pair, "dimensionless", &Parameters::l_ij, Family::Lij, Admission::Always, nullptr, 2},
-    {"k_ij_reciprocal_temperature_slope", Kind::Pair, "kelvin", &Parameters::k_ij_reciprocal_temperature_slope, Family::KijReciprocalTemperatureSlope},
-    {"k_ij_reference_temperature", Kind::Pair, "kelvin", &Parameters::k_ij_reference_temperature_k, std::nullopt},
-    {"association_energy_over_k", Kind::Site, "kelvin", &Parameters::association_energy_over_k, Family::AssociationEnergyOverK, Admission::Always, nullptr, 3},
-    {"association_volume", Kind::Site, "dimensionless", &Parameters::association_volume, Family::AssociationVolume, Admission::Always, nullptr, 4},
-    {"born_c_dielectric", Kind::Scalar, "dimensionless", nullptr, Family::BornCDielectric, Admission::Born, &Parameters::born_c_dielectric},
-    {"ionic_region_relative_permittivity", Kind::Scalar, "dimensionless", nullptr, Family::IonicRegionRelativePermittivity, Admission::Born, &Parameters::ionic_region_relative_permittivity},
-    {"cation_pair_mixing", Kind::Cation, "kilogram / mole", &Parameters::cation_pair_mixing, Family::CationPairMixing},
-    {"cation_triple_mixing", Kind::Cation, "kilogram ** 2 / mole ** 2", &Parameters::cation_triple_mixing, Family::CationTripleMixing},
-    {"temperature_law_coefficient", Kind::Term, nullptr, nullptr, Family::TemperatureLawCoefficient, Admission::Always, nullptr, -1, 1},
-    {"temperature_law_reciprocal_slope", Kind::Term, nullptr, nullptr, Family::TemperatureLawCoefficient, Admission::Always, nullptr, -1, -1},
-    {"association_volume_correction", Kind::Correction, nullptr, nullptr, Family::TemperatureLawCoefficient, Admission::Always, nullptr, 5},
-    {"k_ij_complement", Kind::Pair, nullptr, nullptr, std::nullopt, Admission::Always, nullptr, static_cast<int>(TemperatureLaw::KijComplement)},
-    {"no_cross_association", Kind::Pair, "dimensionless", nullptr, std::nullopt},
-    {"born_c_shell", Kind::Scalar, "dimensionless", nullptr, std::nullopt, Admission::Born, &Parameters::born_c_shell},
-    {"born_solvent", Kind::Component, "dimensionless", nullptr, std::nullopt, Admission::Born},
-    {"permittivity_term_coefficient", Kind::Term, nullptr, nullptr, std::nullopt, Admission::DielectricLaw, nullptr, -1, 2},
-    {"permittivity_reciprocal_temperature_coefficient", Kind::Term, nullptr, nullptr, std::nullopt, Admission::DielectricLaw, nullptr, -1, -1},
-};
-
-
-const Field* find_field(const std::string& name) {
-    const auto found = std::find_if(std::begin(FIELDS), std::end(FIELDS), [&](const Field& field) { return name == field.name; });
-    return found == std::end(FIELDS) ? nullptr : &*found;
+double factor(const Entry &e, const std::string &unit) {
+    if (unit == "molar mass") {
+        if (e.unit == "gram / mole") return 1e-3;
+        if (e.unit == "kilogram / mole" || e.unit == "kg / mol") return 1;
+    } else if (e.unit == unit)
+        return unit == "liter / mole" ? 1e-3 : 1;
+    reject("unit " + e.unit + " for " + id(e) + ": expected " + unit);
 }
-
-Index canonical_index(const ParameterEntry& entry, const Field* field) {
-    Index result = entry.index;
-    if (!field) return result;
-    if (field->kind == Kind::Cation && result.size() == 4 && result[1] > result[2])
-        std::swap(result[1], result[2]);
-    if (field->reciprocal() && result.size() == 2 && result[0] > result[1])
-        std::swap(result[0], result[1]);
-    return result;
+std::string kelvin(int power) {
+    if (!power) return "dimensionless";
+    return std::string(power < 0 ? "1 / kelvin" : "kelvin") +
+           (std::abs(power) == 1 ? "" : " ** " + std::to_string(std::abs(power)));
 }
-
-double unit_factor(const ParameterEntry& entry, const std::string& expected) {
-    struct Unit { const char* quantity; const char* unit; double factor = 1.0; };
-    constexpr Unit units[] = {
-        {"molar mass", "kilogram / mole"},
-        {"molar mass", "kg / mol"},
-        {"molar mass", "gram / mole", 1.0e-3},
-        {"molar volume", "liter / mole", 1.0e-3},
-        {"length", "angstrom"},
-        {"charge", "elementary-charge"},
-        {"reciprocal temperature", "1 / kelvin"},
+template <class T>
+core::Declared<T> choice(const std::string &key, const char *kind, const std::map<std::string, T> &forms,
+                         const char *absent = "none") {
+    if (key == absent) return {};
+    const auto it = forms.find(key);
+    if (it == forms.end()) reject("unknown " + std::string(kind) + " choice " + key);
+    return it->second;
+}
+void resolve_association(P &p, const std::vector<std::string> &names, const std::vector<const Entry *> &rules,
+                         Owners &owners, Entries &rows) {
+    auto &active_edges = p.association_active;
+    const auto s = p.site_count();
+    const auto thermal = [&](int slot) {
+        return owners[int(Law::AssociationEnergyOverK)].count(slot) || owners[int(Law::AssociationVolume)].count(slot);
     };
-    for (const auto& unit : units)
-        if (expected == unit.quantity && entry.unit == unit.unit) return unit.factor;
-    constexpr std::string_view literal[] = {"dimensionless", "kelvin", "pascal", "debye", "debye ** 2",
-        "debye * angstrom", "angstrom ** 3", "kilogram / mole", "kilogram ** 2 / mole ** 2"};
-    if (entry.unit == expected && std::find(std::begin(literal), std::end(literal), expected) != std::end(literal)) return 1.0;
-    reject("unit " + entry.unit + " for " + where(entry) + ": expected " + expected);
-}
-
-// The unit kelvin ** exponent, in the closed vocabulary dimensionless, kelvin ** n and 1 / kelvin ** n.
-double unit_factor(const ParameterEntry& entry, int exponent) {
-    const int magnitude = std::abs(exponent);
-    const std::string kelvin = magnitude == 1 ? "kelvin" : "kelvin ** " + std::to_string(magnitude);
-    const std::string expected = exponent == 0 ? "dimensionless" : exponent > 0 ? kelvin : "1 / " + kelvin;
-    if (entry.unit != expected) {
-        reject("unit " + entry.unit + " for " + where(entry) + ": expected " + expected);
-    }
-    return 1.0;
-}
-
-void require_index(const ParameterEntry& entry, std::size_t size, const char* kind) {
-    if (entry.index.size() != size) {
-        reject("invalid index for " + where(entry) + ": expected " + kind);
-    }
-}
-
-std::size_t component_index(const ParameterEntry& entry, std::size_t components) {
-    require_index(entry, 1, "component index");
-    if (entry.index[0] >= components) reject("component index out of range for " + where(entry));
-    return entry.index[0];
-}
-
-std::pair<std::size_t, std::size_t> pair_index(
-    const ParameterEntry& entry,
-    std::size_t components
-) {
-    require_index(entry, 2, "pair index");
-    if (entry.index[0] >= components || entry.index[1] >= components
-        || entry.index[0] == entry.index[1]) {
-        reject("invalid component pair for " + where(entry));
-    }
-    return {entry.index[0], entry.index[1]};
-}
-
-std::pair<std::size_t, std::size_t> site_index(
-    const ParameterEntry& entry,
-    std::size_t sites
-) {
-    require_index(entry, 2, "site index");
-    if (entry.index[0] >= sites || entry.index[1] >= sites) {
-        reject("site index out of range for " + where(entry));
-    }
-    return {entry.index[0], entry.index[1]};
-}
-
-struct Rule final {
-    std::string identity;
-    std::array<std::size_t, 6> index{};
-};
-
-struct FieldSlots {
-    std::size_t direct;
-    std::size_t reverse;
-};
-
-FieldSlots ordinary_slots(const Field& field, const ParameterEntry& entry, std::size_t components, std::size_t sites) {
-    if (field.kind == Kind::Component) {
-        const auto i = component_index(entry, components);
-        return {i, i};
-    }
-    const bool site = field.kind == Kind::Site;
-    const auto [i, j] = site ? site_index(entry, sites) : pair_index(entry, components);
-    const auto width = site ? sites : components;
-    return {i * width + j, j * width + i};
-}
-
-std::size_t canonical_slot(std::size_t a, std::size_t b, std::size_t size) {
-    return std::min(a, b) * size + std::max(a, b);
-}
-
-std::optional<std::size_t> fitted_slot(const Field& field, const ParameterEntry& entry, const Parameters& base) {
-    switch (field.kind) {
-    case Kind::Scalar:
-        return 0;
-    case Kind::Cation: {
-        const auto index = canonical_index(entry, &field);
-        const auto found = std::find_if(base.cation_mixing.begin(), base.cation_mixing.end(), [&](const auto& r) {
-            return r[1] == int(index[1]) && r[2] == int(index[2]);
-        });
-        if (found == base.cation_mixing.end()) return {};
-        return found - base.cation_mixing.begin();
-    }
-    case Kind::Correction:
-    case Kind::Term: {
-        const auto& identities = base.temperature_law_coefficient_identity;
-        const auto found = std::find(identities.begin(), identities.end(), entry.identity);
-        if (found == identities.end()) return {};
-        return found - identities.begin();
-    }
-    case Kind::Component:
-        if (field.admission == Admission::Suppression && entry.index.empty()) {
-            const auto charged = std::find_if(base.charge_number.begin(), base.charge_number.end(), [](int z) { return z != 0; });
-            if (charged == base.charge_number.end()) return {};
-            return charged - base.charge_number.begin();
-        }
-        [[fallthrough]];
-    case Kind::Pair:
-    case Kind::Site:
-        return ordinary_slots(field, entry, base.component_count(), base.site_count()).direct;
-    }
-    return {};
-}
-
-template <typename Form, std::size_t N>
-std::optional<Form> choice(const std::string& name, const char* kind, const std::pair<const char*, Form> (&forms)[N]) {
-    if (name == "none") return {};
-    for (const auto& [label, form] : forms)
-        if (name == label) return form;
-    reject(std::string("unknown ") + kind + " choice " + name);
-}
-
-}  // namespace
-
-Parameters build_parameters(const ParameterDocument& document) {
-    core::Scope scope("build_parameters");
-    const std::size_t components = document.component_ids.size();
-    const std::size_t sites = document.site_component.size();
-    if (document.site_multiplicity.size() != sites || (!document.site_ids.empty() && document.site_ids.size() != sites))
-        reject("site structural lists have different sizes");
-    if (document.base_choice == "ideal-gas") {
-        if (sites || !document.ionic_dispersion_choice.empty() || document.association_choice != "none" || document.electrolyte_choice != "none"
-            || document.permittivity_choice != "none" || (!document.polar_choice.empty() && document.polar_choice != "none"))
-            reject("ideal-gas has unconsumed residual families or sites");
-        Parameters ideal;
-        ideal.ideal_gas = true;
-        ideal.molar_mass_kg_per_mol.assign(components, 0.0);
-        ideal.charge_number.assign(components, 0);
-        std::set<std::pair<std::string, Index>> seen;
-        for (const auto& entry : document.entries) {
-            if (!seen.emplace(entry.field, entry.index).second) reject("repeated " + where(entry));
-            if (entry.field != "molar_mass" && entry.field != "charge_number") reject("ideal-gas unconsumed " + where(entry));
-            const auto i = component_index(entry, components);
-            if (entry.field == "charge_number") {
-                if (entry.magnitude != 0.0 || unit_factor(entry, "dimensionless") != 1.0) reject("ideal-gas requires neutral species");
-            } else ideal.molar_mass_kg_per_mol[i] = entry.magnitude * unit_factor(entry, "molar mass");
-        }
-        return ideal;
-    }
-    if (document.base_choice != "pc-saft") reject("unknown base choice " + document.base_choice);
-    if (document.association_choice == "none") {
-        if (sites != 0) reject("association none has unconsumed site topology");
-    } else if (document.association_choice != "general-site") {
-        reject("unknown association choice " + document.association_choice);
-    }
-
-    Parameters result;
-    result.charge_number.assign(components, 0);
-    result.molecular_ion.assign(components, 0);
-    result.site_ids = document.site_ids;
-    result.site_component = document.site_component;
-    result.site_multiplicity = document.site_multiplicity;
-    result.association_active.assign(sites * sites, 0);
-
-    constexpr std::pair<const char*, ElectrolyteForm> electrolytes[] = {
-        {"fully-dissociated-debye-huckel", ElectrolyteForm::DebyeHuckel},
-        {"born", ElectrolyteForm::DebyeHuckelBorn},
-        {"msa", ElectrolyteForm::Msa},
-        {"msa-born", ElectrolyteForm::MsaBorn},
-    };
-    if (const auto form = choice(document.electrolyte_choice, "electrolyte", electrolytes)) result.electrolyte_form = *form;
-    if (document.electrolyte_choice == "none") {
-        if (!document.ionic_dispersion_choice.empty()) reject("unconsumed model/electrolyte/ionic_dispersion");
-    } else if (document.ionic_dispersion_choice == "all-ion-pairs") {
-        result.ionic_dispersion = IonicDispersion::AllIonPairs;
-    } else if (document.ionic_dispersion_choice == "exclude-same-sign-ion-pairs") {
-        result.ionic_dispersion = IonicDispersion::ExcludeSameSign;
-    } else if (document.ionic_dispersion_choice.empty()) {
-        reject("missing model/electrolyte/ionic_dispersion");
-    } else reject("unknown ionic_dispersion choice " + document.ionic_dispersion_choice);
-
-    constexpr std::pair<const char*, PermittivityForm> permittivities[] = {
-        {"solvent-only", PermittivityForm::IonSuppression},
-        {"ion-fraction-suppression", PermittivityForm::IonSuppression},
-        {"ion-specific-suppression", PermittivityForm::IonSuppression},
-        {"solvent-mole-weighting", PermittivityForm::SolventMoleWeighting},
-        {"solvent-volume-weighting", PermittivityForm::SolventVolumeWeighting},
-        {"full-species-mole-weighting", PermittivityForm::FullSpeciesMoleWeighting},
-        {"component-permittivity-mixing", PermittivityForm::ComponentMixing},
-        {"solvent-density-temperature", PermittivityForm::DensityTemperature},
-        {"solvent-density-temperature-arithmetic", PermittivityForm::DensityTemperatureArithmetic},
-        {"solvent-density-temperature-ion-specific-suppression", PermittivityForm::DensityTemperatureIonSuppression},
-        {"solvent-density-temperature-ion-specific-susceptibility-suppression", PermittivityForm::DensityTemperatureSusceptibilitySuppression},
-        {"dipolar-perturbation", PermittivityForm::DipolarPerturbation},
-    };
-    if (const auto form = choice(document.permittivity_choice, "permittivity", permittivities)) result.permittivity_form = *form;
-    if (solvent_weighted_permittivity(result.permittivity_form)) result.permittivity_solvent.assign(components, 0);
-    result.permittivity_solvent_normalized = result.permittivity_form.is(PermittivityForm::SolventVolumeWeighting);
-
-    // The polar family is optional (ADRs 0011, 0014): absent or none adds no term.
-    const bool polar = document.polar_choice == "dipole-dipole";
-    const bool quadrupolar = document.polar_choice == "quadrupole-quadrupole";
-    if (!polar && !quadrupolar && !document.polar_choice.empty() && document.polar_choice != "none") reject("unknown polar choice " + document.polar_choice);
-    const bool density_temperature = density_temperature_permittivity(result.permittivity_form);
-    const bool quotient = density_temperature_ion_suppression(result.permittivity_form);
-    const bool dipolar = document.permittivity_choice == "dipolar-perturbation";
-    const bool volume_weighted = result.permittivity_form.is(PermittivityForm::SolventVolumeWeighting);
-    const bool born = born_charging(result.electrolyte_form);
-    const bool bulk_suppression = document.permittivity_choice == "ion-fraction-suppression";
-    const bool ion_suppression = document.permittivity_choice == "ion-specific-suppression";
-    for (const auto& field : FIELDS) {
-        if (!field.values || field.kind == Kind::Cation || (field.admission == Admission::Dipole && !polar)
-            || (field.admission == Admission::Quadrupole && !quadrupolar)
-            || (field.admission == Admission::VolumeWeighted && !volume_weighted)) continue;
-        const auto count = field.kind == Kind::Component ? components : field.kind == Kind::Pair ? components * components : sites * sites;
-        (result.*field.values).assign(count, 0.0);
-    }
-
-    std::map<std::pair<std::string, Index>, std::string> seen;  // (field, canonical index) -> where(entry)
-    const auto declared_field = [&](const char* field, const Index& index = {}) { return seen.count({field, index}) != 0; };
-    std::set<std::string> mixing_identities;
-    const auto& names = document.component_ids;
-    std::map<std::pair<std::string, std::string>, std::size_t> mixing_slots;
-    for (const auto& e : document.entries) if (e.field == "cation_pair_mixing" || e.field == "cation_triple_mixing") {
-        require_index(e, 4, "cation mixing indices");
-        mixing_slots.emplace(std::minmax(names.at(e.index[1]), names.at(e.index[2])), 0);
-    }
-    for (auto& item : mixing_slots) item.second = result.cation_mixing.size(), result.cation_mixing.push_back({-1,-1,-1,-1});
-    result.cation_pair_mixing.resize(mixing_slots.size(), std::numeric_limits<double>::quiet_NaN());
-    result.cation_triple_mixing.resize(mixing_slots.size(), std::numeric_limits<double>::quiet_NaN());
-    double ion_fraction_suppression = 0.0;
-    std::vector<Rule> rules;
-    std::set<std::pair<std::size_t, std::size_t>> no_cross;
-    std::map<std::size_t, std::size_t> sigma_term_components;
-    std::map<std::size_t, std::size_t> permittivity_term_components;
-    std::map<std::size_t, std::pair<std::string, double>> laws;  // quantity, reference (0: constant correction)
-    std::set<std::pair<int, std::size_t>> law_slots;   // (target, canonical slot)
-    std::map<std::size_t, std::size_t> corrections;   // canonical rule edge -> law
-    for (const auto& entry : document.entries) {
-        const Field* field = find_field(entry.field);
-        if (field) {
-            bool consumed = true;
-            switch (field->admission) {
-            case Admission::Always: break;
-            case Admission::Born: consumed = born; break;
-            case Admission::DielectricLaw: consumed = !dipolar && !density_temperature; break;
-            case Admission::Suppression:
-                consumed = bulk_suppression || (quotient ? !entry.index.empty() : ion_suppression);
-                break;
-            case Admission::VolumeWeighted: consumed = volume_weighted; break;
-            case Admission::DensityTemperature: consumed = density_temperature; break;
-            case Admission::Dipolar: consumed = dipolar; break;
-            case Admission::Dipole: consumed = polar; break;
-            case Admission::Quadrupole: consumed = quadrupolar; break;
-            }
-            if (!consumed) reject("unconsumed " + where(entry));
-        }
-        // A law [law, a, b] or volume correction owns its quantity's (a, b) value: one of value or law.
-        const std::string suffix = "_temperature_law";
-        const bool law = entry.field.size() > suffix.size() && entry.field.substr(entry.field.size() - suffix.size()) == suffix;
-        const bool correction = law || entry.field == "association_volume_correction";
-        ParameterEntry owned = entry;
-        if (correction) {
-            require_index(entry, 3, "temperature law index");
-            owned.field = law ? entry.field.substr(0, entry.field.size() - suffix.size()) : entry.field;
-            owned.index = {entry.index[1], entry.index[2]};
-        }
-        if (!seen.emplace(std::pair{owned.field, canonical_index(owned, correction ? find_field(owned.field) : field)}, where(entry)).second) reject("duplicate " + where(entry));
-        if (field && field->kind == Kind::Cation) {
-            require_index(entry, 4, "solvent/cation/cation/anion indices");
-            std::array<int, 4> topology{};
-            const auto indices = canonical_index(entry, field);
-            for (std::size_t r = 0; r < 4; ++r) {
-                if (indices[r] >= components) reject("cation mixing index for " + where(entry));
-                topology[r] = static_cast<int>(indices[r]);
-            }
-            const auto slot = mixing_slots.at(std::minmax(names[indices[1]], names[indices[2]]));
-            if (result.cation_mixing[slot][0] < 0) result.cation_mixing[slot] = topology;
-            if (entry.identity.empty() || !mixing_identities.insert(entry.identity).second) reject("cation mixing identity");
-            if (result.cation_mixing[slot] != topology) reject("conflicting cation mixing topology");
-            (result.*field->values)[slot] = entry.magnitude * unit_factor(entry, field->unit);
-        } else if (field && field->values && !(field->admission == Admission::Suppression && entry.index.empty())) {
-            const auto [direct, reverse] = ordinary_slots(*field, entry, components, sites);
-            const double factor = unit_factor(entry, field->unit);
-            if (field->nonnegative() && (!std::isfinite(entry.magnitude) || entry.magnitude < 0.0))
-                reject("negative or nonfinite " + where(entry));
-            auto& values = result.*field->values;
-            values[direct] = values[reverse] = entry.magnitude * factor;
-            if (field->kind == Kind::Site) result.association_active[direct] = result.association_active[reverse] = 1;
-        } else if (field && (field->scalar || field->admission == Admission::Suppression)) {
-            require_index(entry, 0, "scalar index");
-            (field->scalar ? result.*field->scalar : ion_fraction_suppression) = entry.magnitude * unit_factor(entry, field->unit);
-        } else if (entry.field == "charge_number") {
-            const double factor = unit_factor(entry, "charge");
-            const auto i = component_index(entry, components);
-            if (!std::isfinite(entry.magnitude) || std::trunc(entry.magnitude) != entry.magnitude) {
-                reject("charge " + where(entry) + " is not integral");
-            }
-            result.charge_number[i] = static_cast<int>(entry.magnitude * factor);
-        } else if (entry.field == "solvent_volume_reference_temperature" || entry.field == "solvent_volume_reference_pressure") {
-            if (!volume_weighted) reject("unconsumed " + where(entry));
-            require_index(entry, 0, "solvent volume reference state");
-            const double value = entry.magnitude * unit_factor(entry, entry.field == "solvent_volume_reference_temperature" ? "kelvin" : "pascal");
-            if (!(value > 0.0) || !std::isfinite(value)) reject("invalid " + where(entry));
-        } else if (entry.field == "permittivity_solvent" || entry.field == "permittivity_normalization") {
-            if (!result.permittivity_form.is(PermittivityForm::SolventMoleWeighting)) reject("unconsumed " + where(entry));
-            const double value = entry.magnitude * unit_factor(entry, "dimensionless");
-            if (entry.field == "permittivity_solvent") {
-                const auto i = component_index(entry, components);
-                if (value != 1.0) reject("invalid permittivity solvent membership");
-                result.permittivity_solvent[i] = 1;
-            } else {
-                require_index(entry, 0, "permittivity normalization");
-                if (value != 0.0 && value != 1.0) reject("invalid permittivity normalization");
-                result.permittivity_solvent_normalized = value == 1.0;
-            }
-        } else if (entry.field == "born_solvent") {
-            const auto i = component_index(entry, components);
-            const double value = entry.magnitude * unit_factor(entry, "dimensionless");
-            if (value != 0.0 && value != 1.0) reject("invalid " + where(entry));
-            result.born_solvation_membership.resize(components, 0);
-            result.born_solvation_membership[i] = static_cast<int>(value);
-        } else if (entry.field == "charged_molecule_ion") {
-            const auto i = component_index(entry, components);
-            if (entry.magnitude * unit_factor(entry, "dimensionless") != 1.0) reject("charged_molecule_ion is not 1: " + where(entry));
-            result.molecular_ion[i] = 1;
-        } else if (entry.field == "sigma_term_amplitude" || entry.field == "sigma_term_exponent") {
-            require_index(entry, 2, "sigma term index");
-            if (entry.index[0] >= sigma_term_components.size() + 1 || entry.index[1] >= components) {
-                reject("sigma term index out of range for " + where(entry));
-            }
-            sigma_term_components[entry.index[0]] = entry.index[1];  // units are converted in the term pass below
-        } else if (field && field->kind == Kind::Term && !field->family) {
-            const bool reciprocal = field->power_index < 0;
-            require_index(entry, reciprocal ? 2 : 3, "permittivity term index");
-            if (entry.index[0] >= permittivity_term_components.size() + 1 || entry.index[1] >= components) {
-                reject("permittivity term index out of range for " + where(entry));
-            }
-            if (!reciprocal && entry.index[2] > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-                reject("permittivity polynomial power out of range for " + where(entry));
-            if (!permittivity_term_components.emplace(entry.index[0], entry.index[1]).second)
-                reject("duplicate permittivity term index for " + where(entry));
-        } else if (entry.field == "association_combining_rule") {
-            if (entry.identity != "arithmetic-energy-geometric-volume" && entry.identity != "wolbach-sandler") reject("unknown association rule " + entry.identity);
-            require_index(entry, 6, "combining rule index");
-            for (const auto index : entry.index) if (index >= sites) reject("site index out of range for " + where(entry));
-            rules.push_back({entry.identity, {entry.index[0], entry.index[1], entry.index[2], entry.index[3], entry.index[4], entry.index[5]}});
-        } else if (correction) {
-            const auto* quantity = find_field(owned.field);
-            if (!quantity || quantity->law_target < 0) reject("unknown temperature law target " + owned.field);
-            const int target = quantity->law_target;
-            const bool site = target > 2;
-            const auto [a, b] = site ? site_index(owned, sites) : pair_index(owned, components);
-            const std::pair declared{owned.field, law ? entry.magnitude * unit_factor(entry, "kelvin") : 0.0};
-            if (law && !(std::isfinite(declared.second) && declared.second > 0.0)) reject("invalid reference temperature for " + where(entry));
-            if (laws.emplace(entry.index[0], declared).first->second != declared) reject("conflicting temperature law " + where(entry));
-            const auto slot = canonical_slot(a, b, site ? sites : components);
-            if (target == 5) {
-                corrections[slot] = entry.index[0];
-            } else {
-                law_slots.insert({target, slot});
-                result.temperature_law_slot.push_back({target, static_cast<int>(slot), static_cast<int>(entry.index[0])});
-                if (site) result.association_active[a * sites + b] = result.association_active[b * sites + a] = 1;
-            }
-        } else if (entry.field == "pathway_weight") {
-            require_index(entry, 1, "pathway weight term");
-            if (entry.index[0] > 2) reject("pathway weight term out of range for " + where(entry));
-            result.pathway_weight.resize(3, 0.0);
-            result.pathway_weight[entry.index[0]] = entry.magnitude * unit_factor(entry, "dimensionless");
-        } else if (entry.field == "pathway_loading") {
-            const auto [i, j] = pair_index(entry, components);
-            if (result.pathway_loading[0] >= 0 || entry.magnitude * unit_factor(entry, "dimensionless") != 0.0) reject("repeated or nonzero " + where(entry));
-            result.pathway_loading = {static_cast<int>(i), static_cast<int>(j)};
-        } else if (entry.field == "site_pathway" || entry.field == "site_correction") {
-            require_index(entry, 1, "site index");
-            if (entry.index[0] >= sites) reject("site index out of range for " + where(entry));
-            const double value = entry.magnitude * unit_factor(entry, "dimensionless");
-            const bool pathway = entry.field == "site_pathway";
-            if (value != std::trunc(value) || value < 1 || value > (pathway ? 2 : 1)) reject("invalid " + where(entry));  // block codes 1, 2
-            auto& target = pathway ? result.site_pathway : result.site_correction;
-            target.resize(sites, 0);
-            target[entry.index[0]] = static_cast<int>(value);
-        } else if (field && field->family == Family::TemperatureLawCoefficient) {
-            // Read in the term pass below, after every law is declared.
-        } else if (entry.field == "no_cross_association") {
-            // A declaration marker, not an association quantity: every unlike site edge stays inactive.
-            const auto [i, j] = pair_index(entry, components);
-            if (unit_factor(entry, "dimensionless") * entry.magnitude != 0.0) reject("nonzero declaration " + where(entry));
-            no_cross.emplace(std::min(i, j), std::max(i, j));
-        } else reject("unknown parameter field " + entry.field + " for " + where(entry));
-    }
-
-    const std::size_t sigma_terms = sigma_term_components.empty() ? 0 : sigma_term_components.rbegin()->first + 1;
-    result.sigma_term_component.assign(sigma_terms, 0);
-    result.sigma_term_amplitude.assign(sigma_terms, 0.0);
-    result.sigma_term_exponent.assign(sigma_terms, 0.0);
-    const std::size_t permittivity_terms = permittivity_term_components.empty() ? 0 : permittivity_term_components.rbegin()->first + 1;
-    result.permittivity_term_component.assign(permittivity_terms, 0);
-    result.permittivity_term_coefficient.assign(permittivity_terms, 0.0);
-    result.permittivity_term_power.assign(permittivity_terms, 0);
-    std::set<std::size_t> sigma_amplitude, sigma_exponent, permittivity_coefficients, intercepts;
-    std::set<std::string> coefficient_identities;
-    for (const auto& entry : document.entries) {
-        const auto* field = find_field(entry.field);
-        if (entry.field == "sigma_term_amplitude" || entry.field == "sigma_term_exponent") {
-            const auto term = entry.index[0];
-            result.sigma_term_component[term] = static_cast<int>(entry.index[1]);
-            const double value = entry.field == "sigma_term_amplitude"
-                ? entry.magnitude * unit_factor(entry, "length")
-                : entry.magnitude * unit_factor(entry, "reciprocal temperature");
-            if (entry.field == "sigma_term_amplitude") {
-                result.sigma_term_amplitude[term] = value; sigma_amplitude.insert(term);
-            } else { result.sigma_term_exponent[term] = value; sigma_exponent.insert(term); }
-        } else if (field && field->kind == Kind::Term && !field->family) {
-            const auto term = entry.index[0];
-            const int power = field->power(entry);
-            result.permittivity_term_component[term] = static_cast<int>(entry.index[1]);
-            result.permittivity_term_power[term] = power;
-            result.permittivity_term_coefficient[term] = entry.magnitude * unit_factor(entry, -power);
-            permittivity_coefficients.insert(term);
-        } else if (field && field->family == Family::TemperatureLawCoefficient
-                   && (field->kind != Kind::Correction || !intercepts.count(entry.index[0]))) {
-            // Coefficient a_p has unit K^(e-p) and s unit K^(e+1), e = 1 for an energy law and 0 otherwise.
-            const bool slope = field->power_index < 0;
-            const bool constant = field->kind == Kind::Correction;
-            require_index(entry, slope ? 1 : (constant ? 3 : 2), "temperature law term index");
-            const auto found = laws.find(entry.index[0]);
-            if (found == laws.end()) reject("temperature law term without its law: " + where(entry));
-            if ((!slope && !constant && entry.index[1] > 3) || (found->second.second == 0.0) != constant)
-                reject("invalid temperature law term " + where(entry));
-            const int power = field->power(entry);
-            const int energy = found->second.first == "association_energy_over_k" ? 1 : 0;
-            const double value = entry.magnitude * unit_factor(entry, energy + (slope ? 1 : -power));
-            if (!std::isfinite(value)) reject("nonfinite " + where(entry));
-            if (!coefficient_identities.insert(entry.identity).second) reject("repeated temperature law coefficient " + where(entry));
-            if (power == 0) intercepts.insert(entry.index[0]);
-            result.temperature_law_term_law.push_back(static_cast<int>(entry.index[0]));
-            result.temperature_law_term_power.push_back(power);
-            result.temperature_law_coefficient_identity.push_back(entry.identity);
-            result.temperature_law_coefficient.push_back(value);
-        }
-    }
-    for (const auto& [number, law] : laws) {
-        if (number != result.temperature_law_reference_k.size()) reject("temperature laws are not numbered consecutively");
-        if (!intercepts.count(number)) reject("temperature law without its power-0 coefficient: " + law.first);
-        result.temperature_law_reference_k.push_back(law.second);
-    }
-    if (sigma_amplitude != sigma_exponent || sigma_amplitude.size() != sigma_terms) reject("incomplete sigma term");
-    if (permittivity_coefficients.size() != permittivity_terms) reject("incomplete permittivity term");
-
-    if (!result.born_solvation_membership.empty()) {
-        auto& membership = result.born_solvation_membership;
-        for (std::size_t i = 0; i < components; ++i) {
-            if (result.charge_number[i] == 0) continue;
-            if (result.solvation_factor[i] != 1.0)
-                reject("component/" + document.component_ids[i] + "/solvation_factor must equal 1 when born_solvent is declared");
-            membership[i] = 1;
-        }
-        if (std::all_of(membership.begin(), membership.end(), [](int member) { return member == 1; }))
-            membership.clear();
-    }
-    const bool full_species = result.permittivity_form.is(PermittivityForm::FullSpeciesMoleWeighting);
-    if (solvent_weighted_permittivity(result.permittivity_form) || full_species) {
-        if (volume_weighted) {
-            for (const auto* field : {"solvent_volume_reference_temperature", "solvent_volume_reference_pressure"})
-                if (!declared_field(field)) reject(std::string("missing ") + field);
-        } else if (!full_species && !declared_field("permittivity_normalization")) reject("missing permittivity normalization");
-        for (std::size_t i = 0; i < components; ++i) {
-            const bool constant = declared_field("relative_permittivity", {i});
-            const bool law = constant
-                || std::find(result.permittivity_term_component.begin(), result.permittivity_term_component.end(), i) != result.permittivity_term_component.end();
-            if (volume_weighted) result.permittivity_solvent[i] = declared_field("solvent_molar_volume", {i});
-            if (full_species) {
-                if (!(result.charge_number[i] == 0 ? law : constant)) reject("missing component/" + document.component_ids[i] + "/relative_permittivity");
-            } else if (law != bool(result.permittivity_solvent[i])) reject("missing or unconsumed solvent dielectric law");
-        }
-    }
-    for (std::size_t i = 0; i < components; ++i) {
-        const auto path = "component/" + document.component_ids[i] + "/";
-        const bool charged = result.charge_number[i] != 0;
-        const auto require_field = [&](const char* field, const char* label = nullptr) {
-            if (!declared_field(field, {i})) reject("missing " + path + (label ? label : field));
+    for (const auto *rule : rules) {
+        const auto &e = *rule;
+        const auto &x = e.index;
+        const bool wolbach = e.identity == "wolbach-sandler";
+        if (!wolbach && e.identity != "arithmetic-energy-geometric-volume") reject("unknown association rule " + id(e));
+        const auto edge = [&](int a, int b) {
+            return int(x[a] * s + x[b]);
         };
-        require_field("charge_number");
-        if (!charged) require_field("molar_mass");
-        require_field("segment_count");
-        require_field("sigma_constant", "segment_diameter");
-        require_field("dispersion_energy_over_k");
-        if (born) require_field("solvation_factor");
-        if (result.molecular_ion[i] && !charged) reject("unconsumed " + path + "charged_molecule_ion");
-        const bool packing = declared_field("packing_diameter", {i});
-        if (charged && packing == bool(result.molecular_ion[i])) reject((packing ? "unconsumed " : "missing ") + path + "packing_diameter");
-        if (charged && !msa_screening(result.electrolyte_form)) require_field("debye_huckel_diameter");
-        if (born && charged) require_field("born_diameter");
-        for (const auto& field : FIELDS) {
-            if (field.admission == Admission::DensityTemperature && density_temperature
-                && declared_field(field.name, {i}) == charged)
-                reject((charged ? "unconsumed " : "missing ") + path + field.name);
-            if ((dipolar && field.admission == Admission::Dipolar) || (polar && field.admission == Admission::Dipole)
-                || (quadrupolar && field.admission == Admission::Quadrupole))
-                require_field(field.name);
+        const int out = edge(0, 1), rev = edge(1, 0), a = std::min(edge(2, 3), edge(3, 2)),
+                  b = std::min(edge(4, 5), edge(5, 4));
+        if (!active_edges[a] || !active_edges[b]) reject("combining rule self edge inactive: " + id(e));
+        if (active_edges[out]) reject("duplicate " + id(e));
+        active_edges[out] = active_edges[rev] = wolbach ? 2 : 1;
+        const auto correction = owners[correction_target].extract(std::min(out, rev));
+        if (!correction.empty() || thermal(a) || thermal(b))
+            p.association_thermal_rule.push_back({out, rev, a, b, correction.empty() ? -1 : correction.mapped()});
+        else {
+            p.association_energy_over_k[out] = p.association_energy_over_k[rev] =
+                0.5 * (p.association_energy_over_k[a] + p.association_energy_over_k[b]);
+            p.association_volume[out] = p.association_volume[rev] =
+                std::sqrt(p.association_volume[a] * p.association_volume[b]);
         }
     }
-    for (std::size_t i = 0; i < components; ++i) for (std::size_t j = i + 1; j < components; ++j) {
-        const bool same_sign = result.charge_number[i] * result.charge_number[j] > 0;
-        const bool k_law = law_slots.count({1, i * components + j}) != 0;
-        if (k_law && result.k_ij_reference_temperature_k[i * components + j] != 0.0) reject("unconsumed k_ij slope of a temperature law pair");
-        if (same_sign && result.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) && !(result.molecular_ion[i] && result.molecular_ion[j])) {
-            if (k_law) reject("unconsumed k_ij temperature law under exclude-same-sign-ion-pairs");
-            for (const char* field : {"k_ij", "k_ij_reciprocal_temperature_slope", "k_ij_reference_temperature"}) {
-                const auto found = seen.find({field, {i, j}});
-                if (found != seen.end()) reject("unconsumed " + found->second + " under exclude-same-sign-ion-pairs");
-            }
-            continue;
+    if (!owners[correction_target].empty()) reject("unconsumed association_volume_correction");
+    if ((!p.pathway_weight.empty() || !p.site_pathway.empty() || !owners[int(Law::KijComplement)].empty()) &&
+        (p.site_pathway.empty() || rows["pathway_weight"].size() != 3 || p.pathway_loading[0] < 0))
+        reject("incomplete or unconsumed pathway_weight declaration");
+    std::map<Index, bool> cross;
+    for (std::size_t a = 0; a < s; ++a)
+        for (std::size_t b = 0; b < s; ++b) {
+            const bool active = active_edges[a * s + b] != 0;
+            if (active && !p.site_pathway.empty() && p.site_pathway[a] != p.site_pathway[b])
+                reject("association edge crosses pathway blocks: sites " + std::to_string(a) + "/" + std::to_string(b));
+            auto i = std::size_t(p.site_component[a]), j = std::size_t(p.site_component[b]);
+            if (i < j) cross[{i, j}] |= active;
         }
-        if (!k_law && !seen.count({"k_ij", {i, j}})) {
-            const auto& first = std::min(document.component_ids[i], document.component_ids[j]);
-            const auto& second = std::max(document.component_ids[i], document.component_ids[j]);
-            reject("missing pair/" + first + "/" + second + "/k_ij");
-        }
-        if (result.k_ij_reciprocal_temperature_slope[i * components + j] != 0.0 && result.k_ij_reference_temperature_k[i * components + j] == 0.0) reject("missing pair reference temperature/" + document.component_ids[i] + "/" + document.component_ids[j]);
-    }
-    if (born)
-        for (const char* field : {"ionic_region_relative_permittivity", "born_c_shell", "born_c_dielectric"})
-            if (!declared_field(field)) reject(std::string("missing ") + field);
-    if (bulk_suppression) {
-        if (!declared_field("ion_suppression_coefficient")) reject("missing model/relative_permittivity/ion_fraction_suppression_coefficient");
-        for (std::size_t i = 0; i < components; ++i) result.ion_suppression_coefficient[i] = result.charge_number[i] == 0 ? 0.0 : ion_fraction_suppression;
-    } else if (document.permittivity_choice == "solvent-only" || document.permittivity_choice == "none") {
-        std::fill(result.ion_suppression_coefficient.begin(), result.ion_suppression_coefficient.end(), 0.0);
-    } else if (quotient || ion_suppression) {
-        for (std::size_t i = 0; i < components; ++i) {
-            const bool present = declared_field("ion_suppression_coefficient", {i});
-            if (!present && result.charge_number[i] != 0)
-                reject("missing component/" + document.component_ids[i] + "/ion_suppression_coefficient");
-            if (quotient && present && result.charge_number[i] == 0)
-                reject("unconsumed component/" + document.component_ids[i] + "/ion_suppression_coefficient");
-        }
-    }
-    for (const auto& rule : rules) {
-        const auto output = rule.index[0] * sites + rule.index[1];
-        const auto self1 = rule.index[2] * sites + rule.index[3];
-        const auto self2 = rule.index[4] * sites + rule.index[5];
-        if (result.association_active[self1] == 0 || result.association_active[self2] == 0) reject("combining rule self edge inactive: " + rule.identity);
-        if (result.association_active[output] != 0) reject("duplicate " + rule.identity);
-        const auto reverse = rule.index[1] * sites + rule.index[0];
-        result.association_active[output] = result.association_active[reverse] = rule.identity == "wolbach-sandler" ? 2 : 1;
-        // A declared correction or self-edge law evaluates this edge at each temperature (association_volume_correction).
-        const auto first = canonical_slot(rule.index[2], rule.index[3], sites), second = canonical_slot(rule.index[4], rule.index[5], sites);
-        const auto correction = corrections.find(canonical_slot(rule.index[0], rule.index[1], sites));
-        if (correction != corrections.end() || law_slots.count({3, first}) || law_slots.count({4, first})
-            || law_slots.count({3, second}) || law_slots.count({4, second})) {
-            result.association_thermal_rule.push_back({static_cast<int>(output), static_cast<int>(reverse), static_cast<int>(first), static_cast<int>(second),
-                correction == corrections.end() ? -1 : static_cast<int>(correction->second)});
-            if (correction != corrections.end()) corrections.erase(correction);
-            continue;
-        }
-        const double energy = 0.5 * (result.association_energy_over_k[self1] + result.association_energy_over_k[self2]);
-        const double volume = std::sqrt(result.association_volume[self1] * result.association_volume[self2]);
-        result.association_energy_over_k[output] = energy;
-        result.association_energy_over_k[reverse] = energy;
-        result.association_volume[output] = volume;
-        result.association_volume[reverse] = volume;
-    }
-    if (!corrections.empty()) reject("unconsumed association_volume_correction");
-    // Pathway blocks: no edge crosses blocks, and a complete weight is declared exactly when a block or k_ij_complement uses it.
-    const bool complement = std::any_of(law_slots.begin(), law_slots.end(), [](const auto& slot) { return slot.first == 0; });
-    const auto terms = std::count_if(document.entries.begin(), document.entries.end(), [](const auto& e) { return e.field == "pathway_weight"; });
-    if (!result.site_pathway.empty() || complement || terms) {
-        if (result.site_pathway.empty() || terms != 3 || result.pathway_loading[0] < 0) reject("incomplete or unconsumed pathway_weight declaration");
-        for (std::size_t s = 0; s < sites; ++s)
-            for (std::size_t t = 0; t < sites; ++t)
-                if (result.association_active[s * sites + t] != 0 && result.site_pathway[s] != result.site_pathway[t])
-                    reject("association edge crosses pathway blocks: sites " + std::to_string(s) + "/" + std::to_string(t));
-    }
-    // Full EOS §5: omitted cross edges stay inactive, so each site-bearing component pair declares a cross
-    // edge or no_cross_association; nothing is inferred.
-    std::map<std::pair<std::size_t, std::size_t>, bool> cross;  // site-bearing component pair -> any active cross edge
-    for (std::size_t s = 0; s < sites; ++s) {
-        for (std::size_t t = 0; t < sites; ++t) {
-            const std::pair<std::size_t, std::size_t> pair(document.site_component[s], document.site_component[t]);
-            if (pair.first < pair.second) cross[pair] = cross[pair] || result.association_active[s * sites + t] != 0;
-        }
-    }
-    for (const auto& [pair, active] : cross)
-        if (no_cross.count(pair) == static_cast<std::size_t>(active))
-            reject((active ? "no_cross_association contradicts a cross edge: " : "missing cross association or no_cross_association: ")
-                   + document.component_ids[pair.first] + "/" + document.component_ids[pair.second]);
-    // Selection fixes topology (full EOS §12): an uncharged selection has no
-    // ionic term, so its packet-level electrolyte choices have no consumer.
-    if (std::none_of(result.charge_number.begin(), result.charge_number.end(), [](int z) { return z != 0; })) {
-        result.electrolyte_form = {};
-        result.ionic_dispersion = {};
-        result.permittivity_form = {};
-        result.permittivity_solvent.clear();
-        result.permittivity_solvent_normalized = false;
-    }
-    return result;
+    for (const auto &[ix, active] : cross)
+        if (rows["no_cross_association"].count(ix) == active)
+            reject(std::string(active ? "no_cross_association contradicts a cross edge: "
+                                      : "missing cross association or no_cross_association: ") +
+                   names[ix[0]] + "/" + names[ix[1]]);
 }
 
+P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument *output = nullptr) {
+    const auto &names = d.component_ids;
+    const auto n = names.size(), s = d.site_component.size(), count = d.entries.size();
+    P p;
+    p.ideal_gas = d.base_choice == "ideal-gas";
+    if (!p.ideal_gas && d.base_choice != "pc-saft") reject("unknown base choice " + d.base_choice);
+    if (d.site_multiplicity.size() != s || (!d.site_ids.empty() && d.site_ids.size() != s))
+        reject("site structural lists have different sizes");
+    if (d.association_choice != "general-site" && (d.association_choice != "none" || s))
+        reject("invalid association choice or topology: " + d.association_choice);
+    for (int i : d.site_component)
+        if (i < 0 || std::size_t(i) >= n) reject("site component out of range");
+    using E = ElectrolyteForm;
+    using V = PermittivityForm;
+    p.electrolyte_form = choice<E>(d.electrolyte_choice, "electrolyte",
+                                   {{"fully-dissociated-debye-huckel", E::DebyeHuckel},
+                                    {"born", E::DebyeHuckelBorn},
+                                    {"msa", E::Msa},
+                                    {"msa-born", E::MsaBorn}});
+    using Disp = IonicDispersion;
+    p.ionic_dispersion = choice<Disp>(
+        d.ionic_dispersion_choice, "ionic_dispersion",
+        {{"all-ion-pairs", Disp::AllIonPairs}, {"exclude-same-sign-ion-pairs", Disp::ExcludeSameSign}}, "");
+    if (p.electrolyte_form.declared() != p.ionic_dispersion.declared())
+        reject("missing or unconsumed model/electrolyte/ionic_dispersion");
+    const auto &perm = d.permittivity_choice;
+    p.permittivity_form =
+        choice<V>(perm, "permittivity",
+                  {{"solvent-only", V::IonSuppression},
+                   {"ion-fraction-suppression", V::IonSuppression},
+                   {"ion-specific-suppression", V::IonSuppression},
+                   {"solvent-mole-weighting", V::SolventMoleWeighting},
+                   {"solvent-volume-weighting", V::SolventVolumeWeighting},
+                   {"full-species-mole-weighting", V::FullSpeciesMoleWeighting},
+                   {"component-permittivity-mixing", V::ComponentMixing},
+                   {"solvent-density-temperature", V::DensityTemperature},
+                   {"solvent-density-temperature-arithmetic", V::DensityTemperatureArithmetic},
+                   {"solvent-density-temperature-ion-specific-suppression", V::DensityTemperatureIonSuppression},
+                   {"solvent-density-temperature-ion-specific-susceptibility-suppression",
+                    V::DensityTemperatureSusceptibilitySuppression},
+                   {"dipolar-perturbation", V::DipolarPerturbation}});
+    const bool dipole = d.polar_choice == "dipole-dipole", quad = d.polar_choice == "quadrupole-quadrupole";
+    if (!dipole && !quad && !d.polar_choice.empty() && d.polar_choice != "none")
+        reject("unknown polar choice " + d.polar_choice);
+    if (p.ideal_gas && (d.association_choice != "none" || p.electrolyte_form.declared() ||
+                        p.permittivity_form.declared() || dipole || quad))
+        reject("ideal-gas has unconsumed residual families or sites");
+    p.site_component = d.site_component;
+    p.site_multiplicity = d.site_multiplicity;
+    p.site_ids = d.site_ids;
+    p.association_active.resize(s * s);
+    const bool born = born_charging(p.electrolyte_form),
+               density = density_temperature_permittivity(p.permittivity_form);
+    const bool dipolar = p.permittivity_form.is(V::DipolarPerturbation),
+               volume = p.permittivity_form.is(V::SolventVolumeWeighting);
+    const bool mole = p.permittivity_form.is(V::SolventMoleWeighting),
+               full = p.permittivity_form.is(V::FullSpeciesMoleWeighting);
+    const bool bulk = perm == "ion-fraction-suppression",
+               quotient = density_temperature_ion_suppression(p.permittivity_form);
+    p.permittivity_solvent_normalized = volume;
+    constexpr auto one = "dimensionless", K = "kelvin", length = "angstrom";
+    const Layout component{{n}, n}, pair{{n, n}, n * n, n}, edge{{s, s}, s * s, s}, global{{}, 1}, site{{s}, s},
+        weight{{3}, 3};
+    const Layout loading{{n, n}}, cation{{n, n, n, n}}, sigma{{count, n}}, reciprocal{{count, n}}, term{{count, 4}},
+        slope{{count}}, combining{{s, s, s, s, s, s}};
+    const Layout polynomial{{count, n, std::size_t(INT_MAX) + 1}};
+    // Presence masks distinguish a neutral molecule, a simple ion, and a molecular ion.
+    constexpr int neutral = 1, simple = 2, molecular = 4, charged = simple | molecular, all = neutral | charged;
+    constexpr Use optional{}, required{all}, forbidden{0, 0}, neutralMass{neutral}, ion{charged};
+    constexpr Use packing{simple, neutral | simple}, solvent{neutral, neutral}, polar{all, all, Nonnegative};
+    constexpr Use member{0, all, One}, boolean{0, all, Flag}, normalization{all, all, Flag},
+        positive{all, all, Positive};
+    const Use suppressionUse = bulk || quotient || perm == "ion-specific-suppression"
+                                   ? Use{bulk ? 0 : charged, quotient ? charged : all}
+                                   : forbidden;
+    const Use dielectric = density || dipolar ? forbidden : optional, perturbation = dipolar ? required : forbidden;
+    const Use born_input = born ? required : forbidden;
+    const Field fields[] = {
+        {"charge_number", component, p.ideal_gas ? one : "elementary-charge", &P::charge_number,
+         p.ideal_gas ? optional : required},
+        {"molar_mass", component, "molar mass", &P::molar_mass_kg_per_mol, p.ideal_gas ? optional : neutralMass},
+        {"charged_molecule_ion", component, one, &P::molecular_ion, {0, charged, One}},
+        {"segment_count", component, one, F::SegmentCount, required},
+        {"sigma_constant", component, length, F::SigmaConstant, required},
+        {"dispersion_energy_over_k", component, K, F::DispersionEnergyOverK, required},
+        {"packing_diameter", component, length, F::PackingDiameter, packing},
+        {"debye_huckel_diameter", component, length, F::DebyeHuckelDiameter,
+         msa_screening(p.electrolyte_form) ? optional : ion},
+        {"born_diameter", component, length, F::BornDiameter, born ? ion : forbidden},
+        {"solvation_factor", component, one, &P::solvation_factor, born_input},
+        {"born_solvent", component, one, &P::born_solvation_membership, born ? boolean : forbidden},
+        {"ion_suppression_coefficient", component, one, F::IonSuppressionCoefficient, suppressionUse},
+        {"relative_permittivity", component, one, &P::relative_permittivity, dielectric},
+        {"permittivity_reference_temperature", component, K, &P::permittivity_reference_temperature_k, dielectric},
+        {"solvent_molar_volume", component, "liter / mole", volume ? &P::solvent_molar_volume_m3_per_mol : nullptr,
+         volume ? optional : forbidden},
+        {"permittivity_solvent", component, one, &P::permittivity_solvent, mole ? member : forbidden},
+        {"permittivity_normalization", global, one, {}, mole ? normalization : forbidden},
+        {"solvent_volume_reference_temperature", global, K, {}, volume ? positive : forbidden},
+        {"solvent_volume_reference_pressure", global, "pascal", {}, volume ? positive : forbidden},
+        {"dielectric_volume", component, "liter / mole", F::DielectricVolume, density ? solvent : forbidden},
+        {"dielectric_temperature", component, K, F::DielectricTemperature, density ? solvent : forbidden},
+        {"dipole_scaling", component, "debye ** 2", &P::dipole_scaling_debye2, perturbation},
+        {"polarizability_scaling", component, "angstrom ** 3", &P::polarizability_scaling_angstrom3, perturbation},
+        {"correlation_integral_parameter", component, one, &P::correlation_integral_parameter, perturbation},
+        {"dipole_count", component, one, dipole ? &P::dipole_count : nullptr, dipole ? polar : forbidden},
+        {"dipole_moment", component, "debye", dipole ? &P::dipole_moment_debye : nullptr, dipole ? polar : forbidden},
+        {"quadrupole_count", component, one, quad ? &P::quadrupole_count : nullptr, quad ? polar : forbidden},
+        {"quadrupole_moment", component, "debye * angstrom", quad ? &P::quadrupole_moment_debye_angstrom : nullptr,
+         quad ? polar : forbidden},
+        {"born_c_shell", global, one, &P::born_c_shell, born_input},
+        {"born_c_dielectric", global, one, F::BornCDielectric, born_input},
+        {"ionic_region_relative_permittivity", global, one, F::IonicRegionRelativePermittivity, born_input},
+        {"k_ij", pair, one, F::Kij, optional, int(Law::Kij)},
+        {"l_ij", pair, one, F::Lij, optional, int(Law::Lij)},
+        {"k_ij_complement", pair, nullptr, {}, optional, int(Law::KijComplement)},
+        {"k_ij_reciprocal_temperature_slope", pair, K, F::KijReciprocalTemperatureSlope},
+        {"k_ij_reference_temperature", pair, K, &P::k_ij_reference_temperature_k},
+        {"no_cross_association", pair, one},
+        {"association_energy_over_k", edge, K, F::AssociationEnergyOverK, optional, int(Law::AssociationEnergyOverK)},
+        {"association_volume", edge, one, F::AssociationVolume, optional, int(Law::AssociationVolume)},
+        {"association_volume_correction", edge, one, F::TemperatureLawCoefficient, optional, correction_target},
+        {"association_combining_rule", combining, nullptr},
+        {"site_pathway", site, one, &P::site_pathway},
+        {"site_correction", site, one, &P::site_correction},
+        {"pathway_loading", loading, one},
+        {"pathway_weight", weight, one, F::PathwayWeight},
+        {"cation_pair_mixing", cation, "kilogram / mole", F::CationPairMixing},
+        {"cation_triple_mixing", cation, "kilogram ** 2 / mole ** 2", F::CationTripleMixing},
+        {"sigma_term_amplitude", sigma, length, &P::sigma_term_amplitude},
+        {"sigma_term_exponent", sigma, "1 / kelvin", &P::sigma_term_exponent},
+        {"permittivity_term_coefficient", polynomial, nullptr, &P::permittivity_term_coefficient, dielectric},
+        {"permittivity_reciprocal_temperature_coefficient", reciprocal, K, &P::permittivity_term_coefficient,
+         dielectric},
+        {"temperature_law_coefficient", term, nullptr, F::TemperatureLawCoefficient},
+        {"temperature_law_reciprocal_slope", slope, K, F::TemperatureLawCoefficient},
+    };
+    std::map<std::string, const Field *> schema;
+    Entries rows;
+    const std::string suffix = "_temperature_law";
+    for (const auto &f : fields) {
+        const auto &t = f.target;
+        if (p.ideal_gas && t.integers != &P::charge_number && t.values != &P::molar_mass_kg_per_mol) continue;
+        schema[f.name] = &f;
+        if (f.law >= 0) schema[f.name + suffix] = &f;
+        if (t.values && &f.layout != &weight && f.law != correction_target) (p.*t.values).resize(f.layout.size);
+    }
+    p.charge_number.resize(n);
+    if (!p.ideal_gas) p.molecular_ion.resize(n);
+    if (mole || volume) p.permittivity_solvent.resize(n);
+    using Cations = std::pair<std::string, std::string>;
+    std::map<Cations, std::size_t> cations;
+    std::map<std::size_t, std::pair<int, double>> laws;
+    Owners owners;
+    std::vector<const Entry *> rules;
+    std::set<std::string> mixing_ids, identities;
+    std::map<std::size_t, std::size_t> intercepts;
+    // Preserve original magnitudes unless a fitted native slot actually changed.
+    const auto transfer = [&](F family, std::size_t slot, const Entry &e, double scale, double decoded) {
+        if (!fitted || family == fixed) return;
+        const auto [target, size] = detail::family_values(*fitted, family);
+        if (slot >= size || !std::memcmp(target + slot, &decoded, sizeof(double))) return;
+        if (family == F::PathwayWeight) reject("fitted pathway_weight cannot be written to the document");
+        if (!output)
+            reject("fitted " + e.field + " slot " + std::to_string(slot) + " does not round-trip in " + e.unit);
+        output->entries[&e - d.entries.data()].magnitude = target[slot] / scale;
+    };
+    const auto visit = [&](const Entry &e, bool declaring) {
+        const auto it = schema.find(e.field);
+        if (it == schema.end())
+            reject((p.ideal_gas ? "ideal-gas unconsumed " : "unknown parameter field " + e.field + " for ") + id(e));
+        const Field &f = *it->second;
+        const auto &t = f.target;
+        if (!f.use.allowed) reject("unconsumed " + id(e));
+        const bool law = e.field != f.name, declaration = law || f.law == correction_target;
+        const bool shared = t.family == F::IonSuppressionCoefficient && e.index.empty() && !quotient;
+        const auto *shape = shared ? &global : &f.layout;
+        if (declaring && !declaration && shape != &cation) return;
+        const auto &bounds = shape->bounds;
+        Index ix = e.index;
+        if (ix.size() != bounds.size() + declaration) reject("invalid index for " + id(e));
+        if (declaration) ix.erase(ix.begin());
+        if (!std::equal(ix.begin(), ix.end(), bounds.begin(), std::less<>{}))
+            reject(std::string(shape == &term ? "invalid temperature law term " : "invalid index for ") + id(e));
+        if ((shape == &pair || shape == &loading) && ix[0] == ix[1]) reject("invalid component pair for " + id(e));
+        if (shape == &cation && ix[1] > ix[2]) std::swap(ix[1], ix[2]);
+        if (shape->width && ix[0] > ix[1]) std::swap(ix[0], ix[1]);
+        const auto w = shape->width;
+        const auto first = ix.empty() ? 0 : ix.front();
+        auto slot = w ? first * w + ix[1] : first, reverse = w ? ix[1] * w + first : first;
+        if (declaring) {
+            if (shape == &cation) {
+                cations[std::minmax(names[ix[1]], names[ix[2]])];
+                return;
+            }
+            const auto info = std::pair{f.law, law ? e.magnitude * factor(e, K) : 0.};
+            if (law && !(std::isfinite(info.second) && info.second > 0))
+                reject("invalid reference temperature for " + id(e));
+            if (laws.emplace(e.index[0], info).first->second != info) reject("conflicting temperature law " + id(e));
+            owners[f.law][slot] = e.index[0];
+            if (f.law < correction_target) p.temperature_law_slot.push_back({f.law, int(slot), int(e.index[0])});
+            return;
+        }
+        if (!rows[f.name].emplace(ix, &e).second) reject("duplicate " + id(e));
+        if (shape == &edge && f.law != correction_target)
+            p.association_active[slot] = p.association_active[reverse] = 1;
+        if (law) return;
+        if (shared) {
+            factor(e, one);
+            return;
+        }
+        if (shape == &combining) {
+            rules.push_back(&e);
+            return;
+        }
+        const bool coefficient = t.family == F::TemperatureLawCoefficient;
+        int power = shape == &polynomial ? int(ix[2]) : -1, exponent = -power;
+        if (coefficient) {
+            const auto number = e.index[0];
+            if (!laws.count(number)) reject("temperature law term without its law: " + id(e));
+            const auto [target, ref] = laws.at(number);
+            const bool constant = f.law == correction_target;
+            if ((ref == 0) != constant) reject("invalid temperature law term " + id(e));
+            power = constant ? 0 : shape == &slope ? -1 : int(ix[1]);
+            exponent = (target == int(Law::AssociationEnergyOverK)) - power;
+            slot = reverse = p.temperature_law_coefficient.size();
+            if (constant && intercepts.count(number)) {
+                slot = intercepts.at(number);
+                if (e.identity == p.temperature_law_coefficient_identity[slot])
+                    transfer(t.family, slot, e, 1, p.temperature_law_coefficient[slot]);
+                return;
+            }
+            if (!identities.insert(e.identity).second) reject("repeated temperature law coefficient " + id(e));
+            if (!power) intercepts[number] = slot;
+            p.temperature_law_term_law.push_back(number);
+            p.temperature_law_term_power.push_back(power);
+            p.temperature_law_coefficient_identity.push_back(e.identity);
+        } else if (shape == &cation) {
+            slot = reverse = cations.at(std::minmax(names[ix[1]], names[ix[2]]));
+            const std::array<int, 4> topology{int(ix[0]), int(ix[1]), int(ix[2]), int(ix[3])};
+            auto &dest = p.cation_mixing[slot];
+            if ((dest[0] >= 0 && dest != topology) || e.identity.empty() || !mixing_ids.insert(e.identity).second)
+                reject("conflicting cation mixing identity or topology: " + id(e));
+            dest = topology;
+        } else if (shape == &sigma || shape == &polynomial || shape == &reciprocal) {
+            auto &components = shape == &sigma ? p.sigma_term_component : p.permittivity_term_component;
+            components.resize(std::max(components.size(), slot + 1), -1);
+            if (components[slot] != -1 && (shape != &sigma || components[slot] != int(ix[1])))
+                reject("conflicting term index for " + id(e));
+            components[slot] = ix[1];
+            if (shape != &sigma) {
+                p.permittivity_term_power.resize(components.size());
+                p.permittivity_term_power[slot] = power;
+            }
+        }
+        if (!f.unit && !coefficient && shape != &polynomial)
+            reject("unknown parameter field " + e.field + " for " + id(e));
+        const double scale = factor(e, coefficient || !f.unit ? kelvin(exponent) : f.unit), v = e.magnitude * scale;
+        const auto range = f.use.range;
+        if ((coefficient && !std::isfinite(v)) || (range == Positive && !(std::isfinite(v) && v > 0)) ||
+            (range == Nonnegative && !(std::isfinite(v) && v >= 0)) || (range == One && v != 1) ||
+            (range == Flag && v != 0 && v != 1))
+            reject("invalid " + id(e));
+        if (t.values) {
+            auto &values = p.*t.values;
+            values.resize(std::max({values.size(), slot + 1, shape == &weight ? weight.size : 0}));
+            values[slot] = values[reverse] = v;
+        }
+        if (t.scalar) p.*t.scalar = v;
+        if (t.integers) {
+            if (v != std::trunc(v) || !(v >= INT_MIN && v <= INT_MAX) || (p.ideal_gas && v != 0) ||
+                (shape == &site && (v < 1 || v > (t.integers == &P::site_pathway ? 2 : 1))))
+                reject("invalid " + id(e));
+            (p.*t.integers).resize(shape->size);
+            (p.*t.integers)[slot] = int(v);
+        } else if (range == Flag)
+            p.permittivity_solvent_normalized = v == 1;
+        else if (shape == &loading) {
+            if (v != 0 || p.pathway_loading[0] >= 0) reject("repeated or nonzero " + id(e));
+            p.pathway_loading = {int(ix[0]), int(ix[1])};
+        } else if (shape == &pair && !t.values && v != 0)
+            reject("nonzero declaration " + id(e));
+        if (!bulk || t.family != F::IonSuppressionCoefficient) transfer(t.family, slot, e, scale, v);
+    };
+    // Only temperature-law ownership and sorted cation slots need a declaration pass.
+    for (const auto &e : d.entries) visit(e, true);
+    for (auto &[key, slot] : cations) {
+        slot = p.cation_mixing.size();
+        p.cation_mixing.push_back({-1, -1, -1, -1});
+    }
+    p.cation_pair_mixing.resize(cations.size(), NAN);
+    p.cation_triple_mixing.resize(cations.size(), NAN);
+    for (const auto &e : d.entries) visit(e, false);
+    if (!p.ideal_gas) {
+        for (const auto *field : {"sigma_term_amplitude", "sigma_term_exponent"})
+            if (rows[field].size() != p.sigma_term_component.size()) reject("incomplete sigma term");
+        if (std::count(p.permittivity_term_component.begin(), p.permittivity_term_component.end(), -1))
+            reject("incomplete permittivity term");
+        for (const auto &[number, law] : laws) {
+            if (number != p.temperature_law_reference_k.size() || !intercepts.count(number))
+                reject("nonconsecutive temperature law or missing power-0 coefficient: " + std::to_string(number));
+            p.temperature_law_reference_k.push_back(law.second);
+        }
+        const auto &suppression = rows["ion_suppression_coefficient"];
+        if (bulk && !suppression.count({}))
+            reject("missing model/relative_permittivity/ion_fraction_suppression_coefficient");
+        for (const auto &f : fields)
+            if (&f.layout == &global && f.use.required && rows[f.name].empty())
+                reject("missing " + std::string(f.name));
+        for (std::size_t i = 0; i < n; ++i) {
+            const bool ion = p.charge_number[i] != 0;
+            const auto path = "component/" + names[i] + "/";
+            const int role = !ion ? neutral : p.molecular_ion[i] ? molecular : simple;
+            for (const auto &f : fields)
+                if (&f.layout == &component) {
+                    const bool present = rows[f.name].count({i});
+                    if (present ? !(f.use.allowed & role) : (f.use.required & role))
+                        reject(std::string(present ? "unconsumed " : "missing ") + path +
+                               (f.target.family == F::SigmaConstant ? "segment_diameter" : f.name));
+                }
+            if (bulk) {
+                const auto &e = *suppression.at({});
+                p.ion_suppression_coefficient[i] = ion ? e.magnitude : 0;
+                if (ion) transfer(F::IonSuppressionCoefficient, i, e, 1., e.magnitude);
+            }
+            if (!p.born_solvation_membership.empty() && p.charge_number[i]) {
+                if (p.solvation_factor[i] != 1)
+                    reject(path + "solvation_factor must equal 1 when born_solvent is declared");
+                p.born_solvation_membership[i] = 1;
+            }
+            const bool constant = rows["relative_permittivity"].count({i});
+            const bool law = constant || std::count(p.permittivity_term_component.begin(),
+                                                    p.permittivity_term_component.end(), int(i));
+            if (volume) p.permittivity_solvent[i] = rows["solvent_molar_volume"].count({i});
+            if ((mole || volume) && law != bool(p.permittivity_solvent[i]))
+                reject("missing or unconsumed solvent dielectric law");
+            if (full && !(p.charge_number[i] ? constant : law)) reject("missing " + path + "relative_permittivity");
+            for (auto j = i + 1; j < n; ++j) {
+                const auto slot = i * n + j;
+                const auto ids = std::minmax(names[i], names[j]);
+                const auto path = "pair/" + ids.first + "/" + ids.second;
+                const bool excluded = p.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) &&
+                                      (static_cast<long long>(p.charge_number[i]) * p.charge_number[j] > 0) &&
+                                      !(p.molecular_ion[i] && p.molecular_ion[j]);
+                if (excluded) {
+                    for (auto name : {"k_ij", "k_ij_reference_temperature", "k_ij_reciprocal_temperature_slope"})
+                        if (rows[name].count({i, j}))
+                            reject("unconsumed " + id(*rows[name].at({i, j})) + " under exclude-same-sign-ion-pairs");
+                } else if (!rows["k_ij"].count({i, j}))
+                    reject("missing " + path + "/k_ij");
+                if (owners[int(Law::Kij)].count(slot) && p.k_ij_reference_temperature_k[slot] != 0)
+                    reject("unconsumed k_ij slope of a temperature law pair");
+                if (p.k_ij_reciprocal_temperature_slope[slot] != 0 && p.k_ij_reference_temperature_k[slot] == 0)
+                    reject("missing pair reference temperature/" + names[i] + "/" + names[j]);
+            }
+        }
+        if (!std::count(p.born_solvation_membership.begin(), p.born_solvation_membership.end(), 0))
+            p.born_solvation_membership.clear();
+        resolve_association(p, names, rules, owners, rows);
+        if (std::none_of(p.charge_number.begin(), p.charge_number.end(), [](int z) { return z != 0; })) {
+            p.electrolyte_form = {};
+            p.permittivity_form = {};
+            p.ionic_dispersion = {};
+            p.permittivity_solvent.clear();
+            p.permittivity_solvent_normalized = false;
+        }
+    }
+    if (fitted && !output)
+        for (const auto &f : fields) {
+            const auto family = f.target.family;
+            if (family == fixed) continue;
+            const auto [target, size] = detail::family_values(*fitted, family);
+            const auto [got, count] = detail::family_values(p, family);
+            if (size != count && family == F::PathwayWeight)
+                reject("fitted pathway_weight cannot be written to the document");
+            if (size != count) reject("fitted " + std::string(f.name) + " slot count differs from the document's");
+            for (std::size_t i = 0; i < size; ++i)
+                if (std::memcmp(target + i, got + i, sizeof(double)))
+                    reject("fitted " + std::string(f.name) + " slot " + std::to_string(i) + " has no document entry");
+        }
+    return p;
+}
+} // namespace
+
+Parameters build_parameters(const ParameterDocument &d) {
+    core::Scope scope("build_parameters");
+    return read(d);
+}
+
+ParameterDocument fitted_document(const ParameterDocument &start, const Parameters &fitted) {
+    core::Scope scope("fitted_document");
+    auto result = start;
+    read(start, &fitted, &result);
+    read(result, &fitted);
+    return result;
+}
 // NASA9 coefficients in units of the source gas constant, rescaled once to the Engine's.
 ThermochemistryRecord prepare_thermochemistry(ThermochemistryRecord record, double source_gas_constant) {
     core::Scope scope("prepare_thermochemistry");
     if (!std::isfinite(source_gas_constant) || source_gas_constant <= 0.0) reject("invalid source gas constant");
     const double scale = source_gas_constant / GAS_CONSTANT_J_PER_MOL_K;
-    for (auto& intervals : record.component_intervals) {
-        validate_ideal_intervals(intervals);  // also refuses a species without intervals
-        for (auto& interval : intervals) {
-            auto* nasa9 = std::get_if<IdealNASA9>(&interval.correlation.form);
+    for (auto &intervals : record.component_intervals) {
+        validate_ideal_intervals(intervals); // also refuses a species without intervals
+        for (auto &interval : intervals) {
+            auto *nasa9 = std::get_if<IdealNASA9>(&interval.correlation.form);
             if (nasa9 == nullptr) reject("thermochemistry packet interval is not NASA9");
-            for (double& coefficient : nasa9->coefficients) coefficient *= scale;
+            for (double &coefficient : nasa9->coefficients) coefficient *= scale;
         }
     }
     return record;
 }
 
-ParameterDocument fitted_document(const ParameterDocument& start, const Parameters& fitted) {
-    core::Scope scope("fitted_document");
-    // A fitted PathwayWeight is not written to a document; every other family has its FIELDS row.
-    const auto family_name = [](std::size_t f) {
-        return std::find_if(std::begin(FIELDS), std::end(FIELDS), [&](const Field& row) { return row.family == Family(f); })->name;
-    };
-    const Parameters base = build_parameters(start);
-    if (fitted.pathway_weight != base.pathway_weight) reject("fitted pathway_weight cannot be written to the document");
-    ParameterDocument result = start;
-    std::map<std::pair<std::size_t, std::size_t>, std::string> units;
-    for (auto& entry : result.entries) {
-        const auto* field = find_field(entry.field);
-        if (!field || !field->family) continue;
-        const auto slot = fitted_slot(*field, entry, base);
-        if (!slot) continue;
-        const auto k = *slot;
-        const auto family = *field->family;
-        units[{static_cast<std::size_t>(family), k}] = entry.unit;
-        const auto now = detail::family_values(fitted, family), was = detail::family_values(base, family);
-        if (now.second != was.second || std::memcmp(now.first + k, was.first + k, sizeof(double)) == 0) continue;
-        const double scale = field->unit ? unit_factor(entry, field->unit) : 1.0;
-        entry.magnitude = now.first[k] / scale;
-    }
-    const Parameters rebuilt = build_parameters(result);
-    for (std::size_t f = 0; f < detail::PARAMETER_FAMILY_COUNT - 1; ++f) {
-        const auto family = static_cast<Family>(f);
-        const auto want = detail::family_values(fitted, family), got = detail::family_values(rebuilt, family);
-        if (want.second != got.second) reject("fitted " + std::string(family_name(f)) + " slot count differs from the document's");
-        for (std::size_t k = 0; k < want.second; ++k) {
-            if (std::memcmp(want.first + k, got.first + k, sizeof(double)) == 0) continue;
-            const auto unit = units.find({f, k});
-            reject("fitted " + std::string(family_name(f)) + " slot " + std::to_string(k)
-                + (unit == units.end() ? " has no document entry" : " does not round-trip in " + unit->second));
-        }
-    }
-    return result;
-}
-
-DomainBounds admit_domains(const Parameters& p, std::vector<DomainBound> bounds) {
+namespace {
+using Q = DomainQuantity;
+struct Axis {
+    const char *name, *unit;
+};
+constexpr Axis domain_axes[] = {{"solute_molality", "mole / kilogram"},
+                                {"ionic_strength", "mole / kilogram"},
+                                {"ion_mole_fraction", "dimensionless"},
+                                {"temperature", "kelvin"},
+                                {"pressure", "pascal"}};
+} // namespace
+DomainBounds admit_domains(const Parameters &p, std::vector<DomainBound> bounds) {
     core::Scope scope("admit_domains");
-    for (auto& b : bounds) {
-        if (b.quantity == DomainQuantity::Pressure && (b.unit == "bar" || b.unit == "megapascal")) {
-            // Shift the shortest decimal magnitude to pascal before rounding to double.
-            char decimal[std::numeric_limits<double>::max_digits10 - std::numeric_limits<double>::min_exponent10 + 8];
-            const auto digits = std::to_chars(decimal, decimal + sizeof(decimal) - 2, b.bound, std::chars_format::fixed);
-            std::memcpy(digits.ptr, b.unit == "bar" ? "e5" : "e6", 2);
-            if (digits.ec != std::errc{} || std::from_chars(decimal, digits.ptr + 2, b.bound).ec != std::errc{})
+    DomainBounds result{std::move(bounds)};
+    for (auto &b : result.values) {
+        result.pressure |= b.quantity == Q::Pressure;
+        if (b.quantity == Q::Pressure && (b.unit == "bar" || b.unit == "megapascal")) {
+            // Shift the shortest decimal magnitude before rounding to pascal.
+            char digits[std::numeric_limits<double>::max_digits10 - std::numeric_limits<double>::min_exponent10 + 8];
+            const auto [end, error] = std::to_chars(digits, std::end(digits) - 2, b.bound, std::chars_format::fixed);
+            std::memcpy(end, b.unit == "bar" ? "e5" : "e6", 2);
+            if (error != std::errc{} || std::from_chars(digits, end + 2, b.bound).ec != std::errc{})
                 reject("invalid parameter domain bound or unit");
             b.unit = "pascal";
         }
-    }
-    for (const auto& b : bounds) {
-        const bool temperature = b.quantity == DomainQuantity::Temperature;
-        const bool pressure = b.quantity == DomainQuantity::Pressure;
-        const bool fraction = b.quantity == DomainQuantity::IonMoleFraction;
-        if (!std::isfinite(b.bound) || b.bound < 0 || b.unit != (temperature ? "kelvin" : pressure ? "pascal" : fraction ? "dimensionless" : "mole / kilogram") ||
-            (!temperature && !pressure && !fraction && (b.solvent >= p.component_count() || b.solutes.empty())) ||
+        const auto q = std::size_t(b.quantity);
+        if (!(std::isfinite(b.bound) && b.bound >= 0) || q >= std::size(domain_axes) || b.unit != domain_axes[q].unit ||
+            (b.quantity <= Q::IonicStrength && (b.solvent >= p.component_count() || b.solutes.empty())) ||
             std::any_of(b.solutes.begin(), b.solutes.end(), [&](auto i) { return i >= p.component_count(); }))
             reject("invalid parameter domain bound or unit");
-        for (const auto& other : bounds)
-            if (b.packet == other.packet && b.domain_id == other.domain_id && b.quantity == other.quantity &&
-                b.solutes == other.solutes && b.limit == DomainLimit::Minimum && other.limit == DomainLimit::Maximum && b.bound > other.bound)
-                reject("parameter domain minimum exceeds maximum");
     }
-    const bool pressure = std::any_of(bounds.begin(), bounds.end(), [](const auto& b) { return b.quantity == DomainQuantity::Pressure; });
-    return {std::move(bounds), pressure};
+    for (const auto &lo : result.values)
+        if (lo.limit == DomainLimit::Minimum)
+            for (const auto &hi : result.values)
+                if (hi.limit == DomainLimit::Maximum && lo.bound > hi.bound && lo.packet == hi.packet &&
+                    lo.domain_id == hi.domain_id && lo.quantity == hi.quantity && lo.solutes == hi.solutes)
+                    reject("parameter domain minimum exceeds maximum");
+    return result;
 }
-
-void outside_domains(std::vector<OutsideDomain>& result, const Parameters& p, const DomainBounds* bounds,
-    const std::vector<double>& composition, std::optional<double> temperature, std::optional<double> pressure,
-    std::size_t row, std::size_t phase, bool validate_composition) {
-    const auto count = p.component_count();
-    if (validate_composition && (composition.size() != count ||
-        std::any_of(composition.begin(), composition.end(), [](double v) { return !std::isfinite(v) || v < 0; }) ||
-        std::abs(std::accumulate(composition.begin(), composition.end(), 0.0) - 1.0) > policy::COMPOSITION_SUM_TOLERANCE.value))
+void outside_domains(std::vector<OutsideDomain> &result, const Parameters &p, const DomainBounds *bounds,
+                     const std::vector<double> &x, std::optional<double> temperature, std::optional<double> pressure,
+                     std::size_t row, std::size_t phase, bool validate_composition) {
+    const auto n = p.component_count();
+    if (validate_composition &&
+        (x.size() != n || std::any_of(x.begin(), x.end(), [](double v) { return !(std::isfinite(v) && v >= 0); }) ||
+         std::abs(std::accumulate(x.begin(), x.end(), 0.) - 1) > policy::COMPOSITION_SUM_TOLERANCE.value))
         reject("outside_domains requires phase mole fractions summing to one");
     if (!bounds) return;
-    static constexpr const char* variables[] = {"solute_molality", "ionic_strength", "ion_mole_fraction", "temperature", "pressure"};
-    const double* x = composition.data() + phase * count;
-    for (const auto& b : bounds->values) {
-        std::optional<double> value;
-        if (b.quantity == DomainQuantity::Temperature) value = temperature;
-        else if (b.quantity == DomainQuantity::Pressure) value = pressure;
-        else {
-            const bool fraction = b.quantity == DomainQuantity::IonMoleFraction;
-            if (!fraction && (x[b.solvent] <= 0 || std::none_of(b.solutes.begin(), b.solutes.end(), [&](auto i) { return x[i] > 0; }))) continue;
-            double concentration = 0;
-            if (b.quantity == DomainQuantity::SoluteMolality) concentration = x[b.solutes.front()];
-            else for (std::size_t i = 0; i < count; ++i) {
-                const double z = p.charge_number[i];
-                if (z != 0) concentration += x[i] * (fraction ? 1.0 : 0.5 * z * z);
-            }
-            value = fraction ? concentration : concentration / (x[b.solvent] * p.molar_mass_kg_per_mol[b.solvent]);
+    for (const auto &b : bounds->values) {
+        const auto q = b.quantity;
+        auto value = q == Q::Temperature ? temperature : pressure;
+        if (q <= Q::IonMoleFraction) {
+            const auto amount = [&](std::size_t i) {
+                return x[phase * n + i];
+            };
+            const bool fraction = q == Q::IonMoleFraction;
+            if (!fraction && (amount(b.solvent) <= 0 ||
+                              std::none_of(b.solutes.begin(), b.solutes.end(), [&](auto i) { return amount(i) > 0; })))
+                continue;
+            double sum = 0;
+            if (q == Q::SoluteMolality)
+                sum = amount(b.solutes.front());
+            else
+                for (std::size_t i = 0; i < n; ++i) {
+                    const double z = p.charge_number[i];
+                    if (z) sum += amount(i) * (fraction ? 1. : 0.5 * z * z);
+                }
+            value = fraction ? sum : sum / (amount(b.solvent) * p.molar_mass_kg_per_mol[b.solvent]);
         }
         const bool below = b.limit == DomainLimit::Minimum;
         if (value && (below ? *value < b.bound : *value > b.bound))
-            result.push_back({b.packet, b.domain_id, variables[static_cast<std::size_t>(b.quantity)],
-                below ? "below" : "above", b.unit, b.solute, *value, b.bound, row, phase});
+            result.push_back({b.packet, b.domain_id, domain_axes[std::size_t(q)].name, below ? "below" : "above",
+                              b.unit, b.solute, *value, b.bound, row, phase});
     }
 }
-
-}  // namespace epcsaft
+} // namespace epcsaft
