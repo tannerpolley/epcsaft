@@ -29,19 +29,25 @@ struct AssociationStrengthWorkspace {
     std::vector<Fixed> laws, law_energy, law_volume;
 };
 
-template <typename Scalar, typename ParameterSet, typename Fixed>
-std::vector<Scalar> association_delta(
-    const Fixed& temperature,
-    const Scalar& molar_density,
-    const std::vector<Fixed>& mole_fractions,
-    const ParameterSet& parameters,
-    const std::vector<Fixed>& sigma,
-    const std::vector<Fixed>& diameter,
-    const std::array<Fixed, 4>* prepared = nullptr, std::vector<Scalar> delta = {},
-    AssociationStrengthWorkspace<Fixed>* scratch = nullptr
-) {
+// An isotherm owns these fixed factors. The contact term is evaluated at every density.
+template <typename Fixed>
+struct AssociationEdge {
+    std::size_t slot;
+    Fixed reduced_diameter, energy_factor, size, volume;
+
+    template <typename Scalar>
+    Scalar strength(const std::array<Scalar, 4>& zeta) const {
+        // EqID: association_contact
+        const Scalar contact = Scalar(1.0) + hard_sphere_contact_departure(reduced_diameter, zeta[2], zeta[3]);
+        // EqID: association_strength
+        return contact * energy_factor * size * size * size * volume;
+    }
+};
+
+template <typename Fixed, typename ParameterSet, typename Emit>
+void association_edges(const Fixed& temperature, const ParameterSet& parameters, const std::vector<Fixed>& sigma,
+    const std::vector<Fixed>& diameter, Emit emit, AssociationStrengthWorkspace<Fixed>* scratch = nullptr) {
     const std::size_t sites = parameters.site_component.size();
-    const auto zeta = packing_moments(molar_density, mole_fractions, parameters, diameter, prepared);
     // Declared laws, then thermal combining rules over their explicit self edges, give energy and
     // volume at this temperature; without them the stored values are read unchanged.
     AssociationStrengthWorkspace<Fixed> local;
@@ -61,28 +67,21 @@ std::vector<Scalar> association_delta(
             }
         for (const auto& [edge, reverse, self_1, self_2, correction] : parameters.association_thermal_rule) {
             const auto slot = static_cast<std::size_t>(edge), mirror = static_cast<std::size_t>(reverse);
-            const auto first = static_cast<std::size_t>(self_1), second = static_cast<std::size_t>(self_2);
-            law_energy[slot] = law_energy[mirror] = Fixed(0.5) * (law_energy[first] + law_energy[second]);
+            law_energy[slot] = law_energy[mirror] = Fixed(0.5) * (law_energy[self_1] + law_energy[self_2]);
             // EqID: association_volume_correction
-            Fixed volume = scalar_sqrt(law_volume[first] * law_volume[second]);
+            Fixed volume = scalar_sqrt(law_volume[self_1] * law_volume[self_2]);
             if (correction >= 0) volume *= Fixed(1.0) - laws[static_cast<std::size_t>(correction)];
             if constexpr (std::is_same_v<Fixed, double>)
                 if (!(volume >= 0.0)) throw core::FluidDomainError(law_domain_failure("association_volume", slot, sites, temperature));
             law_volume[slot] = law_volume[mirror] = volume;
         }
     }
-    delta.assign(sites * sites, Scalar(0.0));
     for (std::size_t a = 0; a < sites; ++a) {
         const auto i = static_cast<std::size_t>(parameters.site_component[a]);
         for (std::size_t b = 0; b < sites; ++b) {
             const std::size_t pair = a * sites + b;
-            if (parameters.association_active[pair] == 0) {
-                continue;
-            }
+            if (!parameters.association_active[pair]) continue;
             const auto j = static_cast<std::size_t>(parameters.site_component[b]);
-            // EqID: association_contact
-            const Scalar contact = Scalar(1.0) + hard_sphere_contact_departure(
-                diameter[i] * diameter[j] / (diameter[i] + diameter[j]), zeta[2], zeta[3]);
             // Wolbach--Sandler pairs (active == 2): the Gross2002 Eq. 3 size
             // factor times sigma_ij^3 is the geometric-mean diameter cubed.
             const Fixed size_ij = (parameters.association_active[pair] == 2
@@ -91,14 +90,24 @@ std::vector<Scalar> association_delta(
             // EqID: association_strength
             const Fixed energy = thermal ? law_energy[pair] : Fixed(parameters.association_energy_over_k[pair]);
             const Fixed volume = thermal ? law_volume[pair] : Fixed(parameters.association_volume[pair]);
-            delta[pair] = contact
-                * (scalar_exp(
-                       energy / temperature
-                   ) - Fixed(1.0))
-                * size_ij * size_ij * size_ij
-                * volume;
+            emit(AssociationEdge<Fixed>{pair, diameter[i] * diameter[j] / (diameter[i] + diameter[j]),
+                scalar_exp(energy / temperature) - Fixed(1.0), size_ij, volume});
         }
     }
+}
+
+template <typename Scalar, typename ParameterSet, typename Fixed>
+std::vector<Scalar> association_delta(
+    const Fixed& temperature, const Scalar& molar_density, const std::vector<Fixed>& mole_fractions,
+    const ParameterSet& parameters, const std::vector<Fixed>& sigma, const std::vector<Fixed>& diameter,
+    const std::array<Fixed, 4>* prepared = nullptr, std::vector<Scalar> delta = {},
+    AssociationStrengthWorkspace<Fixed>* scratch = nullptr
+) {
+    const auto zeta = packing_moments(molar_density, mole_fractions, parameters, diameter, prepared);
+    const auto sites = parameters.site_component.size();
+    delta.assign(sites * sites, Scalar(0.0));
+    association_edges(temperature, parameters, sigma, diameter,
+        [&](const auto& edge) { delta[edge.slot] = edge.strength(zeta); }, scratch);
     return delta;
 }
 
@@ -406,10 +415,9 @@ inline std::vector<double> solve_site_fractions(
     std::optional<double> last_pivot;
     std::optional<core::NumericalRank> conditioning;
     double residual_norm = std::numeric_limits<double>::infinity();
-    auto make_record = [&](double residual, std::size_t iterations,
-                           core::Stop stop, bool classify) {
+    auto make_record = [&](std::size_t iterations, core::Stop stop) {
         core::Convergence result;
-        result.residual = residual;
+        result.residual = residual_norm;
         if (conditioning) result.rank = std::make_shared<core::NumericalRank>(*conditioning);
         if (result.rank) if (auto& warning = result.rank->first_conditioning_warning) {
             warning->controls = {temperature, molar_density};
@@ -422,8 +430,8 @@ inline std::vector<double> solve_site_fractions(
         result.contraction = history.contraction();
         result.iterations = iterations;
         result.evaluations = evaluations;
-        result.stop = classify
-            ? core::classify(residual, *result.criterion, result.floor,
+        result.stop = stop == core::Stop::budget_exhausted
+            ? core::classify(residual_norm, *result.criterion, result.floor,
                              result.contraction, true, result.amplification)
             : stop;
         return result;
@@ -438,32 +446,36 @@ inline std::vector<double> solve_site_fractions(
     // unchanged -- only the path to it.
     auto& next = scratch.next;
     auto& bonded = scratch.products.first;
-    const auto residuals_at = [&](const std::vector<double>& point) -> const std::vector<double>& {
-        scratch.products = association_products(molar_density, mole_fractions, parameters, point, delta, std::move(scratch.products));
-        return scratch.products.second;
-    };
-    auto residual_infinity_norm = [&](const std::vector<double>& point) {
-        const auto& values = residuals_at(point);
+    auto& trial_bonded = scratch.products.second;
+    const auto residual_infinity_norm = [&](const auto& point, const auto& bonds) {
         ++evaluations;
         double norm = 0.0;
-        for (const double value : values) {
-            const double magnitude = std::abs(value);
+        for (std::size_t a = 0; a < sites; ++a) {
+            const double magnitude = std::abs(mass_action_residual(point[a], bonds[a] * number_density));
             if (!std::isfinite(magnitude)) return std::numeric_limits<double>::infinity();
             norm = std::max(norm, magnitude);
         }
         return norm;
     };
-    auto in_domain = [&](const std::vector<double>& point) {
-        for (const double value : point) {
-            if (!std::isfinite(value)
-                || value <= policy::SITE_FRACTION_FLOOR.value
-                || value > policy::SITE_FRACTION_CEILING.value) {
-                return false;
-            }
-        }
-        return true;
+    const auto evaluate_trial = [&] {
+        trial_bonded = bonded_densities(mole_fractions, parameters, next, delta, std::move(trial_bonded));
+        return residual_infinity_norm(next, trial_bonded);
     };
-
+    const auto in_domain = [](const auto& point) {
+        return std::all_of(point.begin(), point.end(), [](double value) {
+            return value > policy::SITE_FRACTION_FLOOR.value && value <= policy::SITE_FRACTION_CEILING.value;
+        });
+    };
+    const auto publish = [&](std::size_t iterations, bool finish) {
+        const auto convergence = make_record(iterations, core::Stop::converged);
+        if (record) {
+            *record = convergence;
+            if (last_pivot) scope.probe("association_pivot_ratio", *last_pivot);
+        }
+        if (finish || record) scope.finish(convergence);
+        scope.probe("site_fractions", next);
+        fractions.swap(next);
+    };
     if (plan && plan->strategy != AssociationPlan::General) {
         const auto coupling = [&](std::size_t i, std::size_t j) {
             return number_density * mole_fractions[parameters.site_component[j]]
@@ -471,13 +483,9 @@ inline std::vector<double> solve_site_fractions(
         };
         const auto action = association_candidate(*plan, coupling, next, sites, max_iterations);
         if (action.strategy != AssociationPlan::General
-            && in_domain(next) && (residual_norm = residual_infinity_norm(next)) <= tolerance) {
-            const auto convergence = make_record(residual_norm, action.iterations, core::Stop::converged, false);
-            if (record) *record = convergence;
-            scope.finish(convergence);
-            scope.probe("site_fractions", next);
+            && in_domain(next) && (residual_norm = evaluate_trial()) <= tolerance) {
             if (accepted) *accepted = action;
-            fractions.swap(next);
+            publish(action.iterations, true);
             return fractions;
         }
     }
@@ -488,10 +496,11 @@ inline std::vector<double> solve_site_fractions(
         next.clear();
         last_pivot.reset();
         double damping = 0.0;
-        std::optional<std::string> method;
+        const char* method = "";
         const bool detailed = scope.diagnostics_on();
+        std::optional<double> trial_norm;
         {
-            bonded = bonded_densities(mole_fractions, parameters, fractions, delta, std::move(bonded));
+            if (iteration == 0) bonded = bonded_densities(mole_fractions, parameters, fractions, delta, std::move(bonded));
             // Chapman1990 mass action: exact equivalent-partner pair, otherwise row quadratic.
             if (iteration == 0 && ((pair_start && start == nullptr) || number_density * *std::max_element(bonded.begin(), bonded.end())
                 > 1.0 / policy::ASSOCIATION_JACOBIAN_CONDITION.value)) {
@@ -513,7 +522,7 @@ inline std::vector<double> solve_site_fractions(
                     next[a] = c >= 0.0 ? 2.0 / (c + d) : (d - c) / (2.0 * r);
                 }
                 if (!in_domain(next)) next.clear();
-                else if (detailed) scope.observe([&] { method.emplace("analytic association start"); });
+                else method = "analytic association start";
             }
             double pivot_ratio = 0.0;
             bool solved = false;
@@ -521,7 +530,7 @@ inline std::vector<double> solve_site_fractions(
                 auto& rhs = scratch.negative_residual;
                 rhs.resize(sites);
                 for (std::size_t a = 0; a < sites; ++a)
-                    rhs[a] = 1.0 - fractions[a] * (1.0 + number_density * bonded[a]);
+                    rhs[a] = -mass_action_residual(fractions[a], bonded[a] * number_density);
                 scratch.jacobian = mass_action_jacobian(mole_fractions, parameters, fractions,
                     number_density, delta, bonded, std::move(scratch.jacobian));
                 // D^-1 J D (D = diag(X)) has row dominance margin >= 1. Every full pivot is
@@ -545,8 +554,7 @@ inline std::vector<double> solve_site_fractions(
                 }
             }
             // singular or ill-conditioned: fall through to substitution
-            if (next.empty() && !solved && detailed)
-                scope.observe([&] { method.emplace("association Jacobian is ill-conditioned"); });
+            if (next.empty() && !solved) method = "association Jacobian is ill-conditioned";
             if (solved) {
                 const auto& step = scratch.step;
                 // Damped Newton: cap the step inside (0, 1], then halve until the residual decreases.
@@ -557,78 +565,51 @@ inline std::vector<double> solve_site_fractions(
                     else if (step[a] > 0.0 && fractions[a] + step[a] > 1.0)
                         alpha = std::min(alpha, (1.0 - fractions[a]) / step[a]);
                 }
-                const double current = iteration == 0 ? residual_infinity_norm(fractions) : residual_norm;
+                const double current = iteration == 0 ? residual_infinity_norm(fractions, bonded) : residual_norm;
                 for (; next.empty() && alpha > std::numeric_limits<double>::epsilon(); alpha *= 0.5) {
                     next.resize(sites);
                     for (std::size_t a = 0; a < sites; ++a) next[a] = fractions[a] + alpha * step[a];
-                    if (in_domain(next) && residual_infinity_norm(next) < current) {
+                    if (in_domain(next) && trial_norm.emplace(evaluate_trial()) < current) {
                         last_pivot = pivot_ratio;
                         if (detailed) damping = alpha;
-                    } else next.clear();
+                    } else {
+                        next.clear();
+                        trial_norm.reset();
+                    }
                 }
-                if (detailed && next.empty()) scope.observe([&] { method.emplace("Newton line search exhausted"); });
+                if (next.empty()) method = "Newton line search exhausted";
             }
         }
         if (next.empty()) {
-            next = bonded_densities(mole_fractions, parameters, fractions, delta, std::move(next));
+            next.resize(sites);
             for (std::size_t a = 0; a < sites; ++a)
-                next[a] = 0.5 * (fractions[a] + 1.0 / (1.0 + number_density * next[a]));
+                next[a] = 0.5 * (fractions[a] + 1.0 / (1.0 + number_density * bonded[a]));
         }
-        const auto& residuals = residuals_at(next);
         const bool valid = in_domain(next);
-        bool finite_residual = true;
-        residual_norm = valid ? 0.0 : std::numeric_limits<double>::infinity();
-        for (std::size_t site = 0; valid && site < sites; ++site) {
-            const double magnitude = std::abs(residuals[site]);
-            if (!std::isfinite(magnitude)) {
-                finite_residual = false;
-                residual_norm = std::numeric_limits<double>::infinity();
-                break;
-            }
-            residual_norm = std::max(residual_norm, magnitude);
-        }
-        ++evaluations;
+        residual_norm = trial_norm ? *trial_norm : evaluate_trial();
+        if (!valid) residual_norm = std::numeric_limits<double>::infinity();
         if (detailed) scope.probe("association_iteration",
             {residual_norm, damping, last_pivot.value_or(std::numeric_limits<double>::quiet_NaN()),
              last_pivot ? 1.0 : 0.0}, static_cast<std::uint32_t>(ordinal),
-            last_pivot ? "Newton" : method ? method->c_str() : "");
+            last_pivot ? "Newton" : method);
         if (std::isfinite(residual_norm)) {
             history.push(residual_norm);
             if (!detailed) scope.probe("association_residual_norm", residual_norm,
                         static_cast<std::uint32_t>(ordinal));
         }
-        if (!valid) {
-            const auto failure = make_record(
-                residual_norm, ordinal + 1, core::Stop::left_domain, false
-            );
+        if (!std::isfinite(residual_norm)) {
+            const auto failure = make_record(ordinal + 1, valid ? core::Stop::nonfinite : core::Stop::left_domain);
             scope.finish(failure);
             throw core::ConvergenceFailure(failure, first);
         }
-        if (!finite_residual) {
-            const auto failure = make_record(
-                residual_norm, ordinal + 1, core::Stop::nonfinite, false
-            );
-            scope.finish(failure);
-            throw core::ConvergenceFailure(failure, first);
-        }
-        fractions.swap(next);
         if (residual_norm <= tolerance) {
-            const auto convergence = make_record(
-                residual_norm, ordinal + 1, core::Stop::converged, false
-            );
-            if (record != nullptr) {
-                *record = convergence;
-                if (record->amplification.has_value()) {
-                    scope.probe("association_pivot_ratio", *record->amplification);
-                }
-                scope.finish(*record);
-            }
-            if (detailed && record == nullptr) scope.finish(convergence);
-            scope.probe("site_fractions", fractions);
+            publish(ordinal + 1, detailed);
             return fractions;
         }
+        fractions.swap(next);
+        bonded.swap(trial_bonded);
         if (++iteration < max_iterations) continue;
-        const auto failure = make_record(residual_norm, ordinal + 1, core::Stop::budget_exhausted, true);
+        const auto failure = make_record(ordinal + 1, core::Stop::budget_exhausted);
         if (full_pivot || failure.stop != core::Stop::converged_to_floor) {
             scope.finish(failure);
             throw core::ConvergenceFailure(failure, first);

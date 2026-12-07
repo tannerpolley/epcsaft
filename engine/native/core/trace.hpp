@@ -125,19 +125,13 @@ void retain_first(std::optional<Convergence>& first, Factory&& build) {
 }
 inline void retain_failure(std::optional<Convergence>& first, const std::exception& error, const char* operation) {
     if (first) return;
-    Convergence record;
-    record.residual = std::numeric_limits<double>::quiet_NaN();
-    if (const auto* c = dynamic_cast<const ConvergenceFailure*>(&error)) record = c->first_numerical_failure.value_or(c->record);
-    else if (const auto* d = dynamic_cast<const DeclarationError*>(&error); d && d->record) record = *d->record;
-    if (record.cause.empty()) record.cause = std::string(operation) + ": " + error.what();
-    first = std::move(record);
+    if (const auto* c = dynamic_cast<const ConvergenceFailure*>(&error)) first = c->first_numerical_failure.value_or(c->record);
+    else if (const auto* d = dynamic_cast<const DeclarationError*>(&error); d && d->record) first = *d->record;
+    else first = refusal({});
+    if (first->cause.empty()) first->cause = std::string(operation) + ": " + error.what();
 }
 inline void retain_failure(std::optional<Convergence>& first, std::string_view cause, const char* operation) {
-    if (first) return;
-    Convergence record;
-    record.residual = std::numeric_limits<double>::quiet_NaN();
-    record.cause = std::string(operation) + ": " + std::string(cause);
-    first = std::move(record);
+    if (!first) first = refusal(std::string(operation) + ": " + std::string(cause));
 }
 inline void retain_rank(NumericalRank& target, const NumericalRank& rank,
     const std::vector<double>& point = {}, std::optional<std::size_t> stage = std::nullopt) {
@@ -242,12 +236,11 @@ class Scope final {
 public:
     explicit Scope(const char* name) : trace_(current_trace()) {
         if (trace_ == nullptr) return;
-        const auto now = std::chrono::steady_clock::now();
+        start_ = std::chrono::steady_clock::now();
         parent_ = trace_->current;
         trace_->spans.push_back({name, parent_, std::nullopt, 0.0});
         index_ = static_cast<std::uint32_t>(trace_->spans.size() - 1);
         trace_->current = index_;
-        start_ = now;
     }
 
     ~Scope() {
@@ -281,19 +274,15 @@ public:
     }
     void probe(const char* name, std::initializer_list<double> values,
                std::uint32_t iteration = 0, const char* reason = "") {
-        observe([&] { trace_->events.push_back({name, *index_, iteration, values, reason}); });
+        record_values(name, values.begin(), values.size(), iteration, reason);
     }
 
-    void probe(const char* name, const double* values, std::size_t count,
-               std::uint32_t iteration = 0) {
-        observe([&] { trace_->events.push_back({
-            name, *index_, iteration, std::vector<double>(values, values + count), {}
-        }); });
+    void probe(const char* name, const double* values, std::size_t count, std::uint32_t iteration = 0) {
+        record_values(name, values, count, iteration, "");
     }
 
-    void probe(const char* name, const std::vector<double>& values,
-               std::uint32_t iteration = 0) {
-        observe([&] { trace_->events.push_back({name, *index_, iteration, values, {}}); });
+    void probe(const char* name, const std::vector<double>& values, std::uint32_t iteration = 0) {
+        record_values(name, values.data(), values.size(), iteration, "");
     }
 
     void finish(const Convergence& record) {
@@ -301,6 +290,12 @@ public:
     }
 
 private:
+    void record_values(const char* name, const double* values, std::size_t count, std::uint32_t iteration, const char* reason) {
+        if (!trace_) return;
+        Event event{name, *index_, iteration, {}, reason};
+        if (count) event.values.assign(values, values + count);
+        trace_->events.push_back(std::move(event));
+    }
     Trace* trace_;
     std::optional<std::uint32_t> index_;
     std::optional<std::uint32_t> parent_;

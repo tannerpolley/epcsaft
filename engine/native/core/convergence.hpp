@@ -124,9 +124,7 @@ public:
         if (values_.size() <= window) return std::nullopt;
         const double first = values_.front();
         const double last = values_.back();
-        if (!(first > 0.0) || !std::isfinite(first) || !std::isfinite(last)) {
-            return std::nullopt;
-        }
+        if (!(first > 0.0)) return std::nullopt;
         return std::pow(last / first, 1.0 / static_cast<double>(window));
     }
 
@@ -161,15 +159,13 @@ inline std::string describe(const Convergence& record) {
         ? "absent" : record.criterion->name;
     const double criterion_value = record.criterion == nullptr
         ? 0.0 : record.criterion->value;
-    const std::string contraction = optional_number(record.contraction);
-    const std::string floor = optional_number(record.floor);
-    const std::string amplification = optional_number(record.amplification);
     std::string result(512, '\0');
     const int size = std::snprintf(
         result.data(), result.size(),
         "%s: residual %.17g against %s %.17g after %zu iterations, contraction %s, floor %s, amplification %s",
         stop_name(record.stop), record.residual, criterion_name, criterion_value,
-        record.iterations, contraction.c_str(), floor.c_str(), amplification.c_str()
+        record.iterations, optional_number(record.contraction).c_str(), optional_number(record.floor).c_str(),
+        optional_number(record.amplification).c_str()
     );
     if (size < 0) return {};
     result.resize(static_cast<std::size_t>(size));

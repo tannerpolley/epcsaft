@@ -31,21 +31,11 @@ inline bool dielectric_solvent_component(
 ) {
     if (solvent_weighted_permittivity(parameters.permittivity_form))
         return parameters.permittivity_solvent[component] != 0;
-    if (parameters.charge_number[component] != 0) {
-        return false;
-    }
-    if (density_temperature_permittivity(parameters.permittivity_form)
-        || parameters.permittivity_form.is(PermittivityForm::DipolarPerturbation)) {
-        return true;
-    }
-    if (parameters.relative_permittivity[component] > 0.0) {
-        return true;
-    }
-    return std::find(
-        parameters.permittivity_term_component.begin(),
-        parameters.permittivity_term_component.end(),
-        static_cast<int>(component)
-    ) != parameters.permittivity_term_component.end();
+    const auto& terms = parameters.permittivity_term_component;
+    return parameters.charge_number[component] == 0 && (density_temperature_permittivity(parameters.permittivity_form)
+        || parameters.permittivity_form.is(PermittivityForm::DipolarPerturbation)
+        || parameters.relative_permittivity[component] > 0.0
+        || std::find(terms.begin(), terms.end(), static_cast<int>(component)) != terms.end());
 }
 
 template <typename Scalar, class ParameterSet>
@@ -63,20 +53,11 @@ std::vector<Scalar> component_relative_permittivities(
         const std::size_t component = static_cast<std::size_t>(
             parameters.permittivity_term_component[term]
         );
-        if (parameters.permittivity_term_power[term] == -1) {
-            // EqID: component_permittivity_reciprocal_temperature
-            values[component] += Scalar(parameters.permittivity_term_coefficient[term]) / temperature;
-            continue;
-        }
-        const Scalar delta = temperature
-            - Scalar(parameters.permittivity_reference_temperature_k[component]);
-        Scalar temperature_power = Scalar(1.0);
-        for (int exponent = 0;
-             exponent < parameters.permittivity_term_power[term]; ++exponent) {
-            temperature_power *= delta;
-        }
-        values[component] += Scalar(parameters.permittivity_term_coefficient[term])
-            * temperature_power;
+        const int power = parameters.permittivity_term_power[term];
+        const Scalar coefficient(parameters.permittivity_term_coefficient[term]);
+        // EqID: component_permittivity_reciprocal_temperature
+        values[component] += power == -1 ? coefficient / temperature
+            : coefficient * centered_temperature_power(temperature, parameters.permittivity_reference_temperature_k[component], power);
     }
     return values;
 }
@@ -131,55 +112,6 @@ Scalar bulk_relative_permittivity(
                     * (parameters.dielectric_temperature_k[i] / temperature - Fixed(1.0));
         return Scalar(1.0) + molar_density * coefficient;
     }
-    const auto relative_permittivity = component_relative_permittivities(temperature, parameters);
-    // EqID: solvent_mole_weighted_bulk_permittivity
-    if (solvent_weighted_permittivity(form)) {
-        // EqID: solvent_volume_weighted_bulk_permittivity
-        const bool volume_weighted = form.is(PermittivityForm::SolventVolumeWeighting);
-        Fixed numerator = Fixed(0.0), denominator = Fixed(0.0);
-        for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
-            if (!parameters.permittivity_solvent[i]) continue;
-            const Fixed weight = volume_weighted
-                ? mole_fractions[i] * parameters.solvent_molar_volume_m3_per_mol[i] : mole_fractions[i];
-            numerator += weight * relative_permittivity[i];
-            denominator += weight;
-        }
-        if (uses_solvent_ratio(parameters)) {
-            if (!(permittivity_primal(scalar_lead(denominator)) > 0.0))
-                throw core::FluidDomainError("permittivity has no solvent denominator");
-            return numerator / denominator;
-        }
-        return numerator;
-    }
-    // EqID: full_species_mole_weighted_bulk_permittivity
-    if (form.is(PermittivityForm::FullSpeciesMoleWeighting)) {
-        Fixed mixture = Fixed(0.0);
-        for (std::size_t i = 0; i < mole_fractions.size(); ++i)
-            mixture += mole_fractions[i] * relative_permittivity[i];
-        return mixture;
-    }
-    Fixed solvent_mass = Fixed(0.0);
-    Fixed dielectric_mass = Fixed(0.0);
-    Fixed solvent_fraction = Fixed(0.0);
-    Fixed ion_dielectric = Fixed(0.0);
-    Fixed dielectric_volume = Fixed(0.0);
-    Fixed dielectric_temperature = Fixed(0.0);
-    for (std::size_t component = 0; component < mole_fractions.size(); ++component) {
-        const Fixed& fraction = mole_fractions[component];
-        if (dielectric_solvent_component(component, parameters)) {
-            solvent_fraction += fraction;
-            const Fixed mass = fraction * parameters.molar_mass_kg_per_mol[component];
-            solvent_mass += mass;
-            dielectric_mass += mass * relative_permittivity[component];
-            dielectric_volume += fraction
-                * parameters.dielectric_volume_m3_per_mol[component];
-            dielectric_temperature += fraction
-                * parameters.dielectric_temperature_k[component];
-        } else if (parameters.charge_number[component] != 0) {
-            ion_dielectric += fraction * relative_permittivity[component];
-        }
-    }
-
     if (parameters.permittivity_form.is(PermittivityForm::DipolarPerturbation)) {
         const Scalar number_density_angstrom3 = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
         Scalar effective_dipolar_density = Scalar(0.0);
@@ -211,6 +143,53 @@ Scalar bulk_relative_permittivity(
                     * y_effective * y_effective
             );
     }
+    const auto relative_permittivity = component_relative_permittivities(temperature, parameters);
+    // EqID: solvent_mole_weighted_bulk_permittivity
+    // EqID: full_species_mole_weighted_bulk_permittivity
+    const bool full = form.is(PermittivityForm::FullSpeciesMoleWeighting);
+    if (solvent_weighted_permittivity(form) || full) {
+        // EqID: solvent_volume_weighted_bulk_permittivity
+        const bool volume_weighted = form.is(PermittivityForm::SolventVolumeWeighting);
+        Fixed numerator = Fixed(0.0), denominator = Fixed(0.0);
+        for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
+            if (!full && !parameters.permittivity_solvent[i]) continue;
+            const Fixed weight = volume_weighted
+                ? mole_fractions[i] * parameters.solvent_molar_volume_m3_per_mol[i] : mole_fractions[i];
+            numerator += weight * relative_permittivity[i];
+            if (!full) denominator += weight;
+        }
+        if (uses_solvent_ratio(parameters)) {
+            if (!(permittivity_primal(scalar_lead(denominator)) > 0.0))
+                throw core::FluidDomainError("permittivity has no solvent denominator");
+            return numerator / denominator;
+        }
+        return numerator;
+    }
+    Fixed solvent_mass = Fixed(0.0);
+    Fixed dielectric_mass = Fixed(0.0);
+    Fixed solvent_fraction = Fixed(0.0);
+    Fixed ion_dielectric = Fixed(0.0);
+    Fixed dielectric_volume = Fixed(0.0);
+    Fixed dielectric_temperature = Fixed(0.0);
+    std::size_t solvent = 0, solvent_count = 0;
+    for (std::size_t component = 0; component < mole_fractions.size(); ++component) {
+        const Fixed& fraction = mole_fractions[component];
+        if (dielectric_solvent_component(component, parameters)) {
+            solvent = component;
+            ++solvent_count;
+            solvent_fraction += fraction;
+            const Fixed mass = fraction * parameters.molar_mass_kg_per_mol[component];
+            solvent_mass += mass;
+            dielectric_mass += mass * relative_permittivity[component];
+            dielectric_volume += fraction
+                * parameters.dielectric_volume_m3_per_mol[component];
+            dielectric_temperature += fraction
+                * parameters.dielectric_temperature_k[component];
+        } else if (parameters.charge_number[component] != 0) {
+            ion_dielectric += fraction * relative_permittivity[component];
+        }
+    }
+
     if (density_temperature_permittivity(parameters.permittivity_form)) {
         const bool suppressed = density_temperature_ion_suppression(parameters.permittivity_form);
         if (suppressed) require_positive_permittivity_operand(solvent_fraction, "invalid permittivity solvent fraction");
@@ -237,17 +216,8 @@ Scalar bulk_relative_permittivity(
         if (std::none_of(parameters.charge_number.begin(), parameters.charge_number.end(),
                          [](int charge) { return charge == 0; }))
             return ion_dielectric;
-        if (solvent_mass == Fixed(0.0)) {
-            std::size_t solvent = 0, solvent_count = 0;
-            for (std::size_t component = 0; component < mole_fractions.size(); ++component) {
-                if (dielectric_solvent_component(component, parameters)) {
-                    solvent = component;
-                    ++solvent_count;
-                }
-            }
-            if (solvent_count == 1)
-                return mole_fractions[solvent] * relative_permittivity[solvent] + ion_dielectric;
-        }
+        if (solvent_count == 1 && solvent_mass == Fixed(0.0))
+            return mole_fractions[solvent] * relative_permittivity[solvent] + ion_dielectric;
         // EqID: salt_free_solvent_permittivity
         return dielectric_mass / solvent_mass * solvent_fraction + ion_dielectric;
     }
@@ -288,78 +258,36 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     const ParameterSet& parameters,
     const std::vector<Fixed>* segment_sizes = nullptr
 ) {
-    bool has_ion = false;
-    for (int charge : parameters.charge_number) {
-        has_ion = has_ion || charge != 0;
-    }
-    if (!has_ion) {
-        return {Scalar(0.0), Scalar(0.0)};
-    }
-    double reference_charge_square_sum = 0.0;
-    double reference_solvent_mass = 0.0;
-    for (std::size_t component = 0;
-         component < reference_mole_fractions.size(); ++component) {
-        const int charge = parameters.charge_number[component];
-        if (dielectric_solvent_component(component, parameters)) {
-            reference_solvent_mass += reference_mole_fractions[component]
-                * parameters.molar_mass_kg_per_mol[component];
-        } else if (charge != 0) {
-            reference_charge_square_sum += reference_mole_fractions[component]
-                * charge * charge;
+    if (std::none_of(parameters.charge_number.begin(), parameters.charge_number.end(), [](int z) { return z != 0; }))
+        return {};
+    // EqID: ionic_strength_charge_sum
+    const auto composition_sums = [&](const auto& fractions) {
+        using Value = typename std::decay_t<decltype(fractions)>::value_type;
+        Value mass{}, charge_square{};
+        for (std::size_t i = 0; i < fractions.size(); ++i) {
+            const int z = parameters.charge_number[i];
+            if (dielectric_solvent_component(i, parameters)) mass += fractions[i] * parameters.molar_mass_kg_per_mol[i];
+            else if (z != 0) charge_square += fractions[i] * z * z;
         }
+        return std::pair{mass, charge_square};
+    };
+    const auto [reference_mass, reference_charge] = composition_sums(reference_mole_fractions);
+    if (reference_charge == 0.0 && reference_mass == 0.0) return {};
+    const Scalar bulk_permittivity = bulk_relative_permittivity(temperature, molar_density, mole_fractions, parameters);
+    Fixed charge_square_sum{};
+    if (reference_charge != 0.0) {
+        const auto [mass, charge] = composition_sums(mole_fractions);
+        charge_square_sum = charge;
+        if constexpr (std::is_same_v<Scalar, double>)
+            if (!ion_only_permittivity(parameters.permittivity_form) && (!(mass > 0.0) || !std::isfinite(mass)))
+                throw core::FluidDomainError("electrolyte state has no solvent mass");
     }
-    if (reference_charge_square_sum == 0.0) {
-        if (reference_solvent_mass == 0.0) {
-            return {Scalar(0.0), Scalar(0.0)};
-        }
-        const Scalar neutral_permittivity = bulk_relative_permittivity(
-            temperature,
-            molar_density,
-            mole_fractions,
-            parameters
-        );
-        if constexpr (std::is_same_v<Scalar, double>) {
-            if (!(neutral_permittivity > 0.0)
-                || !std::isfinite(neutral_permittivity)) {
-                throw core::FluidDomainError(
-                    "bulk relative permittivity is nonpositive"
-                );
-            }
-        }
-        return {neutral_permittivity, Scalar(0.0)};
-    }
-
-    Fixed solvent_mass = Fixed(0.0);
-    Fixed charge_square_sum = Fixed(0.0);
-    for (std::size_t component = 0; component < mole_fractions.size(); ++component) {
-        const int charge = parameters.charge_number[component];
-        if (dielectric_solvent_component(component, parameters)) {
-            const Fixed mass = mole_fractions[component]
-                * parameters.molar_mass_kg_per_mol[component];
-            solvent_mass += mass;
-        } else {
-            // EqID: ionic_strength_charge_sum
-            charge_square_sum += mole_fractions[component] * charge * charge;
-        }
-    }
-    const Scalar bulk_permittivity = bulk_relative_permittivity(
-        temperature,
-        molar_density,
-        mole_fractions,
-        parameters
-    );
     if constexpr (std::is_same_v<Scalar, double>) {
-        if (!ion_only_permittivity(parameters.permittivity_form) &&
-            (!(solvent_mass > 0.0) || !std::isfinite(solvent_mass))) {
-            throw core::FluidDomainError("electrolyte state has no solvent mass");
-        }
-        if (!(bulk_permittivity > 0.0) || !std::isfinite(bulk_permittivity)) {
+        if (!(bulk_permittivity > 0.0) || !std::isfinite(bulk_permittivity))
             throw core::FluidDomainError("bulk relative permittivity is nonpositive");
-        }
-        if (charge_square_sum == 0.0) {
-            return {bulk_permittivity, Scalar(0.0)};
-        }
+        if (charge_square_sum == 0.0) return {bulk_permittivity, Scalar(0.0)};
     }
+    if (reference_charge == 0.0) return {bulk_permittivity, Scalar(0.0)};
 
     if (msa_screening(parameters.electrolyte_form)) {
         const Scalar number_density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;

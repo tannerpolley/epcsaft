@@ -544,10 +544,8 @@ struct SolverOptions final {
             validate(i, v);
             if (v == SOLVER_POLICIES[i]->value) result.owners[i].reset();
             else if (!result.owners[i] || result.owners[i]->value != v) {
-                auto criterion = *SOLVER_POLICIES[i];
-                criterion.value = v; criterion.source = "caller-supplied stopping tolerance";
-                criterion.upstream = nullptr; criterion.factor = 1.0;
-                result.owners[i] = std::make_shared<const Tolerance>(criterion);
+                result.owners[i] = std::make_shared<const Tolerance>(Tolerance{
+                    SOLVER_POLICIES[i]->name, v, SOLVER_POLICIES[i]->category, "caller-supplied stopping tolerance"});
             }
         }
         return result;
