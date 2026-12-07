@@ -1,6 +1,3 @@
-#include "properties/helmholtz_model.hpp"
-#include "surface/parameter_builder.hpp"
-#include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium_record.hpp"
 
 #include <charconv>
@@ -17,6 +14,7 @@
 #include <sstream>
 #include <mutex>
 #include <numeric>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -35,27 +33,63 @@ using epcsaft::equilibrium::model_at;
 thread_local std::string callback_error;
 
 constexpr double invalid_value = std::numeric_limits<double>::quiet_NaN();
+namespace eq = epcsaft::equilibrium;
 
-// ASL reads no partial with respect to a real argument it marks in `dig` (a constant of the problem); those stay untouched.
-bool live(const arglist* arguments, int i) { return arguments->dig == nullptr || arguments->dig[i] == 0; }
+enum class EquilibriumOrder { Value, First, Exact };
 
-template<class State>
-void remember_state(std::list<State>& states, State state, std::size_t capacity) {
+constexpr std::size_t packed_index(std::size_t i, std::size_t j) { return j * (j + 1) / 2 + i; }
+
+template <class Live, class F>
+void visit_partials(int n, bool gradient, bool hessian, Live live, F visit) {
+    if (gradient)
+        for (int i = 0; i < n; ++i)
+            if (live(i)) visit(1, i, i, i);
+    if (hessian)
+        for (int j = 0; j < n; ++j)
+            if (live(j))
+                for (int i = 0; i <= j; ++i)
+                    if (live(i)) visit(2, i, j, packed_index(i, j));
+}
+
+struct Derivatives {
+    arglist* args;
+    bool live(int i) const { return !args->dig || !args->dig[i]; }
+
+    int order(EquilibriumOrder maximum) const {
+        if (maximum == EquilibriumOrder::Exact && args->hes) return 2;
+        return maximum != EquilibriumOrder::Value && args->derivs ? 1 : 0;
+    }
+
+    // ASL never reads entries incident to a constant argument.
+    template <class F> void write(int order, F evaluate) const {
+        if (!args) return;
+        visit_partials(args->nr, order && args->derivs, order == 2 && args->hes, [&](int i) { return live(i); },
+            [&](int degree, int i, int j, std::size_t entry) {
+                (degree == 1 ? args->derivs : args->hes)[entry] = evaluate(degree, i, j, entry);
+            });
+    }
+
+    void invalidate() const { write(2, [](int, int, int, std::size_t) { return invalid_value; }); }
+};
+
+template <class State> void remember_state(std::list<State>& states, State state, std::size_t capacity) {
     states.push_front(std::move(state));
     if (states.size() > capacity) states.pop_back();
 }
 
-void invalidate(arglist* arguments) {
-    if (arguments == nullptr) return;
-    for (int j = 0, packed = 0; j < arguments->nr; ++j) {
-        if (arguments->derivs != nullptr && live(arguments, j)) arguments->derivs[j] = invalid_value;
-        for (int i = 0; i <= j; ++i, ++packed)
-            if (arguments->hes != nullptr && live(arguments, i) && live(arguments, j)) arguments->hes[packed] = invalid_value;
-    }
-}
-
 [[noreturn]] void reject(const std::string& message) {
     throw std::invalid_argument(message);
+}
+
+std::string_view record_text(const char* raw) {
+    const auto length = strnlen(raw, eq::asl_record_byte_limit + 1);
+    if (length > eq::asl_record_byte_limit) reject("equilibrium record exceeds 4 MiB");
+    return {raw, length};
+}
+
+bool parse_size(std::string_view text, std::size_t& value) {
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
 }
 
 const char* string_argument(arglist* arguments, int position) {
@@ -80,10 +114,8 @@ int argument_count(arglist* arguments, int strings, const char* message) {
 }
 
 std::size_t selector(arglist* arguments, int position, std::size_t maximum) {
-    const std::string s(string_argument(arguments, position));
     std::size_t v = 0;
-    const auto parsed = std::from_chars(s.data(), s.data() + s.size(), v);
-    if (s.empty() || parsed.ec != std::errc{} || parsed.ptr != s.data() + s.size() || v >= maximum)
+    if (!parse_size(string_argument(arguments, position), v) || v >= maximum)
         reject("invalid observable selector");
     return v;
 }
@@ -91,16 +123,16 @@ std::size_t selector(arglist* arguments, int position, std::size_t maximum) {
 // One context per distinct record content, prepared once and retained for the process lifetime.
 template <class Context> struct Prepared final {
     std::mutex mutex;
-    std::vector<std::unique_ptr<Context>> contexts;
+    std::map<std::string, std::unique_ptr<Context>, std::less<>> contexts;
     template <class Prepare> Context& find(std::string_view record, const char* kind, Prepare prepare) {
-        for (const auto& item : contexts) if (item->record == record) return *item;
-        auto& result = *contexts.emplace_back(prepare());
+        if (const auto found = contexts.find(record); found != contexts.end()) return *found->second;
+        auto context = prepare();
+        auto& result = *contexts.emplace(std::string(record), std::move(context)).first->second;
         std::fprintf(stderr, "epcsaft_%s prepared record %zu\n", kind, contexts.size());
         return result;
     }
 };
 
-namespace eq = epcsaft::equilibrium;
 using epcsaft::core::bitwise_equal;
 using ActionStatus = eq::SolvedStateActionStatus;
 
@@ -114,8 +146,8 @@ public:
 // Record admission reconstructs native inputs; the Surface builder owns parameter rules.
 class RecordReader final {
 public:
-    explicit RecordReader(const char* raw) : text_(raw, strnlen(raw, max_record + 1)) {
-        if (text_.size() > max_record) reject("equilibrium record exceeds 4 MiB");
+    explicit RecordReader(std::string_view text) : text_(text) {
+        if (text.size() > eq::asl_record_byte_limit) reject("equilibrium record exceeds 4 MiB");
     }
     // Bound atom allocation while reading untrusted serialized records.
     std::string next() {
@@ -123,10 +155,8 @@ public:
         if (colon == std::string_view::npos) reject("missing netstring length");
         std::size_t length = 0;
         const auto size = text_.substr(position_, colon - position_);
-        const auto parsed = std::from_chars(size.data(), size.data() + size.size(), length);
-        if (size.empty() || (size.size() > 1 && size.front() == '0')
-            || parsed.ec != std::errc{} || parsed.ptr != size.data() + size.size()
-            || length > 4096 || length >= text_.size() - colon - 1
+        if (!parse_size(size, length) || (size.size() > 1 && size.front() == '0')
+            || length > eq::asl_record_atom_limit || length >= text_.size() - colon - 1
             || text_[colon + 1 + length] != ',') reject("malformed netstring");
         position_ = colon + length + 2;
         return std::string(text_.substr(colon + 1, length));
@@ -149,8 +179,7 @@ public:
     template<class T> void whole(T& value, std::size_t maximum = 64) {
         const auto text = next();
         std::size_t result = 0;
-        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
-        if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || result > maximum)
+        if (!parse_size(text, result) || result > maximum)
             reject("invalid record integer");
         value = static_cast<T>(result);
     }
@@ -165,14 +194,11 @@ public:
         if (position_ != text_.size()) reject("trailing equilibrium record data");
     }
 private:
-    // Bound record scanning and memory consumption at the ASL boundary.
-    static constexpr std::size_t max_record = 4 * 1024 * 1024;
     std::string_view text_;
     std::size_t position_ = 0;
 };
 
 struct EquilibriumContext final {
-    std::string record;
     std::shared_ptr<const HelmholtzModel> model;
     eq::EquilibriumProblem anchor;
     eq::ContinuationOptions options;
@@ -188,8 +214,8 @@ struct EquilibriumContext final {
         bool action_refused = false;  // Disqualify the seed until eviction, even if another read succeeds.
         struct Rows final {
             std::vector<double> values;
-            std::vector<std::vector<double>> gradients, hessians;
-            std::vector<char> filled;  // values, gradient columns, then packed Hessian pairs
+            // Each column groups the actions for one direction or packed pair.
+            std::vector<double> gradients, hessians;
         } rows[2];  // 0: phase-component and solid amounts; 1: system enthalpy
     };
     std::list<State> states;
@@ -235,20 +261,17 @@ std::optional<EquilibriumFailure> central_failure(const EquilibriumContext& cont
     return std::nullopt;
 }
 
-std::unique_ptr<EquilibriumContext> prepare_equilibrium(const char* raw, const std::string& observable) {
-    RecordReader reader(raw);
-    epcsaft::ParameterDocument document;
-    std::vector<epcsaft::ActiveParameter> active;
-    std::optional<epcsaft::ThermochemistryRecord> thermochemistry;
+std::unique_ptr<EquilibriumContext> prepare_equilibrium(std::string_view record, const std::string& observable) {
+    RecordReader reader(record);
+    eq::AslModelRecord model;
     auto context = std::make_unique<EquilibriumContext>();
     auto& problem = context->anchor;
-    eq::equilibrium_record(reader, document, active, thermochemistry, problem, context->options, context->map);
+    eq::visit(reader, model, problem, context->options, context->map);
     reader.finish();
-    context->model = std::make_shared<HelmholtzModel>(epcsaft::build_parameters(document), active, thermochemistry, problem.solver_options);
+    context->model = model.make_model(problem.solver_options);
     context->map.validate(problem, context->model->parameters());
     context->anchor_result = eq::solve_equilibrium(*context->model, problem);
     if (auto failure = central_failure(*context, context->anchor_result, observable)) throw *failure;
-    context->record = raw;
     return context;
 }
 
@@ -370,15 +393,6 @@ EquilibriumContext::State solve_state(EquilibriumContext& context, const std::ve
     }
     if (auto failure = central_failure(context, central, observable)) throw *failure;
     if (!direct_compiled) direct_compiled.emplace(eq::compile_problem(model, target));
-    const std::size_t counts[2] = {target.phases.size() * model.parameters().component_count() + target.solids.size(), 1};
-    const std::size_t n = 2 + controls + theta.size();
-    for (int kind = 0; kind < 2; ++kind) {
-        auto& rows = state.rows[kind];
-        rows.values.resize(counts[kind]);
-        rows.gradients.assign(counts[kind], std::vector<double>(n));
-        rows.hessians.assign(counts[kind], std::vector<double>(n * (n + 1) / 2));
-        rows.filled.assign(1 + n + n * (n + 1) / 2, 0);
-    }
     return state;
 }
 
@@ -390,32 +404,34 @@ EquilibriumContext::State& select_state(EquilibriumContext& context, const std::
     return states.front();
 }
 
-// One native batch of one kind's rows; an unavailable row fails only its own kind's callback.
-// ponytail: a caller reading both kinds at a new q pays both batches; the upgrade is
-// one combined batch with per-row failure orders, as PropertyContext::Branch::failures keeps, which could also fill the
-// amount rows from an enthalpy call when they are all available.
-eq::SolvedStateActionBatch actions(const EquilibriumContext& context, EquilibriumContext::State& state, const std::vector<int>& coordinates, int kind) try {
+// The same admitted center serves both batches. Keep caloric failures local to
+// enthalpy and keep the native amount-only fast path available.
+eq::SolvedStateActionBatch actions(const EquilibriumContext& context, EquilibriumContext::State& state, std::initializer_list<int> coordinates, bool enthalpy) try {
     eq::SolvedStateActionRequest request;
-    if (kind == 1) request.observables.push_back({eq::SolvedStateObservableKind::SystemEnthalpy});
-    for (std::size_t phase = 0; kind == 0 && phase < context.anchor.phases.size(); ++phase)
+    if (enthalpy) request.observables.push_back({eq::SolvedStateObservableKind::SystemEnthalpy});
+    for (std::size_t phase = 0; !enthalpy && phase < context.anchor.phases.size(); ++phase)
         for (std::size_t component = 0; component < context.map.offset.size(); ++component)
             request.observables.push_back({eq::SolvedStateObservableKind::PhaseComponentAmount, phase, component});
-    for (std::size_t s = 0; kind == 0 && s < context.anchor.solids.size(); ++s)
+    for (std::size_t s = 0; !enthalpy && s < context.anchor.solids.size(); ++s)
         request.observables.push_back({eq::SolvedStateObservableKind::SolidAmount, s});
     const auto controls = context.map.anchor.size();
     for (const int coordinate : coordinates) {  // a q column (T, P, feed controls, theta); -1 is no direction
         std::vector<double> e(2 + controls + context.model->active_parameters().size(), 0.0);
         if (coordinate >= 0) e.at(coordinate) = 1.0;
         const auto theta = e.begin() + 2 + controls;
-        request.directions.push_back({e[0], e[1], context.map.amounts({e.begin() + 2, theta}, true), {theta, e.end()}});
+        eq::SolvedStateActionDirection direction;
+        direction.temperature_k = e[0];
+        direction.pressure_pa = e[1];
+        direction.feed_amounts_mol = context.map.amounts({e.begin() + 2, theta}, true);
+        direction.active_parameters.assign(theta, e.end());
+        request.directions.push_back(std::move(direction));
     }
     auto batch = eq::solved_state_actions_prepared(*state.compiled, state.central, request, state.action_workspace);
-    for (std::size_t row = 0; row < batch.results.size(); ++row) {
-        const auto& item = batch.results[row];
+    for (const auto& item : batch.results) {
         auto status = item.status;
         if (status == ActionStatus::Available && (!item.value || !item.action
             || !std::isfinite(*item.value) || !std::isfinite(*item.action))) status = ActionStatus::Nonfinite;
-        const bool floor_value = coordinates.front() == -1 && status == ActionStatus::DefiningEquationsNotSatisfied
+        const bool floor_value = *coordinates.begin() == -1 && status == ActionStatus::DefiningEquationsNotSatisfied
             && !state.central.requested_tolerance_met.value_or(false) && item.value && std::isfinite(*item.value);
         if (status != ActionStatus::Available && !floor_value) {
             const auto& d = batch.diagnostics;
@@ -427,9 +443,11 @@ eq::SolvedStateActionBatch actions(const EquilibriumContext& context, Equilibriu
                 + (item.property_diagnostics && item.property_diagnostics->first_numerical_failure
                     ? "; " + epcsaft::core::describe(*item.property_diagnostics->first_numerical_failure) : ""));
         }
-        state.rows[kind].values[row] = *item.value;
     }
-    state.rows[kind].filled[0] = 1;
+    auto& values = state.rows[enthalpy].values;
+    values.resize(batch.results.size());
+    std::transform(batch.results.begin(), batch.results.end(), values.begin(),
+                   [](const auto& item) { return *item.value; });
     return batch;
 } catch (...) {
     if (context.map.warm_start) state.action_refused = true;
@@ -442,7 +460,7 @@ double report_failure(arglist* arguments, const char* callback, bool value_only 
     for (int i = 0; arguments != nullptr && arguments->ra != nullptr && i < arguments->nr; ++i)
         std::fprintf(stderr, "%s%.17g", i != 0 ? "," : "", arguments->ra[i]);
     std::fputc('\n', stderr);
-    invalidate(arguments);
+    Derivatives{arguments}.invalidate();
     if (arguments != nullptr) {
         if (!value_only && arguments->hes != nullptr) callback_error.insert(0, "\"");
         else if (!value_only && arguments->derivs != nullptr) callback_error.insert(0, "'");
@@ -454,87 +472,67 @@ double report_failure(arglist* arguments, const char* callback, bool value_only 
 // kind 0: (q, record, phase, component), mol; kind 1: (q, record), the system enthalpy in J; kind 2: (q, record, solid), mol
 // of the solid's formula unit. Kinds 0 and 2 read one batch; every kind shares one solved state per record and q. Without
 // the exact order, no Hessian pair is computed and its read entries keep the NaN written on entry.
-enum class EquilibriumOrder { Value, First, Exact };
-
-Prepared<EquilibriumContext> equilibrium_contexts;
-
-double equilibrium_observable(arglist* arguments, int kind, EquilibriumOrder order = EquilibriumOrder::Exact) {
-    auto& prepared = equilibrium_contexts;
-    std::lock_guard<std::mutex> lock(prepared.mutex);
-    const bool value_only = order == EquilibriumOrder::Value;
-    std::string observable = "request";
-    if (arguments != nullptr) arguments->Errmsg = nullptr;
-    if (!value_only) invalidate(arguments);
-    try {
-        using Kind = eq::SolvedStateObservableKind;
-        const Kind kinds[3] = {Kind::PhaseComponentAmount, Kind::SystemEnthalpy, Kind::SolidAmount};
-        const int strings[3] = {3, 1, 2};  // the record, then the selectors
-        const int n = argument_count(arguments, strings[kind], "equilibrium callback requires real q and the record");
-        const auto p = kind != 1 ? selector(arguments, n + 1, kind == 0 ? 2 : 64) : 0, c = kind == 0 ? selector(arguments, n + 2, 64) : 0;
-        observable = eq::solved_state_observable_id({kinds[kind], p, c});
-        const char* record = string_argument(arguments, n);
-        auto& context = prepared.find(record, "equilibrium", [&] { return prepare_equilibrium(record, observable); });
-        const auto controls = 2 + context.map.anchor.size();  // T, P and the feed controls
-        const auto phases = context.anchor.phases.size(), count = context.map.offset.size();
-        if (std::size_t(n) != controls + context.model->active_parameters().size() || c >= count
-            || (kind == 0 && p >= phases) || (kind == 2 && p >= context.anchor.solids.size()))
-            reject("control/observable dimension mismatch");
-        const std::vector<double> q(arguments->ra, arguments->ra + n);  // a parameter may be negative (k_ij)
-        for (std::size_t i = 0; i < q.size(); ++i) {
-            if (!std::isfinite(q[i])) throw EquilibriumFailure(ActionStatus::Nonfinite, observable);
-            if (i < controls && (i < 2 ? q[i] <= 0.0 : q[i] < 0.0)) throw EquilibriumFailure(ActionStatus::OutsideInterval, observable);
-        }
-        auto& state = select_state(context, q, observable);
-        auto& rows = state.rows[kind == 1];  // the amount batch also holds the solid amounts
-        const auto row = kind == 2 ? phases * count + p : p * count + c;
-        if (value_only) {
-            if (rows.filled[0]) return rows.values[row];
-            const auto& central = state.central;
-            if (central.requested_tolerance_met.value_or(false)
-                && eq::maximum_abs(central.classified_residuals) > epcsaft::policy::EQUILIBRIUM_ROW_RESIDUAL.value) {
-                if (context.map.warm_start) state.action_refused = true;
-                throw EquilibriumFailure(ActionStatus::DefiningEquationsNotSatisfied, observable);
-            }
-            if (kind == 0) {
-                // Match the action's composition normalization before multiplying by the phase amount.
-                const auto& x = central.prepared_endpoint->composition[p];
-                return central.amounts[p] * (x[c] * (1.0 / std::accumulate(x.begin(), x.end(), 0.0)));
-            }
-            if (kind == 2) return central.solid_amounts[p];
-            // A value carries no sensitivity rank certificate. Only actions() may set filled[0].
-            if (!state.enthalpy_value) {
-                const auto item = eq::solved_state_enthalpy_value(*state.compiled, central);
-                if (item.status != ActionStatus::Available)
-                    throw EquilibriumFailure(item.status, observable, item.diagnostic_message.value_or(""));
-                if (!item.value) throw EquilibriumFailure(ActionStatus::Nonfinite, observable);
-                state.enthalpy_value = *item.value;
-            }
-            return *state.enthalpy_value;
-        }
-        // Each live gradient column and Hessian pair is one batch, computed once per state and kind.
-        const auto fill = [&](const std::vector<int>& coordinates, char& filled, std::vector<std::vector<double>>& out, std::size_t entry, real* to) {
-            if (std::any_of(coordinates.begin(), coordinates.end(), [&](int i) { return !live(arguments, i); })) return;
-            if (!filled) {
-                const auto batch = actions(context, state, coordinates, kind == 1);
-                for (std::size_t r = 0; r < rows.values.size(); ++r) out[r][entry] = *batch.results[r].action;
-                filled = 1;
-            }
-            to[entry] = out[row][entry];
-        };
-        for (int i = 0; arguments->derivs != nullptr && i < n; ++i) fill({i}, rows.filled[1 + i], rows.gradients, i, arguments->derivs);
-        for (int j = 0, packed = 0; order == EquilibriumOrder::Exact && arguments->hes != nullptr && j < n; ++j) for (int i = 0; i <= j; ++i, ++packed)
-            fill({i, j}, rows.filled[1 + n + packed], rows.hessians, packed, arguments->hes);
-        if (!rows.filled[0]) actions(context, state, {-1}, kind == 1);
-        return rows.values[row];  // On the caller's declared absolute batch basis.
-    } catch (const EquilibriumFailure& error) {
-        callback_error = error.what();
-    } catch (const std::exception& error) {
-        std::fprintf(stderr, "epcsaft_equilibrium diagnostic: %s\n", error.what());
-        callback_error = "epcsaft_equilibrium:untyped:" + observable + ": " + error.what();
-    } catch (...) {
-        callback_error = "epcsaft_equilibrium:untyped:" + observable;
+double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, std::string& observable,
+                         Prepared<EquilibriumContext>& prepared) {
+    using Kind = eq::SolvedStateObservableKind;
+    const Kind kinds[3] = {Kind::PhaseComponentAmount, Kind::SystemEnthalpy, Kind::SolidAmount};
+    const int strings[3] = {3, 1, 2};  // the record, then the selectors
+    const int n = argument_count(arguments, strings[kind], "equilibrium callback requires real q and the record");
+    const auto p = kind != 1 ? selector(arguments, n + 1, kind == 0 ? 2 : 64) : 0, c = kind == 0 ? selector(arguments, n + 2, 64) : 0;
+    observable = eq::solved_state_observable_id({kinds[kind], p, c});
+    const auto record = record_text(string_argument(arguments, n));
+    auto& context = prepared.find(record, "equilibrium", [&] { return prepare_equilibrium(record, observable); });
+    const auto controls = 2 + context.map.anchor.size();  // T, P and the feed controls
+    const auto phases = context.anchor.phases.size(), count = context.map.offset.size();
+    if (std::size_t(n) != controls + context.model->active_parameters().size() || c >= count
+        || (kind == 0 && p >= phases) || (kind == 2 && p >= context.anchor.solids.size()))
+        reject("control/observable dimension mismatch");
+    const std::vector<double> q(arguments->ra, arguments->ra + n);  // a parameter may be negative (k_ij)
+    for (std::size_t i = 0; i < q.size(); ++i) {
+        if (!std::isfinite(q[i])) throw EquilibriumFailure(ActionStatus::Nonfinite, observable);
+        if (i < controls && (i < 2 ? q[i] <= 0.0 : q[i] < 0.0)) throw EquilibriumFailure(ActionStatus::OutsideInterval, observable);
     }
-    return report_failure(arguments, "epcsaft_equilibrium", value_only);
+    auto& state = select_state(context, q, observable);
+    auto& rows = state.rows[kind == 1];  // the amount batch also holds the solid amounts
+    const auto row = kind == 2 ? phases * count + p : p * count + c;
+    if (order == EquilibriumOrder::Value) {
+        if (!rows.values.empty()) return rows.values[row];
+        const auto& central = state.central;
+        if (central.requested_tolerance_met.value_or(false)
+            && eq::maximum_abs(central.classified_residuals) > epcsaft::policy::EQUILIBRIUM_ROW_RESIDUAL.value) {
+            if (context.map.warm_start) state.action_refused = true;
+            throw EquilibriumFailure(ActionStatus::DefiningEquationsNotSatisfied, observable);
+        }
+        if (kind == 0) {
+            // Match the action's composition normalization before multiplying by the phase amount.
+            const auto& x = central.prepared_endpoint->composition[p];
+            return central.amounts[p] * (x[c] * (1.0 / std::accumulate(x.begin(), x.end(), 0.0)));
+        }
+        if (kind == 2) return central.solid_amounts[p];
+        // A value carries no sensitivity rank certificate. Only an action batch certifies the values for legacy calls.
+        if (!state.enthalpy_value) {
+            const auto item = eq::solved_state_enthalpy_value(*state.compiled, central);
+            if (item.status != ActionStatus::Available)
+                throw EquilibriumFailure(item.status, observable, item.diagnostic_message.value_or(""));
+            if (!item.value) throw EquilibriumFailure(ActionStatus::Nonfinite, observable);
+            state.enthalpy_value = *item.value;
+        }
+        return *state.enthalpy_value;
+    }
+    const Derivatives derivatives{arguments};
+    const auto width = kind == 1 ? 1 : phases * count + context.anchor.solids.size();
+    derivatives.write(derivatives.order(order), [&](int degree, int i, int j, std::size_t entry) {
+        auto& columns = degree == 1 ? rows.gradients : rows.hessians;
+        if (columns.empty()) columns.resize(width * (degree == 1 ? n : packed_index(0, n)), invalid_value);
+        auto* column = columns.data() + width * entry;
+        if (std::isnan(column[0])) {
+            const auto batch = degree == 1 ? actions(context, state, {i}, kind == 1) : actions(context, state, {i, j}, kind == 1);
+            std::transform(batch.results.begin(), batch.results.end(), column, [](const auto& item) { return *item.action; });
+        }
+        return column[row];
+    });
+    if (rows.values.empty()) actions(context, state, {-1}, kind == 1);
+    return rows.values[row];
 }
 
 // Pressure-chart property callback (#73): q = (T, P, w_1..w_C, theta_1..theta_m), u = Pw with P = I - zz'/z'z the charge-null projector
@@ -544,7 +542,6 @@ double equilibrium_observable(arglist* arguments, int kind, EquilibriumOrder ord
 // 2 + i ln(phi_i), 2 + C + s the solid row l_s. A theta column is one native parameter direction at fixed (T, P, x); x does
 // not depend on theta.
 struct PropertyContext final {
-    std::string record;
     bool require_phase_identity = false;
     std::unique_ptr<HelmholtzModel> model;
     struct Branch final {
@@ -553,6 +550,17 @@ struct PropertyContext final {
         std::vector<std::pair<int, std::string>> failures;  // per row: lowest failing order (3: none) and cause
         int order = -1;
         std::vector<bool> live;  // per q column: whether its derivatives are read
+
+        Branch() = default;
+        Branch(const std::vector<double>& point, std::size_t rows, const std::vector<bool>& mask)
+            : q(point), values(rows), failures(rows, {3, ""}), live(mask) {}
+
+        void allocate(int requested) {
+            const auto n = q.size();
+            if (requested >= 1 && gradients.empty()) gradients.assign(values.size(), std::vector<double>(n));
+            if (requested == 2 && hessians.empty())
+                hessians.assign(values.size(), std::vector<double>(n * (n + 1) / 2));
+        }
     } solid_rows;  // solid rows need no density root
     struct State final {
         std::size_t phase;
@@ -564,20 +572,15 @@ struct PropertyContext final {
     std::optional<epcsaft::NeutralReferenceDeclaration> reference;
 };
 
-std::unique_ptr<PropertyContext> prepare_property(const char* raw) {
-    RecordReader reader(raw);
-    epcsaft::ParameterDocument document;
-    std::vector<epcsaft::ActiveParameter> active;
-    std::optional<epcsaft::ThermochemistryRecord> thermochemistry;
+std::unique_ptr<PropertyContext> prepare_property(std::string_view record) {
+    RecordReader reader(record);
+    eq::AslModelRecord model;
     epcsaft::policy::SolverOptions solver_options;
     auto context = std::make_unique<PropertyContext>();
-    eq::property_record(reader, context->require_phase_identity, document, active, thermochemistry, solver_options,
-                        context->solids, context->reference);
+    eq::visit(reader, model, context->require_phase_identity, solver_options, context->solids, context->reference);
     reader.finish();
-    context->model = std::make_unique<HelmholtzModel>(
-        epcsaft::build_parameters(document), active, thermochemistry, solver_options);
+    context->model = model.make_model(solver_options);
     eq::admit_solid_declarations(*context->model, context->reference, context->solids);
-    context->record = raw;
     return context;
 }
 
@@ -625,11 +628,10 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
     // The first, exhaustive root search at this q owns branch identity and every value; later directions start from its root.
     std::optional<double> anchor;
     if (branch.order < 0) {
-        branch = {q, std::vector<double>(rows), {}, {}, std::vector<std::pair<int, std::string>>(rows, {3, ""}), -1, live};
+        branch = {q, rows, live};
     } else if (branch.order != 0 || !live[0]) anchor = branch.values[0];
     // Derivative rows are allocated at the first request of their order; a cached value-only state holds none.
-    if (order >= 1 && branch.gradients.empty()) branch.gradients.assign(rows, std::vector<double>(n));
-    if (order >= 2 && branch.hessians.empty()) branch.hessians.assign(rows, std::vector<double>(n * (n + 1) / 2));
+    branch.allocate(order);
     const auto requested = phase == 0 ? epcsaft::DensityBranch::Liquid : epcsaft::DensityBranch::Vapor;
     // With live T, its first action uses the cold root, even after a value-only request.
     context.model->pressure_actions(q[0], q[1], x, requested, observables, anchor,
@@ -679,24 +681,19 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                 }
                 return actions;
             };
-            for (std::size_t k = 0; branch.order < 1 && k < (order >= 1 ? n : 1); ++k) {
-                if (k == 0 && (order == 0 || !live[0])) {
-                    if (!anchor) run({});
-                    continue;
-                }
-                if (!live[k]) continue;
-                const auto actions = run({basis[k]});
-                for (std::size_t row = 0; row < rows; ++row) branch.gradients[row][k] = actions[row] / std::pow(sum, k >= 2 && k < rows);
-            }
-            std::size_t packed = 0;
-            for (std::size_t j = 0; order >= 2 && j < n; ++j)
-                for (std::size_t i = 0; i <= j; ++i, ++packed) {
-                    if (!live[i] || !live[j]) continue;
-                    const auto actions = run({basis[i], basis[j]});
+            if (!anchor && (order == 0 || !live[0])) run({});
+            const auto weight = [&](std::size_t i) { return i >= 2 && i < rows; };
+            visit_partials(n, branch.order < 1 && order >= 1, order == 2, [&](int i) { return live[i]; },
+                [&](int degree, std::size_t i, std::size_t j, std::size_t packed) {
+                    const auto actions = degree == 1 ? run({basis[i]}) : run({basis[i], basis[j]});
+                    const auto denominator = std::pow(sum, weight(i) + (degree == 2 && weight(j)));
+                    auto& derivatives = degree == 1 ? branch.gradients : branch.hessians;
                     for (std::size_t row = 0; row < rows; ++row)
-                        branch.hessians[row][packed] = actions[row] / std::pow(sum, (i >= 2 && i < rows) + (j >= 2 && j < rows))
-                            - (i >= 2 && j < rows ? (sigma[j - 2] * branch.gradients[row][i] + sigma[i - 2] * branch.gradients[row][j]) / sum : 0.0);
-                }
+                        derivatives[row][packed] = actions[row] / denominator
+                            - (degree == 2 && weight(i) && weight(j)
+                                ? (sigma[j - 2] * branch.gradients[row][i] + sigma[i - 2] * branch.gradients[row][j]) / sum
+                                : 0.0);
+                });
         });
     branch.order = order;
     if (found != states.end()) states.erase(found);
@@ -714,9 +711,9 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
     if (!bitwise_equal(theta, context.model->active_parameter_values())) context.model = model_at(*context.model, theta);
     std::vector<std::size_t> parameters;  // the live parameters: their first-order jets, and pairs at order 2
     for (std::size_t k = first; order >= 1 && k < n; ++k) if (live[k]) parameters.push_back(k - first);
-    rows = {q, std::vector<double>(S), std::vector<std::vector<double>>(S, std::vector<double>(n)),
-            std::vector<std::vector<double>>(S, std::vector<double>(n * (n + 1) / 2)), std::vector<std::pair<int, std::string>>(S, {3, ""}), order};
-    rows.live = live;
+    rows = {q, S, live};
+    rows.allocate(order);
+    rows.order = order;
     const double T = q[0], P = q[1], RT = epcsaft::GAS_CONSTANT_J_PER_MOL_K * T;
     eq::ReferenceJets jets;
     jets.temperature_order = live[0] ? std::max(order, 0) : 0;
@@ -747,14 +744,13 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
             fail(k, "unavailable_derivative", "reference column d^" + std::to_string(a) + "/dT; " + C.message);
             return 0.0;
         };
+        if (!order) continue;
         auto& g = rows.gradients[s];
-        const auto h = [&](std::size_t i, std::size_t j) -> double& { return rows.hessians[s][j * (j + 1) / 2 + i]; };  // i <= j
-        if (order >= 1) {
-            if (live[0]) g[0] = *law.slope + column(1, 1) - V * (P - P0) / (RT * T) + dnu / T;
-            if (live[1]) g[1] = V / RT - dnu / P;
-            for (std::size_t k = first; k < n; ++k) if (live[k]) g[k] = column(1, 0, k - first);
-        }
+        if (live[0]) g[0] = *law.slope + column(1, 1) - V * (P - P0) / (RT * T) + dnu / T;
+        if (live[1]) g[1] = V / RT - dnu / P;
+        for (std::size_t k = first; k < n; ++k) if (live[k]) g[k] = column(1, 0, k - first);
         if (order < 2) continue;
+        const auto h = [&](std::size_t i, std::size_t j) -> double& { return rows.hessians[s][packed_index(i, j)]; };
         if (live[0]) h(0, 0) = *law.curvature + column(2, 2) + 2.0 * V * (P - P0) / (RT * T * T) - dnu / (T * T);
         if (live[0] && live[1]) h(0, 1) = -V / (RT * T);
         if (live[1]) h(1, 1) = dnu / (P * P);
@@ -765,45 +761,81 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
     }
 }
 
-double pressure_property(arglist* arguments, bool second) {
-    static Prepared<PropertyContext> prepared;
-    std::lock_guard<std::mutex> lock(prepared.mutex);
-    if (arguments != nullptr) arguments->Errmsg = nullptr;
-    invalidate(arguments);
+double property_value(arglist* arguments, EquilibriumOrder maximum, Prepared<PropertyContext>& prepared) {
+    const int n = argument_count(arguments, 3, "property callback requires real arguments and three strings");
+    const auto record = record_text(string_argument(arguments, n));
+    auto& context = prepared.find(record, "property", [&] { return prepare_property(record); });
+    const std::size_t c = context.model->parameters().component_count();
+    if (std::size_t(n) != 2 + c + context.model->active_parameters().size()) reject("argument count differs");
+    const auto row = selector(arguments, n + 1, 2 + c + context.solids.size());
+    const auto phase = selector(arguments, n + 2, 2);
+    const std::vector<double> q(arguments->ra, arguments->ra + n);
+    // Zero weights enter at their exact infinite-dilution limit.
+    for (std::size_t i = 0; i < q.size(); ++i)
+        if (!std::isfinite(q[i]) || (i < 2 + c && q[i] < 0.0) || (i < 2 && q[i] == 0.0))
+            reject("T and P must be finite and positive, weights finite and nonnegative, parameters finite");
+    if (!(std::accumulate(q.begin() + 2, q.begin() + 2 + c, 0.0) > 0.0)) reject("weights must have a positive sum");
+    const Derivatives derivatives{arguments};
+    const int order = derivatives.order(maximum);
+    std::vector<bool> used(n);
+    for (int i = 0; i < n; ++i) used[i] = derivatives.live(i);
+    const bool solid = row >= 2 + c;
+    if (solid) evaluate_solids(context, q, used, order);
+    const auto& branch = solid ? context.solid_rows : evaluate_property(context, phase, q, used, order);
+    const auto r = solid ? row - 2 - c : row;
+    if (branch.failures[r].first <= order) throw std::runtime_error(branch.failures[r].second);
+    derivatives.write(order, [&](int degree, int, int, std::size_t entry) {
+        return (degree == 1 ? branch.gradients : branch.hessians)[r][entry];
+    });
+    return branch.values[r];
+}
+
+// Keep one registry with separate locks for property and equilibrium callbacks.
+struct PreparedRecords {
+    Prepared<EquilibriumContext> equilibrium;
+    Prepared<PropertyContext> property;
+} prepared_records;
+auto& equilibrium_contexts = prepared_records.equilibrium;
+
+constexpr int property_kind = 3;
+
+double dispatch(arglist* arguments, int kind, EquilibriumOrder maximum) {
+    const bool property = kind == property_kind;
+    const bool value_only = maximum == EquilibriumOrder::Value;
+    const auto prefix = property ? "epcsaft_property" : "epcsaft_equilibrium";
+    auto& records = prepared_records;
+    std::lock_guard<std::mutex> lock(property ? records.property.mutex : records.equilibrium.mutex);
+    if (arguments) arguments->Errmsg = nullptr;
+    if (!value_only) Derivatives{arguments}.invalidate();
+    std::string observable = "request";
     try {
-        const int n = argument_count(arguments, 3, "property callback requires real arguments and three strings");
-        const char* record = string_argument(arguments, n);
-        auto& context = prepared.find(record, "property", [&] { return prepare_property(record); });
-        const std::size_t c = context.model->parameters().component_count();
-        if (std::size_t(n) != 2 + c + context.model->active_parameters().size()) reject("argument count differs");
-        const auto row = selector(arguments, n + 1, 2 + c + context.solids.size()), phase = selector(arguments, n + 2, 2);
-        const std::vector<double> q(arguments->ra, arguments->ra + n);
-        // Zero weights are admitted: the component enters at its exact infinite-dilution limit.
-        for (std::size_t i = 0; i < q.size(); ++i)  // a parameter may be negative (k_ij)
-            if (!std::isfinite(q[i]) || (i < 2 + c && q[i] < 0.0) || (i < 2 && q[i] == 0.0))
-                reject("T and P must be finite and positive, weights finite and nonnegative, parameters finite");
-        if (!(std::accumulate(q.begin() + 2, q.begin() + 2 + c, 0.0) > 0.0)) reject("weights must have a positive sum");
-        const int order = second && arguments->hes != nullptr ? 2 : (arguments->derivs != nullptr ? 1 : 0);
-        const bool solid = row >= 2 + c;
-        std::vector<bool> used(n);
-        for (int i = 0; i < n; ++i) used[i] = live(arguments, i);
-        if (solid) evaluate_solids(context, q, used, order);
-        const auto& branch = solid ? context.solid_rows : evaluate_property(context, phase, q, used, order);
-        const auto r = solid ? row - 2 - c : row;
-        if (branch.failures[r].first <= order) throw std::runtime_error(branch.failures[r].second);
-        for (int j = 0, packed = 0; j < n; ++j) {  // only the entries ASL reads
-            if (arguments->derivs != nullptr && used[j]) arguments->derivs[j] = branch.gradients[r][j];
-            for (int i = 0; i <= j; ++i, ++packed)
-                if (second && arguments->hes != nullptr && used[i] && used[j]) arguments->hes[packed] = branch.hessians[r][packed];
-        }
-        return branch.values[r];
-    } catch (const std::invalid_argument& error) {
-        callback_error = std::string("epcsaft_property:invalid_input:") + error.what();
+        if (property) return property_value(arguments, maximum, records.property);
+        return equilibrium_value(arguments, kind, maximum, observable, records.equilibrium);
+    } catch (const EquilibriumFailure& error) {
+        callback_error = error.what();
     } catch (const std::exception& error) {
         const std::string what = error.what();
-        callback_error = what.rfind("epcsaft_property:", 0) == 0 ? what : "epcsaft_property:native_failure:" + what;
+        if (property) {
+            if (dynamic_cast<const std::invalid_argument*>(&error))
+                callback_error = "epcsaft_property:invalid_input:" + what;
+            else callback_error = what.rfind("epcsaft_property:", 0) == 0 ? what : "epcsaft_property:native_failure:" + what;
+        } else {
+            std::fprintf(stderr, "epcsaft_equilibrium diagnostic: %s\n", error.what());
+            callback_error = "epcsaft_equilibrium:untyped:" + observable + ": " + what;
+        }
+    } catch (...) {
+        if (property) throw;
+        else callback_error = "epcsaft_equilibrium:untyped:" + observable;
     }
-    return report_failure(arguments, "epcsaft_property");
+    return report_failure(arguments, prefix, value_only);
+}
+
+template <int Kind, EquilibriumOrder Maximum> double callback(arglist* arguments) {
+    return dispatch(arguments, Kind, Maximum);
+}
+
+[[maybe_unused]] double equilibrium_observable(arglist* arguments, int kind, EquilibriumOrder maximum) {
+    return dispatch(arguments, kind, maximum);
 }
 
 }  // namespace
@@ -811,18 +843,19 @@ double pressure_property(arglist* arguments, bool second) {
 // A `_first_order` name computes no Hessian pair, for a solver that reads no Hessian; it shares the exact name's solved states.
 extern "C" void funcadd_ASL(AmplExports* exports) {
     if (exports == nullptr || exports->Addfunc == nullptr) return;
+    using Order = EquilibriumOrder;
     const std::tuple<const char*, rfunc, int> functions[] = {
-        {"epcsaft_equilibrium_phase_component_amount", [](arglist* a) { return equilibrium_observable(a, 0); }, -5},
-        {"epcsaft_equilibrium_system_enthalpy", [](arglist* a) { return equilibrium_observable(a, 1); }, -3},
-        {"epcsaft_equilibrium_solid_amount", [](arglist* a) { return equilibrium_observable(a, 2); }, -4},
-        {"epcsaft_equilibrium_phase_component_amount_first_order", [](arglist* a) { return equilibrium_observable(a, 0, EquilibriumOrder::First); }, -5},
-        {"epcsaft_equilibrium_system_enthalpy_first_order", [](arglist* a) { return equilibrium_observable(a, 1, EquilibriumOrder::First); }, -3},
-        {"epcsaft_equilibrium_solid_amount_first_order", [](arglist* a) { return equilibrium_observable(a, 2, EquilibriumOrder::First); }, -4},
-        {"epcsaft_equilibrium_phase_component_amount_value", [](arglist* a) { return equilibrium_observable(a, 0, EquilibriumOrder::Value); }, -5},
-        {"epcsaft_equilibrium_system_enthalpy_value", [](arglist* a) { return equilibrium_observable(a, 1, EquilibriumOrder::Value); }, -3},
-        {"epcsaft_equilibrium_solid_amount_value", [](arglist* a) { return equilibrium_observable(a, 2, EquilibriumOrder::Value); }, -4},
-        {"epcsaft_pressure_property", [](arglist* a) { return pressure_property(a, true); }, -7},
-        {"epcsaft_pressure_property_first_order", [](arglist* a) { return pressure_property(a, false); }, -7}};
+        {"epcsaft_equilibrium_phase_component_amount", callback<0, Order::Exact>, -5},
+        {"epcsaft_equilibrium_system_enthalpy", callback<1, Order::Exact>, -3},
+        {"epcsaft_equilibrium_solid_amount", callback<2, Order::Exact>, -4},
+        {"epcsaft_equilibrium_phase_component_amount_first_order", callback<0, Order::First>, -5},
+        {"epcsaft_equilibrium_system_enthalpy_first_order", callback<1, Order::First>, -3},
+        {"epcsaft_equilibrium_solid_amount_first_order", callback<2, Order::First>, -4},
+        {"epcsaft_equilibrium_phase_component_amount_value", callback<0, Order::Value>, -5},
+        {"epcsaft_equilibrium_system_enthalpy_value", callback<1, Order::Value>, -3},
+        {"epcsaft_equilibrium_solid_amount_value", callback<2, Order::Value>, -4},
+        {"epcsaft_pressure_property", callback<property_kind, Order::Exact>, -7},
+        {"epcsaft_pressure_property_first_order", callback<property_kind, Order::First>, -7}};
     for (const auto& [name, function, count] : functions)
         exports->Addfunc(name, function, FUNCADD_REAL_VALUED | FUNCADD_STRING_ARGS, count, nullptr, exports);
 }

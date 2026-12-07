@@ -6,6 +6,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace epcsaft::bindings {
@@ -37,7 +38,22 @@ auto domain_point(Result&& result, const HelmholtzModel& model, const std::vecto
     });
 }
 
+template <class Result, class Available>
+auto domain_point_if(Result&& result, const HelmholtzModel& model, const std::vector<double>& x, double t,
+                     std::optional<double> p, std::optional<double> rho, Available available) {
+    if (model.domains && available(result)) return domain_point(std::move(result), model, x, t, p, rho);
+    return nanobind::cast(std::move(result));
+}
+
+template <auto Member> inline constexpr auto available = [](const auto& row) { return bool(row.*Member); };
+
+template <auto Member> inline constexpr auto any_available = [](const auto& rows) {
+    return std::any_of(rows.begin(), rows.end(), available<Member>);
+};
+
 }  // namespace epcsaft::bindings
 
 #define EPCSAFT_DOMAIN_VIOLATIONS .def_prop_ro("domain_violations", [](nanobind::handle result) { \
     return nanobind::getattr(result, "_domain_violations", nanobind::none()); })
+
+#define EPCSAFT_DOMAIN_CLASS(module, T) nanobind::class_<T>(module, #T, nanobind::dynamic_attr()) EPCSAFT_DOMAIN_VIOLATIONS
