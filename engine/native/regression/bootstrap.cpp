@@ -87,21 +87,17 @@ RefitStatistics reduce_refits(std::vector<double> x, std::size_t total, std::opt
     return out;
 }
 
-std::vector<double> sample_means(const std::vector<std::vector<double>>& columns) {
-    std::vector<double> means;
-    means.reserve(columns.size());
-    for (const auto& column : columns) means.push_back(sample_mean(column));
-    return means;
-}
-
-std::vector<double> sample_covariance(const std::vector<std::vector<double>>& columns, const std::vector<double>& means) {
-    if (columns.empty() || columns.front().size() < 2) return {};
-    const auto width = columns.size();
-    std::vector<double> result(width * width);
-    for (std::size_t i = 0; i < width; ++i) for (std::size_t j = 0; j <= i; ++j)
-        result[i * width + j] = result[j * width + i] = sample_covariance(columns[i], columns[j], means[i], means[j]);
-    return result;
-}
+struct SampleMoments {
+    std::vector<double> means, covariance;
+    explicit SampleMoments(const std::vector<std::vector<double>>& columns) {
+        const auto width = columns.size();
+        for (const auto& column : columns) means.push_back(sample_mean(column));
+        if (!width || columns.front().size() < 2) return;
+        covariance.resize(width * width);
+        for (std::size_t i = 0; i < width; ++i) for (std::size_t j = 0; j <= i; ++j)
+            covariance[i * width + j] = covariance[j * width + i] = sample_covariance(columns[i], columns[j], means[i], means[j]);
+    }
+};
 }
 
 RefitStatistics refit_statistics(std::vector<double> x, std::size_t total, std::optional<double> reference,
@@ -139,13 +135,13 @@ BootstrapResult summarize_bootstrap(BootstrapResult result, const FitResult& bas
         result.lower_mass[i] /= n;
         result.upper_mass[i] /= n;
     }
-    const auto parameter_means = sample_means(physical);
-    result.physical_covariance = sample_covariance(physical, parameter_means);
-    result.prediction_covariance = sample_covariance(complete, sample_means(complete));
+    SampleMoments parameters(physical);
+    result.physical_covariance = std::move(parameters.covariance);
+    result.prediction_covariance = SampleMoments(complete).covariance;
     result.physical.clear(); result.predictions.clear();
     for (std::size_t i = 0; i < r; ++i) {
         const double variance = result.physical_covariance.empty() ? 0.0 : result.physical_covariance[i * r + i];
-        result.physical.push_back(reduce_refits(std::move(physical[i]), n, base.physical[i], levels, parameter_means[i], variance));
+        result.physical.push_back(reduce_refits(std::move(physical[i]), n, base.physical[i], levels, parameters.means[i], variance));
     }
     for (std::size_t i = 0; i < q; ++i) {
         const auto& row = result.base_predictions[i];

@@ -42,12 +42,11 @@ struct MeasurementChart final {
                     && item.kind != ObservationKind::TransferGibbsEnergy && item.kind != ObservationKind::BulkRelativePermittivity
                     && item.kind != ObservationKind::FeedEnthalpy && item.kind != ObservationKind::SystemEnthalpy
                     && !item.problem.critical && !item.problem.envelope, "uncertain inputs unsupported for this observation kind");
-                auto a = anchor, b = item;
-                if (law) { a.kind = b.kind = ObservationKind::PhaseDensity; }
                 const bool same = pressure ? pressure_closed(item.kind) && item.temperature == anchor.temperature
                     && item.pressure == anchor.pressure && item.composition == anchor.composition && item.branch == anchor.branch
-                    : same_state(a, b);
-                require(same && (!law || (item.kind == anchor.kind && item.reaction == anchor.reaction)), "conflicting measurement state declarations");
+                    : law ? item.kind == anchor.kind && item.reaction == anchor.reaction && equilibrium::same_problem_state(anchor.problem, item.problem)
+                    : same_state(anchor, item);
+                require(same, "conflicting measurement state declarations");
                 objective |= request.weights.empty() || request.weights[row] > 0.0;
             }
             std::vector<double> x;
@@ -72,8 +71,7 @@ struct MeasurementChart final {
                         == group.dependent_species.begin() + d, "duplicate dependent feed species");
                 }
             } else require(group.dependent_species.empty(), "dependent species without feed coordinates");
-            std::vector<std::vector<double>> directions;
-            std::vector<double> values;
+            auto minimum = x, maximum = x;
             for (std::size_t j = 0; j < group.inputs.size(); ++j) {
                 const auto& input = group.inputs[j];
                 using K = MeasuredInputKind;
@@ -118,7 +116,11 @@ struct MeasurementChart final {
                 }
                 require(std::isfinite(value) && value >= input.lower && value <= input.upper
                     && (input.sigma == 0.0 || input.lower < input.upper), "measured input outside its physical box");
-                directions.push_back(dx); values.push_back(value);
+                for (std::size_t i = 0; i < x.size(); ++i) {
+                    const double a = dx[i] * (input.lower - value), b = dx[i] * (input.upper - value);
+                    minimum[i] += std::min(a, b);
+                    maximum[i] += std::max(a, b);
+                }
                 if (objective && input.sigma > 0.0) {
                     groups.push_back(g); inputs.push_back(j); measured.push_back(value); sigma.push_back(input.sigma);
                     lower.push_back((input.lower - value) / input.sigma); upper.push_back((input.upper - value) / input.sigma);
@@ -126,17 +128,10 @@ struct MeasurementChart final {
                     composition.push_back(std::move(dx));
                 }
             }
-            for (std::size_t i = 0; feed && i < count; ++i) {
-                double lo = x[i], hi = x[i];
-                for (std::size_t j = 0; j < directions.size(); ++j) {
-                    const double a = directions[j][i] * (group.inputs[j].lower - values[j]);
-                    const double b = directions[j][i] * (group.inputs[j].upper - values[j]);
-                    lo += std::min(a, b); hi += std::max(a, b);
-                }
-                // The feed's unit-sum criterion admits roundoff at exact affine faces.
-                require(lo >= -policy::COMPOSITION_SUM_TOLERANCE.value
-                    && hi <= 1.0 + policy::COMPOSITION_SUM_TOLERANCE.value, "nonphysical feed box");
-            }
+            // The feed's unit-sum criterion admits roundoff at exact affine faces.
+            for (std::size_t i = 0; i < x.size(); ++i)
+                require(minimum[i] >= -policy::COMPOSITION_SUM_TOLERANCE.value
+                    && maximum[i] <= 1.0 + policy::COMPOSITION_SUM_TOLERANCE.value, "nonphysical feed box");
         }
         factor_measurement_errors(request);
     }
@@ -147,14 +142,13 @@ struct MeasurementChart final {
         const auto& matrix = uncertainty.covariance ? uncertainty.covariance : uncertainty.correlation;
         if (!matrix) return;
         require(!uncertainty.covariance || !uncertainty.correlation, "declares both covariance and correlation");
+        rows = objective_rows(request, groups.size(), false);
         std::vector<double> deviations;
-        for (std::size_t i = 0; i < membership.size(); ++i)
-            if (request.observations[i].kind != ObservationKind::Stability && (request.weights.empty() || request.weights[i] > 0.0)) { rows.push_back(i); deviations.push_back(uncertainty.output_sigma[i]); }
-        for (std::size_t c = 0; c < groups.size(); ++c) { rows.push_back(membership.size() + c); deviations.push_back(sigma[c]); }
+        for (auto row : rows) deviations.push_back(row < membership.size() ? uncertainty.output_sigma[row] : sigma[row - membership.size()]);
         const auto m = static_cast<Eigen::Index>(rows.size());
         require(matrix->size() == rows.size() * rows.size(), "measurement matrix dimension");
         require(all_finite(*matrix), "finite measurement matrix");
-        Eigen::MatrixXd r = Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(matrix->data(), m, m);
+        Eigen::MatrixXd r = Eigen::Map<const RowMatrix>(matrix->data(), m, m);
         const Eigen::Map<const Eigen::VectorXd> s(deviations.data(), m);
         if (uncertainty.covariance) r.array() /= (s * s.transpose()).array();  // R = D^-1 C D^-1
         const double allowance = 64.0 * static_cast<double>(m) * std::numeric_limits<double>::epsilon();
@@ -163,7 +157,7 @@ struct MeasurementChart final {
             for (Eigen::Index j = 0; j < i; ++j) require(std::abs(r(i, j) - r(j, i)) <= allowance, "measurement matrix is not symmetric");
         }
         const Eigen::LLT<Eigen::MatrixXd> llt(r);  // reads the lower triangle
-        const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> l = llt.matrixL();
+        const RowMatrix l = llt.matrixL();
         core::Scope scope("fit_measurement");
         scope.probe("normalized_matrix", r.data(), r.size());
         scope.probe("llt_success", llt.info() == Eigen::Success ? 1.0 : 0.0);
@@ -233,16 +227,13 @@ struct MeasurementChart final {
         const auto m = static_cast<Eigen::Index>(rows.size()), inputs = static_cast<Eigen::Index>(groups.size());
         const std::size_t width = out.optimizer_gradient.empty() ? 0 : columns;
         Eigen::MatrixXd e(m, static_cast<Eigen::Index>(1 + width));
-        for (std::size_t k = 0; k < rows.size(); ++k) {
-            e(static_cast<Eigen::Index>(k), 0) = out.weighted[rows[k]];
-            for (std::size_t c = 0; c < width; ++c) e(static_cast<Eigen::Index>(k), static_cast<Eigen::Index>(1 + c)) = out.optimizer_gradient[rows[k] * columns + c];
-        }
-        Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(factor.data(), m, m)
-            .triangularView<Eigen::Lower>().solveInPlace(e);
-        for (std::size_t k = 0; k < rows.size(); ++k) {
-            out.weighted[rows[k]] = e(static_cast<Eigen::Index>(k), 0);
-            for (std::size_t c = 0; c < width; ++c) out.optimizer_gradient[rows[k] * columns + c] = e(static_cast<Eigen::Index>(k), static_cast<Eigen::Index>(1 + c));
-        }
+        Eigen::Map<Eigen::VectorXd> weighted(out.weighted.data(), out.weighted.size());
+        Eigen::Map<RowMatrix> jacobian(out.optimizer_gradient.data(), weighted.size(), width);
+        e.col(0) = weighted(rows);
+        if (width) e.rightCols(width) = jacobian(rows, Eigen::all);
+        Eigen::Map<const RowMatrix>(factor.data(), m, m).triangularView<Eigen::Lower>().solveInPlace(e);
+        weighted(rows) = e.col(0);
+        if (width) jacobian(rows, Eigen::all) = e.rightCols(width);
         auto& reconciled = *out.reconciliation;
         reconciled.output_cost = 0.5 * e.col(0).head(m - inputs).squaredNorm();
         reconciled.input_cost = 0.5 * e.col(0).tail(inputs).squaredNorm();
