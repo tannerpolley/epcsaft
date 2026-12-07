@@ -323,7 +323,7 @@ class _Phase(_Reads):
     """Property view of one phase at the time it was solved."""
 
     def __init__(self, model, label, kind, state: State | None, temperature=None, pressure=None, composition=None,
-                 result=None, index=0, compiled=None, fraction=1.0):
+                 result=None, index=None, compiled=None, fraction=None):
         self._model, self._result, self._index, self._compiled = model, result, index, compiled
         self._label, self.stateOfAggregation, self.state = label, kind, state
         self._values = dict(temperature=temperature, pressure=pressure, fraction=composition, phaseFraction=fraction)
@@ -525,7 +525,7 @@ class StatePoint(_Reads):
                 state = self._model.state(T, rho=pair["density"], x=state_x, derived_properties=True)
                 label = "Unknown"
             phases[label] = _Phase(
-                self._model, label, _BRANCH[state.returned_density_branch], state, T, pair.get("pressure", state.pressure), state_x,
+                self._model, label, _BRANCH[state.returned_density_branch], state, T, pair.get("pressure", state.pressure), state_x, fraction=1.0,
             )
         else:
             temperature, pressure = (pair[name] if name in pair else eq.Free(guess) for name, guess in guesses.items())

@@ -949,7 +949,7 @@ def _native_problem(model, problem):
     return problem._native(model) if isinstance(problem, Problem) else problem
 
 
-def _call(model, function, *args, report=False, **kwargs):
+def _call(model, function, *args, report=None, **kwargs):
     return (logged(function, model._model, *args, **kwargs) if report else function(model._model, *args, **kwargs))
 
 

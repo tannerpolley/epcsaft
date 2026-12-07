@@ -59,6 +59,23 @@ static auto equilibrium_domains(EquilibriumResult&& result, const HelmholtzModel
         [&](auto& rows, const auto& r) { phase_domains(rows, *model, r); });
 }
 
+// Preserve each bound signature while tracing the full call, including input refusals.
+template<class R, class... Args>
+static auto traced(const char* name, R (*function)(Args...)) {
+    return [name, function](Args... args) {
+        core::Scope scope(name);
+        return function(std::forward<Args>(args)...);
+    };
+}
+
+template<class C, class R, class... Args>
+static auto traced(const char* name, R (C::*method)(Args...) const) {
+    return [name, method](const C& self, Args... args) {
+        core::Scope scope(name);
+        return (self.*method)(std::forward<Args>(args)...);
+    };
+}
+
 void register_equilibrium(nb::module_& module) {
     EPCSAFT_RESULT_AS(module, core::ConditioningObservation, "ConditioningObservation", operation, basis, norm, method, cause, point_kind, criterion,
             dimension, rank, precision_bits, attempt, stage, iteration, threshold, condition, matrix_norm, error,
@@ -150,7 +167,7 @@ void register_equilibrium(nb::module_& module) {
         .def_ro("temperature", &PreparedSuppliedTrials::temperature)
         .def_prop_ro("work", [](const PreparedSuppliedTrials& s) { return s.work; })
         .def("__len__", [](const PreparedSuppliedTrials& s) { return s.trials.size(); });
-    module.def("prepare_supplied_trials", &prepare_supplied_trials, "model"_a, "temperature"_a,
+    module.def("prepare_supplied_trials", traced("prepare_supplied_trials", &prepare_supplied_trials), "model"_a, "temperature"_a,
         "trials"_a, nb::keep_alive<0, 1>());
     EPCSAFT_RECORD(module, StabilityOptions, mode, evaluate_supplied_trials, prepared_trials, declaration_budget, trial_budget,
             standard_uncertainty_over_rt, retry_condensed_refusals, plane_value_errors)
@@ -189,8 +206,8 @@ void register_equilibrium(nb::module_& module) {
         }, nb::keep_alive<0, 1>())
         .def("at_temperature", &CompiledSystem::at_temperature, "temperature"_a, nb::keep_alive<0, 1>())
         .def("generic_point", &CompiledSystem::generic_point)
-        .def("coordinate_labels", &CompiledSystem::coordinate_labels)
-        .def("jacobian_difference", &CompiledSystem::jacobian_difference, "point"_a, "relative_step"_a,
+        .def("coordinate_labels", traced("coordinate_labels", &CompiledSystem::coordinate_labels))
+        .def("jacobian_difference", traced("jacobian_difference", &CompiledSystem::jacobian_difference), "point"_a, "relative_step"_a,
             "tau"_a, "kappa"_a)
         .def("numerical_estimates", [](const CompiledSystem& system, std::vector<double> coordinates,
                 double temperature, double pressure, std::vector<double> amounts, std::vector<double> composition,
@@ -217,7 +234,7 @@ void register_equilibrium(nb::module_& module) {
             return system.evaluate(point); }, "point"_a)
         .def("jacobian", [](const CompiledSystem& system, const std::vector<double>& point) {
             return system.jacobian(point); }, "point"_a)
-        .def("lever_jacobian", &CompiledSystem::lever_jacobian, "point"_a)
+        .def("lever_jacobian", traced("equilibrium_lever_jacobian", &CompiledSystem::lever_jacobian), "point"_a)
         .def("objective_gradient", [](const CompiledSystem& system, const std::vector<double>& point) {
             return system.objective_gradient(point); }, "point"_a)
         .def("hessian", [](const CompiledSystem& system, const std::vector<double>& point,
@@ -249,7 +266,7 @@ void register_equilibrium(nb::module_& module) {
         })
         .def_prop_ro("fluid_amount_mol", &EquilibriumResult::fluid_amount_mol)
         .def_prop_ro("phase_fractions", &EquilibriumResult::phase_fractions)
-        .def("identified_phase_states", &EquilibriumResult::identified_phase_states, "compiled"_a)
+        .def("identified_phase_states", traced("identified_phase_states", &EquilibriumResult::identified_phase_states), "compiled"_a)
         .def("system_property", &EquilibriumResult::system_property, "compiled"_a, "kind"_a, nb::kw_only(), "molar"_a = false)
         .def_ro("feed_composition", &EquilibriumResult::feed_composition)
         .def("_belongs_to", [](const EquilibriumResult& r, const HelmholtzModel& m) { return r.belongs_to(m); })
@@ -294,7 +311,7 @@ void register_equilibrium(nb::module_& module) {
             composition, split_coordinates, basis, row_transformation, quantities, split_checks, present_phase_comparisons, diagnostic_cause, donor,
             resolved_descent);
     EPCSAFT_CLASS(module, StabilityReport)
-        .def("evidence_counts", &StabilityReport::evidence_counts, "multiplicities"_a = std::vector<std::size_t>{})
+        .def("evidence_counts", traced("stability_evidence_counts", &StabilityReport::evidence_counts), "multiplicities"_a = std::vector<std::size_t>{})
         .def_prop_ro("unresolved_reasons", &StabilityReport::unresolved_reasons)
         .def_prop_ro("descent", &StabilityReport::descent_name)
         .def_prop_ro("undecided", &StabilityReport::undecided)
@@ -305,13 +322,13 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_RESULT(module, StabilityGridCoverage, phase, omitted_species, nodes, planned, visited, admitted,
             rounding_bound, h, mapping_allowance, worst_gap, nearest_admitted, cause, uninformative);
     EPCSAFT_RESULT(module, StabilityGridResult, raw_attempts, ceiling, coverage, raw, refined, elapsed_seconds);
-    module.def("stability_grid", &stability_grid, "compiled"_a, "parent"_a, "phases"_a,
+    module.def("stability_grid", traced("stability_grid", &stability_grid), "compiled"_a, "parent"_a, "phases"_a,
         "denominator"_a, "ceiling"_a = 2048, "refine"_a = false, "trial_budget"_a = nb::none());
     EPCSAFT_RESULT(module, StabilityMeasure, report, raw_minimum, value, uncertainty, minimizing_trial, minima, cause, event, available);
     EPCSAFT_RESULT(module, DiscoveryRecord, mode, termination, unsearched, declaration, candidate, rounds, declarations, declaration_roles,
             declaration_attempt_coordinates, work);
     module.def("stability_measure", &stability_measure, "compiled"_a, "result"_a, "options"_a = StabilityOptions{});
-    module.def("cooling_onset", &cooling_onset, "compiled"_a);
+    module.def("cooling_onset", traced("cooling_onset", &cooling_onset), "compiled"_a);
     module.def("stability_test", &stability_test, "compiled"_a, "central"_a,
         "options"_a = StabilityOptions{});
     nb::enum_<TopologyEvent>(module, "TopologyEvent")

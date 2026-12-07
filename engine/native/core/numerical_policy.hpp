@@ -115,9 +115,11 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
     A(FLOOR_MARGIN, 10.0, "provisional guessed decade of slack across first-order bound norm inequalities; " "predicate: residual <= FLOOR_MARGIN * floor; failure meaning: classified " "converged_to_floor; numerical adequacy/calibration remains open, not an accuracy bound") \
     A(STALL_WINDOW, 5.0, "provisional guessed window below Ipopt acceptable_iter default 15; predicate: " "residual history has STALL_WINDOW entries without contraction; failure meaning: " "classified stalled; numerical adequacy/calibration remains open, not an accuracy bound")
 
-#define EPC_POLICY_VALUE(name, value, category, source) inline constexpr Tolerance name{#name, value, Category::category, source};
+#define EPC_POLICY_CONSTANT(name, ...) inline constexpr auto name = __VA_ARGS__;
+#define EPC_POLICY_VALUE(name, value, category, source) \
+    EPC_POLICY_CONSTANT(name, Tolerance{#name, value, Category::category, source})
 #define EPC_POLICY_DERIVED(name, upstream, factor, source) \
-    inline constexpr Tolerance name = derived(upstream, factor, #name, source);
+    EPC_POLICY_CONSTANT(name, derived(upstream, factor, #name, source))
 #define EPC_POLICY_ALGORITHM(name, value, source) EPC_POLICY_VALUE(name, value, AlgorithmTolerance, source)
 #define EPC_POLICY_CONSTRAINT(name, value, source) EPC_POLICY_VALUE(name, value, ThermodynamicConstraint, source)
 #if defined(_WIN32) && !defined(EPC_DEFINE_POLICY)
@@ -132,6 +134,7 @@ EPC_TOLERANCES(EPC_POLICY_ALGORITHM, EPC_POLICY_CONSTRAINT, EPC_POLICY_DERIVED, 
 
 #undef EPC_POLICY_ALGORITHM
 #undef EPC_POLICY_CONSTRAINT
+#undef EPC_POLICY_CONSTANT
 #undef EPC_POLICY_VALUE
 #undef EPC_POLICY_DERIVED
 #undef EPC_POLICY_EXPORTED

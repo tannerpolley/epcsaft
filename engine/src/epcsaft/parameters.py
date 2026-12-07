@@ -130,9 +130,9 @@ class _Entries(list[_core.ParameterEntry]):
 
 
     def coefficient(
-        self, record: Mapping[str, Any], field: str, index: Sequence[int] = (), *,
+        self, record: Mapping[str, Any], field: str, index: Sequence[int], *,
         owner: Mapping[str, Any] | None = None, name: str | None = None, identity: str | None = None,
-        repeat: bool = False, temperature_law: bool = False,
+        repeat: bool | None = None, temperature_law: bool | None = None,
     ) -> None:
         label = name or record.get("identity") or field
         value = record.get("value") if temperature_law else record["value"]
@@ -140,7 +140,7 @@ class _Entries(list[_core.ParameterEntry]):
         self.add(key, field, index, value, label, _own(owner, record, value=value), repeat_of=key if repeat else None)
 
     def marker(
-        self, identity: object, field: str, index: Sequence[int] = (), magnitude: float = 0, declared: object = None
+        self, identity: object, field: str, index: Sequence[int], magnitude: float, declared: object = None
     ) -> None:
         self.add(identity, field, index, {"magnitude": magnitude, "unit": "dimensionless"}, identity, declared)
 
@@ -266,15 +266,15 @@ def _model_families(document, entries, positions, component_records):
             for name, index in positions.items():
                 if name in solvents:
                     entries.marker(f"permittivity/solvent/{name}", "permittivity_solvent", (index,), 1)
-            entries.marker("permittivity/normalization", "permittivity_normalization", magnitude=int(mode == "solvent-normalized"))
+            entries.marker("permittivity/normalization", "permittivity_normalization", (), magnitude=int(mode == "solvent-normalized"))
     if choices["electrolyte_choice"] in ("born", "msa-born"):
         for name in ("c_shell", "c_dielectric"):
             if name not in electrolyte:
                 raise ParameterError(f"missing electrolyte/{name}")
-            entries.marker(f"model/electrolyte/{name}", f"born_{name}", magnitude=electrolyte[name])
+            entries.marker(f"model/electrolyte/{name}", f"born_{name}", (), magnitude=electrolyte[name])
             entries.scalars.append((len(entries) - 1, electrolyte, name))
     for item in _records(document.get("model_coefficients", ()), "model coefficients"):
-        entries.coefficient(item, _field(item, "model"))
+        entries.coefficient(item, _field(item, "model"), ())
     return choices
 
 
@@ -383,7 +383,7 @@ def _association(document, entries, positions, laws):
                 resolved.append([index for _, index in found])
             if resolved[0] != resolved[1]:
                 raise ParameterError(f"association inputs disagree for {source.get('rule_id')}")
-            entries.marker(source.get("rule_id"), "association_combining_rule", (*pair, *resolved[0][0], *resolved[0][1]), declared=_own(edge, source, inputs))
+            entries.marker(source.get("rule_id"), "association_combining_rule", (*pair, *resolved[0][0], *resolved[0][1]), 0, declared=_own(edge, source, inputs))
             if "volume_correction" in edge:
                 _scalar(_mapping(edge["volume_correction"], "volume correction"), "association_volume_correction", pair, laws, entries)
         else:
@@ -835,7 +835,7 @@ class Parameters:
                     raise ParameterError(f"{prefix}/coefficients has no identity")
                 entries.coefficient(item, field, (position,))
         if selected_ids and _has_born_solvent_declaration(iter(component_records.values())) and not any(e.field == "born_solvent" for e in entries):
-            entries.marker(f"component/{selected_ids[0]}/born_solvent", "born_solvent", (0,))
+            entries.marker(f"component/{selected_ids[0]}/born_solvent", "born_solvent", (0,), 0)
         _correlations(document, entries, positions)
         for index, pair in enumerate(_records(document.get("pairs", ()), "pair")):
             a, b = (_text(pair, key, f"pair[{index}]") for key in ("component_id_a", "component_id_b"))
@@ -871,7 +871,7 @@ class Parameters:
                 raise ParameterError(f"no_cross_association[{index}]: {a}/{b} has no provenance")
             declared.add(frozenset((a, b)))
             if a in positions and b in positions:
-                entries.marker(f"no_cross_association/{a}/{b}", "no_cross_association", (positions[a], positions[b]), declared=_own(item))
+                entries.marker(f"no_cross_association/{a}/{b}", "no_cross_association", (positions[a], positions[b]), 0, declared=_own(item))
 
         if "pathway_weight" in document:
             weight = _mapping(document["pathway_weight"], "pathway_weight")
@@ -879,7 +879,7 @@ class Parameters:
             ends = [positions.get(cast(str, loading.get(end)), -1) for end in ("numerator", "denominator")]
             if -1 in ends:
                 raise ParameterError("pathway_weight loading needs two selected components")
-            entries.marker("pathway_weight/loading", "pathway_loading", ends, declared=_own(weight, loading))
+            entries.marker("pathway_weight/loading", "pathway_loading", ends, 0, declared=_own(weight, loading))
             for item in _records(weight.get("coefficients", ()), "pathway_weight coefficients"):
                 term = tuple(_FIELDS["pathway_weight"]).index(_field(item, "pathway_weight"))
                 entries.coefficient(item, "pathway_weight", (term,), name="pathway_weight")

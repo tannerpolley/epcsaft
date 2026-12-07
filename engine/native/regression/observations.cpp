@@ -504,7 +504,9 @@ static Prediction predict_countercurrent(const HelmholtzModel& model, const Obse
     Prediction result;
     result.countercurrent = center;
     result.unit = spec(row.kind).unit;
-    const DriverLimits limits{std::numeric_limits<std::size_t>::max(), deadline};
+    DriverLimits limits{};
+    limits.iterations = std::numeric_limits<std::size_t>::max();
+    limits.deadline = deadline;
     const auto solve = [&](std::size_t i, const std::vector<double>& feed) {
         try {
             limits.check();
@@ -612,7 +614,9 @@ Prediction predict_validated(const HelmholtzModel& model, const Observation& obs
             if (*limits->seconds < std::chrono::duration<double>(deadline - now).count())
                 deadline = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(*limits->seconds));
         }
-        work = equilibrium::DriverLimits{limits->iterations.value_or(std::numeric_limits<std::size_t>::max()), deadline};
+        work.emplace();
+        work->iterations = limits->iterations.value_or(std::numeric_limits<std::size_t>::max());
+        work->deadline = deadline;
         if (limits->attempt_iterations) {
             if (*limits->attempt_iterations > static_cast<std::size_t>(std::numeric_limits<int>::max()))
                 throw std::invalid_argument("attempt_iterations exceeds the Ipopt option range");

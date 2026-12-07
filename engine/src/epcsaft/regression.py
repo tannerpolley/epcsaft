@@ -391,7 +391,7 @@ def reaction_enthalpy_shift(name: str, *, pivot_temperature: float, origin: floa
     )
 
 
-def _composition(parameters, mapping, what="species"):
+def _composition(parameters, mapping, what):
     ids = parameters.component_ids
     for name in mapping:
         _index(ids, name, what)
@@ -514,7 +514,7 @@ def isobaric_heat_capacity(parameters: Parameters, T: float, P: float, x: Mappin
 def _pressure_closed(parameters: Parameters, kind: ObservationKind, T: float, P: float, x: Mapping[str, float],
                      phase: str, observed: float, form: str, scale: float | None, mass_basis: bool) -> Observation:
     result = _set_fields(
-        Observation(), kind=kind, temperature=T, pressure=P, composition=_composition(parameters, x), branch=_branch(phase)
+        Observation(), kind=kind, temperature=T, pressure=P, composition=_composition(parameters, x, "species"), branch=_branch(phase)
     )
     return _finish(result, observed, form, scale, mass_basis)
 
