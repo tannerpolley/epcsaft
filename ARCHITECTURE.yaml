@@ -82,6 +82,7 @@ project_map: {
     ["NOTICE", "documentation", "specification"],
     ["CITATION.cff", "documentation", "specification"],
     [".zenodo.json", "workspace", "configuration"],
+    [".readthedocs.yaml", "workspace", "configuration"],
     ["ARCHITECTURE.yaml", "documentation", "specification"],
     ["pyproject.toml", "workspace", "configuration"],
     ["uv.lock", "workspace", "configuration"],

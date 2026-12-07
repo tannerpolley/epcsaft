@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -28,6 +29,8 @@ nb_execution_allow_errors = False
 nb_execution_raise_on_error = True
 nb_execution_timeout = 120
 nb_execution_cache_path = str(REPO / "build/docs/jupyter-cache")
+if os.environ.get("READTHEDOCS") == "True":
+    nb_execution_mode = "off"
 exclude_patterns = ["**/.ipynb_checkpoints"]
 html_title = "ePC-SAFT"
 html_theme_options = {"navigation_depth": 3, "show_toc_level": 2}
