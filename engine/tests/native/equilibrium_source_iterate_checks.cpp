@@ -6,7 +6,6 @@
 #include "surface/parameter_builder.hpp"
 #include "recording_support.hpp"
 
-#include <algorithm>
 #include <dlfcn.h>
 #include <optional>
 #include <stdexcept>
@@ -22,11 +21,8 @@ EPC_API HelmholtzDerivatives HelmholtzModel::evaluate(double temperature, double
     const std::vector<double>& amounts, DerivativeOrder order, bool normalize, bool site_branch, bool rank_only) const {
     if (!injected) if (const auto* trace = core::current_trace(); trace && trace->current) {
         const auto& prepare = trace->spans[*trace->current];
-        // A direction is emitted immediately before the first trial's preparation.
         if (std::string_view(prepare.name) == "equilibrium_prepare" && prepare.parent
-            && std::any_of(trace->events.rbegin(), trace->events.rend(), [&](const auto& event) {
-                return event.span == *prepare.parent && std::string_view(event.name) == "polish_direction";
-            })) {
+            && std::string_view(trace->spans[*prepare.parent].name) == "ipopt_eval_g") {
             injected = true;
             throw std::invalid_argument(polish_error);
         }

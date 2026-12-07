@@ -324,20 +324,13 @@ void trace_state_case(
         same_state(uncaptured, captured);
         CHECK(!trace.spans.empty());
         CHECK(std::string(trace.spans.front().name) == "state");
-        bool hessian_seen = false;
-        for (const auto& event : trace.events) {
-            if (std::string(event.name) != "hessian") continue;
-            hessian_seen = true;
-            CHECK(diagnostics);
-            CHECK(event.values.size() == full.hessian.size());
-            for (std::size_t i = 0; i < full.hessian.size(); ++i) {
-                recording_support::compare("trace-state", "Helmholtz Hessian", "chart", event.values[i],
-                    full.hessian[i], recording_support::Rule::ReferenceOrOne, 1e-10, 1e-10, "explicit-Hessian", "{}");
-                CHECK(std::abs(event.values[i] - full.hessian[i])
-                        <= 1e-10 * std::max(1.0, std::abs(full.hessian[i])));
-            }
-        }
-        CHECK(hessian_seen == diagnostics);
+        CHECK(!trace.incomplete && trace.spans.front().completed && !trace.spans.front().parent);
+        CHECK(trace.diagnostics == diagnostics);
+        const double slope = epcsaft::GAS_CONSTANT_J_PER_MOL_K * temperature
+            * (1.0 + full.hessian[full.gradient.size() + 1] / (density * density));
+        recording_support::compare("trace-state", "pressure density derivative", "Pa m^3/mol",
+            captured.pressure_density_derivative, slope, recording_support::Rule::ReferenceOrOne,
+            1e-10, 1e-10, "explicit-Hessian", "{}");
     }
 }
 

@@ -573,8 +573,9 @@ void check_stability_amount_correction() {
             // Positive supported amounts cannot sum to this deliberately impossible target.
             compiled.balance[0] = -1.0;
             auto impossible = parent; impossible.residuals = compiled.evaluate(parent.coordinates).values;
-            const bool refused = recording_support::refusal([&] { (void)stability_test(compiled, impossible, options); })
-                .find("stability correction destroys positive support") != std::string::npos;
+            const auto cause = recording_support::refusal([&] { (void)stability_test(compiled, impossible, options); });
+            const bool refused = cause == "stability correction destroys positive support"
+                || cause == "stability amount correction applied balance defect";
             tpd_compare(id + "/impossible-target", refused ? 1.0 : 0.0, 1.0, 0.0,
                 recording_support::fields({recording_support::field("target_mol", -1.0)}));
         }

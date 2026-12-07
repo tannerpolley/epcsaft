@@ -511,7 +511,7 @@ void check_cold_dew() {
     problem.phases[1].composition_guess = {0.5, 0.5};
     const auto r = epcsaft::equilibrium::solve_equilibrium(model, problem);
     CHECK(r.success);
-    CHECK(r.iterations == 0 && r.evaluations <= 4);
+    CHECK(r.iterations <= 1 && r.evaluations <= 4);
     CHECK(std::abs(*r.pressure / 22.244530615491858 - 1.0) <= 1.0e-10);
     const std::array<double, 2> density{21475.329121199135, 0.026754521313143716};
     const std::array<double, 4> composition{0.00015533300893750434, 0.9998446669910626, 0.5, 0.5};

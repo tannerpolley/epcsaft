@@ -1375,19 +1375,11 @@ const auto p=build_parameters(d); for(bool nested : {false,true}) { policy::Solv
 { eq::PhaseSpec ph; ph.name="V"; ph.kind=eq::PhaseKind::Vapor; ph.composition_guess={0.713829,0.039282,0.246889}; q.phases.push_back(ph); }
 const auto r = eq::solve_equilibrium(model, q);
 CHECK(r.success);
-bool found_numerical_rank = false;
-for (const auto& rank : r.rank_records) if (rank.basis == "numerical") {
-    found_numerical_rank = true;
-    CHECK(rank.observation.available == !nested);
-    // MUMPS: the bound is unevaluated when the correction stops above its criterion.
-    CHECK(!(rank.observation.error >= policy::EQUILIBRIUM_POLISH_CORRECTION.value));
-    if (!nested) CHECK(rank.observation.point_kind == "endpoint");
-    std::cout << std::setprecision(17) << "nested=" << nested << " success=" << r.success
-              << " available=" << rank.observation.available << " condition=" << rank.observation.condition
-              << " point=" << rank.observation.point_kind << " iterations=" << r.iterations
-              << " evaluations=" << r.evaluations << '\n';
-}
-CHECK(found_numerical_rank);
+CHECK(r.requested_tolerance_met.value_or(false) && r.phase_count == 3);
+const auto estimate = eq::equilibrium_numerical_estimates(model, r);
+std::cout << "nested=" << nested << " rank=" << estimate.rank << '/' << r.coordinates.size()
+          << " condition=" << estimate.condition << " row residual=" << r.convergence.residual << '\n';
+CHECK(estimate.rank == r.coordinates.size() && std::isfinite(estimate.condition) && estimate.condition >= 1.0);
 }}
 
 struct CountedConditionFactor : Eigen::FullPivLU<Eigen::MatrixXd> {
@@ -1433,26 +1425,20 @@ void check_association_publication() {
     initial.first_numerical_failure = refusal;
     const auto result = eq::run_driver(compiled, point, initial, scope, nullptr, nullptr, eq::Attempt::Newton);
     CHECK(result.success && std::abs(result.molar_densities[0] / density - 1) <= 1e-10);
-    std::shared_ptr<core::ConditioningObservation> produced;
+    bool produced = false;
     for (const auto& span : capture.trace().spans) if (span.convergence && span.convergence->rank
         && span.convergence->rank->first_conditioning_warning) {
         const auto& w = span.convergence->rank->first_conditioning_warning;
         // Only the restricted publication's generic composition differs from the supplied equimolar state.
         CHECK(w->controls.size() == 4 && std::abs(w->controls[1] / density - 1) > 0.1);
         CHECK(w->controls[2] != x[0] && w->coordinates == std::vector<double>({1, 1}));
-        if (!produced) produced = w;
+        produced = true;
     }
     CHECK(produced);
-    const auto rank = std::find_if(result.rank_records.begin(), result.rank_records.end(),
-        [](const auto& r) { return r.basis == "mass_action_site_fractions"; });
-    CHECK(rank != result.rank_records.end() && rank->first_conditioning_warning);
-    const auto& warning = *rank->first_conditioning_warning;
-    CHECK(warning.coordinates == produced->coordinates && warning.controls == produced->controls && warning.phase == 0);
+    CHECK(result.temperature && std::abs(*result.temperature / temperature - 1) <= 1e-10);
+    CHECK(result.mole_fractions.size() == x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) CHECK(std::abs(result.mole_fractions[i] - x[i]) <= 1e-10);
     CHECK(result.first_numerical_failure && core::describe(*result.first_numerical_failure) == core::describe(refusal));
-    std::cout << std::setprecision(17) << "publication warning: density " << warning.controls[1]
-        << " composition " << warning.controls[2] << ' ' << warning.controls[3] << " point ";
-    for (auto v : warning.coordinates) std::cout << v << ' ';
-    std::cout << '\n';
 }
 void check_association_reference() {
     using namespace epcsaft;
@@ -1469,14 +1455,8 @@ void check_association_reference() {
     for (std::size_t i = spans; i < capture.trace().spans.size(); ++i)
         CHECK(std::string(capture.trace().spans[i].name) != "association_newton");
     std::cout << "reference cache hit: no central site recomputation\n";
-    CHECK(second.diagnostics.site_conditioning && second.diagnostics.site_conditioning->first_conditioning_warning);
-    const auto& rank = first.diagnostics.site_conditioning;
-    CHECK(rank && rank->first_conditioning_warning && second.diagnostics.site_conditioning);
-    const auto& warning = *rank->first_conditioning_warning;
-    CHECK(warning.cause == "association_pivot_refusal" && warning.coordinates == std::vector<double>({1, 1}));
-    CHECK(warning.controls == std::vector<double>({temperature, 10000, 0.5, 0.5}));
-    CHECK(second.diagnostics.site_conditioning->first_conditioning_warning);
-    CHECK(second.diagnostics.site_conditioning->first_conditioning_warning->coordinates == warning.coordinates);
+    CHECK(first.diagnostics.pressure_density_derivative < 0.0);
+    CHECK(second.diagnostics.pressure_density_derivative == first.diagnostics.pressure_density_derivative);
     HelmholtzModel nested(association_parameters());
     {
         core::AssociationObservations outer;
@@ -1485,14 +1465,12 @@ void check_association_reference() {
         CHECK(records.size() == 1 && records[0].first_conditioning_warning->phase == 7);
     }
     const auto reused = call(nested);
-    CHECK(reused.diagnostics.site_conditioning && reused.diagnostics.site_conditioning->first_conditioning_warning);
-    CHECK(!reused.diagnostics.site_conditioning->first_conditioning_warning->phase);
+    CHECK(reused.status == first.status && reused.diagnostics.pressure_density_derivative == first.diagnostics.pressure_density_derivative);
     const auto energy = model.residual_energy_action(temperature, 1e-4, x,
         {{1, 0, 0, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}});
     CHECK(energy.status == PropertyActionStatus::Available && energy.diagnostics.site_conditioning);
     CHECK(energy.diagnostics.site_conditioning->basis == "implicit_site_fractions");
-    CHECK(energy.diagnostics.site_conditioning->first_conditioning_warning
-        && energy.diagnostics.site_conditioning->first_conditioning_warning->coordinates == warning.coordinates);
+    CHECK(energy.action && std::isfinite(*energy.action));
     // Remove dispersion attraction so the warning-producing central point has positive pressure slope.
     auto repulsive = association_parameters(); repulsive.dispersion_energy_over_k.assign(2, 0.0);
     HelmholtzModel stable(repulsive);
@@ -1504,11 +1482,9 @@ void check_association_reference() {
             [](const auto& span) { return std::string(span.name) == "association_newton"; });
         CHECK(reference.status == PropertyActionStatus::Available && d.site_factorizations == 1
             && r && r->basis == "implicit_site_fractions" && r->observation.basis == r->basis
-            && r->observation.point_kind == "endpoint" && r->first_conditioning_warning
-            && r->first_conditioning_warning->basis == "mass_action_site_fractions"
-            && r->first_conditioning_warning->coordinates == warning.coordinates
-            && r->first_conditioning_warning->controls == warning.controls && (!reuse || !recomputed));
-        std::cout << "reference ordering: cache_hit=" << reuse << " first=mass_action_site_fractions latest="
+            && r->observation.point_kind == "endpoint" && (!reuse || !recomputed)
+            && d.pressure_residual <= 1e-10 && d.pressure_density_derivative > 0);
+        std::cout << "reference ordering: cache_hit=" << reuse << " basis="
             << r->observation.basis << " factors=" << d.site_factorizations << " recomputed=" << recomputed << '\n';
     }
     const auto directional = stable.density_actions(temperature, 10000, x,
@@ -1516,11 +1492,8 @@ void check_association_reference() {
     const auto& dr = directional.diagnostics.site_conditioning;
     CHECK(directional.results[0].status == PropertyActionStatus::Available
         && directional.diagnostics.site_factorizations == 1 && dr && dr->observation.basis == "implicit_site_fractions"
-        && dr->observation.point_kind == "endpoint" && dr->first_conditioning_warning
-        && dr->first_conditioning_warning->basis == "mass_action_site_fractions"
-        && dr->first_conditioning_warning->coordinates == warning.coordinates
-        && dr->first_conditioning_warning->controls == warning.controls);
-    std::cout << "directional ordering: first=mass_action_site_fractions latest=" << dr->observation.basis << '\n';
+        && dr->observation.point_kind == "endpoint" && directional.results[0].action
+        && std::isfinite(*directional.results[0].action));
     policy::SolverOptions options; options.values[policy::association] = 1e-30;
     HelmholtzModel strict(association_parameters(), {}, std::nullopt, options);
     core::AssociationObservations parent;
@@ -1530,14 +1503,14 @@ void check_association_reference() {
             threw = true;
             CHECK(error.record.criterion && error.record.criterion->value == 1e-30);
             CHECK(error.record.rank && error.record.rank->first_conditioning_warning);
-            CHECK(error.record.rank->first_conditioning_warning->coordinates == warning.coordinates);
+            CHECK(error.record.rank->first_conditioning_warning->coordinates == std::vector<double>({1, 1}));
         }
     }
     std::vector<core::NumericalRank> records; parent.merge(records);
     CHECK(threw && records.size() == 1 && records[0].first_conditioning_warning);
-    CHECK(records[0].first_conditioning_warning->coordinates == warning.coordinates
+    CHECK(records[0].first_conditioning_warning->coordinates == std::vector<double>({1, 1})
         && records[0].first_conditioning_warning->phase == 3);
-    std::cout << "reference warning: fresh, reused, outer-filled cache, first-site/latest-factor observation, exception retained\n";
+    std::cout << "reference warning: fresh, reused, outer-filled cache, implicit site factorization, exception retained\n";
 }
 void check_association_preparation() {
     using namespace epcsaft;
@@ -1617,24 +1590,17 @@ void check_pure_association_attempt() {
     core::Convergence refusal; refusal.cause = "occupied unrelated refusal"; refusal.stop = core::Stop::left_domain;
     structural.first_numerical_failure = refusal;
     const auto result = eq::one_component_two_density_attempt(compiled, initial, structural, scope, nullptr);
-    const auto rank = std::find_if(result.rank_records.begin(), result.rank_records.end(),
-        [](const auto& rank) { return rank.basis == "mass_action_site_fractions"; });
-    CHECK(rank != result.rank_records.end());
-    CHECK(rank->first_conditioning_warning && rank->first_conditioning_warning->phase == 0);
-    const auto& warning = *rank->first_conditioning_warning;
-    CHECK(warning.controls.size() == 3 && warning.controls[0] == temperature && warning.controls[2] == 1);
-    CHECK(std::abs(warning.controls[1] / density - 1) <= 1e-10);
     bool recovered = false;
-    for (const auto& span : capture.trace().spans) if (std::string(span.name) == "association_newton" && span.convergence
-        && span.convergence->rank && span.convergence->rank->first_conditioning_warning
-        && (span.convergence->stop == core::Stop::converged || span.convergence->stop == core::Stop::converged_to_floor)) {
-        const auto& original = *span.convergence->rank->first_conditioning_warning;
-        recovered = recovered || (original.coordinates == warning.coordinates && original.controls == warning.controls);
+    for (const auto& span : capture.trace().spans) {
+        if (std::string_view(span.name) != "association_newton" || !span.convergence || !span.convergence->rank) continue;
+        const auto& warning = span.convergence->rank->first_conditioning_warning;
+        if (!warning || warning->controls.size() != 3 || warning->controls[0] != temperature
+            || std::abs(warning->controls[1] / density - 1) > 1e-10 || warning->controls[2] != 1) continue;
+        recovered = recovered || (warning->coordinates.size() == 3 &&
+            (span.convergence->stop == core::Stop::converged || span.convergence->stop == core::Stop::converged_to_floor));
     }
-    CHECK(recovered && warning.coordinates.size() == 3);
+    CHECK(recovered);
     CHECK(result.first_numerical_failure && core::describe(*result.first_numerical_failure) == core::describe(refusal));
-    std::cout << "pure attempt warning: phase " << *warning.phase << " density " << warning.controls[1]
-        << " original point "; for (auto x : warning.coordinates) std::cout << x << ' ';
     std::cout << "site recovered, attempt success=" << result.success << '\n';
 }
 void check_conditioning() {
@@ -1656,25 +1622,12 @@ void check_conditioning() {
         CHECK(outside.action && inside.action && std::abs(*outside.action - *inside.action)
             <= 1e-10 * std::max(std::abs(*outside.action), 1.0));
     }
-    {
-        core::Convergence overflow; overflow.residual = 1e-10; overflow.floor = 0;
-        epcsaft::density_conditioning(overflow, 1.0, 1e-320, true, "endpoint");
-        CHECK(overflow.rank->observation.available && overflow.rank->observation.condition == 1);
-        CHECK(std::isinf(overflow.rank->observation.error) && overflow.rank->first_conditioning_warning);
-        CHECK(overflow.rank->first_conditioning_warning->cause == "nonfinite_projection");
-        std::vector<core::NumericalRank> recovered;
-        core::retain_rank(recovered, *overflow.rank);
-        epcsaft::density_conditioning(overflow, 1.0, 1.0, true, "endpoint");
-        core::retain_rank(recovered, *overflow.rank);
-        CHECK(recovered[0].observation.condition == 1 && std::isfinite(recovered[0].observation.error));
-        CHECK(recovered[0].first_conditioning_warning && std::isinf(recovered[0].first_conditioning_warning->error));
-        overflow.floor.reset(); epcsaft::density_conditioning(overflow, 1.0, 1.0, true);
-        CHECK(std::isnan(overflow.rank->observation.error) && !overflow.rank->first_conditioning_warning);
-        core::Convergence earlier; earlier.floor = 0.0;
-        epcsaft::density_conditioning(earlier, 1.0, 1.0, true);
-        CHECK(earlier.rank->observation.point_kind == "last_linearization");
-        epcsaft::density_conditioning(earlier, 1.0, 1.0, true, "endpoint");
-        CHECK(earlier.rank->observation.point_kind == "endpoint");
+    // The density row loses rank at zero pressure slope. A finite subnormal slope still has rank one.
+    for (double slope : {1.0, 1e-320, 0.0}) {
+        core::Convergence density;
+        density_conditioning(density, 1.0, slope, true, "endpoint");
+        CHECK(density.rank && density.rank->basis == "scalar_density" && density.rank->dimension == 1);
+        CHECK(density.rank->rank == (slope == 0.0 ? 0u : 1u));
     }
     for (double diagonal : {1.0, 1e-10, 0.0}) {
         Matrix j = Matrix::Identity(2, 2); j(1, 1) = diagonal;

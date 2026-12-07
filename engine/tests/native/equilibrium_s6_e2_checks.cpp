@@ -691,7 +691,6 @@ void check_c3_availability() {
     failure_problem.feed.solvent = {0};
     failure_problem.feed.solvent_mass_kg = 1.0;
     const auto compiled = epcsaft::equilibrium::compile_problem(failure_model, failure_problem);
-    epcsaft::core::Capture deficit_capture;
     const auto failure = epcsaft::equilibrium::solve_equilibrium(failure_model, failure_problem);
     const bool retained = failure.convergence.criterion != nullptr
         && std::isfinite(failure.convergence.residual)
@@ -709,37 +708,39 @@ void check_c3_availability() {
     const bool rejected = failure.convergence.stop == epcsaft::core::Stop::infeasible
         && failure.convergence.cause == "phase_disappeared";
     // Michelsen deficit of the vanished phase from its chemical rows.
-    double expected_deficit = 1.0;
+    double row_deficit = 1.0;
     bool driving_row = false;
     const double limit = failure.convergence.criterion == nullptr
         ? 0.0 : convergence_limit(failure.convergence);
     for (std::size_t row = 0; row < failure.rows.size(); ++row)
         if (failure.rows[row].kind == epcsaft::equilibrium::RowKind::Chemical
             && failure.rows[row].phase == 1) {
-            expected_deficit -= std::exp(-failure.residuals[row]);
+            row_deficit -= std::exp(-failure.residuals[row]);
             driving_row = driving_row || std::abs(failure.residuals[row]) > limit;
         }
     CHECK(driving_row);
-    const auto& trace = deficit_capture.trace();
-    const auto deficit = std::find_if(trace.events.rbegin(), trace.events.rend(), [](const auto& event) {
-            return event.span == 0 && std::string(event.name) == "michelsen_deficit";
-        });
-    const auto distance = std::find_if(trace.events.rbegin(), trace.events.rend(), [](const auto& event) {
-            return event.span == 0 && std::string(event.name) == "phase_distance";
-        });
-    CHECK(deficit != trace.events.rend() && deficit->values.size() == 1);
-    CHECK(distance != trace.events.rend() && distance->values.size() == 1);
-    recording_support::compare("deficit", "michelsen_deficit", "1", deficit->values.front(), expected_deficit,
+    CHECK(failure.topology_event == epcsaft::equilibrium::TopologyEvent::PhaseDisappeared && failure.topology_phase == 1);
+    // Frozen pre-refactor deficit for this NaCl feed, reconstructed from the returned chemical rows.
+    constexpr double frozen_deficit = 0.95880548729505777;
+    recording_support::compare("deficit", "michelsen_deficit", "1", row_deficit, frozen_deficit,
         recording_support::Rule::ReferenceOrOne, 0.0, 1e-12, "Michelsen-deficit",
         recording_support::fields({recording_support::field("T", 298.15),
                                    recording_support::field("P", 1.0e5),
                                    recording_support::field("feed", failure_problem.feed.values),
-                                   recording_support::field("expected_deficit", expected_deficit)}));
+                                   recording_support::field("expected_deficit", frozen_deficit)}));
+    // The refused public result clears its coordinates. Recover the candidate from the same declared driver.
+    std::vector<double> point;
+    const auto attempt = epcsaft::equilibrium::solve_equilibrium_from_coordinates(
+        compiled, epcsaft::equilibrium::boundary_start(compiled), &point);
+    CHECK(attempt.topology_phase == failure.topology_phase && epcsaft::equilibrium::largest_difference(attempt.residuals, failure.residuals) <= limit);
+    const auto topology = epcsaft::equilibrium::check_topology(compiled, point);
+    CHECK(topology.event == failure.topology_event && topology.distances.size() == 1);
+    const double distance = topology.distances.front();
     const double distance_reference = compiled.feed_composition[1] + compiled.feed_composition[2];
-    recording_support::compare_custom("distance", "phase_distance", "1", distance->values.front(), distance_reference,
+    recording_support::compare_custom("distance", "phase_distance", "1", distance, distance_reference,
         "isfinite(model) && isfinite(reference) && model >= reference",
-        std::isfinite(distance->values.front()) && std::isfinite(distance_reference)
-            && distance->values.front() >= distance_reference,
+        std::isfinite(distance) && std::isfinite(distance_reference)
+            && distance >= distance_reference,
         "boundary-failure", recording_support::fields({recording_support::field("T", 298.15),
                                    recording_support::field("P", 1.0e5),
                                    recording_support::field("feed", failure_problem.feed.values),

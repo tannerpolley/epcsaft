@@ -1202,7 +1202,7 @@ void check_species_thermochemistry() {
     const auto deferred=solved_state_actions(nonideal_compiled,nonideal_solved,
         {{{SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity}},{{1,0,{0,0},{}}}});
     CHECK(deferred.results[0].status==SolvedStateActionStatus::ReferenceUnavailable);
-    CHECK(deferred.diagnostics.state_factorizations==0&&deferred.diagnostics.maximum_energy_order==0);
+    CHECK(!deferred.results[0].value && !deferred.results[0].action && !deferred.results[0].numerical_error);
     std::printf("refusal,nonideal-species-caloric,T=500,P=100000,cause=%s\n",deferred.results[0].diagnostic_message.value_or("").c_str());
     for(bool entropy:{false,true}) {
         auto caloric=problem;if(entropy)caloric.entropy_j_per_k=0;else caloric.enthalpy_j=0;
