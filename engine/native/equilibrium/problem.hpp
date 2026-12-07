@@ -381,10 +381,6 @@ struct ReferenceJets final {
 // derivative[k][i] is d^k (g_i / RT) / dT^k at the prepared temperature.  The
 // pressure fields are the matching first and second derivatives at fixed T.
 struct StandardTerm final {
-    struct NumericalError final {
-        std::array<std::vector<double>, 2> absolute;
-        std::string cause;
-    };
     std::vector<std::vector<double>> derivative;
     std::vector<double> pressure_derivative;
     std::vector<double> pressure_second_derivative;
@@ -843,21 +839,6 @@ Base physical_radius(const CompiledSystem& c, const PhasePointValues<Base>& at, 
         radius = std::max(radius, error[i] / ((i - 2) % (3 + c.component_count()) == 2 ? Base(c.feed_total) : Base(1)));
     return radius;
 }
-template <typename Base, typename Jacobian, typename Factor, typename Correction>
-auto physical_error(const CompiledSystem& c, const PhasePointValues<Base>& at,
-    const Jacobian& j, const Eigen::Matrix<Base, Eigen::Dynamic, 1>& f,
-    const Factor& lu, const Correction& d, const Eigen::Matrix<Base, Eigen::Dynamic, 1>& column) {
-    using Vector = Eigen::Matrix<Base, Eigen::Dynamic, 1>;
-    const auto projection = physical_projection(c, at);
-    std::vector<std::vector<Base>> inner;
-    for (const auto& derivative : at.derivative) inner.push_back(derivative.gradient_error.empty()
-        ? std::vector<Base>(derivative.gradient.size(), derivative.gradient_floor) : derivative.gradient_error);
-    const auto u = c.row_uncertainty_at(at, inner);
-    const Vector terms = Eigen::Map<const Vector>(u.terms.data(), f.size()), errors = Eigen::Map<const Vector>(u.inner.data(), f.size());
-    const Vector eta = core::canonical_row_floor(j, projection.scale, terms, errors), row = Vector::Ones(f.size());
-    return core::linear_error(j, f, projection.gradient, eta, row, column, &lu, &d);
-}
-
 struct OptimizerState;
 struct CriticalSearch;
 struct LinearSolveDiagnostics final {

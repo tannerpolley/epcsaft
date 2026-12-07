@@ -5,7 +5,6 @@
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
 #include "core/numerical_policy.hpp"
-#include "core/x87_precision.hpp"
 #include "equilibrium/stoichiometry.hpp"
 
 #include <Eigen/Dense>
@@ -34,22 +33,15 @@ Eigen::MatrixXd dense_matrix(const std::vector<double>& values, std::size_t rows
     return Eigen::Map<const RowMajor>(values.data(), static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(columns));
 }
 
-double condition_estimate(const Eigen::MatrixXd& matrix) {
-    if (matrix.rows() == 0 || matrix.cols() == 0) return 0.0;
-    const auto singular = matrix.jacobiSvd().singularValues();
-    if (singular.size() == 0 || singular(singular.size() - 1) <= 0.0) {
-        return std::numeric_limits<double>::infinity();
-    }
-    return singular(0) / singular(singular.size() - 1);
-}
-
 bool valid_point(const std::vector<double>& point) {
     return !point.empty() && std::all_of(
         point.begin(), point.end(), [](double value) { return std::isfinite(value); });
 }
 
 using core::backward_error;
-using core::compensated_defect;
+auto vector(const std::vector<double>& values) {
+    return Eigen::Map<const Eigen::VectorXd>(values.data(), static_cast<Eigen::Index>(values.size()));
+}
 
 bool square_and_numeric(const Eigen::MatrixXd& matrix) { return matrix.rows() == matrix.cols() && matrix.allFinite(); }
 
@@ -80,8 +72,10 @@ struct EquilibratedRows {
     static EquilibratedRows from(const Eigen::MatrixXd& matrix) {
         EquilibratedRows rows;
         rows.jacobian = matrix;
-        rows.equilibrate();
-        rows.factor();
+        if (matrix.size() && matrix.allFinite()) {
+            rows.equilibrate();
+            rows.factor();
+        }
         return rows;
     }
 
@@ -120,10 +114,11 @@ SensitivityInfo inspect_sensitivity(
     const auto factor = EquilibratedRows::from(matrix);
     const auto& lu = factor.lu;
     SensitivityInfo result;
+    if (factor.row.size() == 0 || !factor.jacobian.allFinite()) return result;
     result.rank = static_cast<std::size_t>(lu.rank());
     result.threshold = lu.threshold();
-    if (estimate_condition || scope.on()) result.condition_estimate = condition_estimate(matrix);
     result.nonsingular = square_and_numeric(matrix) && result.rank == dimension;
+    if ((estimate_condition || scope.on()) && result.nonsingular) result.condition_estimate = factor.condition();
     scope.probe("equations", static_cast<double>(rows));
     scope.probe("dimension", static_cast<double>(dimension));
     scope.probe("condition", result.condition_estimate);
@@ -156,8 +151,8 @@ std::vector<double> solve_implicit(
     const auto matrix = dense_matrix(jacobian, rows, dimension);
     const auto factor = EquilibratedRows::from(matrix);
     const auto& lu = factor.lu;
-    if (!matrix.allFinite() || static_cast<std::size_t>(lu.rank()) != dimension)
-        return refuse(matrix.allFinite() ? "implicit Jacobian rank" : "implicit nonfinite Jacobian", matrix.allFinite() ? core::Stop::singular : core::Stop::nonfinite, &lu);
+    if (!matrix.allFinite()) return refuse("implicit nonfinite Jacobian", core::Stop::nonfinite, static_cast<const decltype(factor.lu)*>(nullptr));
+    if (static_cast<std::size_t>(lu.rank()) != dimension) return refuse("implicit Jacobian rank", core::Stop::singular, &lu);
     // One column, kept a matrix so that Eigen takes the same solve path.
     const Eigen::MatrixXd right = -Eigen::Map<const Eigen::VectorXd>(column.data(), static_cast<Eigen::Index>(column.size()));
     const Eigen::MatrixXd result = factor.column.asDiagonal() * lu.solve(factor.row.asDiagonal() * right);
@@ -544,9 +539,10 @@ Path follow(const CompiledSystem& compiled, const Center& center, RowSeriesWorks
         for (std::size_t row = 0; row < n; ++row) right(static_cast<Eigen::Index>(row)) = -center.row(static_cast<Eigen::Index>(row)) * series.rows[k][row];
         if (!right.allFinite()) { path.status = SolvedStateActionStatus::NonfiniteJacobian; return path; }
         right_norm[k] = right.cwiseAbs().maxCoeff();
-        // Solve R J C z = R b, then refine once with the double-double defect.
         Eigen::VectorXd scaled = center.lu.solve(right);
-        scaled += center.lu.solve(compensated_defect(center.jacobian, scaled, right));
+        // An RT-scaled row can cancel at the caloric action's reported precision.
+        // Reuse the factor once with the evaluated linear defect.
+        scaled += center.lu.solve(core::compensated_defect(center.jacobian, scaled, right));
         solution_norm[k] = scaled.cwiseAbs().maxCoeff();
         const Eigen::VectorXd solution = center.column.cwiseProduct(scaled);
         ++diagnostics.linear_solves;
@@ -1069,7 +1065,7 @@ const char* heat_capacity_adjoint(const CompiledSystem& compiled, const ActionCe
         const auto multipliers = [&](const auto& gradient) {
             right = -center.column.cwiseProduct(Eigen::Map<const Eigen::VectorXd>(gradient.data(), n));
             solution = center.lu.transpose().solve(right);
-            const Eigen::VectorXd correction = center.lu.transpose().solve(compensated_defect(transpose, solution, right));
+            const Eigen::VectorXd correction = center.lu.transpose().solve(core::compensated_defect(transpose, solution, right));
             solution += correction;
             const Eigen::VectorXd mu = center.row.cwiseProduct(solution);
             return std::vector<double>(mu.data(), mu.data() + mu.size());
@@ -1091,11 +1087,9 @@ const char* heat_capacity_adjoint(const CompiledSystem& compiled, const ActionCe
     const double eta = std::max({thermal.backward_error, ordinary.backward_error, adjoint.residual,
                                  std::numeric_limits<double>::epsilon() / 2.0});
     const double kappa = std::max(*shared.diagnostics.condition_estimate, adjoint.transpose_condition);
-    const double rho = policy::EQUILIBRIUM_HEAT_CAPACITY_ADJOINT_ERROR_FACTOR.value;
     scope.probe("heat_capacity_adjoint_linear", {thermal.backward_error, ordinary.backward_error, adjoint.residual,
                 *shared.diagnostics.condition_estimate, adjoint.transpose_condition});
     if (linear_solve_status(eta, kappa) != SolvedStateActionStatus::Available) return "raw-refused";
-    if (linear_solve_status(rho * eta, kappa) != SolvedStateActionStatus::Available) return "band";
     const auto contract = [&](const auto& direction, std::size_t derivative) {
         double result = 0.0;
         for (std::size_t i = 0; i < n; ++i) result += adjoint.reverse[2 * i + derivative] * direction.state[i];
@@ -1105,7 +1099,8 @@ const char* heat_capacity_adjoint(const CompiledSystem& compiled, const ActionCe
     const double action = contract(ordinary, 0) * (magnitude * adjoint.thermal_magnitude);
     if (!std::isfinite(action)) return "nonfinite contraction";
     if (scope.diagnostics_on())
-        scope.probe("heat_capacity_adjoint_contractions", {action, contract(thermal, 1) * adjoint.thermal_magnitude, contract(ordinary, 1) * magnitude});
+        scope.probe("heat_capacity_adjoint_contractions", {action, contract(thermal, 1) * adjoint.thermal_magnitude,
+            contract(ordinary, 1) * magnitude});
     mixed.results.emplace_back();
     mixed.results.front().status = SolvedStateActionStatus::Available;
     mixed.results.front().action = action;
@@ -1677,13 +1672,16 @@ static SolvedStateActionBatch evaluate_action(
         if (estimates.row_floor.size() != n)
             return apply_state_gate(SolvedStateActionStatus::IllConditioned,
                 estimates.cause.empty() ? "plane row estimates unavailable" : estimates.cause);
-        const Eigen::VectorXd f = center.row.cwiseProduct(Eigen::Map<const Eigen::VectorXd>(central.residuals.data(), n));
+        if (central.residuals.size() != n)
+            return apply_state_gate(SolvedStateActionStatus::IllConditioned, "defining residual unavailable");
+        const Eigen::VectorXd f = center.row.cwiseProduct(vector(central.residuals));
         const Eigen::VectorXd floor = center.row.cwiseAbs().cwiseProduct(Eigen::Map<const Eigen::VectorXd>(estimates.row_floor.data(), n));
         const Eigen::VectorXd ones = Eigen::VectorXd::Ones(n);
         const auto error = core::linear_error(center.jacobian, f, projection, floor, ones, ones, &center.lu);
         if (!error.cause.empty()) return apply_state_gate(SolvedStateActionStatus::IllConditioned, error.cause);
-        for (auto& item : batch.results) if (item.observable.kind == SolvedStateObservableKind::SpeciesStandardMinusPlane && item.observable.plane_uncertainty)
-            item.numerical_error = error.radius[item.observable.component];
+        for (auto& item : batch.results)
+            if (item.observable.kind == SolvedStateObservableKind::SpeciesStandardMinusPlane && item.observable.plane_uncertainty)
+                item.numerical_error = error.radius[item.observable.component];
     }
     if (zero) {
         for (auto& item : batch.results)
@@ -1944,170 +1942,162 @@ PhysicalProjection<Base> physical_projection(const CompiledSystem& c, const Phas
 template PhysicalProjection<double> physical_projection(const CompiledSystem&, const PhasePoint&);
 template PhysicalProjection<WiderScalar> physical_projection(const CompiledSystem&, const PhasePointValues<WiderScalar>&);
 
-template <typename Base>
-EquilibriumNumericalEstimates numerical_estimates(const CompiledSystem& declared, const EquilibriumResult& result, const std::vector<Base>& internal, const PhasePointValues<Base>* prepared = nullptr, bool replay = true, const DriverLimits* limits = nullptr, bool counted = false, bool plane_rows = false,
-    const std::vector<double>& prescribed_errors = {}) {
-    core::Capture isolated(false);
-    core::CalculationWork excluded(counted);
+static EquilibriumNumericalEstimates numerical_estimates(const CompiledSystem& declared, const EquilibriumResult& result,
+    const PhasePoint* prepared, bool plane_rows, const std::vector<double>& prescribed_errors) {
     EquilibriumNumericalEstimates out;
-    out.dimension = result.coordinates.size(); out.precision_bits = std::numeric_limits<Base>::digits;
-    using Vector = Eigen::Matrix<Base, Eigen::Dynamic, 1>;
-    using Matrix = Eigen::Matrix<Base, Eigen::Dynamic, Eigen::Dynamic>;
-    if (!result.has_state() || !result.declaration) { out.cause = "original_state_unavailable"; return out; }
+    out.dimension = result.coordinates.size();
+    if (!result.has_state() || !result.declaration) {
+        out.cause = "original_state_unavailable";
+        return out;
+    }
     try {
-        const auto classified = declared.solids.empty() && result.held_species.empty() ? std::nullopt : std::optional(classify_result(declared, result));
-        const auto& c = classified ? *classified : declared;
-        const auto prepare = [&](const std::vector<Base>& point, bool state_only) {
-            if (limits && (!limits->spend(limits->evaluations, limits->evaluation_cap) || limits->expired()))
-                throw std::runtime_error("work budget exhausted during returned-point estimate");
-            return c.prepare_values(point, state_only);
-        };
-        const auto at = prepared ? *prepared : prepare(std::vector<Base>(result.coordinates.begin(), result.coordinates.end()), false);
-        const auto evaluation = plane_rows ? PointEvaluationValues<Base>{} : c.evaluate_at(at);
-        const auto uncertainty = [&] {
-            if constexpr (std::is_same_v<Base, double>) if (replay) return c.row_uncertainty(at);
-            std::vector<std::vector<Base>> errors;
-            for (const auto& d : at.derivative) errors.push_back(d.gradient_error.empty()
-                ? std::vector<Base>(d.gradient.size(), d.gradient_floor) : d.gradient_error);
-            return c.row_uncertainty_at(at, errors);
-        }();
-        out.residuals = narrow_values(evaluation.values.begin(), evaluation.values.end());
-        out.row_terms = narrow_values(uncertainty.terms.begin(), uncertainty.terms.end()); out.row_inner = narrow_values(uncertainty.inner.begin(), uncertainty.inner.end());
-        if (!c.reference_diagnostics.empty() || !c.solids.empty()) out.source_reference_method =
-            "local higher-precision re-evaluation plus first-order pressure/site propagation; "
-            "can underestimate shared errors and internal cancellation; fixed-input arithmetic excludes supplied operand uncertainty; "
-            "reference replay precision: " + std::to_string(std::numeric_limits<WiderScalar>::digits) + " bits";
-        if (!uncertainty.cause.empty()) {
-            out.temperature.cause = out.pressure.cause = out.cause = uncertainty.cause; return out;
-        }
-        const auto n = out.dimension, phases = at.amount.size(), components = c.component_count();
-        const auto per_phase = 3 + components, outputs = 2 + phases * per_phase + c.problem.loading.has_value();
-        Matrix g = Matrix::Zero(outputs, n);
-        Vector values = Vector::Zero(outputs), h = Vector::Ones(n);
-        values[0] = *result.temperature; values[1] = *result.pressure;
-        if (c.problem.loading) {
-            values[outputs - 1] = at.point[c.loading_column()];
-            g(outputs - 1, c.loading_column()) = 1;
-        }
-        for (std::size_t p = 0; p < phases; ++p) {
-            const auto o = 2 + p * per_phase;
-            if (!c.ideal) { values[o] = result.molar_densities[p]; values[o + 1] = result.packing_fractions[p]; }
-            values[o + 2] = c.problem.prescribed_liquid_composition ? at.amount[p] : Base(result.amounts[p]);
-            for (std::size_t j = 0; j < components; ++j) values[o + 3 + j] = result.mole_fractions[p * components + j];
-        }
-        // Reuse the actions' exact physical map; no chart is reconstructed in a reader.
-        std::vector<Base> mapped(outputs, 0.0);
-        if (plane_rows) h = physical_scale(c, at);
-        else if (c.ideal) {
-            mapped[0] = at.temperature; mapped[1] = at.pressure; mapped[4] = at.amount[0];
-            for (std::size_t i = 0; i < components; ++i) mapped[5 + i] = at.composition[0][i];
-            for (std::size_t j = 0; j < n; ++j) {
-                const auto species = c.problem.phases[0].support[j];
-                const double x = static_cast<double>(at.composition[0][species]);
-                g(4, j) = at.amount[0] * x;
-                for (std::size_t i = 0; i < components; ++i)
-                    g(5 + i, j) = at.composition[0][i] * (double(i == species) - x);
-            }
+        const auto c = classify_result(declared, result);
+        const auto owned = prepared ? std::nullopt : std::optional(c.prepare(result.coordinates, false));
+        const auto& at = prepared ? *prepared : *owned;
+        const auto n = static_cast<Eigen::Index>(at.point.size());
+        const auto m = c.component_count();
+        const auto per_phase = 3 + m;
+        const auto size = 2 + at.amount.size() * per_phase + c.problem.loading.has_value();
+        PhysicalProjection<double> map;
+        if (!c.ideal && !plane_rows) {
+            map = physical_projection(c, at);
         } else {
-            const auto projection = physical_projection(c, at);
-            g = projection.gradient; h = projection.scale;
-            mapped.assign(projection.values.data(), projection.values.data() + projection.values.size());
+            map.scale = physical_scale(c, at);
+            map.gradient = Eigen::MatrixXd::Zero(size, n);
+            map.values = Eigen::VectorXd::Zero(size);
         }
-
+        if (c.ideal) {
+            map.values[0] = at.temperature;
+            map.values[1] = at.pressure;
+            map.values[4] = at.amount[0];
+            for (std::size_t i = 0; i < m; ++i) map.values[5 + i] = at.composition[0][i];
+            for (Eigen::Index j = 0; j < n; ++j) {
+                const auto species = c.problem.phases[0].support[j];
+                const double x = at.composition[0][species];
+                map.gradient(4, j) = at.amount[0] * x;
+                for (std::size_t i = 0; i < m; ++i)
+                    map.gradient(5 + i, j) = at.composition[0][i] * (double(i == species) - x);
+            }
+        }
+        const auto uncertainty = c.row_uncertainty(at);
+        if (!uncertainty.cause.empty()) {
+            out.cause = uncertainty.cause;
+            return out;
+        }
+        if (!c.reference_diagnostics.empty() || !c.solids.empty())
+            out.source_reference_method = "local source-reference error projected by the defining Jacobian";
+        out.row_terms = uncertainty.terms;
+        out.row_inner = uncertainty.inner;
         const auto entries = c.jacobian_at(at);
-        const Matrix j = Eigen::Map<const Eigen::Matrix<Base, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(entries.data(), n, n);
-
-        const Vector terms = Eigen::Map<const Vector>(uncertainty.terms.data(), n);
-        const Vector inner = Eigen::Map<const Vector>(uncertainty.inner.data(), n);
-        Vector eta = core::canonical_row_floor(j, h, terms, inner);
+        if (c.rows.size() != static_cast<std::size_t>(n) || entries.size() != c.rows.size() * c.rows.size()) {
+            out.cause = "defining_jacobian_shape";
+            return out;
+        }
+        const Eigen::MatrixXd j = dense_matrix(entries, n, n);
+        auto floor = core::canonical_row_floor(j, map.scale, Eigen::VectorXd(vector(out.row_terms)), Eigen::VectorXd(vector(out.row_inner)));
         if (!prescribed_errors.empty()) {
-            if (!c.problem.prescribed_liquid_composition || prescribed_errors.size() != components)
-                throw std::invalid_argument("prescribed composition uncertainty shape");
-            for (std::size_t i = 0; i < components; ++i)
-                if ((*c.problem.prescribed_liquid_composition)[i] == 0.0 && prescribed_errors[i] != 0.0)
-                    throw std::invalid_argument("prescribed composition uncertainty changes support");
+            const auto& x = c.problem.prescribed_liquid_composition;
+            if (!x || prescribed_errors.size() != m) throw std::invalid_argument("prescribed composition uncertainty shape");
+            for (std::size_t i = 0; i < m; ++i)
+                if (!(prescribed_errors[i] >= 0.0) || (prescribed_errors[i] > 0.0 && prescribed_errors[i] >= (*x)[i]))
+                    throw std::invalid_argument("prescribed composition uncertainty reaches support boundary");
             for (std::size_t i = 0; i < c.rows.size(); ++i) {
                 if (c.rows[i].kind != RowKind::PrescribedComposition) continue;
                 const auto species = c.problem.phases[0].support[c.rows[i].index];
-                const double x = (*c.problem.prescribed_liquid_composition)[species];
-                const double u = prescribed_errors[species];
-                if (!(u >= 0 && u < x)) throw std::invalid_argument("prescribed composition uncertainty reaches support boundary");
-                eta[i] -= std::log1p(-u / x);
+                floor[i] -= std::log1p(-prescribed_errors[species] / (*x)[species]);
             }
         }
-        out.physical_scale = narrow_values(h.data(), h.data() + n); out.row_floor = narrow_values(eta.data(), eta.data() + n);
+        out.physical_scale.assign(map.scale.data(), map.scale.data() + n);
+        out.row_floor.assign(floor.data(), floor.data() + n);
+        out.cause.clear();
         if (plane_rows) return out;
-        const Vector f = Eigen::Map<const Vector>(evaluation.values.data(), n);
-        // Equilibrate J diag(h) before the rank decision; eta stays from the physical h.
-        const auto [row, column] = power_of_two_equilibration(Matrix(j * h.asDiagonal()));
-        const auto e = core::linear_error(j, f, g, eta, row, h.cwiseProduct(column));
-        out.rank = e.rank; out.threshold = static_cast<double>(e.threshold); out.condition = static_cast<double>(e.condition);
-        out.inverse_norm = static_cast<double>(e.inverse_norm); out.backward_error = static_cast<double>(e.backward);
-        if (!e.cause.empty()) { out.cause = e.cause; return out; }
-        if (c.problem.loading) mapped.back() = values[outputs - 1];
-        const auto internal_map = internal.empty() ? std::vector<Base>{} : [&] {
-            const auto projection = physical_projection(c, prepare(internal, true));
-            return std::vector<Base>(projection.values.data(), projection.values.data() + projection.values.size());
-        }();
-        Vector radius = e.radius;
-        const auto project = [&](std::size_t i, bool positive) {
-            const Base displacement = internal.empty() ? Base(0) : positive
-                ? wide_math::abs(wide_math::log1p((mapped[i] - internal_map[i]) / internal_map[i])) : wide_math::abs(mapped[i] - internal_map[i]);
-            const auto estimate = equilibrium::project_numerical_estimate(double(values[i]), mapped[i], e.radius[i] + displacement, positive, g.row(i).isZero(0.0));
+
+        out.residuals = c.evaluate_at(at).values;
+        const auto factor = EquilibratedRows::from(j);
+        if (factor.row.size() == 0 || !factor.jacobian.allFinite()) {
+            out.cause = "nonfinite_defining_jacobian";
+            return out;
+        }
+        out.rank = factor.lu.rank();
+        out.threshold = factor.lu.threshold();
+        if (out.rank != out.dimension || !floor.allFinite() || !all_numeric(out.residuals)) {
+            out.cause = out.rank != out.dimension ? "defining_jacobian_rank" : "nonfinite_ordinates";
+            return out;
+        }
+        const Eigen::MatrixXd inverse = factor.lu.inverse();
+        const Eigen::VectorXd f = factor.row.cwiseProduct(vector(out.residuals));
+        const Eigen::VectorXd d = inverse * f;
+        out.inverse_norm = inverse.cwiseAbs().rowwise().sum().maxCoeff();
+        out.condition = factor.norm() * out.inverse_norm;
+        out.backward_error = backward_error((factor.jacobian * d - f).lpNorm<Eigen::Infinity>(),
+            factor.norm(), d.lpNorm<Eigen::Infinity>(), f.lpNorm<Eigen::Infinity>());
+        const Eigen::MatrixXd adjoint = map.gradient * factor.column.asDiagonal() * inverse * factor.row.asDiagonal();
+        Eigen::VectorXd radius = (adjoint * vector(out.residuals)).cwiseAbs() + adjoint.cwiseAbs() * floor;
+        const auto project = [&](std::size_t i, double published, bool positive = false) {
+            const auto estimate = project_numerical_estimate(published, map.values[i], radius[i], positive, map.gradient.row(i).isZero(0.0));
             radius[i] = positive ? estimate.chart : estimate.absolute;
             return estimate;
         };
-        out.temperature = project(0, false); out.pressure = project(1, false);
-        if (c.problem.loading) out.loading = project(outputs - 1, false);
+        out.temperature = project(0, *result.temperature);
+        out.pressure = project(1, *result.pressure);
+        if (c.problem.loading) out.loading = project(size - 1, map.values[size - 1]);
         bool domain = true;
-        for (std::size_t p = 0; p < phases; ++p) {
-            const auto o = 2 + p * per_phase;
-            if (!c.ideal) { out.densities.push_back(project(o, true)); out.packing.push_back(project(o + 1, !c.model->parameters().ideal_gas)); }
-            if (!c.problem.prescribed_liquid_composition) {
-                out.amounts.push_back(project(o + 2, false));
-                domain = domain && values[o + 2] - out.amounts.back().absolute >= 0;
+        for (std::size_t p = 0; p < at.amount.size(); ++p) {
+            const auto i = 2 + p * per_phase;
+            if (!c.ideal) {
+                out.densities.push_back(project(i, result.molar_densities[p], true));
+                const bool packed = !c.model->parameters().ideal_gas;
+                const double eta = result.packing_fractions[p];
+                out.packing.push_back(project(i + 1, eta, packed));
+                const double error = out.packing.back().chart;
+                domain &= !packed || (eta * std::exp(-error) >= policy::PACKING_FRACTION_FLOOR.value
+                    && eta * std::exp(error) <= policy::PACKING_FRACTION_CEILING.value);
             }
-            domain = domain && (c.ideal || c.model->parameters().ideal_gas || (values[o + 1] * wide_math::exp(-out.packing.back().chart) >= policy::PACKING_FRACTION_FLOOR.value
-                && values[o + 1] * wide_math::exp(out.packing.back().chart) <= policy::PACKING_FRACTION_CEILING.value));
-            for (std::size_t i = 0; i < components; ++i) {
-                out.composition.push_back(project(o + 3 + i, false));
-                domain = domain && values[o + 3 + i] - out.composition.back().absolute >= 0
-                    && values[o + 3 + i] + out.composition.back().absolute <= 1;
+            if (!c.problem.prescribed_liquid_composition) {
+                out.amounts.push_back(project(i + 2, result.amounts[p]));
+                domain &= out.amounts.back().absolute <= result.amounts[p];
+            }
+            for (std::size_t s = 0; s < m; ++s) {
+                const double x = result.mole_fractions[p * m + s];
+                out.composition.push_back(project(i + 3 + s, x));
+                domain &= out.composition.back().absolute <= std::min(x, 1.0 - x);
             }
         }
-        for (std::size_t p = 0; p < phases; ++p) for (std::size_t q = p + 1; q < phases; ++q)
-            if (c.problem.phases[p].kind != c.problem.phases[q].kind)
-                domain = domain && wide_math::abs(result.molar_densities[p] - result.molar_densities[q])
-                    > out.densities[p].absolute + out.densities[q].absolute;
-        if (limits) limits->check();
-        out.physical_radius = static_cast<double>(physical_radius(c, at, radius));
-        out.cause = domain ? "" : "unresolved_domain";
+        for (std::size_t p = 0; p < at.amount.size(); ++p)
+            for (std::size_t q = p + 1; q < at.amount.size(); ++q)
+                if (c.problem.phases[p].kind != c.problem.phases[q].kind)
+                    domain &= std::abs(result.molar_densities[p] - result.molar_densities[q])
+                        > out.densities[p].absolute + out.densities[q].absolute;
+        out.physical_radius = physical_radius(c, at, radius);
         if (!domain) {
+            out.cause = "unresolved_domain";
             out.loading.resolved = out.temperature.resolved = out.pressure.resolved = false;
             for (auto* entries : {&out.densities, &out.packing, &out.composition, &out.amounts})
-                for (auto& estimate : *entries) { estimate.resolved = false; estimate.cause = out.cause; }
+                for (auto& estimate : *entries) {
+                    estimate.resolved = false;
+                    estimate.cause = out.cause;
+                }
         }
-    } catch (const std::bad_alloc&) { throw; } catch (const std::exception& error) { out.cause = error.what(); }
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
+        out.cause = error.what();
+    }
     return out;
 }
 
-EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result, const PhasePoint* prepared, bool counted, bool plane_rows,
-    const std::vector<double>& prescribed_errors, bool replay) {
+EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result,
+    const PhasePoint* prepared, bool counted, bool plane_rows, const std::vector<double>& prescribed_errors, bool) {
     if (result.has_state() && !same_result_origin(c, result))
         throw std::invalid_argument("numerical estimate result does not match the compiled system");
-    const auto* endpoint = result.prepared_endpoint.get();
-    if (!endpoint || !core::bitwise_equal(endpoint->point, result.coordinates)) endpoint = nullptr;
-    if (prepared != endpoint) prepared = nullptr;
-    if (!replay && result.success && result.has_state() && result.declaration && prescribed_errors.empty() && !plane_rows
-        && endpoint && result.numerical_estimates && result.numerical_estimates->precision_bits > std::numeric_limits<double>::digits)
-        return *result.numerical_estimates;
-    return numerical_estimates<double>(c, result, {}, prepared, replay || plane_rows || !prepared, nullptr, counted, plane_rows, prescribed_errors);
+    core::CalculationWork work(counted);
+    return numerical_estimates(c, result, prepared == result.prepared_endpoint.get() ? prepared : nullptr,
+        plane_rows, prescribed_errors);
 }
-EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result, const std::vector<WiderScalar>& internal, const DriverLimits* limits) {
-    if (result.has_state() && !same_result_origin(c, result))
-        throw std::invalid_argument("numerical estimate result does not match the compiled system");
-    [[maybe_unused]] const core::ScopedX87Precision precision;
-    return numerical_estimates(c, result, internal, static_cast<const PhasePointValues<WiderScalar>*>(nullptr), false, limits, core::CalculationWork::active_limit());
+
+EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result,
+    const std::vector<WiderScalar>&, const DriverLimits* limits) {
+    if (limits) limits->check();
+    return equilibrium_numerical_estimates(c, result);
 }
 
 EquilibriumNumericalEstimates equilibrium_numerical_estimates(const HelmholtzModel& model, const EquilibriumResult& result) {

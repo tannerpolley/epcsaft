@@ -63,24 +63,27 @@ Eigen::MatrixXd reaction_matrix(
     return matrix;
 }
 
-Eigen::Index numerical_rank(const Eigen::MatrixXd& matrix, core::NumericalRank* observation = nullptr) {
-    if (matrix.rows() == 0 || matrix.cols() == 0) return 0;
-    const auto svd = matrix.jacobiSvd(Eigen::ComputeThinU | Eigen::ComputeThinV);
-    const double largest = svd.singularValues().size() == 0
-        ? 0.0 : svd.singularValues()(0);
-    const double scale = std::numeric_limits<double>::epsilon()
-        * static_cast<double>(std::max(matrix.rows(), matrix.cols()))
-        * std::max(1.0, largest);
-    Eigen::Index rank = 0;
-    for (const double singular : svd.singularValues()) {
-        if (singular > scale) ++rank;
-    }
-    if (observation) {
-        *observation = {"reaction_stoichiometry_absolute_svd", std::size_t(matrix.cols()), std::size_t(rank), scale};
-        core::Scope scope("numerical_rank");
-        if (scope.diagnostics_on()) scope.probe("rank", {double(rank), double(matrix.cols()), scale}, 0, observation->basis.c_str());
-    }
-    return rank;
+using StoichiometricFactor = Eigen::JacobiSVD<Eigen::MatrixXd>;
+
+core::NumericalRank reaction_basis_rank(const StoichiometricFactor& factor) {
+    const auto& values = factor.singularValues();
+    const double cutoff = std::numeric_limits<double>::epsilon() * std::max(factor.rows(), factor.cols())
+        * std::max(1.0, values.size() ? values[0] : 0.0);
+    return {"reaction_stoichiometry_absolute_svd", std::size_t(factor.cols()),
+        std::size_t((values.array() > cutoff).count()), cutoff};
+}
+
+Eigen::Index numerical_rank(const Eigen::MatrixXd& matrix) {
+    if (!matrix.size()) return 0;
+    return reaction_basis_rank(matrix.jacobiSvd()).rank;
+}
+
+std::vector<double> admit_feed(const FeedSpec& feed, std::size_t width) {
+    if (feed.values.size() != width) throw std::invalid_argument("feed size does not match components");
+    require_nonnegative(feed.values, "feed");
+    if (feed.kind == FeedKind::MoleFractions) require_unit_sum(feed.values, "mole fractions");
+    if (feed.kind == FeedKind::MassFractions) require_unit_sum(feed.values, "mass fractions");
+    return feed.values;
 }
 
 }  // namespace
@@ -316,24 +319,14 @@ std::vector<double> salt_solute_molalities(
 
 std::vector<double> resolve_feed(const HelmholtzModel& model, const FeedSpec& feed) {
     const std::size_t components = model.parameters().component_count();
-    if (feed.values.size() != components) {
-        throw std::invalid_argument("feed size does not match components");
-    }
-    require_nonnegative(feed.values, "feed");
-    std::vector<double> result(components, 0.0);
-    if (feed.kind == FeedKind::Amounts) {
-        result = feed.values;
-    } else if (feed.kind == FeedKind::MoleFractions) {
-        require_unit_sum(feed.values, "mole fractions");
-        result = feed.values;
-    } else if (feed.kind == FeedKind::MassFractions) {
-        const auto& masses = model.parameters().molar_mass_kg_per_mol;
-        require_unit_sum(feed.values, "mass fractions");
+    auto result = admit_feed(feed, components);
+    const auto& masses = model.parameters().molar_mass_kg_per_mol;
+    if (feed.kind == FeedKind::MassFractions) {
         for (std::size_t i = 0; i < components; ++i) {
             require_positive(masses[i], "molar mass");
-            result[i] = feed.values[i] / masses[i];
+            result[i] /= masses[i];
         }
-    } else {
+    } else if (feed.kind == FeedKind::Molalities) {
         if (feed.solvent.empty()) throw std::invalid_argument("molality requires solvent");
         require_positive(feed.solvent_mass_kg, "solvent mass");
         std::vector<bool> is_solvent(components, false);
@@ -346,8 +339,8 @@ std::vector<double> resolve_feed(const HelmholtzModel& model, const FeedSpec& fe
             is_solvent[index] = true;
             const double amount = feed.values[index];
             if (amount > 0.0) {
-                require_positive(model.parameters().molar_mass_kg_per_mol[index], "molar mass");
-                solvent_mass += amount * model.parameters().molar_mass_kg_per_mol[index];
+                require_positive(masses[index], "molar mass");
+                solvent_mass += amount * masses[index];
                 ++supplied_solvents;
             }
         }
@@ -361,7 +354,7 @@ std::vector<double> resolve_feed(const HelmholtzModel& model, const FeedSpec& fe
             if (is_solvent[i]) {
                 result[i] = supplied_solvents == 0
                     ? feed.solvent_mass_kg / static_cast<double>(feed.solvent.size())
-                        / model.parameters().molar_mass_kg_per_mol[i]
+                        / masses[i]
                         : feed.values[i] * mass_scale;
             } else {
                 result[i] = feed.values[i] * feed.solvent_mass_kg;
@@ -380,11 +373,9 @@ std::vector<double> resolve_feed(const IdealMoleFraction& model, const FeedSpec&
         throw std::invalid_argument("molarity feed requires absolute mol amounts");
     if (feed.kind != FeedKind::Amounts && feed.kind != FeedKind::MoleFractions)
         throw std::invalid_argument("ideal mole-fraction feed requires mol or mole fractions");
-    require_nonnegative(feed.values, "feed");
-    if (feed.values.size() != model.component_ids.size()) throw std::invalid_argument("feed size does not match species");
-    if (feed.kind == FeedKind::MoleFractions) require_unit_sum(feed.values, "mole fractions");
-    require_positive(sum(feed.values), "feed total");
-    return feed.values;
+    auto result = admit_feed(feed, model.component_ids.size());
+    require_positive(sum(result), "feed total");
+    return result;
 }
 
 std::vector<std::vector<double>> balance_basis(
@@ -392,10 +383,16 @@ std::vector<std::vector<double>> balance_basis(
 ) {
     if (components == 0) throw std::invalid_argument("no components");
     validate_reaction_set(components, reactions);
+    if (reactions.empty()) {
+        std::vector<std::vector<double>> identity(components, std::vector<double>(components));
+        for (std::size_t i = 0; i < components; ++i) identity[i][i] = 1.0;
+        return identity;
+    }
     const auto matrix = reaction_matrix(components, reactions);
-    core::NumericalRank snapshot;
-    const Eigen::Index rank = numerical_rank(matrix, &snapshot);
-    if (observations && !snapshot.basis.empty()) core::retain_rank(observations->rank_records, snapshot);
+    const auto svd = matrix.jacobiSvd(Eigen::ComputeFullV);
+    const auto snapshot = reaction_basis_rank(svd);
+    const auto rank = static_cast<Eigen::Index>(snapshot.rank);
+    if (observations) core::retain_rank(observations->rank_records, snapshot);
     if (rank != matrix.rows()) {
         core::Convergence refusal; refusal.residual = NAN; refusal.stop = core::Stop::singular;
         if (!snapshot.basis.empty()) refusal.rank = std::make_shared<core::NumericalRank>(snapshot);
@@ -408,11 +405,6 @@ std::vector<std::vector<double>> balance_basis(
         }
         throw core::DeclarationError("dependent reaction set", refusal);
     }
-    if (rank == 0) {
-        std::vector<std::vector<double>> result(components, std::vector<double>(components, 0.0));
-        for (std::size_t i = 0; i < components; ++i) result[i][i] = 1.0;
-        return result;
-    }
     // Reduce the SVD null space to echelon form: each row is one conserved moiety with a unit
     // pivot, so a trace moiety (Li+ + LiA) is not mixed into rows of major species, whose
     // rounding would swamp its balance and actions (#172). Pivots are the species taking part
@@ -422,7 +414,7 @@ std::vector<std::vector<double>> balance_basis(
     // exact stoichiometry: the SVD columns of dependent species differ only by rounding.
     // Coefficients below sqrt(eps) are rounding of the rational stoichiometry and set to zero.
     const Eigen::Index rows = static_cast<Eigen::Index>(components) - rank;
-    const Eigen::MatrixXd space = matrix.jacobiSvd(Eigen::ComputeFullV).matrixV().rightCols(rows).transpose();
+    const Eigen::MatrixXd space = svd.matrixV().rightCols(rows).transpose();
     std::vector<Eigen::Index> order(components), pivots, rest(components);
     std::iota(order.begin(), order.end(), 0);
     std::iota(rest.begin(), rest.end(), 0);

@@ -75,8 +75,7 @@ void pressure_basis(const HelmholtzModel& model, const EquilibriumResult& result
     const auto ln_q = log_quotient(nu, density, row.pressure_cause);
     if (!ln_q) return;
     const double T = *result.temperature, P = *result.pressure;
-    double dnu = 0.0;
-    for (const double v : nu) dnu += v;
+    const double dnu = sum(nu);
     row.log_pressure_quotient = *ln_q + dnu * std::log(GAS_CONSTANT_J_PER_MOL_K * T / *row.standard_pressure_pa);
     row.log_pressure_quotient_actions.resize(x.size() + 2);
     if (!std::isfinite(*ln_q)) { row.pressure_cause = "pressure-basis actions undefined at a structurally zero activity"; return; }
@@ -134,6 +133,7 @@ std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* m
         : reaction_references(*model, *result.temperature, *result.pressure, *problem.source_reference,
             rows, references, 0, std::nullopt, 0, {}, 0, &species_references);
     std::vector<ReactionActivities> output;
+    output.reserve(result.phase_count * problem.reactions.size());
     for (std::size_t p = 0; p < result.phase_count; ++p) {
         std::vector<double> x(result.mole_fractions.begin() + p * n, result.mole_fractions.begin() + (p + 1) * n);
         std::optional<State> state;
@@ -141,7 +141,21 @@ std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* m
             throw std::invalid_argument("unit-activity solvent absent from physical state");
         if (model) state = model->state(*result.temperature, result.molar_densities[p], x);
         PressureColumns columns;
-        const auto density = model ? species_activities(x, &*state) : SpeciesActivities{};
+        auto density = species_activities(x, state ? &*state : nullptr);
+        if (ideal && ideal->activity_basis == "molarity") {
+            density.solvent_index = ideal->solvent_index;
+            const double log_amount = std::log(result.amounts[p]);
+            for (std::size_t i = 0; i < n; ++i) {
+                const double value = ideal->molarity_log_activity(log_amount + std::log(x[i]), i);
+                const double activity = std::exp(value);
+                density.log_activities[i] = value;
+                if (std::isfinite(activity) && (activity > 0.0 || !std::isfinite(value))) density.activities[i] = activity;
+                else {
+                    density.activities[i].reset();
+                    density.causes[i] = "activity exponentiation overflow or underflow";
+                }
+            }
+        }
         for (std::size_t r = 0; r < problem.reactions.size(); ++r) {
             ReactionActivities row; row.phase_index = p; row.reaction_index = r;
             row.basis = model ? EOS_STANDARD_STATE_ID : ideal->standard_state_id();
@@ -154,19 +168,7 @@ std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* m
                     ? "common-molality-infinite-dilution; EOS single-ion convention" : "raw-mole-fraction-species-reference; EOS single-ion convention";
                 if (diagnostics[k].status != NeutralReferenceStatus::Available) row.cause = diagnostics[k].message;
                 row.species = species_activities(x, &*state, species_references[k], &model->parameters(), &declaration, references[k].source_basis);
-            } else row.species = model ? density : species_activities(x, nullptr);
-            if (ideal && ideal->activity_basis == "molarity") {
-                row.species.solvent_index = ideal->solvent_index;
-                for (std::size_t i = 0; i < n; ++i) {
-                    const double value = ideal->molarity_log_activity(std::log(result.amounts[p]) + std::log(x[i]), i);
-                    row.species.log_activities[i] = value;
-                    const double activity = std::exp(value);
-                    row.species.activities[i].reset();
-                    if (!std::isfinite(activity) || (activity == 0.0 && std::isfinite(value)))
-                        row.species.causes[i] = "activity exponentiation overflow or underflow";
-                    else row.species.activities[i] = activity;
-                }
-            }
+            } else row.species = density;
             row.log_quotient = log_quotient(problem.reactions[r].stoichiometry, row.species, row.cause);
             if (model) pressure_basis(*model, result, p, x, problem.reactions[r].stoichiometry, density, columns, row);
             output.push_back(std::move(row));

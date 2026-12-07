@@ -115,17 +115,6 @@ SolidLogK source_log_k(const HelmholtzModel& model, const std::optional<NeutralR
     return result;
 }
 
-static Eigen::VectorXd map_error(const Eigen::MatrixXd& n, const Eigen::MatrixXd& w, const Eigen::VectorXd& b,
-    const Eigen::VectorXd& s, const Eigen::VectorXd& eb) {
-    const double eps = std::numeric_limits<double>::epsilon(), gamma = n.cols() * eps / (1 - n.cols() * eps);
-    const Eigen::VectorXd defect = core::compensated_defect(n, s, b), application = core::compensated_defect(w, b, s);
-    return w.cwiseAbs() * (eb + gamma * (b.cwiseAbs() + n.cwiseAbs() * s.cwiseAbs()))
-        + (w * defect).cwiseAbs() + application.cwiseAbs() + eps * (s.cwiseAbs() + w.cwiseAbs() * b.cwiseAbs());
-}
-
-// The ln K^rho_s(T, P0) = ln K_src + scale + C_s columns an action moves, from the solid_log_k owner: dC/dtheta_a for every
-// moved coordinate; with T jets of order two L'' + C_TT and d2C/dT dtheta_a; d2C/dtheta_a dtheta_b over the pairs. A
-// requested column the reference owner did not admit refuses with its cause.
 std::vector<SolidLogK> solid_columns(const CompiledSystem& c, double T, double P, std::size_t order, bool temperature_jets,
                                      const std::vector<std::size_t>& parameters, ReferenceJets& jets) {
     const auto& solids = c.problem.solids;
@@ -153,7 +142,7 @@ std::vector<SolidLogK> solid_columns(const CompiledSystem& c, double T, double P
 StandardTerm standard_term(
     const CompiledSystem& compiled, double temperature, double pressure, std::size_t order,
     bool pressure_jets, bool temperature_jets = false, const std::vector<std::size_t>& parameters = {},
-    StandardTerm::NumericalError* error = nullptr, const std::vector<std::size_t>& pairs = {},
+    const std::vector<std::size_t>& pairs = {},
     const std::vector<std::size_t>& parameter_union = {}, const StandardTerm* consumed_center = nullptr
 ) {
     const auto& problem = compiled.problem;
@@ -174,14 +163,13 @@ StandardTerm standard_term(
         auto diagnostics = compiled.reference_diagnostics;
         auto reactions = problem.reactions;
         auto gibbs = compiled.standard_gibbs;
-        std::vector<std::vector<double>> inverse;
         // Fixed-T/P references do not change with phase coordinates or feed directions.
         if (consumed_center || problem.pressure.free || pressure_jets || temperature_jets || !parameters.empty()) {
             jets.reference_order = !parameters.empty() && order > 1 && (temperature_jets || pressure_jets) ? 2 : 0;
             reactions = central_reference_reactions(
                 *compiled.model, problem, temperature, pressure, diagnostics, jets,
                 consumed_center ? &consumed_center->reference_diagnostics : &compiled.reference_diagnostics, consumed_center != nullptr);
-            gibbs = standard_state_series(temperature, components, reactions, {}, 0, nullptr, error ? &inverse : nullptr).front();
+            gibbs = standard_state_series(temperature, components, reactions, {}, 0).front();
         }
         StandardTerm result;
         result.derivative.assign(order + 1, std::vector<double>(components, 0.0));
@@ -220,7 +208,7 @@ StandardTerm standard_term(
         // EqIDs: standard_state_transfer_temperature_(second_)derivative. Unreferenced rows keep
         // s' = (t' - t/T)/(RT) and s'' = t''/(RT) - 2 s'/T.
         std::vector<double> first(reactions.size(), 0.0), second(reactions.size(), 0.0);
-        const auto targets = thermal || error ? reaction_target_series(temperature, reactions, thermal)
+        const auto targets = thermal ? reaction_target_series(temperature, reactions, thermal)
                                          : std::vector<std::vector<double>>{};
         for (std::size_t row = 0; thermal > 0 && row < reactions.size(); ++row) {
             first[row] = (targets[1][row] - targets[0][row] / temperature) / rt;
@@ -257,36 +245,6 @@ StandardTerm standard_term(
             result.pressure_second_derivative = species_slope(zero, "second pressure derivative", 0, 2);
         if (pressure_jets && thermal > 1)
             result.temperature_pressure_derivative = species_slope(zero, "temperature-pressure derivative", 1, 1);
-        if (error) {
-            Eigen::MatrixXd n(reactions.size(), components), w(components, reactions.size());
-            for (std::size_t r = 0; r < reactions.size(); ++r) for (std::size_t i = 0; i < components; ++i) {
-                n(r, i) = reactions[r].stoichiometry[i]; w(i, r) = inverse[i][r];
-            }
-            for (auto& diagnostic : diagnostics) {
-                reference_errors(*compiled.model, temperature, problem.reactions[diagnostic.reaction_index].stoichiometry, diagnostic, order > 0);
-                if (!diagnostic.numerical_error_cause.empty()) error->cause = diagnostic.numerical_error_cause;
-            }
-            for (std::size_t k = 0; k <= std::min(order, std::size_t(1)); ++k) {
-                Eigen::VectorXd b(reactions.size()), eb(reactions.size()), species(components);
-                for (std::size_t r = 0; r < reactions.size(); ++r) {
-                    b(r) = k ? first[r] : targets[0][r] / rt;
-                    eb(r) = std::numeric_limits<double>::epsilon() * std::abs(b(r));
-                }
-                for (const auto& diagnostic : diagnostics) {
-                    const auto r = diagnostic.reaction_index;
-                    const auto& reaction = problem.reactions[r];
-                    const auto law = source_log_k(*compiled.model, problem.source_reference, reaction, temperature);
-                    const double source = k ? law.slope.value_or(0.0) : law.ln_k;
-                    const double scale = k ? 0.0 : law.scale;
-                    const double c = k ? *diagnostic.terminal_contraction_temperature_derivative : *diagnostic.terminal_contraction;
-                    b(r) = -source - scale - c;
-                    eb(r) = diagnostic.numerical_error[k] + std::numeric_limits<double>::epsilon() * (std::abs(source) + std::abs(scale) + std::abs(c));
-                }
-                for (std::size_t i = 0; i < components; ++i) species(i) = result.derivative[k][i];
-                const auto mapped = map_error(n, w, b, species, eb);
-                error->absolute[k].assign(mapped.data(), mapped.data() + mapped.size());
-            }
-        }
         result.solid = solid_columns(compiled, temperature, pressure, order, temperature_jets, parameters, jets);
         return result;
     }
@@ -999,7 +957,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                                      const ReferenceJets &jets) {
     if (compiled.ideal) throw std::invalid_argument("ideal reference calorics unavailable");
     const std::size_t derivative_order = std::max(jets.temperature_order, std::size_t(1));
-    const bool pressure_slope = jets.pressure_order, parameter_slopes = !jets.parameters.empty(), numerical_errors = jets.errors;
+    const bool pressure_slope = jets.pressure_order, parameter_slopes = !jets.parameters.empty();
     const auto &pair_coordinates = jets.pairs;
     using AD = CppAD::AD<double>;
     ReferenceCalorics result;
@@ -1146,10 +1104,6 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
     coordinates.temperature_order = std::min(derivative_order, std::size_t(2));
     auto diagnostics = source.evaluate(model, temperature, pressure, problem.source_reference, coordinates,
         reference_solvent_anchor(compiled.reference_diagnostics), true);
-    if (numerical_errors && !derived.empty()) for (std::size_t r = 0; r < diagnostics.size(); ++r) {
-        reference_errors(model, temperature, laws[source.indices[r]].stoichiometry, diagnostics[r]);
-        if (!diagnostics[r].numerical_error_cause.empty()) result.numerical_error_cause = diagnostics[r].numerical_error_cause;
-    }
     // Parameter slots by count c: none, one coordinate, a requested coordinate pair.
     std::array<std::vector<std::array<std::optional<std::size_t>, 2>>, 3> slots;
     slots[0].push_back({});
@@ -1189,11 +1143,6 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                             right(source.indices[r]) -=
                                 GAS_CONSTANT_J_PER_MOL_K * (temperature * upper.value + double(a) * lower.value);
                     }
-                    Eigen::VectorXd source_error = Eigen::VectorXd::Zero(numerical_errors ? rows : 0);
-                    if (numerical_errors && !b && !c && a <= 1) for (std::size_t r = 0; r < diagnostics.size(); ++r) {
-                        const auto& e = diagnostics[r].numerical_error;
-                        source_error(source.indices[r]) = GAS_CONSTANT_J_PER_MOL_K * (temperature * e[a] + (a ? e[0] : 0.0));
-                    }
                     scale = right.cwiseAbs();
                     for (std::size_t r = 0; r < rows; ++r)
                         for (std::size_t i = 0; i < components; ++i)
@@ -1223,12 +1172,6 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                         }
                         for (std::size_t j = 0; j < derived.size(); ++j)
                             column.values[derived[j]] = solution(j);
-                        if (numerical_errors && !b && !c && a <= 1) {
-                            source_error += std::numeric_limits<double>::epsilon() * (scale + right.cwiseAbs());
-                            const auto mapped = map_error(matrix, inverse, right, solution, source_error);
-                            column.numerical_error.assign(components, 0.0);
-                            for (std::size_t j = 0; j < derived.size(); ++j) column.numerical_error[derived[j]] = mapped(j);
-                        }
                     }
                     result.gibbs.push_back(std::move(entry));
                 }
@@ -1482,138 +1425,75 @@ template PointEvaluationValues<double> CompiledSystem::evaluate_at<double>(const
 template PointEvaluationValues<WiderScalar> CompiledSystem::evaluate_at(const PhasePointValues<WiderScalar>&, std::optional<std::size_t>) const;
 
 RowUncertainty CompiledSystem::row_uncertainty(const PhasePoint& at) const {
-    const auto balance = problem.loading ? matvec(B, feed_at(at.point)) : this->balance;
-    const double feed_total = feed_total_at(at);
-    RowUncertainty out;
-    out.terms.assign(rows.size(), 0.0); out.inner = out.terms;
     if (ideal) {
-        const auto& support = problem.phases[0].support;
-        const double shift = *std::max_element(at.point.begin(), at.point.end());
-        double total = 0.0;
-        for (double y : at.point) total += std::exp(y - shift);
-        const double log_total = shift + std::log(total);
+        RowUncertainty out;
+        out.terms.resize(rows.size());
+        out.inner.resize(rows.size());
+        const auto& support = problem.phases.front().support;
+        const auto& x = at.composition.front();
+        const double amount = at.amount.front();
         for (std::size_t r = 0; r < problem.reactions.size(); ++r) {
             out.terms[r] = std::abs(ideal_log_k[r]);
             for (std::size_t j = 0; j < support.size(); ++j) {
+                const auto i = support[j];
                 const double activity = ideal->activity_basis == "molarity"
-                    ? ideal->molarity_log_activity(at.point[j] + std::log(feed_total), support[j]) : at.point[j] - log_total;
-                out.terms[r] += std::abs(problem.reactions[r].stoichiometry[support[j]] * activity);
+                    ? ideal->molarity_log_activity(at.point[j] + std::log(feed_total), i) : std::log(x[i]);
+                out.terms[r] += std::abs(problem.reactions[r].stoichiometry[i] * activity);
             }
         }
         for (std::size_t k = 0; k < rank; ++k) {
             auto& terms = out.terms[problem.reactions.size() + k];
-            terms = std::abs(balance[k] / feed_total);
-            for (std::size_t j = 0; j < support.size(); ++j) terms += std::abs(B[k][support[j]] * std::exp(at.point[j]));
+            terms = std::abs(balance[k]);
+            for (const auto i : support) terms += std::abs(B[k][i] * amount * x[i]);
+            terms /= feed_total;
         }
         return out;
     }
-    const auto components = model->parameters().component_count(), width = 2 + components + model->active_parameters().size();
-    const double rt = GAS_CONSTANT_J_PER_MOL_K * at.temperature;
-    std::vector<std::vector<double>> gradient_error(at.shape.size(), std::vector<double>(width, 0.0));
-    std::vector<double> energy_error(at.shape.size(), 0.0);
-    for (std::size_t p = 0; p < at.shape.size(); ++p) {
-        std::vector<double> point{at.temperature, at.volume[p]};
-        point.insert(point.end(), at.composition[p].begin(), at.composition[p].end());
-        for (std::size_t j = 0; j < point.size(); ++j) {
-            if (j >= 2 && at.composition[p][j - 2] == 0.0) { gradient_error[p][j] = NAN; continue; }
-            std::vector<double> unit(point.size(), 0.0); unit[j] = 1.0;
-            const auto error = model->residual_coefficient_errors({point, unit}, at.derivative[p].site_fractions);
-            energy_error[p] = error[0]; gradient_error[p][j] = error[1];
+    std::vector<std::vector<double>> errors;
+    for (const auto& d : at.derivative)
+        errors.push_back(d.gradient_error.empty() ? std::vector<double>(d.gradient.size(), d.gradient_floor) : d.gradient_error);
+    // Transfer estimates are computed on demand. The reference owner supplies the local
+    // contracted error, and the minimum-norm standard-state map projects it to species.
+    if (!reference_diagnostics.empty()) {
+        std::vector<double> reference_error(problem.reactions.size());
+        for (auto diagnostic : at.standard.reference_diagnostics) {
+            const auto r = diagnostic.reaction_index;
+            reference_errors(*model, at.temperature, problem.reactions[r].stoichiometry, diagnostic, false);
+            if (!diagnostic.numerical_error_cause.empty()) return {{}, {}, diagnostic.numerical_error_cause};
+            reference_error[r] = diagnostic.numerical_error[0];
         }
+        std::vector<std::vector<double>> map;
+        auto reactions = problem.reactions;
+        for (auto& reaction : reactions) {
+            reaction.reference.reset();
+            reaction.correlation.reset();
+            reaction.equilibrium_constant.reset();
+            reaction.affinity_j_per_mol = 0.0;
+        }
+        standard_state_series(at.temperature, component_count(), reactions, {}, 0, nullptr, &map);
+        for (auto& error : errors)
+            for (std::size_t i = 0; i < map.size(); ++i)
+                for (std::size_t r = 0; r < reference_error.size(); ++r)
+                    error[i + 2] += std::abs(map[i][r]) * reference_error[r];
     }
-    StandardTerm::NumericalError standard_error;
-    if (!reference_diagnostics.empty())
-        standard_term(*this, at.temperature, at.pressure, 0, false, false, {}, &standard_error, {}, {}, &at.standard);
-    if (!standard_error.cause.empty()) { out.cause = standard_error.cause; return out; }
-    else if (!standard_error.absolute[0].empty()) for (auto& error : gradient_error)
-        for (std::size_t j = 0; j < components; ++j) error[2 + j] += standard_error.absolute[0][j];
-    out = row_uncertainty_at(at, gradient_error);
+    auto out = row_uncertainty_at(at, errors);
+    const double rt = GAS_CONSTANT_J_PER_MOL_K * at.temperature;
     for (std::size_t i = 0; i < rows.size(); ++i) {
-        const auto& row = rows[i]; const auto p = row.phase, species = row.index;
-        double& terms = out.terms[i]; double& inner = out.inner[i];
-        if ((row.kind == RowKind::CriticalNormalization || row.kind == RowKind::SpinodalNormalization)) {
-            terms = 1;
-            for (std::size_t j = 0; j < mode_count; ++j) terms += std::pow(at.point[mode_offset() + j], 2);
-        } else if (row.kind == RowKind::AzeotropeCondition) {
-            const auto local = problem.phases[0].support[species];
-            terms = wide_math::abs(wide_math::log(at.composition[0][local])) + wide_math::abs(wide_math::log(at.composition[1][local]));
-        } else if (row.kind == RowKind::SaturationPressure) {
-            terms = (wide_math::abs(at.pressure) + problem.loading->pressure) / problem.loading->pressure;
-        } else if (row.kind == RowKind::EnvelopeCondition) {
-            const auto& e = *problem.envelope;
-            terms = wide_math::abs(e.target);
-            if (e.kind != EnvelopeCoordinate::LogK) terms += wide_math::abs(wide_math::log(e.kind == EnvelopeCoordinate::LogPressure ? at.pressure : at.temperature));
-            else terms += wide_math::abs(wide_math::log(at.composition[0][e.component])) + wide_math::abs(wide_math::log(at.composition[1][e.component]));
-        } else if (row.kind == RowKind::Enthalpy || row.kind == RowKind::Entropy || row.kind == RowKind::InternalEnergy) {
-            const bool enthalpy = row.kind == RowKind::Enthalpy, internal = row.kind == RowKind::InternalEnergy;
-            const double denominator = feed_total * GAS_CONSTANT_J_PER_MOL_K * ((enthalpy || internal) ? at.temperature : 1.0);
-            terms = wide_math::abs(internal ? *problem.internal_energy_j : enthalpy ? *problem.enthalpy_j : *problem.entropy_j_per_k) / denominator;
-            // Anchored g and g_T carry the reference and completion errors of their owner.
-            ReferenceJets jets;
-            jets.temperature_order = 1;
-            jets.errors = true;
-            const auto errors = at.calorics ? reference_calorics(*this, at.temperature, at.pressure, jets) : ReferenceCalorics{};
-            if (!errors.numerical_error_cause.empty()) { out.cause = errors.numerical_error_cause; continue; }
-            for (std::size_t a = 0; a < at.shape.size(); ++a) {
-                const auto& support = problem.phases[a].support;
-                const auto ideal = at.calorics ? anchored_ideal(*at.calorics, support, at.composition[a], at.volume[a], at.temperature, 0.0)
-                                               : caloric_ideal(*this, a, at.temperature, at.volume[a], at.composition[a], at.temperature);
-                const double weight = at.amount[a] / feed_total;
-                for (std::size_t i = 0; at.calorics && i < support.size(); ++i) {
-                    const auto& e0 = errors.gibbs[0].column.numerical_error, &e1 = errors.gibbs[1].column.numerical_error;
-                    inner += at.amount[a] * at.composition[a][support[i]] * (enthalpy ? e0[support[i]] + at.temperature * e1[support[i]] : e1[support[i]]) / denominator;
-                }
-                terms += wide_math::abs(at.amount[a] * (internal ? ideal.internal_energy : enthalpy ? ideal.enthalpy : ideal.entropy)) / denominator;
-                terms += weight * (at.temperature * wide_math::abs(at.derivative[a].gradient[0])
-                    + (enthalpy ? wide_math::abs(at.volume[a] * at.derivative[a].gradient[1]) : internal ? 0.0 : wide_math::abs(at.derivative[a].value)));
-                inner += weight * (at.temperature * gradient_error[a][0]
-                    + (enthalpy ? wide_math::abs(at.volume[a]) * gradient_error[a][1] : internal ? 0.0 : energy_error[a]));
-            }
-        } else if ((row.kind == RowKind::CriticalMode || row.kind == RowKind::SpinodalMode) || row.kind == RowKind::CriticalCubic) {
-            const auto& derivative = at.derivative[p];
-            std::vector<double> point{at.temperature, at.volume[p]}, w(width, 0.0);
-            point.insert(point.end(), at.composition[p].begin(), at.composition[p].end());
-            const auto active = model->active_parameter_values(); point.insert(point.end(), active.begin(), active.end());
-            for (std::size_t j = 0; j < components; ++j) w[2 + j] = wide_math::sqrt(n_feed[j] / feed_total) * at.point[mode_offset() + j];
-            const auto coefficient_error = [&](const std::vector<double>& direction, std::size_t order) {
-                std::vector<std::vector<double>> path(order + 1, std::vector<double>(width, 0.0));
-                path[0] = point; path[1] = direction;
-                return model->residual_coefficient_errors(path, derivative.site_fractions)[order];
-            };
-            if ((row.kind == RowKind::CriticalMode || row.kind == RowKind::SpinodalMode)) {
-                const double d = wide_math::sqrt(n_feed[species] / feed_total);
-                terms = wide_math::abs(d * w[2 + species] / at.composition[p][species]);
-                for (std::size_t j = 0; j < components; ++j)
-                    terms += wide_math::abs(d * derivative.hessian[(2 + species) * width + 2 + j] * w[2 + j]);
-                // Polarization of E2 supplies this requested mixed contraction without a tensor.
-                std::vector<double> unit(width, 0.0), sum = w; unit[2 + species] = 1.0; sum[2 + species] += 1.0;
-                inner = wide_math::abs(d) * (coefficient_error(sum, 2) + coefficient_error(unit, 2) + coefficient_error(w, 2));
-            } else {
-                const auto nominal = model->residual_energy_action(at.temperature, at.volume[p], at.composition[p], {w, w, w});
-                if (!nominal.action) { out.cause = "critical_contraction_unavailable"; continue; }
-                terms = wide_math::abs(*nominal.action);
-                for (std::size_t j = 0; j < components; ++j)
-                    terms += wide_math::abs(std::pow(w[2 + j], 3) / std::pow(at.composition[p][j], 2));
-                inner = 6 * coefficient_error(w, 3);
-            }
-        } else if (row.kind == RowKind::SolidAffinity) {
-            const auto& solid = solids[species]; const auto& spec = problem.solids[species];
-            if (!solid.present) { terms = wide_math::abs(at.point[*solid.column]); continue; }
-            terms = wide_math::abs(solid.log_k) + wide_math::abs(spec.molar_volume_m3_per_mol * (at.pressure - *spec.reference->reference_pressure_pa) / rt);
-            for (std::size_t j = 0; j < components; ++j) terms += wide_math::abs(spec.stoichiometry[j] * at.standard.derivative[0][j]);
-            for (std::size_t j = 0; j < rank; ++j) terms += wide_math::abs(at.point[primal_size + j] * solid.balance[j]);
+        const auto& row = rows[i];
+        if (row.kind == RowKind::SolidAffinity && solids[row.index].present) {
+            const auto& solid = solids[row.index];
             auto reference = *solid.reference;
-            reference_errors(*model, at.temperature, spec.stoichiometry, reference);
-            if (!reference.numerical_error_cause.empty() || !standard_error.cause.empty()) {
-                inner = NAN; out.cause = !reference.numerical_error_cause.empty() ? reference.numerical_error_cause : standard_error.cause;
-            } else {
-                const auto source = source_log_k(*model, problem.source_reference, solid_law(spec), at.temperature);
-                inner = reference.numerical_error[0] + std::numeric_limits<double>::epsilon()
-                    * (wide_math::abs(source.ln_k) + wide_math::abs(source.scale) + wide_math::abs(*reference.terminal_contraction));
-                for (std::size_t j = 0; j < components; ++j) if (!standard_error.absolute[0].empty())
-                    inner += wide_math::abs(spec.stoichiometry[j]) * standard_error.absolute[0][j];
-            }
-
+            const auto& spec = problem.solids[row.index];
+            reference_errors(*model, at.temperature, spec.stoichiometry, reference, false);
+            if (!reference.numerical_error_cause.empty()) return {{}, {}, reference.numerical_error_cause};
+            out.inner[i] = reference.numerical_error[0];
+            out.terms[i] = std::abs(solid.log_k) + std::abs(spec.molar_volume_m3_per_mol * (at.pressure - *spec.reference->reference_pressure_pa) / rt);
+            for (std::size_t j = 0; j < rank; ++j)
+                out.terms[i] += std::abs(at.point[primal_size + j] * solid.balance[j]);
+        } else if (row.kind == RowKind::Enthalpy || row.kind == RowKind::Entropy || row.kind == RowKind::InternalEnergy) {
+            for (std::size_t p = 0; p < at.shape.size(); ++p)
+                out.inner[i] += at.amount[p] / feed_total_at(at) *
+                    (at.temperature * errors[p][0] + at.volume[p] * errors[p][1]);
         }
     }
     return out;
@@ -2163,7 +2043,7 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
     if (!record || record->key != key) {
         std::optional<StandardTerm> requested;
         if (!centered && !mapped) requested = standard_term(*this, prepared.temperature, prepared.pressure, order,
-            pressure_jets, temperature_jets, parameters, nullptr, pairs, shared ? parameter_union : parameters);
+            pressure_jets, temperature_jets, parameters, pairs, shared ? parameter_union : parameters);
         const auto& standard = centered ? prepared.standard : mapped ? *mapped : *requested;
         auto next = std::make_shared<RecordedRows>();
         next->key = std::move(key);

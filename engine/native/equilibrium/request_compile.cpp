@@ -250,12 +250,8 @@ namespace {
 
 
 void validate_intensive_seed(const FreeValue& value, const char* name) {
-    if (!value.free && !value.is_positive()) {
-        throw std::invalid_argument(std::string("invalid ") + name);
-    }
-    if (value.free && !value.absent && !value.is_positive()) {
-        throw std::invalid_argument(std::string("invalid ") + name + " guess");
-    }
+    if ((!value.free || !value.absent) && !value.is_positive())
+        throw std::invalid_argument(std::string("invalid ") + name + (value.free ? " guess" : ""));
 }
 
 
@@ -368,6 +364,14 @@ void admit_solids(CompiledSystem& compiled, const std::vector<bool>& covered) {
 
 CompiledSystem finish_compilation(CompiledSystem compiled) {
     const auto point = compiled.generic_point();
+    if (compiled.ideal) {
+        const auto info = inspect_sensitivity(compiled, point);
+        compiled.last_rank = core::NumericalRank{"canonical", compiled.primal_size, info.rank, info.threshold};
+        compiled.jacobian_rank = info.rank;
+        compiled.generic_nullity = compiled.primal_size - info.rank;
+        compiled.feasible = info.nonsingular;
+        return compiled;
+    }
     const bool state_only = !compiled.problem.loading
         && std::none_of(compiled.rows.begin(), compiled.rows.end(), [](const auto& row) { return condition_row(row.kind); });
     const auto prepared = compiled.prepare_values(point, state_only, nullptr, std::nullopt, {}, false, false,
@@ -588,8 +592,6 @@ static CompiledSystem compile_with_basis(
     compiled.problem.solver_options = request.solver_options.resolved(model.solver_options());
     compiled.n_feed = resolve_feed(model, request.feed);
     compiled.has_reaction = !request.reactions.empty();
-    if (request.volume_m3 && request.pressure.absent && *request.volume_m3 > 0.0)
-        compiled.problem.pressure = FreeValue::variable(sum(compiled.n_feed) * GAS_CONSTANT_J_PER_MOL_K * compiled.seed_temperature() / *request.volume_m3);
     const auto& z = model.parameters().charge_number;
     admit_trial_feed(compiled);
     for (std::size_t row = 0; row < request.reactions.size(); ++row) {
@@ -633,7 +635,7 @@ static CompiledSystem compile_with_basis(
         if (!std::isfinite(*extensive)) throw std::invalid_argument("nonfinite molar target after feed scaling");
         compiled.molar_targets[i] = std::exchange(molar, std::nullopt);
     }
-    if (request.volume_m3_per_mol && request.pressure.absent && *compiled.problem.volume_m3 > 0.0)
+    if (compiled.problem.volume_m3 && request.pressure.absent && *compiled.problem.volume_m3 > 0.0)
         compiled.problem.pressure = FreeValue::variable(compiled.feed_total * GAS_CONSTANT_J_PER_MOL_K * compiled.seed_temperature() / *compiled.problem.volume_m3);
     const double temperature_guess = compiled.seed_temperature();
     const double pressure_guess = compiled.seed_pressure();
@@ -907,10 +909,7 @@ CompiledSystem compile_problem(const IdealMoleFraction& model, const Equilibrium
     if (phase.support.size() != all.size()) restrict_inventory_balances(c, retained);
     for (auto i : all) if (!retained[i]) c.removed_species.push_back(i);
     build_layout(c);
-    const auto info = inspect_sensitivity(c, c.generic_point());
-    c.last_rank = core::NumericalRank{"canonical", c.primal_size, info.rank, info.threshold};
-    c.jacobian_rank = info.rank; c.generic_nullity = c.primal_size - info.rank; c.feasible = info.nonsingular;
-    return c;
+    return finish_compilation(std::move(c));
 }
 
 CompiledSystem compile_problem(const HelmholtzModel& model, const EquilibriumProblem& request) {
