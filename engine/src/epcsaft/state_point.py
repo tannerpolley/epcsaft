@@ -23,22 +23,24 @@ type _PropertyAction = _core.PropertyActionResult | list[_core.PropertyActionRes
 
 # Each field pairs a native state name with its SI unit. On a Problem, total
 # calorics instead use the corresponding native PhaseProperty observable.
+# Native field, SI unit and CAPE-OPEN basis. Derivatives inherit their property's basis.
 _FIELDS = {
-    "density": ("molar_density", "mol/m**3"),
-    "compressibilityFactor": ("compressibility_factor", ""),
-    "compressibility": ("isothermal_compressibility", "1/Pa"),
-    "enthalpy": ("total_enthalpy", "J/mol"),
-    "entropy": ("total_entropy", "J/(mol*K)"),
-    "internalEnergy": ("total_internal_energy", "J/mol"),
-    "heatCapacityCp": ("total_isobaric_heat_capacity", "J/(mol*K)"),
-    "heatCapacityCv": ("total_isochoric_heat_capacity", "J/(mol*K)"),
-    "logFugacityCoefficient": ("log_fugacity_coefficient", ""),
-    "speedOfSound": ("speed_of_sound", "m/s"),
-    "jouleThomsonCoefficient": ("joule_thomson_coefficient", "K/Pa"),
+    "density": ("molar_density", "mol/m**3", "Mole"),
+    "compressibilityFactor": ("compressibility_factor", "", None),
+    "compressibility": ("isothermal_compressibility", "1/Pa", None),
+    "enthalpy": ("total_enthalpy", "J/mol", "Mole"),
+    "entropy": ("total_entropy", "J/(mol*K)", "Mole"),
+    "internalEnergy": ("total_internal_energy", "J/mol", "Mole"),
+    "heatCapacityCp": ("total_isobaric_heat_capacity", "J/(mol*K)", "Mole"),
+    "heatCapacityCv": ("total_isochoric_heat_capacity", "J/(mol*K)", "Mole"),
+    "logFugacityCoefficient": ("log_fugacity_coefficient", "", None),
+    "speedOfSound": ("speed_of_sound", "m/s", None),
+    "jouleThomsonCoefficient": ("joule_thomson_coefficient", "K/Pa", None),
 }
+_PHASE_INPUTS = {"temperature": None, "pressure": None, "fraction": "Mole", "phaseFraction": "Mole"}
 _SINGLE = {kind: (eq.Phase(kind[0], kind=kind.lower()),) for kind in ("Liquid", "Vapor")}
 _BRANCH = {DensityBranch.Liquid: "Liquid", DensityBranch.Vapor: "Vapor", DensityBranch.Unspecified: "Unknown"}
-_NAMES = {name.lower(): name for name in (*_FIELDS, "temperature", "pressure", "fraction", "phaseFraction", "volume")}
+_NAMES = {name.lower(): name for name in (*_FIELDS, *_PHASE_INPUTS, "volume")}
 _MOLAR_TARGETS = {
     "enthalpy": "enthalpy_j_per_mol",
     "entropy": "entropy_j_per_mol_k",
@@ -48,7 +50,7 @@ _MOLAR_TARGETS = {
 _MOLAR_CALORIC_TOTALS = {_MOLAR_TARGETS["enthalpy"]: "enthalpy_j", _MOLAR_TARGETS["entropy"]: "entropy_j_per_k"}
 _PROPERTY = _core.PropertyObservable
 _CALORICS = {
-    name: getattr(_PROPERTY, field.title().replace("_", "")) for name, (field, _) in _FIELDS.items()
+    name: getattr(_PROPERTY, field.title().replace("_", "")) for name, (field, _, _) in _FIELDS.items()
     if field.startswith("total_")
 }
 _PRESSURE_PROPERTIES = {**_CALORICS, "logFugacityCoefficient": _PROPERTY.LogFugacityCoefficient}
@@ -82,7 +84,7 @@ _EQUILIBRIUM_OUTPUTS = {
 _SYSTEM_TOTALS = {"enthalpy": "SystemEnthalpy", "entropy": "SystemEntropy", "internalEnergy": "SystemInternalEnergy",
                   "volume": "SystemVolume"}
 _SYSTEM_NAMES = {value.lower(): value for value in _SYSTEM_TOTALS.values()}
-_UNITS = {name: unit for name, (_, unit) in _FIELDS.items()} | dict(
+_UNITS = {name: unit for name, (_, unit, _) in _FIELDS.items()} | dict(
     item.split("=")
     for item in (
         "temperature=K pressure=Pa fraction= phaseFraction= volume=m**3/mol enthalpy_j=J entropy_j_per_k=J/K "
@@ -111,33 +113,27 @@ _VOLUME_REFUSAL = "native volume targets require free pressure and either fixed 
 _DENSITY_REFUSAL = "density requires fixed temperature"
 _ENERGY_REFUSAL = "internal energy requires a native U–V declaration"
 # Admitted rows give the route and an optional native target name. Refused rows give the reason.
+_INPUT_ROUTES = (
+    ("temperature pressure", _PairRoute.TP, ""),
+    ("temperature density", _PairRoute.TRHO, ""),
+    ("temperature phaseFraction", _PairRoute.QUALITY, ""),
+    ("pressure phaseFraction", _PairRoute.QUALITY, ""),
+    ("pressure enthalpy", _PairRoute.CALORIC, _MOLAR_TARGETS["enthalpy"]),
+    ("pressure entropy", _PairRoute.CALORIC, _MOLAR_TARGETS["entropy"]),
+    ("pressure enthalpy_j", _PairRoute.CALORIC, "enthalpy_j"),
+    ("pressure entropy_j_per_k", _PairRoute.CALORIC, "entropy_j_per_k"),
+    ("temperature volume", _PairRoute.TV, ""),
+    ("internalEnergy volume", _PairRoute.UV, ""),
+)
+_PAIR_REFUSALS = (
+    (_VOLUME_REFUSAL, ("pressure volume",)),
+    (_CALORIC_REFUSAL, ("temperature enthalpy", "temperature entropy", "enthalpy entropy", "phaseFraction enthalpy", "phaseFraction entropy")),
+    (_ENERGY_REFUSAL, ("temperature internalEnergy", "pressure internalEnergy", "entropy internalEnergy")),
+    (_DENSITY_REFUSAL, ("pressure density", "density enthalpy", "density entropy", "phaseFraction density")),
+)
 STATE_INPUT_PAIRS: Mapping[frozenset[str], tuple[_PairRoute, str] | str] = {
-    frozenset(pair): entry
-    for pair, entry in (
-        (("temperature", "pressure"), (_PairRoute.TP, "")),
-        (("temperature", "density"), (_PairRoute.TRHO, "")),
-        (("temperature", "phaseFraction"), (_PairRoute.QUALITY, "")),
-        (("pressure", "phaseFraction"), (_PairRoute.QUALITY, "")),
-        (("pressure", "enthalpy"), (_PairRoute.CALORIC, _MOLAR_TARGETS["enthalpy"])),
-        (("pressure", "entropy"), (_PairRoute.CALORIC, _MOLAR_TARGETS["entropy"])),
-        (("pressure", "enthalpy_j"), (_PairRoute.CALORIC, "enthalpy_j")),
-        (("pressure", "entropy_j_per_k"), (_PairRoute.CALORIC, "entropy_j_per_k")),
-        (("temperature", "volume"), (_PairRoute.TV, "")),
-        (("internalEnergy", "volume"), (_PairRoute.UV, "")),
-        (("pressure", "volume"), _VOLUME_REFUSAL),
-        (("temperature", "enthalpy"), _CALORIC_REFUSAL),
-        (("temperature", "entropy"), _CALORIC_REFUSAL),
-        (("enthalpy", "entropy"), _CALORIC_REFUSAL),
-        (("phaseFraction", "enthalpy"), _CALORIC_REFUSAL),
-        (("phaseFraction", "entropy"), _CALORIC_REFUSAL),
-        (("temperature", "internalEnergy"), _ENERGY_REFUSAL),
-        (("pressure", "internalEnergy"), _ENERGY_REFUSAL),
-        (("entropy", "internalEnergy"), _ENERGY_REFUSAL),
-        (("pressure", "density"), _DENSITY_REFUSAL),
-        (("density", "enthalpy"), _DENSITY_REFUSAL),
-        (("density", "entropy"), _DENSITY_REFUSAL),
-        (("phaseFraction", "density"), _DENSITY_REFUSAL),
-    )
+    **{frozenset(pair.split()): (route, target) for pair, route, target in _INPUT_ROUTES},
+    **{frozenset(pair.split()): reason for reason, pairs in _PAIR_REFUSALS for pair in pairs},
 }
 _REASONS = {
     name.lower(): reason
@@ -177,15 +173,31 @@ def _si_value(name: str, value: Any) -> Any:
     return magnitude
 
 
+def _property_refusal(key: str) -> str:
+    if "mass" in key or key.startswith("specific"):
+        return "only the Mole basis is supported"
+    return _REASONS.get(key, "no native state-point property route")
+
+
 def _identifier(name: str) -> str:
     key = name.lower()
     if key in _NAMES:
         return _NAMES[key]
-    if "mass" in key or key.startswith("specific"):
-        reason = "only the Mole basis is supported"
-    else:
-        reason = _REASONS.get(key, "no native state-point property route")
-    raise StatePointError(f"{name}: {reason}")
+    raise StatePointError(f"{name}: {_property_refusal(key)}")
+
+
+def _chemistry_fields(**fields: Any) -> dict[str, Any]:
+    return {key: value for key, value in fields.items() if value is not None and (not isinstance(value, Sequence) or len(value) > 0)}
+
+
+def _as_vector(value: Any) -> tuple[Any, ...]:
+    return tuple(value) if isinstance(value, (tuple, list)) else (value,)
+
+
+def _aggregation(declaration: eq.Phase | eq.Solid) -> str:
+    if isinstance(declaration, eq.Solid):
+        return "Solid"
+    return {"liquid": "Liquid", "vapor": "Vapor"}.get(declaration.kind or "", "Unknown")
 
 
 def _phases(phase: _PhaseSpec | None) -> eq.Discover | tuple[eq.Phase, ...]:
@@ -310,20 +322,18 @@ class _Reads:
 class _Phase(_Reads):
     """Property view of one phase at the time it was solved."""
 
-    def __init__(
-        self,
-        model: Mixture,
-        result: eq.EquilibriumResult | None,
-        index: int,
-        kind: str,
-        state: State | None,
-        compiled: _core.CompiledSystem | None = None,
-        **values: Any,
-    ) -> None:
+    def __init__(self, model, label, kind, state: State | None, temperature=None, pressure=None, composition=None,
+                 result=None, index=0, compiled=None, fraction=1.0):
         self._model, self._result, self._index, self._compiled = model, result, index, compiled
-        self.stateOfAggregation, self.state = kind, state
-        self._values = values
+        self._label, self.stateOfAggregation, self.state = label, kind, state
+        self._values = dict(temperature=temperature, pressure=pressure, fraction=composition, phaseFraction=fraction)
         self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction] = {}
+
+    def _material_values(self, label):
+        return [(name, label, basis, _as_vector(self[name])) for name, basis in _PHASE_INPUTS.items()]
+
+    def _amount(self):
+        return self._result.amounts[self._index]
 
     def __getitem__(self, name: str) -> Any:
         if self.state is None:
@@ -335,7 +345,7 @@ class _Phase(_Reads):
             return self._values[key]
         if key == "volume":
             raise StatePointError("volume: no native molar-volume state field")
-        field, _ = _FIELDS[key]
+        field, _, _ = _FIELDS[key]
         if self._result is not None and key in _CALORICS:
             observable = eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, self._index, 0, _CALORICS[key])
             return self._observable(key, observable)
@@ -428,17 +438,10 @@ class StatePoint(_Reads):
         **spec: Any,
     ) -> None:
         self._model = model
-        self._chemistry: dict[str, Any] = {
-            key: value
-            for key, value in (
-                ("reactions", reactions),
-                ("solids", solids),
-                ("neutral_reference", neutral_reference),
-                ("standard_gibbs_j_per_mol", standard_gibbs_j_per_mol),
-                ("row_tolerance", row_tolerance),
-            )
-            if value is not None and (not isinstance(value, Sequence) or len(value) > 0)
-        }
+        self._chemistry = _chemistry_fields(
+            reactions=reactions, solids=solids, neutral_reference=neutral_reference,
+            standard_gibbs_j_per_mol=standard_gibbs_j_per_mol, row_tolerance=row_tolerance,
+        )
         if fraction is not None and feed is not None:
             raise StatePointError("composition: supply either fraction or feed")
         if fraction is not None:
@@ -480,25 +483,26 @@ class StatePoint(_Reads):
         for key, value in pair.items():
             if type(value) not in (float, int) and key in _UNITS:
                 pair[key] = _si_value(key, value)
-        if temperature_guess is not None and type(temperature_guess) not in (float, int):
-            temperature_guess = _si_value("temperature_guess", temperature_guess)
-        if pressure_guess is not None and type(pressure_guess) not in (float, int):
-            pressure_guess = _si_value("pressure_guess", pressure_guess)
+        guesses = {
+            key: guess if guess is None or type(guess) in (float, int) else _si_value(f"{key}_guess", guess)
+            for key, guess in (("temperature", temperature_guess), ("pressure", pressure_guess))
+        }
         route, target, declared = admit_state_input_pair(
             pair, model=self._model, phase=phase, chemistry=self._chemistry, basis=basis
         )
-        if route is _PairRoute.TRHO and pressure_guess is not None:
+        if route is _PairRoute.TRHO and guesses["pressure"] is not None:
             raise StatePointError("pressure_guess: pressure is calculated directly for temperature, density")
-        for key, guess in (("temperature", temperature_guess), ("pressure", pressure_guess)):
+        for key, guess in guesses.items():
             if guess is not None and key in pair:
                 raise StatePointError(f"{key}_guess: {key} is fixed by {tuple(pair)}")
         if route is _PairRoute.QUALITY:
             declared = _quality_phases(pair["phaseFraction"])
-        targets: dict[str, Any] = {target: value for key, value in pair.items() if key != "pressure"} if target else {}
-        if route in (_PairRoute.TV, _PairRoute.UV):
-            targets[_MOLAR_TARGETS["volume"]] = pair["volume"]
-        if route is _PairRoute.UV:
-            targets[_MOLAR_TARGETS["internalEnergy"]] = pair["internalEnergy"]
+        targets = {}
+        if target:
+            targets[target] = next(value for key, value in pair.items() if key != "pressure")
+        for key in ("volume", "internalEnergy"):
+            if key in pair:
+                targets[_MOLAR_TARGETS[key]] = pair[key]
         feed = self._feed if fraction is None and self._feed is not None else self._mole_fractions(fraction)
         x = self._composition if fraction is None else None
         phases: dict[str, _Phase] = {}
@@ -520,21 +524,11 @@ class StatePoint(_Reads):
             else:
                 state = self._model.state(T, rho=pair["density"], x=state_x, derived_properties=True)
                 label = "Unknown"
-            kind = _BRANCH[state.returned_density_branch]
             phases[label] = _Phase(
-                self._model,
-                None,
-                0,
-                kind,
-                state,
-                temperature=T,
-                pressure=pair.get("pressure", state.pressure),
-                fraction=state_x,
-                phaseFraction=1.0,
+                self._model, label, _BRANCH[state.returned_density_branch], state, T, pair.get("pressure", state.pressure), state_x,
             )
         else:
-            temperature = pair["temperature"] if "temperature" in pair else eq.Free(temperature_guess)
-            pressure = pair["pressure"] if "pressure" in pair else eq.Free(pressure_guess)
+            temperature, pressure = (pair[name] if name in pair else eq.Free(guess) for name, guess in guesses.items())
             problem = eq.Problem(T=temperature, P=pressure, feed=feed, phases=declared, **targets, **self._chemistry)
             prepared = None
             if problem.reactions:
@@ -568,19 +562,11 @@ class StatePoint(_Reads):
             state = self._model.state(result.temperature, rho=density, x=composition, derived_properties=True)
             kind = _BRANCH[identified[k]] if discovered else ("Liquid" if fluid.kind == _core.PhaseKind.Liquid else "Vapor")
             phases[fluid.name] = _Phase(
-                self._model,
-                result,
-                k,
-                kind,
-                state,
-                compiled,
-                temperature=result.temperature,
-                pressure=result.pressure,
-                fraction=tuple(composition),
-                phaseFraction=share,
+                self._model, fluid.name, kind, state, result.temperature, result.pressure, tuple(composition),
+                result, k, compiled, share,
             )
         for k, solid in enumerate(declaration.solids):
-            phases[solid.name] = _Phase(self._model, result, k, "Solid", None)
+            phases[solid.name] = _Phase(self._model, solid.name, "Solid", None, result=result, index=k)
         return phases
 
     @property

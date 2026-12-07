@@ -51,14 +51,17 @@ double sample_covariance(const std::vector<double>& x, const std::vector<double>
     return sum / (x.size() - 1);
 }
 
-RefitStatistics reduce_refits(std::vector<double> x, std::size_t total, std::optional<double> reference,
-    const std::vector<double>& levels, double mean, double variance) {
+} // namespace
+
+RefitStatistics refit_statistics(std::vector<double> x, std::size_t total, std::optional<double> reference,
+                                 const std::vector<double>& levels) {
     if (x.size() > total) throw std::invalid_argument("refit estimates exceed draw count");
     RefitStatistics out{total - x.size(), {}, {}, {}, {}};
     if (!x.empty()) {
+        const double mean = sample_mean(x);
         out.mean = mean;
         if (reference) out.bias = mean - *reference;
-        if (x.size() > 1) out.standard_deviation = std::sqrt(variance);
+        if (x.size() > 1) out.standard_deviation = std::sqrt(sample_covariance(x, x, mean, mean));
         std::sort(x.begin(), x.end());
     }
     const auto quantile = [&](double at, bool reverse) {
@@ -87,24 +90,15 @@ RefitStatistics reduce_refits(std::vector<double> x, std::size_t total, std::opt
     return out;
 }
 
-struct SampleMoments {
-    std::vector<double> means, covariance;
-    explicit SampleMoments(const std::vector<std::vector<double>>& columns) {
-        const auto width = columns.size();
-        for (const auto& column : columns) means.push_back(sample_mean(column));
-        if (!width || columns.front().size() < 2) return;
-        covariance.resize(width * width);
-        for (std::size_t i = 0; i < width; ++i) for (std::size_t j = 0; j <= i; ++j)
-            covariance[i * width + j] = covariance[j * width + i] = sample_covariance(columns[i], columns[j], means[i], means[j]);
-    }
-};
-}
-
-RefitStatistics refit_statistics(std::vector<double> x, std::size_t total, std::optional<double> reference,
-    const std::vector<double>& levels) {
-    const double mean = sample_mean(x);
-    const double variance = x.size() > 1 ? sample_covariance(x, x, mean, mean) : 0.0;
-    return reduce_refits(std::move(x), total, reference, levels, mean, variance);
+static std::vector<double> covariance(const std::vector<std::vector<double>>& samples) {
+    if (samples.empty() || samples.front().size() < 2) return {};
+    std::vector<double> means, result(samples.size() * samples.size());
+    for (const auto& x : samples) means.push_back(sample_mean(x));
+    for (std::size_t i = 0; i < samples.size(); ++i)
+        for (std::size_t j = 0; j <= i; ++j)
+            result[i * samples.size() + j] = result[j * samples.size() + i] =
+                sample_covariance(samples[i], samples[j], means[i], means[j]);
+    return result;
 }
 
 BootstrapResult summarize_bootstrap(BootstrapResult result, const FitResult& base, const std::vector<double>& levels) {
@@ -135,14 +129,12 @@ BootstrapResult summarize_bootstrap(BootstrapResult result, const FitResult& bas
         result.lower_mass[i] /= n;
         result.upper_mass[i] /= n;
     }
-    SampleMoments parameters(physical);
-    result.physical_covariance = std::move(parameters.covariance);
-    result.prediction_covariance = SampleMoments(complete).covariance;
-    result.physical.clear(); result.predictions.clear();
-    for (std::size_t i = 0; i < r; ++i) {
-        const double variance = result.physical_covariance.empty() ? 0.0 : result.physical_covariance[i * r + i];
-        result.physical.push_back(reduce_refits(std::move(physical[i]), n, base.physical[i], levels, parameters.means[i], variance));
-    }
+    result.physical_covariance = covariance(physical);
+    result.prediction_covariance = covariance(complete);
+    result.physical.clear();
+    result.predictions.clear();
+    for (std::size_t i = 0; i < r; ++i)
+        result.physical.push_back(refit_statistics(std::move(physical[i]), n, base.physical[i], levels));
     for (std::size_t i = 0; i < q; ++i) {
         const auto& row = result.base_predictions[i];
         result.predictions.push_back(refit_statistics(std::move(predictions[i]), n,

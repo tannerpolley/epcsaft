@@ -23,7 +23,6 @@ struct FitControls final {
     int workers = 0;  // processes evaluating state groups, this one included; 0: one per hardware thread
 };
 
-enum class CheckMetric { AbsoluteDifference, AbsoluteLog10Ratio };
 struct CheckGroup final {
     std::string name;
     std::vector<std::size_t> rows;
@@ -292,7 +291,6 @@ EPC_API std::vector<FitResult> fit_sequence(FitRequest request, const std::vecto
     int iterations, double seconds, const std::vector<Observation>& prediction_rows = {});  // shared budgets, ordered results; unstarted points are absent
 
 // Shared unweighted check algebra and final publication, used by both native estimators.
-EPC_API std::pair<double, double> check_error(CheckMetric metric, const Observation& row, double prediction);
 void publish_candidate(FitResult& result, ObservationEvaluation evaluation, const std::vector<double>& point);
 FitAcceptance finish_checks(FitResult& result, const FitRequest& request, const std::vector<Observation>* reconciled = nullptr);
 void label(FitResult& result, const FitOutcome& outcome);

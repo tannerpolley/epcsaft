@@ -13,8 +13,9 @@ from .equilibrium import Discover, NeutralReference, Phase, Reaction, Solid
 from .packet_lookup import find_packets
 from .parameters import Parameters
 from .state_point import (
-    STATE_INPUT_PAIRS, STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _CALORICS, _DERIVATIVE_NAMES, _FIELDS,
-    _MOLAR_CALORIC_TOTALS, _MOLAR_TARGETS, _NAMES, _NO_OBSERVABLE, _REASONS, _identifier, admit_state_input_pair,
+    STATE_INPUT_PAIRS, STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _DERIVATIVE_NAMES, _FIELDS,
+    _MOLAR_CALORIC_TOTALS, _MOLAR_TARGETS, _NAMES, _NO_OBSERVABLE, _PHASE_INPUTS, _REASONS,
+    _aggregation, _as_vector, _chemistry_fields, _identifier, _property_refusal, admit_state_input_pair,
 )
 
 type _Constant = str | float | int
@@ -122,7 +123,7 @@ _FORWARDED_GETTERS = (
     "GetUniversalConstantList",
     "GetUniversalConstant",
 )
-_STATE_INPUTS = ("temperature", "pressure", "fraction")
+_STATE_INPUTS = tuple(name.casefold() for name in _PHASE_INPUTS if name != "phaseFraction")
 _COMPOUND_VECTORS = (
     "fraction", "flow", "kvalue", "logkvalue", "fugacity", "fugacitycoefficient", "logfugacitycoefficient",
 )
@@ -134,7 +135,7 @@ _SCALAR_PROPS = (
     *_EXTENSIVE_TARGETS, "epcsaft:amounts", *(f"epcsaft:{name}" for name in _SOLID_VALUES),
 )
 _SINGLE_PHASE_PROPS = {
-    name.casefold(): (name, "Mole" if name.split(".")[0] in (*_MOLAR_TARGETS, *_CALORICS, "density") else None)
+    name.casefold(): (name, _FIELDS.get(name.split(".")[0], (None, None, "Mole"))[2])
     for name in (*_FIELDS, *(key for key, (_, reason) in STATE_PROPERTY_DERIVATIVES.items() if reason is None))
 }
 type _Owner = str | tuple[str, str] | None
@@ -355,12 +356,9 @@ class PropertyPackage:
         standard_gibbs_j_per_mol: Sequence[float] | None = None,
     ) -> None:
         self._model = model
-        self._chemistry: dict[str, Any] = {
-            key: value for key, value in (
-                ("reactions", reactions), ("neutral_reference", neutral_reference),
-                ("standard_gibbs_j_per_mol", standard_gibbs_j_per_mol),
-            ) if value is not None and (not isinstance(value, Sequence) or len(value) > 0)
-        }
+        self._chemistry = _chemistry_fields(
+            reactions=reactions, neutral_reference=neutral_reference, standard_gibbs_j_per_mol=standard_gibbs_j_per_mol,
+        )
         self._material: object | None = None
         self._phases = {phase.name.casefold(): phase for phase in phases}
         self._solids = {solid.name.casefold(): solid for solid in solids or ()}
@@ -402,23 +400,17 @@ class PropertyPackage:
     def GetNumPhases(self) -> int:
         return len(self._phases) + len(self._solids)
 
-    @staticmethod
-    def _state_of_aggregation(phase: _PhaseDeclaration) -> str:
-        if isinstance(phase, Solid):
-            return "Solid"
-        return {"liquid": "Liquid", "vapor": "Vapor"}.get(phase.kind or "", "Unknown")
-
     def GetPhaseList(self) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None, tuple[None, ...] | None]:
         phases: tuple[_PhaseDeclaration, ...] = (*self._phases.values(), *self._solids.values())
         labels = tuple(phase.name for phase in phases)
-        states = tuple(self._state_of_aggregation(phase) for phase in phases)
+        states = tuple(_aggregation(phase) for phase in phases)
         return (labels, states, (None,) * len(labels)) if labels else (None, None, None)
 
     def GetPhaseInfo(self, phaseLabel: str, phaseAttribute: str | None) -> str | None:
         phase = self._phase(phaseLabel, "GetPhaseInfo")
         attribute = phaseAttribute.casefold() if phaseAttribute else None
         if attribute == "stateofaggregation":
-            return self._state_of_aggregation(phase)
+            return _aggregation(phase)
         if attribute == "typeofsolid":
             return "PureSolid" if isinstance(phase, Solid) else None
         if attribute in ("keycompoundid", "excludedcompoundid", "densitydescription", "userdescription"):
@@ -528,7 +520,7 @@ class PropertyPackage:
             values = []
             for name in properties:
                 value = view[name]
-                vector = tuple(value) if isinstance(value, (list, tuple)) else (value,)
+                vector = _as_vector(value)
                 if any(item is None or not isfinite(item) for item in vector):
                     action = view.property_results.get(name)
                     status = (
@@ -667,14 +659,9 @@ class PropertyPackage:
             elif key not in _NAMES:
                 derivative = _DERIVATIVE_NAMES.get(key, "")
                 _, reason = STATE_PROPERTY_DERIVATIVES.get(derivative, (None, None))
-                if reason is None:
-                    reason = (
-                        "only the Mole basis is supported" if "mass" in key or key.startswith("specific")
-                        else _REASONS.get(key, "no native state-point property route")
-                    )
-                raise ECapeLimitedImpl(f"{method}: {name}: {reason}")
+                raise ECapeLimitedImpl(f"{method}: {name}: {reason or _property_refusal(key)}")
             if name == "phaseFraction":
-                if sorted(self._state_of_aggregation(p) for p in phases) != ["Liquid", "Vapor"]:
+                if sorted(_aggregation(p) for p in phases) != ["Liquid", "Vapor"]:
                     raise ECapeLimitedImpl(f"{method}: quality requires one Liquid and one Vapor")
                 vapor = next(label for label, p in fluids.items() if p.kind == "vapor")
                 if not isinstance(label, str) or label.casefold() != vapor.casefold():
@@ -754,30 +741,22 @@ class PropertyPackage:
         if not point.success:
             message = point.result.message if point.result is not None else "no solved phases"
             raise ECapeSolvingError(f"{method}: {message}")
-        native_fluids = [
-            label for label, kind in zip(point.phaseLabels, point.stateOfAggregation, strict=True) if kind != "Solid"
-        ]
-        views = [point.phase(label) for label in native_fluids]
+        views = [view for view in point._phases.values() if view.stateOfAggregation != "Solid"]
         if len(views) == 1 and views[0].state is not None:
             _check_density_branch(method, views[0].state)
         found = []
-        for native, view in zip(native_fluids, views, strict=True):
+        for view in views:
             for label, declaration in present.items():
                 if phase is None or isinstance(phase, Discover):
-                    matches = view.stateOfAggregation in ("Unknown", self._state_of_aggregation(declaration))
+                    matches = view.stateOfAggregation in ("Unknown", _aggregation(declaration))
                 else:
-                    matches = native == declaration.name
+                    matches = view._label == declaration.name
                 if matches and label not in found:
                     found.append(label)
                     break
             else:
-                raise ECapeSolvingError(f"{method}: no present label for {native} ({view.stateOfAggregation})")
-        phase_values: list[tuple[str, str, str | None, _Values]] = []
-        for label, view in zip(found, views, strict=True):
-            phase_values.extend((
-                ("temperature", label, None, (view.temperature,)), ("pressure", label, None, (view.pressure,)),
-                ("fraction", label, "Mole", view.fraction), ("phaseFraction", label, "Mole", (view.phaseFraction,)),
-            ))
+                raise ECapeSolvingError(f"{method}: no present label for {view._label} ({view.stateOfAggregation})")
+        phase_values = [row for label, view in zip(found, views, strict=True) for row in view._material_values(label)]
         for label in solids:
             phase_values.extend((
                 ("temperature", label, None, (point.temperature,)), ("pressure", label, None, (point.pressure,)),
@@ -788,8 +767,8 @@ class PropertyPackage:
             if self._chemistry:
                 assert point.result is not None
                 extensions.extend(
-                    ("epcsaft:amounts", label, None, (amount,))
-                    for label, amount in zip(found, point.result.amounts, strict=True)
+                    ("epcsaft:amounts", label, None, (view._amount(),))
+                    for label, view in zip(found, views, strict=True)
                 )
             for name in _SOLID_VALUES if solids else ():
                 extensions.extend(

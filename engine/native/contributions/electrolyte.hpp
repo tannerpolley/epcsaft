@@ -5,7 +5,7 @@
 #include "core/physical_constants.hpp"
 #include "core/scalar.hpp"
 #include "contributions/helmholtz.hpp"
-#include "contributions/msa_tape.hpp"
+#include "contributions/msa.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -165,12 +165,8 @@ Scalar bulk_relative_permittivity(
         }
         return numerator;
     }
-    Fixed solvent_mass = Fixed(0.0);
-    Fixed dielectric_mass = Fixed(0.0);
-    Fixed solvent_fraction = Fixed(0.0);
-    Fixed ion_dielectric = Fixed(0.0);
-    Fixed dielectric_volume = Fixed(0.0);
-    Fixed dielectric_temperature = Fixed(0.0);
+    Fixed solvent_mass{}, dielectric_mass{}, solvent_fraction{}, ion_dielectric{};
+    Fixed dielectric_volume{}, dielectric_temperature{};
     std::size_t solvent = 0, solvent_count = 0;
     for (std::size_t component = 0; component < mole_fractions.size(); ++component) {
         const Fixed& fraction = mole_fractions[component];

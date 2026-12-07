@@ -2,7 +2,6 @@
 
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
-#include "core/x87_precision.hpp"
 #include "contributions/association.hpp"
 #include "contributions/born.hpp"
 #include "contributions/electrolyte.hpp"
@@ -76,9 +75,6 @@ struct ReferenceTaylorPreparation final {
     std::shared_ptr<AssociationJacobian> factorization;
     PropertyActionDiagnostics diagnostics;
     ReferenceTaylorError error;
-    std::vector<std::vector<double>> sites;
-    std::vector<double> site_fractions;
-    PropertyActionDiagnostics factorization_diagnostics;
     double norm = 1.0;
 };
 
@@ -150,49 +146,32 @@ void properties::site_factorization(
     const std::vector<double>& delta,
     PropertyActionStatus* status, AssociationWorkspace* scratch
 ) {
-    const std::size_t sites_count = sites.size();
-    if (sites_count == 0) return;
-    Eigen::MatrixXd local_jacobian;
+    if (sites.empty()) return;
+    Eigen::MatrixXd local;
     std::vector<double> local_bonded;
-    auto& jacobian = scratch ? scratch->jacobian : local_jacobian;
+    auto& matrix = scratch ? scratch->jacobian : local;
     auto& bonded = scratch ? scratch->products.first : local_bonded;
     bonded = bonded_densities(composition, parameters, sites, delta, std::move(bonded));
-    jacobian = mass_action_jacobian(composition, parameters, sites, number_density, delta, bonded, std::move(jacobian));
-    auto& lu = factorization.full;
-    lu.compute(jacobian);
-    lu.setThreshold(policy::ASSOCIATION_JACOBIAN_RANK.value * sites_count);
-    auto scope = core::Scope::detailed("association_derivative");
-    const bool singular = lu.rank() < static_cast<Eigen::Index>(sites_count);
-    if (!singular && admitted_pivot_ratio(lu)) {
-        auto& [full, supported, present, absent, coupling, inverse_diagonal] = factorization;
-        present.clear();
-        absent.clear();
-        for (Eigen::Index a = 0; a < jacobian.rows(); ++a)
-            (composition[parameters.site_component[a]] == 0.0 ? absent : present).push_back(a);
-        if (absent.empty()) return;
-        // Use all supported pivots after the full Jacobian has passed admission.
-        if (!present.empty()) supported.emplace(jacobian(present, present)).setThreshold(0.0);
-        coupling = jacobian(absent, present);
-        inverse_diagonal = jacobian.diagonal()(absent).cwiseInverse();
-        return;
+    matrix = mass_action_jacobian(composition, parameters, sites, number_density, delta, bonded, std::move(matrix));
+    auto& [lu, supported, present, absent, coupling, diagonal] = factorization;
+    lu.compute(matrix);
+    lu.setThreshold(policy::ASSOCIATION_JACOBIAN_RANK.value * sites.size());
+    const bool singular = lu.rank() < matrix.rows();
+    if (singular || !admitted_pivot_ratio(lu)) {
+        const auto failure = singular ? PropertyActionStatus::AssociationSingular : PropertyActionStatus::AssociationIllConditioned;
+        if (status) { *status = failure; return; }
+        std::string message = singular ? "association Jacobian is singular" : "association Jacobian is ill-conditioned";
+        if (singular) for (const auto& id : parameters.site_ids) message += " " + id;
+        throw AssociationJacobianFailure(failure, message);
     }
-    const auto reason = singular ? "association Jacobian is singular" : "association Jacobian is ill-conditioned";
-    if (scope) scope->observe([&] {
-        const auto pivots = lu.matrixLU().diagonal().cwiseAbs();
-        scope->probe("association_derivative_failure", {static_cast<double>(sites_count), static_cast<double>(lu.rank()),
-            pivots.maxCoeff(), pivots.minCoeff(), pivots.minCoeff() == 0.0 ? std::numeric_limits<double>::infinity()
-                : pivots.maxCoeff() / pivots.minCoeff()}, 0, reason);
-    });
-    const auto failure = singular ? PropertyActionStatus::AssociationSingular : PropertyActionStatus::AssociationIllConditioned;
-    if (status) {
-        *status = failure;
-        return;
-    }
-    std::string message = reason;
-    if (singular)
-        for (std::size_t site = 0; site < parameters.site_ids.size(); ++site)
-            message += (site ? ", " : "; declared association sites: ") + parameters.site_ids[site];
-    throw AssociationJacobianFailure(failure, message);
+    present.clear();
+    absent.clear();
+    for (Eigen::Index a = 0; a < matrix.rows(); ++a)
+        (composition[parameters.site_component[a]] == 0.0 ? absent : present).push_back(a);
+    if (absent.empty()) return;
+    if (!present.empty()) supported.emplace(matrix(present, present)).setThreshold(0.0);
+    coupling = matrix(absent, present);
+    diagonal = matrix.diagonal()(absent).cwiseInverse();
 }
 
 namespace {
@@ -266,19 +245,32 @@ PropertyActionDiagnostics replayed_diagnostics(PropertyActionDiagnostics diagnos
     return diagnostics;
 }
 
-std::vector<double> prepare_association(const Parameters& parameters, const policy::SolverOptions& options,
-    const AssociationPlan& plan, double temperature, double density, const std::vector<double>& composition,
-    const detail::SegmentGeometry<double>& geometry, AssociationWorkspace& scratch, core::Convergence* record,
-    std::optional<core::Convergence>& first, std::optional<AssociationAction>& action) {
-    require_law_domain(temperature, parameters, &scratch.strength.laws);
-    scratch.delta = central_strength(parameters, temperature, density, composition,
-        geometry, std::move(scratch.delta), &scratch.strength);
-    if (parameters.site_component.empty()) return {};
-    return solve_site_fractions(temperature, density, composition, parameters, geometry.sigma, geometry.diameter,
-        record, nullptr, &scratch.delta, false, options, &first, nullptr, &scratch, &action, &plan);
+// Prepare the admitted T,V,n point and its site state for every tape projection.
+struct PreparedPoint {
+    std::vector<double> sites;
+    std::optional<AssociationAction> association;
+    core::Convergence convergence;
+    std::optional<core::Convergence> first_failure;
+};
+
+PreparedPoint prepare(const HelmholtzModel& model, double temperature, double density,
+    const std::vector<double>& x, detail::HelmholtzEvaluation& work, bool residual = true) {
+    const auto& p = model.parameters();
+    auto& geometry = work.geometry;
+    geometry = detail::admitted_segment_geometry(temperature, p, std::move(geometry));
+    (void)packing_fraction_from_geometry(density, x, p, geometry.diameter);
+    PreparedPoint point;
+    if (!residual) return point;
+    auto& association = work.association;
+    require_law_domain(temperature, p, &association.strength.laws);
+    association.delta = central_strength(p, temperature, density, x, geometry,
+        std::move(association.delta), &association.strength);
+    if (p.site_count()) point.sites = solve_site_fractions(temperature, density, x, p, geometry.sigma, geometry.diameter,
+        &point.convergence, nullptr, &association.delta, false, model.solver_options(), &point.first_failure,
+        nullptr, &association, &point.association, &model.association_plan());
+    return point;
 }
 
-// At most three requested directions and one amount insertion label.
 struct Jet final {
     std::array<double, 16> coefficients{};
     std::size_t count = 0;
@@ -826,36 +818,19 @@ PropertyActionBatch publish_actions(
             && (!std::isfinite(slope) || slope <= 0.0))
             item.status = PropertyActionStatus::PressureSingular;
 
-        const bool ideal_value = context.tape.ideal_available && (!total || context.tape.residual_available)
-            && jets.ideal[index].size() != 0;
-        const bool residual_value = context.tape.residual_available && residual_jet.size() != 0;
-        if (ideal && ideal_value) item.value = jets.ideal[index].front();
-        else if (!ideal && !total && residual_value) item.value = residual_jet.front();
-        else if (total && ideal_value && residual_value)
-            item.value = jets.ideal[index].front() + jets.residual[index].front();
-        if (item.status == PropertyActionStatus::PressureSingular && index == 3)
-            item.value.reset();
-
-        if (item.status == PropertyActionStatus::Available && !zero_action) {
-            if (ideal && ideal_value) item.action = jets.ideal[index].back();
-            else if (!ideal && !total && residual_value) item.action = residual_jet.back();
-            else if (total && ideal_value && residual_value)
-                item.action = jets.ideal[index].back() + jets.residual[index].back();
-        } else if (item.status == PropertyActionStatus::Available) {
-            item.action = 0.0;
-        }
-        if (is_volume_partial(observable)) {
-            const auto &volume = observable == PropertyObservable::MolarVolumeTemperatureDerivative
-                                     ? jets.volume_temperature
-                                     : jets.volume_pressure;
-            item.value.reset();
-            item.action.reset();
-            if (!volume.empty()) {
-                item.value = volume.front();
-                if (item.status == PropertyActionStatus::Available)
-                    item.action = zero_action ? 0.0 : volume.back();
-            }
-        }
+        const auto& volume = observable == PropertyObservable::MolarVolumeTemperatureDerivative
+            ? jets.volume_temperature : jets.volume_pressure;
+        const auto select = [&](bool action) -> std::optional<double> {
+            const auto get = [&](const Jet& jet) { return action ? jet.back() : jet.front(); };
+            if (is_volume_partial(observable)) return volume.empty() ? std::nullopt : std::optional<double>(get(volume));
+            if ((ideal || total) && jets.ideal[index].empty()) return std::nullopt;
+            if (!ideal && residual_jet.empty()) return std::nullopt;
+            return (ideal || total ? get(jets.ideal[index]) : 0.0) + (ideal ? 0.0 : get(residual_jet));
+        };
+        if (item.status != PropertyActionStatus::PressureSingular || index != 3) item.value = select(false);
+        if (item.status == PropertyActionStatus::Available)
+            item.action = zero_action && (!is_volume_partial(observable) || !volume.empty())
+                ? std::optional<double>(0.0) : select(true);
         if (item.value.has_value() && !std::isfinite(*item.value)) {
             item.value.reset();
             item.action.reset();
@@ -905,175 +880,143 @@ HelmholtzModel::HelmholtzModel(
         if (thermochemistry_) validate_thermochemistry(*thermochemistry_, components);
         return;
     }
+    const auto& p = parameters_;
     require(components > 0, "segment_count");
-    require(parameters_.sigma_constant.size() == components, "sigma_constant");
-    require(parameters_.dispersion_energy_over_k.size() == components,
-            "dispersion_energy_over_k");
-    require(parameters_.molar_mass_kg_per_mol.size() == components, "molar_mass");
-    require(parameters_.charge_number.size() == components, "charge_number");
-    validate_cation_mixing(parameters_);
-    require(parameters_.molecular_ion.empty() || parameters_.molecular_ion.size() == components, "charged_molecule_ion");
-    require(parameters_.relative_permittivity.size() == components,
-            "relative_permittivity");
-    require(parameters_.packing_diameter_angstrom.size() == components,
-            "packing_diameter");
-    require(parameters_.debye_huckel_diameter_angstrom.size() == components,
-            "debye_huckel_diameter");
-    require(parameters_.born_diameter_angstrom.size() == components, "born_diameter");
-    require(parameters_.solvation_factor.size() == components, "solvation_factor");
-    require(parameters_.permittivity_reference_temperature_k.size() == components,
-            "permittivity_reference_temperature");
-    require(parameters_.ion_suppression_coefficient.size() == components,
-            "ion_suppression_coefficient");
-    require(parameters_.dielectric_volume_m3_per_mol.size() == components,
-            "dielectric_volume");
-    require(parameters_.dielectric_temperature_k.size() == components,
-            "dielectric_temperature");
-    require(parameters_.dipole_scaling_debye2.size() == components, "dipole_scaling");
-    require(parameters_.polarizability_scaling_angstrom3.size() == components,
-            "polarizability_scaling");
-    require(parameters_.correlation_integral_parameter.size() == components,
-            "correlation_integral");
-    require(parameters_.k_ij.size() == pairs, "k_ij");
-    require(parameters_.k_ij_reciprocal_temperature_slope.size() == pairs,
-            "k_ij_temperature_slope");
-    require(parameters_.k_ij_reference_temperature_k.size() == pairs,
-            "k_ij_reference_temperature");
-    require(parameters_.l_ij.size() == pairs, "l_ij");
-    require(parameters_.site_multiplicity.size() == sites, "site_multiplicity");
-    require(parameters_.association_active.size() == site_pairs, "association_active");
-    require(parameters_.association_energy_over_k.size() == site_pairs,
-            "association_energy_over_k");
-    require(parameters_.association_volume.size() == site_pairs, "association_volume");
-    const std::size_t sigma_terms = parameters_.sigma_term_component.size();
-    require(parameters_.sigma_term_amplitude.size() == sigma_terms, "sigma_amplitude");
-    require(parameters_.sigma_term_exponent.size() == sigma_terms, "sigma_exponent");
-    const std::size_t permittivity_terms =
-        parameters_.permittivity_term_component.size();
-    require(parameters_.permittivity_term_coefficient.size() == permittivity_terms,
-            "permittivity_coefficient");
-    require(parameters_.permittivity_term_power.size() == permittivity_terms,
-            "permittivity_power");
-
-    require(positive_vector(parameters_.segment_count), "segment_count");
-    require(positive_vector(parameters_.sigma_constant), "sigma_constant");
+    const auto sigma_terms = p.sigma_term_component.size(), permittivity_terms = p.permittivity_term_component.size();
+    struct Field {
+        const std::vector<double>& values;
+        std::size_t count;
+        const char* name;
+        bool finite = true;
+    };
+    for (const Field& field : std::initializer_list<Field>{
+        {p.sigma_constant, components, "sigma_constant", false},
+        {p.dispersion_energy_over_k, components, "dispersion_energy_over_k", false},
+        {p.molar_mass_kg_per_mol, components, "molar_mass"},
+        {p.relative_permittivity, components, "relative_permittivity"},
+        {p.packing_diameter_angstrom, components, "packing_diameter", false},
+        {p.debye_huckel_diameter_angstrom, components, "debye_huckel_diameter", false},
+        {p.born_diameter_angstrom, components, "born_diameter", false},
+        {p.solvation_factor, components, "solvation_factor", false},
+        {p.permittivity_reference_temperature_k, components, "permittivity_reference_temperature"},
+        {p.ion_suppression_coefficient, components, "ion_suppression_coefficient"},
+        {p.dielectric_volume_m3_per_mol, components, "dielectric_volume"},
+        {p.dielectric_temperature_k, components, "dielectric_temperature"},
+        {p.dipole_scaling_debye2, components, "dipole_scaling"},
+        {p.polarizability_scaling_angstrom3, components, "polarizability_scaling"},
+        {p.correlation_integral_parameter, components, "correlation_integral"},
+        {p.k_ij, pairs, "k_ij"},
+        {p.k_ij_reciprocal_temperature_slope, pairs, "k_ij_temperature_slope"},
+        {p.k_ij_reference_temperature_k, pairs, "k_ij_reference_temperature"},
+        {p.l_ij, pairs, "l_ij"},
+        {p.association_energy_over_k, site_pairs, "association_energy_over_k"},
+        {p.association_volume, site_pairs, "association_volume"},
+        {p.sigma_term_amplitude, sigma_terms, "sigma_amplitude"},
+        {p.sigma_term_exponent, sigma_terms, "sigma_exponent"},
+        {p.permittivity_term_coefficient, permittivity_terms, "permittivity_coefficient"},
+    }) {
+        require(field.values.size() == field.count, field.name);
+        if (field.finite) require(all_finite(field.values), field.name);
+    }
+    require(p.charge_number.size() == components, "charge_number");
+    require(p.molecular_ion.empty() || p.molecular_ion.size() == components, "charged_molecule_ion");
+    require(p.association_active.size() == site_pairs, "association_active");
+    require(p.site_multiplicity.size() == sites, "site_multiplicity");
+    require(p.permittivity_term_power.size() == permittivity_terms, "permittivity_power");
+    validate_cation_mixing(p);
+    require(positive_vector(p.segment_count), "segment_count");
+    require(positive_vector(p.sigma_constant), "sigma_constant");
     require(std::all_of(
-        parameters_.dispersion_energy_over_k.begin(),
-        parameters_.dispersion_energy_over_k.end(),
+        p.dispersion_energy_over_k.begin(),
+        p.dispersion_energy_over_k.end(),
         [](double value) { return std::isfinite(value) && value >= 0.0; }
     ), "dispersion_energy_over_k");
     for (std::size_t component = 0; component < components; ++component) {
-        const double mass = parameters_.molar_mass_kg_per_mol[component];
+        const double mass = p.molar_mass_kg_per_mol[component];
         require(std::isfinite(mass) && mass >= 0.0, "molar_mass");
-        require(parameters_.charge_number[component] != 0 || mass > 0.0, "molar_mass");
+        require(p.charge_number[component] != 0 || mass > 0.0, "molar_mass");
     }
-    require(all_finite(parameters_.k_ij), "k_ij");
-    require(all_finite(parameters_.l_ij), "l_ij");
-    auto l_ij = parameters_.l_ij;  // l_ij < 1 keeps the cross diameter positive; a law owns its pair's value
-    for (const auto& [target, slot, law] : parameters_.temperature_law_slot)
+    auto l_ij = p.l_ij;  // l_ij < 1 keeps the cross diameter positive; a law owns its pair's value
+    for (const auto& [target, slot, law] : p.temperature_law_slot)
         if (target == static_cast<int>(TemperatureLaw::Lij)) l_ij.at(slot) = l_ij.at(slot % components * components + slot / components) = 0.0;
     for (std::size_t pair = 0; pair < pairs; ++pair)
         require(l_ij[pair] < 1.0, ("l_ij for pair " + std::to_string(pair / components) + "/" + std::to_string(pair % components)).c_str());
-    require(all_finite(parameters_.k_ij_reciprocal_temperature_slope),
-            "k_ij_temperature_slope");
-    require(all_finite(parameters_.k_ij_reference_temperature_k),
-            "k_ij_reference_temperature");
-    require(all_finite(parameters_.sigma_term_amplitude), "sigma_amplitude");
-    require(all_finite(parameters_.sigma_term_exponent), "sigma_exponent");
-    require(all_finite(parameters_.molar_mass_kg_per_mol), "molar_mass");
-    require(all_finite(parameters_.relative_permittivity), "relative_permittivity");
-    require(all_finite(parameters_.permittivity_term_coefficient),
-            "permittivity_coefficient");
-    require(all_finite(parameters_.permittivity_reference_temperature_k),
-            "permittivity_reference_temperature");
-    require(all_finite(parameters_.ion_suppression_coefficient),
-            "ion_suppression_coefficient");
-    require(all_finite(parameters_.dielectric_volume_m3_per_mol), "dielectric_volume");
-    require(all_finite(parameters_.dielectric_temperature_k), "dielectric_temperature");
-    require(all_finite(parameters_.dipole_scaling_debye2), "dipole_scaling");
-    require(all_finite(parameters_.polarizability_scaling_angstrom3),
-            "polarizability_scaling");
-    require(all_finite(parameters_.correlation_integral_parameter),
-            "correlation_integral");
-    require(all_finite(parameters_.association_energy_over_k),
-            "association_energy_over_k");
-    require(all_finite(parameters_.association_volume), "association_volume");
-    require(symmetric(parameters_.k_ij, components), "k_ij symmetry");
-    require(symmetric(parameters_.l_ij, components), "l_ij symmetry");
-    require(symmetric(parameters_.association_active, sites), "association_active symmetry");
-    require(symmetric(parameters_.association_energy_over_k, sites),
+    require(symmetric(p.k_ij, components), "k_ij symmetry");
+    require(symmetric(p.l_ij, components), "l_ij symmetry");
+    require(symmetric(p.association_active, sites), "association_active symmetry");
+    require(symmetric(p.association_energy_over_k, sites),
             "association_energy_over_k symmetry");
-    require(symmetric(parameters_.association_volume, sites),
+    require(symmetric(p.association_volume, sites),
             "association_volume symmetry");
     // build_parameters admits law structure; coefficients are the active values a fit may change.
-    const std::size_t terms = parameters_.temperature_law_term_law.size();
-    require(parameters_.temperature_law_coefficient.size() == terms && parameters_.temperature_law_term_power.size() == terms
-        && all_finite(parameters_.temperature_law_coefficient), "temperature_law_coefficient");
+    const std::size_t terms = p.temperature_law_term_law.size();
+    require(p.temperature_law_coefficient.size() == terms && p.temperature_law_term_power.size() == terms
+        && all_finite(p.temperature_law_coefficient), "temperature_law_coefficient");
     const auto indices_valid = [components](const auto& indices, const char* field) {
         for (int component : indices) require(component >= 0 && static_cast<std::size_t>(component) < components, field);
     };
-    indices_valid(parameters_.site_component, "site_component");
-    for (const int active : parameters_.association_active) require(active >= 0 && active <= 2, "association_active");
+    indices_valid(p.site_component, "site_component");
+    for (const int active : p.association_active) require(active >= 0 && active <= 2, "association_active");
     for (std::size_t pair = 0; pair < site_pairs; ++pair) {
-        if (!parameters_.association_active[pair]) continue;
-        require(parameters_.association_energy_over_k[pair] >= 0.0, "association_energy_over_k");
-        require(parameters_.association_volume[pair] >= 0.0, "association_volume");
+        if (!p.association_active[pair]) continue;
+        require(p.association_energy_over_k[pair] >= 0.0, "association_energy_over_k");
+        require(p.association_volume[pair] >= 0.0, "association_volume");
     }
-    indices_valid(parameters_.sigma_term_component, "sigma_term_component");
-    indices_valid(parameters_.permittivity_term_component, "permittivity_term_component");
+    indices_valid(p.sigma_term_component, "sigma_term_component");
+    indices_valid(p.permittivity_term_component, "permittivity_term_component");
     for (std::size_t component = 0; component < components; ++component) {
-        if (parameters_.charge_number[component] == 0) {
+        if (p.charge_number[component] == 0) {
             continue;
         }
-        require(molecular_ion(parameters_, component) || parameters_.packing_diameter_angstrom[component] > 0.0,
+        require(molecular_ion(parameters_, component) || p.packing_diameter_angstrom[component] > 0.0,
                 "packing_diameter");
-        require(msa_screening(parameters_.electrolyte_form) || parameters_.debye_huckel_diameter_angstrom[component] > 0.0,
+        require(msa_screening(p.electrolyte_form) || p.debye_huckel_diameter_angstrom[component] > 0.0,
                 "debye_huckel_diameter");
-        if (born_charging(parameters_.electrolyte_form)) {
-            require(parameters_.born_diameter_angstrom[component] > 0.0,
+        if (born_charging(p.electrolyte_form)) {
+            require(p.born_diameter_angstrom[component] > 0.0,
                     "born_diameter");
         }
     }
-    if (born_charging(parameters_.electrolyte_form)) {
-        require(parameters_.ionic_region_relative_permittivity > 0.0,
+    if (born_charging(p.electrolyte_form)) {
+        require(p.ionic_region_relative_permittivity > 0.0,
                 "ionic_region_relative_permittivity");
     }
-    require(std::isfinite(parameters_.ionic_region_relative_permittivity),
+    require(std::isfinite(p.ionic_region_relative_permittivity),
             "ionic_region_relative_permittivity");
-    require(std::isfinite(parameters_.born_c_shell), "born_c_shell");
-    require(std::isfinite(parameters_.born_c_dielectric), "born_c_dielectric");
-    if (solvent_weighted_permittivity(parameters_.permittivity_form)) {
-        require(parameters_.permittivity_solvent.size() == components, "permittivity solvent size");
-        require(std::count(parameters_.permittivity_solvent.begin(), parameters_.permittivity_solvent.end(), 1) > 0, "permittivity solvent set");
+    require(std::isfinite(p.born_c_shell), "born_c_shell");
+    require(std::isfinite(p.born_c_dielectric), "born_c_dielectric");
+    if (solvent_weighted_permittivity(p.permittivity_form)) {
+        require(p.permittivity_solvent.size() == components, "permittivity solvent size");
+        require(std::count(p.permittivity_solvent.begin(), p.permittivity_solvent.end(), 1) > 0, "permittivity solvent set");
         for (std::size_t i = 0; i < components; ++i) {
-            const int member = parameters_.permittivity_solvent[i];
+            const int member = p.permittivity_solvent[i];
             require(member == 0 || member == 1, "permittivity solvent membership");
-            require(!member || (parameters_.charge_number[i] == 0 && (parameters_.relative_permittivity[i] > 0.0
-                || std::find(parameters_.permittivity_term_component.begin(), parameters_.permittivity_term_component.end(), i) != parameters_.permittivity_term_component.end())), "permittivity neutral solvent");
+            require(!member || (p.charge_number[i] == 0 && (p.relative_permittivity[i] > 0.0
+                || std::find(p.permittivity_term_component.begin(), p.permittivity_term_component.end(), i) != p.permittivity_term_component.end())), "permittivity neutral solvent");
         }
     }
-    if (parameters_.permittivity_form.is(PermittivityForm::SolventVolumeWeighting)) {
-        const auto& volumes = parameters_.solvent_molar_volume_m3_per_mol;
-        require(volumes.size() == components && all_finite(volumes) && parameters_.permittivity_solvent_normalized, "permittivity solvent volumes");
+    if (p.permittivity_form.is(PermittivityForm::SolventVolumeWeighting)) {
+        const auto& volumes = p.solvent_molar_volume_m3_per_mol;
+        require(volumes.size() == components && all_finite(volumes) && p.permittivity_solvent_normalized, "permittivity solvent volumes");
         for (std::size_t i = 0; i < components; ++i)
-            require(parameters_.permittivity_solvent[i] ? volumes[i] > 0.0 : volumes[i] == 0.0, "permittivity solvent volume");
+            require(p.permittivity_solvent[i] ? volumes[i] > 0.0 : volumes[i] == 0.0, "permittivity solvent volume");
     }
     // ComponentMixing stays defined on ions alone (Bulow 2019 Eq. 7). IonSuppression and DensityTemperature
     // average neutral-solvent records; Rueben 2024 fit DipolarPerturbation ion records to water-salt mixtures.
-    if (parameters_.permittivity_form.declared()
-        && !ion_only_permittivity(parameters_.permittivity_form)) {
+    if (p.permittivity_form.declared()
+        && !ion_only_permittivity(p.permittivity_form)) {
         require(std::any_of(
-            parameters_.charge_number.begin(), parameters_.charge_number.end(),
+            p.charge_number.begin(), p.charge_number.end(),
             [&](int charge) { return charge == 0; }
         ), "dielectric solvent");
     }
     const bool has_ion = std::any_of(
-        parameters_.charge_number.begin(), parameters_.charge_number.end(),
+        p.charge_number.begin(), p.charge_number.end(),
         [](int charge) { return charge != 0; }
     );
-    require(has_ion == parameters_.ionic_dispersion.declared(), "ionic_dispersion");
-    require(has_ion == parameters_.electrolyte_form.declared(), "electrolyte_form");
-    require(parameters_.electrolyte_form.declared() == parameters_.permittivity_form.declared(), "permittivity_form");
+    require(has_ion == p.ionic_dispersion.declared(), "ionic_dispersion");
+    require(has_ion == p.electrolyte_form.declared(), "electrolyte_form");
+    require(p.electrolyte_form.declared() == p.permittivity_form.declared(), "permittivity_form");
     if (thermochemistry_.has_value()) {
         validate_thermochemistry(*thermochemistry_, components);
     }
@@ -1226,23 +1169,6 @@ HelmholtzDerivatives HelmholtzModel::evaluate(
     return evaluate_locked(temperature, volume, amounts, order, isothermal_hessian, retain_site_sensitivity, rank_only);
 }
 
-// Declared pathway blocks are not stationary in X (pathway_weighted_association_helmholtz). Their gradient error along one
-// requested column is |g1.e0| + |g0.e1| with J0 e0 = -r0 and J0 e1 = -r1 - J1 e0 (algorithms.md): after the tangent
-// sweep, the Lagrangian sweep with weights (1, -mu), mu = J0^-T g0, holds g1 - J1^T mu at the sites, and g0.e1 adds -mu.r1.
-// The achieved residual allowance phi = max(residual, floor) bounds each r0 component the evaluated residual cannot
-// resolve: it adds |J0^-T (g1 - J1^T mu)|_1 phi.
-static double coupled_site_floor(const std::vector<double>& values, const std::vector<double>& tangent,
-    const std::vector<double>& second, const std::vector<double>& weights, const AssociationJacobian& lu,
-    std::size_t point_size, double site_residual) {
-    const auto sites = lu.rows();
-    const Eigen::VectorXd error = lu.solve(-Eigen::Map<const Eigen::VectorXd>(values.data() + 1, sites));
-    const Eigen::Map<const Eigen::VectorXd, 0, Eigen::InnerStride<2>> mixed(second.data() + 2 * point_size + 1, sites);
-    double floor = 0.0;
-    for (Eigen::Index a = 0; a < sites; ++a)
-        floor += std::abs(mixed(a) * error(a)) + std::abs(weights[1 + a] * tangent[1 + a]);
-    return floor + lu.solve_transpose(mixed).lpNorm<1>() * site_residual;
-}
-
 static std::string state_coordinates(double temperature, double density) {
     std::ostringstream out;
     out << std::setprecision(17) << "; T=" << temperature << "; molar_density=" << density;
@@ -1307,410 +1233,284 @@ static bool phase_hessian_forward(detail::HelmholtzTape& tape, std::vector<doubl
 }
 
 HelmholtzDerivatives HelmholtzModel::evaluate_locked(
-    double temperature,
-    double volume,
-    const std::vector<double>& amounts,
-    DerivativeOrder order, bool isothermal_hessian, bool retain_site_sensitivity, bool rank_only
+    double temperature, double volume, const std::vector<double>& amounts, DerivativeOrder order,
+    bool isothermal_hessian, bool retain_site_sensitivity, bool rank_only
 ) const {
-    core::AssociationObservations observations(true);
-    const auto finish = [&](auto out) { observations.merge(out.rank_records); return out; };
-    HelmholtzDerivatives result;
+    core::Scope scope("evaluate");
     core::CalculationWork::energy_evaluation();
-    core::Scope entry("helmholtz_evaluate_locked"), scope("evaluate");
-    entry.probe("requested_order", static_cast<double>(order));
     validate_point(temperature, volume, amounts);
-    const std::size_t components = parameters_.component_count();
-    const bool blocks = !parameters_.site_pathway.empty() || !parameters_.site_correction.empty();
+    const auto components = amounts.size(), width = 2 + components + active_.size();
+    const double total = std::accumulate(amounts.begin(), amounts.end(), 0.0), rho = total / volume;
     const bool phase_gradient = order == DerivativeOrder::PhaseGradient || order == DerivativeOrder::IsothermalPhaseGradient;
-    const bool phase = phase_gradient || order == DerivativeOrder::PhaseHessian || order == DerivativeOrder::IsothermalPhaseHessian;
-    const bool gradient = order == DerivativeOrder::Gradient || order == DerivativeOrder::FixedParameterGradient;
-    const bool fixed_state = order == DerivativeOrder::FixedParameterStateHessian;
-    const bool fixed_parameters = phase || fixed_state || order == DerivativeOrder::FixedParameterHessian || order == DerivativeOrder::FixedParameterGradient;
-    const bool declared_phase = isothermal_hessian && !blocks && active_.empty() && !parameters_.ideal_gas
-        && (order == DerivativeOrder::IsothermalPhaseHessian || order == DerivativeOrder::IsothermalPhaseGradient)
-        && parameters_.dipole_moment_debye.empty() && parameters_.quadrupole_moment_debye_angstrom.empty();
-    isothermal_hessian = declared_phase && components == 2
-        && (parameters_.site_component.size() == 2 || parameters_.site_component.size() == 4)
-        && std::all_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int z) { return z == 0; })
-        && std::all_of(amounts.begin(), amounts.end(), [](double n) { return n > 0.0; });
-    const std::size_t result_size = 2 + components + active_.size();
-    const std::size_t point_size = fixed_parameters ? 2 + components : result_size;
-    double total = 0.0;
-    for (double amount : amounts) total += amount;
-    const double density = total / volume;
-    if (!evaluation_) evaluation_ = std::make_unique<detail::HelmholtzEvaluation>();
-    auto& scratch = *evaluation_;
-    auto& composition = scratch.composition;
-    composition.clear();
-    for (double amount : amounts) composition.push_back(amount / total);
-    auto& geometry = scratch.geometry;
-    geometry = detail::admitted_segment_geometry(temperature, parameters_, std::move(geometry));
-    core::Convergence site_record;
-    std::optional<AssociationAction> association;
-    result.site_fractions = prepare_association(parameters_, solver_options_, association_plan_, temperature,
-        density, composition, geometry, scratch.association, &site_record, result.first_numerical_failure, association);
-    if (result.site_fractions.empty())
-        (void)packing_fraction_from_geometry(density, composition, parameters_, geometry.diameter);
-    const auto& delta = scratch.association.delta;
-    const auto& sites = result.site_fractions;
-    // The gradient floor propagates the achieved site residual, not the site tolerance.
-    const double site_residual = std::max(site_record.residual, site_record.floor.value_or(0.0));
-    scope.observe([&] {
-        std::vector<double> declared_choices;
-        if (parameters_.electrolyte_form.declared()) {
-            declared_choices.push_back(0.0);
-            declared_choices.push_back(static_cast<double>(
-                parameters_.electrolyte_form.require("electrolyte_form")
-            ));
-        }
-        if (parameters_.permittivity_form.declared()) {
-            declared_choices.push_back(1.0);
-            declared_choices.push_back(static_cast<double>(
-                parameters_.permittivity_form.require("permittivity_form")
-            ));
-        }
-        scope.probe("declared_choices", declared_choices);
-    });
-    auto& point = scratch.point;
-    point = action_point(*this, temperature, volume, amounts, fixed_parameters, std::move(point));
-    auto& signature = scratch.signature;
-    signature = predicate_signature(temperature, composition, false, std::move(signature));
-    scope.observe([&] {
-        scope.probe("predicate_signature", std::vector<double>(signature.begin(), signature.end()));
-    });
-    const bool forward_hessian = declared_phase && !scope.on()
-        && parameters_.electrolyte_form.is(ElectrolyteForm::DebyeHuckelBorn)
-        && parameters_.permittivity_form.is(PermittivityForm::IonSuppression) && [&] {
-            const auto occupied = std::count_if(amounts.begin(), amounts.end(), [](double n) { return n > 0.0; });
-            return occupied >= 3 && occupied <= 9;
-        }();
-    if (ensure_tape(point, sites, signature, {}, 0.0, true)) scope.probe("recording", 1.0);
-    point.insert(point.end(), sites.begin(), sites.end());
-    result.value = tape_->forward_zero(point, &counters_.forward).front();
-    tape_->site_values = sites;
-    if (!std::isfinite(result.value)) throw std::runtime_error("nonfinite residual Helmholtz value" + state_coordinates(temperature, density));
-    scope.probe("residual_helmholtz_extensive", result.value);
-    if (order == DerivativeOrder::Value) return finish(std::move(result));
+    const bool isothermal_phase = order == DerivativeOrder::IsothermalPhaseGradient || order == DerivativeOrder::IsothermalPhaseHessian;
+    const bool phase = phase_gradient || isothermal_phase || order == DerivativeOrder::PhaseHessian;
+    const bool state = order == DerivativeOrder::StateHessian || order == DerivativeOrder::FixedParameterStateHessian;
+    const bool gradient_only = order == DerivativeOrder::Gradient || order == DerivativeOrder::FixedParameterGradient;
+    const bool fixed = phase || order == DerivativeOrder::FixedParameterHessian || order == DerivativeOrder::FixedParameterGradient
+        || order == DerivativeOrder::FixedParameterStateHessian;
+    const bool stationary = parameters_.site_pathway.empty() && parameters_.site_correction.empty();
+    const bool narrow_phase = isothermal_hessian && stationary && active_.empty() && !parameters_.ideal_gas
+        && isothermal_phase && parameters_.dipole_moment_debye.empty() && parameters_.quadrupole_moment_debye_angstrom.empty();
 
-    const std::size_t sites_count = sites.size();
-    const std::size_t output_count = tape_->function.Range();
-    auto& factorization = scratch.derivative;
-    properties::site_factorization(factorization,
-        sites, composition, parameters_, density * NUMBER_DENSITY_PER_ANGSTROM3, delta, nullptr, &scratch.association);
-    // Requested chart: phase Hessians drop fixed controls, absent species and active parameters.
-    auto& coordinates = scratch.coordinates;
-    coordinates.clear();
-    if (phase) {
-        if (order == DerivativeOrder::PhaseHessian || order == DerivativeOrder::PhaseGradient) coordinates.push_back(0);
-        coordinates.push_back(1);
-        for (std::size_t i = 0; i < components; ++i)
-            if (amounts[i] > 0.0) coordinates.push_back(2 + i);
-    } else {
-        coordinates.resize(point_size);
-        std::iota(coordinates.begin(), coordinates.end(), std::size_t{0});
-    }
-    if (rank_only && !scope.on() && isothermal_hessian && coordinates.size() <= sites_count)
-        coordinates.resize(1);  // Rank reads the V gradient and the independently computed isothermal Hessian.
-    const std::size_t width = coordinates.size();
-    auto& weights = scratch.weights;
-    weights.assign(output_count, 0.0);
+    if (!evaluation_) evaluation_ = std::make_unique<detail::HelmholtzEvaluation>();
+    auto& work = *evaluation_;
+    auto& x = work.composition;
+    x.resize(components);
+    std::transform(amounts.begin(), amounts.end(), x.begin(), [total](double value) { return value / total; });
+    auto& point = work.point;
+    point = action_point(*this, temperature, volume, amounts, fixed, std::move(point));
+    const auto regular = point.size();
+    auto& signature = work.signature;
+    signature = predicate_signature(temperature, x, false, std::move(signature));
+
+    HelmholtzDerivatives result;
+    auto prepared = prepare(*this, temperature, rho, x, work);
+    const auto& association = prepared.association;
+    auto& sites = result.site_fractions;
+    sites = std::move(prepared.sites);
+    result.first_numerical_failure = std::move(prepared.first_failure);
+    if (prepared.convergence.rank) result.rank_records.push_back(*prepared.convergence.rank);
+    ensure_tape(point, sites, signature, {}, 0.0, true);
+    point.insert(point.end(), sites.begin(), sites.end());
+    tape_->site_values = sites;
+    const auto& value = tape_->forward_zero(point, &counters_.forward);
+    result.value = value.front();
+    if (!std::isfinite(result.value)) throw std::runtime_error("nonfinite residual Helmholtz value" + state_coordinates(temperature, rho));
+    if (order == DerivativeOrder::Value) return result;
+
+    const auto count = sites.size();
+    auto& jacobian = work.derivative;
+    properties::site_factorization(jacobian, sites, x, parameters_, rho * NUMBER_DENSITY_PER_ANGSTROM3,
+        work.association.delta, nullptr, &work.association);
+    auto& columns = work.coordinates;
+    columns.clear();
+    for (std::size_t i = 0; i < regular; ++i)
+        if (!phase || i == 1 || (i == 0 ? !isothermal_phase : amounts[i - 2] > 0.0)) columns.push_back(i);
+
+    const bool direct_isotherm = narrow_phase && components == 2 && (count == 2 || count == 4)
+        && std::all_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int charge) { return charge == 0; })
+        && amounts[0] > 0.0 && amounts[1] > 0.0;
+    if (rank_only && direct_isotherm && columns.size() <= count) columns.resize(1);
+    auto& weights = work.weights;
+    weights.assign(tape_->function.Range(), 0.0);
     weights.front() = 1.0;
-    auto& site_sensitivity = scratch.sensitivity;
-    site_sensitivity.resize(sites_count, width);
-    result.gradient.assign(result_size, 0.0);
-    if (gradient || phase_gradient || sites_count != 0 || forward_hessian) {
-        const auto raw_gradient = tape_->function.Reverse(1, weights);
+    auto& tangent = work.sensitivity;
+    tangent.resize(count, columns.size());
+    result.gradient.assign(width, 0.0);
+    const auto occupied = columns.size() - (isothermal_phase ? 1 : 0);
+    const bool batched = narrow_phase && parameters_.electrolyte_form.is(ElectrolyteForm::DebyeHuckelBorn)
+        && parameters_.permittivity_form.is(PermittivityForm::IonSuppression) && occupied >= 3 && occupied <= 9;
+
+    auto& seed = work.direction;
+    if (count || gradient_only || phase_gradient || batched) {
+        const auto partial = tape_->function.Reverse(1, weights);
         ++counters_.reverse;
-        bool have_site_sensitivity = false;
-        // Traced calls retain the order of the gradient and Hessian observations.
-        if (isothermal_hessian && !phase_gradient && !scope.on() && width <= sites_count) {
-            result.hessian = isothermal(temperature, volume, amounts, &sites, &factorization, &site_sensitivity, association ? &*association : nullptr).hessian;
-            have_site_sensitivity = site_sensitivity.allFinite();
-        }
-        if (!have_site_sensitivity) have_site_sensitivity = [&] {
-            if (!association || association->strategy != AssociationPlan::ReciprocalPair || blocks || point_size != 2 + components
-                || std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int z) { return z != 0; }))
-                return false;
-            using D = Taylor<1>;
-            const auto a = association->sites[0], b = association->sites[1];
-            const std::vector<D> sigma(geometry.sigma.begin(), geometry.sigma.end());
-            const std::vector<D> diameter(geometry.diameter.begin(), geometry.diameter.end());
-            std::vector<D> x(components);
-            site_sensitivity.setZero();  // Isolated sites remain unbonded.
-            for (std::size_t k = 0; k < width; ++k) {
-                const auto coordinate = coordinates[k];
-                D t(temperature), v(volume), n(total);
-                t.c[1] = coordinate == 0;
-                v.c[1] = coordinate == 1;
-                n.c[1] = coordinate >= 2;
-                const D rho = n / v;
-                for (std::size_t i = 0; i < components; ++i) {
-                    D ni(amounts[i]);
-                    ni.c[1] = coordinate == 2 + i;
-                    x[i] = ni / n;
+        if (count) {
+            const auto lanes = columns.size();
+            auto& rhs = work.partials;
+            rhs.resize(count, lanes);
+            tape_->forward_sites_zero(point, &counters_.forward);
+            if (lanes <= count) {
+                seed.assign(point.size() * lanes, 0.0);
+                for (std::size_t j = 0; j < lanes; ++j) seed[columns[j] * lanes + j] = 1.0;
+                const auto first = lanes == 1 ? tape_->site_equations.Forward(1, seed) : tape_->site_equations.Forward(1, lanes, seed);
+                ++counters_.forward;
+                for (std::size_t a = 0; a < count; ++a)
+                    for (std::size_t j = 0; j < lanes; ++j) rhs(a, j) = -first[a * lanes + j];
+            } else {
+                auto& row = work.site_weights;
+                row.assign(count, 0.0);
+                for (std::size_t a = 0; a < count; ++a) {
+                    row[a] = 1.0;
+                    const auto first = tape_->site_equations.Reverse(1, row);
+                    ++counters_.reverse;
+                    row[a] = 0.0;
+                    for (std::size_t j = 0; j < lanes; ++j) rhs(a, j) = -first[columns[j]];
                 }
-                const auto sig = coordinate == 0 ? segment_sigma(t, parameters_) : sigma;
-                const auto diam = coordinate == 0 ? segment_diameter(t, parameters_, sig) : diameter;
-                const auto strength = association_delta(t, rho, x, parameters_, sig, diam);
-                const auto coupling = [&](std::size_t i, std::size_t j) {
-                    return (rho * NUMBER_DENSITY_PER_ANGSTROM3 * x[parameters_.site_component[j]]
-                        * parameters_.site_multiplicity[j] * strength[i * sites_count + j]).c[1];
-                };
-                association->pair_tangent(sites[a], sites[b], coupling(a, b), coupling(b, a),
-                    site_sensitivity(a, k), site_sensitivity(b, k));
             }
-            return site_sensitivity.allFinite();
-        }();
-        // Site partials of the requested columns from the cheaper of forward and reverse sweeps.
-        auto& partials = scratch.partials;
-        partials.resize(sites_count, width);
-        if (!have_site_sensitivity && sites_count) tape_->forward_sites_zero(point, &counters_.forward);
-        if (!have_site_sensitivity && width <= sites_count) {
-            auto& direction = scratch.direction;
-            direction.assign(point.size() * width, 0.0);
-            for (std::size_t k = 0; k < width; ++k) direction[coordinates[k] * width + k] = 1.0;
-            const auto first = width == 1 ? tape_->site_equations.Forward(1, direction)
-                : tape_->site_equations.Forward(1, width, direction);
-            ++counters_.forward;
-            for (std::size_t site = 0; site < sites_count; ++site)
-                for (std::size_t k = 0; k < width; ++k) partials(site, k) = first[site * width + k];
-        } else if (!have_site_sensitivity && sites_count) {
-            auto& site_weight = scratch.site_weights;
-            site_weight.assign(sites_count, 0.0);
-            for (std::size_t site = 0; site < sites_count; ++site) {
-                site_weight[site] = 1.0;
-                const auto partial = tape_->site_equations.Reverse(1, site_weight);
-                site_weight[site] = 0.0;
-                ++counters_.reverse;
-                for (std::size_t k = 0; k < width; ++k) partials(site, k) = partial[coordinates[k]];
+            tangent = jacobian.solve(rhs);
+        }
+        if (count) {
+            const Eigen::Map<const Eigen::VectorXd> dsite(partial.data() + regular, count);
+            const auto adjoint = jacobian.solve_transpose(dsite);
+            for (std::size_t a = 0; a < count; ++a) weights[1 + a] = -adjoint[a];
+            for (std::size_t j = 0; j < columns.size(); ++j)
+                result.gradient[columns[j]] = partial[columns[j]] + dsite.dot(tangent.col(j));
+            if (stationary) {
+                // Project the observed mass-action defect through the stationary energy's site sensitivity.
+                const double defect = std::max(prepared.convergence.residual, prepared.convergence.floor.value_or(0.0));
+                for (std::size_t j = 0; j < columns.size(); ++j) {
+                    double scale = 0.0;
+                    for (std::size_t a = 0; a < count; ++a)
+                        scale += std::abs(tangent(a, j)) * amounts[parameters_.site_component[a]] * parameters_.site_multiplicity[a] / sites[a];
+                    result.gradient_floor = std::max(result.gradient_floor, scale * defect);
+                }
             }
-        }
-        if (!have_site_sensitivity && sites_count != 0) {
-            if (association && association->strategy == AssociationPlan::BalancedBinary) {
-                for (std::size_t k = 0; k < width; ++k)
-                    if (!association->tangent([&](std::size_t row) { return -partials(row, k); },
-                        [&](std::size_t row, double dx) { site_sensitivity(row, k) = dx; }))
-                        site_sensitivity.col(k) = factorization.solve(-partials.col(k));
-            } else site_sensitivity = factorization.solve(-partials);
-        }
-        for (std::size_t k = 0; k < width; ++k) {
-            auto& derivative = result.gradient[coordinates[k]];
-            derivative = raw_gradient[coordinates[k]];
-            for (std::size_t site = 0; site < sites_count; ++site)
-                derivative += raw_gradient[point_size + site] * site_sensitivity(site, k);
-        }
-        scope.probe("gradient", result.gradient);
-        if (gradient) return finish(std::move(result));
-        if (sites_count != 0) {
-            auto& adjoint = scratch.site_vector;
-            adjoint = factorization.solve_transpose(
-                Eigen::Map<const Eigen::VectorXd>(raw_gradient.data() + point_size, static_cast<Eigen::Index>(sites_count)));
-            for (std::size_t site = 0; site < sites_count; ++site) weights[1 + site] = -adjoint(static_cast<Eigen::Index>(site));
-        }
+        } else for (auto i : columns) result.gradient[i] = partial[i];
     }
-    if (sites_count != 0 && !blocks) {
-        // Floor over the requested chart only: it bounds exactly the gradient entries computed here.
-        auto& diagonal = scratch.site_vector;
-        diagonal.resize(sites_count);
-        for (std::size_t site = 0; site < sites_count; ++site)
-            diagonal(site) = total * composition[parameters_.site_component[site]] * parameters_.site_multiplicity[site] / sites[site];
-        result.gradient_floor = (diagonal.asDiagonal() * site_sensitivity).cwiseAbs().colwise().sum().maxCoeff() * site_residual;
-    }
-    if (retain_site_sensitivity) result.site_sensitivity = site_sensitivity;
-    const auto complete = [order, isothermal_hessian, forward_hessian, blocks, site_residual](
-        const HelmholtzModel& model, HelmholtzDerivatives& out, bool defer, const auto& coordinates, const auto& point, const auto& weights,
-        const auto& site_sensitivity, const AssociationJacobian* factorization, const AssociationAction* action) {
-        const auto& sites = out.site_fractions;
-        const std::size_t site_count = sites.size(), point_size = point.size() - site_count, size = out.gradient.size();
-        core::Scope scope("helmholtz_hessian");
+    if (retain_site_sensitivity) result.site_sensitivity = tangent;
+    if (gradient_only) return result;
+
+    const auto complete = [state, direct_isotherm, batched, stationary,
+        scale = std::max(prepared.convergence.residual, prepared.convergence.floor.value_or(0.0))](
+        const HelmholtzModel& model, HelmholtzDerivatives& out, const auto& point, const auto& columns,
+        const auto& weights, const auto& tangent, const AssociationJacobian* jacobian, const AssociationAction* association
+    ) {
+        auto& tape = *model.tape_;
+        const auto count = tape.site_count;
+        const auto regular = tape.regular_count, width = out.gradient.size();
+        auto& scratch = model.evaluation_->direction;
         ++model.counters_.hessian_calls;
-        if (isothermal_hessian) {
-            if (out.hessian.empty())
-                out.hessian = model.isothermal(point[0], point[1], {point.begin() + 2, point.begin() + point_size}, &sites, factorization, nullptr, action).hessian;
-        } else if (!(forward_hessian && !scope.on() &&
-            phase_hessian_forward(*model.tape_, out.hessian, size, coordinates, point, weights, site_sensitivity,
-                model.evaluation_->direction, model.counters_))) {
-            out.hessian.assign(size * size, 0.0);
-            auto& direction = model.evaluation_->direction;
-            direction.assign(point.size(), 0.0);
-            for (std::size_t k = 0; k < coordinates.size(); ++k) {
-                const auto column = coordinates[k];
-                const bool skipped = (order == DerivativeOrder::StateHessian || order == DerivativeOrder::FixedParameterStateHessian) && column >= 2 && column < 2 + model.parameters_.component_count();
-                if (skipped && !(blocks && site_count)) continue;
-                direction[column] = 1.0;
-                for (std::size_t s = 0; s < site_count; ++s) direction[point_size + s] = site_sensitivity(s, k);
-                const auto tangent = model.tape_->function.Forward(1, direction);
+        if (direct_isotherm && out.hessian.empty())
+            out.hessian = model.isothermal(point[0], point[1], {point.begin() + 2, point.begin() + regular},
+                &out.site_fractions, jacobian, nullptr, association).hessian;
+        if (out.hessian.empty() && !(batched && phase_hessian_forward(tape, out.hessian, width, columns,
+            point, weights, tangent, scratch, model.counters_))) {
+            out.hessian.assign(width * width, 0.0);
+            scratch.assign(point.size(), 0.0);
+            Eigen::VectorXd correction;
+            if (!stationary && count)
+                correction = jacobian->solve(Eigen::Map<const Eigen::VectorXd>(tape.zero_value.data() + 1, count));
+            for (std::size_t j = 0; j < columns.size(); ++j) {
+                const auto col = columns[j];
+                const bool skip_column = state && col >= 2 && col < 2 + model.parameters_.component_count();
+                if (skip_column && (stationary || !count)) continue;
+                scratch[col] = 1.0;
+                for (std::size_t a = 0; a < count; ++a) scratch[regular + a] = tangent(a, j);
+                const auto first = tape.function.Forward(1, scratch);
                 ++model.counters_.forward;
-                const auto second = model.tape_->function.Reverse(2, weights);
+                const auto second = tape.function.Reverse(2, weights);
                 ++model.counters_.reverse;
-                if (blocks && site_count)
-                    out.gradient_floor = std::max(out.gradient_floor, coupled_site_floor(model.tape_->zero_value, tangent, second, weights, *factorization, point_size, site_residual));
-                if (!skipped) for (std::size_t r = 0; r < coordinates.size(); ++r) {
-                    const auto row = coordinates[r];
-                    if (!defer && !site_count && k == 0) out.gradient[row] = second[2 * row];
-                    double value = second[2 * row + 1];
-                    for (std::size_t s = 0; s < site_count; ++s) value += site_sensitivity(s, r) * second[2 * (point_size + s) + 1];
-                    out.hessian[row * size + column] = value;
+                if (!stationary && count) {
+                    const Eigen::Map<const Eigen::VectorXd, 0, Eigen::InnerStride<2>> mixed(
+                        second.data() + 2 * regular + 1, count);
+                    double error = mixed.cwiseProduct(correction).lpNorm<1>() + jacobian->solve_transpose(mixed).lpNorm<1>() * scale;
+                    for (std::size_t a = 0; a < count; ++a) error += std::abs(weights[1 + a] * first[1 + a]);
+                    out.gradient_floor = std::max(out.gradient_floor, error);
                 }
-                direction[column] = 0.0;
+                if (!skip_column) for (std::size_t i = 0; i < columns.size(); ++i) {
+                    const auto row = columns[i];
+                    if (!count && j == 0 && !batched) out.gradient[row] = second[2 * row];
+                    double value = second[2 * row + 1];
+                    for (std::size_t a = 0; a < count; ++a) value += tangent(a, i) * second[2 * (regular + a) + 1];
+                    out.hessian[row * width + col] = value;
+                }
+                scratch[col] = 0.0;
             }
         }
-        out.volume_second_derivative = out.hessian[size + 1];
-        if (order == DerivativeOrder::Hessian || order == DerivativeOrder::FixedParameterHessian) scope.probe("hessian", out.hessian);
-        scope.probe("volume_second_derivative", out.volume_second_derivative);
+        out.volume_second_derivative = out.hessian[width + 1];
     };
-    if (phase_gradient && !blocks) {
-        result.complete_hessian = [producer = identity(), complete, coordinates, point, signature, weights, site_sensitivity,
-            sites = result.site_fractions, gradient = result.gradient,
-            prepared = isothermal_hessian && sites_count ? std::optional{std::pair{factorization, association}} : std::nullopt](const HelmholtzModel& model, HelmholtzDerivatives& out) {
-            if (model.identity() != producer || !core::bitwise_equal(sites, out.site_fractions)
+    if (phase_gradient && stationary) {
+        auto hessian = [owner = identity(), complete, point, signature, columns, weights, tangent, sites, gradient = result.gradient,
+                factor = direct_isotherm ? std::optional{jacobian} : std::nullopt, association](
+            const HelmholtzModel& model, HelmholtzDerivatives& out
+        ) {
+            if (model.identity() != owner || !core::bitwise_equal(sites, out.site_fractions)
                 || !core::bitwise_equal(gradient, out.gradient) || !out.hessian.empty())
-                throw std::invalid_argument("phase Hessian completion producer or point mismatch");
+                throw std::invalid_argument("phase Hessian completion model or point mismatch");
             std::lock_guard lock(model.mutex_);
-            auto& regular = model.evaluation_->point;
-            regular.assign(point.begin(), point.end() - out.site_fractions.size());
-            model.ensure_tape(regular, out.site_fractions, signature, {}, 0.0, true);
+            model.ensure_tape({point.begin(), point.end() - sites.size()}, sites, signature, {}, 0.0, true);
+            model.tape_->site_values = sites;
             model.tape_->forward_zero(point, &model.counters_.forward);
-            model.tape_->site_values = out.site_fractions;
-            complete(model, out, true, coordinates, point, weights, site_sensitivity, prepared ? &prepared->first : nullptr,
-                prepared && prepared->second ? &*prepared->second : nullptr);
+            complete(model, out, point, columns, weights, tangent, factor ? &*factor : nullptr, association ? &*association : nullptr);
         };
-    } else complete(*this, result, false, coordinates, point, weights, site_sensitivity, &factorization, association ? &*association : nullptr);
-    scope.probe("site_fractions", result.site_fractions);
-    scope.probe("gradient_floor", result.gradient_floor);
-    return finish(std::move(result));
+        result.complete_hessian = std::move(hessian);
+    } else complete(*this, result, point, columns, weights, tangent, &jacobian, association ? &*association : nullptr);
+    return result;
 }
 
-static std::vector<double> coefficient_errors(const Parameters& p, detail::HelmholtzTape& tape,
-    const std::vector<std::vector<double>>& regular, const std::vector<double>& sites,
-    const std::vector<double>& coefficients, const std::vector<double>& known,
-    const AssociationJacobian& lu) {
-    const std::size_t count = regular.size(), ns = sites.size(), width = regular.front().size();
-    if (count > 6 || !count || width != tape.regular_count) throw std::invalid_argument("coefficient error path");
-    std::vector<double> errors(count, 0.0);
-    if (!ns) return errors;
-    // Declared pathway blocks are not stationary in X: coefficient 1 keeps its actual sensitivity to X_0.
-    const bool blocks = !p.site_pathway.empty() || !p.site_correction.empty();
-    const double total = std::accumulate(regular[0].begin() + 2, regular[0].begin() + 2 + p.component_count(), 0.0);
-    std::vector<double> composition(regular[0].begin() + 2, regular[0].begin() + 2 + p.component_count());
-    for (double& x : composition) x /= total;
-    const auto sigma = segment_sigma(regular[0][0], p), diameter = segment_diameter(regular[0][0], p, sigma);
-    // Differentiate the complete coefficient equations with every X_k independent. In particular,
-    // d(r_k)/dX_0 includes the changing site Jacobian while holding X_k fixed.
-    using AD = CppAD::AD<double>;
-    std::vector<AD> independent(coefficients.begin(), coefficients.end()), output;
-    CppAD::Independent(independent);
-    detail::RecordingOwner recording;
-    auto lifted = tape.function.base2ad();
-    for (std::size_t k = 0; k < count; ++k) {
-        std::vector<AD> argument(regular[k].begin(), regular[k].end());
-        argument.insert(argument.end(), independent.begin() + k * ns, independent.begin() + (k + 1) * ns);
-        const auto value = lifted.Forward(k, argument);
-        output.insert(output.end(), value.begin(), value.begin() + 1 + ns);
-    }
-    CppAD::ADFun<double> map(independent, output);
-    recording.active = false;
-    const auto jacobian = map.Jacobian(coefficients);
-    // Absolute convolution terms of X_a + X_a rho_N sum_b x_b nu_b X_b Delta_ab - 1.
-    using Series = Taylor<5>;
-    std::vector<Series> q(width), x(p.component_count()), site(ns);
-    for (std::size_t k = 0; k < count; ++k) {
-        for (std::size_t j = 0; j < width; ++j) q[j].c[k] = regular[k][j];
-        for (std::size_t a = 0; a < ns; ++a) site[a].c[k] = coefficients[k * ns + a];
-    }
-    Series amount;
-    for (std::size_t i = 0; i < x.size(); ++i) amount += q[2 + i];
-    for (std::size_t i = 0; i < x.size(); ++i) x[i] = q[2 + i] / amount;
-    const Series density = amount / q[1];
-    const auto series_parameters = detail::make_tape_parameters<Series>(p, {}, {});
-    const auto series_sigma = segment_sigma(q[0], series_parameters);
-    const auto series_diameter = segment_diameter(q[0], series_parameters, series_sigma);
-    const auto delta = association_delta(q[0], density, x, series_parameters, series_sigma, series_diameter);
-    const auto absolute = [](Series v) { for (double& c : v.c) c = std::abs(c); return v; };
-    std::vector<Series> terms(ns);
-    for (std::size_t a = 0; a < ns; ++a) {
-        Series bonded;
-        for (std::size_t b = 0; b < ns; ++b)
-            bonded += absolute(x[p.site_component[b]]) * p.site_multiplicity[b] * absolute(site[b]) * absolute(delta[a * ns + b]);
-        terms[a] = absolute(site[a]) + absolute(site[a]) * absolute(density) * NUMBER_DENSITY_PER_ANGSTROM3 * bonded;
-        terms[a].c[0] += 1;
-    }
-    const auto strength = association_delta(regular[0][0], total / regular[0][1], composition, p, sigma, diameter);
-    const Eigen::MatrixXd matrix = mass_action_jacobian(composition, p, sites,
-        total / regular[0][1] * NUMBER_DENSITY_PER_ANGSTROM3, strength, bonded_densities(composition, p, sites, strength));
-    const Eigen::MatrixXd inverse = lu.solve(Eigen::MatrixXd::Identity(ns, ns)).cwiseAbs();
-    Eigen::VectorXd previous = Eigen::VectorXd::Zero(count * ns);
-    const double epsilon = std::numeric_limits<double>::epsilon();
-    for (std::size_t k = 0; k < count; ++k) {
-        Eigen::VectorXd right(ns);
-        const Eigen::VectorXd coefficient = Eigen::Map<const Eigen::VectorXd>(coefficients.data() + k * ns, ns);
-        const Eigen::VectorXd rhs = Eigen::Map<const Eigen::VectorXd>(known.data() + k * ns, ns);
-        const Eigen::VectorXd defect = k == 0 ? rhs : core::compensated_defect(matrix, coefficient, rhs);
-        for (std::size_t a = 0; a < ns; ++a) {
-            right[a] = std::abs(defect[a]) + epsilon * std::max(terms[a].c[k], k == 0 ? double(ns) : 0.0);
-            for (std::size_t j = 0; j < k * ns; ++j)
-                right[a] += std::abs(jacobian[((k * (ns + 1) + 1 + a) * count * ns) + j]) * previous[j];
-        }
-        previous.segment(k * ns, ns).noalias() = inverse * right;
-        // The gradient's base-site contribution is the achieved-residual floor below.
-        for (std::size_t j = k == 1 && !blocks ? ns : 0; j < (k + 1) * ns; ++j)
-            errors[k] += std::abs(jacobian[k * (ns + 1) * count * ns + j]) * previous[j];
-        if (k == 1) {
-            double base_residual = epsilon * ns;
-            for (std::size_t a = 0; a < ns; ++a) base_residual = std::max(base_residual, std::abs(known[a]));
-            if (!blocks) {
-                for (std::size_t a = 0; a < ns; ++a)
-                    errors[k] += std::abs(coefficients[ns + a] * total * composition[p.site_component[a]]
-                        * p.site_multiplicity[a] / sites[a]) * base_residual;
-            } else {
-                // The gradient floor's achieved-residual allowance: worst sign of the X_0 sensitivity over |r_0| <= phi.
-                Eigen::VectorXd sensitivity(ns);
-                for (std::size_t a = 0; a < ns; ++a) sensitivity[a] = jacobian[k * (ns + 1) * count * ns + a];
-                const Eigen::VectorXd adjoint = lu.solve_transpose(sensitivity);
-                errors[k] += adjoint.lpNorm<1>() * base_residual;
+// Adjoint of one lifted Taylor coefficient. The site coefficients are triangular
+// in degree, with the same center Jacobian on each diagonal.
+static std::vector<double> coefficient_adjoint(detail::HelmholtzTape& tape, std::size_t order,
+    const AssociationJacobian* factor, PropertyActionDiagnostics& work, std::size_t& reverse_count,
+    const std::vector<std::vector<double>>* outputs = nullptr, double* error = nullptr) {
+    const auto orders = order + 1, width = tape.regular_count, sites = tape.site_count;
+    std::vector<double> weights(orders * tape.function.Range());
+    weights[order] = 1.0;
+    auto gradient = tape.function.Reverse(orders, weights);
+    ++reverse_count;
+    if (!factor) return gradient;
+    // Only the site equations contribute to the remaining adjoint sweeps.
+    // Commit the last lifted coefficient to that tape before taking its transpose.
+    if (order) {
+        tape.site_equations.Forward(order, tape.taylor_input);
+        ++work.forward_sweeps;
+    } else tape.forward_sites_zero(tape.taylor_input, &work.forward_sweeps);
+    weights.resize(orders * sites);
+    for (std::size_t j = orders; j-- > 0;) {
+        Eigen::VectorXd rhs(sites);
+        for (std::size_t a = 0; a < sites; ++a) rhs[a] = gradient[(width + a) * orders + j];
+        const Eigen::VectorXd row = factor->solve_transpose(rhs);
+        ++work.site_solves;
+        std::fill(weights.begin(), weights.end(), 0.0);
+        for (std::size_t a = 0; a < sites; ++a) {
+            weights[a * orders + j] = -row[a];
+            if (error) {
+                const double defect = std::abs((*outputs)[j][1 + a]);
+                const double allowance = j == 0 ? std::max(
+                    std::numeric_limits<double>::epsilon() * sites,
+                    Eigen::Map<const Eigen::VectorXd>((*outputs)[0].data() + 1, sites).lpNorm<Eigen::Infinity>()) : 0.0;
+                *error += std::abs(row[a]) * (defect + allowance);
             }
         }
-        if (k == 0) {
-            std::vector<double> weights(count * (ns + 1), 0.0); weights[0] = 1;
-            const auto hessian = map.Hessian(coefficients, weights);
-            for (std::size_t a = 0; a < ns; ++a)
-                for (std::size_t b = 0; b < ns; ++b)
-                    errors[0] += 0.5 * previous[a] * std::abs(hessian[a * count * ns + b]) * previous[b];
+        const auto correction = tape.site_equations.Reverse(orders, weights);
+        ++reverse_count;
+        std::transform(gradient.begin(), gradient.end(), correction.begin(), gradient.begin(), std::plus<>());
+        const double scale = std::max(1.0, rhs.lpNorm<Eigen::Infinity>());
+        for (std::size_t a = 0; a < sites; ++a) {
+            const double defect = gradient[(width + a) * orders + j];
+            work.association_residual = std::max(work.association_residual,
+                std::isfinite(defect) ? std::abs(defect) / scale : INFINITY);
         }
-        if (!std::isfinite(errors[k])) throw std::runtime_error("nonfinite association coefficient error");
     }
-    return errors;
+    return gradient;
 }
 
 std::vector<double> HelmholtzModel::residual_coefficient_errors(
-    const std::vector<std::vector<double>>& regular, const std::vector<double>& sites) const {
-    const std::size_t count = regular.size(), ns = sites.size();
-    if (count > 4 || count == 0) throw std::invalid_argument("coefficient error order");
-    const std::size_t width = regular.front().size();
-    for (const auto& row : regular)
-        if (row.size() != width || !all_finite(row)) throw std::invalid_argument("coefficient error path");
-    const auto physical = 2 + parameters_.component_count();
-    if (width != physical && width != physical + active_.size()) throw std::invalid_argument("coefficient error width");
-    std::vector<double> errors(count, 0.0);
-    if (ns == 0) return errors;
-    std::lock_guard<std::mutex> lock(mutex_);
-    // The tape evaluates the row's active parameters, so the admission and the site system use them too.
-    const auto p = detail::make_tape_parameters<double>(parameters_, active_,
-        {regular[0].begin() + 2 + static_cast<std::ptrdiff_t>(parameters_.component_count()), regular[0].end()});
-    double total = std::accumulate(regular[0].begin() + 2, regular[0].begin() + 2 + p.component_count(), 0.0);
-    std::vector<double> composition(regular[0].begin() + 2, regular[0].begin() + 2 + p.component_count());
-    for (double& x : composition) x /= total;
-    const auto sigma = segment_sigma(regular[0][0], p), diameter = segment_diameter(regular[0][0], p, sigma);
-    // association_delta admits the central density and geometry before the tape is recorded or replayed.
-    AssociationJacobian lu;
-    properties::site_factorization(lu, sites, composition, p,
-        total / regular[0][1] * NUMBER_DENSITY_PER_ANGSTROM3,
-        association_delta(regular[0][0], total / regular[0][1], composition, p, sigma, diameter));
-    ensure_tape(regular[0], sites, predicate_signature(regular[0][0], composition), {}, 0.0, true);
+    const std::vector<std::vector<double>>& path, const std::vector<double>& sites
+) const {
+    require(!path.empty() && path.size() <= 4, "coefficient error order");
+    const auto width = path.front().size(), physical = 2 + parameters_.component_count();
+    require(width == physical || width == physical + active_.size(), "coefficient error width");
+    for (const auto& row : path) require(row.size() == width && all_finite(row), "coefficient error path");
+    if (sites.empty()) return std::vector<double>(path.size());
+    std::lock_guard lock(mutex_);
+    const auto& q = path.front();
+    std::vector<double> x(q.begin() + 2, q.begin() + physical);
+    const double amount = std::accumulate(x.begin(), x.end(), 0.0), rho = amount / q[1];
+    for (auto& fraction : x) fraction /= amount;
+    const auto p = detail::make_tape_parameters<double>(parameters_, active_, {q.begin() + physical, q.end()});
+    const auto delta = central_strength(p, q[0], rho, x);
+    const auto factor = [&] {
+        AssociationJacobian lu;
+        properties::site_factorization(lu, sites, x, p, rho * NUMBER_DENSITY_PER_ANGSTROM3, delta);
+        return lu;
+    }();
+    ensure_tape(q, sites, predicate_signature(q[0], x), {}, 0.0, true);
     tape_->site_values = sites;
-    std::vector<double> coefficients, known;
-    tape_->implicit_taylor(regular, count - 1, &lu, nullptr, nullptr, nullptr, nullptr, &coefficients, &known);
-    return coefficient_errors(p, *tape_, regular, sites, coefficients, known, lu);
+    std::vector<double> error(path.size());
+    PropertyActionDiagnostics work;
+    const bool stationary = p.site_pathway.empty() && p.site_correction.empty();
+    for (std::size_t k = 0; k < path.size(); ++k) {
+        std::vector<std::vector<double>> outputs;
+        std::vector<double> site_series;
+        tape_->implicit_taylor(path, k, &factor, &work.site_solves, &counters_.forward, nullptr, &outputs,
+            k == 1 && stationary ? &site_series : nullptr);
+        error[k] = std::abs(outputs[k][0]) * std::numeric_limits<double>::epsilon();
+        coefficient_adjoint(*tape_, k, &factor, work, counters_.reverse, &outputs, &error[k]);
+        if (!site_series.empty()) {
+            // The same achieved-residual allowance used by the stationary gradient projection.
+            double residual = std::numeric_limits<double>::epsilon() * sites.size(), sensitivity = 0.0;
+            for (std::size_t a = 0; a < sites.size(); ++a) {
+                residual = std::max(residual, std::abs(outputs[0][1 + a]));
+                sensitivity += std::abs(q[2 + p.site_component[a]] * p.site_multiplicity[a]
+                    * site_series[sites.size() + a] / sites[a]);
+            }
+            error[k] += residual * sensitivity;
+        }
+    }
+    counters_.forward += work.forward_sweeps;
+    return error;
 }
 
 struct HelmholtzModel::EnergyActionCenter {
@@ -1824,28 +1624,7 @@ ResidualEnergyAction HelmholtzModel::energy_action_locked(double temperature, do
         // stationary in the site coefficient of its order in turn (G0' l_k = dL/dX_k so far); one reverse sweep each.
         const std::vector<std::vector<double>> path{point, normalized[0], std::vector<double>(width)};
         evaluate_path(path, 2);
-        const std::size_t sites = tape_->site_count;
-        std::vector<double> weight(3 * tape_->function.Range(), 0.0), adjoint(3 * (width + sites), 0.0);
-        weight[2] = 1.0;
-        double scale = 1.0;
-        for (std::size_t sweep = 0;; ++sweep) {
-            const auto partial = tape_->function.Reverse(3, weight);
-            ++counters_.reverse;
-            for (std::size_t i = 0; i < adjoint.size(); ++i) adjoint[i] += partial[i];
-            for (std::size_t a = 0; sweep > 0 && a < sites; ++a) {  // the last multiplier's own equation
-                const double residual = adjoint[3 * (width + a) + 3 - sweep];
-                result.diagnostics.association_residual = std::max(result.diagnostics.association_residual,
-                    std::isfinite(residual) ? std::abs(residual) / scale : std::numeric_limits<double>::infinity());
-            }
-            if (sweep == 3 || factorization == nullptr) break;
-            Eigen::VectorXd right(sites);
-            scale = 1.0;
-            for (std::size_t a = 0; a < sites; ++a) scale = std::max(scale, std::abs(right[a] = adjoint[3 * (width + a) + 2 - sweep]));
-            const Eigen::VectorXd multiplier = factorization->solve_transpose(right);
-            ++result.diagnostics.site_solves;
-            std::fill(weight.begin(), weight.end(), 0.0);
-            for (std::size_t a = 0; a < sites; ++a) weight[3 * (1 + a) + 2 - sweep] = -multiplier[a];
-        }
+        const auto adjoint = coefficient_adjoint(*tape_, 2, factorization.get(), diagnostics, counters_.reverse);
         for (const std::size_t k : *coordinates) gradient->push_back(2.0 * adjoint[3 * k] * norms[0] * norms[1]);
     } else if (repeated.has_value()) {
         // EqID: repeated_direction_energy_third
@@ -1907,492 +1686,182 @@ ResidualEnergyAction HelmholtzModel::energy_action_locked(double temperature, do
     return association_result(std::move(result), observations);
 }
 
-template<class S>
-struct ReferenceInputs final {
-    S temperature, total, density;
-    ParameterRecord<S> parameters;
-    std::vector<S> composition, sigma, diameter, strength;
-
-    ReferenceInputs(const Parameters& p, const std::vector<ActiveParameter>& active, const std::vector<S>& q)
-        : temperature(q[0]), parameters(detail::make_tape_parameters(p, active,
-            std::vector<S>(q.begin() + 2 + p.component_count(), q.end()))), composition(p.component_count()) {
-        for (std::size_t i = 0; i < composition.size(); ++i) total += q[2 + i];
-        for (std::size_t i = 0; i < composition.size(); ++i) composition[i] = q[2 + i] / total;
-        density = total / q[1];
-        sigma = segment_sigma(temperature, parameters);
-        diameter = segment_diameter(temperature, parameters, sigma);
-        if (!p.ideal_gas) strength = association_delta(temperature, density, composition, parameters, sigma, diameter);
-    }
-
-    S energy(const Parameters& p, const std::vector<double>& reference, bool dilute,
-        const std::vector<S>& sites, const std::pair<std::vector<S>, std::vector<S>>& products) const {
-        auto [electro, born] = detail::supported_electrostatics(temperature, density, composition, reference, parameters, &sigma);
-        if (dilute) born = born_contribution(temperature, composition, parameters, electro.bulk_relative_permittivity);
-        return extensive_residual_helmholtz(total, residual_helmholtz(temperature, density, composition, parameters,
-            sigma, diameter, sites, products), electro.screening, born, p);
-    }
-
-    auto products(const std::vector<S>& sites) const {
-        return association_products(density, composition, parameters, sites, strength);
-    }
-};
-
-// Fixed-input replay preserves the signed, wider diagnostic path.
-template<std::size_t D>
-static Taylor<D, WiderScalar> reference_coefficients(const Parameters& p, const std::vector<ActiveParameter>& active,
-    const std::vector<std::vector<double>>& path, const std::vector<double>& sites) {
-    using S = Taylor<D, WiderScalar>;
-    const auto ns = p.site_component.size(), width = path.front().size(), nc = p.component_count();
-    std::vector<S> q(width), xs(ns);
-    for (std::size_t k = 0; k <= D; ++k) {
-        for (std::size_t j = 0; j < width; ++j) q[j].c[k] = path[k][j];
-        for (std::size_t j = 0; j < ns; ++j) xs[j].c[k] = sites[k * ns + j];
-    }
-    const ReferenceInputs<S> input(p, active, q);
-    return input.energy(p, {path[0].begin() + 2, path[0].begin() + 2 + nc}, true, xs, input.products(xs));
-}
-
-// EqID: reference_single_insertion_taylor. Outer order one is the linear insertion.
-template<std::size_t D>
-struct ReferenceInsertion final {
-    using Series = Taylor<D>;
-    using Scalar = Taylor<1, Series>;
-    std::vector<Scalar> coordinates, sites;
-    const AssociationJacobian* factorization;
-    PropertyActionDiagnostics& diagnostics;
-
-    ReferenceInsertion(const std::vector<std::vector<double>>& path,
-        const std::vector<std::vector<double>>& base, const std::vector<std::vector<double>>& response,
-        const std::vector<double>& direction, const AssociationJacobian* jacobian, PropertyActionDiagnostics& record)
-        : coordinates(direction.size()), sites(base.front().size()), factorization(jacobian), diagnostics(record) {
-        for (std::size_t i = 0; i < coordinates.size(); ++i) coordinates[i].c[1].c[0] = direction[i];
-        for (std::size_t k = 0; k <= D; ++k) {
-            for (std::size_t i = 0; i < coordinates.size(); ++i) coordinates[i].c[0].c[k] = path[k][i];
-            for (std::size_t i = 0; i < sites.size(); ++i) {
-                sites[i].c[0].c[k] = base[k][i];
-                sites[i].c[1].c[k] = response[k][i];
-            }
-        }
-    }
-
-    double solve(const ReferenceInputs<Scalar>& input, std::size_t k, std::size_t insertion) {
-        if (sites.empty()) return 1.0;
-        const auto residual = input.products(sites).second;
-        Eigen::VectorXd rhs(sites.size());
-        for (std::size_t i = 0; i < sites.size(); ++i) rhs[i] = -residual[i].c[insertion].c[k];
-        const Eigen::VectorXd coefficient = factorization->solve(rhs);
-        for (std::size_t i = 0; i < sites.size(); ++i) sites[i].c[insertion].c[k] += coefficient[i];
-        ++diagnostics.site_solves;
-        return rhs.allFinite() ? std::max(1.0, rhs.cwiseAbs().maxCoeff()) : INFINITY;
-    }
-
-    void check(const std::vector<Scalar>& residual, std::size_t k, std::size_t insertion, double scale) const {
-        for (const auto& row : residual) {
-            const double value = row.c[insertion].c[k];
-            diagnostics.association_residual = std::max(diagnostics.association_residual,
-                std::isfinite(value) && std::isfinite(scale) ? std::abs(value) / scale : INFINITY);
-        }
-    }
-};
-
-template<std::size_t D>
-static void close_reference_degree(const Parameters& p, const std::vector<ActiveParameter>& active,
-    const std::vector<double>& composition, bool dilute, ReferenceTaylorPreparation& prepared,
-    std::vector<std::vector<double>>& response, const std::vector<double>& direction, double imposed,
-    double pressure, double pv, PropertyActionDiagnostics& diagnostics) {
-    ReferenceInsertion<D> path(prepared.path, prepared.sites, response, direction, prepared.factorization.get(), diagnostics);
-    using Scalar = typename ReferenceInsertion<D>::Scalar;
-    using Series = typename ReferenceInsertion<D>::Series;
-    const auto evaluate_pressure = [&](const auto& input, const auto& products) {
-        core::CalculationWork::energy_evaluation();
-        return GAS_CONSTANT_J_PER_MOL_K * path.coordinates[0].c[0]
-            * (1.0 / path.coordinates[1].c[0] - input.energy(p, composition, dilute, path.sites, products).c[1] / direction[1]);
-    };
-    if constexpr (D == 0) {
-        const ReferenceInputs<Scalar> input(p, active, path.coordinates);
-        const double scale = path.solve(input, 0, 1);
-        path.check(input.products(path.sites).second, 0, 1, scale);
-    } else {
-        const ReferenceInputs<Scalar> trial(p, active, path.coordinates);
-        const double base_scale = path.solve(trial, D, 0);
-        const double trial_scale = path.solve(trial, D, 1);
-        const Series trial_pressure = evaluate_pressure(trial, trial.products(path.sites));
-        const double volume = (imposed - trial_pressure.c[D]) / pv;
-        prepared.path[D][1] = path.coordinates[1].c[0].c[D] = volume;
-        ++diagnostics.pressure_solves;
-        for (auto& site : path.sites) site.c[0].c[D] += site.c[1].c[0] * (volume / direction[1]);
-        const ReferenceInputs<Scalar> closed(p, active, path.coordinates);
-        const double correction_scale = path.solve(closed, D, 1);
-        const auto products = closed.products(path.sites);
-        path.check(products.second, D, 0, base_scale);
-        path.check(products.second, D, 1, std::max(trial_scale, correction_scale));
-        const double residual = evaluate_pressure(closed, products).c[D] - imposed;
-        diagnostics.pressure_residual = std::max(diagnostics.pressure_residual,
-            std::isfinite(residual) ? std::abs(residual) / std::max(pressure, std::abs(pv * volume)) : INFINITY);
-    }
-    for (std::size_t i = 0; i < path.sites.size(); ++i) {
-        prepared.sites[D][i] = path.sites[i].c[0].c[D];
-        response[D][i] = path.sites[i].c[1].c[D];
-    }
-}
-
-template<std::size_t D>
-static std::vector<double> reference_contraction(const Parameters& p, const std::vector<ActiveParameter>& active,
-    const std::vector<double>& composition, bool dilute, const ReferenceTaylorPreparation& prepared,
-    const std::vector<double>& direction, double delta, PropertyActionDiagnostics& diagnostics) {
-    const std::vector<std::vector<double>> response(D + 1, std::vector<double>(prepared.sites.front().size()));
-    ReferenceInsertion<D> path(prepared.path, prepared.sites, response, direction, prepared.factorization.get(), diagnostics);
-    const ReferenceInputs<typename ReferenceInsertion<D>::Scalar> input(p, active, path.coordinates);
-    std::array<double, D + 1> scales;
-    for (std::size_t k = 0; k <= D; ++k) scales[k] = path.solve(input, k, 1);
-    const auto products = input.products(path.sites);
-    for (std::size_t k = 0; k <= D; ++k) path.check(products.second, k, 1, scales[k]);
-    core::CalculationWork::energy_evaluation();
-    auto value = input.energy(p, composition, dilute, path.sites, products).c[1];
-    if (delta != 0.0) value -= delta * scalar_log(path.coordinates[1].c[0]);
-    return {value.c.begin(), value.c.end()};
-}
-
-template<class F>
-static decltype(auto) reference_degree(std::size_t order, F&& use) {
-    switch (order) {
-        case 0: return use(std::integral_constant<std::size_t, 0>{});
-        case 1: return use(std::integral_constant<std::size_t, 1>{});
-        case 2: return use(std::integral_constant<std::size_t, 2>{});
-        case 3: return use(std::integral_constant<std::size_t, 3>{});
-        default: return use(std::integral_constant<std::size_t, 4>{});
-    }
-}
-
-static double precision_estimate(double center, WiderScalar wide, WiderScalar scale, std::size_t count) {
-    if (std::numeric_limits<WiderScalar>::digits <= std::numeric_limits<double>::digits)
-        throw std::runtime_error("source-reference estimate unavailable: WiderScalar is not wider than double");
-    const WiderScalar nu = count * (std::numeric_limits<WiderScalar>::epsilon() / 2);
-    if (!(nu < 1) || !wide_math::isfinite(wide) || !wide_math::isfinite(scale) || scale < 0)
-        throw std::runtime_error("nonfinite wider reference estimate");
-    const WiderScalar estimate = wide_math::abs(static_cast<WiderScalar>(center) - wide) + nu / (1 - nu) * scale
-        + count * std::numeric_limits<WiderScalar>::denorm_min();
-    const double error = std::nextafter(static_cast<double>(estimate), INFINITY);
-    if (!wide_math::isfinite(error)) throw std::runtime_error("nonfinite wider reference estimate");
-    return error;
-}
-
-template<typename Base>
-static auto inverse_log_series(const std::vector<std::vector<double>>& path, std::size_t order) {
-    const Base volume = path[0][1];
-    std::pair<std::vector<Base>, std::vector<Base>> out;
-    auto& [inverse, logarithm] = out;
-    inverse.assign(order + 1, 0.0); logarithm.assign(order + 1, 0.0);
-    inverse[0] = Base(1.0) / volume; logarithm[0] = wide_math::log(volume);
-    for (std::size_t k = 1; k <= order; ++k) {
-        logarithm[k] = Base(k) * Base(path[k][1]);
-        for (std::size_t j = 1; j <= k; ++j) inverse[k] -= Base(path[j][1]) * inverse[k-j] / volume;
-        for (std::size_t j = 1; j < k; ++j) logarithm[k] -= Base(j) * logarithm[j] * Base(path[k-j][1]);
-        logarithm[k] /= Base(k) * volume;
-    }
-    return out;
-}
-
+// EqID: reference_single_insertion_taylor. An insertion at degree j selects degree k - j
+// of the chemical potential from the adjoint of energy coefficient k.
 ReferenceTaylor HelmholtzModel::reference_taylor(double temperature, double volume,
     const std::vector<double>& composition, const std::vector<double>& stoichiometry,
-    const PressureActionDirection& direction, std::size_t order, bool infinite_dilution, ReferenceTaylorError* error, ReferenceTaylorBatch* batch) const {
+    const PressureActionDirection& direction, std::size_t order, bool infinite_dilution,
+    ReferenceTaylorError* error, ReferenceTaylorBatch* batch) const {
     require(!batch || batch->model == identity(), "reference batch model");
     validate_point(temperature, volume, composition);
     validate_composition(composition);
-    require(order <= 4 && stoichiometry.size() == composition.size()
-        && all_finite(stoichiometry) && wide_math::isfinite(direction.temperature)
-        && wide_math::isfinite(direction.pressure) && direction.composition.empty(), "reference path");
+    const auto nc = composition.size();
+    require(order <= 4 && stoichiometry.size() == nc && all_finite(stoichiometry)
+        && std::isfinite(direction.temperature) && std::isfinite(direction.pressure) && direction.composition.empty(),
+        "reference path");
     if (error && order > 1) throw std::invalid_argument("reference error order");
-    core::AssociationObservations observations(true);
     ReferenceTaylor result;
-    std::vector<ActionDirection> insertion{{0.0, 0.0, stoichiometry, {}}};
-    require(!infinite_dilution || !detail::charged_support(composition, parameters_), "ion-free reference solvent required");
-    result.status = infinite_dilution ? PropertyActionStatus::Available : support_status(*this, composition, insertion)[0];
-    if (result.status != PropertyActionStatus::Available) return association_result(std::move(result), observations);
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto key = action_point(*this, temperature, volume, composition, true);
-    auto found = std::find_if(centrals_.begin(), centrals_.end(), [&](const auto& entry) { return core::bitwise_equal(entry.first, key); });
+    auto& diagnostics = result.diagnostics;
+    result.status = PropertyActionStatus::Available;
+    if (infinite_dilution) require(!detail::charged_support(composition, parameters_), "ion-free reference solvent required");
+    else result.status = support_status(*this, composition, {{0.0, 0.0, stoichiometry, {}}})[0];
+    if (result.status != PropertyActionStatus::Available) return result;
+    std::lock_guard lock(mutex_);
+    const auto key = action_point(*this, temperature, volume, composition, true);
+    auto found = std::find_if(centrals_.begin(), centrals_.end(), [&](const auto& item) {
+        return core::bitwise_equal(item.first, key);
+    });
     if (found == centrals_.end()) {
+        auto center = evaluate_locked(temperature, volume, composition, DerivativeOrder::FixedParameterStateHessian);
         if (centrals_.size() == 16) centrals_.pop_front();
-        core::AssociationObservations central;
-        try {
-            auto value = evaluate_locked(temperature, volume, composition, DerivativeOrder::FixedParameterStateHessian);
-            central.merge(value.rank_records);
-            centrals_.emplace_back(std::move(key), std::move(value));
-        } catch (...) { central.forward(); throw; }
+        centrals_.emplace_back(key, std::move(center));
         found = std::prev(centrals_.end());
     }
-    const auto& central = found->second;  // valid: centrals_ is not touched again while the lock is held
-    for (const auto& rank : central.rank_records) core::AssociationObservations::publish(rank);
+    const auto& center = found->second;
+    const double rho = 1.0 / volume, r = GAS_CONSTANT_J_PER_MOL_K;
+    const double pressure = pressure_value(temperature, rho, center.gradient[1]);
+    const double pv = pressure_volume(temperature, rho, center.volume_second_derivative);
+    diagnostics.pressure_density_derivative = -pv * volume * volume;
+    if (!std::isfinite(pv) || pv >= 0.0) {
+        result.status = PropertyActionStatus::PressureSingular;
+        return result;
+    }
     const auto point = action_point(*this, temperature, volume, composition, direction.parameter.empty());
-    const std::size_t width = point.size(), components = composition.size();
-    std::vector<double> motion(width, 0.0);
+    const auto width = point.size();
+    std::vector<double> motion(width);
     motion[0] = direction.temperature;
     for (const auto& parameter : direction.parameter) {
-        require(wide_math::isfinite(parameter.value), "reference parameter direction");
-        const auto found = std::find_if(active_.begin(), active_.end(), [&](const auto& a) {
-            return a.family == parameter.family && a.indices == parameter.indices;
+        const auto slot = std::find_if(active_.begin(), active_.end(), [&](const auto& item) {
+            return item.family == parameter.family && item.indices == parameter.indices;
         });
-        require(found != active_.end(), "reference active parameter");
-        motion[2 + components + std::size_t(found - active_.begin())] += parameter.value;
+        require(slot != active_.end() && std::isfinite(parameter.value), "reference active parameter");
+        motion[2 + nc + (slot - active_.begin())] += parameter.value;
     }
     auto path_key = point;
     path_key.insert(path_key.end(), motion.begin(), motion.end());
-    path_key.insert(path_key.end(), {direction.pressure, double(order), double(infinite_dilution), double(error != nullptr)});
-    auto series_key = path_key;
-    series_key.insert(series_key.end(), stoichiometry.begin(), stoichiometry.end());
-    if (const auto stored = reference_series_.find(series_key); stored != reference_series_.end()) {
-        if (error) *error = stored->second.second;
-        result = stored->second.first;
-        result.diagnostics = replayed_diagnostics(std::move(result.diagnostics));
-        if (result.diagnostics.site_conditioning) core::AssociationObservations::publish(*result.diagnostics.site_conditioning);
-        return result;
-    }
-    std::shared_ptr<ReferenceTaylorPreparation> prepared;
-    if (batch) if (const auto entry = batch->paths.find(path_key); entry != batch->paths.end())
-        prepared = entry->second;
-    const bool reuse = bool(prepared);
-    if (!prepared) prepared = std::make_shared<ReferenceTaylorPreparation>();
-    const double gas = GAS_CONSTANT_J_PER_MOL_K;
-    const double pressure = gas * temperature * (1.0 / volume - central.gradient[1]);
-    const double pv = gas * temperature * (-1.0 / (volume * volume) - central.hessian[central.gradient.size() + 1]);
-    result.diagnostics.pressure_density_derivative = -pv * volume * volume;
-    if (!wide_math::isfinite(pv) || pv >= 0.0) { result.status = PropertyActionStatus::PressureSingular; return association_result(std::move(result), observations); }
-    double norm = prepared->norm;
-    if (!reuse) {
-        norm = wide_math::abs(direction.pressure) / (-pv * volume);
+    path_key.insert(path_key.end(), {direction.pressure, double(order), double(infinite_dilution)});
+    auto lookup = batch ? batch->paths.find(path_key) : decltype(batch->paths)::iterator{};
+    const bool reuse = batch && lookup != batch->paths.end();
+    auto prepared = reuse ? lookup->second : std::make_shared<ReferenceTaylorPreparation>();
+    if (reuse) diagnostics = replayed_diagnostics(prepared->diagnostics);
+    else {
+        double norm = std::abs(direction.pressure) / (-pv * volume);
         for (std::size_t i = 0; i < width; ++i) {
             const double scale = i == 0 ? temperature : i == 1 ? volume
-                : i < 2 + components ? 1.0 : std::max(1.0, wide_math::abs(point[i]));
-            norm = std::max(norm, wide_math::abs(motion[i]) / scale);
+                : i < 2 + nc ? 1.0 : std::max(1.0, std::abs(point[i]));
+            norm = std::max(norm, std::abs(motion[i]) / scale);
         }
-        if (norm == 0.0) norm = 1.0;
-        prepared->norm = norm;
+        prepared->norm = norm > 0.0 ? norm : 1.0;
+        for (auto& value : motion) value /= prepared->norm;
+        prepared->path.assign(order + 1, std::vector<double>(width));
+        prepared->path[0] = point;
+        if (order) prepared->path[1] = motion;
+        if (!center.site_fractions.empty()) {
+            const auto previous = batch ? batch->paths.lower_bound(point) : decltype(batch->paths)::iterator{};
+            if (batch && previous != batch->paths.end() && previous->first.size() >= width
+                && core::bitwise_equal(point.data(), width, previous->first.data(), width)) {
+                prepared->factorization = previous->second->factorization;
+                diagnostics.site_rank = previous->second->diagnostics.site_rank;
+                diagnostics.site_pivot_ratio = previous->second->diagnostics.site_pivot_ratio;
+            } else prepared->factorization = association_factorization(parameters_, rho, center.site_fractions,
+                central_strength(parameters_, temperature, rho, composition), composition, result.status, diagnostics, solver_options_);
+            if (result.status != PropertyActionStatus::Available) return result;
+        }
     }
-    for (double& v : motion) v /= norm;
-    // A zero dispersion energy can give sqrt(epsilon_i epsilon_j) a singular Taylor denominator.
-    const auto& dispersion = parameters_.dispersion_energy_over_k;
-    const bool signed_insertion = error || std::find(dispersion.begin(), dispersion.end(), 0.0) != dispersion.end();
-    const auto signature = signed_insertion ? predicate_signature(temperature, composition) : detail::PredicateSignature{};
-    auto& reference_tape = reference_tapes_[width != 2 + components];
+    core::retain_first(diagnostics.first_numerical_failure, center.first_numerical_failure);
+    const auto signature = predicate_signature(temperature, composition);
+    auto& tape = infinite_dilution ? reference_tapes_[width != 2 + nc] : tape_;
     if (infinite_dilution) {
         if (!reuse) {
-            if (solvent_weighted_permittivity(parameters_.permittivity_form)
-                && parameters_.permittivity_solvent_normalized)
-                (void)bulk_relative_permittivity(temperature, 1.0 / volume, composition, parameters_);
-            const auto electro = electrolyte_contribution(temperature, 1.0 / volume, composition, composition, parameters_);
+            if (solvent_weighted_permittivity(parameters_.permittivity_form) && parameters_.permittivity_solvent_normalized)
+                (void)bulk_relative_permittivity(temperature, rho, composition, parameters_);
+            const auto electro = electrolyte_contribution(temperature, rho, composition, composition, parameters_);
             (void)born_contribution(temperature, composition, parameters_, electro.bulk_relative_permittivity);
         }
-        if (signed_insertion && (!reference_tape || reference_tape->predicates != signature || reference_tape->regular_count != width)) {
-            reference_tape = detail::HelmholtzTape::record(*this, point,
-                central.site_fractions, signature, {}, 0.0, true, true);
+        if (!tape || tape->regular_count != width || tape->predicates != signature) {
+            tape = detail::HelmholtzTape::record(*this, point, center.site_fractions, signature, {}, 0.0, true, true);
             ++counters_.recordings;
-            result.diagnostics.recordings = 1;
+            ++diagnostics.recordings;
         }
-    } else if (signed_insertion) result.diagnostics.recordings = ensure_tape(point, central.site_fractions, signature, {}, 0.0, true) ? 1 : 0;
-    observations.drain(result.diagnostics.site_conditioning);
-    if (!reuse) {
-        const auto state = batch ? batch->paths.lower_bound(point) : decltype(batch->paths)::iterator{};
-        if (batch && state != batch->paths.end()
-            && state->first.size() >= width && core::bitwise_equal(point.data(), width, state->first.data(), width)
-            && core::bitwise_equal(state->second->site_fractions, central.site_fractions)) {
-            prepared->factorization = state->second->factorization;
-            const auto recordings = result.diagnostics.recordings;
-            result.diagnostics = state->second->factorization_diagnostics;
-            if (result.diagnostics.site_conditioning)
-                result.diagnostics.site_conditioning = std::make_shared<core::NumericalRank>(*result.diagnostics.site_conditioning);
-            result.diagnostics.recordings = recordings;
-            result.diagnostics.site_factorizations = 0;
-        } else prepared->factorization = association_factorization(parameters_, 1.0 / volume, central.site_fractions,
-            central_strength(parameters_, temperature, 1.0 / volume, composition),
-            composition, result.status, result.diagnostics, solver_options_);
-        if (batch) {
-            prepared->site_fractions = central.site_fractions;
-            prepared->factorization_diagnostics = result.diagnostics;
-            if (prepared->factorization_diagnostics.site_conditioning)
-                prepared->factorization_diagnostics.site_conditioning = std::make_shared<core::NumericalRank>(*prepared->factorization_diagnostics.site_conditioning);
-        }
-    }
-    const auto& factorization = prepared->factorization;
-    if (result.status != PropertyActionStatus::Available) return association_result(std::move(result), observations);
-    if (reuse) {
-        result.diagnostics = replayed_diagnostics(prepared->diagnostics, result.diagnostics.recordings);
-        if (error) *error = prepared->error;
-    }
-    const double delta = std::accumulate(stoichiometry.begin(), stoichiometry.end(), 0.0);
-    std::vector<double> insertion_direction(width);
-    std::copy(stoichiometry.begin(), stoichiometry.end(), insertion_direction.begin() + 2);
-    const auto publish = [&](const auto& path) {
-        result.volume.resize(order + 1);
-        for (std::size_t k = 0; k <= order; ++k) {
-            const double scale = std::pow(norm, int(k));
-            result.contraction[k] *= scale;
-            result.volume[k] = path[k][1] * scale;
-        }
+    } else diagnostics.recordings = ensure_tape(point, center.site_fractions, signature, {}, 0.0, true);
+    tape->site_values = center.site_fractions;
+    auto& path = prepared->path;
+    const auto adjoint = [&](std::size_t k) {
+        const auto* factor = prepared->factorization.get();
+        tape->implicit_taylor(path, k, factor, &diagnostics.site_solves, &diagnostics.forward_sweeps, &diagnostics.association_residual);
+        ++diagnostics.directional_paths;
+        return coefficient_adjoint(*tape, k, factor, diagnostics, counters_.reverse);
     };
-    if (!signed_insertion) {
-        if (!reuse) {
-            prepared->path.assign(order + 1, std::vector<double>(width));
-            prepared->path[0] = point;
-            prepared->sites.assign(order + 1, std::vector<double>(central.site_fractions.size()));
-            prepared->sites[0] = central.site_fractions;
-            if (order) {
-                prepared->path[1] = motion;
-                result.diagnostics.pressure_factorizations = 1;
-                auto response = prepared->sites;
-                std::fill(response[0].begin(), response[0].end(), 0.0);
-                std::vector<double> u(width); u[1] = volume;
-                for (std::size_t k = central.site_fractions.empty() ? 1 : 0; k <= order; ++k)
-                    reference_degree(k, [&](auto degree) {
-                        close_reference_degree<degree>(parameters_, active_, composition, infinite_dilution, *prepared, response, u,
-                            k == 1 ? direction.pressure / norm : 0.0, pressure, pv, result.diagnostics);
-                    });
-            }
-            prepared->diagnostics = result.diagnostics;
+    const auto pressure_series = [&](std::size_t order, const std::vector<double>& gradient) {
+        const auto phi_v = [&](std::size_t k) { return gradient[(order + 1) + (order - k)]; };
+        std::vector<double> inverse(order + 1), pressure_values(order + 1);
+        inverse[0] = rho;
+        for (std::size_t k = 0; k <= order; ++k) {
+            for (std::size_t j = 1; j <= k; ++j) inverse[k] -= path[j][1] * inverse[k - j] / volume;
+            pressure_values[k] = r * temperature * (inverse[k] - phi_v(k));
+            if (k) pressure_values[k] += r * path[1][0] * (inverse[k - 1] - phi_v(k - 1));
         }
-        result.contraction = reference_degree(order, [&](auto degree) {
-            return reference_contraction<degree>(parameters_, active_, composition, infinite_dilution,
-                *prepared, insertion_direction, delta, result.diagnostics);
-        });
-        publish(prepared->path);
-    } else {
-        [[maybe_unused]] const core::ScopedX87Precision precision;
-        auto& tape = infinite_dilution ? *reference_tape : *tape_;
-        tape.site_values = central.site_fractions;
-        const std::size_t insertion_degree = order + 1, degree = 2 * order + 1;
-        std::vector<std::vector<double>> path(degree + 1, std::vector<double>(width, 0.0));
-        path[0] = point; path[1] = motion;
-        // EqID: reference_single_insertion_taylor. Only one insertion reaches degree 2r+1.
-        std::vector<WiderScalar> paired_wide, paired_scale;
-        std::vector<double> paired_site;
-        // Recurrence count for the consumed pressure (degree 3), value (1), and thermal (3) extractions.
-        const std::size_t operation_count = 32 + 2 * tape.function.size_op() * 4 * (4 * 4 + 2 * 2 + 4 * 4);
-        bool capture_error = false;
-        const auto gradient_series = [&](const std::vector<double>& u, std::size_t last) {
-            std::vector<double> gradient(last + 1, 0.0);
-            if (capture_error) {
-                paired_wide.assign(last + 1, 0.0L); paired_scale.assign(last + 1, 0.0L); paired_site.assign(last + 1, 0.0);
-            }
-            std::vector<std::vector<double>> outputs;
-            std::vector<double> sites, known;
-            for (double sign : {1.0, -1.0}) {
-                auto inserted = path;
-                for (std::size_t i = 0; i < width; ++i) inserted[insertion_degree][i] += sign * u[i];
-                tape.implicit_taylor(inserted, insertion_degree + last, factorization.get(),
-                    &result.diagnostics.site_solves, &result.diagnostics.forward_sweeps,
-                    &result.diagnostics.association_residual, &outputs, capture_error ? &sites : nullptr, capture_error ? &known : nullptr, nullptr,
-                    sign < 0 ? insertion_degree : 0);
-                if (capture_error) {
-                    std::vector<WiderScalar> wide;
-                    if (degree == 1) { const auto v = reference_coefficients<1>(parameters_, active_, inserted, sites); wide.assign(v.c.begin(), v.c.end()); }
-                    else { const auto v = reference_coefficients<3>(parameters_, active_, inserted, sites); wide.assign(v.c.begin(), v.c.end()); }
-                    const auto association = central.site_fractions.empty() ? std::vector<double>(inserted.size(), 0.0)
-                        : coefficient_errors(parameters_, tape, inserted, central.site_fractions, sites, known, *factorization);
-                    for (std::size_t k = 0; k <= last; ++k) {
-                        paired_wide[k] += 0.5L * sign * wide[insertion_degree + k];
-                        paired_scale[k] += 0.5L * wide_math::abs(wide[insertion_degree + k]);
-                        paired_site[k] += 0.5 * association[insertion_degree + k];
-                    }
-                }
-                for (std::size_t k = 0; k <= last; ++k)
-                    gradient[k] += 0.5 * sign * outputs[insertion_degree + k][0];
-                ++result.diagnostics.directional_paths;
-                if (order == 0 && !capture_error && std::all_of(motion.begin(), motion.end(), [](double x) { return x == 0.0; })) {
-                    gradient[0] += 0.5 * outputs[1][0];
-                    break;
-                }
-            }
-            return gradient;
-        };
-        const auto inverse_log = [&]() { return inverse_log_series<double>(path, order); };
-        const auto pressure_coefficient = [&](const auto& inverse, const auto& phi_v, std::size_t k) {
-            using Scalar = std::decay_t<decltype(inverse[0])>;
-            const Scalar t = temperature, v = volume, t1 = motion[0], r = gas;
-            if (!k) return r * t * (inverse[0] - phi_v[0] / v);
-            return r * (t * (inverse[k] - phi_v[k] / v) + t1 * (inverse[k - 1] - phi_v[k - 1] / v));
-        };
-        std::vector<double> u(width, 0.0); u[1] = volume;
-        if (reuse) path = prepared->path;
-        else {
-            result.diagnostics.pressure_factorizations = 1;
-            for (std::size_t k = 1; k <= order; ++k) {
-                // P(V) has zero first coefficient until the imposed pressure moves V.
-                if (k == 1 && std::all_of(motion.begin(), motion.end(), [](double x) { return x == 0.0; })) {
-                    path[k][1] = (direction.pressure / norm) / pv;
-                    ++result.diagnostics.pressure_solves;
-                    continue;
-                }
-                const auto g = gradient_series(u, k);
-                const auto inverse = inverse_log().first;
-                const double known = pressure_coefficient(inverse, g, k);
-                path[k][1] = ((k == 1 ? direction.pressure / norm : 0.0) - known) / pv;
-                ++result.diagnostics.pressure_solves;
-            }
-            capture_error = error != nullptr;
-            const auto g = order || error ? gradient_series(u, order) : std::vector<double>{};
-            const auto inverse = order || error ? inverse_log().first : std::vector<double>{};
-            if (error) {
-                const auto wide_series = inverse_log_series<WiderScalar>(path, order);
-                error->temperature_coefficient = motion[0];
-                for (std::size_t k = 0; k <= order; ++k) {
-                    const WiderScalar r = gas, t = temperature, v = volume, t1 = motion[0];
-                    const auto& wi = wide_series.first;
-                    const WiderScalar pressure_wide = pressure_coefficient(wi, paired_wide, k);
-                    const WiderScalar scale = wide_math::abs(r * t) * (wide_math::abs(wi[k]) + paired_scale[k] / v)
-                        + (k ? wide_math::abs(r * t1) * (wide_math::abs(wi[k-1]) + paired_scale[k-1] / v) : 0.0L);
-                    error->pressure[k] = pressure_coefficient(inverse, g, k);
-                    error->pressure_floor[k] = precision_estimate(error->pressure[k], pressure_wide, scale, operation_count)
-                        + wide_math::abs(gas * temperature / volume) * paired_site[k]
-                        + (k ? wide_math::abs(gas * motion[0] / volume) * paired_site[k-1] : 0.0);
-                }
-            }
-            for (std::size_t k = 1; k <= order; ++k) {
-                const double residual = pressure_coefficient(inverse, g, k) - (k == 1 ? direction.pressure / norm : 0.0);
-                result.diagnostics.pressure_residual = std::max(result.diagnostics.pressure_residual,
-                    wide_math::abs(residual) / std::max(pressure, wide_math::abs(pv * path[k][1])));
-            }
-            prepared->path = path;
-            prepared->diagnostics = result.diagnostics;
-            if (error) prepared->error = *error;
-        }
-        capture_error = error != nullptr;
-        const auto logarithm = inverse_log().second;
-        result.contraction = gradient_series(insertion_direction, order);
-        for (std::size_t k = 0; k <= order; ++k) result.contraction[k] -= delta * logarithm[k];
-        publish(path);
-        if (error) {
-            const auto wide_series = inverse_log_series<WiderScalar>(path, order);
-            const WiderScalar wide_delta = std::accumulate(stoichiometry.begin(), stoichiometry.end(), WiderScalar(0));
-            for (std::size_t k = 0; k <= order; ++k) {
-                const WiderScalar scale = wide_math::pow(static_cast<WiderScalar>(norm), int(k));
-                error->fixed[k] = precision_estimate(result.contraction[k],
-                    (paired_wide[k] - wide_delta * wide_series.second[k]) * scale,
-                    (paired_scale[k] + wide_math::abs(wide_delta * wide_series.second[k])) * scale, operation_count)
-                    + paired_site[k] * std::pow(norm, int(k));
-            }
+        return pressure_values;
+    };
+    const double pressure_motion = direction.pressure / prepared->norm;
+    if (!reuse) {
+        prepared->error.pressure[0] = pressure;
+        prepared->error.pressure_floor[0] = std::numeric_limits<double>::epsilon() * (std::abs(pressure) + r * temperature * rho);
+    }
+    if (!reuse && order) {
+        diagnostics.pressure_factorizations = 1;
+        for (std::size_t k = 1; k <= order; ++k) {
+            double known = 0.0;
+            if (k == 1 && direction.parameter.empty())
+                known = pressure_temperature(temperature, rho, center.gradient[1], center.hessian[1]) * path[1][0];
+            else if (k != 1 || std::any_of(path[1].begin(), path[1].end(), [](double v) { return v != 0.0; }))
+                known = pressure_series(k, adjoint(k))[k];
+            path[k][1] = ((k == 1 ? pressure_motion : 0.0) - known) / pv;
+            ++diagnostics.pressure_solves;
         }
     }
-    if (!reuse && prepared->diagnostics.site_conditioning)
-        prepared->diagnostics.site_conditioning = std::make_shared<core::NumericalRank>(*prepared->diagnostics.site_conditioning);
-    if (result.diagnostics.association_residual > policy::ASSOCIATION_ACTION_RESIDUAL.value)
+    const auto gradient = adjoint(order);
+    if (!reuse && order) {
+        const auto closed = pressure_series(order, gradient);
+        for (std::size_t k = 1; k <= order; ++k) {
+            const double residual = std::abs(closed[k] - (k == 1 ? pressure_motion : 0.0));
+            diagnostics.pressure_residual = std::max(diagnostics.pressure_residual,
+                residual / std::max(std::abs(pressure), std::abs(pv * path[k][1])));
+        }
+        prepared->error.temperature_coefficient = order ? path[1][0] : 0.0;
+        for (std::size_t k = 0; k < std::min(closed.size(), prepared->error.pressure.size()); ++k) {
+            prepared->error.pressure[k] = closed[k];
+            prepared->error.pressure_floor[k] = std::numeric_limits<double>::epsilon()
+                * (std::abs(closed[k]) + r * temperature * rho);
+        }
+    }
+    if (!reuse) prepared->diagnostics = diagnostics;
+    const double amount = std::accumulate(stoichiometry.begin(), stoichiometry.end(), 0.0);
+    result.contraction.resize(order + 1);
+    for (std::size_t k = 0; k <= order; ++k)
+        for (std::size_t i = 0; i < nc; ++i)
+            if (stoichiometry[i] != 0.0)
+                result.contraction[k] += stoichiometry[i] * gradient[(2 + i) * (order + 1) + order - k];
+    result.volume.resize(order + 1);
+    if (error) *error = prepared->error;
+    Taylor<4> v;
+    for (std::size_t k = 0; k <= order; ++k) v.c[k] = path[k][1];
+    const auto log_v = scalar_log(v);
+    for (std::size_t k = 0; k <= order; ++k) {
+        const double gauge = amount * log_v.c[k], scale = std::pow(prepared->norm, static_cast<int>(k));
+        if (error) error->fixed[k] = std::numeric_limits<double>::epsilon()
+            * (std::abs(result.contraction[k]) + std::abs(gauge)) * scale;
+        result.contraction[k] = (result.contraction[k] - gauge) * scale;
+        result.volume[k] = path[k][1] * scale;
+    }
+    if (diagnostics.association_residual > policy::ASSOCIATION_ACTION_RESIDUAL.value)
         result.status = PropertyActionStatus::AssociationResidual;
     else if (!all_finite(result.contraction) || !all_finite(result.volume)) result.status = PropertyActionStatus::Nonfinite;
-    counters_.directional_paths += result.diagnostics.directional_paths;
-    counters_.forward += result.diagnostics.forward_sweeps;
+    if (!reuse && batch && result.status == PropertyActionStatus::Available && !diagnostics.first_numerical_failure)
+        batch->paths.emplace(std::move(path_key), prepared);
+    counters_.directional_paths += diagnostics.directional_paths;
+    counters_.forward += diagnostics.forward_sweeps;
     counters_.maximum_energy_order = std::max(counters_.maximum_energy_order, order + 1);
-    observations.merge(result.diagnostics.site_conditioning);
-    // A conditioning warning belongs to the phase and observation that produced it.
-    if (result.status == PropertyActionStatus::Available && !result.diagnostics.first_numerical_failure
-        && !(result.diagnostics.site_conditioning && result.diagnostics.site_conditioning->first_conditioning_warning)) {
-        if (batch && !reuse) batch->paths.emplace(std::move(path_key), prepared);
-        // Bound retained derivative layouts when a free pressure moves between reference states.
-        if (reference_series_.size() >= 256) reference_series_.clear();
-        auto& stored = reference_series_[std::move(series_key)];
-        stored.first = result;
-        if (result.diagnostics.site_conditioning)
-            stored.first.diagnostics.site_conditioning = std::make_shared<core::NumericalRank>(*result.diagnostics.site_conditioning);
-        if (error) stored.second = *error;
-    }
     return result;
 }
 
@@ -2504,19 +1973,16 @@ PropertyActionBatch HelmholtzModel::directional_actions(
         std::vector<double> sites;
         if (!evaluation_) evaluation_ = std::make_unique<detail::HelmholtzEvaluation>();
         auto& scratch = *evaluation_;
-        auto& geometry = scratch.geometry;
-        geometry = detail::admitted_segment_geometry(temperature, parameters_, std::move(geometry));
-        (void)packing_fraction_from_geometry(molar_density, mole_fractions, parameters_, geometry.diameter);  // ideal-only actions too
-        if (need_residual) {
-            try {
-                sites = prepare_association(parameters_, solver_options_, association_plan_, temperature,
-                    molar_density, mole_fractions, geometry, scratch.association, nullptr, first, association);
-            } catch (const core::ConvergenceFailure& error) {
-                retain_density_failure(first, error, "density action association");
-                association_refusal = error.record;
-                need_residual = false;
-                association_status = PropertyActionStatus::CentralPropertyUnavailable;
-            }
+        try {
+            auto prepared = prepare(*this, temperature, molar_density, mole_fractions, scratch, need_residual);
+            sites = std::move(prepared.sites);
+            first = std::move(prepared.first_failure);
+            association = std::move(prepared.association);
+        } catch (const core::ConvergenceFailure& error) {
+            retain_density_failure(first, error, "density action association");
+            association_refusal = error.record;
+            need_residual = false;
+            association_status = PropertyActionStatus::CentralPropertyUnavailable;
         }
         const auto signature = predicate_signature(temperature, mole_fractions, ideal_available);
         core::retain_first(central.first_numerical_failure, first);
@@ -2916,101 +2382,53 @@ PropertyActionBatch HelmholtzModel::pressure_action(
 }
 
 NeutralPropertyDerivatives HelmholtzModel::neutral_property(
-    double temperature,
-    double molar_density,
-    NeutralProperty property,
-    DerivativeOrder order
+    double temperature, double molar_density, NeutralProperty property, DerivativeOrder order
 ) const {
     core::Scope scope("neutral_property");
-    std::lock_guard<std::mutex> lock(mutex_);
-    require(order == DerivativeOrder::Value || order == DerivativeOrder::Gradient
-        || order == DerivativeOrder::Hessian, "neutral property derivative order");
-    require(
-        property == NeutralProperty::ResidualHelmholtz || property == NeutralProperty::Pressure,
-        "neutral property"
-    );
+    std::lock_guard lock(mutex_);
+    const bool pressure = property == NeutralProperty::Pressure;
+    require(pressure || property == NeutralProperty::ResidualHelmholtz, "neutral property");
+    require(order == DerivativeOrder::Value || order == DerivativeOrder::Gradient || order == DerivativeOrder::Hessian,
+        "neutral property derivative order");
     require(parameters_.component_count() == 1, "neutral property components");
-    require(parameters_.site_count() == 0, "neutral property association sites");
+    require(!parameters_.site_count(), "neutral property association sites");
     require(active_.empty(), "neutral property active parameters");
     require(parameters_.charge_number.front() == 0, "neutral property charge");
     require(!parameters_.electrolyte_form.declared(), "neutral property electrolyte");
     require(!parameters_.permittivity_form.declared(), "neutral property permittivity");
-    require(std::isfinite(temperature) && temperature > 0.0, "temperature");
     require_molar_density(molar_density);
-
     const double volume = 1.0 / molar_density;
-    const std::vector<double> amounts = {1.0};
-    const auto energy_order = property == NeutralProperty::ResidualHelmholtz
-        ? order
-        : (order == DerivativeOrder::Value ? DerivativeOrder::Gradient : DerivativeOrder::Hessian);
-    const auto energy = evaluate_locked(
-        temperature, volume, amounts, energy_order
-    );
-    const double v1 = -1.0 / (molar_density * molar_density);
-    const double v2 = 2.0 / (molar_density * molar_density * molar_density);
-
+    const auto energy_order = pressure ? (order == DerivativeOrder::Value ? DerivativeOrder::Gradient : DerivativeOrder::StateHessian) : order;
+    const auto energy = evaluate_locked(temperature, volume, {1.0}, energy_order);
     NeutralPropertyDerivatives result;
-    if (property == NeutralProperty::ResidualHelmholtz) {
-        result.value = energy.value;
-        if (order == DerivativeOrder::Value) return result;
-        const auto& phi_gradient = energy.gradient;
-        const double phi_t = phi_gradient[0];
-        const double phi_v = phi_gradient[1];
-        result.gradient = {phi_t, phi_v * v1};
-        if (order == DerivativeOrder::Gradient) return result;
-        const auto& phi_hessian = energy.hessian;
-        const double phi_tt = phi_hessian[0];
-        const double phi_tv = phi_hessian[1];
-        const double phi_vv = phi_hessian[4];
-        result.hessian = {
-            phi_tt, phi_tv * v1,
-            phi_tv * v1, phi_vv * v1 * v1 + phi_v * v2,
-        };
+    result.value = pressure ? pressure_value(temperature, molar_density, energy.gradient[1]) : energy.value;
+    if (order == DerivativeOrder::Value) return result;
+    const double v_rho = -volume * volume, v_rhorho = 2.0 * volume * volume * volume;
+    const double phi_v = energy.gradient[1];
+    const auto& h = energy.hessian;
+    if (pressure) result.gradient = {pressure_temperature(temperature, molar_density, phi_v, h[1]),
+        pressure_density_slope(temperature, molar_density, h[4])};
+    else result.gradient = {energy.gradient[0], phi_v * v_rho};
+    if (order == DerivativeOrder::Gradient) return result;
+    if (!pressure) {
+        result.hessian = {h[0], h[1] * v_rho, h[1] * v_rho, h[4] * v_rho * v_rho + phi_v * v_rhorho};
         return result;
     }
 
-    const auto& phi_gradient = energy.gradient;
-    const auto& phi_hessian = energy.hessian;
-    const double phi_v = phi_gradient[1];
-
-    result.value = pressure_value(temperature, molar_density, phi_v);
-    if (order == DerivativeOrder::Value) return result;
-    const double phi_tv = phi_hessian[1];
-    const double phi_vv = phi_hessian[4];
-    result.gradient = {pressure_temperature(temperature, molar_density, phi_v, phi_tv),
-        pressure_density_slope(temperature, molar_density, phi_vv)};
-    if (order == DerivativeOrder::Gradient) return result;
-
-    std::vector<double> point = {temperature, volume, 1.0};
-    std::vector<double> weight(tape_->function.Range());
-    weight.front() = 1.0;
-    auto third = [&](std::size_t direction) {
-        core::CalculationWork::energy_evaluation();
-        core::Scope scope("pressure_third_derivative"), evaluation("evaluate");
-        scope.probe("direction", static_cast<double>(direction));
-        tape_->forward_zero(point, &counters_.forward);
-        std::vector<double> first(3, 0.0);
-        first[direction] = 1.0;
-        tape_->function.Forward(1, first);
-        ++counters_.forward;
-        tape_->function.Forward(2, std::vector<double>(3, 0.0));
-        ++counters_.forward;
-        const auto reverse = tape_->function.Reverse(3, weight);
-        ++counters_.reverse;
-        return reverse;
+    std::vector<std::vector<double>> path{{temperature, volume, 1.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+    PropertyActionDiagnostics work;
+    const auto third = [&] {
+        tape_->implicit_taylor(path, 2, nullptr, nullptr, &counters_.forward);
+        return coefficient_adjoint(*tape_, 2, nullptr, work, counters_.reverse);
     };
-    const auto third_t = third(0);
-    const auto third_v = third(1);
-    const double phi_ttv = 2.0 * third_t[5];
-    const double phi_tvv = 2.0 * third_v[2];
-    const double phi_vvv = 2.0 * third_v[5];
-    const double p_tt = -2.0 * GAS_CONSTANT_J_PER_MOL_K * phi_tv
-        - GAS_CONSTANT_J_PER_MOL_K * temperature * phi_ttv;
-    const double p_t_rho = GAS_CONSTANT_J_PER_MOL_K * (1.0 - phi_vv * v1)
-        - GAS_CONSTANT_J_PER_MOL_K * temperature * phi_tvv * v1;
-    const double p_rho_rho = -GAS_CONSTANT_J_PER_MOL_K * temperature
-        * (phi_vvv * v1 * v1 + phi_vv * v2);
-    result.hessian = {p_tt, p_t_rho, p_t_rho, p_rho_rho};
+    const auto t = third();
+    path[1] = {0.0, 1.0, 0.0};
+    const auto v = third();
+    const double r = GAS_CONSTANT_J_PER_MOL_K;
+    const double p_tt = -2 * r * (h[1] + temperature * t[3]);
+    const double p_trho = r * (1 - h[4] * v_rho) - 2 * r * temperature * v[0] * v_rho;
+    const double p_rhorho = -r * temperature * (2 * v[3] * v_rho * v_rho + h[4] * v_rhorho);
+    result.hessian = {p_tt, p_trho, p_trho, p_rhorho};
     return result;
 }
 
@@ -3101,27 +2519,26 @@ bool HelmholtzModel::pure_volume_series(bool fixed_parameters) const {
 }
 
 HelmholtzDerivatives HelmholtzModel::state_derivatives(double temperature, double volume,
-    const std::vector<double>& mole_fractions, bool diagnostics, bool fixed_parameters,
+    const std::vector<double>& mole_fractions, bool fixed_parameters,
     detail::StateContributions* contributions) const {
     using Tape = detail::HelmholtzTape;
     if (pure_volume_series(fixed_parameters) && mole_fractions[0] == 1.0) {
+        // Use the density solver's volume chart at folds and in the dilute limit.
         validate_point(temperature, volume, mole_fractions);
         require_law_domain(temperature, parameters_);
         auto result = pure_state_derivatives(temperature, volume);
         if (contributions) {
             core::CalculationWork::energy_evaluation();
-            core::Scope scope("state_residual_recompute"), evaluation("evaluate");
-            const auto sigma = segment_sigma(temperature, parameters_);
+            const auto geometry = detail::admitted_segment_geometry(temperature, parameters_);
             const auto terms = residual_helmholtz(temperature, 1.0 / volume, mole_fractions,
-                parameters_, sigma, segment_diameter(temperature, parameters_, sigma), {}, {});
+                parameters_, geometry.sigma, geometry.diameter, {}, {});
             contributions->values = {terms.hard_chain, terms.dispersion, terms.association,
                 0.0, 0.0, terms.dipolar, terms.cation_mixing, 0.0};
         }
         return result;
     }
     std::lock_guard lock(mutex_);
-    const auto order = diagnostics ? (fixed_parameters ? DerivativeOrder::FixedParameterHessian : DerivativeOrder::Hessian)
-        : (fixed_parameters ? DerivativeOrder::FixedParameterStateHessian : DerivativeOrder::StateHessian);
+    const auto order = fixed_parameters ? DerivativeOrder::FixedParameterStateHessian : DerivativeOrder::StateHessian;
     auto result = evaluate_locked(temperature, volume, mole_fractions, order);
     if (!contributions) return result;
     contributions->values = tape_->contribution_values();
@@ -3150,7 +2567,7 @@ HelmholtzDerivatives HelmholtzModel::state_derivatives(double temperature, doubl
 
 std::optional<double> HelmholtzModel::state_pressure(double temperature, double rho, const std::vector<double>& x) const try {
     const double volume = 1.0 / rho;
-    return pressure_value(temperature, 1.0 / volume, state_derivatives(temperature, volume, x, false, false).gradient[1]);
+    return pressure_value(temperature, 1.0 / volume, state_derivatives(temperature, volume, x, false).gradient[1]);
 } catch (const std::runtime_error&) {
     return std::nullopt;
 } catch (const std::invalid_argument&) {
@@ -3171,8 +2588,7 @@ State HelmholtzModel::state(
     require_molar_density(molar_density);
     const double volume = 1.0 / molar_density;
     detail::StateContributions contributions;
-    const auto derivatives = state_derivatives(temperature, volume, mole_fractions,
-        scope.diagnostics_on(), fixed_parameters, &contributions);
+    const auto derivatives = state_derivatives(temperature, volume, mole_fractions, fixed_parameters, &contributions);
     const auto& sites = derivatives.site_fractions;
     // EqID: residual_chemical_potential
     const double phi_v = derivatives.gradient[1];
@@ -3186,6 +2602,7 @@ State HelmholtzModel::state(
     const double dpressure_dv = pressure_volume(temperature, molar_density, phi_vv);
     const double dpressure_drho = pressure_density_slope(temperature, molar_density, phi_vv);
     core::retain_first(result.first_numerical_failure, derivatives.first_numerical_failure);
+    result.rank_records = derivatives.rank_records;
     result.solver_options = solver_options_;
     auto& screening = msa_screening(parameters_.electrolyte_form) ? result.msa : result.debye_huckel;
     const auto [chain, dispersion, association, electrostatic, born, polar, mixing, permittivity] = contributions.values;
@@ -3276,29 +2693,24 @@ State HelmholtzModel::state(
         result.residual_isobaric_heat_capacity = finite("residual_isobaric_heat_capacity",
             residual_cp(temperature, result.residual_isochoric_heat_capacity, dpressure_dt, 1.0 / dpressure_dv));
     else result.unavailable_properties.emplace_back("residual_isobaric_heat_capacity", PropertyActionStatus::PressureSingular);
-    if (thermochemistry_.has_value()) {
-        const auto ideal = evaluate_ideal_properties(
-            *thermochemistry_, temperature, molar_density, mole_fractions
-        );
+    if (thermochemistry_) {
+        const auto ideal = evaluate_ideal_properties(*thermochemistry_, temperature, molar_density, mole_fractions);
         result.thermochemistry_status = ideal.status;
-        if (ideal.value.has_value()) {
-            result.ideal_enthalpy = ideal.value->enthalpy;
-            result.ideal_internal_energy = ideal.value->internal_energy;
-            result.ideal_entropy = ideal.value->entropy;
-            result.ideal_isobaric_heat_capacity = ideal.value->isobaric_heat_capacity;
-            result.ideal_isochoric_heat_capacity = ideal.value->isochoric_heat_capacity;
-            result.total_enthalpy = ideal.value->enthalpy + result.residual_enthalpy;
-            result.total_internal_energy = ideal.value->internal_energy
-                + result.residual_internal_energy;
-            result.total_entropy = ideal.value->entropy + result.residual_entropy;
-            // EqID: total_heat_capacity_cv
-            result.total_isochoric_heat_capacity = ideal.value->isochoric_heat_capacity
-                + result.residual_isochoric_heat_capacity;
-            if (result.residual_isobaric_heat_capacity.has_value()) {
-                // EqID: total_heat_capacity_cp
-                result.total_isobaric_heat_capacity = ideal.value->isobaric_heat_capacity
-                    + *result.residual_isobaric_heat_capacity;
-            }
+        if (ideal.value) {
+            const auto& v = *ideal.value;
+            result.ideal_enthalpy = finite("ideal_enthalpy", v.enthalpy);
+            result.ideal_internal_energy = finite("ideal_internal_energy", v.internal_energy);
+            result.ideal_entropy = finite("ideal_entropy", v.entropy);
+            result.ideal_isochoric_heat_capacity = finite("ideal_isochoric_heat_capacity", v.isochoric_heat_capacity);
+            result.ideal_isobaric_heat_capacity = finite("ideal_isobaric_heat_capacity", v.isobaric_heat_capacity);
+            result.total_enthalpy = finite("total_enthalpy", v.enthalpy + result.residual_enthalpy);
+            result.total_internal_energy = finite("total_internal_energy", v.internal_energy + result.residual_internal_energy);
+            result.total_entropy = finite("total_entropy", v.entropy + result.residual_entropy);
+            result.total_isochoric_heat_capacity = finite("total_isochoric_heat_capacity",
+                v.isochoric_heat_capacity + result.residual_isochoric_heat_capacity);
+            if (result.residual_isobaric_heat_capacity)
+                result.total_isobaric_heat_capacity = finite("total_isobaric_heat_capacity",
+                    v.isobaric_heat_capacity + *result.residual_isobaric_heat_capacity);
         }
     }
     result.molar_density = molar_density;
@@ -3330,17 +2742,6 @@ State HelmholtzModel::state(
     for (std::size_t i = 0; i < sites.size(); ++i) mandatory(key("site_fractions", i), sites[i]);
     for (std::size_t i = 0; i < mole_fractions.size(); ++i) if (result.component_property_status[i] == PropertyActionStatus::Available)
         mandatory(key("residual_chemical_potential_over_rt", i), *result.residual_chemical_potential_over_rt[i]);
-    for (const auto& [field, value] : std::initializer_list<std::pair<const char*, std::optional<double>*>>{
-        {"ideal_enthalpy", &result.ideal_enthalpy},
-        {"ideal_internal_energy", &result.ideal_internal_energy},
-        {"ideal_entropy", &result.ideal_entropy},
-        {"ideal_isobaric_heat_capacity", &result.ideal_isobaric_heat_capacity},
-        {"ideal_isochoric_heat_capacity", &result.ideal_isochoric_heat_capacity},
-        {"total_enthalpy", &result.total_enthalpy},
-        {"total_internal_energy", &result.total_internal_energy},
-        {"total_entropy", &result.total_entropy},
-        {"total_isobaric_heat_capacity", &result.total_isobaric_heat_capacity},
-        {"total_isochoric_heat_capacity", &result.total_isochoric_heat_capacity}}) if (*value) *value = finite(field, **value);
     if (result.log_fugacity_coefficient) for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
         auto& value = (*result.log_fugacity_coefficient)[i];
         if (value) value = finite(key("log_fugacity_coefficient", i), *value);

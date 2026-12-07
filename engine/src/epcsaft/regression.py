@@ -25,6 +25,7 @@ from ._core import (
 )
 from .eos import Mixture, Pure, ThermochemistryRecord, _branch
 from .equilibrium import StabilityOptions, Amounts, Discover, Free, Phase, Pinned, Problem
+from .equilibrium.problem import _set_fields
 from .parameters import ParameterError, Parameters
 
 _FAMILIES = {
@@ -276,16 +277,21 @@ def coordinate(parameters: Parameters, targets: Sequence[tuple[str, object, floa
     For a source dielectric-volume coordinate in L/mol, coefficient 1e-3
     converts to native m³/mol (ALG-PARAMETERS and ALG-FIT).
     """
-    result = Coordinate()
-    rows = []
-    for family, name, coefficient in targets:
-        target = CoordinateTarget()
-        target.indices, target.family, target.coefficient = _slot(parameters, family, name), _FAMILIES[family], coefficient
-        rows.append(target)
-    result.targets = rows
-    result.origin, result.scale = origin, scale
-    result.lower, result.upper = (-math.inf, math.inf) if bounds is None else bounds
-    return result
+    rows = [
+        _set_fields(CoordinateTarget(), indices=_slot(parameters, family, name), family=_FAMILIES[family], coefficient=coefficient)
+        for family, name, coefficient in targets
+    ]
+    return _coordinate(origin, scale, bounds, targets=rows)
+
+
+def _coordinate(origin, scale, bounds, **fields):
+    lower, upper = (-math.inf, math.inf) if bounds is None else bounds
+    return _set_fields(Coordinate(), origin=origin, scale=scale, lower=lower, upper=upper, **fields)
+
+
+def _reaction_coordinate(origin, scale, bounds, coefficient, **fields):
+    target = _set_fields(_core.ReactionCoordinate(), coefficient=coefficient, **fields)
+    return _coordinate(origin, scale, bounds, reaction=target)
 
 
 def reaction_coordinate(name: str, coefficient: str, *, origin: float, scale: float,
@@ -330,12 +336,7 @@ def reaction_coordinate(name: str, coefficient: str, *, origin: float, scale: fl
     """
     if coefficient not in ("a", "b", "c", "d"):
         raise ParameterError(f"unknown reaction coefficient {coefficient}; expected a, b, c or d")
-    target = _core.ReactionCoordinate()
-    target.name, target.coefficient = name, getattr(_core.ReactionCoefficient, coefficient.upper())
-    result = Coordinate()
-    result.reaction, result.origin, result.scale = target, origin, scale
-    result.lower, result.upper = (-math.inf, math.inf) if bounds is None else bounds
-    return result
+    return _reaction_coordinate(origin, scale, bounds, getattr(_core.ReactionCoefficient, coefficient.upper()), name=name)
 
 
 def reaction_log_shift(targets: Mapping[str, float], *, origin: float, scale: float,
@@ -347,13 +348,7 @@ def reaction_log_shift(targets: Mapping[str, float], *, origin: float, scale: fl
     ln K. The chart is q = origin + scale*v with optional inclusive bounds on q.
     The declared reaction laws define the q = 0 starting point.
     """
-    target = _core.ReactionCoordinate()
-    target.coefficient = _core.ReactionCoefficient.LogShift
-    target.log_shifts = dict(targets)
-    result = Coordinate()
-    result.reaction, result.origin, result.scale = target, origin, scale
-    result.lower, result.upper = (-math.inf, math.inf) if bounds is None else bounds
-    return result
+    return _reaction_coordinate(origin, scale, bounds, _core.ReactionCoefficient.LogShift, log_shifts=dict(targets))
 
 
 def reaction_enthalpy_shift(name: str, *, pivot_temperature: float, origin: float, scale: float,
@@ -391,11 +386,25 @@ def reaction_enthalpy_shift(name: str, *, pivot_temperature: float, origin: floa
     >>> shift.reaction.pivot_temperature
     300.0
     """
-    result = reaction_coordinate(name, "a", origin=origin, scale=scale, bounds=bounds)
-    assert result.reaction is not None
-    result.reaction.coefficient = _core.ReactionCoefficient.EnthalpyShift
-    result.reaction.pivot_temperature = pivot_temperature
-    return result
+    return _reaction_coordinate(
+        origin, scale, bounds, _core.ReactionCoefficient.EnthalpyShift, name=name, pivot_temperature=pivot_temperature
+    )
+
+
+def _composition(parameters, mapping, what="species"):
+    ids = parameters.component_ids
+    for name in mapping:
+        _index(ids, name, what)
+    return [mapping.get(name, 0.0) for name in ids]
+
+
+def _species(parameters, names):
+    return [_index(parameters.component_ids, name, "species") for name in names or ()]
+
+
+def _declared(problem, message):
+    if isinstance(problem.phases, Discover):
+        raise ParameterError(message)
 
 
 def _finish(result: Observation, observed: float, form: str, scale: float | None, mass_basis: bool) -> Observation:
@@ -504,12 +513,9 @@ def isobaric_heat_capacity(parameters: Parameters, T: float, P: float, x: Mappin
 
 def _pressure_closed(parameters: Parameters, kind: ObservationKind, T: float, P: float, x: Mapping[str, float],
                      phase: str, observed: float, form: str, scale: float | None, mass_basis: bool) -> Observation:
-    for name in x:
-        _index(parameters.component_ids, name, "species")
-    result = Observation()
-    result.kind, result.temperature, result.pressure = kind, T, P
-    result.composition = [x.get(name, 0.0) for name in parameters.component_ids]
-    result.branch = _branch(phase)
+    result = _set_fields(
+        Observation(), kind=kind, temperature=T, pressure=P, composition=_composition(parameters, x), branch=_branch(phase)
+    )
     return _finish(result, observed, form, scale, mass_basis)
 
 
@@ -588,26 +594,27 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
     """
     if kind not in _KINDS:
         raise ParameterError(f"unknown observation kind {kind}; expected one of {', '.join(_KINDS)}")
-    if isinstance(problem.phases, Discover):
-        raise ParameterError("a regression observation needs declared phases")
-    result = Observation()
-    result.kind, result.negative_log10 = _KINDS[kind], negative_log10 is True
+    _declared(problem, "a regression observation needs declared phases")
+    result = _set_fields(Observation(), kind=_KINDS[kind], negative_log10=negative_log10 is True)
     if analytical_solute_molality is not None:
         result.analytical_solute_molality = analytical_solute_molality
     if phase is None and kind not in ("pressure", "temperature", "equilibrium_isobaric_heat_capacity"):
         raise ParameterError(f"{kind} needs its phase")
-    if mass_basis is None and kind == "phase_density":  # only a density has a basis
+    if mass_basis is None and kind == "phase_density":
         raise ParameterError("phase_density needs mass_basis: True for kg/m^3, False for mol/m^3")
     result.problem = problem._native(parameters)
-    result.phase = 0 if phase is None else _index([item.name for item in problem.phases], phase, "phase")
-    result.species = [_index(parameters.component_ids, name, "species") for name in species or ()]
-    if site is not None:
-        result.site = _index(parameters.site_ids, site, "association site")
-    if solvent is not None:
-        result.solvent = _index(parameters.component_ids, solvent, "reference solvent")
+    phases = [item.name for item in problem.phases]
+    result.phase = 0 if phase is None else _index(phases, phase, "phase")
+    result.species = _species(parameters, species)
+    for name, value, ids, label in (
+        ("site", site, parameters.site_ids, "association site"),
+        ("solvent", solvent, parameters.component_ids, "reference solvent"),
+    ):
+        if value is not None:
+            setattr(result, name, _index(ids, value, label))
     if kind == "amount_ratio":
-        result.denominator_phase = _index([item.name for item in problem.phases], denominator_phase, "denominator phase")
-        result.denominator_species = [_index(parameters.component_ids, name, "species") for name in denominator_species or ()]
+        result.denominator_phase = _index(phases, denominator_phase, "denominator phase")
+        result.denominator_species = _species(parameters, denominator_species)
     return _finish(result, observed, form, scale, False if mass_basis is None else mass_basis)
 
 
@@ -647,20 +654,15 @@ def countercurrent_concentration(
     """
     ids = parameters.component_ids
 
-    def amounts(mapping: Mapping[str, float]) -> list[float]:
-        row = [0.0] * len(ids)
-        for name, value in mapping.items():
-            row[_index(ids, name, "feed component")] = value
-        return row
-
     def columns(mapping: Mapping[str, Mapping[str, float]]) -> list[list[float]]:
         transfer = [[0.0] * len(ids) for _ in ids]
         for name, column in mapping.items():
-            transfer[_index(ids, name, "outlet component")] = amounts(column)
+            transfer[_index(ids, name, "outlet component")] = _composition(parameters, column, "feed component")
         return transfer
 
     linked = _core._Countercurrent()
-    linked.stages, linked.fixed_feeds = [stage._native(parameters) for stage in stages], [amounts(feed) for feed in fixed_feeds]
+    linked.stages = [stage._native(parameters) for stage in stages]
+    linked.fixed_feeds = [_composition(parameters, feed, "feed component") for feed in fixed_feeds]
     linked.aqueous_transfer, linked.organic_transfer = columns(aqueous_transfer), columns(organic_transfer)
     linked.volume_m3, linked.link_tolerance, linked.max_sweeps = volume_m3, link_tolerance, max_sweeps
     result = Observation()
@@ -774,8 +776,8 @@ def addition_enthalpy(parameters: Parameters, initial: Problem, final: Problem, 
     Native prediction computes ``(H_final-H_initial)/amount-h_added_feed``
     with total endpoint H in J and added-feed molar h in J/mol (ALG-FIT).
     """
-    if isinstance(initial.phases, Discover) or isinstance(final.phases, Discover):
-        raise ParameterError("an addition-enthalpy observation needs declared phases at both endpoints")
+    for problem in (initial, final):
+        _declared(problem, "an addition-enthalpy observation needs declared phases at both endpoints")
     result = _pressure_closed(parameters, ObservationKind.AdditionEnthalpy, T, P, feed, phase,
                               observed, form, scale, False)
     result.problem, result.final_problem = initial._native(parameters), final._native(parameters)
@@ -1123,14 +1125,12 @@ def electrolyte(parameters: Parameters, kind: str, T: float, P: float, x: Mappin
     result.ion_indices = (_index(parameters.component_ids, ions[0], "ion"), _index(parameters.component_ids, ions[1], "ion"))
     result.stoichiometry, result.molality = stoichiometry, molality
     result.species = [] if species is None else [_index(parameters.component_ids, species, "ion")]
-    if reference is not None:
-        for name in reference:
-            _index(parameters.component_ids, name, "reference component")
-        result.reference_composition = [reference.get(name, 0.0) for name in parameters.component_ids]
-    if solute_molalities is not None:
-        for name in solute_molalities:
-            _index(parameters.component_ids, name, "solute")
-        result.finite_solute_molalities = [solute_molalities.get(name, 0.0) for name in parameters.component_ids]
+    for field, mapping, label in (
+        ("reference_composition", reference, "reference component"),
+        ("finite_solute_molalities", solute_molalities, "solute"),
+    ):
+        if mapping is not None:
+            setattr(result, field, _composition(parameters, mapping, label))
     return result
 
 

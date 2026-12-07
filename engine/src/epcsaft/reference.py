@@ -71,16 +71,15 @@ class Reference:
     _stoichiometry: tuple[int, int] | None
     _native: _core.InfiniteDilutionReference
 
-    def _require_ions(self) -> None:
+    def _require_ions(self) -> tuple[int, int]:
         if self._ion_indices is None:
             raise _core.ParameterError("IonicReferenceUnavailable: solvent-only reference")
+        return self._ion_indices
 
     @property
     def ion_indices(self) -> tuple[int, int]:
         """Read ``ion_indices``, documented in the ``Reference`` Attributes section."""
-        self._require_ions()
-        assert self._ion_indices is not None
-        return self._ion_indices
+        return self._require_ions()
 
     @property
     def stoichiometry(self) -> tuple[int, int]:

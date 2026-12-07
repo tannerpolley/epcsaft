@@ -64,10 +64,8 @@ class EquilibriumPyomoNLP(PyomoNLP):  # type: ignore[misc]
         with open(self._nl_file, "rb") as nl:
             header = b"".join(nl.readline() for _ in range(10))
             functions = []
-            line = nl.readline()
-            while line.startswith(b"F"):
+            while (line := nl.readline()).startswith(b"F"):
                 functions.append(line.rstrip(b"\r\n").rsplit(b" ", 1))
-                line = nl.readline()
             if not any(name in _EQUILIBRIUM_FUNCTIONS for _, name in functions):
                 return
             body = line + nl.read()

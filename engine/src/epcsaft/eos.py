@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from . import _core
-from .equilibrium.problem import _vector
+from .equilibrium.problem import _set_fields, _vector
 from .parameters import Parameters, _record_document
 from .reference import Reference
 
@@ -196,14 +196,23 @@ class ThermochemistryPacket:
         return ThermochemistryRecord(self._record.standard_pressure, [prepared[self.species_ids.index(i)] for i in species_ids])
 
 
+_BRANCHES = {None: DensityBranch.Unspecified, "vapor": DensityBranch.Vapor, "liquid": DensityBranch.Liquid}
+
+
 def _branch(phase: str | None) -> _core.DensityBranch:
-    if phase is None:
-        return _core.DensityBranch.Unspecified
-    if phase == "vapor":
-        return _core.DensityBranch.Vapor
-    if phase == "liquid":
-        return _core.DensityBranch.Liquid
+    if phase is None or isinstance(phase, str) and phase in _BRANCHES:
+        return _BRANCHES[phase]
     raise ParameterError(f"unknown phase {phase}; expected liquid, vapor or None")
+
+
+def _state_coordinate(rho, pressure):
+    if (rho is None) == (pressure is None):
+        raise ParameterError("exactly one of rho or P is required")
+    return rho if pressure is None else pressure
+
+
+def _anchor_density(anchor: State | None) -> float | None:
+    return anchor.molar_density if anchor else None
 
 
 class Mixture:
@@ -320,10 +329,7 @@ class Mixture:
         Physical refusals affect only their row. There is no implicit
         continuation or global phase-stability claim.
         """
-        if (rho is None) == (P is None):
-            raise ParameterError("exactly one of rho or P is required")
-        branch = _branch(phase)
-        value = rho if rho is not None else P
+        value, branch = _state_coordinate(rho, P), _branch(phase)
         values = cast(Sequence[float], value) if hasattr(value, "__iter__") else (cast(float, value),)
         matrix = x is not None and not isinstance(x, Mapping) and len(x) > 0 and hasattr(x[0], "__iter__")
         composition = cast(Sequence[Sequence[float]], x) if matrix else (self._composition(cast(Any, x)),)
@@ -413,15 +419,12 @@ class Mixture:
         and their finite-search limits follow ALG-DENSITY. State availability does
         not establish global phase stability.
         """
-        if (rho is None) == (P is None):
-            raise ParameterError("exactly one of rho or P is required")
-        branch = _branch(phase)
-        if rho is not None:
-            return self._model.state(T, rho, self._composition(x), bool(derived_properties))
-        assert P is not None
-        return self._model.state_at_pressure(
-            T, P, self._composition(x), branch, anchor.molar_density if anchor else None, bool(derived_properties),
-        )
+        value, branch = _state_coordinate(rho, P), _branch(phase)
+        composition, derived = self._composition(x), bool(derived_properties)
+        if P is None:
+            return self._model.state(T, value, composition, derived)
+        return self._model.state_at_pressure(T, value, composition, branch, _anchor_density(anchor), derived)
+
 
     def reference(
         self,
@@ -473,18 +476,18 @@ class Mixture:
         """
         if (ions is None) != (stoichiometry is None):
             raise ParameterError("reference requires both ions and stoichiometry or neither")
+        fractions = tuple(solvent_fractions)
+        indices = formula = None
         if ions is None:
-            fractions = tuple(solvent_fractions)
             native = _core.solvent_reference(self._model, T, P, fractions)
-            return Reference(self._model, self.component_ids, T, P, fractions, None, None, native)
-        assert stoichiometry is not None
-        if len(ions) < 2 or ions[0] not in self.component_ids or ions[1] not in self.component_ids:
-            raise ParameterError(f"unknown ion component in {ions}")
-        ion_indices = (self.component_ids.index(ions[0]), self.component_ids.index(ions[1]))
-        # The reference keeps its own copies: later caller edits cannot mix states with the native fugacities.
-        fractions, formula = tuple(solvent_fractions), cast(tuple[int, int], tuple(stoichiometry))
-        native = _core.infinite_dilution_reference(self._model, T, P, fractions, ion_indices, formula)
-        return Reference(self._model, self.component_ids, T, P, fractions, ion_indices, formula, native)
+        else:
+            if len(ions) < 2 or ions[0] not in self.component_ids or ions[1] not in self.component_ids:
+                raise ParameterError(f"unknown ion component in {ions}")
+            indices = (self.component_ids.index(ions[0]), self.component_ids.index(ions[1]))
+            formula = cast(tuple[int, int], tuple(stoichiometry))
+            native = _core.infinite_dilution_reference(self._model, T, P, fractions, indices, formula)
+        return Reference(self._model, self.component_ids, T, P, fractions, indices, formula, native)
+
 
     def density_actions(
         self,
@@ -536,9 +539,21 @@ class Mixture:
         use the supplied directions together, rather than separate first actions
         (ALG-ACTIONS).
         """
-        if len(self.component_ids) == 1:
-            directions = [DensityActionDirection(d.temperature, d.molar_density, d.composition or (0.0,), d.parameter) for d in directions]
-        return self._model.density_actions(T, rho, self._composition(x), observables, directions)
+        return self._model.density_actions(
+            T, rho, self._composition(x), observables, self._directions(directions, "molar_density", DensityActionDirection)
+        )
+
+    def _directions(self, directions, coordinate, constructor):
+        if len(self.component_ids) != 1:
+            return directions
+        return [
+            constructor(d.temperature, getattr(d, coordinate), d.composition or (0.0,), d.parameter) for d in directions
+        ]
+
+    def _pressure_action(self, function, T, P, x, phase, observables, directions, anchor):
+        return function(T, P, self._composition(x), _branch(phase), observables,
+                        self._directions(directions, "pressure", PressureActionDirection), _anchor_density(anchor))
+
 
     def pressure_actions(
         self,
@@ -596,12 +611,8 @@ class Mixture:
         use the supplied directions together, rather than separate first actions
         (ALG-ACTIONS).
         """
-        if len(self.component_ids) == 1:
-            directions = [PressureActionDirection(d.temperature, d.pressure, d.composition or (0.0,), d.parameter) for d in directions]
-        return self._model.pressure_actions(
-            T, P, self._composition(x), _branch(phase), observables, directions,
-            anchor.molar_density if anchor else None,
-        )
+        return self._pressure_action(self._model.pressure_actions, T, P, x, phase, observables, directions, anchor)
+
 
     def pressure_first_actions(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
@@ -614,12 +625,8 @@ class Mixture:
         Each direction returns one batch in input order, with the same values,
         actions and availability as a singleton ``pressure_actions`` request.
         """
-        if len(self.component_ids) == 1:
-            directions = [PressureActionDirection(d.temperature, d.pressure, d.composition or (0.0,), d.parameter) for d in directions]
-        return self._model.pressure_first_actions(
-            T, P, self._composition(x), _branch(phase), observables, directions,
-            anchor.molar_density if anchor else None,
-        )
+        return self._pressure_action(self._model.pressure_first_actions, T, P, x, phase, observables, directions, anchor)
+
 
     def pressure_action_difference(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
@@ -724,15 +731,14 @@ class Mixture:
         Partial results retain budget/domain causes; a finite scan is not a proof
         that no additional root exists (ALG-DENSITY).
         """
-        request = _core.DensityDiagnosticRequest()
-        for name, value in dict(
+        fields = dict(
             nodes=nodes, density_tolerance=density_tolerance, log_tolerance=log_tolerance,
             max_evaluations=max_evaluations, max_seconds=max_seconds, adaptive=adaptive, finite_anchor=finite_anchor,
             finite_upper=finite_upper, evaluation_order=evaluation_order,
-        ).items():
-            if value is not None:  # None keeps the native default
-                setattr(request, name, value)
+        )
+        request = _set_fields(_core.DensityDiagnosticRequest(), **{name: value for name, value in fields.items() if value is not None})
         return self._model.density_diagnostics(T, P, self._composition(x), request)
+
 
     def molar_density_upper_bound(self, T: float, *, x: Sequence[float] | None = None) -> float:
         """Return the geometric packing limit for the declared composition.
@@ -834,11 +840,6 @@ class Pure(Mixture):
         Call ``solve_equilibrium`` to solve the returned problem. This declaration
         alone establishes neither existence nor stability of a saturation state.
         """
-        from .equilibrium import Amounts, Free, Phase, Pinned, Problem
+        from .equilibrium import Amounts, Phase, bubble_point
 
-        return Problem(
-            phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))],
-            T=T,
-            P=Free(),
-            feed=Amounts({self.component_ids[0]: 1.0}),
-        )
+        return bubble_point(liquid=Phase("L", kind="liquid"), T=T, feed=Amounts({self.component_ids[0]: 1.0}))

@@ -27,7 +27,7 @@ double& coefficient(ReactionLogPolynomial& law, ReactionCoefficient k) {
 using detail::family_values;
 
 double physical_value(const Coordinate& coordinate, double optimizer) {
-    return std::clamp(coordinate.origin + coordinate.scale * optimizer, coordinate.lower, coordinate.upper);
+    return std::clamp(coordinate.affine().decode(optimizer), coordinate.lower, coordinate.upper);
 }
 
 template <typename Visit>
@@ -97,6 +97,28 @@ std::vector<std::size_t> CoordinateSet::tie() const {
     std::vector<std::size_t> result;
     visit_rows(*this, [&](std::size_t column, const CoordinateTarget*, double) { result.push_back(column); });
     return result;
+}
+
+// Training has already admitted all tied declarations. One witness for each fitted
+// law suffices to check an additional prediction row against that same declaration.
+std::vector<Observation> prediction_reaction_basis(const CoordinateSet& set, const std::vector<Observation>& admitted) {
+    std::set<std::string> needed;
+    for (const auto& c : set.coordinates) if (c.reaction) {
+        if (c.reaction->log_shifts.empty()) needed.insert(c.reaction->name);
+        else for (const auto& entry : c.reaction->log_shifts) needed.insert(entry.first);
+    }
+    std::vector<Observation> basis;
+    for (const auto& row : admitted) {
+        if (needed.empty()) break;
+        if (pressure_closed(row.kind) || electrolyte_observation(row.kind)) continue;
+        const auto remaining = needed.size();
+        visit_problems(row, false, [&](const auto& problem) {
+            for (const auto& reaction : problem.reactions) needed.erase(reaction.name);
+            for (const auto& solid : problem.solids) needed.erase(solid.name);
+        });
+        if (needed.size() < remaining) basis.push_back(row);
+    }
+    return basis;
 }
 
 double admit_reaction_law(const ReactionCoordinate& target, std::size_t components,
@@ -204,7 +226,7 @@ std::vector<double> CoordinateSet::start(const Parameters& parameters, const std
                 }
             }
         }
-        result.push_back((first - coordinate.origin) / coordinate.scale);
+        result.push_back(coordinate.affine().encode(first));
     }
     require(regression::within_bounds(result, bounds), "start outside bounds");
     return result;
@@ -239,28 +261,45 @@ std::pair<std::vector<double>, std::vector<double>> CoordinateSet::optimizer_bou
         require(std::isfinite(c.origin), "origin");
         require(!std::isnan(c.lower) && !std::isnan(c.upper)
                 && c.lower <= c.upper, "bounds");
-        lower.push_back((c.lower - c.origin) / c.scale);
-        upper.push_back((c.upper - c.origin) / c.scale);
+        lower.push_back(c.affine().encode(c.lower));
+        upper.push_back(c.affine().encode(c.upper));
     }
     return {lower, upper};
 }
 
-static void apply_target(Parameters& parameters, const CoordinateTarget& target, double value) {
-    auto* values = checked_family(parameters, target);
-    for (const auto index : target.indices) values[index] = value;
+static EvaluatedCoordinates prepare_targets(Parameters parameters, const CoordinateSet& set,
+    const std::vector<double>& point, std::size_t held_rows, bool with_map) {
+    EvaluatedCoordinates out;
+    out.parameters = std::move(parameters);
+    std::vector<std::size_t> reactions;
+    const auto append = [&](std::size_t column, double value, double coefficient) {
+        out.physical.push_back(value);
+        out.map.resize(out.physical.size() * point.size());
+        out.map[(out.physical.size() - 1) * point.size() + column] = coefficient * set.coordinates[column].scale;
+    };
+    for (std::size_t column = 0; column < set.coordinates.size(); ++column) {
+        const auto& coordinate = set.coordinates[column];
+        const double value = physical_value(coordinate, point[column]);
+        if (with_map && coordinate.reaction) reactions.push_back(column);
+        for (const auto& target : coordinate.targets) {
+            const double mapped = target.coefficient * value;
+            auto* destination = checked_family(out.parameters, target);
+            for (const auto index : target.indices) destination[index] = mapped;
+            out.active.push_back({target.family, target.indices});
+            if (with_map) append(column, mapped, target.coefficient);
+        }
+    }
+    out.physical.resize(out.physical.size() + held_rows);
+    out.map.resize(out.physical.size() * point.size());
+    for (auto column : reactions) append(column, physical_value(set.coordinates[column], point[column]), 1.0);
+    (void)HelmholtzModel(out.parameters, out.active);
+    return out;
 }
 
 Parameters CoordinateSet::apply(Parameters parameters, const std::vector<double>& optimizer) const {
     (void)optimizer_bounds();
     require(optimizer.size() == coordinates.size(), "optimizer width");
-    std::vector<ActiveParameter> active;
-    visit_rows(*this, [&](std::size_t column, const CoordinateTarget* target, double weight) {
-        if (!target) return;
-        apply_target(parameters, *target, weight * physical_value(coordinates[column], optimizer[column]));
-        active.push_back({target->family, target->indices});
-    });
-    (void)HelmholtzModel(parameters, active);
-    return parameters;
+    return prepare_targets(std::move(parameters), *this, optimizer, 0, false).parameters;
 }
 
 std::map<std::string, ReactionLogPolynomial> CoordinateSet::apply(std::vector<Observation>& observations,
@@ -325,27 +364,9 @@ EvaluatedCoordinates evaluate_coordinates(const Parameters& parameters, const Co
     const std::vector<double>& optimizer, const std::vector<HydrationHold>& holds,
     const std::optional<ThermochemistryRecord>& thermochemistry, const policy::SolverOptions& solver_options) {
     core::Scope scope("evaluate_coordinates");
-    EvaluatedCoordinates out;
-    require(optimizer.size() == set.coordinates.size() && within_bounds(optimizer, set.optimizer_bounds()),
-        "evaluated point outside bounds");
-    const std::size_t columns = optimizer.size();
-    out.parameters = parameters;
-    const auto rows = std::accumulate(set.coordinates.begin(), set.coordinates.end(), holds.size(),
-        [](std::size_t count, const Coordinate& c) { return count + c.targets.size() + c.reaction.has_value(); });
-    out.map.resize(rows * columns);
-    std::vector<double> reactions;
-    visit_rows(set, [&](std::size_t column, const CoordinateTarget* target, double weight) {
-        const auto& coordinate = set.coordinates[column];
-        const double value = weight * physical_value(coordinate, optimizer[column]);
-        const auto row = out.physical.size() + (target ? 0 : holds.size() + reactions.size());
-        out.map[row * columns + column] = weight * coordinate.scale;
-        if (target) {
-            apply_target(out.parameters, *target, value);
-            out.active.push_back({target->family, target->indices});
-            out.physical.push_back(value);
-        } else reactions.push_back(value);
-    });
-    (void)HelmholtzModel(out.parameters, out.active);
+    require(set.within_bounds(optimizer), "evaluated point outside bounds");
+    const auto columns = optimizer.size();
+    auto out = prepare_targets(parameters, set, optimizer, holds.size(), true);
     const auto independent = out.active.size();
     std::set<std::size_t> held;
     for (const auto& hold : holds) {
@@ -387,9 +408,8 @@ EvaluatedCoordinates evaluate_coordinates(const Parameters& parameters, const Co
             return std::pair{*prediction.value - hold.reference.observed, gradient.value};
         };
         double lower = hold.lower, upper = hold.upper;
-        auto low = evaluate(lower), high = evaluate(upper);
-        scope.probe("hydration_bracket", {lower, upper, low.first, high.first, hold.energy_tolerance, hold.diameter_tolerance});
-        admit(low.first == 0.0 || high.first == 0.0 || std::signbit(low.first) != std::signbit(high.first), core::Stop::left_domain, "hydration root outside bracket");
+        double low = evaluate(lower).first, high = evaluate(upper).first;
+        admit(low == 0.0 || high == 0.0 || std::signbit(low) != std::signbit(high), core::Stop::left_domain, "hydration root outside bracket");
         double diameter = std::clamp(parameters.born_diameter_angstrom.at(ion), lower, upper);
         HoldResult result;
         bool converged = false;
@@ -400,7 +420,6 @@ EvaluatedCoordinates evaluate_coordinates(const Parameters& parameters, const Co
                 * std::max(1.0, std::abs(hold.reference.observed)) / std::max(1.0, std::abs(diameter));
             result.rank = {"hydration energy derivative with respect to Born diameter", 1, std::size_t(std::isfinite(hd) && std::abs(hd) > cutoff), cutoff};
             record.residual = std::abs(error); record.iterations = iteration + 1; record.rank = std::make_shared<core::NumericalRank>(result.rank);
-            scope.probe("hydration_iteration", {diameter, error, hd, lower, upper, hold.energy_tolerance, hold.diameter_tolerance}, iteration);
             admit(std::isfinite(hd) && std::abs(hd) > cutoff, core::Stop::singular, "singular hydration derivative");
             result.energy_error = error; result.correction = std::abs(error / hd);
             result.uncertainty = std::min(result.correction, upper - lower); result.derivative = hd;
@@ -413,16 +432,15 @@ EvaluatedCoordinates evaluate_coordinates(const Parameters& parameters, const Co
                         out.map[row * columns + c] -= gradient[r] * out.map[r * columns + c] / hd;
                 break;
             }
-            if (std::signbit(error) == std::signbit(low.first)) { lower = diameter; low.first = error; }
+            if (std::signbit(error) == std::signbit(low)) { lower = diameter; low = error; }
             else upper = diameter;
             const double next = diameter - error / hd;
             diameter = next > lower && next < upper ? next : 0.5 * (lower + upper);
         }
         admit(converged, core::Stop::budget_exhausted, "hydration hold exhausted");
-        out.physical.push_back(out.parameters.born_diameter_angstrom.at(ion));
+        out.physical[row] = out.parameters.born_diameter_angstrom.at(ion);
         out.holds.push_back(std::move(result));
     }
-    out.physical.insert(out.physical.end(), reactions.begin(), reactions.end());
     return out;
 }
 

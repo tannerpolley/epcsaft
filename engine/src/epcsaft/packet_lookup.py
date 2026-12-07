@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-import tomllib
+import tomllib as tomllib  # compatibility import
 from collections.abc import Iterator
 from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .parameters import Parameters, _named
+from .parameters import Parameters, _named, _packet_manifest, _packet_records, _walk_mappings
 
 _ELEMENTS = set(
     "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr "
@@ -103,14 +103,7 @@ def _key(label: str, charge: float | None = None) -> str:
 
 
 def _source_ids(value: Any) -> Iterator[str]:
-    if isinstance(value, dict):
-        if isinstance(source_id := value.get("source_id"), str):
-            yield source_id
-        for child in value.values():
-            yield from _source_ids(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from _source_ids(child)
+    return (record["source_id"] for record in _walk_mappings(value) if isinstance(record.get("source_id"), str))
 
 
 def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
@@ -160,9 +153,7 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
             if document.get("schema") != "epcsaft.parameters":
                 continue
             has_extended_catalog |= version.parent.name in {"feos-esper-2023", "feos-rehner-2023"}
-            topology = document.get("topology", {})
-            related = (document.get("correlations", ()), document.get("pairs", ()),
-                       *(topology.get(key, ()) for key in ("sites", "edges", "no_cross_association")))
+            related = _packet_records(document).values()
             for record in document["components"]:
                 component = record["component_id"]
                 identifier = record.get("identifier", {})
@@ -186,8 +177,7 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
                 known.update(keys)
                 if not query_key or query_key not in keys:
                     continue
-                manifest = version / "packet.toml"
-                description = tomllib.loads(manifest.read_text(encoding="utf-8")).get("description") if manifest.is_file() else None
+                description = (_packet_manifest(version) or {}).get("description")
                 records = [record, *(item for group in related for item in group if component in _named(item))]
                 source_ids = set(_source_ids(records))
                 sources = tuple(

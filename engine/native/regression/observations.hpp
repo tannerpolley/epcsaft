@@ -25,17 +25,10 @@ enum class ObservationKind {
     PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, LogEquilibriumConstant, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, SystemEnthalpy, FeedEnthalpy, Stability,
     PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration
 };
-inline bool addition(ObservationKind kind) {
-    return kind == ObservationKind::AdditionEnthalpy || kind == ObservationKind::SaturationCappedAdditionEnthalpy;
-}
-inline bool pressure_closed(ObservationKind kind) {
-    return kind == ObservationKind::Density || kind == ObservationKind::IsobaricHeatCapacity || kind == ObservationKind::FeedEnthalpy;
-}
-inline bool electrolyte_observation(ObservationKind kind) {
-    return kind == ObservationKind::MeanIonicActivityCoefficient || kind == ObservationKind::OsmoticCoefficient
-        || kind == ObservationKind::MixtureOsmoticCoefficient || kind == ObservationKind::SolvationGibbsEnergy
-        || kind == ObservationKind::TransferGibbsEnergy || kind == ObservationKind::BulkRelativePermittivity;
-}
+EPC_API bool addition(ObservationKind kind);
+EPC_API bool pressure_closed(ObservationKind kind);
+EPC_API bool electrolyte_observation(ObservationKind kind);
+bool batchable(ObservationKind kind);
 enum class ResidualForm { Difference, LogRatio };
 enum class ObservationStatus {
     NotEvaluated, Available, ReferenceUnavailable, DensityUnavailable, CentralSolveUnavailable, TopologyEvent, MissingMolarMass,
@@ -180,13 +173,7 @@ struct Prediction final {
     std::shared_ptr<const Prediction> pressure_reference;
     double reference_pressure_ratio = 1.0;
     std::vector<double> stability_raw_gradient;
-private:
-    friend struct ObservationPredictor;
-    friend EPC_API std::vector<PredictionGradient> differentiate_group(const HelmholtzModel&, const std::vector<const Observation*>&,
-        const Prediction&, const CoordinateSet&, const std::vector<ObservationInputDirection>&,
-        const std::function<void(const double*, double*)>&, ReferenceCache*);
-    friend void set_previous_initial(ReferenceCache&, const Prediction*);
-    std::shared_ptr<const char> initial_heat_endpoint, feed_heat_endpoint;
+
 };
 
 
@@ -212,12 +199,14 @@ private:
     struct HeatEndpoint {
         bool feed;
         Observation row;
-        std::shared_ptr<const char> identity, start;
+        std::shared_ptr<const equilibrium::EquilibriumProblem> start;
+        std::vector<double> start_coordinates;
         Prediction center;
         std::optional<PredictionGradient> gradient;
     };
     std::vector<HeatEndpoint> heat;
-    std::shared_ptr<const char> previous_initial, model_;
+    bool fitted_initial = false;
+    std::shared_ptr<const char> model_;
     std::vector<ReactionCoordinate> reaction_columns;
     void bind(const HelmholtzModel& model) {
         if (!model_) model_ = model.identity();
@@ -249,6 +238,9 @@ EPC_API std::vector<PredictionGradient> differentiate_group(
     const std::vector<ObservationInputDirection>& inputs = {},
     const std::function<void(const double*, double*)>& optimizer_action = {}, ReferenceCache* references = nullptr
 );
+enum class CheckMetric { AbsoluteDifference, AbsoluteLog10Ratio };
+EPC_API std::pair<double, double> check_error(CheckMetric metric, const Observation& row, double prediction);
+
 // r = (y - y_obs) / scale, or ln(y / y_obs) for positive y and y_obs; dr/dy = 1/scale or 1/y.
 EPC_API std::optional<double> residual(const Observation& observation, double value, ObservationStatus& status);
 EPC_API double residual_slope(const Observation& observation, double value);

@@ -122,16 +122,18 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
         )
 
     @staticmethod
-    def dens_mol_phase(b: Any, p: str) -> Any:
+    def _bulk_row(b: Any, p: str, row: int) -> Any:
         return PressureProperties._at(
-            b, p, 0, b.temperature, b.pressure, {j: b.mole_frac_phase_comp[p, j] for j in b.component_list}, False
+            b, p, row, b.temperature, b.pressure, {j: b.mole_frac_phase_comp[p, j] for j in b.component_list}, False
         )
 
     @staticmethod
+    def dens_mol_phase(b: Any, p: str) -> Any:
+        return PressureProperties._bulk_row(b, p, 0)
+
+    @staticmethod
     def enth_mol_phase(b: Any, p: str) -> Any:
-        return PressureProperties._at(
-            b, p, 1, b.temperature, b.pressure, {j: b.mole_frac_phase_comp[p, j] for j in b.component_list}, False
-        )
+        return PressureProperties._bulk_row(b, p, 1)
 
     @staticmethod
     def _log_fugacity(b: Any, p: str, j: str, T: Any, P: Any, x: Any) -> Any:

@@ -70,7 +70,8 @@ FIELDS(Failure, a, b, c, d, e, f, convergence)
 FIELDS(MeasuredInput, a, b, c, d, e, f)
 FIELDS(MeasurementGroup, a, b, c, d)
 FIELDS(MeasurementUncertainty, a, b, c, d)
-FIELDS(MeasurementChart, a, b, c, d, e, f, g, h, i, j, k)
+FIELDS(InputColumn, group, input, kind, affine, lower, upper, feed)
+FIELDS(MeasurementChart, membership, rows, columns, factor, feeds)
 FIELDS(CoordinateSet, coordinates)
 FIELDS(FitControls, options, iterations, seconds, workers)
 FIELDS(CheckGroup, name, rows, metric, maximum, mean, baseline, report_only)
@@ -128,6 +129,13 @@ template<class Record> auto fields(Record& v, const Parameters*) {
         v.cation_pair_mixing, v.cation_triple_mixing, v.pathway_weight));
 }
 
+// The same view names the initialization fields for both ends of a state-worker channel.
+template<class Request, class Chart, class Weights>
+auto state_worker_request(Request& request, Chart& measurement, Weights& weights) {
+    return std::tie(request.parameters, request.thermochemistry, request.coordinates.coordinates, request.observations,
+                    request.holds, request.uncertainty, request.controls.solver_options.values, measurement, weights);
+}
+
 // Whole values in one message, written or read in memory: trivially copyable bytes; a size, then the elements of
 // a vector or string; a flag or alternative index, then the value; or every member of an aggregate above.
 template<class T, template<class...> class Template> constexpr bool instance_of = false;
@@ -179,7 +187,7 @@ struct Wire final {
             one(index);
             if constexpr (!Writing) select(value, index, std::make_index_sequence<std::variant_size_v<T>>{});
             std::visit([&](auto& item) { one(item); }, value);
-        } else if constexpr (instance_of<T, std::pair>) (*this)(value.first, value.second);
+        } else if constexpr (instance_of<T, std::pair> || instance_of<T, std::tuple>) std::apply(*this, value);
         else if constexpr (instance_of<T, std::map>) {
             auto size = value.size();
             one(size);
@@ -290,6 +298,8 @@ struct Workers final {
     // One worker: its socket end as fd 0, the extension/native images as fd 3/4 and the standard streams. Its own
     // process group keeps terminal signals away: the fit, not its workers, answers an interrupt.
     void start() {
+        processes.reserve(processes.size() + 1);
+        sockets.reserve(sockets.size() + 1);
         std::vector<char*> command;
         for (auto& word : fit_host.worker) command.push_back(word.data());
         command.push_back(nullptr);

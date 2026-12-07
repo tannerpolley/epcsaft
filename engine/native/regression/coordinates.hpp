@@ -40,6 +40,12 @@ struct CoordinateTarget final {
 
 // Base value q = origin + scale * v, with inclusive bounds on q.
 // EOS targets are coefficient*q; reaction coordinates have no EOS targets.
+// Both fitted parameters and Gaussian input corrections use this affine map.
+struct AffineScale {
+    double origin, scale;
+    double encode(double value) const { return (value - origin) / scale; }
+    double decode(double coordinate) const { return origin + scale * coordinate; }
+};
 struct Coordinate final {
     std::vector<CoordinateTarget> targets;
     double origin = 0.0;
@@ -47,13 +53,14 @@ struct Coordinate final {
     double lower = -std::numeric_limits<double>::infinity();
     double upper = std::numeric_limits<double>::infinity();
     std::optional<ReactionCoordinate> reaction;
+    AffineScale affine() const { return {origin, scale}; }
 };
 
 struct CoordinateSet final {
     std::vector<Coordinate> coordinates;
 
     // Physical rows: EOS slots in coordinate order, then reaction coordinates in order.
-    EPC_API // active_parameters() contains only the EOS rows; tie() maps every row to optimizer order.
+    // active_parameters() contains only the EOS rows; tie() maps every row to optimizer order.
     EPC_API std::vector<ActiveParameter> active_parameters() const;
     EPC_API std::vector<std::size_t> tie() const;
     // Optimizer values of the parameters' current physical values; tied slots must agree.
@@ -72,6 +79,7 @@ struct CoordinateSet final {
 // Reject invalid charts, conflicting named reaction declarations and constants fixed by other inputs.
 EPC_API void validate(const CoordinateSet& set, const Parameters& parameters, const std::vector<Observation>& observations = {},
               const std::optional<ThermochemistryRecord>& thermochemistry = {});
+std::vector<Observation> prediction_reaction_basis(const CoordinateSet&, const std::vector<Observation>& admitted);
 double admit_reaction_law(const ReactionCoordinate& target, std::size_t components,
     const std::vector<Observation>& observations, const std::optional<ThermochemistryRecord>& thermochemistry);
 

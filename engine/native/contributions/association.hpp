@@ -358,13 +358,9 @@ struct AssociationWorkspace {
     Eigen::FullPivLU<Eigen::MatrixXd> newton;
     Eigen::PartialPivLU<Eigen::MatrixXd> partial;
     Eigen::VectorXd step;
-    std::optional<core::ResidualHistory> history;
 };
 
 // EqExclude: numerical iteration mechanics
-// `start` replaces the unbonded start X = 1 (a neighbouring solution, inside (0, 1]); `strength` supplies
-// association_delta at this state; `pair_start` takes the analytic pair step from X = 1 whatever the association
-// strength. None changes the solved system or its tolerance.
 inline std::vector<double> solve_site_fractions(
     double temperature,
     double molar_density,
@@ -381,247 +377,162 @@ inline std::vector<double> solve_site_fractions(
     std::optional<AssociationAction>* accepted = nullptr, const AssociationPlan* plan = nullptr
 ) {
     if (accepted) accepted->reset();
-    std::optional<core::Convergence> local_first;
-    auto& first = first_numerical_failure ? *first_numerical_failure : local_first;
     if (prepared) (void)packing_fraction_from_geometry(molar_density, (*prepared)[3]);
     else (void)packing_fraction_from_geometry(molar_density, mole_fractions, parameters, diameter);
-    const std::size_t sites = parameters.site_component.size();
-    if (sites == 0) {
-        if (record != nullptr) {
-            *record = {};
-            core::stopping_criterion(*record, options, policy::association);
-            record->floor = 0.0;
-            record->amplification = 1.0;
-            record->stop = core::classify(
-                record->residual, *record->criterion, record->floor,
-                record->contraction, false, record->amplification
-            );
-        }
+    const auto count = parameters.site_count();
+    core::Convergence convergence;
+    core::stopping_criterion(convergence, options, policy::association);
+    if (count == 0) {
+        convergence.stop = core::Stop::converged;
+        if (record) *record = convergence;
         return {};
     }
     core::Scope scope("association_newton");
-    std::optional<AssociationWorkspace> local;
-    auto& scratch = workspace ? *workspace : local.emplace();
+    AssociationWorkspace local;
+    auto& scratch = workspace ? *workspace : local;
+    auto& [bonded, trial_bonded] = scratch.products;
+    auto& next = scratch.next;
+    convergence.floor = std::numeric_limits<double>::epsilon() * count;
     if (!strength) scratch.delta = association_delta(temperature, molar_density, mole_fractions,
         parameters, sigma, diameter, prepared, std::move(scratch.delta), &scratch.strength);
     const auto& delta = strength ? *strength : scratch.delta;
-    const double number_density =
-        molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
-    std::vector<double> fractions = start != nullptr ? *start : std::vector<double>(sites, 1.0);
-    if (!scratch.history) scratch.history.emplace();
-    auto& history = *scratch.history;
-    history.clear();
-    std::size_t evaluations = 0;
-    std::optional<double> last_pivot;
-    std::optional<core::NumericalRank> conditioning;
-    double residual_norm = std::numeric_limits<double>::infinity();
-    auto make_record = [&](std::size_t iterations, core::Stop stop) {
-        core::Convergence result;
-        result.residual = residual_norm;
-        if (conditioning) result.rank = std::make_shared<core::NumericalRank>(*conditioning);
-        if (result.rank) if (auto& warning = result.rank->first_conditioning_warning) {
-            warning->controls = {temperature, molar_density};
-            warning->controls.insert(warning->controls.end(), mole_fractions.begin(), mole_fractions.end());
-            if (core::AssociationObservations::current()) core::AssociationObservations::publish(*result.rank);
-        }
-        core::stopping_criterion(result, options, policy::association);
-        result.floor = std::numeric_limits<double>::epsilon() * sites;
-        result.amplification = last_pivot;
-        result.contraction = history.contraction();
-        result.iterations = iterations;
-        result.evaluations = evaluations;
-        result.stop = stop == core::Stop::budget_exhausted
-            ? core::classify(residual_norm, *result.criterion, result.floor,
-                             result.contraction, true, result.amplification)
-            : stop;
-        return result;
+    const double density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
+    const auto budget = static_cast<std::size_t>(policy::ASSOCIATION_MAX_ITERATIONS.value);
+    const auto coupling = [&](std::size_t a, std::size_t b) {
+        return density * mole_fractions[parameters.site_component[b]]
+            * parameters.site_multiplicity[b] * delta[a * count + b];
     };
-    const auto max_iterations = static_cast<std::size_t>(
-        policy::ASSOCIATION_MAX_ITERATIONS.value);
-    const double tolerance = options.value(policy::association);
-    // Hybrid Newton / damped successive substitution (Kakalis et al.; cited by
-    // Pereira2012 for this system). A damped Newton step is taken when some step
-    // length inside the physical domain reduces the residual; otherwise the damped
-    // substitution step is used. The converged point and the tolerance are
-    // unchanged -- only the path to it.
-    auto& next = scratch.next;
-    auto& bonded = scratch.products.first;
-    auto& trial_bonded = scratch.products.second;
-    const auto residual_infinity_norm = [&](const auto& point, const auto& bonds) {
-        ++evaluations;
-        double norm = 0.0;
-        for (std::size_t a = 0; a < sites; ++a) {
-            const double magnitude = std::abs(mass_action_residual(point[a], bonds[a] * number_density));
-            if (!std::isfinite(magnitude)) return std::numeric_limits<double>::infinity();
-            norm = std::max(norm, magnitude);
-        }
-        return norm;
-    };
-    const auto evaluate_trial = [&] {
-        trial_bonded = bonded_densities(mole_fractions, parameters, next, delta, std::move(trial_bonded));
-        return residual_infinity_norm(next, trial_bonded);
-    };
-    const auto in_domain = [](const auto& point) {
-        return std::all_of(point.begin(), point.end(), [](double value) {
-            return value > policy::SITE_FRACTION_FLOOR.value && value <= policy::SITE_FRACTION_CEILING.value;
+    const auto physical = [](const auto& point) {
+        return std::all_of(point.begin(), point.end(), [](double x) {
+            return x > policy::SITE_FRACTION_FLOOR.value && x <= policy::SITE_FRACTION_CEILING.value;
         });
     };
-    const auto publish = [&](std::size_t iterations, bool finish) {
-        const auto convergence = make_record(iterations, core::Stop::converged);
-        if (record) {
-            *record = convergence;
-            if (last_pivot) scope.probe("association_pivot_ratio", *last_pivot);
+    const auto norm = [&](const auto& point, const auto& bonds) {
+        ++convergence.evaluations;
+        double residual = 0.0;
+        for (std::size_t a = 0; a < count; ++a) {
+            const double row = mass_action_residual(point[a], density * bonds[a]);
+            if (!std::isfinite(row)) return std::numeric_limits<double>::infinity();
+            residual = std::max(residual, std::abs(row));
         }
-        if (finish || record) scope.finish(convergence);
-        scope.probe("site_fractions", next);
-        fractions.swap(next);
+        return residual;
+    };
+    const auto trial = [&] {
+        trial_bonded = bonded_densities(mole_fractions, parameters, next, delta, std::move(trial_bonded));
+        return norm(next, trial_bonded);
+    };
+    const auto finish = [&](std::size_t iterations, core::Stop stop) {
+        convergence.iterations = iterations;
+        convergence.stop = stop;
+        if (record) *record = convergence;
+        scope.finish(convergence);
+        if (stop == core::Stop::converged) scope.probe("site_fractions", next);
     };
     if (plan && plan->strategy != AssociationPlan::General) {
-        const auto coupling = [&](std::size_t i, std::size_t j) {
-            return number_density * mole_fractions[parameters.site_component[j]]
-                * parameters.site_multiplicity[j] * delta[i * sites + j];
-        };
-        const auto action = association_candidate(*plan, coupling, next, sites, max_iterations);
-        if (action.strategy != AssociationPlan::General
-            && in_domain(next) && (residual_norm = evaluate_trial()) <= tolerance) {
+        const auto action = association_candidate(*plan, coupling, next, count, budget);
+        if (action.strategy != AssociationPlan::General && physical(next)
+            && (convergence.residual = trial()) <= convergence.criterion->value) {
             if (accepted) *accepted = action;
-            publish(action.iterations, true);
-            return fractions;
+            finish(action.iterations, core::Stop::converged);
+            return next;
         }
     }
-
-    bool full_pivot = false;
-    for (std::size_t iteration = 0;;) {
-        const auto ordinal = iteration + (full_pivot ? max_iterations : 0);
-        next.clear();
-        last_pivot.reset();
-        double damping = 0.0;
-        const char* method = "";
-        const bool detailed = scope.diagnostics_on();
-        std::optional<double> trial_norm;
-        {
-            if (iteration == 0) bonded = bonded_densities(mole_fractions, parameters, fractions, delta, std::move(bonded));
-            // Chapman1990 mass action: exact equivalent-partner pair, otherwise row quadratic.
-            if (iteration == 0 && ((pair_start && start == nullptr) || number_density * *std::max_element(bonded.begin(), bonded.end())
-                > 1.0 / policy::ASSOCIATION_JACOBIAN_CONDITION.value)) {
-                next.resize(sites);
-                for (std::size_t a = 0; a < sites; ++a) {
-                    const double q = number_density * bonded[a];
-                    double r = q;
-                    bool found = false;
-                    for (std::size_t b = 0; b < sites; ++b) {
-                        if (mole_fractions[parameters.site_component[b]]
-                            * parameters.site_multiplicity[b] * delta[a * sites + b] <= 0.0) continue;
-                        const double partner = number_density * bonded[b];
-                        if (found && r != partner) { r = q; break; }
-                        r = partner;
-                        found = true;
-                    }
-                    const double c = 1.0 + (q - r);
-                    const double d = std::hypot(c, 2.0 * std::sqrt(r));
-                    next[a] = c >= 0.0 ? 2.0 / (c + d) : (d - c) / (2.0 * r);
+    std::vector<double> fractions = start ? *start : std::vector<double>(count, 1.0);
+    bonded = bonded_densities(mole_fractions, parameters, fractions, delta, std::move(bonded));
+    std::optional<core::Convergence> first;
+    for (std::size_t iteration = 0; iteration < budget; ++iteration) {
+        next.resize(count);
+        convergence.amplification.reset();
+        const bool analytic_start = iteration == 0 && ((pair_start && !start)
+            || density * *std::max_element(bonded.begin(), bonded.end()) > 1.0 / policy::ASSOCIATION_JACOBIAN_CONDITION.value);
+        double residual = INFINITY;
+        if (analytic_start) {
+            for (std::size_t a = 0; a < count; ++a) {
+                const double q = density * bonded[a];
+                std::optional<double> partner;
+                for (std::size_t b = 0; b < count; ++b) if (coupling(a, b) > 0.0) {
+                    const double candidate = density * bonded[b];
+                    if (partner && *partner != candidate) { partner = q; break; }
+                    partner = candidate;
                 }
-                if (!in_domain(next)) next.clear();
-                else method = "analytic association start";
+                const double r = partner.value_or(q), c = 1.0 + (q - r);
+                const double d = std::hypot(c, 2.0 * std::sqrt(r));
+                next[a] = c >= 0.0 ? 2.0 / (c + d) : (d - c) / (2.0 * r);
             }
-            double pivot_ratio = 0.0;
+            if (physical(next)) residual = trial();
+        }
+        if (!std::isfinite(residual)) {
+            auto& rhs = scratch.negative_residual;
+            rhs.resize(count);
+            for (std::size_t a = 0; a < count; ++a)
+                rhs[a] = -mass_action_residual(fractions[a], density * bonded[a]);
+            auto& matrix = scratch.jacobian;
+            matrix = mass_action_jacobian(mole_fractions, parameters, fractions, density, delta, bonded, std::move(matrix));
+            double pivot = 0.0;
             bool solved = false;
-            if (next.empty()) {
-                auto& rhs = scratch.negative_residual;
-                rhs.resize(sites);
-                for (std::size_t a = 0; a < sites; ++a)
-                    rhs[a] = -mass_action_residual(fractions[a], bonded[a] * number_density);
-                scratch.jacobian = mass_action_jacobian(mole_fractions, parameters, fractions,
-                    number_density, delta, bonded, std::move(scratch.jacobian));
-                // D^-1 J D (D = diag(X)) has row dominance margin >= 1. Every full pivot is
-                // >= min(X)/sites, and growth is bounded by 2^(sites-1). Allow a factor of two for rounding.
-                if (!full_pivot && scratch.jacobian.allFinite() && scratch.jacobian.minCoeff() >= 0.0
-                    && std::ldexp(policy::ASSOCIATION_JACOBIAN_CONDITION.value * sites * scratch.jacobian.maxCoeff(),
-                        sites) < *std::min_element(fractions.begin(), fractions.end())) {
-                    scratch.partial.compute(scratch.jacobian);
-                    if (const auto ratio = admitted_pivot_ratio(scratch.partial)) {
-                        scratch.step = scratch.partial.solve(Eigen::Map<const Eigen::VectorXd>(rhs.data(), rhs.size()));
-                        solved = scratch.step.allFinite();
-                        // Roundoff at X = 1 can block the entire Newton correction.
-                        for (std::size_t a = 0; solved && a < sites; ++a)
-                            if (fractions[a] == 1.0 && fractions[a] + scratch.step[a] > 1.0) solved = false;
-                        if (solved) pivot_ratio = *ratio;
-                    }
-                }
-                if (!solved) {
-                    scratch.newton.compute(scratch.jacobian);
-                    solved = solve_linear(scratch.newton, rhs, scratch.step, &pivot_ratio, &first, &conditioning, fractions, ordinal);
+            // The scaled matrix has row dominance >= 1. Use the cheaper pivoting when the growth bound is safe.
+            if (matrix.allFinite() && matrix.minCoeff() >= 0.0
+                && std::ldexp(policy::ASSOCIATION_JACOBIAN_CONDITION.value * count * matrix.maxCoeff(), count)
+                    < *std::min_element(fractions.begin(), fractions.end())) {
+                scratch.partial.compute(matrix);
+                if (const auto ratio = admitted_pivot_ratio(scratch.partial)) {
+                    scratch.step = scratch.partial.solve(Eigen::Map<const Eigen::VectorXd>(rhs.data(), count));
+                    solved = scratch.step.allFinite();
+                    for (std::size_t a = 0; solved && a < count; ++a)
+                        solved = fractions[a] != 1.0 || fractions[a] + scratch.step[a] <= 1.0;
+                    pivot = *ratio;
                 }
             }
-            // singular or ill-conditioned: fall through to substitution
-            if (next.empty() && !solved) method = "association Jacobian is ill-conditioned";
+            if (!solved && matrix.allFinite()) {
+                scratch.newton.compute(matrix);
+                std::optional<core::NumericalRank> rank;
+                solved = solve_linear(scratch.newton, rhs, scratch.step, &pivot, &first,
+                    convergence.rank ? nullptr : &rank, fractions, iteration);
+                if (rank) {
+                    auto& controls = rank->first_conditioning_warning->controls;
+                    controls = {temperature, molar_density};
+                    controls.insert(controls.end(), mole_fractions.begin(), mole_fractions.end());
+                    core::AssociationObservations::publish(*rank);
+                    convergence.rank = std::make_shared<core::NumericalRank>(std::move(*rank));
+                }
+            }
             if (solved) {
-                const auto& step = scratch.step;
-                // Damped Newton: cap the step inside (0, 1], then halve until the residual decreases.
                 double alpha = 1.0;
-                for (std::size_t a = 0; a < sites; ++a) {
-                    if (step[a] < 0.0)
-                        alpha = std::min(alpha, policy::ASSOCIATION_BOUNDARY_FRACTION.value * fractions[a] / -step[a]);
-                    else if (step[a] > 0.0 && fractions[a] + step[a] > 1.0)
-                        alpha = std::min(alpha, (1.0 - fractions[a]) / step[a]);
+                for (std::size_t a = 0; a < count; ++a) {
+                    const double step = scratch.step[a];
+                    if (step < 0.0) alpha = std::min(alpha, policy::ASSOCIATION_BOUNDARY_FRACTION.value * fractions[a] / -step);
+                    if (step > 0.0 && fractions[a] + step > 1.0) alpha = std::min(alpha, (1.0 - fractions[a]) / step);
                 }
-                const double current = iteration == 0 ? residual_infinity_norm(fractions, bonded) : residual_norm;
-                for (; next.empty() && alpha > std::numeric_limits<double>::epsilon(); alpha *= 0.5) {
-                    next.resize(sites);
-                    for (std::size_t a = 0; a < sites; ++a) next[a] = fractions[a] + alpha * step[a];
-                    if (in_domain(next) && trial_norm.emplace(evaluate_trial()) < current) {
-                        last_pivot = pivot_ratio;
-                        if (detailed) damping = alpha;
-                    } else {
-                        next.clear();
-                        trial_norm.reset();
+                const double current = iteration == 0 ? norm(fractions, bonded) : convergence.residual;
+                for (; alpha > std::numeric_limits<double>::epsilon(); alpha *= 0.5) {
+                    for (std::size_t a = 0; a < count; ++a) next[a] = fractions[a] + alpha * scratch.step[a];
+                    if (physical(next) && (residual = trial()) < current) {
+                        convergence.amplification = pivot;
+                        break;
                     }
+                    residual = INFINITY;
                 }
-                if (next.empty()) method = "Newton line search exhausted";
             }
         }
-        if (next.empty()) {
-            next.resize(sites);
-            for (std::size_t a = 0; a < sites; ++a)
-                next[a] = 0.5 * (fractions[a] + 1.0 / (1.0 + number_density * bonded[a]));
+        if (!std::isfinite(residual)) {
+            for (std::size_t a = 0; a < count; ++a)
+                next[a] = 0.5 * (fractions[a] + 1.0 / (1.0 + density * bonded[a]));
+            residual = physical(next) ? trial() : INFINITY;
         }
-        const bool valid = in_domain(next);
-        residual_norm = trial_norm ? *trial_norm : evaluate_trial();
-        if (!valid) residual_norm = std::numeric_limits<double>::infinity();
-        if (detailed) scope.probe("association_iteration",
-            {residual_norm, damping, last_pivot.value_or(std::numeric_limits<double>::quiet_NaN()),
-             last_pivot ? 1.0 : 0.0}, static_cast<std::uint32_t>(ordinal),
-            last_pivot ? "Newton" : method);
-        if (std::isfinite(residual_norm)) {
-            history.push(residual_norm);
-            if (!detailed) scope.probe("association_residual_norm", residual_norm,
-                        static_cast<std::uint32_t>(ordinal));
-        }
-        if (!std::isfinite(residual_norm)) {
-            const auto failure = make_record(ordinal + 1, valid ? core::Stop::nonfinite : core::Stop::left_domain);
-            scope.finish(failure);
-            throw core::ConvergenceFailure(failure, first);
-        }
-        if (residual_norm <= tolerance) {
-            publish(ordinal + 1, detailed);
-            return fractions;
+        convergence.residual = residual;
+        if (!std::isfinite(residual) || residual <= convergence.criterion->value) {
+            finish(iteration + 1, std::isfinite(residual) ? core::Stop::converged : core::Stop::nonfinite);
+            if (first_numerical_failure) core::retain_first(*first_numerical_failure, first);
+            if (std::isfinite(residual)) { fractions.swap(next); return fractions; }
+            throw core::ConvergenceFailure(convergence, first);
         }
         fractions.swap(next);
         bonded.swap(trial_bonded);
-        if (++iteration < max_iterations) continue;
-        const auto failure = make_record(ordinal + 1, core::Stop::budget_exhausted);
-        if (full_pivot || failure.stop != core::Stop::converged_to_floor) {
-            scope.finish(failure);
-            throw core::ConvergenceFailure(failure, first);
-        }
-        core::retain_first(first, failure);
-        fractions = start ? *start : std::vector<double>(sites, 1.0);
-        history.clear();
-        conditioning.reset();
-        full_pivot = true;
-        iteration = 0;
     }
+    convergence.limit = core::WorkLimit::iterations;
+    finish(budget, core::classify(convergence.residual, *convergence.criterion, {}, {}, true));
+    if (first_numerical_failure) core::retain_first(*first_numerical_failure, first);
+    throw core::ConvergenceFailure(convergence, first);
 }
-
 
 }  // namespace epcsaft

@@ -1,10 +1,26 @@
 // Included once, by fit.cpp inside its anonymous namespace: the measurement-error chart.
 // Statistical membership is declared; equal thermodynamic states never create a measurement.
+using InputKind = MeasuredInputKind;
+struct InputColumn {
+    std::size_t group, input;
+    InputKind kind;
+    AffineScale affine;
+    double lower, upper;
+    std::vector<double> feed_direction;
+};
+
+template<class Row> auto& intensive(Row& row, InputKind k) {
+    if (k == InputKind::Molality) return row.molality;
+    const bool direct = pressure_closed(row.kind) || electrolyte_observation(row.kind);
+    return k == InputKind::Temperature ? (direct ? row.temperature : row.problem.temperature.value)
+        : (direct ? row.pressure : row.problem.pressure.value);
+}
+
 struct MeasurementChart final {
-    std::vector<std::size_t> membership, groups, inputs, rows;  // rows: compact matrix order, n + c for inputs
-    std::vector<double> measured, sigma, lower, upper, factor;  // factor: row-major L of R = LL^T
-    std::vector<std::vector<double>> composition;
-    std::vector<std::vector<double>> feeds;  // per group: the declared feed resolved to amounts, when a mole fraction is measured
+    RowIndices membership, rows;
+    std::vector<InputColumn> columns;
+    std::vector<double> factor;
+    std::vector<std::vector<double>> feeds;
     MeasurementChart() = default;
 
     explicit MeasurementChart(const FitRequest& request) {
@@ -71,14 +87,14 @@ struct MeasurementChart final {
                         == group.dependent_species.begin() + d, "duplicate dependent feed species");
                 }
             } else require(group.dependent_species.empty(), "dependent species without feed coordinates");
+            std::set<std::pair<InputKind, std::size_t>> targets;
             auto minimum = x, maximum = x;
             for (std::size_t j = 0; j < group.inputs.size(); ++j) {
                 const auto& input = group.inputs[j];
                 using K = MeasuredInputKind;
                 require(std::isfinite(input.sigma) && input.sigma >= 0.0, "input sigma must be finite and nonnegative");
                 require(std::isfinite(input.lower) && std::isfinite(input.upper) && input.lower <= input.upper, "finite physical input bounds");
-                for (std::size_t k = 0; k < j; ++k)
-                    require(input.kind != group.inputs[k].kind || (input.kind == K::MoleFraction && input.species != group.inputs[k].species), "duplicate measured input target");
+                require(targets.emplace(input.kind, input.kind == K::MoleFraction ? input.species : 0).second, "duplicate measured input target");
                 require(input.unit == (input.kind == K::Temperature ? "K" : input.kind == K::Pressure ? "Pa"
                     : input.kind == K::MoleFraction ? "mol/mol" : "mol/kg"), "unsupported measured input unit");
                 require(!law || input.kind == K::Temperature, "source ln K admits only uncertain temperature");
@@ -97,8 +113,7 @@ struct MeasurementChart final {
                 if (ionic) require(std::count(anchor.composition.begin(), anchor.composition.end(), 1.0) == 1
                     && (input.kind == K::Temperature || input.kind == K::Pressure || input.kind == K::Molality), "input uncertainty needs a one-salt declaration in one pure solvent");
                 std::vector<double> dx(count, 0.0);
-                double value = input.kind == K::Temperature ? (ionic || pressure ? anchor.temperature : anchor.problem.temperature.value)
-                    : input.kind == K::Pressure ? (ionic || pressure ? anchor.pressure : anchor.problem.pressure.value) : anchor.molality;
+                double value = intensive(anchor, input.kind);
                 if (input.kind == K::MoleFraction) {
                     require(input.species < count && x[input.species] > 0.0
                         && std::find(group.dependent_species.begin(), group.dependent_species.end(), input.species) == group.dependent_species.end(), "independent feed species is absent or dependent");
@@ -122,10 +137,9 @@ struct MeasurementChart final {
                     maximum[i] += std::max(a, b);
                 }
                 if (objective && input.sigma > 0.0) {
-                    groups.push_back(g); inputs.push_back(j); measured.push_back(value); sigma.push_back(input.sigma);
-                    lower.push_back((input.lower - value) / input.sigma); upper.push_back((input.upper - value) / input.sigma);
+                    const AffineScale affine{value, input.sigma};
                     for (auto& v : dx) v *= pressure ? 1.0 : total;
-                    composition.push_back(std::move(dx));
+                    columns.push_back({g, j, input.kind, affine, affine.encode(input.lower), affine.encode(input.upper), std::move(dx)});
                 }
             }
             // The feed's unit-sum criterion admits roundoff at exact affine faces.
@@ -142,9 +156,9 @@ struct MeasurementChart final {
         const auto& matrix = uncertainty.covariance ? uncertainty.covariance : uncertainty.correlation;
         if (!matrix) return;
         require(!uncertainty.covariance || !uncertainty.correlation, "declares both covariance and correlation");
-        rows = objective_rows(request, groups.size(), false);
+        rows = objective_rows(request, width(), false);
         std::vector<double> deviations;
-        for (auto row : rows) deviations.push_back(row < membership.size() ? uncertainty.output_sigma[row] : sigma[row - membership.size()]);
+        for (auto row : rows) deviations.push_back(row < membership.size() ? uncertainty.output_sigma[row] : columns[row - membership.size()].affine.scale);
         const auto m = static_cast<Eigen::Index>(rows.size());
         require(matrix->size() == rows.size() * rows.size(), "measurement matrix dimension");
         require(all_finite(*matrix), "finite measurement matrix");
@@ -152,15 +166,13 @@ struct MeasurementChart final {
         const Eigen::Map<const Eigen::VectorXd> s(deviations.data(), m);
         if (uncertainty.covariance) r.array() /= (s * s.transpose()).array();  // R = D^-1 C D^-1
         const double allowance = 64.0 * static_cast<double>(m) * std::numeric_limits<double>::epsilon();
-        for (Eigen::Index i = 0; i < m; ++i) {
-            require(std::abs(r(i, i) - 1.0) <= allowance, "measurement matrix diagonal disagrees with the declared sigmas");
-            for (Eigen::Index j = 0; j < i; ++j) require(std::abs(r(i, j) - r(j, i)) <= allowance, "measurement matrix is not symmetric");
+        if (m) {
+            require((r.diagonal().array() - 1).abs().maxCoeff() <= allowance, "measurement matrix diagonal disagrees with the declared sigmas");
+            require((r - r.transpose()).cwiseAbs().maxCoeff() <= allowance, "measurement matrix is not symmetric");
         }
         const Eigen::LLT<Eigen::MatrixXd> llt(r);  // reads the lower triangle
         const RowMatrix l = llt.matrixL();
         core::Scope scope("fit_measurement");
-        scope.probe("normalized_matrix", r.data(), r.size());
-        scope.probe("llt_success", llt.info() == Eigen::Success ? 1.0 : 0.0);
         if (!(llt.info() == Eigen::Success && l.allFinite())) {
             core::Convergence record; record.residual = NAN; record.stop = core::Stop::infeasible;
             record.cause = "fit measurement matrix is not positive definite";
@@ -171,46 +183,50 @@ struct MeasurementChart final {
 
     void apply(const FitRequest& request, const std::vector<double>& point, std::vector<Observation>& observations) const {
         const auto width = request.coordinates.coordinates.size();
-        for (std::size_t c = 0; c < groups.size(); ++c) {
-            const auto& input = request.uncertainty->groups[groups[c]].inputs[inputs[c]];
-            const double correction = sigma[c] * point[width + c], value = measured[c] + correction;
-            for (const auto row : request.uncertainty->groups[groups[c]].rows) {
+        for (std::size_t c = 0; c < columns.size(); ++c) {
+            const auto& col = columns[c];
+            const double u = point[width + c];
+            for (auto row : request.uncertainty->groups[col.group].rows) {
                 auto& observation = observations[row];
-                const bool pressure = pressure_closed(observation.kind), direct = pressure || electrolyte_observation(observation.kind);
-                if (input.kind == MeasuredInputKind::Temperature) (direct ? observation.temperature : observation.problem.temperature.value) = value;
-                if (input.kind == MeasuredInputKind::Pressure) (direct ? observation.pressure : observation.problem.pressure.value) = value;
-                if (input.kind == MeasuredInputKind::Molality) observation.molality = value;
-                if (input.kind == MeasuredInputKind::MoleFraction) {
-                    if (!pressure && observation.problem.feed.kind != equilibrium::FeedKind::Amounts) {
-                        observation.problem.feed.values = feeds[groups[c]];
-                        observation.problem.feed.kind = equilibrium::FeedKind::Amounts;
+                if (col.kind != InputKind::MoleFraction) intensive(observation, col.kind) = col.affine.decode(u);
+                else {
+                    const bool pressure = pressure_closed(observation.kind);
+                    auto& feed = observation.problem.feed;
+                    if (!pressure && feed.kind != equilibrium::FeedKind::Amounts) {
+                        feed.values = feeds[col.group];
+                        feed.kind = equilibrium::FeedKind::Amounts;
                     }
-                    auto& x = pressure ? observation.composition : observation.problem.feed.values;
-                    for (std::size_t i = 0; i < x.size(); ++i) x[i] += composition[c][i] * correction;
+                    auto& x = pressure ? observation.composition : feed.values;
+                    const double correction = col.affine.scale * u;
+                    for (std::size_t i = 0; i < x.size(); ++i) x[i] += col.feed_direction[i] * correction;
                 }
                 for (auto& term : observation.log_terms) term.second.problem = observation.problem;
             }
         }
     }
 
-    std::size_t width() const { return groups.size(); }
+    std::size_t width() const { return columns.size(); }
     void bounds(std::pair<std::vector<double>, std::vector<double>>& box) const {
-        box.first.insert(box.first.end(), lower.begin(), lower.end());
-        box.second.insert(box.second.end(), upper.begin(), upper.end());
+        for (const auto& c : columns) {
+            box.first.push_back(c.lower);
+            box.second.push_back(c.upper);
+        }
     }
 
     // The input rows appended to one evaluated trial's weighted residual, then whitening; the refusal cause, or null.
     const char* reconcile(ObservationEvaluation& out, const std::vector<double>& optimizer, std::size_t parameters, bool jacobian) const {
-        const std::size_t n = out.weighted.size(), latent = groups.size(), columns = parameters + latent;
+        const std::size_t n = out.weighted.size(), latent = width(), columns = parameters + latent;
         auto& reconciled = out.reconciliation.emplace();
         reconciled.output_cost = out.data_cost;
         reconciled.row_groups = membership;
-        reconciled.column_groups = groups; reconciled.column_inputs = inputs;
         for (std::size_t c = 0; c < latent; ++c) {
             const double u = optimizer[parameters + c];
-            reconciled.values.push_back(measured[c] + sigma[c] * u);
+            const auto& col = this->columns[c];
+            reconciled.column_groups.push_back(col.group);
+            reconciled.column_inputs.push_back(col.input);
+            reconciled.values.push_back(col.affine.decode(u));
             reconciled.corrections.push_back(u); reconciled.penalties.push_back(u*u);
-            reconciled.row_groups.push_back(groups[c]);
+            reconciled.row_groups.push_back(col.group);
             reconciled.input_cost += 0.5 * u*u; out.weighted.push_back(u);
             if (jacobian) out.optimizer_gradient[(n + c) * columns + parameters + c] = 1.0;
         }
@@ -224,7 +240,7 @@ struct MeasurementChart final {
     // z = L^-1 e on the compact rows of the residual and of every complete column; excluded rows stay zero.
     // Output-first order makes the output cost marginal and the input cost conditional on the outputs.
     bool whiten(ObservationEvaluation& out, std::size_t columns) const {
-        const auto m = static_cast<Eigen::Index>(rows.size()), inputs = static_cast<Eigen::Index>(groups.size());
+        const auto m = static_cast<Eigen::Index>(rows.size()), inputs = static_cast<Eigen::Index>(this->width());
         const std::size_t width = out.optimizer_gradient.empty() ? 0 : columns;
         Eigen::MatrixXd e(m, static_cast<Eigen::Index>(1 + width));
         Eigen::Map<Eigen::VectorXd> weighted(out.weighted.data(), out.weighted.size());
@@ -247,7 +263,8 @@ struct MeasurementChart final {
             core::retain_first(out.first_numerical_failure, record);
             core::Scope scope("fit_whitening");
             scope.probe("solved_operands", e.data(), e.size());
-            scope.probe("cost", out.cost); scope.finish(record);
+            scope.probe("cost", out.cost);
+            scope.finish(record);
         }
         return finite;
     }

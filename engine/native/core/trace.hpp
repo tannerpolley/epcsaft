@@ -9,7 +9,6 @@
 #include <cstring>
 #include <exception>
 #include <initializer_list>
-#include <limits>
 #include <string>
 #include <string_view>
 #include <optional>
@@ -181,125 +180,82 @@ private:
 
 class Capture final {
 public:
-    explicit Capture(std::optional<bool> diagnostics = std::nullopt, const std::string& ipopt_log = {}, int ipopt_print_level = 12)
+    explicit Capture(std::optional<bool> diagnostics = std::nullopt, const std::string& path = {}, int level = 12)
         : previous_(current_trace()) {
-        if (!ipopt_log.empty()) {
-            trace_.ipopt_log = std::make_shared<IpoptLog>();
-            trace_.ipopt_log->destination = ipopt_log;
-            trace_.ipopt_log->print_level = ipopt_print_level;
-        }
+        trace_.diagnostics = diagnostics.value_or(previous_ && previous_->diagnostics);
+        if (!path.empty()) trace_.ipopt_log = std::make_shared<IpoptLog>(IpoptLog{path, {}, level, false, {}});
         else if (previous_) trace_.ipopt_log = previous_->ipopt_log;
-        trace_.diagnostics = diagnostics ? *diagnostics : previous_ && previous_->diagnostics;
-        parent_ = trace_.diagnostics && previous_ ? previous_->current : std::nullopt;
         current_trace() = &trace_;
     }
-    ~Capture() noexcept(false) { close_log(); current_trace() = previous_; forward(); }
+    ~Capture() { close_log(); current_trace() = previous_; }
     Capture(const Capture&) = delete;
     Capture& operator=(const Capture&) = delete;
 
     const Trace& trace() const noexcept { return trace_; }
     Trace take() {
         close_log();
-        forward();
-        Trace result = std::move(trace_);
+        auto trace = std::move(trace_);
         trace_ = {};
-        trace_.diagnostics = result.diagnostics;
-        return result;
+        trace_.diagnostics = trace.diagnostics;
+        return trace;
     }
-
 private:
+    void close_log() noexcept {
+        if (!trace_.ipopt_log) return;
+        if (!previous_ || previous_->ipopt_log != trace_.ipopt_log) trace_.ipopt_log->application.reset();
+        else previous_->incomplete |= trace_.incomplete;
+    }
     Trace trace_;
     Trace* previous_;
-    std::optional<std::uint32_t> parent_;
-    bool forwarded_ = false;
-    void close_log() noexcept {
-        if (trace_.ipopt_log && (!previous_ || previous_->ipopt_log != trace_.ipopt_log)) trace_.ipopt_log->application.reset();
-    }
-    void forward() {
-        if (forwarded_ || !previous_) return;
-        forwarded_ = true;
-        if (previous_->ipopt_log == trace_.ipopt_log) previous_->incomplete |= trace_.incomplete;
-        if (!trace_.diagnostics || !previous_->diagnostics) return;
-        const auto spans = previous_->spans.size();
-        for (auto span : trace_.spans) {
-            span.parent = span.parent ? std::optional<std::uint32_t>(*span.parent + spans) : parent_;
-            previous_->spans.push_back(std::move(span));
-        }
-        for (auto event : trace_.events) {
-            event.span += spans;
-            previous_->events.push_back(std::move(event));
-        }
-    }
 };
 
 class Scope final {
 public:
     explicit Scope(const char* name) : trace_(current_trace()) {
-        if (trace_ == nullptr) return;
+        if (!trace_) return;
         start_ = std::chrono::steady_clock::now();
-        parent_ = trace_->current;
-        trace_->spans.push_back({name, parent_, std::nullopt, 0.0});
-        index_ = static_cast<std::uint32_t>(trace_->spans.size() - 1);
+        index_ = static_cast<std::uint32_t>(trace_->spans.size());
+        trace_->spans.push_back({name, trace_->current, {}});
         trace_->current = index_;
     }
-
     ~Scope() {
-        if (trace_ == nullptr) return;
-        const auto now = std::chrono::steady_clock::now();
-        trace_->spans[*index_].wall_us =
-            std::chrono::duration<double, std::micro>(now - start_).count();
-        trace_->spans[*index_].completed = std::uncaught_exceptions() == exceptions_;
-        trace_->current = parent_;
+        if (!trace_) return;
+        auto& span = trace_->spans[index_];
+        span.wall_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start_).count();
+        span.completed = std::uncaught_exceptions() == exceptions_;
+        trace_->current = span.parent;
     }
-
     bool on() const noexcept { return trace_ != nullptr; }
-    bool diagnostics_on() const noexcept { return on() && trace_->diagnostics; }
+    bool diagnostics_on() const noexcept { return trace_ && trace_->diagnostics; }
     static std::optional<Scope> detailed(const char* name) {
-        const auto* trace = current_trace();
-        if (!trace || !trace->diagnostics) return std::nullopt;
-        return std::optional<Scope>(std::in_place, name);
+        if (const auto* trace = current_trace(); trace && trace->diagnostics) return std::optional<Scope>(std::in_place, name);
+        return std::nullopt;
     }
     bool nested(const char* name) const noexcept {
-        for (auto parent = parent_; parent; parent = trace_->spans[*parent].parent)
+        if (!trace_) return false;
+        for (auto parent = trace_->spans[index_].parent; parent; parent = trace_->spans[*parent].parent)
             if (std::strcmp(trace_->spans[*parent].name, name) == 0) return true;
         return false;
     }
-    template <typename Observation>
-    void observe(Observation&& observation) {
-        if (trace_) observation();
-    }
-
-    void probe(const char* name, double value, std::uint32_t iteration = 0) {
-        probe(name, {value}, iteration);
-    }
-    void probe(const char* name, std::initializer_list<double> values,
-               std::uint32_t iteration = 0, const char* reason = "") {
-        record_values(name, values.begin(), values.size(), iteration, reason);
-    }
-
-    void probe(const char* name, const double* values, std::size_t count, std::uint32_t iteration = 0) {
-        record_values(name, values, count, iteration, "");
-    }
-
-    void probe(const char* name, const std::vector<double>& values, std::uint32_t iteration = 0) {
-        record_values(name, values.data(), values.size(), iteration, "");
-    }
-
+    template<class Observe> void observe(Observe&& fn) { if (trace_) fn(); }
     void finish(const Convergence& record) {
-        observe([&] { trace_->spans[*index_].convergence = record; });
+        if (trace_) trace_->spans[index_].convergence = record;
     }
-
+    void probe(const char* name, double value, std::uint32_t iteration = 0) { probe(name, &value, 1, iteration); }
+    void probe(const char* name, const std::vector<double>& values, std::uint32_t iteration = 0) {
+        probe(name, values.data(), values.size(), iteration);
+    }
+    void probe(const char* name, std::initializer_list<double> values, std::uint32_t iteration = 0, const char* reason = "") {
+        probe(name, values.begin(), values.size(), iteration, reason);
+    }
+    void probe(const char* name, const double* values, std::size_t count, std::uint32_t iteration = 0, const char* reason = "") {
+        if (trace_) trace_->events.push_back({name, index_, iteration,
+            count ? std::vector<double>(values, values + count) : std::vector<double>{}, reason});
+    }
 private:
-    void record_values(const char* name, const double* values, std::size_t count, std::uint32_t iteration, const char* reason) {
-        if (!trace_) return;
-        Event event{name, *index_, iteration, {}, reason};
-        if (count) event.values.assign(values, values + count);
-        trace_->events.push_back(std::move(event));
-    }
     Trace* trace_;
-    std::optional<std::uint32_t> index_;
-    std::optional<std::uint32_t> parent_;
-    std::chrono::steady_clock::time_point start_;
+    std::uint32_t index_ = 0;
+    std::chrono::steady_clock::time_point start_{};
     int exceptions_ = std::uncaught_exceptions();
 };
 

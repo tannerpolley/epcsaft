@@ -79,26 +79,40 @@ void chain(const FitRequest& request, const std::vector<double>& map, double slo
         for (std::size_t c = 0; c < columns; ++c) out[c] += slope * gradient[r] * map[r * columns + c];
 }
 
-// Each input row names the first row with the same state; this is the sole membership map.
-std::vector<std::size_t> state_groups(const std::vector<Observation>& observations, const std::vector<std::size_t>* membership = nullptr,
-    const std::vector<bool>* selected = nullptr) {
-    std::vector<std::size_t> groups(observations.size()), anchors;
-    for (std::size_t i = 0; i < observations.size(); ++i) {
-        groups[i] = i;
-        const auto& row = observations[i];
-        if ((selected && !(*selected)[i]) || pressure_closed(row.kind) || row.countercurrent || addition(row.kind)
-            || row.kind == ObservationKind::LogEquilibriumConstant || row.kind == ObservationKind::Stability) continue;
-        const auto prior = std::find_if(anchors.begin(), anchors.end(), [&](std::size_t j) {
-            return (!membership || (*membership)[i] == (*membership)[j]) && same_state(row, observations[j]);
-        });
-        if (prior == anchors.end()) anchors.push_back(i);
-        else groups[i] = *prior;
-    }
-    return groups;
-}
-
 using RowIndices = std::vector<std::size_t>;
 using RowLists = std::vector<RowIndices>;
+
+// A declaration fixes which rows may share a solved state. Parameter changes leave
+// this partition intact; reconciled inputs get their own partition or measurement group.
+struct PreparedRows {
+    RowIndices anchor;
+    RowLists members;
+
+    explicit PreparedRows(const std::vector<Observation>& rows, const RowIndices* membership = nullptr,
+                          const std::vector<bool>* selected = nullptr) : anchor(rows.size()), members(rows.size()) {
+        RowIndices candidates;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto group = i;
+            if ((!selected || (*selected)[i]) && batchable(rows[i].kind)) {
+                const auto prior = std::find_if(candidates.begin(), candidates.end(), [&](std::size_t j) {
+                    return (!membership || (*membership)[i] == (*membership)[j]) && same_state(rows[i], rows[j]);
+                });
+                if (prior == candidates.end()) candidates.push_back(i);
+                else group = *prior;
+            }
+            anchor[i] = group;
+            members[group].push_back(i);
+        }
+    }
+
+    std::vector<const Observation*> select(std::size_t g, const std::vector<Observation>& rows,
+                                           const std::vector<double>* weights = nullptr) const {
+        std::vector<const Observation*> result;
+        for (auto i : members[g])
+            if (!weights || (*weights)[i] > 0.0) result.push_back(&rows[i]);
+        return result;
+    }
+};
 
 RowLists indexed_rows(const RowIndices& assignments, std::size_t count) {
     RowLists rows(count);
@@ -132,10 +146,14 @@ struct Trial final {
     std::vector<double> optimizer;
     ObservationEvaluation evaluation;
     bool jacobian = false;
-    EvaluatedCoordinates chart;
     ReferenceCache references;
 
-    Trial upgrade() const { return {model, observations, centers, {}, {}, false, chart, references}; }
+    Trial upgrade() const {
+        Trial trial{model, observations, centers};
+        trial.evaluation.chart = evaluation.chart;
+        trial.references = references;
+        return trial;
+    }
 };
 
 // The serial sweep's first failure: `row` orders failures across worker processes; `observation` is
@@ -206,9 +224,13 @@ StabilityTransition stability_transition(std::size_t row, const std::vector<doub
             const auto& y = b.report.present_phases;
             bool parent_changed = !std::equal(x.begin(), x.end(), y.begin(), y.end(),
                 [](const auto& l, const auto& r) { return l.at("density_side") == r.at("density_side"); });
-            if (previous.compiled && current.compiled) {
-                const auto& p = previous.compiled->problem.phases; const auto& q = current.compiled->problem.phases;
-                parent_changed |= !std::equal(p.begin(), p.end(), q.begin(), q.end(),
+            const auto declaration = [](const Prediction& p) {
+                return p.compiled ? &p.compiled->problem : p.solved_request.get();
+            };
+            const auto* p = declaration(previous);
+            const auto* q = declaration(current);
+            if (p && q) {
+                parent_changed |= !std::equal(p->phases.begin(), p->phases.end(), q->phases.begin(), q->phases.end(),
                     [](const auto& l, const auto& r) { return l.support == r.support && l.kind == r.kind; });
             }
             if (parent_changed) add("parent branch");
@@ -258,7 +280,7 @@ struct ObservationEvaluator::Impl final {
                 if (o.countercurrent) for (auto& stage : o.countercurrent->stages)
                     stage.solver_options = stage.solver_options.resolved(request.controls.solver_options);
             } return std::move(request); }()), result_(result), measurement_(measurement ? std::move(*measurement) : MeasurementChart(request_)),
-          groups_(state_groups(request_.observations, request_.uncertainty ? &measurement_.membership : nullptr)), sqrt_weights_(sqrt_weights) {
+          graph_(request_.observations, request_.uncertainty ? &measurement_.membership : nullptr), sqrt_weights_(sqrt_weights) {
         if (request_.uncertainty) for (std::size_t i = 0; i < sqrt_weights_.size(); ++i)
             if (sqrt_weights_[i] > 0.0 && request_.observations[i].kind != ObservationKind::Stability) sqrt_weights_[i] = request_.observations[i].scale / request_.uncertainty->output_sigma[i];
     }
@@ -267,7 +289,7 @@ struct ObservationEvaluator::Impl final {
         chain(request_, chart.map, slope, out.gradient.data() + row * raw_width_, mapped);
         const auto parameters = request_.coordinates.coordinates.size(), latent = measurement_.width();
         for (std::size_t c = 0; c < latent; ++c)
-            mapped[parameters + c] = slope * out.input_gradient[row * latent + c] * measurement_.sigma[c];
+            mapped[parameters + c] = slope * out.input_gradient[row * latent + c] * measurement_.columns[c].affine.scale;
     }
     RowLayout layout(bool jacobian) const {
         return {jacobian ? raw_width_ : 0, jacobian ? measurement_.width() : 0, bool(request_.uncertainty), has_stability_, has_capped_};
@@ -286,15 +308,15 @@ struct ObservationEvaluator::Impl final {
         const std::size_t count = core::current_trace() || fit_host.worker.empty() ? 1
             : requested > 0 ? static_cast<std::size_t>(requested) : processors();
         if (count == 1) return;
-        RowIndices owner(groups_.size());
+        RowIndices owner(graph_.anchor.size());
         std::size_t rank = 0;
         std::vector<std::size_t> heat_groups;
-        std::vector<std::size_t> load(std::min(count, groups_.size()), 0), heat_load(load);
-        const auto share = load.empty() ? 0 : (groups_.size() + load.size() - 1) / load.size();
-        for (std::size_t i = 0; i < groups_.size(); ++i) {
-            owner[i] = groups_[i] != i ? owner[groups_[i]] : electrolyte_observation(request_.observations[i].kind) ? 0 : rank++ % count;
+        std::vector<std::size_t> load(std::min(count, graph_.anchor.size()), 0), heat_load(load);
+        const auto share = load.empty() ? 0 : (graph_.anchor.size() + load.size() - 1) / load.size();
+        for (std::size_t i = 0; i < graph_.anchor.size(); ++i) {
+            owner[i] = graph_.anchor[i] != i ? owner[graph_.anchor[i]] : electrolyte_observation(request_.observations[i].kind) ? 0 : rank++ % count;
             const auto& current = request_.observations[i];
-            if (current.kind == ObservationKind::AdditionEnthalpy && groups_[i] == i) {
+            if (current.kind == ObservationKind::AdditionEnthalpy && graph_.anchor[i] == i) {
                 // Heat additions with the same initial state share its enthalpy and parameter columns.
                 const auto prior = std::find_if(heat_groups.begin(), heat_groups.end(), [&](std::size_t j) {
                     return heat_load[owner[j]] < share && equilibrium::same_problem_state(current.problem, request_.observations[j].problem);
@@ -306,7 +328,7 @@ struct ObservationEvaluator::Impl final {
                 } else owner[i] = owner[*prior];
                 ++heat_load[owner[i]];
             }
-            if (groups_[i] == i) ++load[owner[i]];
+            if (graph_.anchor[i] == i) ++load[owner[i]];
             if (current.kind != ObservationKind::Stability || !current.pressure_reference) continue;
             auto reference = pressure_reference_row(current);
             for (std::size_t j = 0; j < i; ++j) if (request_.observations[j].kind == ObservationKind::Stability && request_.observations[j].pressure_reference) {
@@ -317,8 +339,7 @@ struct ObservationEvaluator::Impl final {
         for (std::size_t k = 1; k < std::min(count, rank); ++k) workers_.start();
         partitions_ = indexed_rows(owner, workers_.sockets.size() + 1);
         for (std::size_t k = 1; k <= workers_.sockets.size(); ++k) {
-            put(workers_.sockets[k - 1], FitWorkerMode::StateGroups, request_.parameters, request_.thermochemistry, request_.coordinates.coordinates,
-                request_.observations, request_.holds, request_.uncertainty, request_.controls.solver_options.values, measurement_, sqrt_weights_);
+            put(workers_.sockets[k - 1], FitWorkerMode::StateGroups, state_worker_request(request_, measurement_, sqrt_weights_));
             put(workers_.sockets[k - 1], partitions_[k], k, deadline_);
         }
     }
@@ -348,7 +369,10 @@ struct ObservationEvaluator::Impl final {
             if (!out.stability_predictions.empty()) result_.stability_predictions = out.stability_predictions;
             return fail(optimizer, std::move(*failure), out);
         }
-        if (!prediction_pass_) publish(optimizer, jacobian, out, trial);
+        if (!prediction_pass_) {
+            publish(optimizer, jacobian, out, trial);
+            if (copy_hit) out = cached_->evaluation;
+        }
         return true;
     }
 
@@ -395,30 +419,30 @@ struct ObservationEvaluator::Impl final {
                     auto event = stability_transition(i, previous.first, previous.second, optimizer, *out.stability_predictions[i]);
                     if (!event.kind.empty()) result_.stability_transitions.push_back(std::move(event));
                 }
-                previous = {optimizer, transition_record(*out.stability_predictions[i])};
+                previous.first = optimizer;
+                previous.second.stability = out.stability_predictions[i]->stability;
+                previous.second.solved_request = out.stability_predictions[i]->solved_request;
             }
         }
         if (failure) return failure;
-        out.weighted.resize(n);
-        for (std::size_t i = 0; i < n; ++i) out.weighted[i] = sqrt_weights_[i] * out.residuals[i];
-        double sum = 0.0;
+        out.weighted.reserve(n);
+        double sum = 0;
         for (std::size_t i = 0; i < n; ++i) {
-            const double weighted = out.weighted[i];
-            sum += weighted * weighted;
+            const double w = sqrt_weights_[i] * out.residuals[i];
+            sum += w * w;
             if (!std::isfinite(sum))
                 return Failure{i, i, ObservationStatus::Nonfinite, jacobian,
-                    std::isfinite(weighted) ? "accumulated weighted cost not finite" : "weighted residual not finite"};
+                    std::isfinite(w) ? "accumulated weighted cost not finite" : "weighted residual not finite"};
+            (request_.observations[i].kind == ObservationKind::Stability ? out.stability_cost : out.data_cost) += 0.5 * w * w;
+            out.weighted.push_back(w);
         }
         out.cost = 0.5 * sum;
-        for (std::size_t i = 0; i < n; ++i)
-            (request_.observations[i].kind == ObservationKind::Stability ? out.stability_cost : out.data_cost)
-                += 0.5 * out.weighted[i] * out.weighted[i];
         const std::size_t parameters = request_.coordinates.coordinates.size(), latent = measurement_.width(), columns = this->width();
         if (jacobian) out.optimizer_gradient.resize((n + latent) * columns);
         for (std::size_t i = 0; jacobian && i < n; ++i) {
             if (sqrt_weights_[i] == 0.0) continue;
             const double slope = sqrt_weights_[i] * residual_slope(request_.observations[i], out.predictions[i]);
-            map_gradient(out, trial.chart, i, slope, out.optimizer_gradient.data() + i * columns);
+            map_gradient(out, trial.evaluation.chart, i, slope, out.optimizer_gradient.data() + i * columns);
             if (!Eigen::Map<const Eigen::VectorXd>(out.optimizer_gradient.data() + i * columns,
                 static_cast<Eigen::Index>(columns)).allFinite())
                 return Failure{i, i, ObservationStatus::Nonfinite, true, "optimizer Jacobian not finite"};
@@ -503,25 +527,6 @@ struct ObservationEvaluator::Impl final {
     }
 
     std::vector<std::pair<std::vector<double>, Prediction>> stability_history_;
-    // A separate copy of what stability_transition reads; the shared report is never edited.
-    static Prediction transition_record(const Prediction& p) {
-        Prediction out;
-        if (p.compiled) { out.compiled.emplace(); out.compiled->problem.phases = p.compiled->problem.phases; }
-        if (!p.stability) return out;
-        const auto& s = *p.stability;
-        auto& m = *(out.stability = std::make_shared<equilibrium::StabilityMeasure>());
-        m.available = s.available; m.event = s.event; m.minimizing_trial = s.minimizing_trial; m.minima = s.minima;
-        m.report.completed = s.report.completed; m.report.no_descent_in_trial_set = s.report.no_descent_in_trial_set;
-        m.report.trials.resize(s.report.trials.size());
-        for (const auto i : s.minima) m.report.trials.at(i).seed = s.report.trials.at(i).seed;
-        if (s.minimizing_trial) m.report.trials.at(*s.minimizing_trial) = s.report.trials.at(*s.minimizing_trial);
-        for (const auto& phase : s.report.present_phases) {
-            auto& kept = m.report.present_phases.emplace_back();
-            if (const auto side = phase.find("density_side"); side != phase.end()) kept.insert(*side);
-        }
-        return out;
-    }
-
     std::optional<Failure> compute_rows(const std::vector<double>& optimizer, bool jacobian, ObservationEvaluation& out,
                                        Trial& trial, bool same_point, core::Scope& scope) {
         const std::size_t n = request_.observations.size(), width = raw_width_;
@@ -538,38 +543,33 @@ struct ObservationEvaluator::Impl final {
             if (!same_point) {
                 const bool same_coordinates = cached_ && core::bitwise_equal(parameter_point.data(), parameter_point.size(),
                     cached_->optimizer.data(), parameter_point.size());
-                trial.chart = same_coordinates ? cached_->chart : evaluate_coordinates(request_.parameters, request_.coordinates, parameter_point, request_.holds, request_.thermochemistry, request_.controls.solver_options);
+                trial.evaluation.chart = same_coordinates ? cached_->evaluation.chart : evaluate_coordinates(request_.parameters, request_.coordinates, parameter_point, request_.holds, request_.thermochemistry, request_.controls.solver_options);
                 if (has_reactions_ || measurement_.width()) {
                     auto rows = std::make_shared<std::vector<Observation>>(request_.observations);
-                    if (has_reactions_) trial.chart.reaction_laws = request_.coordinates.apply(*rows, parameter_point);
+                    if (has_reactions_) trial.evaluation.chart.reaction_laws = request_.coordinates.apply(*rows, parameter_point);
                     measurement_.apply(request_, optimizer, *rows);
                     trial.observations = std::move(rows);
                 }
                 // Reference series and derivative tapes belong to the immutable EOS. Reaction laws belong to the observations.
-                const auto eos = trial.chart.active.size();
-                const bool same_eos = cached_ && core::bitwise_equal(trial.chart.physical.data(), eos,
-                    cached_->chart.physical.data(), eos);
+                const auto eos = trial.evaluation.chart.active.size();
+                const bool same_eos = cached_ && core::bitwise_equal(trial.evaluation.chart.physical.data(), eos,
+                    cached_->evaluation.chart.physical.data(), eos);
                 if (same_eos) trial.model = cached_->model;
-                else trial.model = std::make_shared<HelmholtzModel>(trial.chart.parameters, trial.chart.active, request_.thermochemistry, request_.controls.solver_options);
+                else trial.model = std::make_shared<HelmholtzModel>(trial.evaluation.chart.parameters, trial.evaluation.chart.active, request_.thermochemistry, request_.controls.solver_options);
             }
             const auto& observations = trial.observations ? *trial.observations : request_.observations;
             const auto near = [](double a, double b) {
                 return std::isfinite(a) && std::isfinite(b)
                     && std::abs(a - b) / std::max({1.0, std::abs(a), std::abs(b)}) <= policy::FIT_DENSITY_PARAMETER_FRACTION.value;
             };
-            const auto& physical = trial.chart.physical;
+            const auto& physical = trial.evaluation.chart.physical;
             const Trial* seed = !same_point && cached_ && std::equal(physical.begin(), physical.end(),
-                cached_->chart.physical.begin(), cached_->chart.physical.end(), near) ? &*cached_ : nullptr;
+                cached_->evaluation.chart.physical.begin(), cached_->evaluation.chart.physical.end(), near) ? &*cached_ : nullptr;
             scope.probe("density_seed_chart", seed ? 1.0 : 0.0);
             const auto& model = *trial.model;
             const auto& owned = partitions_.front();
             const auto count = process_ ? owned.size() : n;
             layout(jacobian).visit([&](auto member, std::size_t stride) { (out.*member).resize(count * stride); });
-            const auto group_rows = [&](std::size_t g, bool selected) {
-                std::vector<const Observation*> rows;
-                for (auto row : members_[g]) if (!selected || sqrt_weights_[row] > 0) rows.push_back(&observations[row]);
-                return rows;
-            };
             struct GroupActions { std::vector<PredictionGradient> columns; std::size_t next = 0; };
             std::map<std::size_t, GroupActions> actions;
             for (std::size_t j = 0; j < owned.size(); ++j) {
@@ -578,8 +578,8 @@ struct ObservationEvaluator::Impl final {
                 if (sqrt_weights_[i] == 0.0) continue;
                 if (interruptible_ && interrupted()) throw FitInterrupted{};
                 const auto& observation = observations[i];
-                const std::size_t g = groups_[i];
-                const bool single = members_[g].size() == 1;
+                const std::size_t g = graph_.anchor[i];
+                const bool single = graph_.members[g].size() == 1;
                 std::optional<Trial::Center> scratch;
                 auto& center = prediction_pass_ && single ? scratch.emplace() : trial.centers[g];
                 auto& prediction = center.prediction;
@@ -587,7 +587,7 @@ struct ObservationEvaluator::Impl final {
                     core::Scope scope("fit_group_prediction");
                     scope.probe("observation", static_cast<double>(i));
                     scope.probe("anchor", static_cast<double>(g));
-                    scope.probe("targets", static_cast<double>(members_[g].size()));
+                    scope.probe("targets", static_cast<double>(graph_.members[g].size()));
                     const bool capped_row = observation.kind == ObservationKind::SaturationCappedAdditionEnthalpy;
                     const auto& prior = seed && seed->observations ? (*seed->observations)[i] : observation;
                     const bool unchanged = observation.kind == ObservationKind::Stability || !request_.uncertainty
@@ -595,14 +595,14 @@ struct ObservationEvaluator::Impl final {
                         ? core::bitwise_equal(std::array{observation.temperature, observation.pressure}, std::array{prior.temperature, prior.pressure})
                             && core::bitwise_equal(observation.composition, prior.composition) && observation.branch == prior.branch
                         : same_state(observation, prior));
-                    const auto admission = needs_compiled_admission_ ? group_rows(g, false) : std::vector<const Observation*>{};
-                    const auto prior_start = starts_.find(g);
+                    const auto admission = needs_compiled_admission_ ? graph_.select(g, observations) : std::vector<const Observation*>{};
+                    const Prediction* accepted = cached_ ? &cached_->centers.at(g).prediction : nullptr;
                     static const std::optional<equilibrium::EquilibriumResult> cold;
-                    const auto& start = prior_start == starts_.end() ? cold : prior_start->second;
-                    set_previous_initial(trial.references, cached_ ? &cached_->centers.at(g).prediction : nullptr);
+                    const auto& start = accepted ? accepted->solved : cold;
+                    set_previous_initial(trial.references, accepted);
                     prediction = predict(model, observation, start, std::move(prediction.compiled), &trial.references,
                         seed && unchanged ? &seed->centers.at(g).prediction : nullptr, seed && unchanged ? seed->model.get() : nullptr,
-                        seed && unchanged && core::bitwise_equal(trial.chart.physical, seed->chart.physical), deadline_, admission);
+                        seed && unchanged && core::bitwise_equal(trial.evaluation.chart.physical, seed->evaluation.chart.physical), deadline_, admission);
                     if (prediction.status != ObservationStatus::Available && start && observation.kind != ObservationKind::SaturationCappedAdditionEnthalpy && observation.kind != ObservationKind::Stability) {
                         auto retry = predict(model, observation, std::nullopt, std::move(prediction.compiled), &trial.references,
                             nullptr, nullptr, false, deadline_, admission);
@@ -611,7 +611,7 @@ struct ObservationEvaluator::Impl final {
                     }
                     // Keep the action operands of plausible trials through a same-point Jacobian request.
                     if (prediction.stability && (interruptible_ || process_)) {
-                        auto measure = std::make_shared<equilibrium::StabilityMeasure>(*prediction.stability);
+                        auto& measure = prediction.stability;
                         for (std::size_t t = 0; t < measure->report.trials.size(); ++t) if (t != measure->minimizing_trial) {
                             equilibrium::StabilityTrial kept; kept.seed = std::move(measure->report.trials[t].seed);
                             if (measure->available && measure->coincident_supports
@@ -623,7 +623,6 @@ struct ObservationEvaluator::Impl final {
                             }
                             measure->report.trials[t] = std::move(kept);
                         }
-                        prediction.stability = std::move(measure);
                     }
                 } else if (center.projected_row != i && !pressure_closed(observation.kind)) project_prediction(model, observation, prediction);
                 center.projected_row = i;
@@ -653,11 +652,11 @@ struct ObservationEvaluator::Impl final {
                     scope.probe("anchor", static_cast<double>(g));
 
                     std::vector<ObservationInputDirection> directions;
-                    for (std::size_t c = 0; c < measurement_.width(); ++c) if (measurement_.membership[i] == measurement_.groups[c]) {
-                        const auto kind = request_.uncertainty->groups[measurement_.groups[c]].inputs[measurement_.inputs[c]].kind;
+                    for (std::size_t c = 0; c < measurement_.width(); ++c) if (measurement_.membership[i] == measurement_.columns[c].group) {
+                        const auto kind = measurement_.columns[c].kind;
                         ObservationInputDirection d;
-                        d.state.feed_amounts_mol = measurement_.composition[c];
-                        d.state.active_parameters.assign(trial.chart.active.size(), 0.0);
+                        d.state.feed_amounts_mol = measurement_.columns[c].feed_direction;
+                        d.state.active_parameters.assign(trial.evaluation.chart.active.size(), 0.0);
                         d.state.temperature_k = kind == MeasuredInputKind::Temperature ? 1.0 : 0.0;
                         d.state.pressure_pa = kind == MeasuredInputKind::Pressure ? 1.0 : 0.0;
                         d.molality = kind == MeasuredInputKind::Molality ? 1.0 : 0.0;
@@ -665,13 +664,13 @@ struct ObservationEvaluator::Impl final {
                     }
                     group.columns = pressure_closed(observation.kind) && directions.empty()
                         ? std::vector<PredictionGradient>{differentiate(model, observation, prediction)}
-                        : differentiate_group(model, group_rows(g, true), prediction, request_.coordinates, directions,
-                            [&](const double* gradient, double* mapped) { chain(request_, trial.chart.map, 1, gradient, mapped); }, &trial.references);
+                        : differentiate_group(model, graph_.select(g, observations, &sqrt_weights_), prediction, request_.coordinates, directions,
+                            [&](const double* gradient, double* mapped) { chain(request_, trial.evaluation.chart.map, 1, gradient, mapped); }, &trial.references);
                 }
                 const auto& gradient = group.columns[group.next++];
                 if (prediction.stability && !gradient.raw_minimum.empty()) {
                     auto& mapped = out.stability_predictions[slot]->stability_raw_gradient; mapped.resize(this->width());
-                    chain(request_, trial.chart.map, 1, gradient.raw_minimum.data(), mapped.data());
+                    chain(request_, trial.evaluation.chart.map, 1, gradient.raw_minimum.data(), mapped.data());
                 }
                 retain(gradient.first_numerical_failure);
                 if (gradient.status != ObservationStatus::Available)
@@ -679,7 +678,7 @@ struct ObservationEvaluator::Impl final {
                 std::copy_n(gradient.value.begin(), std::min(width, gradient.value.size()),
                           out.gradient.begin() + static_cast<std::ptrdiff_t>(slot * width));
                 std::size_t local = width;
-                for (std::size_t c = 0; c < measurement_.width(); ++c) if (measurement_.membership[i] == measurement_.groups[c])
+                for (std::size_t c = 0; c < measurement_.width(); ++c) if (measurement_.membership[i] == measurement_.columns[c].group)
                     out.input_gradient[slot * measurement_.width() + c] = gradient.value.at(local++);
             }
             return std::nullopt;
@@ -698,22 +697,12 @@ struct ObservationEvaluator::Impl final {
     // Neither a failed row nor an overflowing weighted/coordinate chain publishes starts or a cache. The only commit:
     // an Evaluated trial becomes Committed here, in the fit process on evaluate's verdict and in a worker on its byte.
     void publish(const std::vector<double>& optimizer, bool jacobian, ObservationEvaluation& out, Trial& trial) {
-        for (auto& [group, center] : trial.centers) {
-            if (center.prediction.solved) starts_[group] = center.prediction.solved;
-            if (jacobian && request_.observations[group].kind == ObservationKind::Stability) center.prediction = {};
-        }
         if (jacobian) clear_pressures(trial.references);
         trial.optimizer = optimizer;
-        // A worker has no reuse path; a fit's own process keeps only its stability rows' transition fields.
         if (!process_) {
-            out.chart = trial.chart;
+            out.chart = std::move(trial.evaluation.chart);
             core::retain_first(result_.first_numerical_failure, out.first_numerical_failure);
-            std::vector<std::optional<Prediction>> rows;
-            if (interruptible_) rows.swap(out.stability_predictions);
-            trial.evaluation = out;
-            for (const auto& row : rows)
-                trial.evaluation.stability_predictions.push_back(row ? std::optional(transition_record(*row)) : std::nullopt);
-            if (interruptible_) out.stability_predictions = std::move(rows);
+            trial.evaluation = std::move(out);
         }
         trial.jacobian = jacobian;
         cached_.emplace(std::move(trial));
@@ -733,15 +722,13 @@ struct ObservationEvaluator::Impl final {
     const bool has_capped_ = contains(ObservationKind::SaturationCappedAdditionEnthalpy);
     const bool has_stability_ = contains(ObservationKind::Stability);
     const bool has_reactions_ = has_reaction_coordinates(request_.coordinates);
-    const RowIndices groups_;
-    const RowLists members_ = indexed_rows(groups_, groups_.size());
+    const PreparedRows graph_;
     const std::size_t raw_width_ = request_.coordinates.tie().size() + request_.holds.size();
     std::vector<double> sqrt_weights_;
-    std::map<std::size_t, std::optional<equilibrium::EquilibriumResult>> starts_;
     std::optional<Trial> cached_;
     std::size_t trials_ = 0;
     std::size_t profile_evaluations_ = 0;
-    RowLists partitions_ = indexed_rows(RowIndices(groups_.size()), 1);
+    RowLists partitions_ = indexed_rows(RowIndices(graph_.anchor.size()), 1);
     std::size_t process_ = 0;
     bool prediction_pass_ = false;  // Terminal predictions do not promote centers or publish optimizer state.
     bool interruptible_ = false;  // a least-squares fit's own process: polls cancellation, compacts its committed rows
@@ -775,8 +762,8 @@ void serve_fit(int fd) {
     FitRequest request;
     MeasurementChart measurement;
     std::vector<double> sqrt_weights;
-    header(request.parameters, request.thermochemistry, request.coordinates.coordinates, request.observations,
-        request.holds, request.uncertainty, request.controls.solver_options.values, measurement, sqrt_weights);
+    auto setup = state_worker_request(request, measurement, sqrt_weights);
+    header(setup);
     FitResult result(request);
     ObservationEvaluator::Impl evaluator(std::move(request), result, sqrt_weights, std::move(measurement));
     get(fd, evaluator.partitions_.front(), evaluator.process_, evaluator.deadline_);
@@ -840,28 +827,11 @@ public:
     }
     int side(double value, int c) const { return value == lower_[c] ? -1 : value == upper_[c] ? 1 : 0; }  // Plus writes bounds exactly
     ceres::CallbackReturnType operator()(const ceres::IterationSummary& summary) override {
-        core::Scope scope("fit_iteration");
-        scope.probe("accepted", summary.step_is_successful ? 1.0 : 0.0, summary.iteration);
-        scope.probe("cost", summary.cost, summary.iteration);
-        scope.probe("ratio", summary.relative_decrease, summary.iteration);
-        scope.probe("cost_change", summary.cost_change, summary.iteration);
-        if (summary.relative_decrease != 0.0) scope.probe("predicted_cost_change", summary.cost_change / summary.relative_decrease, summary.iteration);
-        scope.probe("trust_radius", summary.trust_region_radius, summary.iteration);
         if (summary.iteration > 0 && !summary.step_is_successful) return ceres::SOLVER_CONTINUE;
         std::vector<double> gradient;
         // Ceres evaluates the accepted Jacobian and updates u_ before user callbacks: this is a cache hit.
         if (!evaluator_.gradient_at(u_, gradient)) return ceres::SOLVER_ABORT;
         const auto next = select_held(u_, gradient, lower_, upper_);
-        scope.observe([&] {
-            std::vector<double> mask(u_.size(), 0.0), projected(u_.size());
-            for (const int c : next) mask[c] = 1.0;
-            for (std::size_t c = 0; c < u_.size(); ++c)
-                projected[c] = u_[c] - std::clamp(u_[c] - gradient[c], lower_[c], upper_[c]);
-            scope.probe("optimizer", u_, summary.iteration);
-            scope.probe("held", mask, summary.iteration);
-            scope.probe("weighted_gradient", gradient, summary.iteration);
-            scope.probe("projected_gradient", projected, summary.iteration);
-        });
         bool contact = false;
         for (std::size_t k = 0; summary.iteration > 0 && summary.step_is_successful && k < free_.size(); ++k) {
             contact = contact || (side(u_[free_[k]], free_[k]) != 0 && side(u_[free_[k]], free_[k]) != at_bound_[k]);
@@ -967,11 +937,6 @@ FitCovarianceStatus covariance(FitResult& result, const FitRequest& request, std
         record.cause = "parameter Jacobian rank deficient; normal inverse unavailable";
         record.rank = std::make_shared<core::NumericalRank>(result.rank_records.back()); return record;
     });
-    if (auto scope = core::Scope::detailed("fit_rank")) {
-        scope->probe("singular_values", cov.singular_values);
-        for (const auto row : cov.objective_rows) scope->probe("objective_rows", static_cast<double>(row));
-        for (std::size_t c = 0; c < point.size(); ++c) scope->probe("optimizer_columns", static_cast<double>(c));
-    }
     // A bound is active in optimizer space, within the fit's own active distance of the values it bounds.
     for (std::size_t c = 0; c < point.size(); ++c)
         if (std::min(point[c] - lower[c], upper[c] - point[c]) < policy::FIT_ACTIVE_BOUND_DISTANCE.value)
@@ -1072,29 +1037,28 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
     for (std::size_t i = 0; i < selected.size(); ++i) if (refreshed(i)) selected[i] = true;
     const bool empty = std::none_of(selected.begin(), selected.end(), [](bool row) { return row; });
     struct CheckPoint { double value; std::optional<double> residual; ObservationStatus status; std::string unit; };
-    const auto predictions = [&](const HelmholtzModel& owner, const std::vector<Observation>& observations) {
+    const PreparedRows graph(request.observations, nullptr, &selected);
+    const auto predictions = [&](const HelmholtzModel& owner, const std::vector<Observation>& observations, const PreparedRows& graph) {
         if (empty) return std::vector<CheckPoint>{};
         std::vector<CheckPoint> result(observations.size());
         ReferenceCache references;
-        const auto groups = state_groups(observations, nullptr, &selected);
-        const auto members = indexed_rows(groups, groups.size());
         std::map<std::size_t, Prediction> centers;
         for (std::size_t i = 0; i < selected.size(); ++i) if (selected[i]) {
-            const auto g = groups[i];
+            const auto g = graph.anchor[i];
             auto& center = centers[g];
             validate(observations[i], owner, center.compiled ? &*center.compiled : nullptr);
             if (i == g || center.status != ObservationStatus::Available)
                 center = predict(owner, observations[i], {}, {}, &references);
             else project_prediction(owner, observations[i], center);
             result[i] = {center.value.value_or(NAN), center.residual, center.status, center.unit};
-            if (i == members[g].back()) centers.erase(g);
+            if (i == graph.members[g].back()) centers.erase(g);
         }
         return result;
     };
     const auto make_model = [&](const Parameters& p) { return HelmholtzModel(p, {}, request.thermochemistry, request.controls.solver_options); };
     const auto model = make_model(stored);
-    const auto candidate = predictions(model, request.observations);
-    const auto reconciled_values = reconciled ? predictions(model, *reconciled) : std::vector<CheckPoint>{};
+    const auto candidate = predictions(model, request.observations, graph);
+    const auto reconciled_values = reconciled ? predictions(model, *reconciled, PreparedRows(*reconciled, nullptr, &selected)) : std::vector<CheckPoint>{};
     // Checks use stored parameters; objective rows retain their accepted warm-start evaluation.
     for (std::size_t i = 0; i < candidate.size(); ++i) if (refreshed(i)) {
         const auto& prediction = reconciled ? reconciled_values[i] : candidate[i];
@@ -1102,7 +1066,7 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
         final->residuals[i] = prediction.residual.value_or(NAN);
         final->statuses[i] = prediction.status;
     }
-    const auto baseline = request.baseline ? predictions(make_model(*request.baseline), request.observations) : std::vector<CheckPoint>{};
+    const auto baseline = request.baseline ? predictions(make_model(*request.baseline), request.observations, graph) : std::vector<CheckPoint>{};
     std::vector<CheckResult> reports;
     for (const auto& group : request.checks) {
         CheckResult out;
@@ -1162,17 +1126,6 @@ std::vector<Observation> observations_at(const FitRequest& request, const std::v
     return observations;
 }
 
-std::pair<double, double> check_error(CheckMetric metric, const Observation& row, double prediction) {
-    if (!std::isfinite(prediction)) return {NAN, NAN};
-    if (metric == CheckMetric::AbsoluteDifference) return {prediction - row.observed, 1.0};
-    if (row.kind == ObservationKind::LogLinear) {
-        const double target = row.form == ResidualForm::LogRatio ? std::log(row.observed) : row.observed;
-        const double slope = 1.0 / std::log(10.0);
-        return {(prediction - target) * slope, slope};
-    }
-    if (!(prediction > 0.0 && row.observed > 0.0)) return {NAN, NAN};
-    return {std::log10(prediction / row.observed), 1.0 / (std::log(10.0) * prediction)};
-}
 void publish_candidate(FitResult& result, ObservationEvaluation final, const std::vector<double>& point) {
     result.optimizer = point;
     result.reconciliation = std::move(final.reconciliation);
@@ -1359,7 +1312,6 @@ static FitResult fit_parameters(const FitRequest& request) {
     std::vector<int> held;
     int remaining = controls.maximum_iterations;
     double seconds = controls.maximum_elapsed_time_seconds;
-    int round = 0;
     using T = FitTermination;
     for (bool first = true;; first = false) {
         if (!evaluator.gradient_at(optimizer, gradient)) {
@@ -1377,13 +1329,6 @@ static FitResult fit_parameters(const FitRequest& request) {
         std::vector<int> kept;
         std::set_union(held.begin(), held.end(), next.begin(), next.end(), std::back_inserter(kept));
         held = summary.termination_type == ceres::CONVERGENCE || kept.size() == width ? next : kept;
-        core::Scope round_scope("fit_round");
-        round_scope.probe("round", round++);
-        round_scope.observe([&] {
-            std::vector<double> mask(width, 0.0);
-            for (const int c : held) mask[c] = 1.0;
-            round_scope.probe("held", mask);
-        });
         ceres::Problem problem(problem_options);
         problem.AddResidualBlock(&cost, nullptr, optimizer.data());
         auto* box = new BoxChart(optimizer, lower, upper, held, evaluator);  // owned by the problem
@@ -1392,7 +1337,6 @@ static FitResult fit_parameters(const FitRequest& request) {
         options.max_num_iterations = remaining;
         options.max_solver_time_in_seconds = seconds;
         ceres::Solve(options, &problem, &summary);
-        round_scope.probe("termination", static_cast<double>(summary.termination_type));
         for (std::size_t k = first ? 0 : 1; k < summary.iterations.size(); ++k) {
             result.iteration_seconds.push_back(summary.iterations[k].iteration_time_in_seconds);
             result.iteration_costs.push_back(summary.iterations[k].cost);
@@ -1457,9 +1401,21 @@ static std::vector<RefitPrediction> admit_predictions(const FitRequest& request,
     if (!needed) return std::vector<RefitPrediction>(rows.size(), PredictionUncertainty{});
     if (rows.empty()) return admitted;
     admitted.reserve(rows.size());
-    const auto& coordinates = request.coordinates.coordinates;
-    const bool reactions = has_reaction_coordinates(request.coordinates);
-    std::vector<Observation> declarations = reactions ? request.observations : std::vector<Observation>{};
+    const auto admit_laws = [&](const auto& declarations) {
+        for (const auto& coordinate : request.coordinates.coordinates) if (coordinate.reaction)
+            admit_reaction_law(*coordinate.reaction, request.parameters.component_count(), declarations, request.thermochemistry);
+    };
+    std::vector<Observation> declarations;
+    if (has_reaction_coordinates(request.coordinates)) {
+        try {
+            admit_laws(request.observations);
+            declarations = prediction_reaction_basis(request.coordinates, request.observations);
+        } catch (const std::logic_error&) {
+            // A multistart fit may have rewritten the original training coefficients.
+            // Admit the full original declaration together with each proposed row.
+            declarations = request.observations;
+        }
+    }
     declarations.emplace_back();
     std::optional<HelmholtzModel> model;
     for (const auto& input : rows) {
@@ -1469,8 +1425,7 @@ static std::vector<RefitPrediction> admit_predictions(const FitRequest& request,
         row.scale = 1.0;
         row.form = ResidualForm::Difference;
         try {
-            for (const auto& coordinate : coordinates) if (coordinate.reaction)
-                admit_reaction_law(*coordinate.reaction, request.parameters.component_count(), declarations, request.thermochemistry);
+            admit_laws(declarations);
             if (!model) model.emplace(request.parameters, request.coordinates.active_parameters(), request.thermochemistry, request.controls.solver_options);
             validate_declaration(row, *model);
             admitted.emplace_back(std::move(row));

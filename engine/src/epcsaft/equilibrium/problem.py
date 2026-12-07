@@ -73,7 +73,7 @@ class IdealMoleFraction:
 
 def reaction_activities(model: _Model | IdealMoleFraction, result: _core.EquilibriumResult) -> list[_core.ReactionActivities]:
     """Read native dimensionless species activities and ln Q at the returned state, on each declared basis."""
-    return _core.reaction_activities(model._model, result)
+    return _call(model, _core.reaction_activities, result)
 
 
 def solid_activities(result: _core.EquilibriumResult) -> list[float | None]:
@@ -272,7 +272,7 @@ class Feed:
 
 def feed_composition(model: _Model, feed: Feed) -> list[float]:
     """Resolve the declared feed to charge-balanced mole fractions in model order."""
-    return _core.feed_composition(model._model, feed._native(model))
+    return _call(model, _core.feed_composition, feed._native(model))
 
 
 class MoleFractions(Feed):
@@ -602,6 +602,37 @@ def _vector(values: Mapping[str, float], component_ids: tuple[str, ...]) -> list
     return [values.get(component_id, 0.0) for component_id in component_ids]
 
 
+_TARGETS = (
+    "enthalpy_j", "entropy_j_per_k", "internal_energy_j", "volume_m3",
+    "enthalpy_j_per_mol", "entropy_j_per_mol_k", "internal_energy_j_per_mol", "volume_m3_per_mol",
+)
+_NATIVE_FIELDS = (*_TARGETS, "critical", "spinodal", "envelope", "azeotrope")
+_REACTION_FIELDS = ("equilibrium_constant", "affinity_j_per_mol", "correlation")
+
+
+def _set_fields[T](record: T, **fields: object) -> T:
+    for name, value in fields.items():
+        setattr(record, name, value)
+    return record
+
+
+def _fields(source, names):
+    return {name: getattr(source, name) for name in names}
+
+
+def _native_phase(phase: Phase, ids: tuple[str, ...]) -> _core.PhaseSpec:
+    kind = _phase_kind(phase)
+    support = sorted(_index(ids, name) for name in phase.support or ())
+    amount = _amount_spec(phase.amount, phase.name)
+    order = tuple(ids[i] for i in support) or ids
+    guess = phase.composition_guess
+    return _set_fields(
+        _core.PhaseSpec(), name=phase.name, kind=kind, support_declared=phase.support is not None,
+        support=support, amount=amount, packing_guess=phase.packing_guess,
+        composition_guess=_vector(guess, order) if isinstance(guess, Mapping) else list(guess),
+    )
+
+
 @dataclass(slots=True, eq=False, repr=False, match_args=False, kw_only=True)
 class Problem:
     """Declare the physical specification for the one native equilibrium driver.
@@ -699,76 +730,45 @@ class Problem:
 
     def __post_init__(self) -> None:  # None selects each default
         discover = isinstance(self.phases, Discover)
-        if not isinstance(self.phases, Discover):
+        if not discover:
             self.phases = tuple(() if self.phases is None else self.phases)
-        self.reactions = tuple(() if self.reactions is None else self.reactions)
-        self.solids = tuple(() if self.solids is None else self.solids)
-        self.standard_gibbs_j_per_mol = tuple(() if self.standard_gibbs_j_per_mol is None else self.standard_gibbs_j_per_mol)
+        for name in ("reactions", "solids", "standard_gibbs_j_per_mol"):
+            value = getattr(self, name)
+            setattr(self, name, tuple(() if value is None else value))
         self.topology_declared = (True if self.topology_declared is None else self.topology_declared) and not discover
 
     def _native(self, model: _Species) -> _core.EquilibriumProblem:
+        ids, phases = model.component_ids, self.phases
         native = _core.EquilibriumProblem()
         native.topology_declared = bool(self.topology_declared)
         if self.feed is not None:
             native.feed = self.feed._native(model)
         if self.prescribed_liquid_composition is not None:
-            native.prescribed_liquid_composition = _vector(self.prescribed_liquid_composition, model.component_ids)
-        native.standard_gibbs_j_per_mol = list(self.standard_gibbs_j_per_mol)
-        native.enthalpy_j = self.enthalpy_j
-        native.entropy_j_per_k = self.entropy_j_per_k
-        native.internal_energy_j = self.internal_energy_j
-        native.volume_m3 = self.volume_m3
-        native.enthalpy_j_per_mol = self.enthalpy_j_per_mol
-        native.entropy_j_per_mol_k = self.entropy_j_per_mol_k
-        native.internal_energy_j_per_mol = self.internal_energy_j_per_mol
-        native.volume_m3_per_mol = self.volume_m3_per_mol
-        native.critical = self.critical
-        native.spinodal = self.spinodal
-        native.envelope = self.envelope
-        native.azeotrope = self.azeotrope
-        native.temperature = _free_value(self.T)
-        native.pressure = _free_value(self.P)
-        native.neutral_reference = None if self.neutral_reference is None else self.neutral_reference._native(model)
+            native.prescribed_liquid_composition = _vector(self.prescribed_liquid_composition, ids)
+        _set_fields(
+            native, standard_gibbs_j_per_mol=list(self.standard_gibbs_j_per_mol), **_fields(self, _NATIVE_FIELDS),
+            temperature=_free_value(self.T), pressure=_free_value(self.P),
+            neutral_reference=None if self.neutral_reference is None else self.neutral_reference._native(model),
+        )
         if self.row_tolerance is not None:
             native.row_tolerance = self.row_tolerance
-        native_phases: list[_core.PhaseSpec] = []
-        phases = (() if self.phases.trials is None else self.phases.trials) if isinstance(self.phases, Discover) else self.phases
-        for phase in phases:
-            item = _core.PhaseSpec()
-            item.name = phase.name
-            item.kind = _phase_kind(phase)
-            item.support_declared = phase.support is not None
-            names = () if phase.support is None else phase.support
-            item.support = sorted(_index(model.component_ids, name) for name in names)  # native order
-            item.amount = _amount_spec(phase.amount, phase.name)
-            guess = phase.composition_guess
-            order = tuple(model.component_ids[i] for i in item.support) or model.component_ids
-            item.composition_guess = _vector(guess, order) if isinstance(guess, Mapping) else list(guess)
-            item.packing_guess = phase.packing_guess
-            native_phases.append(item)
-        if isinstance(self.phases, Discover):
-            if self.phases.mode not in ("full", "fast", "fast-tested"):
+        if isinstance(phases, Discover):
+            trials = None if phases.trials is None else [_native_phase(phase, ids) for phase in phases.trials]
+            if phases.mode not in ("full", "fast", "fast-tested"):
                 raise ValueError("Discover mode must be full, fast or fast-tested")
-            options = _core.StabilityOptions()
-            options.mode = getattr(_core.DiscoveryMode, self.phases.mode.title().replace("-", ""))
-            options.trials = None if self.phases.trials is None else native_phases
-            options.declaration_budget = self.phases.declaration_budget
-            options.trial_budget = self.phases.trial_budget
-            native.discovery = options
+            native.discovery = _set_fields(
+                _core.StabilityOptions(), mode=getattr(_core.DiscoveryMode, phases.mode.title().replace("-", "")),
+                trials=trials,
+                **_fields(phases, ("declaration_budget", "trial_budget")),
+            )
             native.phases = []
         else:
-            native.phases = native_phases
-        native_reactions: list[_core.ReactionSpec] = []
-        for reaction in self.reactions:
-            reaction_item = _core.ReactionSpec()
-            reaction_item.name = reaction.name
-            reaction_item.stoichiometry = _vector(reaction.stoichiometry, model.component_ids)
-            reaction_item.equilibrium_constant = reaction.equilibrium_constant
-            reaction_item.affinity_j_per_mol = reaction.affinity_j_per_mol
-            reaction_item.correlation = reaction.correlation
-            reaction_item.reference = reaction.reference
-            native_reactions.append(reaction_item)
-        native.reactions = native_reactions
+            native.phases = [_native_phase(phase, ids) for phase in phases]
+        native.reactions = [
+            _set_fields(_core.ReactionSpec(), name=r.name, stoichiometry=_vector(r.stoichiometry, ids),
+                        reference=r.reference, **_fields(r, _REACTION_FIELDS))
+            for r in self.reactions
+        ]
         native.solids = [solid._native(model) for solid in self.solids]
         return native
 
@@ -806,46 +806,27 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     constraints are checked when the declaration is compiled with a model.
     """
     allowed = {
-        "phases", "T", "P", "feed", "prescribed_liquid_composition", "reactions", "standard_gibbs_j_per_mol", "topology_declared",
-        "row_tolerance", "neutral_reference", "enthalpy_j", "entropy_j_per_k", "volume_m3", "internal_energy_j",
-        "enthalpy_j_per_mol", "entropy_j_per_mol_k", "volume_m3_per_mol", "internal_energy_j_per_mol",
+        "phases", "T", "P", "feed", "prescribed_liquid_composition", "reactions", "standard_gibbs_j_per_mol",
+        "topology_declared", "row_tolerance", "neutral_reference", *_TARGETS,
     }
     if unknown := set(mapping) - allowed:
         raise _core.ParameterError(f"unknown Problem key {', '.join(sorted(map(str, unknown)))}")
-    phases_value = mapping.get("phases")
-    if isinstance(phases_value, Discover):
-        phases: Sequence[Phase] | Discover = phases_value
-    elif phases_value == "discover":
-        phases = Discover()
-    else:
-        phases = tuple(_phase_from_mapping(item) for item in _records(phases_value, "phases"))
-    prescribed = mapping.get("prescribed_liquid_composition")
-    feed = _feed_from_mapping(mapping.get("feed")) if prescribed is None or mapping.get("feed") is not None else None
-    reactions = tuple(
-        _reaction_from_mapping(item) for item in _records(mapping.get("reactions", ()), "reactions")
-    )
+    phases = mapping.get("phases")
+    if not isinstance(phases, Discover):
+        phases = Discover() if phases == "discover" else tuple(map(_phase_from_mapping, _records(phases, "phases")))
+    prescribed, feed = (mapping.get(key) for key in ("prescribed_liquid_composition", "feed"))
+    feed = _feed_from_mapping(feed) if prescribed is None or feed is not None else None
+    reactions = tuple(map(_reaction_from_mapping, _records(mapping.get("reactions", ()), "reactions")))
     topology = mapping.get("topology_declared")
     if not isinstance(topology, bool | None):
         raise _core.ParameterError(f"topology_declared must be a bool, got {topology!r}")
     return Problem(
-        phases=phases,
-        T=_intensive_from_mapping(mapping.get("T"), "T"),
-        P=_intensive_from_mapping(mapping.get("P"), "P"),
-        feed=feed,
-        prescribed_liquid_composition=cast(Mapping[str, float], _record(prescribed, "prescribed_liquid_composition")) if prescribed is not None else None,
-        reactions=reactions,
-        standard_gibbs_j_per_mol=tuple(cast(Sequence[float], mapping.get("standard_gibbs_j_per_mol", ()))),
-        topology_declared=topology,
-        row_tolerance=cast(float | None, mapping.get("row_tolerance")),
-        enthalpy_j=cast(float | None, mapping.get("enthalpy_j")),
-        entropy_j_per_k=cast(float | None, mapping.get("entropy_j_per_k")),
-        internal_energy_j=cast(float | None, mapping.get("internal_energy_j")),
-        volume_m3=cast(float | None, mapping.get("volume_m3")),
-        enthalpy_j_per_mol=cast(float | None, mapping.get("enthalpy_j_per_mol")),
-        entropy_j_per_mol_k=cast(float | None, mapping.get("entropy_j_per_mol_k")),
-        internal_energy_j_per_mol=cast(float | None, mapping.get("internal_energy_j_per_mol")),
-        volume_m3_per_mol=cast(float | None, mapping.get("volume_m3_per_mol")),
+        phases=phases, **{name: _intensive_from_mapping(mapping.get(name), name) for name in ("T", "P")},
+        feed=feed, reactions=reactions, topology_declared=topology,
+        prescribed_liquid_composition=None if prescribed is None else _record(prescribed, "prescribed_liquid_composition"),
+        standard_gibbs_j_per_mol=tuple(mapping.get("standard_gibbs_j_per_mol", ())),
         neutral_reference=_neutral_reference_from_mapping(mapping.get("neutral_reference")),
+        **{name: mapping[name] for name in (*_TARGETS, "row_tolerance") if name in mapping},
     )
 
 
@@ -921,12 +902,9 @@ def _feed_from_mapping(value: object) -> Feed:
     record = _record(value, "feed")
     values = cast(Mapping[str, float], record.get("values"))
     basis = record.get("basis")
-    if basis == "mole_fractions":
-        return MoleFractions(values)
-    if basis == "amounts":
-        return Amounts(values)
-    if basis == "mass_fractions":
-        return MassFractions(values)
+    constructors = {"mole_fractions": MoleFractions, "amounts": Amounts, "mass_fractions": MassFractions}
+    if isinstance(basis, str) and basis in constructors:
+        return constructors[basis](values)
     if basis == "molalities":
         if "solvent_mass_kg" not in record:
             raise _core.ParameterError("missing solvent_mass_kg")
@@ -940,12 +918,9 @@ def _feed_from_mapping(value: object) -> Feed:
 
 def _reaction_from_mapping(value: Mapping[str, object]) -> Reaction:
     return Reaction(
-        cast(Mapping[str, float], value.get("stoichiometry")),
-        name=str(value.get("name", "")),
-        equilibrium_constant=cast(float | None, value.get("equilibrium_constant")),
-        affinity_j_per_mol=cast(float | None, value.get("affinity_j_per_mol")),
-        correlation=cast(_core.ReactionLogPolynomial | None, value.get("correlation")),
+        value.get("stoichiometry"), name=str(value.get("name", "")),
         reference=_reaction_reference_from_mapping(value.get("reference")),
+        **{name: value.get(name) for name in _REACTION_FIELDS},
     )
 
 
@@ -965,11 +940,17 @@ def _phase_kind(phase: Phase) -> _core.PhaseKind:
     kind = phase.kind
     if kind is None:
         raise _core.ParameterError(f"phase {phase.name} requires an explicit kind (liquid or vapor)")
-    if kind == "vapor":
-        return _core.PhaseKind.Vapor
-    if kind == "liquid":
-        return _core.PhaseKind.Liquid
+    if kind in ("liquid", "vapor"):
+        return getattr(_core.PhaseKind, kind.title())
     raise _core.ParameterError(f"unknown phase kind {kind}; expected liquid or vapor")
+
+
+def _native_problem(model, problem):
+    return problem._native(model) if isinstance(problem, Problem) else problem
+
+
+def _call(model, function, *args, report=False, **kwargs):
+    return (logged(function, model._model, *args, **kwargs) if report else function(model._model, *args, **kwargs))
 
 
 def solve_equilibrium(
@@ -1030,16 +1011,15 @@ def solve_equilibrium(
     not a global stability certificate; discovery is a bounded native search
     (ALG-EQUILIBRIUM and ALG-STABILITY).
     """
-    native = problem._native(model) if isinstance(problem, Problem) else problem
+    native = _native_problem(model, problem)
     if isinstance(model, IdealMoleFraction):
-        if branch_end_work_limit is not None:
-            raise ValueError("branch_end_work_limit requires a declared mixture bubble")
-        if work_limit is not None:
-            raise ValueError("work_limit requires a declared mixture bubble")
-        return logged(_core.solve_equilibrium, model._model, native, start)
-    return logged(
-        _core.solve_equilibrium, model._model, native, start, model.component_ids, work_limit,
-        branch_end_work_limit=branch_end_work_limit, prepared=prepared,
+        if branch_end_work_limit is not None or work_limit is not None:
+            name = "branch_end_work_limit" if branch_end_work_limit is not None else "work_limit"
+            raise ValueError(f"{name} requires a declared mixture bubble")
+        return _call(model, _core.solve_equilibrium, native, start, report=True)
+    return _call(
+        model, _core.solve_equilibrium, native, start, model.component_ids, work_limit,
+        branch_end_work_limit=branch_end_work_limit, prepared=prepared, report=True,
     )
 
 
@@ -1072,10 +1052,8 @@ def compile_problem(model: _Model | IdealMoleFraction, problem: Problem | _core.
     not a global stability certificate; discovery is a bounded native search
     (ALG-EQUILIBRIUM and ALG-STABILITY).
     """
-    native = problem._native(model) if isinstance(problem, Problem) else problem
-    if isinstance(model, IdealMoleFraction):
-        return _core.compile_problem(model._model, native)
-    return _core.compile_problem(model._model, native, model.component_ids)
+    names = () if isinstance(model, IdealMoleFraction) else (model.component_ids,)
+    return _call(model, _core.compile_problem, _native_problem(model, problem), *names)
 
 
 def asl_record(model: Mixture, problem: Problem, continuation: _core.ContinuationOptions, feed_offset: Sequence[float],
@@ -1200,13 +1178,11 @@ def continue_equilibrium(
     Inspect ``success``, ``stop`` and ``reached_path`` before treating a returned
     state as the requested endpoint (ALG-EQUILIBRIUM).
     """
-    request = _core.ContinuationRequest()
-    request.start_problem = start._native(model)
-    request.target_problem = target._native(model)
-    request.start_result = start_result
-    request.parameter_targets = () if parameter_targets is None else parameter_targets
-    request.options = options
-    return logged(_core.continue_equilibrium, model._model, request)
+    request = _set_fields(
+        _core.ContinuationRequest(), start_problem=start._native(model), target_problem=target._native(model),
+        start_result=start_result, parameter_targets=() if parameter_targets is None else parameter_targets, options=options,
+    )
+    return _call(model, _core.continue_equilibrium, request, report=True)
 
 
 def bubble_point(*, liquid: Phase, T: float, feed: Feed, reactions: Sequence[Reaction] | None = None,
@@ -1237,15 +1213,8 @@ def bubble_point(*, liquid: Phase, T: float, feed: Feed, reactions: Sequence[Rea
     No equilibrium calculation is performed. Native compilation/solve checks
     admitted phase kinds, supports, reactions and boundary existence.
     """
-    reactions = () if reactions is None else reactions
     vapor = Phase("V", kind="vapor", support=vapor_support, amount=Pinned(0.0))
-    return Problem(
-        phases=[liquid, vapor],
-        T=T,
-        P=Free(),
-        feed=feed,
-        reactions=reactions,
-    )
+    return Problem(phases=[liquid, vapor], T=T, P=Free(), feed=feed, reactions=reactions)
 
 
 def dew_point(*, vapor: Phase, T: float, feed: Feed, reactions: Sequence[Reaction] | None = None) -> Problem:
@@ -1273,14 +1242,8 @@ def dew_point(*, vapor: Phase, T: float, feed: Feed, reactions: Sequence[Reactio
     No equilibrium calculation is performed. Native compilation/solve checks
     admitted phase kinds, supports, reactions and boundary existence.
     """
-    reactions = () if reactions is None else reactions
-    return Problem(
-        phases=[Phase("L", kind="liquid", amount=Pinned(0.0)), vapor],
-        T=T,
-        P=Free(),
-        feed=feed,
-        reactions=reactions,
-    )
+    liquid = Phase("L", kind="liquid", amount=Pinned(0.0))
+    return Problem(phases=[liquid, vapor], T=T, P=Free(), feed=feed, reactions=reactions)
 
 
 def solve_equilibrium_starts(model: _Model, problem: Problem, starts: Sequence[_core.EquilibriumStart],
@@ -1317,7 +1280,7 @@ def solve_equilibrium_starts(model: _Model, problem: Problem, starts: Sequence[_
     The native owner enforces shared work limits and retains exhausted-budget
     causes rather than silently retrying without a bound (ALG-EQUILIBRIUM).
     """
-    return logged(_core.solve_equilibrium_starts, model._model, problem._native(model), list(starts), limits)
+    return _call(model, _core.solve_equilibrium_starts, problem._native(model), list(starts), limits, report=True)
 
 
 def tp_flash(model: _Model, *, T: float, P: float, feed: Feed) -> _core.EquilibriumResult:

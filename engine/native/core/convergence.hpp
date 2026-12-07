@@ -92,20 +92,12 @@ inline Stop classify(
     std::optional<double> amplification = std::nullopt,
     bool resolved_bracket = false
 ) noexcept {
-    if (!std::isfinite(residual) ||
-        (floor.has_value() && !std::isfinite(*floor)) ||
-        (contraction.has_value() && !std::isfinite(*contraction)) ||
-        (amplification.has_value() && !std::isfinite(*amplification))) {
+    const auto finite = [](const auto& value) { return !value || std::isfinite(*value); };
+    if (!(std::isfinite(residual) && finite(floor) && finite(contraction) && finite(amplification)))
         return Stop::nonfinite;
-    }
     if (resolved_bracket || residual <= criterion.value) return Stop::converged;
-    if (floor.has_value() && residual <= policy::FLOOR_MARGIN.value * *floor) {
-        return Stop::converged_to_floor;
-    }
-    if (budget_hit && (!contraction.has_value() || *contraction < 1.0)) {
-        return Stop::budget_exhausted;
-    }
-    return Stop::stalled;
+    if (floor && residual <= policy::FLOOR_MARGIN.value * *floor) return Stop::converged_to_floor;
+    return budget_hit && contraction.value_or(0.0) < 1.0 ? Stop::budget_exhausted : Stop::stalled;
 }
 
 class ResidualHistory final {

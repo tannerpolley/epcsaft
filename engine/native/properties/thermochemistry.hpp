@@ -96,28 +96,25 @@ struct ReactionLogPolynomial final {
 template <typename Scalar>
 Scalar reaction_log_value(const ReactionLogPolynomial& law, const Scalar& temperature,
                           std::size_t thermal_order = 0) {
-    Scalar value;
     if (thermal_order == 0) {
-        value = law.a + law.b / temperature + law.c * scalar_log(temperature / law.reference_temperature)
+        const Scalar value = law.a + law.b / temperature + law.c * scalar_log(temperature / law.reference_temperature)
             + law.d * temperature;
-        if (law.e == 0.0 && law.f == 0.0) return value;
-        return value + law.e / (temperature * temperature) + law.f * temperature * temperature;
+        return law.e == 0.0 && law.f == 0.0 ? value
+            : Scalar(value + law.e / (temperature * temperature) + law.f * temperature * temperature);
     }
     const Scalar t2 = temperature * temperature;
     if (thermal_order == 1) {
-        value = -law.b / t2 + law.c / temperature + law.d;
-        if (law.e == 0.0 && law.f == 0.0) return value;
-        return value - 2.0 * law.e / (t2 * temperature) + 2.0 * law.f * temperature;
+        const Scalar value = -law.b / t2 + law.c / temperature + law.d;
+        return law.e == 0.0 && law.f == 0.0 ? value
+            : Scalar(value - 2.0 * law.e / (t2 * temperature) + 2.0 * law.f * temperature);
     }
     if (thermal_order == 2) {
-        value = 2.0 * law.b / (t2 * temperature) - law.c / t2;
-        if (law.e == 0.0 && law.f == 0.0) return value;
-        return value + 6.0 * law.e / (t2 * t2) + 2.0 * law.f;
+        const Scalar value = 2.0 * law.b / (t2 * temperature) - law.c / t2;
+        return law.e == 0.0 && law.f == 0.0 ? value : Scalar(value + 6.0 * law.e / (t2 * t2) + 2.0 * law.f);
     }
     if (thermal_order == 3) {
-        value = -6.0 * law.b / (t2 * t2) + 2.0 * law.c / (t2 * temperature);
-        if (law.e == 0.0) return value;
-        return value - 24.0 * law.e / (t2 * t2 * temperature);
+        const Scalar value = -6.0 * law.b / (t2 * t2) + 2.0 * law.c / (t2 * temperature);
+        return law.e == 0.0 ? value : Scalar(value - 24.0 * law.e / (t2 * t2 * temperature));
     }
     throw std::invalid_argument("source thermal derivative order");
 }

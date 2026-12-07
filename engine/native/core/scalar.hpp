@@ -57,19 +57,22 @@ struct Taylor final {
     }
     [[gnu::always_inline]] friend Taylor operator*(Taylor a, Base b) { _Pragma("GCC unroll 8") for (Base& v : a.c) v *= b; return a; }
     [[gnu::always_inline]] friend Taylor operator*(Base a, Taylor b) { _Pragma("GCC unroll 8") for (Base& v : b.c) v = a * v; return b; }
-    // Quotients keep the value's Base division; the derivative coefficients multiply by one reciprocal.
-    [[gnu::always_inline]] friend Taylor operator/(const Taylor& a, const Taylor& b) {
-        Taylor q;
-        q.c[0] = a.c[0] / b.c[0];
-        const Base inverse = 1.0 / b.c[0];
+    template<class Forcing, class Term>
+    [[gnu::always_inline]] static Taylor recurrence(Base center, Forcing forcing, Term term,
+        std::size_t end_offset, Base scale) {
+        Taylor result(center);
         _Pragma("GCC unroll 8")
         for (std::size_t k = 1; k <= N; ++k) {
-            Base s = a.c[k];
+            Base sum = forcing(k);
             _Pragma("GCC unroll 8")
-            for (std::size_t j = 1; j <= k; ++j) s -= b.c[j] * q.c[k - j];
-            q.c[k] = s * inverse;
+            for (std::size_t j = 1; j <= k - end_offset; ++j) sum += term(result, k, j);
+            result.c[k] = sum * scale;
         }
-        return q;
+        return result;
+    }
+    [[gnu::always_inline]] friend Taylor operator/(const Taylor& a, const Taylor& b) {
+        return recurrence(a.c[0] / b.c[0], [&](std::size_t k) { return a.c[k]; },
+            [&](const Taylor& q, std::size_t k, std::size_t j) { return -b.c[j] * q.c[k - j]; }, 0, 1.0 / b.c[0]);
     }
     [[gnu::always_inline]] friend Taylor operator/(Taylor a, Base b) {
         const Base inverse = 1.0 / b;
@@ -79,45 +82,23 @@ struct Taylor final {
         return a;
     }
     [[gnu::always_inline]] friend Taylor operator/(Base a, const Taylor& b) { return Taylor(a) / b; }
-    // exp: k e_k = sum_j j a_j e_(k-j); log of (shift + a): (shift + a_0) l_k = a_k - sum_(j<k) j l_j a_(k-j) / k.
+    // Each forcing term contains the new input coefficient; the summation uses known output coefficients.
     [[gnu::always_inline]] friend Taylor exp_series(const Taylor& a, Base e0, Base shift) {
-        Taylor e;
-        e.c[0] = e0;
-        _Pragma("GCC unroll 8")
-        for (std::size_t k = 1; k <= N; ++k) {
-            Base s = 0.0;
-            _Pragma("GCC unroll 8")
-            for (std::size_t j = 1; j <= k; ++j)
-                s += (static_cast<Base>(j) / static_cast<Base>(k)) * a.c[j] * (j == k ? e0 + shift : e.c[k - j]);
-            e.c[k] = s;
-        }
-        return e;
+        return recurrence(e0, [](std::size_t) { return Base(0); },
+            [&](const Taylor& e, std::size_t k, std::size_t j) {
+                return (static_cast<Base>(j) / static_cast<Base>(k)) * a.c[j] * (j == k ? e0 + shift : e.c[k - j]);
+            }, 0, Base(1));
     }
     [[gnu::always_inline]] friend Taylor log_series(const Taylor& a, Base l0, Base shift) {
-        Taylor l;
-        l.c[0] = l0;
-        const Base inverse = 1.0 / (shift + a.c[0]);
-        _Pragma("GCC unroll 8")
-        for (std::size_t k = 1; k <= N; ++k) {
-            Base s = a.c[k];
-            _Pragma("GCC unroll 8")
-            for (std::size_t j = 1; j < k; ++j) s -= (static_cast<Base>(j) / static_cast<Base>(k)) * l.c[j] * a.c[k - j];
-            l.c[k] = s * inverse;
-        }
-        return l;
+        return recurrence(l0, [&](std::size_t k) { return a.c[k]; },
+            [&](const Taylor& l, std::size_t k, std::size_t j) {
+                return -(static_cast<Base>(j) / static_cast<Base>(k)) * l.c[j] * a.c[k - j];
+            }, 1, 1.0 / (shift + a.c[0]));
     }
     [[gnu::always_inline]] friend Taylor sqrt(const Taylor& a) {
-        Taylor s;
-        s.c[0] = scalar_sqrt(a.c[0]);
-        const Base inverse = 0.5 / s.c[0];
-        _Pragma("GCC unroll 8")
-        for (std::size_t k = 1; k <= N; ++k) {
-            Base v = a.c[k];
-            _Pragma("GCC unroll 8")
-            for (std::size_t j = 1; j < k; ++j) v -= s.c[j] * s.c[k - j];
-            s.c[k] = v * inverse;
-        }
-        return s;
+        const Base s = scalar_sqrt(a.c[0]);
+        return recurrence(s, [&](std::size_t k) { return a.c[k]; },
+            [](const Taylor& q, std::size_t k, std::size_t j) { return -q.c[j] * q.c[k - j]; }, 1, 0.5 / s);
     }
 };
 

@@ -126,101 +126,61 @@ struct HelmholtzTape final {
         bool include_residual = true,
         bool reference_insertion = false
     ) {
-        const auto& parameters = model.parameters();
-        const std::size_t components = parameters.component_count();
-        const std::size_t point_size = point.size();
-        const std::size_t sites_count = include_residual ? site_fractions.size() : 0;
-        const bool include_contributions = include_residual && !reference_insertion;
-        double total_value = 0.0;
-        for (std::size_t component = 0; component < components; ++component) {
-            total_value += point[2 + component];
-        }
-        std::vector<double> reference_composition;
-        reference_composition.reserve(components);
-        for (std::size_t component = 0; component < components; ++component) {
-            reference_composition.push_back(point[2 + component] / total_value);
-        }
-        std::vector<AD> independent(point.begin(), point.end());
-        if (include_residual) {
-            independent.insert(independent.end(), site_fractions.begin(), site_fractions.end());
-        }
-        CppAD::Independent(independent);
-        RecordingOwner recording;
+        const auto& p = model.parameters();
+        const auto components = p.component_count(), width = point.size();
+        const auto sites = include_residual ? site_fractions.size() : 0;
+        const bool contributions = include_residual && !reference_insertion;
+        const bool thermal = !ideal_correlations.empty();
+        const auto begin = point.begin() + 2, end = begin + components;
+        const double amount = std::accumulate(begin, end, 0.0);
+        std::vector<double> reference(begin, end);
+        for (auto& x : reference) x /= amount;
 
-        std::vector<AD> amounts(
-            independent.begin() + 2,
-            independent.begin() + 2 + static_cast<std::ptrdiff_t>(components)
-        );
-        AD total = AD(0.0);
-        for (const AD& amount : amounts) {
-            total += amount;
-        }
-        AD density = total / independent[1];
-        std::vector<AD> composition;
-        composition.reserve(components);
-        for (const AD& amount : amounts) {
-            composition.push_back(amount / total);
-        }
-        std::vector<AD> dependent;
+        std::vector<AD> input(point.begin(), point.end()), output;
+        if (include_residual) input.insert(input.end(), site_fractions.begin(), site_fractions.end());
+        CppAD::Independent(input);
+        RecordingOwner recording;
+        std::vector<AD> x(input.begin() + 2, input.begin() + 2 + components);
+        const AD total = std::accumulate(x.begin(), x.end(), AD(0));
+        const AD temperature = input[0], density = total / input[1];
+        for (auto& value : x) value /= total;
         if (include_residual) {
-            const std::vector<AD> sites(
-                independent.end() - static_cast<std::ptrdiff_t>(sites_count), independent.end());
-            const auto tape_parameters = make_tape_parameters(
-                parameters, model.active_parameters(),
-                std::vector<AD>(
-                    independent.begin() + 2 + static_cast<std::ptrdiff_t>(components),
-                    independent.begin() + static_cast<std::ptrdiff_t>(point_size)));
-            const auto sigma = segment_sigma(independent[0], tape_parameters);
-            const auto diameter = segment_diameter(independent[0], tape_parameters, sigma);
-            auto [electrolyte, born] = supported_electrostatics(
-                independent[0], density,
-                composition, reference_composition, tape_parameters, &sigma);
-            // EqIDs born_residual_helmholtz, reference_single_insertion_taylor: DH is zero;
-            // retain the Born first insertion only on the separate ion-free reference tape.
-            if (reference_insertion) born = born_contribution(independent[0], composition,
-                tape_parameters, electrolyte.bulk_relative_permittivity);
-            const auto delta = parameters.ideal_gas ? std::vector<AD>{} : association_delta(
-                independent[0], density, composition, tape_parameters, sigma,
-                diameter);
-            const auto products = association_products(density, composition, tape_parameters, sites, delta);
-            const auto& residuals = products.second;
-            const auto terms = residual_helmholtz(independent[0], density, composition,
-                tape_parameters, sigma, diameter, sites, products);
-            dependent.push_back(extensive_residual_helmholtz(total, terms, electrolyte.screening, born, parameters));
-            dependent.insert(dependent.end(), residuals.begin(), residuals.end());
-            if (include_contributions) dependent.insert(dependent.end(), {
-                terms.hard_chain, terms.dispersion, terms.association, electrolyte.screening,
-                born, terms.dipolar, terms.cation_mixing, electrolyte.bulk_relative_permittivity});
+            const auto mapped = make_tape_parameters(p, model.active_parameters(),
+                std::vector<AD>(input.begin() + 2 + components, input.begin() + width));
+            const auto sigma = segment_sigma(temperature, mapped), diameter = segment_diameter(temperature, mapped, sigma);
+            auto [electro, born] = supported_electrostatics(temperature, density, x, reference, mapped, &sigma);
+            if (reference_insertion) born = born_contribution(temperature, x, mapped, electro.bulk_relative_permittivity);
+            const std::vector<AD> fractions(input.begin() + width, input.end());
+            const auto strength = p.ideal_gas ? std::vector<AD>{} : association_delta(temperature, density, x, mapped, sigma, diameter);
+            const auto products = association_products(density, x, mapped, fractions, strength);
+            const auto terms = residual_helmholtz(temperature, density, x, mapped, sigma, diameter, fractions, products);
+            output.push_back(extensive_residual_helmholtz(total, terms, electro.screening, born, p));
+            output.insert(output.end(), products.second.begin(), products.second.end());
+            if (contributions) output.insert(output.end(), {terms.hard_chain, terms.dispersion, terms.association,
+                electro.screening, born, terms.dipolar, terms.cation_mixing, electro.bulk_relative_permittivity});
         }
-        if (!ideal_correlations.empty()) {
+        const auto ideal_offset = output.size();
+        if (thermal) {
             std::vector<bool> supported;
-            supported.reserve(components);
-            for (std::size_t i = 0; i < components; ++i) {
-                supported.push_back(point[2 + i] > 0.0);
-            }
-            const auto ideal = evaluate_ideal_mixture(
-                ideal_correlations, ideal_pressure, independent[0], density,
-                composition, supported);
-            dependent.insert(dependent.end(), {
-                ideal.enthalpy, ideal.internal_energy, ideal.entropy,
+            for (double value : reference) supported.push_back(value > 0.0);
+            const auto ideal = evaluate_ideal_mixture(ideal_correlations, ideal_pressure, temperature, density, x, supported);
+            output.insert(output.end(), {ideal.enthalpy, ideal.internal_energy, ideal.entropy,
                 ideal.isobaric_heat_capacity, ideal.isochoric_heat_capacity});
         }
-        auto result = std::make_unique<HelmholtzTape>();
-        result->function = CppAD::ADFun<double>(independent, dependent);
+        auto tape = std::make_unique<HelmholtzTape>();
+        tape->function.Dependent(input, output);
         recording.active = false;
-        result->function.optimize("no_cumulative_sum_op");
-        result->predicates = std::move(predicates);
-        if (include_residual && density_temperature_ion_suppression(parameters.permittivity_form))
-            result->quotient_model = &model;
-        result->regular_count = point_size;
-        result->site_count = sites_count;
-        result->contribution_offset = include_contributions ? 1 + sites_count : 0;
-        result->ideal_offset = include_residual ? 1 + sites_count : 0;
-        if (include_contributions) result->ideal_offset += ContributionCount;
-        result->residual_available = include_residual;
-        result->ideal_available = !ideal_correlations.empty();
-        result->site_values = include_residual ? site_fractions : std::vector<double>{};
-        return result;
+        tape->function.optimize("no_cumulative_sum_op");
+        tape->predicates = std::move(predicates);
+        tape->regular_count = width;
+        tape->site_count = sites;
+        tape->residual_available = include_residual;
+        tape->ideal_available = thermal;
+        tape->ideal_offset = ideal_offset;
+        tape->contribution_offset = contributions ? 1 + sites : 0;
+        if (include_residual) tape->site_values = site_fractions;
+        if (include_residual && density_temperature_ion_suppression(p.permittivity_form)) tape->quotient_model = &model;
+        return tape;
     }
 
     const std::vector<double>& forward_zero(const std::vector<double>& point, std::size_t* forward_count = nullptr) {
@@ -289,88 +249,87 @@ struct HelmholtzTape final {
         const AssociationAction* association = nullptr, std::size_t first_order = 0, std::size_t paths = 1
     ) {
         for (std::size_t path = 0; path < paths; ++path) core::CalculationWork::energy_evaluation();
-        core::Scope scope("implicit_taylor"), evaluation("evaluate");
-        scope.probe("derivative_order", static_cast<double>(order));
-        const std::size_t input_count = regular_count + site_count;
+        const auto width = regular_count + site_count, orders = order + 1;
+        const bool lift = site_count && factorization;
+        const bool packed = lift && paths == 1 && order > 1 && first_order == 0;
         auto& input = taylor_input;
-        std::vector<double> output;
-        if (output_prefix != nullptr) output_prefix->resize(first_order);
-        if (site_coefficients) site_coefficients->resize(first_order * site_count);
-        if (right_coefficients) right_coefficients->resize(first_order * site_count);
-        // Without U, callers may consume only the site-independent Ideal outputs.
-        // The site equations determine one coefficient at a time. Once these are known,
-        // the scalar energy tape can propagate all orders in one traversal.
-        const bool solve_sites = site_count && factorization;
-        const bool pack = paths == 1 && first_order == 0 && order > 1 && solve_sites;
-        const auto orders = order + 1;
         auto& coefficients = packed_input;
         auto& scales = residual_scales;
-        if (pack) coefficients.resize(input_count * orders);
-        if (pack && coefficient_residual) scales.resize(orders);
-        const auto save_residual = [&](double value, double scale) {
-            *coefficient_residual = std::max(*coefficient_residual,
-                std::isfinite(scale) && std::isfinite(value) ? std::abs(value) / scale : std::numeric_limits<double>::infinity());
+        if (packed) coefficients.resize(width * orders);
+        scales.resize(orders * paths);
+        if (output_prefix) output_prefix->resize(first_order);
+        if (site_coefficients) site_coefficients->resize(first_order * site_count);
+        if (right_coefficients) right_coefficients->resize(first_order * site_count);
+        std::vector<double> output;
+        const auto save = [&](std::size_t degree) {
+            for (std::size_t i = 0; i < width; ++i) coefficients[i * orders + degree] = input[i];
         };
-        const auto save_input = [&](std::size_t k) {
-            for (std::size_t i = 0; i < input_count; ++i) coefficients[i * orders + k] = input[i];
+        const auto check = [&](std::size_t degree) {
+            if (!coefficient_residual || !lift || !degree) return;
+            for (std::size_t lane = 0; lane < paths; ++lane) for (std::size_t a = 0; a < site_count; ++a) {
+                const double defect = output[(1 + a) * paths + lane], scale = scales[degree * paths + lane];
+                const auto residual = std::isfinite(defect) && std::isfinite(scale) ? std::abs(defect) / scale : INFINITY;
+                *coefficient_residual = std::max(*coefficient_residual, residual);
+            }
         };
-        for (std::size_t current = first_order; current <= order; ++current) {
-            input.assign(current ? paths * input_count : input_count, 0.0);
-            std::copy(regular_coefficients[current].begin(), regular_coefficients[current].end(), input.begin());
-            if (!current) {
+        for (std::size_t k = first_order; k <= order; ++k) {
+            input.assign(k ? width * paths : width, 0.0);
+            std::copy(regular_coefficients[k].begin(), regular_coefficients[k].end(), input.begin());
+            std::vector<double> known;
+            if (!k) {
                 std::copy(site_values.begin(), site_values.end(), input.begin() + regular_count);
                 output = forward_zero(input, forward_count);
-                if (pack) save_input(0);
-                if (order && solve_sites) forward_sites_zero(input, forward_count);
-                if (output_prefix != nullptr) output_prefix->push_back(output);
-                if (site_coefficients) site_coefficients->insert(site_coefficients->end(), input.begin() + regular_count, input.end());
-                if (right_coefficients) for (std::size_t a = 0; a < site_count; ++a) right_coefficients->push_back(-output[1+a]);
-                continue;
-            }
-            const auto forward = [&](auto& tape) {
-                if (forward_count) ++*forward_count;
-                return paths == 1 ? tape.Forward(current, input) : tape.Forward(current, paths, input);
-            };
-            const auto known = forward(solve_sites ? site_equations : function);
-            const std::size_t offset = solve_sites ? 0 : 1;
-            for (std::size_t path = 0; solve_sites && path < paths; ++path) {
-                const auto rhs = [&](std::size_t s) { return -known[(offset + s) * paths + path]; };
-                const auto put = [&](std::size_t s, double v) { input[(regular_count + s) * paths + path] = v; };
-                if (current == 1 && association && association->tangent(rhs, put)) continue;
-                const Eigen::VectorXd right = Eigen::VectorXd::NullaryExpr(site_count, rhs);
-                const Eigen::VectorXd coefficient = factorization->solve(right);
-                for (std::size_t s = 0; s < site_count; ++s) put(s, coefficient[s]);
-                if (solve_count) ++*solve_count;
-            }
-            if (solve_sites && current < order
-                && std::any_of(input.begin() + regular_count * paths, input.end(), [](double x) { return x != 0.0; }))
-                forward(site_equations);
-            if (pack) save_input(current);
-            else output = solve_sites ? forward(function) : known;
-            if (!pack && output_prefix) output_prefix->push_back(output);
-            if (site_coefficients) site_coefficients->insert(site_coefficients->end(), input.begin() + regular_count, input.end());
-            if (right_coefficients) for (std::size_t a = 0; a < site_count; ++a) right_coefficients->push_back(-known[offset+a]);
-            for (std::size_t path = 0; coefficient_residual && solve_sites && path < paths; ++path) {
-                double scale = 1.0;
-                for (std::size_t site = 0; site < site_count; ++site) {
-                    const double value = known[site * paths + path];
-                    scale = std::isfinite(value) ? std::max(scale, std::abs(value)) : std::numeric_limits<double>::infinity();
+                if (lift && order) forward_sites_zero(input, forward_count);
+                if (right_coefficients) right_coefficients->insert(right_coefficients->end(),
+                    output.begin() + 1, output.begin() + 1 + site_count);
+            } else {
+                const auto forward = [&](auto& tape) {
+                    if (forward_count) ++*forward_count;
+                    return paths == 1 ? tape.Forward(k, input) : tape.Forward(k, paths, input);
+                };
+                known = forward(lift ? site_equations : function);
+                if (lift) {
+                    Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> rows(
+                        known.data(), site_count, paths);
+                    const auto store = [&](std::size_t a, double v) { input[regular_count + a] = v; };
+                    if (!(paths == 1 && k == 1 && association && association->tangent(
+                        [&](std::size_t a) { return -known[a]; }, store))) {
+                        const Eigen::MatrixXd solved = factorization->solve(-rows);
+                        for (std::size_t a = 0; a < site_count; ++a)
+                            for (std::size_t lane = 0; lane < paths; ++lane)
+                                input[(regular_count + a) * paths + lane] = solved(a, lane);
+                        if (solve_count) ++*solve_count;
+                    }
+                    if (coefficient_residual) for (std::size_t lane = 0; lane < paths; ++lane)
+                        scales[k * paths + lane] = rows.col(lane).allFinite() ? std::max(1.0, rows.col(lane).cwiseAbs().maxCoeff()) : INFINITY;
+                    if (k < order && std::any_of(input.begin() + regular_count * paths, input.end(), [](double v) { return v != 0; }))
+                        forward(site_equations);
                 }
-                if (pack) scales[current] = scale;
-                else for (std::size_t site = 0; site < site_count; ++site)
-                    save_residual(output[(1 + site) * paths + path], scale);
+                if (right_coefficients) {
+                    const auto start = known.begin() + (lift ? 0 : paths);
+                    right_coefficients->insert(right_coefficients->end(), start, start + site_count * paths);
+                }
+                if (!packed) output = lift ? forward(function) : std::move(known);
+            }
+            if (right_coefficients) {
+                const auto count = site_count * (k ? paths : 1);
+                for (auto it = right_coefficients->end() - count; it != right_coefficients->end(); ++it) *it = -*it;
+            }
+            if (site_coefficients) site_coefficients->insert(site_coefficients->end(),
+                input.begin() + regular_count * (k ? paths : 1), input.end());
+            if (packed) save(k);
+            if (!k || !packed) {
+                check(k);
+                if (output_prefix) output_prefix->push_back(output);
             }
         }
-        if (pack) {
+        if (packed) {
             const auto values = function.Forward(order, coefficients);
             if (forward_count) ++*forward_count;
-            output.resize(function.Range());
             for (std::size_t k = 1; k <= order; ++k) {
-                if (output_prefix || k == order)
-                    for (std::size_t i = 0; i < output.size(); ++i) output[i] = values[i * orders + k];
+                for (std::size_t i = 0; i < output.size(); ++i) output[i] = values[i * orders + k];
+                check(k);
                 if (output_prefix) output_prefix->push_back(output);
-                if (coefficient_residual) for (std::size_t site = 0; site < site_count; ++site)
-                    save_residual(values[(1 + site) * orders + k], scales[k]);
             }
         }
         return output;

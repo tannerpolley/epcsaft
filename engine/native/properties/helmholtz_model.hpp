@@ -692,7 +692,7 @@ private:
     bool ensure_tape(const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
         const IdealIntervals&, double, bool) const;
     HelmholtzDerivatives pure_state_derivatives(double temperature, double volume) const;
-    HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool, bool,
+    HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool,
         detail::StateContributions* = nullptr) const;
     struct EnergyActionCenter;
     ResidualEnergyAction energy_action_locked(double, double, const std::vector<double>&,
@@ -716,7 +716,6 @@ private:
     mutable std::array<std::unique_ptr<detail::HelmholtzTape>, 2> reference_tapes_;
     mutable SweepCounters counters_;
     mutable std::deque<std::pair<std::vector<double>, std::vector<NeutralReferenceReactionDiagnostic>>> references_;
-    mutable std::map<std::vector<double>, std::pair<ReferenceTaylor, ReferenceTaylorError>, ReferenceTaylorKeyLess> reference_series_;
     // reference_taylor central Hessians of this immutable model by exact (T, V, n): a short FIFO (#449).
     mutable std::deque<std::pair<std::vector<double>, HelmholtzDerivatives>> centrals_;
     mutable std::mutex mutex_;

@@ -19,6 +19,7 @@ from typing import Any, cast
 
 from .. import _core
 from .problem import (
+    _call,
     _index,
     _Model,
     Amounts,
@@ -94,7 +95,7 @@ PreparedSuppliedTrials = _core.PreparedSuppliedTrials
 
 def prepare_supplied_trials(model: _Model, temperature: float, trials: list[_core.PhaseSpec]) -> PreparedSuppliedTrials:
     """Prepare ordered supplied points at temperature [K] for this fluid model."""
-    return _core.prepare_supplied_trials(model._model, temperature, trials)
+    return _call(model, _core.prepare_supplied_trials, temperature, trials)
 
 
 Quantity = _core.Quantity
@@ -108,7 +109,7 @@ project_numerical_estimate = _core.project_numerical_estimate
 
 
 def equilibrium_numerical_estimates(model: _Model | IdealMoleFraction, result: EquilibriumResult) -> EquilibriumNumericalEstimates:
-    return _core.equilibrium_numerical_estimates(model._model, result)
+    return _call(model, _core.equilibrium_numerical_estimates, result)
 
 
 def derivative(
