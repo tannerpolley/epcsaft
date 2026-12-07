@@ -60,6 +60,7 @@ These coefficients are model predictions.
 
 - [First calculations](https://tannerpolley.github.io/epcsaft/quickstart.html) covers pure saturation, mixture flash and electrolyte activity.
 - [Parameter guide](https://tannerpolley.github.io/epcsaft/guide/parameters-and-models.html) explains how to choose components and source records.
+- [CAPE-OPEN and process simulators](https://tannerpolley.github.io/epcsaft/guide/cape-open.html) covers the CAPE-OPEN Thermo 1.1 Python interface (including a verified DWSIM flash flowsheet example) and [IDAES/Pyomo integration](https://tannerpolley.github.io/epcsaft/guide/process-models.html).
 - [Examples](https://tannerpolley.github.io/epcsaft/examples/index.html) include executed notebooks for state properties, equilibrium and parameter estimation.
 - The [equation registry](https://tannerpolley.github.io/epcsaft/theory/equations.html) records the source equations. The [limits page](https://tannerpolley.github.io/epcsaft/limits.html) describes the scope of supported calculations.
 

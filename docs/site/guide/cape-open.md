@@ -163,6 +163,40 @@ Calculate density on the vapor composition the flash wrote, then reflash at
 True
 ```
 
+## Flowsheet simulator example (DWSIM)
+
+Because `epcsaft.capeopen` exposes the CAPE-OPEN Thermo 1.1 calls in Python
+without a COM or COBIA binary server, desktop simulators that support Python
+scripting can call the package directly. The flowsheet below was built, saved,
+reloaded, and solved in DWSIM 9.0.5 on Linux using a built-in Python Script
+Unit Operation (`ePC-SAFT Flash`) that passes the feed stream (`T`, `P`, molar
+flow, and mole fractions) to the installed `epcsaft` environment via JSON and
+runs `CheckEquilibriumSpec`, `CalcEquilibrium`, and `CalcSinglePhaseProp` on
+the same equimolar benzene/toluene flash (`450.0 K`, `692155.28 Pa`,
+`100.0 mol/s`) shown above.
+
+![DWSIM 9.0.5 flowsheet showing Feed entering ePC-SAFT Flash and splitting into Vapor_Out and Liquid_Out](dwsim-benzene-toluene-flash.png)
+
+| Quantity | DWSIM source | Value | `|DWSIM - epcsaft|` |
+|---|---|---:|---:|
+| Vapor fraction `V/F` | `Vapor_Out` molar flow / `OutputVariables` | `0.4000000356` | `0.0` |
+| Vapor composition `(y_benzene, y_toluene)` | `Vapor_Out` | `(0.586063, 0.413937)` | `0.0` |
+| Liquid composition `(x_benzene, x_toluene)` | `Liquid_Out` | `(0.442625, 0.557375)` | `0.0` |
+| Molar density `(rho_V, rho_L)` (mol/m³) | `CustomUO.OutputVariables` | `(210.074, 8119.136)` | `0.0` |
+| Mass density `(rho_V, rho_L)` (kg/m³) | `CustomUO.OutputVariables` | `(17.629, 697.696)` | `0.0` |
+| Enthalpy `(h_V, h_L)` (J/mol) | `CustomUO.OutputVariables` | `(85582.3, 53970.0)` | `0.0` |
+| Compressibility `(Z_V, Z_L)` | `CustomUO.OutputVariables` | `(0.880613, 0.022785)` | `0.0` |
+
+Outlet stream `T`, `P`, molar flows, and phase mole fractions are preserved
+verbatim from `epcsaft.capeopen`, and the exact phase densities, enthalpies,
+and compressibility factors remain available in the unit operation's
+`OutputVariables`. Downstream DWSIM material streams recalculate secondary
+properties with the flowsheet's attached DWSIM property package; registering
+`epcsaft.capeopen` directly in a simulator's native Property Package dropdown
+requires a `.NET` plugin (DWSIM) or a COM/COBIA bridge (Windows simulators such
+as COCO/COFE, Aspen Plus, or HYSYS), which remains outside the Python
+interface.
+
 ## Vocabulary and bases
 
 | Basis | Identifiers and units |
