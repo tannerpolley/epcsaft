@@ -507,15 +507,40 @@ std::optional<std::size_t> thermal_reference_missing(
     return std::nullopt;
 }
 
-struct StandardStateFactor final { Eigen::BDCSVD<Eigen::MatrixXd> svd; };
+// The minimum-norm gauge and the consistency test are the same for the center and its source columns.
+static void check_standard_residual(const Eigen::MatrixXd& matrix, const Eigen::VectorXd& value,
+    const Eigen::VectorXd& target, const Eigen::BDCSVD<Eigen::MatrixXd>* factor = nullptr) {
+    const double criterion = std::sqrt(std::numeric_limits<double>::epsilon()) * std::max(1.0, target.norm());
+    const double residual = (matrix * value - target).norm();
+    if (residual > criterion) {
+        core::Convergence r;
+        r.residual = residual;
+        r.stop = core::Stop::infeasible;
+        if (factor) r.rank = std::make_shared<core::NumericalRank>(core::numerical_rank(*factor, "minimum_norm_standard_state"));
+        r.criterion = std::make_shared<policy::Tolerance>(policy::Tolerance{"standard state consistency", criterion,
+            policy::Category::AlgorithmTolerance, "sqrt(eps) max(1, norm(target)) J/mol"});
+        throw core::DeclarationError("inconsistent standard state", r);
+    }
+}
 
-// `kept`, when given, holds the factorization of this reaction matrix across calls.
-static std::vector<std::vector<double>> standard_state_series(
-    double temperature, std::size_t components,
-    const std::vector<ReactionSpec>& reactions,
+struct StandardStateFactor final {
+    Eigen::MatrixXd matrix;
+    Eigen::BDCSVD<Eigen::MatrixXd> svd;
+    explicit StandardStateFactor(Eigen::MatrixXd nu)
+        : matrix(std::move(nu)), svd(matrix, Eigen::ComputeThinU | Eigen::ComputeThinV) {}
+
+    std::vector<double> solve(const std::vector<double>& target, bool check) const {
+        const Eigen::Map<const Eigen::VectorXd> right(target.data(), target.size());
+        const Eigen::VectorXd value = svd.solve(right);
+        if (check) check_standard_residual(matrix, value, right, &svd);
+        return {value.data(), value.data() + value.size()};
+    }
+};
+
+std::vector<std::vector<double>> standard_state_series(
+    double temperature, std::size_t components, const std::vector<ReactionSpec>& reactions,
     const std::vector<double>& supplied, std::size_t order, const ThermochemistryRecord* thermochemistry,
-    std::vector<std::vector<double>>* inverse_map, CompiledSystem* observations,
-    std::shared_ptr<const StandardStateFactor>* kept
+    std::vector<std::vector<double>>* inverse_map, CompiledSystem* observations
 ) {
     require_positive(temperature, "temperature");
     if (inverse_map) inverse_map->clear();
@@ -523,86 +548,47 @@ static std::vector<std::vector<double>> standard_state_series(
     std::vector<std::vector<double>> result(order + 1, std::vector<double>(components, 0.0));
     if (reactions.empty() && supplied.empty()) return result;
     const auto targets = reaction_target_series(temperature, reactions, order, thermochemistry);
-    if (reactions.empty()) {
-        if (supplied.size() != components) throw std::invalid_argument("standard state size");
-        if (!all_numeric(supplied)) throw std::invalid_argument("invalid standard state");
-        result[0] = supplied;
-        return result;
-    }
-    const auto matrix = reaction_matrix(components, reactions);
-    Eigen::VectorXd target(static_cast<Eigen::Index>(reactions.size()));
-    for (std::size_t row = 0; row < reactions.size(); ++row) {
-        target(static_cast<Eigen::Index>(row)) = targets[0][row];
-    }
-    const double criterion = std::sqrt(std::numeric_limits<double>::epsilon())
-        * std::max(1.0, target.norm());
-    const auto refuse = [&](double residual, const Eigen::BDCSVD<Eigen::MatrixXd>* factor) {
-        core::Convergence r; r.residual = residual; r.stop = core::Stop::infeasible;
-        if (factor) r.rank = std::make_shared<core::NumericalRank>(core::numerical_rank(*factor, "minimum_norm_standard_state"));
-        r.criterion = std::make_shared<policy::Tolerance>(policy::Tolerance{"standard state consistency", criterion,
-            policy::Category::AlgorithmTolerance, "sqrt(eps) max(1, norm(target)) J/mol"});
-        throw core::DeclarationError("inconsistent standard state", r);
-    };
+    auto matrix = reaction_matrix(components, reactions);
     if (!supplied.empty()) {
         if (supplied.size() != components) throw std::invalid_argument("standard state size");
         if (!all_numeric(supplied)) throw std::invalid_argument("invalid standard state");
-        const Eigen::Map<const Eigen::VectorXd> gibbs(supplied.data(),
-                                                      static_cast<Eigen::Index>(components));
-        if ((matrix * gibbs - target).norm() > criterion) {
-            refuse((matrix * gibbs - target).norm(), nullptr);
-        }
+        if (!reactions.empty()) check_standard_residual(matrix, Eigen::Map<const Eigen::VectorXd>(supplied.data(), components),
+            Eigen::Map<const Eigen::VectorXd>(targets[0].data(), reactions.size()));
         result[0] = supplied;
         return result;
     }
-    std::shared_ptr<const StandardStateFactor> local;
-    auto& factor = kept ? *kept : local;
-    if (!factor) factor = std::make_shared<const StandardStateFactor>(
-        StandardStateFactor{matrix.bdcSvd(Eigen::ComputeThinU | Eigen::ComputeThinV)});
-    const auto& svd = factor->svd;
-    if (observations) core::retain_rank(observations->rank_records, svd, "minimum_norm_standard_state");
+    StandardStateFactor factor(std::move(matrix));
+    if (observations) core::retain_rank(observations->rank_records, factor.svd, "minimum_norm_standard_state");
     if (inverse_map) {
-        inverse_map->assign(components, std::vector<double>(reactions.size(), 0.0));
+        inverse_map->assign(components, std::vector<double>(reactions.size()));
         for (std::size_t r = 0; r < reactions.size(); ++r) {
-            const Eigen::VectorXd image = svd.solve(Eigen::VectorXd::Unit(reactions.size(), r));
+            const Eigen::VectorXd image = factor.svd.solve(Eigen::VectorXd::Unit(reactions.size(), r));
             for (std::size_t i = 0; i < components; ++i) (*inverse_map)[i][r] = image(i);
         }
     }
-    for (std::size_t k = 0; k <= order; ++k) {
-        Eigen::VectorXd right(static_cast<Eigen::Index>(reactions.size()));
-        for (std::size_t row = 0; row < reactions.size(); ++row) {
-            right(static_cast<Eigen::Index>(row)) = targets[k][row];
-        }
-        const Eigen::VectorXd solution = svd.solve(right);
-        if (k == 0 && (matrix * solution - target).norm() > criterion) {
-            refuse((matrix * solution - target).norm(), &svd);
-        }
-        result[k].assign(solution.data(), solution.data() + solution.size());
-    }
+    for (std::size_t k = 0; k <= order; ++k) result[k] = factor.solve(targets[k], k == 0);
     return result;
 }
 
-std::vector<std::vector<double>> standard_state_series(
-    double temperature, std::size_t components,
-    const std::vector<ReactionSpec>& reactions,
-    const std::vector<double>& supplied, std::size_t order, const ThermochemistryRecord* thermochemistry,
-    std::vector<std::vector<double>>* inverse_map, CompiledSystem* observations
-) {
-    return standard_state_series(temperature, components, reactions, supplied, order, thermochemistry, inverse_map,
-                                 observations, nullptr);
-}
-
 SpeciesSlopeMap::SpeciesSlopeMap(double temperature, std::size_t components, std::vector<ReactionSpec> reactions)
-    : temperature_(temperature), components_(components), reactions_(std::move(reactions)) {
-    for (auto& reaction : reactions_) {
+    : components_(components) {
+    require_positive(temperature, "temperature");
+    for (auto& reaction : reactions) {
         reaction.equilibrium_constant.reset();
         reaction.correlation.reset();
         reaction.reference.reset();
+        reaction.affinity_j_per_mol = 0.0;
+        labels_.push_back(reaction_name(reaction, labels_.size()));
     }
+    validate_reaction_set(components, reactions);
+    if (!reactions.empty()) factor_ = std::make_shared<StandardStateFactor>(reaction_matrix(components, reactions));
 }
 
 std::vector<double> SpeciesSlopeMap::operator()(const std::vector<double>& values) {
-    for (std::size_t row = 0; row < reactions_.size(); ++row) reactions_[row].affinity_j_per_mol = values[row];
-    return standard_state_series(temperature_, components_, reactions_, {}, 0, nullptr, nullptr, nullptr, &factor_).front();
+    if (values.size() != labels_.size()) throw std::invalid_argument("reaction slope count");
+    for (std::size_t r = 0; r < values.size(); ++r)
+        if (!std::isfinite(values[r])) throw std::invalid_argument("invalid affinity in reaction " + labels_[r]);
+    return factor_ ? factor_->solve(values, true) : std::vector<double>(components_, 0.0);
 }
 
 bool conserves_total_moles(const std::vector<std::vector<double>>& basis) {

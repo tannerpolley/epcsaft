@@ -1,6 +1,7 @@
 // CompiledSystem coordinate labels, row values, uncertainty, Jacobians and Hessians, with the standard and
 // reference terms they read.
 #include "equilibrium/stoichiometry.hpp"
+#include "core/bitwise_equal.hpp"
 
 #include "core/physical_constants.hpp"
 #include "core/trace.hpp"
@@ -76,6 +77,29 @@ void check_reference_consistency(
 std::optional<double> reference_solvent_anchor(const std::vector<NeutralReferenceReactionDiagnostic>& d) {
     return d.empty() || !(d.front().solvent_density > 0.0) ? std::nullopt : std::optional(d.front().solvent_density);
 }
+
+// A source-basis contraction has the same inputs for a reaction standard, a solid, and an
+// anchored caloric column. Keep the originating equation index through batching.
+struct SourceReferenceRows {
+    std::vector<std::size_t> indices;
+    std::vector<std::vector<double>> nu;
+    std::vector<ReactionReference> references;
+    template<class Law> void add(std::size_t row, const Law& law) {
+        indices.push_back(row);
+        nu.push_back(law.stoichiometry);
+        references.push_back(*law.reference);
+    }
+    auto evaluate(const HelmholtzModel& model, double T, double P, const std::optional<NeutralReferenceDeclaration>& declaration,
+                  const ReferenceJets& jets, std::optional<double> anchor, bool temperature_parameters) const {
+        std::vector<NeutralReferenceReactionDiagnostic> result;
+        if (!indices.empty()) {
+            result = reaction_references(model, T, P, *declaration, nu, references, jets.pressure_order, anchor,
+                jets.temperature_order, jets.parameters, jets.reference_order, nullptr, jets.pairs, temperature_parameters);
+            for (std::size_t i = 0; i < result.size(); ++i) result[i].reaction_index = indices[i];
+        }
+        return result;
+    }
+};
 
 // The source part of ln K^rho = ln_k + scale + C of a reaction or solid law at T: ln K_src with its T slope and curvature
 // from a correlation, or the log of a scalar K, and the common-molality scale when its source basis needs one.
@@ -353,10 +377,88 @@ IdealMixtureValue<Scalar> caloric_ideal(const CompiledSystem& compiled, std::siz
         fractions, std::vector<bool>(fractions.size(), true));
 }
 
+template<class S>
+S subtract_potentials(const CompiledSystem& c, const std::vector<S>& point, std::size_t n,
+                      std::size_t phase, std::size_t species, const S& chemical) {
+    S constraint = 0.0, electro = 0.0;
+    for (std::size_t k = 0; k < c.rank && c.primal_size + k < n; ++k)
+        constraint += point[c.primal_size + k] * c.B[k][species];
+    if (const auto charge = c.charge_row[phase]; charge && c.primal_size + c.rank + *charge < n)
+        electro = c.model->parameters().charge_number[species] * point[c.primal_size + c.rank + *charge];
+    return chemical - constraint - electro;
+}
+
+double composition_weight(const CompiledSystem& c, const Row& row, std::size_t species) {
+    if (row.kind == RowKind::Moiety) return c.B[row.index][species];
+    if (row.kind == RowKind::Electro) return c.model->parameters().charge_number[species];
+    return 1.0;
+}
+
+template<class S>
+void add_inventory(const CompiledSystem& c, const Row& row, const S& amount, const std::vector<S>& x, S& value) {
+    for (std::size_t i = 0; i < x.size(); ++i) value += amount * c.B[row.index][i] * x[i];
+}
+
+// A phase row in log-composition coordinates. The caller supplies the chemical/pressure EOS terms
+// as values at the center or as the analytic term completed by the residual Taylor coefficients.
+template<class S, class Chemical, class Pressure>
+S phase_row(const CompiledSystem& c, const Row& row, const std::vector<S>& point, const std::vector<S>& x,
+            Chemical chemical, Pressure pressure) {
+    if (row.held_column) return point[*row.held_column] - S(std::log(policy::EQUILIBRIUM_HELD_FRACTION.value));
+    if (row.kind == RowKind::Chemical) return chemical(row.index);
+    if (row.kind == RowKind::Pressure) return pressure();
+    const auto& support = c.problem.phases[row.phase].support;
+    if (row.kind == RowKind::PrescribedComposition)
+        return point[c.shape[row.phase].x[row.index]] - S(std::log((*c.problem.prescribed_liquid_composition)[support[row.index]]));
+    S value = 0.0;
+    for (auto i : support) value += composition_weight(c, row, i) * x[i];
+    return row.kind == RowKind::Normalization ? S(value - 1.0) : value;
+}
+
+// The pressure-corrected pure-solid standard and the conserved plane on the same dimensionless basis.
+template<class S, class Species>
+S solid_standard(const SolidSpec& spec, const S& log_k, const S& temperature, const S& pressure, Species standard) {
+    S value = log_k + spec.molar_volume_m3_per_mol * (pressure - *spec.reference->reference_pressure_pa)
+        / (GAS_CONSTANT_J_PER_MOL_K * temperature);
+    for (std::size_t i = 0; i < spec.stoichiometry.size(); ++i)
+        if (spec.stoichiometry[i] != 0.0) value += spec.stoichiometry[i] * standard(i);
+    return value;
+}
+
+template<class S>
+S solid_plane_residual(const CompiledSystem& c, const CompiledSolid& solid, const std::vector<S>& point,
+                      std::size_t n, S standard) {
+    S affinity = -standard;
+    for (std::size_t j = 0; j < c.rank && c.primal_size + j < n; ++j) affinity += point[c.primal_size + j] * solid.balance[j];
+    return affinity;
+}
+
 std::vector<double> caloric_hessian(const CompiledSystem&, const PhasePoint&, double, bool = false, std::vector<double>* = nullptr);
 std::vector<double> critical_hessian(const CompiledSystem&, const PhasePoint&, const std::vector<double>&);
-CppAD::ADFun<double> record_geometry(const CompiledSystem&, const PhasePoint&, const StandardTerm&, bool = false, bool = false);
+CppAD::ADFun<double> record_geometry(const CompiledSystem&, const PhasePoint&, const StandardTerm&, bool = false, bool = false, bool = false);
 std::vector<double> controls(const CompiledSystem&, const PhasePoint&);
+
+// Map the state basis into physical coordinates, then contract D3F with the given gradient weight.
+std::vector<std::vector<double>> phase_directions(const std::vector<double>& jacobian, std::size_t offset,
+    std::size_t n, std::size_t width) {
+    std::vector<std::vector<double>> directions(n, std::vector<double>(width));
+    for (std::size_t j = 0; j < n; ++j)
+        for (std::size_t i = 0; i < width; ++i) directions[j][i] = jacobian[(offset + i) * n + j];
+    return directions;
+}
+
+template<class Entry>
+PropertyActionStatus phase_curvature(const CompiledSystem& compiled, const PhasePoint& point, std::size_t phase,
+    const std::vector<double>& contraction, const std::vector<std::vector<double>>& directions, Entry add) {
+    const auto [status, triangle] = compiled.model->contracted_energy_hessian(point.temperature, point.volume[phase],
+        point.composition[phase], contraction, directions);
+    if (status == PropertyActionStatus::Available) {
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < directions.size(); ++i)
+            for (std::size_t j = 0; j <= i; ++j) add(i, j, triangle[k++]);
+    }
+    return status;
+}
 
 std::vector<double> pinned_hessian(
     const CompiledSystem& compiled, const PhasePoint& prepared,
@@ -371,127 +473,51 @@ std::vector<double> pinned_hessian(
         throw std::invalid_argument("constraint multiplier count");
     if (std::all_of(multipliers.begin(), multipliers.end(), [](double value) { return value == 0.0; })) return result;
     const auto& problem = compiled.problem;
-    const auto& model = *compiled.model;
-    const auto& parameters = model.parameters();
-    const std::size_t components = parameters.component_count();
-    const std::size_t physical = 2 + components;
-    const auto& shape = prepared.shape;
-    const std::size_t temperature_index = compiled.primal_size - compiled.free_intensive_count;
-    const double temperature = prepared.temperature;
-    const auto& standard = prepared.standard;
-    const auto& charges = parameters.charge_number;
-    for (std::size_t phase = 0; phase < shape.size(); ++phase) {
-        std::vector<double> chemical(components, 0.0);
-        double pressure_weight = 0.0;
-        for (std::size_t row = 0; row < compiled.rows.size(); ++row) {
-            const auto& descriptor = compiled.rows[row];
-            if (descriptor.phase != phase) continue;
-            if (descriptor.kind == RowKind::Chemical)
-                chemical[descriptor.index] += multipliers[row];
-            if (descriptor.kind == RowKind::Pressure) pressure_weight += multipliers[row];
-        }
-        using AD = CppAD::AD<double>;
-        std::vector<AD> q(point.begin(), point.end());
-        CppAD::Independent(q);
-        const AD T = problem.temperature.free ? q[temperature_index] : AD(temperature);
-        const AD P = problem.pressure.free ? q[compiled.primal_size - 1]
-                                          : AD(problem.pressure.value);
-        const AD delta_P = P - AD(prepared.pressure);
-        std::vector<AD> x(components, AD(0.0));
-        for (std::size_t local = 0; local < shape[phase].x.size(); ++local)
-            x[problem.phases[phase].support[local]] = CppAD::exp(q[shape[phase].x[local]]);
-        const auto diameter = segment_diameter(T, parameters, segment_sigma(T, parameters));
-        const AD volume = packing_fraction_from_geometry(AD(1.0), x, parameters, diameter)
-            / CppAD::exp(q[shape[phase].volume]);
-        const AD amount = shape[phase].amount.has_value() ? q[*shape[phase].amount]
-            : AD(compiled.phase_amount(problem.phases[phase]));
-        const auto feed = compiled.feed_at(q);
-        AD total = 0.0;
-        for (const auto& value : feed) total += value;
-        AD simple = pressure_weight * (AD(1.0) - P * volume / (GAS_CONSTANT_J_PER_MOL_K * T));
-        for (std::size_t local = 0; local < shape[phase].x.size(); ++local) {
-            const std::size_t species = problem.phases[phase].support[local];
-            const AD delta_T = T - temperature;
-            // Exact second-order Taylor term of the standard state in the free temperature.
-            const AD standard_value = standard.derivative[0][species]
-                + standard.derivative[1][species] * delta_T
-                + 0.5 * standard.derivative[2][species] * delta_T * delta_T
-                + standard.pressure_derivative[species] * delta_P
-                + 0.5 * standard.pressure_second_derivative[species]
-                    * delta_P * delta_P;
-            simple += chemical[species] * (q[shape[phase].x[local]]
-                - CppAD::log(volume) + standard_value);
-        }
-        for (std::size_t row = 0; row < compiled.rows.size(); ++row) {
-            const auto& descriptor = compiled.rows[row];
-            if (descriptor.kind == RowKind::Moiety) {
-                for (std::size_t species = 0; species < components; ++species)
-                    simple += multipliers[row] * amount * compiled.B[descriptor.index][species]
-                        * x[species] / (problem.loading ? total : AD(compiled.feed_total));
-                if (problem.loading && phase == 0)
-                    for (std::size_t species = 0; species < components; ++species)
-                        simple -= multipliers[row] * compiled.B[descriptor.index][species] * feed[species] / total;
-            } else if (descriptor.phase == phase && descriptor.kind == RowKind::Electro) {
-                for (std::size_t species = 0; species < components; ++species)
-                    simple += multipliers[row] * charges[species] * x[species];
-            } else if (descriptor.phase == phase && descriptor.kind == RowKind::Normalization) {
-                for (const auto& fraction : x) simple += multipliers[row] * fraction;
-            }
-        }
-        std::vector<AD> output = {T, volume};
-        output.insert(output.end(), x.begin(), x.end());
-        output.push_back(simple);
-        CppAD::ADFun<double> geometry(q, output);
-        const auto values = geometry.Forward(0, point);
-        const std::vector<double> amounts(values.begin() + 2, values.begin() + physical);
-        const auto& derivative = prepared.derivative[phase];
-        const std::size_t width = derivative.gradient.size();
-        std::vector<double> contraction(width, 0.0);
-        contraction[1] = -pressure_weight * values[1];
-        std::copy(chemical.begin(), chemical.end(), contraction.begin() + 2);
-        std::vector<double> map_weights(physical + 1, 0.0);
-        map_weights.back() = 1.0;
-        for (std::size_t i = 0; i < physical; ++i) {
-            for (std::size_t k = 0; k < width; ++k)
-                map_weights[i] += derivative.hessian[i * width + k] * contraction[k];
-        }
-        map_weights[1] -= pressure_weight * derivative.gradient[1];
-        const auto mapped = geometry.Hessian(point, map_weights);
-        const auto jacobian = geometry.Jacobian(point);
-        std::vector<std::vector<double>> directions(n, std::vector<double>(width, 0.0));
-        std::vector<double> volume_hessian_action(n, 0.0);
-        for (std::size_t column = 0; column < n; ++column) {
-            for (std::size_t i = 0; i < physical; ++i) {
-                directions[column][i] = jacobian[i * n + column];
-                volume_hessian_action[column] += derivative.hessian[width + i]
-                    * directions[column][i];
-            }
-        }
-        const auto [status, triangle] = model.contracted_energy_hessian(temperature, values[1], amounts, contraction, directions);
+    const std::size_t components = compiled.component_count(), physical = 2 + components;
+    const auto width = physical + compiled.model->active_parameters().size();
+    const auto stride = width + 2 + 3 * compiled.has_caloric_condition() + 2 * compiled.mode_count;
+    const auto row_offset = stride * prepared.shape.size();
+    auto geometry = record_geometry(compiled, prepared, prepared.standard, false, false, true);
+    const auto jacobian = geometry.Jacobian(point);
+    std::vector<double> weights(geometry.Range());
+    std::vector<std::vector<double>> fluid(prepared.shape.size(), std::vector<double>(physical));
+    for (std::size_t i = 0; i < compiled.rows.size(); ++i) {
+        const auto& row = compiled.rows[i];
+        // The caloric and mode rows each supply their complete curvature below.
+        if ((compiled.mode_count && i >= compiled.mode_row()) || (compiled.has_caloric_condition() && i + 1 == compiled.rows.size())) continue;
+        weights[row_offset + i] = multipliers[i];
+        if (row.held_column) continue;
+        if (row.kind == RowKind::Chemical) fluid[row.phase][2 + row.index] = multipliers[i];
+        if (row.kind == RowKind::Pressure) fluid[row.phase][1] = multipliers[i];
+    }
+    for (std::size_t p = 0; p < prepared.shape.size(); ++p) {
+        const auto& d = prepared.derivative[p];
+        const auto at = p * stride;
+        const auto size = d.gradient.size();
+        auto& contraction = fluid[p];
+        const double pressure_weight = contraction[1];
+        contraction[1] *= -prepared.volume[p];
+        contraction.resize(size);
+        // In the EOS terms mu_i = F_ni and pressure = -v F_v, both the phase map and the
+        // factor v vary with the state. Its first derivative contributes both cross terms.
+        weights[at + 1] -= pressure_weight * d.gradient[1];
+        for (std::size_t i = 0; i < physical; ++i)
+            for (std::size_t j = 0; j < size; ++j) weights[at + i] += d.hessian[i * size + j] * contraction[j];
+        const auto directions = phase_directions(jacobian, at, n, size);
+        std::vector<double> volume_action(n);
+        for (std::size_t j = 0; j < n; ++j)
+            volume_action[j] = std::inner_product(d.hessian.begin() + size, d.hessian.begin() + size + physical, directions[j].begin(), 0.0);
+        const auto status = phase_curvature(compiled, prepared, p, contraction, directions,
+            [&](std::size_t i, std::size_t j, double third) {
+                const double value = third - pressure_weight * (directions[i][1] * volume_action[j] + directions[j][1] * volume_action[i]);
+                result[i * n + j] += value;
+                if (i != j) result[j * n + i] += value;
+            });
         if (status != PropertyActionStatus::Available) throw std::runtime_error(std::string("third directional energy "
             "contraction unavailable: ") + solved_state_status_name(solved_state_status(status)));
-        std::size_t entry = 0;
-        for (std::size_t row = 0; row < n; ++row) {
-            for (std::size_t column = 0; column <= row; ++column) {
-                const double action = triangle[entry++];
-                const double value = mapped[row * n + column] + action
-                    - pressure_weight * (directions[row][1] * volume_hessian_action[column]
-                        + directions[column][1] * volume_hessian_action[row]);
-                result[row * n + column] += value;
-                if (row != column) result[column * n + row] += value;
-            }
-        }
     }
-    if (problem.volume_m3) {
-        auto geometry = record_geometry(compiled, prepared, prepared.standard);
-        std::vector<double> weights(geometry.Range(), 0.0);
-        for (std::size_t r = 0; r < compiled.rows.size(); ++r)
-            if (compiled.rows[r].kind == RowKind::Volume)
-                weights[geometry.Range() - compiled.rows.size() - 2 * compiled.solids.size() + r] = multipliers[r];
-        const auto h = geometry.Hessian(controls(compiled, prepared), weights);
-        const auto width = geometry.Domain();
-        for (std::size_t i = 0; i < n; ++i) for (std::size_t j = 0; j < n; ++j) result[i*n+j] += h[i*width+j];
-    }
+    const auto analytic = geometry.Hessian(point, weights);
+    for (std::size_t i = 0; i < result.size(); ++i) result[i] += analytic[i];
     if (compiled.has_caloric_condition()) {
         const auto caloric = caloric_hessian(compiled, prepared, multipliers.back());
         for (std::size_t i = 0; i < result.size(); ++i) result[i] += caloric[i];
@@ -499,12 +525,6 @@ std::vector<double> pinned_hessian(
     if (problem.critical || problem.spinodal) {
         const auto critical = critical_hessian(compiled, prepared, multipliers);
         for (std::size_t i = 0; i < result.size(); ++i) result[i] += critical[i];
-    }
-    // EqID envelope_local_condition: d2 ln q/dq2 = -1/q^2 for q = T or P; a ln K difference is affine.
-    if (problem.envelope && problem.envelope->kind != EnvelopeCoordinate::LogK) {
-        const std::size_t i = problem.envelope->kind == EnvelopeCoordinate::LogTemperature ? temperature_index
-            : compiled.primal_size - 1;
-        result[i * n + i] -= multipliers.back() / (point[i] * point[i]);
     }
     return result;
 }
@@ -515,7 +535,8 @@ std::vector<double> controls(const CompiledSystem& compiled, const PhasePoint& p
     std::vector<double> result = prepared.point;
     result.push_back(prepared.temperature);
     result.push_back(prepared.pressure);
-    result.insert(result.end(), compiled.n_feed.begin(), compiled.n_feed.end());
+    if (compiled.problem.prescribed_liquid_composition) result.insert(result.end(), compiled.component_count(), 0.0);
+    else result.insert(result.end(), compiled.n_feed.begin(), compiled.n_feed.end());
     const auto theta = compiled.model->active_parameter_values();
     result.insert(result.end(), theta.begin(), theta.end());
     if (compiled.has_caloric_condition()) {
@@ -532,7 +553,7 @@ std::vector<double> controls(const CompiledSystem& compiled, const PhasePoint& p
 // N, eta], then the analytic part of each row (the residual gradient terms are added by the
 // model's contractions in row_series).
 CppAD::ADFun<double> record_geometry(
-    const CompiledSystem& compiled, const PhasePoint& prepared, const StandardTerm& standard, bool entropy, bool plane
+    const CompiledSystem& compiled, const PhasePoint& prepared, const StandardTerm& standard, bool entropy, bool plane, bool state_only
 ) {
     using AD = CppAD::AD<double>;
     const auto& problem = compiled.problem;
@@ -541,9 +562,10 @@ CppAD::ADFun<double> record_geometry(
     const std::size_t components = parameters.component_count();
     const std::size_t n = prepared.point.size();
     const auto center = controls(compiled, prepared);
-    std::vector<AD> u(center.begin(), center.end());
+    const auto physical_width = 2 + components + model.active_parameters().size();
+    std::vector<AD> independent(center.begin(), state_only ? center.begin() + n : center.end());
     const std::vector<double> theta_center(center.begin() + static_cast<std::ptrdiff_t>(n + 2 + components),
-        center.begin() + static_cast<std::ptrdiff_t>(n + compiled.control_width()));
+        center.begin() + static_cast<std::ptrdiff_t>(n + physical_width));
     std::vector<double> chemical(components, 0.0);
     if (entropy) {
         const auto reference = reference_calorics(compiled, prepared.temperature, prepared.pressure, {});
@@ -554,12 +576,14 @@ CppAD::ADFun<double> record_geometry(
                     + prepared.derivative[p].gradient[2+i] + reference.gibbs.front().column.values[i]
                     / (GAS_CONSTANT_J_PER_MOL_K * prepared.temperature);
     }
-    CppAD::Independent(u);
+    CppAD::Independent(independent);
+    auto u = independent;
+    if (state_only) u.insert(u.end(), center.begin() + n, center.end());
     const AD T = problem.temperature.free ? u[compiled.primal_size - compiled.free_intensive_count] : u[n];
     const AD P = problem.pressure.free ? u[compiled.primal_size - 1] : u[n + 1];
-    AD feed_total = AD(0.0);
+    AD feed_total = problem.prescribed_liquid_composition ? compiled.feed_total : 0.0;
     auto feed = compiled.feed_at(u);
-    for (std::size_t i = 0; i < components; ++i) {
+    for (std::size_t i = 0; i < feed.size(); ++i) {
         feed[i] += u[n + 2 + i] - compiled.n_feed[i];
         feed_total += feed[i];
     }
@@ -568,7 +592,6 @@ CppAD::ADFun<double> record_geometry(
         prepared.parameter_actions ? theta : std::vector<AD>{});
     const auto sigma = segment_sigma(T, tape_parameters);
     const auto diameter = segment_diameter(T, tape_parameters, sigma);
-    const auto& charges = parameters.charge_number;
     std::vector<AD> output;
     std::vector<AD> row_values(compiled.rows.size(), AD(0.0));
     AD material_potential = 0.0;
@@ -659,31 +682,14 @@ CppAD::ADFun<double> record_geometry(
         for (std::size_t row = 0; row < compiled.rows.size(); ++row) {
             const auto& item = compiled.rows[row];
             if (condition_row(item.kind) || item.kind == RowKind::SolidAffinity) continue;
-            if (item.kind == RowKind::Moiety) {
-                for (std::size_t species = 0; species < components; ++species)
-                    row_values[row] += amount * compiled.B[item.index][species] * x[species];
-                continue;
-            }
-            if (item.phase != phase) continue;
-            if (item.held_column)
-                row_values[row] = u[*item.held_column] - std::log(policy::EQUILIBRIUM_HELD_FRACTION.value);
-            else if (item.kind == RowKind::Chemical) {
-                const std::size_t species = item.index;
-                AD value = add_standard(CppAD::log(x[species]) - CppAD::log(volume), species);
-                for (std::size_t balance = 0; balance < compiled.rank; ++balance)
-                    value -= u[compiled.primal_size + balance] * compiled.B[balance][species];
-                if (const auto& charge = compiled.charge_row[phase])
-                    value -= AD(charges[species]) * u[compiled.primal_size + compiled.rank + *charge];
-                row_values[row] = value;
-            } else if (item.kind == RowKind::Pressure) {
-                row_values[row] = (tape_parameters.ideal_gas ? std::accumulate(x.begin(), x.end(), AD(0.0)) : AD(1.0))
-                    - P * volume / (GAS_CONSTANT_J_PER_MOL_K * T);
-            } else if (item.kind == RowKind::Electro) {
-                for (std::size_t species = 0; species < components; ++species)
-                    row_values[row] += AD(charges[species]) * x[species];
-            } else {
-                for (const std::size_t species : spec.support) row_values[row] += x[species];
-                row_values[row] -= AD(1.0);
+            if (item.kind == RowKind::Moiety) add_inventory(compiled, item, amount, x, row_values[row]);
+            else if (item.phase == phase) {
+                row_values[row] = phase_row(compiled, item, u, x, [&](std::size_t species) {
+                    return subtract_potentials(compiled, u, n, phase, species,
+                        add_standard(CppAD::log(x[species]) - CppAD::log(volume), species));
+                }, [&]() -> AD {
+                    return (tape_parameters.ideal_gas ? sum(x) : AD(1.0)) - P * volume / (GAS_CONSTANT_J_PER_MOL_K * T);
+                });
             }
         }
     }
@@ -694,24 +700,22 @@ CppAD::ADFun<double> record_geometry(
     for (std::size_t s = 0; s < compiled.solids.size(); ++s) {
         const auto& solid = compiled.solids[s];
         const auto& spec = problem.solids[s];
-        AD affinity = -(solid.log_k + solid.log_k_slope.value_or(0.0) * delta_T + spec.molar_volume_m3_per_mol
-            * (P - *spec.reference->reference_pressure_pa) / (GAS_CONSTANT_J_PER_MOL_K * T));
+        AD log_k = solid.log_k + solid.log_k_slope.value_or(0.0) * delta_T;
         if (!standard.solid.empty()) {  // solid_columns refused every moved column it lacks; an unmoved one is zero
             const auto& C = standard.solid[s];
             const auto column = [&C](std::size_t a, auto... p) {
                 const ReferenceColumn c = C.reference.column(a, 0, p...);
                 return c.state == ReferenceColumnState::Available ? c.value : 0.0;
             };
-            affinity -= 0.5 * (C.curvature.value_or(0.0) + column(2, std::nullopt)) * delta_T * delta_T;
+            log_k += 0.5 * (C.curvature.value_or(0.0) + column(2, std::nullopt)) * delta_T * delta_T;
             for (std::size_t a = 0; a < theta.size(); ++a) {
                 const AD d = theta[a] - theta_center[a];
-                affinity -= (column(0, a) + column(1, a) * delta_T) * d;
-                for (std::size_t b = 0; b <= a; ++b) affinity -= (b < a ? 1.0 : 0.5) * column(0, b, a) * (theta[b] - theta_center[b]) * d;
+                log_k += (column(0, a) + column(1, a) * delta_T) * d;
+                for (std::size_t b = 0; b <= a; ++b) log_k += (b < a ? 1.0 : 0.5) * column(0, b, a) * (theta[b] - theta_center[b]) * d;
             }
         }
-        for (std::size_t i = 0; i < components; ++i)
-            if (spec.stoichiometry[i] != 0.0) affinity -= spec.stoichiometry[i] * add_standard(AD(0.0), i);
-        for (std::size_t j = 0; j < compiled.rank; ++j) affinity += u[compiled.primal_size + j] * solid.balance[j];
+        const auto g = solid_standard(spec, log_k, T, P, [&](auto i) { return add_standard(AD(0.0), i); });
+        const auto affinity = solid_plane_residual(compiled, solid, u, n, g);
         solid_output.push_back(solid.column ? u[*solid.column] : AD(0.0));
         solid_output.push_back(affinity);
     }
@@ -757,7 +761,7 @@ CppAD::ADFun<double> record_geometry(
         output.push_back(value);
     }
     if (entropy) output.push_back(material_potential);
-    return CppAD::ADFun<double>(u, output);
+    return CppAD::ADFun<double>(independent, output);
 }
 
 std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhasePoint& prepared, double weight, bool entropy, std::vector<double>* magnitude) {
@@ -766,17 +770,13 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
     if (weight == 0.0) return result;
     const std::size_t width = compiled.control_width();
     const std::size_t stride = width + 5;
-    auto geometry = record_geometry(compiled, prepared, prepared.standard, entropy);
+    auto geometry = record_geometry(compiled, prepared, prepared.standard, entropy, false, true);
     using AD = CppAD::AD<double>;
     std::vector<AD> q(prepared.point.begin(), prepared.point.end());
     CppAD::Independent(q);
-    const auto center = controls(compiled, prepared);
-    std::vector<AD> input = q;
-    input.insert(input.end(), center.begin() + static_cast<std::ptrdiff_t>(n), center.end());
-    const std::vector<double> theta(center.begin() + static_cast<std::ptrdiff_t>(n + 2 + compiled.n_feed.size()),
-                                    center.begin() + static_cast<std::ptrdiff_t>(n + width));
+    const auto theta = compiled.model->active_parameter_values();
     auto active_geometry = geometry.base2ad();
-    const auto mapped = active_geometry.Forward(0, input);
+    const auto mapped = active_geometry.Forward(0, q);
     AD value = entropy ? mapped[mapped.size()-2] + mapped.back() : mapped.back();
     for (std::size_t p = 0; p < prepared.shape.size(); ++p) {
         const auto& d = prepared.derivative[p];
@@ -823,23 +823,20 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
         if (defect > compiled.problem.solver_options.value(policy::row))
             throw std::domain_error("entropy Lagrangian stationarity defect: " + std::to_string(defect));
     }
-    const auto values = geometry.Forward(0, center);
-    const auto jac = geometry.Jacobian(center);
+    const auto values = geometry.Forward(0, prepared.point);
+    const auto jac = geometry.Jacobian(prepared.point);
     for (std::size_t p = 0; p < prepared.shape.size(); ++p) {
         std::vector<double> b(width, 0.0);
         b[0] = values[p * stride + width + 3];
         b[1] = values[p * stride + width + 4];
-        std::vector<std::vector<double>> direction(n, std::vector<double>(width));
-        for (std::size_t a = 0; a < n; ++a)
-            for (std::size_t i = 0; i < width; ++i) direction[a][i] = jac[(p * stride + i) * center.size() + a];
-        for (std::size_t a = 0; a < n; ++a)
-            for (std::size_t c = 0; c <= a; ++c) {
-                const auto action = compiled.model->residual_energy_action(prepared.temperature,
-                    prepared.volume[p], prepared.composition[p], {b, direction[a], direction[c]});
-                if (!action.action) throw std::domain_error(std::string("caloric constraint curvature: ") + solved_state_status_name(solved_state_status(action.status)));
-                result[a * n + c] += *action.action;
-                if (a != c) result[c * n + a] += *action.action;
-            }
+        const auto directions = phase_directions(jac, p * stride, n, width);
+        const auto status = phase_curvature(compiled, prepared, p, b, directions,
+            [&](std::size_t i, std::size_t j, double value) {
+                result[i * n + j] += value;
+                if (i != j) result[j * n + i] += value;
+            });
+        if (status != PropertyActionStatus::Available)
+            throw std::domain_error(std::string("caloric constraint curvature: ") + solved_state_status_name(solved_state_status(status)));
     }
     for (auto& v : result) v *= weight;
     return result;
@@ -857,8 +854,9 @@ std::vector<double> critical_hessian(const CompiledSystem& compiled, const Phase
     std::vector<std::vector<double>> state(3, std::vector<double>(n, 0.0));
     state[0] = prepared.point;
     const std::vector<double> control(compiled.control_width(), 0.0);
+    RowSeriesWorkspace workspace(prepared);
     const auto c2 = [&] {
-        const auto rows = compiled.row_series(prepared, state, control, 2).rows[2];
+        const auto rows = compiled.row_series(workspace, state, control, 2).rows[2];
         return std::inner_product(rows.begin() + static_cast<std::ptrdiff_t>(first), rows.end(),
                                   multipliers.begin() + static_cast<std::ptrdiff_t>(first), 0.0);
     };
@@ -904,33 +902,20 @@ std::vector<ReactionSpec> central_reference_reactions(
     }
     diagnostics.clear();
     diagnostics.reserve(request.reactions.size());
-    std::vector<std::size_t> reference_rows;
-    std::vector<std::vector<double>> stoichiometries;
-    std::vector<ReactionReference> references;
+    SourceReferenceRows pending;
     for (std::size_t row = 0; row < request.reactions.size(); ++row) {
         const auto& reaction = request.reactions[row];
         if (!reaction.reference.has_value()) continue;
-        if (consumed_center && std::none_of(reused.begin(), reused.end(),
-                [row](const auto& item) { return item.reaction_index == row; }))
-            throw unavailable(row, " consumed reference unavailable");
-        if (std::any_of(reused.begin(), reused.end(),
-                [row](const auto& item) { return item.reaction_index == row; })) continue;
+        if (std::any_of(reused.begin(), reused.end(), [row](const auto& item) { return item.reaction_index == row; })) continue;
+        if (consumed_center) throw unavailable(row, " consumed reference unavailable");
         if (reaction.affinity_j_per_mol.has_value()
             || (!reaction.correlation.has_value() && !reaction.equilibrium_constant.has_value()))
             throw unavailable(row, " needs a scalar K or correlation source");
-        reference_rows.push_back(row);
-        stoichiometries.push_back(reaction.stoichiometry);
-        references.push_back(*reaction.reference);
+        pending.add(row, reaction);
     }
-    const auto solvent_anchor = fixed_pressure ? reference_solvent_anchor(*fixed_pressure) : std::nullopt;
-    const auto reference_results = consumed_center ? std::vector<NeutralReferenceReactionDiagnostic>{} : reaction_references(
-        model, temperature, pressure, *request.source_reference, stoichiometries, references, jets.pressure_order,
-        solvent_anchor, jets.temperature_order, jets.parameters, jets.reference_order, nullptr, jets.pairs, jets.temperature_order > 1);
-    std::vector<NeutralReferenceReactionDiagnostic> resolved = reused;
-    for (std::size_t reference_row = 0; reference_row < reference_rows.size(); ++reference_row) {
-        resolved.push_back(reference_results[reference_row]);
-        resolved.back().reaction_index = reference_rows[reference_row];
-    }
+    auto resolved = pending.evaluate(model, temperature, pressure, request.source_reference, jets,
+        fixed_pressure ? reference_solvent_anchor(*fixed_pressure) : std::nullopt, jets.temperature_order > 1);
+    resolved.insert(resolved.end(), reused.begin(), reused.end());
     std::sort(resolved.begin(), resolved.end(), [](const auto& a, const auto& b) {
         return a.reaction_index < b.reaction_index;
     });
@@ -981,11 +966,11 @@ std::vector<SolidLogK> solid_log_k(const HelmholtzModel& model, double temperatu
     const std::optional<NeutralReferenceDeclaration>& declaration, const std::vector<SolidSpec>& solids,
     const ReferenceJets& jets) {
     admit_solid_declarations(model, declaration, solids);
-    std::vector<std::vector<double>> nu;
-    std::vector<ReactionReference> references;
-    for (const auto& solid : solids) nu.push_back(solid.stoichiometry), references.push_back(*solid.reference);
-    const auto diagnostics = reaction_references(model, temperature, pressure, *declaration, nu, references, 0, std::nullopt,
-        jets.temperature_order, jets.parameters, 0, nullptr, jets.pairs, jets.temperature_order > 1);
+    SourceReferenceRows source;
+    for (std::size_t s = 0; s < solids.size(); ++s) source.add(s, solids[s]);
+    auto coordinates = jets;
+    coordinates.pressure_order = coordinates.reference_order = 0;
+    const auto diagnostics = source.evaluate(model, temperature, pressure, declaration, coordinates, {}, jets.temperature_order > 1);
     std::vector<SolidLogK> result;
     for (std::size_t s = 0; s < solids.size(); ++s) {
         const auto& solid = solids[s];
@@ -1144,41 +1129,25 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
         return refuse(SolvedStateActionStatus::ReferenceUnavailable,
                       "undetermined neutral calorics: record-less freedom exceeds full charge gauge; rank " + std::to_string(decomposition.rank())
                       + "/" + std::to_string(derived.size()) + "; threshold " + core::optional_number(decomposition.threshold()));
-    result.reaction_map.assign(rows, std::vector<double>(components, 0.0));
+    Eigen::MatrixXd inverse(derived.size(), rows);
+    if (!derived.empty()) inverse = decomposition.solve(Eigen::MatrixXd::Identity(rows, rows));
+    const Eigen::MatrixXd defect = Eigen::MatrixXd::Identity(rows, rows) - matrix * inverse;
+    result.reaction_map.assign(rows, std::vector<double>(components));
+    result.reaction_defect.resize(rows);
     for (std::size_t r = 0; r < rows; ++r) {
-        Eigen::VectorXd unit = Eigen::VectorXd::Zero(rows);
-        unit(r) = 1.0;
-        if (!derived.empty()) {
-            const Eigen::VectorXd image = decomposition.solve(unit);
-            for (std::size_t j = 0; j < derived.size(); ++j)
-                result.reaction_map[r][derived[j]] = image(j);
-        }
+        for (std::size_t j = 0; j < derived.size(); ++j) result.reaction_map[r][derived[j]] = inverse(j, r);
+        const auto row = defect.row(r);
+        result.reaction_defect[r].assign(row.begin(), row.end());
     }
-    result.reaction_defect.assign(rows, std::vector<double>(rows, 0.0));
-    for (std::size_t r = 0; r < rows; ++r)
-        for (std::size_t s = 0; s < rows; ++s) {
-            result.reaction_defect[r][s] = r == s ? 1.0 : 0.0;
-            for (std::size_t i = 0; i < components; ++i)
-                result.reaction_defect[r][s] -= laws[r].stoichiometry[i] * result.reaction_map[s][i];
-        }
-    std::vector<std::vector<double>> nu;
-    std::vector<ReactionReference> references;
-    std::vector<std::size_t> reference_rows;
-    for (std::size_t r = 0; r < rows; ++r)
-        if (laws[r].reference) {
-            nu.push_back(laws[r].stoichiometry);
-            references.push_back(*laws[r].reference);
-            reference_rows.push_back(r);
-        }
-    auto diagnostics =
-        references.empty()
-            ? std::vector<NeutralReferenceReactionDiagnostic>{}
-            : reaction_references(model, temperature, pressure, *problem.source_reference, nu, references,
-                                  jets.pressure_order, reference_solvent_anchor(compiled.reference_diagnostics),
-                                  std::min(derivative_order, std::size_t(2)),
-                                  jets.parameters, derivative_order, nullptr, pair_coordinates);
+    SourceReferenceRows source;
+    for (std::size_t r = 0; r < rows; ++r) if (laws[r].reference) source.add(r, laws[r]);
+    auto coordinates = jets;
+    coordinates.reference_order = derivative_order;
+    coordinates.temperature_order = std::min(derivative_order, std::size_t(2));
+    auto diagnostics = source.evaluate(model, temperature, pressure, problem.source_reference, coordinates,
+        reference_solvent_anchor(compiled.reference_diagnostics), true);
     if (numerical_errors && !derived.empty()) for (std::size_t r = 0; r < diagnostics.size(); ++r) {
-        reference_errors(model, temperature, laws[reference_rows[r]].stoichiometry, diagnostics[r]);
+        reference_errors(model, temperature, laws[source.indices[r]].stoichiometry, diagnostics[r]);
         if (!diagnostics[r].numerical_error_cause.empty()) result.numerical_error_cause = diagnostics[r].numerical_error_cause;
     }
     // Parameter slots by count c: none, one coordinate, a requested coordinate pair.
@@ -1212,18 +1181,18 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                         if (!has_upper || lower.state != ReferenceColumnState::Available) {
                             column.status = SolvedStateActionStatus::ReferenceUnavailable;
                             column.message = ReferenceUnavailable::label(
-                                labels[reference_rows[r]] +
+                                labels[source.indices[r]] +
                                 " C_" + std::to_string(has_upper ? a - 1 : a) + std::to_string(b) +
                                 (c ? " parameter " + std::to_string(*entry.parameter) : "") + ": " +
                                 *(has_upper ? lower : upper).cause);
                         } else
-                            right(reference_rows[r]) -=
+                            right(source.indices[r]) -=
                                 GAS_CONSTANT_J_PER_MOL_K * (temperature * upper.value + double(a) * lower.value);
                     }
                     Eigen::VectorXd source_error = Eigen::VectorXd::Zero(numerical_errors ? rows : 0);
                     if (numerical_errors && !b && !c && a <= 1) for (std::size_t r = 0; r < diagnostics.size(); ++r) {
                         const auto& e = diagnostics[r].numerical_error;
-                        source_error(reference_rows[r]) = GAS_CONSTANT_J_PER_MOL_K * (temperature * e[a] + (a ? e[0] : 0.0));
+                        source_error(source.indices[r]) = GAS_CONSTANT_J_PER_MOL_K * (temperature * e[a] + (a ? e[0] : 0.0));
                     }
                     scale = right.cwiseAbs();
                     for (std::size_t r = 0; r < rows; ++r)
@@ -1255,9 +1224,6 @@ ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temp
                         for (std::size_t j = 0; j < derived.size(); ++j)
                             column.values[derived[j]] = solution(j);
                         if (numerical_errors && !b && !c && a <= 1) {
-                            Eigen::MatrixXd inverse(derived.size(), rows);
-                            for (std::size_t r = 0; r < rows; ++r) for (std::size_t j = 0; j < derived.size(); ++j)
-                                inverse(j, r) = result.reaction_map[r][derived[j]];
                             source_error += std::numeric_limits<double>::epsilon() * (scale + right.cwiseAbs());
                             const auto mapped = map_error(matrix, inverse, right, solution, source_error);
                             column.numerical_error.assign(components, 0.0);
@@ -1430,15 +1396,9 @@ PointEvaluation CompiledSystem::evaluate_at(const PhasePoint& at, std::optional<
 
 template <typename Base>
 Base CompiledSystem::chemical_row(const PhasePointValues<Base>& prepared, std::size_t phase, std::size_t species, const Base& fraction) const {
-    const auto& point = prepared.point;
-    Base constraint = 0.0;
-    for (std::size_t k = 0; k < rank; ++k)
-        constraint += (primal_size + k < point.size() ? point[primal_size + k] : Base(0.0)) * B[k][species];
-    const auto charge = charge_row[phase];
-    const Base electro = model->parameters().charge_number[species]
-        * (charge && primal_size + rank + *charge < point.size() ? point[primal_size + rank + *charge] : Base(0.0));
-    return wide_math::log(std::max(fraction / prepared.volume[phase], std::numeric_limits<Base>::min()))
-        + prepared.derivative[phase].gradient[2 + species] + prepared.standard.derivative[0][species] - constraint - electro;
+    const Base chemical = wide_math::log(std::max(fraction / prepared.volume[phase], std::numeric_limits<Base>::min()))
+        + prepared.derivative[phase].gradient[2 + species] + prepared.standard.derivative[0][species];
+    return subtract_potentials(*this, prepared.point, prepared.point.size(), phase, species, chemical);
 }
 template double CompiledSystem::chemical_row(const PhasePointValues<double>&, std::size_t, std::size_t, const double&) const;
 
@@ -1450,8 +1410,6 @@ PointEvaluationValues<Base> CompiledSystem::evaluate_at(const PhasePointValues<B
     const auto& point = prepared.point;
     const auto balance = [&] { if constexpr (std::is_same_v<Base, double>) if (problem.loading) return matvec(B, feed_at(point)); return this->balance; }();
     const double feed_total = [&] { if constexpr (std::is_same_v<Base, double>) return feed_total_at(prepared); else return this->feed_total; }();
-    const std::size_t components = model->parameters().component_count();
-    const auto& z = model->parameters().charge_number;
     const auto& x = prepared.composition;
     const auto& amount = prepared.amount;
     const auto& volume = prepared.volume;
@@ -1465,27 +1423,11 @@ PointEvaluationValues<Base> CompiledSystem::evaluate_at(const PhasePointValues<B
             result.values.push_back(0.0); continue;
         }
         Base value = 0.0;
-        if (row.held_column)
-            value = point[*row.held_column] - Base(std::log(policy::EQUILIBRIUM_HELD_FRACTION.value));
-        else if (row.kind == RowKind::Chemical) {
-            value = chemical_row(prepared, row.phase, row.index, x[row.phase][row.index]);
-        } else if (row.kind == RowKind::Pressure) {
-            const auto& derivative = prepared.derivative[row.phase];
-            value = volume[row.phase] * (
-                (model->parameters().ideal_gas ? sum(x[row.phase]) : 1.0) / volume[row.phase] - derivative.gradient[1] - prepared.pressure / rt);
-        } else if (row.kind == RowKind::Moiety) {
-            for (std::size_t phase = 0; phase < shape.size(); ++phase) {
-                for (std::size_t species = 0; species < components; ++species) {
-                    value += amount[phase] * B[row.index][species] * x[phase][species];
-                }
-            }
+        if (row.kind == RowKind::Moiety) {
+            for (std::size_t phase = 0; phase < shape.size(); ++phase) add_inventory(*this, row, amount[phase], x[phase], value);
             for (const auto& solid : solids)
                 if (solid.column) value += solid.balance[row.index] * point[*solid.column];
             value = (value - balance[row.index]) / feed_total;
-        } else if (row.kind == RowKind::PrescribedComposition) {
-            value = point[shape[0].x[row.index]] - Base(std::log((*problem.prescribed_liquid_composition)[problem.phases[0].support[row.index]]));
-        } else if (row.kind == RowKind::Electro) {
-            for (std::size_t species = 0; species < components; ++species) value += z[species] * x[row.phase][species];
         } else if (row.kind == RowKind::SolidAffinity) {
             if constexpr (std::is_same_v<Base, double>) { const auto& solid = solids[row.index];
             value = solid.present ? -solid_affinity(prepared, row.index) : point[*solid.column]; }
@@ -1497,8 +1439,13 @@ PointEvaluationValues<Base> CompiledSystem::evaluate_at(const PhasePointValues<B
                 series = row_series(prepared, {point}, std::vector<Base>(control_width()), 0).rows[0];
             value = series[result.values.size()]; }
         } else {
-            for (const std::size_t species : problem.phases[row.phase].support) value += x[row.phase][species];
-            value -= 1.0;
+            const auto phase = row.phase;
+            value = phase_row(*this, row, point, x[phase], [&](std::size_t species) {
+                return chemical_row(prepared, phase, species, x[phase][species]);
+            }, [&]() -> Base {
+                return volume[phase] * ((model->parameters().ideal_gas ? sum(x[phase]) : Base(1.0)) / volume[phase]
+                    - prepared.derivative[phase].gradient[1] - prepared.pressure / rt);
+            });
         }
         result.values.push_back(value);
     }
@@ -1721,18 +1668,12 @@ template RowUncertaintyValues<double> CompiledSystem::row_uncertainty_at(const P
 template RowUncertaintyValues<WiderScalar> CompiledSystem::row_uncertainty_at(const PhasePointValues<WiderScalar>&, const std::vector<std::vector<WiderScalar>>&) const;
 
 double CompiledSystem::solid_gibbs(const PhasePoint& prepared, std::size_t solid) const {
-    const auto& spec = problem.solids[solid];
-    double value = solids[solid].log_k + spec.molar_volume_m3_per_mol * (prepared.pressure - *spec.reference->reference_pressure_pa)
-        / (GAS_CONSTANT_J_PER_MOL_K * prepared.temperature);
-    for (std::size_t i = 0; i < spec.stoichiometry.size(); ++i) value += spec.stoichiometry[i] * prepared.standard.derivative[0][i];
-    return value;
+    return solid_standard(problem.solids[solid], solids[solid].log_k, prepared.temperature, prepared.pressure,
+        [&](auto i) { return prepared.standard.derivative[0][i]; });
 }
 
 double CompiledSystem::solid_affinity(const PhasePoint& prepared, std::size_t solid) const {
-    double value = -solid_gibbs(prepared, solid);
-    for (std::size_t j = 0; j < rank && primal_size + j < prepared.point.size(); ++j)
-        value += prepared.point[primal_size + j] * solids[solid].balance[j];
-    return value;
+    return solid_plane_residual(*this, solids[solid], prepared.point, prepared.point.size(), solid_gibbs(prepared, solid));
 }
 
 CompiledSystem classify_result(CompiledSystem compiled, const EquilibriumResult& result) {
@@ -1848,18 +1789,6 @@ std::vector<Base> CompiledSystem::jacobian_at(const PhasePointValues<Base>& prep
     core::CalculationWork::equilibrium_entry();
     core::Scope scope("equilibrium_jacobian");
     if constexpr (std::is_same_v<Base, double>) {
-    if (problem.loading) {
-        const auto n = prepared.point.size();
-        std::vector<double> out(rows.size() * n), unit(n);
-        for (std::size_t j = 0; j < n; ++j) {
-            unit[j] = 1;
-            const auto series = row_series(prepared, {prepared.point, unit}, std::vector<double>(control_width()), 1);
-            if (series.energy != PropertyActionStatus::Available) throw std::runtime_error("affine row action unavailable");
-            for (std::size_t i = 0; i < rows.size(); ++i) out[i * n + j] = series.rows[1][i];
-            unit[j] = 0;
-        }
-        return out;
-    }
     if (ideal) return ideal_rows(*this, prepared).Jacobian(prepared.point);
     }
     const auto& point = prepared.point;
@@ -1884,58 +1813,60 @@ std::vector<Base> CompiledSystem::jacobian_at(const PhasePointValues<Base>& prep
     auto at = [&](std::size_t row, std::size_t column) -> Base& {
         return result[row * n + column];
     };
-    std::vector<std::vector<Base>> columns;  // one first coefficient per coordinate serves every condition row
+    if constexpr (std::is_same_v<Base, double>) {
+        const bool loading = problem.loading.has_value();
+        if (loading || std::any_of(rows.begin(), rows.end(), [](const auto& row) {
+                return condition_row(row.kind) && row.kind != RowKind::Volume;
+            })) {
+            RowSeriesWorkspace workspace(prepared);
+            const std::vector<double> control(control_width());
+            std::vector<std::vector<double>> state{point, std::vector<double>(n)};
+            for (std::size_t c = 0; c < n; ++c) {
+                state[1][c] = 1.0;
+                const auto series = row_series(workspace, state, control, 1);
+                if (loading && series.energy != PropertyActionStatus::Available) throw std::runtime_error("affine row action unavailable");
+                for (std::size_t r = 0; r < rows.size(); ++r)
+                    if (loading || (condition_row(rows[r].kind) && rows[r].kind != RowKind::Volume)) at(r, c) = series.rows[1][r];
+                state[1][c] = 0.0;
+            }
+            if (loading) return result;
+        }
+    }
     for (std::size_t row_index = 0; row_index < rows.size(); ++row_index) {
         const auto& row = rows[row_index];
         if (constraints_only && stationarity_row(row.kind)) continue;
         if (row.held_column)
             at(row_index, *row.held_column) = 1;
-        else if (row.kind == RowKind::Chemical) {
-            const auto& derivative = derivatives[row.phase];
-            const std::size_t width = derivative.gradient.size();
-            const auto& phase = problem.phases[row.phase];
-            const std::size_t species = row.index;
-            const Base physical_v = derivative.hessian[(2 + species) * width + 1]
-                - 1.0 / volumes[row.phase];
-            for (std::size_t local = 0; local < phase.support.size(); ++local) {
-                const std::size_t component = phase.support[local];
-                const Base physical_x = derivative.hessian[
-                    (2 + species) * width + (2 + component)]
-                    + (component == species ? 1.0 / compositions[row.phase][species] : 0.0);
-                const Base dv = packings[row.phase].component[component] / prepared.eta[row.phase];
-                at(row_index, shape[row.phase].x[local]) =
-                    physical_x * compositions[row.phase][component] + physical_v * dv;
+        else if (row.kind == RowKind::Chemical || row.kind == RowKind::Pressure) {
+            const auto phase = row.phase;
+            const bool chemical = row.kind == RowKind::Chemical;
+            const auto& d = derivatives[phase];
+            const auto& v = volumes[phase];
+            const auto& x = compositions[phase];
+            const auto& packing = packings[phase];
+            const auto offset = (chemical ? 2 + row.index : 1) * d.gradient.size();
+            const Base dv = chemical ? Base(d.hessian[offset + 1] - 1.0 / v)
+                : Base(-d.gradient[1] - v * d.hessian[offset + 1] - P / rt);
+            for (std::size_t local = 0; local < shape[phase].x.size(); ++local) {
+                const auto i = problem.phases[phase].support[local];
+                const Base evaluated = chemical ? Base((d.hessian[offset + 2 + i] + (i == row.index ? 1.0 / x[i] : 0.0)) * x[i])
+                    : Base(-v * d.hessian[offset + 2 + i] * x[i]);
+                at(row_index, shape[phase].x[local]) = evaluated + dv * (packing.component[i] / prepared.eta[phase]);
+                if (!chemical && model->parameters().ideal_gas) at(row_index, shape[phase].x[local]) += x[i];
             }
-            at(row_index, shape[row.phase].volume) = -volumes[row.phase] * physical_v;
-            if (temperature.has_value()) at(row_index, *temperature) =
-                derivative.hessian[(2 + species) * width]
-                + physical_v * packings[row.phase].temperature_derivative / prepared.eta[row.phase]
-                + standard_temperature_derivative[species];
-            if (pressure.has_value()) at(row_index, *pressure) =
-                prepared.standard.pressure_derivative[species];
-            for (std::size_t balance_row = 0; balance_row < rank; ++balance_row)
-                at(row_index, primal_size + balance_row) = -B[balance_row][species];
-            if (charge_row[row.phase].has_value()) at(row_index, primal_size + rank + *charge_row[row.phase]) = -z[species];
-        } else if (row.kind == RowKind::Pressure) {
-            const auto& derivative = derivatives[row.phase];
-            const std::size_t width = derivative.gradient.size();
-            const auto& phase = problem.phases[row.phase];
-            const Base physical_v = -derivative.gradient[1]
-                - volumes[row.phase] * derivative.hessian[width + 1] - P / rt;
-            for (std::size_t local = 0; local < phase.support.size(); ++local) {
-                const std::size_t component = phase.support[local];
-                const Base dv = packings[row.phase].component[component] / prepared.eta[row.phase];
-                at(row_index, shape[row.phase].x[local]) =
-                    -volumes[row.phase] * derivative.hessian[width + 2 + component]
-                        * compositions[row.phase][component] + physical_v * dv
-                        + (model->parameters().ideal_gas ? compositions[row.phase][component] : 0.0);
+            at(row_index, shape[phase].volume) = -v * dv;
+            if (temperature) {
+                const Base thermal = chemical ? Base(d.hessian[offset])
+                    : Base(-d.hessian[offset] * v + P * v / (GAS_CONSTANT_J_PER_MOL_K * T * T));
+                at(row_index, *temperature) = thermal + dv * packing.temperature_derivative / prepared.eta[phase];
+                if (chemical) at(row_index, *temperature) += standard_temperature_derivative[row.index];
             }
-            at(row_index, shape[row.phase].volume) = -volumes[row.phase] * physical_v;
-            if (temperature.has_value()) at(row_index, *temperature) = -derivative.hessian[width]
-                * volumes[row.phase] + P * volumes[row.phase]
-                    / (GAS_CONSTANT_J_PER_MOL_K * T * T)
-                + physical_v * packings[row.phase].temperature_derivative / prepared.eta[row.phase];
-            if (pressure.has_value()) at(row_index, *pressure) = -volumes[row.phase] / rt;
+            if (pressure) at(row_index, *pressure) = chemical ? Base(prepared.standard.pressure_derivative[row.index]) : Base(-v / rt);
+            if (chemical) {
+                for (std::size_t k = 0; k < rank && primal_size + k < n; ++k) at(row_index, primal_size + k) = -B[k][row.index];
+                if (const auto charge = charge_row[phase]; charge && primal_size + rank + *charge < n)
+                    at(row_index, primal_size + rank + *charge) = -z[row.index];
+            }
         } else if (row.kind == RowKind::Moiety) {
             for (std::size_t phase = 0; phase < problem.phases.size(); ++phase) {
                 for (std::size_t local = 0; local < problem.phases[phase].support.size(); ++local) {
@@ -1957,11 +1888,6 @@ std::vector<Base> CompiledSystem::jacobian_at(const PhasePointValues<Base>& prep
             for (std::size_t j = 0; solid.present && primal_size + j < n; ++j) at(row_index, primal_size + j) = -solid.balance[j];
         } else if (row.kind == RowKind::PrescribedComposition) {
             at(row_index, shape[0].x[row.index]) = 1;
-        } else if (row.kind == RowKind::Electro) {
-            for (std::size_t local = 0; local < problem.phases[row.phase].support.size(); ++local)
-                at(row_index, shape[row.phase].x[local]) =
-                    z[problem.phases[row.phase].support[local]]
-                    * compositions[row.phase][problem.phases[row.phase].support[local]];
         } else if (row.kind == RowKind::Volume) {
             for (std::size_t p = 0; p < shape.size(); ++p) {
                 const auto scale = amount[p] / *problem.volume_m3;
@@ -1971,19 +1897,11 @@ std::vector<Base> CompiledSystem::jacobian_at(const PhasePointValues<Base>& prep
                     at(row_index, shape[p].x[i]) = scale * packings[p].component[problem.phases[p].support[i]] / prepared.eta[p];
                 if (temperature) at(row_index, *temperature) += scale * packings[p].temperature_derivative / prepared.eta[p];
             }
-        } else if (condition_row(row.kind)) {
-            if constexpr (std::is_same_v<Base, double>) { std::vector<std::vector<Base>> state = {point, std::vector<Base>(n, 0.0)};
-            const std::vector<Base> control(control_width(), 0.0);
-            for (std::size_t c = columns.size(); c < n; ++c) {
-                state[1][c] = 1.0;
-                columns.push_back(row_series(prepared, state, control, 1).rows[1]);
-                state[1][c] = 0.0;
+        } else if (!condition_row(row.kind)) {
+            for (std::size_t local = 0; local < shape[row.phase].x.size(); ++local) {
+                const auto i = problem.phases[row.phase].support[local];
+                at(row_index, shape[row.phase].x[local]) = composition_weight(*this, row, i) * compositions[row.phase][i];
             }
-            for (std::size_t c = 0; c < n; ++c) at(row_index, c) = columns[c][row_index]; }
-        } else {
-            for (std::size_t local = 0; local < problem.phases[row.phase].support.size(); ++local)
-                at(row_index, shape[row.phase].x[local]) =
-                    compositions[row.phase][problem.phases[row.phase].support[local]];
         }
     }
     scope.probe("rows", static_cast<double>(rows.size()));
@@ -2004,6 +1922,7 @@ std::vector<double> CompiledSystem::lever_jacobian(const std::vector<double>& po
     const std::size_t width = control_width();
     std::vector<double> result(rows.size() * width), control(width);
     std::vector<std::vector<double>> state = {prepared.point, std::vector<double>(prepared.point.size())};
+    RowSeriesWorkspace workspace(prepared);
     for (std::size_t column = 0; column < width; ++column) {
         control[column] = 1.0;
         // The callable retains free T/P columns: drive their state coordinate rather than the ignored control.
@@ -2011,7 +1930,7 @@ std::vector<double> CompiledSystem::lever_jacobian(const std::vector<double>& po
             state[1][primal_size - free_intensive_count] = 1.0;
         if (column == 1 && problem.pressure.free)
             state[1][primal_size - 1] = 1.0;
-        const auto series = row_series(prepared, state, control, 1, false, false, {}, true);
+        const auto series = row_series(workspace, state, control, 1, false, false, {}, true);
         for (std::size_t row = 0; row < rows.size(); ++row)
             result[row * width + column] = series.rows[1][row];
         control[column] = 0.0;
@@ -2153,11 +2072,28 @@ std::vector<double> CompiledSystem::hessian_at(
     return result;
 }
 
+struct RecordedRows {
+    // The workspace binds the center. A changed source-column request or caloric expansion needs its own tape.
+    using Key = std::tuple<const CompiledSystem*, std::shared_ptr<const ReferenceCalorics>, bool, std::optional<std::size_t>, bool, bool,
+        std::vector<std::size_t>, std::vector<std::size_t>, std::vector<std::size_t>>;
+    Key key;
+    CppAD::ADFun<double> tape;
+    std::vector<double> inputs, state, values;
+};
+
 RowSeries CompiledSystem::row_series(
     const PhasePoint& prepared, const std::vector<std::vector<double>>& state,
     const std::vector<double>& control, std::size_t order, bool plane, bool parameter_pairs,
     const std::vector<std::size_t>& parameter_union, bool declared_targets
 ) const {
+    RowSeriesWorkspace workspace(prepared);
+    return row_series(workspace, state, control, order, plane, parameter_pairs, parameter_union, declared_targets);
+}
+
+RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::vector<std::vector<double>>& state,
+    const std::vector<double>& control, std::size_t order, bool plane, bool parameter_pairs,
+    const std::vector<std::size_t>& parameter_union, bool declared_targets) const {
+    const auto& prepared = workspace.center;
     core::CalculationWork::equilibrium_entry();
     core::Scope scope("equilibrium_row_series");
     if (ideal) throw std::invalid_argument("ideal solved-state actions unavailable");
@@ -2201,9 +2137,6 @@ RowSeries CompiledSystem::row_series(
         }
     }
     const auto* mapped = reuse && shared ? std::get_if<StandardTerm>(&cached->outcome) : nullptr;
-    const auto& standard = mapped ? *mapped : reuse && parameters.empty() ? prepared.standard
-        : standard_term(*this, prepared.temperature, prepared.pressure, order, pressure_jets, temperature_jets,
-                        parameters, nullptr, pairs, shared ? parameter_union : parameters);
     if (prepared.calorics) {
         // Pressure and parameter columns join the anchored g at this centre on first need; a motion that reads an
         // unavailable column is refused with its cause.
@@ -2218,13 +2151,39 @@ RowSeries CompiledSystem::row_series(
                 && ((e.pressure_order && control[1] != 0.0) || (e.parameter && active_control[*e.parameter] != 0.0)))
                 throw ReferenceUnavailable("caloric " + e.column.message);
     }
-    auto geometry = record_geometry(*this, prepared, standard, false, plane);
+    const bool ordinary = reference_diagnostics.empty() && solids.empty();
+    const bool centered = (ordinary && (prepared.standard.derivative.size() > order || !temperature_jets))
+        || (reuse && parameters.empty());
+    RecordedRows::Key key{this, prepared.calorics, plane, centered ? std::nullopt : std::optional(order),
+        !ordinary && !centered && pressure_jets, !ordinary && !centered && temperature_jets,
+        ordinary || centered ? std::vector<std::size_t>{} : mapped ? parameter_union : parameters,
+        ordinary || centered ? std::vector<std::size_t>{} : pairs,
+        shared && !mapped ? parameter_union : std::vector<std::size_t>{}};
+    auto& record = workspace.recorded;
+    if (!record || record->key != key) {
+        std::optional<StandardTerm> requested;
+        if (!centered && !mapped) requested = standard_term(*this, prepared.temperature, prepared.pressure, order,
+            pressure_jets, temperature_jets, parameters, nullptr, pairs, shared ? parameter_union : parameters);
+        const auto& standard = centered ? prepared.standard : mapped ? *mapped : *requested;
+        auto next = std::make_shared<RecordedRows>();
+        next->key = std::move(key);
+        next->inputs = controls(*this, prepared);
+        next->tape = record_geometry(*this, prepared, standard, false, plane);
+        record = std::move(next);
+    }
+    auto& geometry = record->tape;
     const bool molar = declared_targets && has_molar_targets();
     const double dfeed = molar ? std::accumulate(control.begin() + 2, control.begin() + 2 + components, 0.0) : 0.0;
     const std::size_t stride = width + 2 + (has_caloric_condition() ? 3 : 0) + (mode_count ? 2 * components : 0);
     std::vector<std::vector<double>> output(order + 1);
-    for (std::size_t k = 0; k <= order; ++k) {
-        auto input = k == 0 ? controls(*this, prepared) : std::vector<double>(geometry.Domain(), 0.0);
+    if (record->values.empty() || !core::bitwise_equal(record->state, state.front())) {
+        record->state = state.front();
+        std::copy(record->state.begin(), record->state.end(), record->inputs.begin());
+        record->values = geometry.Forward(0, record->inputs);
+    }
+    output.front() = record->values;
+    for (std::size_t k = 1; k <= order; ++k) {
+        std::vector<double> input(geometry.Domain(), 0.0);
         std::copy(state[k].begin(), state[k].end(), input.begin());
         if (k == 1) {
             std::copy_n(control.begin(), width, input.begin() + static_cast<std::ptrdiff_t>(n));
@@ -2278,7 +2237,10 @@ RowSeries CompiledSystem::row_series(
             series.packing.push_back(begin[static_cast<std::ptrdiff_t>(width + 1)]);
         }
     }
-    if (order > 0 && control.size() > width && !problem.reactions.empty()) {
+    if (order > 0 && control.size() > width)
+        for (auto& family : result.reaction_shift) family.assign(problem.reactions.size(), std::vector<double>(order + 1));
+    if (order > 0 && control.size() > width && std::any_of(control.begin() + width,
+            control.begin() + width + 4 * problem.reactions.size(), [](double increment) { return increment != 0.0; })) {
         using AD = CppAD::AD<double>;
         std::vector<AD> q = {prepared.temperature, 0.0}, functions;
         CppAD::Independent(q);
@@ -2300,8 +2262,6 @@ RowSeries CompiledSystem::row_series(
         }
         CppAD::ADFun<double> source(q, functions);
         SpeciesSlopeMap slopes(prepared.temperature, components, problem.reactions);
-        for (auto &family : result.reaction_shift)
-            family.assign(problem.reactions.size(), std::vector<double>(order + 1, 0.0));
         for (std::size_t k = 0; k <= order; ++k) {
             const auto values =
                 source.Forward(k, std::vector<double>{result.temperature[k], k == 1 ? 1.0 : 0.0});
@@ -2573,11 +2533,7 @@ std::vector<double> CompiledSystem::constraint_hessian_at(
                 const std::size_t species = spec.support[local];
                 const std::size_t coordinate = layout.x[local];
                 const double x = prepared.composition[phase][species];
-                double coefficient = 1.0;
-                if (row.kind == RowKind::Electro)
-                    coefficient = model->parameters().charge_number[species];
-                if (row.kind == RowKind::Moiety)
-                    coefficient = B[row.index][species] / feed_total;
+                const double coefficient = composition_weight(*this, row, species) / (row.kind == RowKind::Moiety ? feed_total : 1.0);
                 result[coordinate * n + coordinate] += weight * coefficient * x
                     * (row.kind == RowKind::Moiety ? point[amount] : 1.0);
                 if (row.kind == RowKind::Moiety) {

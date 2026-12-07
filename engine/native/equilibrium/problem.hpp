@@ -137,23 +137,7 @@ struct SolidSpec final {
 inline ReactionSpec solid_law(const SolidSpec& s) { return {s.name, s.stoichiometry, s.equilibrium_constant, std::nullopt, s.correlation, s.reference}; }
 
 // Exact declaration equality, shared by fitting admission/grouping and continuation.
-inline bool same_reaction(const ReactionSpec& x, const ReactionSpec& y, bool compare_temperature_bounds = true, bool structural = false) {
-    const auto optional_equal = [](const auto& a, const auto& b, const auto& equal) {
-        return a.has_value() == b.has_value() && (!a || equal(*a, *b));
-    };
-    const auto target = [structural](double a, double b) { return structural || a == b; };
-    return x.name == y.name && x.stoichiometry == y.stoichiometry
-        && optional_equal(x.equilibrium_constant, y.equilibrium_constant, target)
-        && optional_equal(x.affinity_j_per_mol, y.affinity_j_per_mol, target)
-        && optional_equal(x.reference, y.reference, [](const auto& a, const auto& b) {
-            return a.reference_pressure_pa == b.reference_pressure_pa && a.source_basis == b.source_basis;
-        }) && optional_equal(x.correlation, y.correlation, [&](const auto& a, const auto& b) {
-            return a.standard_state_id == b.standard_state_id && (structural
-                || (std::tie(a.a, a.b, a.c, a.d, a.reference_temperature, a.e, a.f)
-                    == std::tie(b.a, b.b, b.c, b.d, b.reference_temperature, b.e, b.f)
-                    && (!compare_temperature_bounds || std::tie(a.temperature_min, a.temperature_max) == std::tie(b.temperature_min, b.temperature_max))));
-        });
-}
+EPC_API bool same_reaction(const ReactionSpec& x, const ReactionSpec& y, bool compare_temperature_bounds = true, bool structural = false);
 
 // Explicit finite TPD search options; unset supports select the ALG-STABILITY defaults.
 enum class DiscoveryMode { Full, Fast, FastTested };
@@ -446,6 +430,14 @@ struct PhasePointValues final {
 };
 using PhasePoint = PhasePointValues<double>;
 
+// A local batch of row directions fixes one prepared center. Replays never outlive the request.
+struct RecordedRows;
+struct RowSeriesWorkspace final {
+    const PhasePoint& center;
+    std::shared_ptr<RecordedRows> recorded;
+    explicit RowSeriesWorkspace(const PhasePoint& point) : center(point) {}
+};
+
 // Taylor series of one phase along a path: point[k] is the k-th coefficient of the phase as
 // the model sees it, (T, v, x, active parameters); gradient[k] the matching coefficient of
 // the extensive residual Helmholtz gradient; amount[k] and packing[k] the phase amount and
@@ -626,6 +618,10 @@ struct CompiledSystem final {
         bool parameter_pairs = false,  // two or more directions carry parameter increments
         const std::vector<std::size_t>& parameter_union = {}, bool declared_targets = false
     ) const;
+
+    RowSeries row_series(RowSeriesWorkspace& workspace, const std::vector<std::vector<double>>& state,
+        const std::vector<double>& control, std::size_t order, bool plane = false, bool parameter_pairs = false,
+        const std::vector<std::size_t>& parameter_union = {}, bool declared_targets = false) const;
 
     std::size_t loading_column() const noexcept { return primal_size - free_intensive_count - 1; }
     template<class Scalar> std::vector<Scalar> feed_at(const std::vector<Scalar>& point) const {
@@ -1307,6 +1303,20 @@ struct ReferenceCalorics final {
         std::size_t temperature_order = 0, pressure_order = 0;
         std::optional<std::size_t> parameter, second_parameter;
         Column column; // raw derivatives of the record-anchored density-standard g, J/mol
+
+        // Taylor contribution to the (a,b) partial of g(T,P,theta), using raw source derivatives.
+        template<class Scalar>
+        Scalar term(Scalar value, std::size_t a, std::size_t b, const Scalar& dT, const Scalar& dP,
+                    const std::vector<Scalar>& theta) const {
+            for (std::size_t k = 1; k <= pressure_order - b; ++k) value *= dP / double(k);
+            if (parameter) value *= theta[*parameter];
+            if (second_parameter) {
+                value *= theta[*second_parameter];
+                if (second_parameter == parameter) value *= Scalar(0.5);
+            }
+            for (std::size_t k = 1; k <= temperature_order - a; ++k) value *= dT / double(k);
+            return value;
+        }
     };
     std::vector<Derivative> gibbs;
     struct SolidCalorics { std::array<double, 3> enthalpy{}, entropy{}; }; // value at P° and first two T derivatives
@@ -1333,14 +1343,8 @@ IdealMixtureValue<Scalar> anchored_ideal(const ReferenceCalorics& c, const std::
         std::array<Scalar, 3> g{Scalar(0.0), Scalar(0.0), Scalar(0.0)};  // g, g_T, g_TT
         for (const auto& e : c.gibbs) {
             if (e.column.status != SolvedStateActionStatus::Available || e.second_parameter || (e.parameter && *e.parameter >= dtheta.size())) continue;
-            Scalar w = Scalar(e.column.values[i]);
-            for (std::size_t k = 1; k <= e.pressure_order; ++k) w *= dP / Scalar(double(k));
-            if (e.parameter) w *= dtheta[*e.parameter];
-            for (std::size_t m = 0; m < 3 && m <= e.temperature_order; ++m) {
-                Scalar term = w;
-                for (std::size_t k = 1; k <= e.temperature_order - m; ++k) term *= dT / Scalar(double(k));
-                g[m] += term;
-            }
+            for (std::size_t m = 0; m < g.size() && m <= e.temperature_order; ++m)
+                g[m] += e.term(Scalar(e.column.values[i]), m, 0, dT, dP, dtheta);
         }
         out.enthalpy += x[i] * (g[0] - T * g[1] + R * T);
         out.entropy += x[i] * (R - g[1] - R * scalar_log(x[i] / volume));
