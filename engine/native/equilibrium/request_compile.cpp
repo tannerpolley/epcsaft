@@ -35,9 +35,7 @@ namespace {
 
 // Structured bindings make an added declaration field require an identity decision.
 #define INPUT_FIELDS(Type, ...) auto input_fields(const Type& item) { const auto& [__VA_ARGS__] = item; return std::tie(__VA_ARGS__); }
-INPUT_FIELDS(ReactionLogPolynomial, a, b, c, d, reference_temperature, temperature_min, temperature_max, standard_state, e, f)
 INPUT_FIELDS(ReactionReference, reference_pressure, source_basis)
-INPUT_FIELDS(ReactionSpec, name, stoichiometry, equilibrium_constant, affinity, correlation, reference)
 INPUT_FIELDS(AmountSpec, kind, fraction)
 INPUT_FIELDS(SolidSpec, name, stoichiometry, equilibrium_constant, correlation, reference, molar_volume, amount, calorics)
 INPUT_FIELDS(NeutralReferenceDeclaration, solvent, molality_ratios, standard_molality, species_reference)
@@ -51,6 +49,30 @@ INPUT_FIELDS(IdealShomate, coefficients, enthalpy)
 INPUT_FIELDS(IdealNASA7, coefficients)
 INPUT_FIELDS(IdealNASA9, coefficients)
 #undef INPUT_FIELDS
+
+// Coefficient values move along structural continuations. Fitting may compare a source
+// law across disjoint temperature intervals. Cache identity always includes every input bit.
+auto law_fields(const ReactionLogPolynomial& law, bool bounds, bool structural) {
+    const auto& [a, b, c, d, reference, lower, upper, standard, e, f] = law;
+    const auto coefficient = [structural](double v) { return structural ? 0.0 : v; };
+    return std::make_tuple(std::cref(standard), coefficient(a), coefficient(b), coefficient(c), coefficient(d),
+        coefficient(reference), coefficient(e), coefficient(f), bounds ? coefficient(lower) : 0.0, bounds ? coefficient(upper) : 0.0);
+}
+auto input_fields(const ReactionLogPolynomial& law) { return law_fields(law, true, false); }
+
+template<class T, class F>
+auto optional_fields(const std::optional<T>& value, F fields) {
+    return value ? std::optional(fields(*value)) : std::nullopt;
+}
+
+auto reaction_fields(const ReactionSpec& r, bool bounds, bool structural) {
+    const auto& [name, nu, constant, affinity, law, reference] = r;
+    const auto target = [structural](double v) { return structural ? 0.0 : v; };
+    return std::make_tuple(std::cref(name), std::cref(nu), optional_fields(constant, target), optional_fields(affinity, target),
+        optional_fields(law, [&](const auto& l) { return law_fields(l, bounds, structural); }),
+        optional_fields(reference, [](const auto& ref) { return input_fields(ref); }));
+}
+auto input_fields(const ReactionSpec& r) { return reaction_fields(r, true, false); }
 
 auto input_fields(const PhaseSpec& p) {
     return std::make_tuple(p.kind, std::cref(p.name), std::cref(p.support), p.support_declared, p.declared_composition_guess,
@@ -123,6 +145,10 @@ bool same_state_values(const EquilibriumProblem& a, const EquilibriumProblem& b,
 }
 
 }  // namespace
+
+bool same_reaction(const ReactionSpec& x, const ReactionSpec& y, bool compare_temperature_bounds, bool structural) {
+    return reaction_fields(x, compare_temperature_bounds, structural) == reaction_fields(y, compare_temperature_bounds, structural);
+}
 
 bool same_problem_state(const EquilibriumProblem& a, const EquilibriumProblem& b) {
     return !a.discovery && !b.discovery && same_declaration(a, b) && same_state_values(a, b);
@@ -298,6 +324,7 @@ void admit_pins(CompiledSystem& compiled) {
         pin_sum += fraction;
         ++pinned;
     }
+    compiled.pinned_count = pinned;
     if (!compiled.conserves_total_moles || pinned == 0) return;
     const double tolerance = policy::COMPOSITION_SUM_TOLERANCE.value;
     if (pin_sum - 1.0 > tolerance) {
@@ -326,26 +353,18 @@ void admit_solids(CompiledSystem& compiled, const std::vector<bool>& covered) {
     const auto laws = solid_log_k(*compiled.model, p.temperature.value, p.pressure.value, p.source_reference, p.solids, jets);
     for (std::size_t s = 0; s < p.solids.size(); ++s) {
         const auto& law = laws[s];
-        CompiledSolid item{std::nullopt, matvec(compiled.B, p.solids[s].stoichiometry),
+        CompiledSolid item{compiled.solids[s].column, matvec(compiled.B, p.solids[s].stoichiometry),
                            law.ln_k + law.scale + *law.reference.terminal_contraction, std::nullopt, false};
         // A scalar K carries no temperature law: its T actions are refused.
         if (law.slope && law.reference.terminal_contraction_temperature_derivative)
             item.log_k_slope = *law.slope + *law.reference.terminal_contraction_temperature_derivative;
         item.reference = law.reference;
-        compiled.solids.push_back(std::move(item));
+        compiled.solids[s] = std::move(item);
     }
 }
 
 }  // namespace
 
-
-static void append_phase_rows(CompiledSystem& compiled) {
-    for (std::size_t phase = 0; phase < compiled.problem.phases.size(); ++phase) {
-        for (const std::size_t index : compiled.problem.phases[phase].support)
-            compiled.rows.push_back({RowKind::Chemical, phase, index});
-        compiled.rows.push_back({RowKind::Pressure, phase, 0});
-    }
-}
 
 CompiledSystem finish_compilation(CompiledSystem compiled) {
     const auto point = compiled.generic_point();
@@ -371,15 +390,6 @@ CompiledSystem finish_compilation(CompiledSystem compiled) {
     return compiled;
 }
 
-static void reuse_layout(CompiledSystem& compiled, const CompiledSystem& prepared) {
-    compiled.rows = prepared.rows;
-    compiled.shape = prepared.shape;
-    compiled.charge_row = prepared.charge_row;
-    compiled.charge_row_count = prepared.charge_row_count;
-    compiled.log_charge_rows = prepared.log_charge_rows;
-    compiled.primal_size = prepared.primal_size;
-}
-
 static void omit_redundant_charge_balance(CompiledSystem& compiled, const std::vector<int>& z) {
     for (const auto& phase : compiled.problem.phases)
         if (!phase.is_zero_pinned() && std::any_of(phase.support.begin(), phase.support.end(),
@@ -399,6 +409,88 @@ static void omit_redundant_charge_balance(CompiledSystem& compiled, const std::v
     compiled.balance.erase(compiled.balance.begin() + omitted);
     --compiled.rank;
     compiled.inventory_restrictions.push_back(charge);
+}
+
+// Lay out the admitted declaration once. Inventory certificates and model-specific
+// admission precede this step; they determine the supports and balance basis it receives.
+static void build_layout(CompiledSystem& c, const CompiledSystem* prepared = nullptr, bool trial = false) {
+    c.solids.resize(c.problem.solids.size());
+    if (prepared) {
+        c.rows = prepared->rows;
+        c.shape = prepared->shape;
+        c.charge_row = prepared->charge_row;
+        c.charge_row_count = prepared->charge_row_count;
+        c.log_charge_rows = prepared->log_charge_rows;
+        c.primal_size = prepared->primal_size;
+        c.mode_count = prepared->mode_count;
+        for (std::size_t s = 0; s < c.solids.size(); ++s) c.solids[s].column = prepared->solids[s].column;
+        return;
+    }
+    const auto& p = c.problem;
+    const auto add = [&](RowKind kind, std::size_t phase = 0, std::size_t index = 0) {
+        c.rows.push_back({kind, phase, index});
+    };
+    if (c.ideal) {
+        c.primal_size = p.phases.front().support.size();
+        for (std::size_t r = 0; r < p.reactions.size(); ++r)
+            add(c.ideal->activity_basis == "molarity" ? RowKind::ReactionMolarity : RowKind::ReactionMassAction, 0, r);
+    } else {
+        const auto& z = c.model->parameters().charge_number;
+        c.charge_row.resize(p.phases.size());
+        for (std::size_t phase = 0; phase < p.phases.size(); ++phase) {
+            const auto& spec = p.phases[phase];
+            auto& layout = c.shape.emplace_back();
+            for (auto i : spec.support) {
+                layout.x.push_back(c.primal_size++);
+                add(RowKind::Chemical, phase, i);
+            }
+            if (spec.is_free()) layout.amount = c.primal_size++;
+            layout.volume = c.primal_size++;
+            add(RowKind::Pressure, phase);
+        }
+        bool omitted = false;
+        for (std::size_t phase = 0; phase < p.phases.size(); ++phase) {
+            const auto& spec = p.phases[phase];
+            if (std::none_of(spec.support.begin(), spec.support.end(), [&](auto i) { return z[i] != 0; })) continue;
+            if (!omitted && !spec.is_zero_pinned()) {
+                if (!trial && spec.kind == PhaseKind::Vapor)
+                    throw std::invalid_argument("charged vapor cannot be the omitted-charge phase");
+                omitted = true;
+            } else {
+                if (spec.kind == PhaseKind::Vapor) c.log_charge_rows.emplace_back(c.rows.size(), phase);
+                c.charge_row[phase] = c.charge_row_count++;
+                add(RowKind::Electro, phase);
+            }
+        }
+    }
+    if (p.prescribed_liquid_composition) {
+        add(RowKind::Normalization, 1);
+        for (std::size_t i = 0; i < p.phases.front().support.size(); ++i) add(RowKind::PrescribedComposition, 0, i);
+    } else {
+        for (std::size_t k = p.azeotrope ? c.rank - 1 : 0; k < c.rank; ++k) {
+            if (trial && p.phases.front().kind == PhaseKind::Vapor && c.has_ions && k == 1)
+                c.log_charge_rows.emplace_back(c.rows.size(), 0);
+            add(RowKind::Moiety, 0, k);
+        }
+        if (c.ideal) return;
+        for (std::size_t phase = 0; phase < p.phases.size(); ++phase) add(RowKind::Normalization, phase);
+        for (std::size_t s = 0; s < c.solids.size(); ++s) if (p.solids[s].amount.kind == AmountKind::Free) {
+            c.solids[s].column = c.primal_size++;
+            add(RowKind::SolidAffinity, 0, s);
+        }
+        if (p.volume_m3) add(RowKind::Volume);
+        if (c.has_caloric_condition()) add(p.internal_energy_j ? RowKind::InternalEnergy : p.enthalpy_j ? RowKind::Enthalpy : RowKind::Entropy);
+        if (p.critical || p.spinodal) {
+            c.mode_count = c.component_count();
+            for (std::size_t i = 0; i < c.mode_count; ++i) add(p.spinodal ? RowKind::SpinodalMode : RowKind::CriticalMode, 0, i);
+            add(p.spinodal ? RowKind::SpinodalNormalization : RowKind::CriticalNormalization, 0, c.mode_count);
+            if (p.critical) add(RowKind::CriticalCubic, 0, c.mode_count + 1);
+        }
+        if (p.envelope) add(RowKind::EnvelopeCondition);
+        for (std::size_t i = 0; p.azeotrope && i + 1 < c.component_count(); ++i) add(RowKind::AzeotropeCondition, 0, i);
+        if (p.loading) add(RowKind::SaturationPressure);
+    }
+    c.primal_size += c.mode_count + c.free_intensive_count + p.loading.has_value();
 }
 
 static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, const EquilibriumProblem& request,
@@ -460,28 +552,12 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
     compiled.pinned_count = 2;
     compiled.free_intensive_count = 1;
     compiled.rank = support.size();
-    if (prepared) {
-        compiled.B = prepared->B;
-        reuse_layout(compiled, *prepared);
-    } else {
+    if (prepared) compiled.B = prepared->B;
+    else {
         compiled.B.assign(compiled.rank, std::vector<double>(x.size()));
-        append_phase_rows(compiled);
-        compiled.rows.push_back({RowKind::Electro, 1, 0});
-        compiled.rows.push_back({RowKind::Normalization, 1, 0});
-        compiled.charge_row = {std::nullopt, 0};
-        compiled.charge_row_count = 1;
-        std::size_t column = 0;
-        for (std::size_t phase = 0; phase < 2; ++phase) {
-            auto& layout = compiled.shape.emplace_back();
-            for (std::size_t i = 0; i < support.size(); ++i) {
-                layout.x.push_back(column++);
-                if (phase == 0) compiled.rows.push_back({RowKind::PrescribedComposition, 0, i});
-            }
-            layout.volume = column++;
-        }
         for (std::size_t i = 0; i < support.size(); ++i) compiled.B[i][support[i]] = 1;
-        compiled.primal_size = column + 1;
     }
+    build_layout(compiled, prepared);
     return finish_compilation(std::move(compiled));
 }
 
@@ -568,15 +644,9 @@ static CompiledSystem compile_with_basis(
     normalize_trial_feed(compiled);
     std::vector<bool> covered(components, false);
     const auto participant = reaction_participants(components, request.reactions);
-    auto inventory = compiled;
-    if (!trial_basis) {
-        auto& support = inventory.problem.phases.front().support;
-        for (std::size_t i = 0; i < components; ++i)
-            if (participant[i] && std::find(support.begin(), support.end(), i) == support.end()) support.push_back(i);
-    }
     std::vector<std::size_t> indices;
-    for (const auto& phase : inventory.problem.phases)
-        indices.insert(indices.end(), phase.support.begin(), phase.support.end());
+    for (const auto& phase : compiled.problem.phases) indices.insert(indices.end(), phase.support.begin(), phase.support.end());
+    if (!trial_basis) for (auto i : all) if (participant[i]) indices.push_back(i);
     std::sort(indices.begin(), indices.end());
     indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
     // With B = I the rows fix y = n_feed/N_feed, so u_i/N_feed is the feed fraction without a program. A fed
@@ -589,26 +659,34 @@ static CompiledSystem compile_with_basis(
     // entire inventory in that species. This is the same LP as inventory_bounds with one equality.
     const bool single_balance = trial_basis && compiled.rank == 1 && compiled.balance.front() > 0.0
         && std::all_of(indices.begin(), indices.end(), [&](auto i) { return compiled.B.front()[i] > 0.0; });
-    const auto bounds = feed_point || single_balance ? std::vector<InventoryBound>{} : inventory_bounds(inventory, indices, false, 0.0);
+
     compiled.inventory_upper_bounds = feed_point ? compiled.feed_composition : std::vector<double>(components, 1.0);
     if (single_balance) for (const auto i : indices)
         compiled.inventory_upper_bounds[i] = (compiled.balance.front() / compiled.feed_total) / compiled.B.front()[i];
     std::vector<bool> absent(components, false);
-    const auto certify = [&](std::size_t i, std::vector<double> candidate) {
+    const auto certify = [&](std::vector<double> candidate, std::optional<std::size_t> species = std::nullopt) {
         candidate = reconstruct_conserved_functional(std::move(candidate), request.reactions);
-        return !candidate.empty() && candidate[i] > 0.0
-            && std::all_of(candidate.begin(), candidate.end(), [](double value) { return value >= 0.0; })
-            && exact_zero_dot(candidate, compiled.n_feed);
+        if (candidate.empty() || !std::all_of(candidate.begin(), candidate.end(), [](double v) { return v >= 0.0; })
+            || !exact_zero_dot(candidate, compiled.n_feed)) return;
+        if (species) absent[*species] = absent[*species] || candidate[*species] > 0.0;
+        else for (auto i : all) if (candidate[i] > 0.0) absent[i] = true;
     };
-    for (const auto& bound : bounds) {
-        admit_inventory_bound(bound);
-        if (bound.status == "optimal") compiled.inventory_upper_bounds[bound.species] = *bound.feed_normalized_amount;
-        if (!trial_basis && bound.status == "optimal" && *bound.maximum == 0.0 && !bound.conserved_functional.empty())
-            absent[bound.species] = certify(bound.species, bound.conserved_functional);
+    if (!feed_point && !single_balance) {
+        auto inventory = compiled;
+        auto& support = inventory.problem.phases.front().support;
+        if (!trial_basis) for (auto i : all)
+            if (participant[i] && std::find(support.begin(), support.end(), i) == support.end()) support.push_back(i);
+        for (const auto& bound : inventory_bounds(inventory, indices, false, 0.0)) {
+            admit_inventory_bound(bound);
+            if (bound.status != "optimal") continue;
+            compiled.inventory_upper_bounds[bound.species] = *bound.feed_normalized_amount;
+            if (!trial_basis && *bound.maximum == 0.0 && !bound.conserved_functional.empty())
+                certify(bound.conserved_functional, bound.species);
+        }
     }
-    if (!trial_basis) for (std::size_t i = 0; i < components; ++i) {
-        for (const auto& row : compiled.B) absent[i] = absent[i] || certify(i, row);
-        if (absent[i]) compiled.removed_species.push_back(i);
+    if (!trial_basis) {
+        for (const auto& row : compiled.B) certify(row);
+        for (auto i : all) if (absent[i]) compiled.removed_species.push_back(i);
     }
     for (auto& phase : compiled.problem.phases) {
         phase.support_declared = true;
@@ -667,8 +745,6 @@ static CompiledSystem compile_with_basis(
     if (!request.solids.empty() && (request.temperature.free || request.pressure.free))
         throw std::invalid_argument("solids require fixed T and P");
     const auto& phases = compiled.problem.phases;
-    const auto pinned = [](const PhaseSpec& phase) { return phase.is_pinned(); };
-    compiled.pinned_count = static_cast<std::size_t>(std::count_if(phases.begin(), phases.end(), pinned));
     compiled.free_intensive_count = request.temperature.free + request.pressure.free;
     const std::size_t caloric_count = compiled.has_caloric_condition();
     const auto& volume = compiled.problem.volume_m3;
@@ -688,7 +764,7 @@ static CompiledSystem compile_with_basis(
     if (compiled.free_intensive_count != compiled.pinned_count + condition_count) {
         if (caloric_count) throw std::invalid_argument("PH/PS requires declared free amounts, free T and fixed P");
         if (compiled.free_intensive_count < compiled.pinned_count)  // so at least one phase is pinned
-            throw std::invalid_argument("pinned phase " + std::find_if(phases.begin(), phases.end(), pinned)->name
+            throw std::invalid_argument("pinned phase " + std::find_if(phases.begin(), phases.end(), [](const auto& phase) { return phase.is_pinned(); })->name
                                         + " requires a free T or P");
         throw std::invalid_argument(
             "free temperature or pressure requires a pinned phase amount"
@@ -700,68 +776,12 @@ static CompiledSystem compile_with_basis(
         if (reaction_relaxed_split) throw std::domain_error(cause);
         throw std::invalid_argument(cause);
     }
-    if (!prepared) append_phase_rows(compiled);
-    // Every ion-bearing phase has a charge row except the first with a free or positive amount.
-    bool rowless = false;
-    for (std::size_t phase = 0; !prepared && phase < phases.size(); ++phase) {
-        const auto& spec = phases[phase];
-        if (std::none_of(spec.support.begin(), spec.support.end(), [&](std::size_t i) { return z[i] != 0; })) continue;
-        if (!rowless && (spec.is_free() || spec.amount.fraction > 0.0)) {
-            if (!trial_basis && spec.kind == PhaseKind::Vapor)
-                throw std::invalid_argument("charged vapor cannot be the omitted-charge phase");
-            rowless = true;
-        }
-        else {
-            if (spec.kind == PhaseKind::Vapor) compiled.log_charge_rows.emplace_back(compiled.rows.size(), phase);
-            compiled.rows.push_back({RowKind::Electro, phase, 0});
-            ++compiled.charge_row_count;
-        }
-    }
+    build_layout(compiled, prepared, trial_basis != nullptr);
     const auto central_reactions = central_reference_reactions(
         model, request, temperature_guess, pressure_guess, compiled.reference_diagnostics, {});
     // central_reference_reactions refuses supplied standard Gibbs with a source reference.
     compiled.standard_gibbs = standard_state_series(temperature_guess, components, central_reactions, request.standard_gibbs_j_per_mol, 0, model.thermochemistry() ? &*model.thermochemistry() : nullptr, nullptr, &compiled).front();
     admit_solids(compiled, covered);
-    if (prepared) {
-        reuse_layout(compiled, *prepared);
-        compiled.mode_count = prepared->mode_count;
-        for (std::size_t s = 0; s < compiled.solids.size(); ++s) compiled.solids[s].column = prepared->solids[s].column;
-    } else {
-        for (std::size_t row = request.azeotrope ? compiled.B.size() - 1 : 0; row < compiled.B.size(); ++row)
-            compiled.rows.push_back({RowKind::Moiety, 0, row});
-        for (std::size_t phase = 0; phase < compiled.problem.phases.size(); ++phase)
-            compiled.rows.push_back({RowKind::Normalization, phase, 0});
-        for (std::size_t s = 0; s < request.solids.size(); ++s)
-            if (request.solids[s].amount.kind == AmountKind::Free) compiled.rows.push_back({RowKind::SolidAffinity, 0, s});
-        if (volume) compiled.rows.push_back({RowKind::Volume, 0, 0});
-        if (caloric_count) compiled.rows.push_back({internal ? RowKind::InternalEnergy : compiled.problem.enthalpy_j ? RowKind::Enthalpy : RowKind::Entropy, 0, 0});
-        // Critical rows M u (C), u'u - 1 and c; or one envelope row. Their positions are the last rows.
-        compiled.mode_count = (request.critical || request.spinodal) ? components : 0;
-        for (std::size_t i = 0; i < compiled.mode_count + 2 * request.critical.has_value() + request.spinodal.has_value() + request.envelope.has_value(); ++i) {
-            const auto kind = request.envelope ? RowKind::EnvelopeCondition : i < components ? RowKind::CriticalMode
-                : i == components ? RowKind::CriticalNormalization : RowKind::CriticalCubic;
-            compiled.rows.push_back({request.spinodal ? (i < components ? RowKind::SpinodalMode : RowKind::SpinodalNormalization) : kind, 0, i});
-        }
-        for (std::size_t i = 0; request.azeotrope && i + 1 < components; ++i) compiled.rows.push_back({RowKind::AzeotropeCondition, 0, i});
-        if (trial_basis && phases[0].kind == PhaseKind::Vapor && compiled.has_ions)
-            for (std::size_t row = 0; row < compiled.rows.size(); ++row)
-                if (compiled.rows[row].kind == RowKind::Moiety && compiled.rows[row].index == 1)
-                    compiled.log_charge_rows.emplace_back(row, 0);
-        std::size_t offset = 0, charge = 0;
-        for (const auto& phase : compiled.problem.phases) {
-            auto& item = compiled.shape.emplace_back();
-            for (std::size_t i = 0; i < phase.support.size(); ++i) item.x.push_back(offset++);
-            if (phase.amount.kind == AmountKind::Free) item.amount = offset++;
-            item.volume = offset++;
-        }
-        compiled.primal_size = offset;
-        compiled.charge_row.resize(compiled.problem.phases.size());
-        for (const auto& row : compiled.rows)
-            if (row.kind == RowKind::Electro) compiled.charge_row[row.phase] = charge++;
-        for (std::size_t s = 0; s < compiled.solids.size(); ++s)  // free solid amounts follow the phase coordinates
-            if (request.solids[s].amount.kind == AmountKind::Free) compiled.solids[s].column = compiled.primal_size++;
-        compiled.primal_size += compiled.mode_count + compiled.free_intensive_count;
-    }
     if (request.loading) {
         const auto& a = *request.loading;
         if (request.temperature.free || !request.pressure.free || !request.solids.empty() || request.critical
@@ -784,10 +804,6 @@ static CompiledSystem compile_with_basis(
                 throw std::invalid_argument("affine saturation feed seed mismatch");
         if (!exact_zero_dot(std::vector<double>(z.begin(), z.end()), a.direction) || sum(a.direction) <= 0)
             throw std::invalid_argument("affine saturation requires neutral positive addition");
-        if (!prepared) {
-            ++compiled.primal_size;
-            compiled.rows.push_back({RowKind::SaturationPressure, 0, 0});
-        }
     }
     return finish_compilation(std::move(compiled));
 }
@@ -846,12 +862,11 @@ CompiledSystem compile_problem(const IdealMoleFraction& model, const Equilibrium
     c.problem.solver_options = request.solver_options.resolved(model.solver_options);
     c.n_feed = resolve_feed(model, request.feed);
     c.feed_total = sum(c.n_feed);
-    c.feed_composition = c.n_feed;
-    for (double& value : c.feed_composition) value /= c.feed_total;
     const std::vector<double> z(model.charge_number.begin(), model.charge_number.end());
     if (!exact_zero_dot(z, c.n_feed)) throw std::invalid_argument("ideal feed carries net z");
     c.B = balance_basis(c.n_feed.size(), request.reactions, &c);
-    c.rank = c.B.size(); c.balance = matvec(c.B, c.n_feed);
+    c.rank = c.B.size();
+    normalize_trial_feed(c);
     c.has_reaction = !request.reactions.empty();
     c.has_ions = std::any_of(z.begin(), z.end(), [](double value) { return value != 0.0; });
     c.conserves_total_moles = conserves_total_moles(c.B);
@@ -891,9 +906,7 @@ CompiledSystem compile_problem(const IdealMoleFraction& model, const Equilibrium
         throw std::invalid_argument("unit-activity solvent absent from positive liquid support");
     if (phase.support.size() != all.size()) restrict_inventory_balances(c, retained);
     for (auto i : all) if (!retained[i]) c.removed_species.push_back(i);
-    c.primal_size = phase.support.size();
-    for (std::size_t r = 0; r < request.reactions.size(); ++r) c.rows.push_back({model.activity_basis == "molarity" ? RowKind::ReactionMolarity : RowKind::ReactionMassAction, 0, r});
-    for (std::size_t k = 0; k < c.rank; ++k) c.rows.push_back({RowKind::Moiety, 0, k});
+    build_layout(c);
     const auto info = inspect_sensitivity(c, c.generic_point());
     c.last_rank = core::NumericalRank{"canonical", c.primal_size, info.rank, info.threshold};
     c.jacobian_rank = info.rank; c.generic_nullity = c.primal_size - info.rank; c.feasible = info.nonsingular;
@@ -989,10 +1002,10 @@ CompiledSystem compile_stability_trial(const HelmholtzModel& model, double T, do
         }
         const auto reduced = balance_basis(support.size(), directions);
         B.assign(reduced.size(), std::vector<double>(w.size(), 0.0));
+        const auto transform = physical.transpose().colPivHouseholderQr();
+        core::retain_rank(ranks, transform, "trial_basis_transform");
         for (std::size_t k = 0; k < B.size(); ++k) {
             for (std::size_t i = 0; i < support.size(); ++i) B[k][support[i]] = reduced[k][i];
-            const auto transform = physical.transpose().colPivHouseholderQr();
-            core::retain_rank(ranks, transform, "trial_basis_transform");
             const Eigen::VectorXd coefficients = transform.solve(
                 Eigen::Map<const Eigen::VectorXd>(reduced[k].data(), reduced[k].size()));
             transformation.emplace_back(coefficients.data(), coefficients.data() + coefficients.size());

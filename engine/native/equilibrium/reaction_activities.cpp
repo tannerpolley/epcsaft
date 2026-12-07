@@ -20,11 +20,55 @@ std::optional<double> log_quotient(const std::vector<double>& nu, const SpeciesA
     return cause.empty() ? std::optional<double>(sum) : std::nullopt;
 }
 
+// All reactions in a phase use the same log-fugacity columns on its declared pressure branch.
+struct PressureColumns {
+    struct Column {
+        PropertyActionBatch properties;
+        std::string cause;
+    };
+    std::vector<Column> columns;
+
+    void prepare(const HelmholtzModel& model, double T, double P, const std::vector<double>& x, DensityBranch branch) {
+        if (!columns.empty()) return;
+        columns.resize(x.size() + 2);
+        const std::vector<PropertyObservable> properties{PropertyObservable::LogFugacityCoefficient};
+        const auto isolated = [&](std::size_t k, const PressureActionDirection& d) {
+            try {
+                columns[k].properties = model.pressure_actions(T, P, x, branch, properties, {d});
+            } catch (const std::exception& error) {
+                columns[k].cause = error.what();
+            }
+        };
+        std::vector<PressureActionDirection> directions;
+        std::vector<std::size_t> positions;
+        for (std::size_t k = 0; k < columns.size(); ++k) {
+            PressureActionDirection d{};
+            d.temperature = double(k == 0);
+            d.pressure = double(k == 1);
+            d.composition.resize(x.size());
+            if (k > 1) for (std::size_t i = 0; i < x.size(); ++i) d.composition[i] = (i == k - 2) - x[i];
+            // An individual ion insertion leaves the neutral manifold. Let the property owner diagnose it
+            // independently, so its refusal cannot prevent the admissible columns from sharing a root.
+            if (k > 1 && model.parameters().charge_number[k - 2]) isolated(k, d);
+            else {
+                positions.push_back(k);
+                directions.push_back(std::move(d));
+            }
+        }
+        try {
+            auto batch = model.pressure_first_actions(T, P, x, branch, properties, directions);
+            for (std::size_t i = 0; i < positions.size(); ++i) columns[positions[i]].properties = std::move(batch[i]);
+        } catch (const std::exception&) {
+            for (std::size_t i = 0; i < positions.size(); ++i) isolated(positions[i], directions[i]);
+        }
+    }
+};
+
 // EqIDs reaction_activity_quotient (pressure basis b = P), standard_pressure_density_conversion:
 // ln Q_P = ln Q_rho + sum(nu) ln(RT/P0). Actions are partial derivatives at the phase state along T, P and e_j - x
 // (amount j at fixed T, P), from the exact log-fugacity actions plus the ln x_i and ln P terms.
 void pressure_basis(const HelmholtzModel& model, const EquilibriumResult& result, std::size_t phase,
-    const std::vector<double>& x, const std::vector<double>& nu, const SpeciesActivities& density, ReactionActivities& row) {
+    const std::vector<double>& x, const std::vector<double>& nu, const SpeciesActivities& density, PressureColumns& pressure, ReactionActivities& row) {
     const auto& record = model.thermochemistry();
     if (!row.standard_pressure_pa && record) row.standard_pressure_pa = record->standard_pressure;
     if (!row.standard_pressure_pa) { row.pressure_cause = "standard pressure undeclared"; return; }
@@ -36,26 +80,24 @@ void pressure_basis(const HelmholtzModel& model, const EquilibriumResult& result
     row.log_pressure_quotient = *ln_q + dnu * std::log(GAS_CONSTANT_J_PER_MOL_K * T / *row.standard_pressure_pa);
     row.log_pressure_quotient_actions.resize(x.size() + 2);
     if (!std::isfinite(*ln_q)) { row.pressure_cause = "pressure-basis actions undefined at a structurally zero activity"; return; }
-    const auto branch = branch_of(result.declaration->phases[phase].kind);
-    for (std::size_t k = 0; k < x.size() + 2; ++k) {
-        try {
-            PressureActionDirection direction{double(k == 0), double(k == 1), std::vector<double>(x.size(), 0.0), {}};
-            if (k > 1) for (std::size_t i = 0; i < x.size(); ++i) direction.composition[i] = (i == k - 2) - x[i];
-            const auto batch = model.pressure_actions(T, P, x, branch, {PropertyObservable::LogFugacityCoefficient}, {direction});
-            std::optional<double> action = k == 1 ? dnu / P : 0.0;
-            for (std::size_t i = 0; i < x.size(); ++i) if (nu[i] != 0) {
-                const auto& item = batch.results.at(i);
-                if (!item.action) {
-                    if (row.pressure_cause.empty()) row.pressure_cause = solved_state_status_name(solved_state_status(item.status));
-                    action.reset();
-                    break;
-                }
-                *action += nu[i] * (*item.action + (k > 1 ? double(i == k - 2) / x[i] - 1.0 : 0.0));
-            }
-            row.log_pressure_quotient_actions[k] = action;
-        } catch (const std::exception& error) {
-            if (row.pressure_cause.empty()) row.pressure_cause = error.what();
+    pressure.prepare(model, T, P, x, branch_of(result.declaration->phases[phase].kind));
+    for (std::size_t k = 0; k < pressure.columns.size(); ++k) {
+        const auto& column = pressure.columns[k];
+        if (!column.cause.empty()) {
+            if (row.pressure_cause.empty()) row.pressure_cause = column.cause;
+            continue;
         }
+        std::optional<double> action = k == 1 ? dnu / P : 0.0;
+        for (std::size_t i = 0; i < x.size(); ++i) if (nu[i] != 0) {
+            const auto& item = column.properties.results.at(i);
+            if (!item.action) {
+                if (row.pressure_cause.empty()) row.pressure_cause = solved_state_status_name(solved_state_status(item.status));
+                action.reset();
+                break;
+            }
+            *action += nu[i] * (*item.action + (k > 1 ? double(i == k - 2) / x[i] - 1.0 : 0.0));
+        }
+        row.log_pressure_quotient_actions[k] = action;
     }
 }
 
@@ -75,14 +117,16 @@ std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* m
     const auto& problem = *result.declaration;
     std::vector<std::vector<double>> rows;
     std::vector<ReactionReference> references;
-    std::vector<std::size_t> referenced;
+    std::vector<std::optional<std::size_t>> referenced(problem.reactions.size());
     for (std::size_t r = 0; r < problem.reactions.size(); ++r) {
         const auto& reaction = problem.reactions[r];
         if (reaction.stoichiometry.size() != n || !all_numeric(reaction.stoichiometry))
             throw std::invalid_argument("reaction activities: stoichiometry");
         if (reaction.reference) {
             if (!model || !problem.source_reference) throw std::invalid_argument("reaction activities: source declaration unavailable");
-            rows.push_back(reaction.stoichiometry); references.push_back(*reaction.reference); referenced.push_back(r);
+            referenced[r] = rows.size();
+            rows.push_back(reaction.stoichiometry);
+            references.push_back(*reaction.reference);
         }
     }
     std::vector<std::vector<NeutralReferenceReactionDiagnostic::Derivative>> species_references;
@@ -96,13 +140,13 @@ std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* m
         if (ideal && ideal->solvent_index && x[*ideal->solvent_index] * result.amounts[p] <= 0.0)
             throw std::invalid_argument("unit-activity solvent absent from physical state");
         if (model) state = model->state(*result.temperature, result.molar_densities[p], x);
+        PressureColumns columns;
         const auto density = model ? species_activities(x, &*state) : SpeciesActivities{};
         for (std::size_t r = 0; r < problem.reactions.size(); ++r) {
             ReactionActivities row; row.phase_index = p; row.reaction_index = r;
             row.basis = model ? EOS_STANDARD_STATE_ID : ideal->standard_state_id();
-            const auto found = std::find(referenced.begin(), referenced.end(), r);
-            if (found != referenced.end()) {
-                const auto k = static_cast<std::size_t>(found - referenced.begin());
+            if (referenced[r]) {
+                const auto k = *referenced[r];
                 const auto& declaration = *problem.source_reference;
                 row.standard_pressure_pa = references[k].reference_pressure_pa;
                 row.reference_pressure_pa = row.standard_pressure_pa.value_or(*result.pressure);
@@ -124,7 +168,7 @@ std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* m
                 }
             }
             row.log_quotient = log_quotient(problem.reactions[r].stoichiometry, row.species, row.cause);
-            if (model) pressure_basis(*model, result, p, x, problem.reactions[r].stoichiometry, density, row);
+            if (model) pressure_basis(*model, result, p, x, problem.reactions[r].stoichiometry, density, columns, row);
             output.push_back(std::move(row));
         }
     }

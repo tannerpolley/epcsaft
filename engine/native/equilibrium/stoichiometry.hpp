@@ -54,16 +54,15 @@ std::vector<std::vector<double>> standard_state_series(
 );
 
 // standard_state_series(T, C, reactions with affinity targets `values`, {}, 0).front(): the same validation, solve and
-// consistency refusal, so the same bits, with the stoichiometric matrix factored on first use and kept for later columns.
+// consistency refusal, so the same bits, with the stoichiometric matrix factored once and kept for later columns.
 struct StandardStateFactor;
 class SpeciesSlopeMap final {
 public:
     SpeciesSlopeMap(double temperature, std::size_t components, std::vector<ReactionSpec> reactions);
     std::vector<double> operator()(const std::vector<double>& values);
 private:
-    double temperature_;
     std::size_t components_;
-    std::vector<ReactionSpec> reactions_;
+    std::vector<std::string> labels_;
     std::shared_ptr<const StandardStateFactor> factor_;
 };
 
