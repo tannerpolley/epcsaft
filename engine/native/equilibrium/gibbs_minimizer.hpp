@@ -64,22 +64,34 @@ struct StageWork final {  // the work of the sub-solves that seed a solve, faile
     void report_observations(EquilibriumResult& r) const {
         StageWork combined = *this; combined.observe(r); std::move(combined).publish_observations(r);
     }
-    void add(const EquilibriumResult& r) { iterations += r.iterations; evaluations += r.evaluations; hessian_calls += r.hessian_calls; observe(r); }
-    void report(EquilibriumResult& r) && {
-        r.iterations += iterations;
-        r.evaluations += evaluations;
-        r.hessian_calls += hessian_calls;
+    void add_counts(std::size_t steps, std::size_t values, std::size_t curvature) {
+        iterations += steps;
+        evaluations += values;
+        hessian_calls += curvature;
+    }
+    void add(const EquilibriumResult& r) { add(r, Work::Accumulated); }
+    void add(const EquilibriumResult& r, Work counts) {
+        if (counts == Work::Accumulated) add_counts(r.iterations, r.evaluations, r.hessian_calls);
         observe(r);
+    }
+    void publish(EquilibriumResult& r) && {
+        r.iterations = iterations;
+        r.evaluations = evaluations;
+        r.hessian_calls = hessian_calls;
         std::move(*this).publish_observations(r);
     }
+    void report(EquilibriumResult& r) && { add(r); std::move(*this).publish(r); }
+    EquilibriumResult select(EquilibriumResult r) && { std::move(*this).report(r); return r; }
 };
 // Only classified numerical refusals may be carried by an EquilibriumResult.
 // Typed refusals retain their existing diagnostics.
+inline bool driver_defect(const std::exception& error) {
+    return (dynamic_cast<const std::logic_error*>(&error) || dynamic_cast<const std::bad_alloc*>(&error))
+        && !dynamic_cast<const std::domain_error*>(&error) && !dynamic_cast<const core::FluidDomainError*>(&error)
+        && !dynamic_cast<const ReferenceUnavailable*>(&error) && !dynamic_cast<const IpoptOptionsFileError*>(&error);
+}
 inline void rethrow_driver_defect(const std::exception& error) {
-    if (dynamic_cast<const std::domain_error*>(&error) || dynamic_cast<const core::FluidDomainError*>(&error)
-        || dynamic_cast<const ReferenceUnavailable*>(&error)
-        || dynamic_cast<const IpoptOptionsFileError*>(&error)) return;
-    if (dynamic_cast<const std::logic_error*>(&error) || dynamic_cast<const std::bad_alloc*>(&error)) throw;
+    if (driver_defect(error)) throw;
 }
 
 // Hands a saved exception to a handler that reads its type.
@@ -103,6 +115,7 @@ struct OneComponentTwoDensityPoint final {
 OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem&, const std::vector<double>&, std::optional<core::Convergence>* = nullptr, const PhasePoint* = nullptr, std::optional<double> log_coefficient = std::nullopt);
 EquilibriumResult one_component_two_density_attempt(const CompiledSystem&, const std::vector<double>&,
     const EquilibriumResult&, core::Scope&, const DriverLimits*);
+void retain_endpoint_rows(const CompiledSystem&, const PhasePoint&, PointEvaluation, EquilibriumResult&, core::Convergence&);
 EquilibriumResult publish_candidate(const CompiledSystem&, const PhasePoint&, EquilibriumResult,
     core::Scope&, const DriverLimits* = nullptr);
 bool same_result_origin(const CompiledSystem&, const EquilibriumResult&);
@@ -463,7 +476,7 @@ public:
     }
     void publish_observations(EquilibriumResult& result) const { observations_.report_observations(result); }
     void rethrow_callback_defects() const {
-        for (const auto& failure : callback_failures_) with_failure(failure, rethrow_driver_defect);
+        if (callback_defect_) std::rethrow_exception(callback_defect_);
     }
 
 private:
@@ -472,9 +485,10 @@ private:
     // with it and invalidated when the callback point changes.
     void retain_callback_failure(const std::exception& error, const char* operation) {
         if (dynamic_cast<const BudgetExhausted*>(&error)) return;
-        callback_failures_.push_back(std::current_exception());
+        if (!callback_defect_ && driver_defect(error)) callback_defect_ = std::current_exception();
         core::retain_failure(observations_.first_numerical_failure, error, operation);
     }
+    template <typename Evaluate> bool evaluate_callback(const Ipopt::Number* x, const char* operation, const Evaluate&);
     bool step_admitted(const Ipopt::Number* x);
     const PhasePoint& prepared(Ipopt::Index n, const Ipopt::Number* x, bool hessian = false);
     const PointEvaluation& rows_at(Ipopt::Index n, const Ipopt::Number* x);
@@ -488,9 +502,9 @@ private:
     std::optional<PointEvaluation> rows_;
     std::optional<std::vector<double>> objective_hessian_;
     std::optional<std::vector<double>> constraint_hessian_;
-    std::vector<double> constraint_hessian_multipliers_;
+    std::vector<double> callback_point_, constraint_hessian_multipliers_;
     StageWork observations_;
-    std::vector<std::exception_ptr> callback_failures_;
+    std::exception_ptr callback_defect_;
     std::vector<double> solution_;
     std::vector<double> constraint_multipliers_;
     Ipopt::SolverReturn status_ = Ipopt::UNASSIGNED;

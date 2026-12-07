@@ -1,4 +1,5 @@
 #include "equilibrium/gibbs_minimizer.hpp"
+#include "equilibrium/stoichiometry.hpp"
 #include "core/physical_constants.hpp"
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
@@ -73,12 +74,13 @@ struct ReducedCorrection final {
 };
 
 template <typename Point, typename Base>
-LinearSolveDiagnostics diagnostics(const Point& at, const ReducedCorrection<Base>& step, Base displacement = 0) {
-    const Base norm = std::max(wide_math::abs(at.rows[0]), wide_math::abs(at.rows[1]));
-    return {"one_component_two_density_reduction", "", double(norm), double(at.floor), double(step.inverse), double(step.condition),
-        double((step.inverse * (norm + at.floor) + displacement)), std::numeric_limits<Base>::digits, 0, "last_linearization"};
-}
-void observe_diagnostics(EquilibriumResult& result, const LinearSolveDiagnostics& d, const std::vector<double>& point) {
+void observe_correction(EquilibriumResult& result, const Point& at, const ReducedCorrection<Base>& step,
+    const std::vector<Base>& point, std::size_t refinements = 0, Base displacement = 0) {
+    const Base norm = maximum_abs(at.rows);
+    const auto& d = result.linear_solve_diagnostics.emplace(LinearSolveDiagnostics{
+        "one_component_two_density_reduction", "", double(norm), double(at.floor), double(step.inverse), double(step.condition),
+        double(step.inverse * (norm + at.floor) + displacement), std::numeric_limits<Base>::digits, refinements, "last_linearization"});
+
     core::NumericalRank rank{"log_density", 2, 2, 0};
     core::ConditioningObservation observation{d.system, "", "infinity", "componentwise_inverse_action"};
     observation.precision_bits = d.precision_bits; observation.iteration = result.iterations;
@@ -87,7 +89,22 @@ void observe_diagnostics(EquilibriumResult& result, const LinearSolveDiagnostics
     observation.criterion = policy::TWO_DENSITY_FORWARD_ERROR.name; observation.criterion_value = policy::TWO_DENSITY_FORWARD_ERROR.value;
     observation.available = std::isfinite(d.condition_estimate); observation.cause = observation.available ? "" : "nonfinite_inverse";
     core::observe_conditioning(rank, std::move(observation));
-    core::retain_rank(result.rank_records, rank, point);
+    core::retain_rank(result.rank_records, rank, narrow_values(point.begin(), point.end()));
+}
+
+// Serve the same damped step from each precision while leaving the domain and failure policy to the caller.
+template <typename Base, typename Evaluate, typename Admit>
+NewtonTrial reduced_step(std::vector<Base>& logs, const ReducedCorrection<Base>& correction, Base norm, bool final,
+    const Evaluate& evaluate, const Admit& admit) {
+    return damped_newton_step(logs, correction.delta, norm, [&](Base damping, std::uint32_t, const auto& coordinates, const auto& contracts) {
+        if (final && damping != 1.0) return NewtonTrial::Stop;
+        auto trial = coordinates(damping);
+        auto candidate = evaluate(trial);
+        if (!candidate || !admit(*candidate, trial, [&](const auto& rows) { return final || contracts(maximum_abs(rows)); }))
+            return NewtonTrial::Refused;
+        logs = std::move(trial);
+        return NewtonTrial::Accepted;
+    }, false);
 }
 
 }  // namespace
@@ -114,12 +131,12 @@ OneComponentTwoDensityPoint evaluate_one_component_two_density_point(const Compi
     if (!log_coefficient) log_coefficient = std::log(c.model->packing_fraction_coefficient(c.problem.temperature.value, {1.0}));
     OneComponentTwoDensityPoint out;
     if (!layout) {
-        const auto offsets = c.phase_offsets();
         auto point = c.generic_point();
         for (std::size_t p = 0; p < 2; ++p) {
-            point[offsets[p]] = 0.0;
-            if (c.problem.phases[p].is_free()) point[offsets[p] + 1] = c.feed_total;
-            point[offsets[p] + 1 + (c.problem.phases[p].is_free() ? 1 : 0)] = *log_coefficient + u[p];
+            const auto& phase = c.shape[p];
+            point[phase.x.front()] = 0.0;
+            if (phase.amount) point[*phase.amount] = c.feed_total;
+            point[phase.volume] = *log_coefficient + u[p];
         }
         out.phase = c.prepare(point, true, first);
     } else {
@@ -149,6 +166,19 @@ OneComponentTwoDensityPoint evaluate_one_component_two_density_point(const Compi
     return out;
 }
 
+void retain_phase_pressures(const CompiledSystem& compiled, EquilibriumResult& result, const PhasePoint* prepared = nullptr) {
+    for (std::size_t p = 0; p < result.molar_densities.size(); ++p) {
+        const double volume = 1.0 / result.molar_densities[p];
+        if (prepared && volume == prepared->volume[p] && compiled.model->parameters().site_component.empty())
+            result.phase_pressures.push_back(prepared->pure[p].pressure);
+        else {
+            const auto pure = compiled.model->pure_isothermal(*result.temperature, volume);
+            core::retain_first(result.first_numerical_failure, pure.derivative.first_numerical_failure);
+            result.phase_pressures.push_back(pure.pressure);
+        }
+    }
+}
+
 }  // namespace
 
 OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem& c, const std::vector<double>& u,
@@ -172,38 +202,34 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
         }
     };
     try {
-        const auto offsets = c.phase_offsets();
         const double log_c = std::log(c.model->packing_fraction_coefficient(c.problem.temperature.value, {1.0}));
-        std::vector<double> u;
-        for (std::size_t p = 0; p < offsets.size(); ++p)
-            u.push_back(initial[offsets[p] + 1 + (c.problem.phases[p].is_free() ? 1 : 0)] - log_c);
+        std::vector<double> u{initial[c.shape[0].volume] - log_c, initial[c.shape[1].volume] - log_c};
+        const std::size_t liquid = c.problem.phases[0].kind == PhaseKind::Liquid ? 0 : 1;
+        const std::size_t vapor_phase = 1 - liquid;
         std::optional<PhasePoint> layout;
         // The fluid domain on the coordinate vector alone; the wider-precision lift fills only .point.
-        const auto inside = [&](const PhasePoint& at) {
-            if (!std::all_of(at.point.begin(), at.point.end(), [](double v) { return std::isfinite(v); })) return false;
-            for (std::size_t p = 0; p < offsets.size(); ++p)
-                if (!admitted_packing_fraction(std::exp(at.point[layout->shape[p].volume]))) return false;
-            return at.point[c.primal_size - 1] > 0.0;
+        const auto inside = [&](const std::vector<double>& point) {
+            return all_numeric(point) && point[c.primal_size - 1] > 0.0 && std::all_of(c.shape.begin(), c.shape.end(),
+                [&](const auto& phase) { return admitted_packing_fraction(std::exp(point[phase.volume])); });
         };
-        const auto evaluate = [&](const std::vector<double>& logs) {
+        const auto evaluation_started = [&] {
             if (limits) {
                 limits->check();
                 if (!limits->spend(limits->evaluations, limits->evaluation_cap)) throw std::runtime_error("one-component two-density evaluation budget");
             }
             ++result.evaluations;
+        };
+        const auto evaluate = [&](const std::vector<double>& logs) {
+            evaluation_started();
             auto point = evaluate_one_component_two_density_point(c, logs, &result.first_numerical_failure, layout ? &*layout : nullptr, log_c);
             if (!layout) layout = point.phase;
             return point;
         };
         const auto full_evaluate = [&](const PhasePoint& phase) {
-            const auto full = c.evaluate_at(phase);
-            result.residuals = full.values;
-            result.classified_residuals = c.classified_residuals(phase, full.values);
-            result.objective = full.objective;
+            auto rows = c.evaluate_at(phase);
             auto& record = result.last_full_evaluation.emplace();
-            record.residual = maximum_abs(result.classified_residuals);
+            retain_endpoint_rows(c, phase, std::move(rows), result, record);
             core::stopping_criterion(record, c.problem.solver_options, policy::row);
-            if (full.floor > 0.0) record.floor = full.floor;
             record.iterations = result.iterations; record.evaluations = result.evaluations;
             record.stop = core::classify(record.residual, *record.criterion, record.floor,
                 record.contraction, false, record.amplification);
@@ -211,10 +237,13 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
         auto at = evaluate(u);
         {  // One ideal-vapor substitution, ln rho_V += ln f_L - ln f_V; kept only if admitted and lower.
             auto trial = u;
-            trial[c.problem.phases[0].kind == PhaseKind::Liquid ? 1 : 0] += at.rows[1];
+            trial[vapor_phase] += at.rows[1];
             try {
                 auto candidate = evaluate(trial);
-                if (inside(candidate.phase) && maximum_abs(candidate.rows) < maximum_abs(at.rows)) { u = trial; at = std::move(candidate); }
+                if (inside(candidate.phase.point) && maximum_abs(candidate.rows) < maximum_abs(at.rows)) {
+                    u = std::move(trial);
+                    at = std::move(candidate);
+                }
             } catch (const std::exception& error) { rethrow_driver_defect(error); retain(error); }
         }
         const double tolerance = c.problem.solver_options.value(policy::row);
@@ -237,24 +266,25 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
             });
             ++result.iterations;
             if (limits) ++limits->consumed;
-            bool accepted = false;
             std::string cause = "one-component two-density contraction";
-            for (const double damping : {1.0, 0.5, 0.25}) {
-                if (final && damping != 1.0) break;
-                const std::vector<double> trial{u[0] + damping * delta[0], u[1] + damping * delta[1]};
-                try {
-                    auto candidate = evaluate(trial);
-                    if (!inside(candidate.phase)) { cause = "one-component two-density bounds"; continue; }
-                    if (!final && !(maximum_abs(candidate.rows) < maximum_abs(at.rows))) continue;
-                    u = trial; at = std::move(candidate); accepted = true; break;
-                } catch (const std::exception& error) { rethrow_driver_defect(error); retain(error); cause = error.what(); }
-            }
-            if (!accepted) throw std::runtime_error(cause);
+            const auto evaluate_trial = [&](const auto& trial) -> std::optional<OneComponentTwoDensityPoint> {
+                try { return evaluate(trial); }
+                catch (const std::exception& error) {
+                    rethrow_driver_defect(error); retain(error); cause = error.what();
+                    return std::nullopt;
+                }
+            };
+            const auto admit_trial = [&](auto& candidate, const auto&, const auto& contracts) {
+                if (!inside(candidate.phase.point)) { cause = "one-component two-density bounds"; return false; }
+                if (!contracts(candidate.rows)) return false;
+                at = std::move(candidate);
+                return true;
+            };
+            if (reduced_step(u, correction, maximum_abs(at.rows), final, evaluate_trial, admit_trial) != NewtonTrial::Accepted)
+                throw std::runtime_error(cause);
             if (!final) continue;
-            std::size_t liquid = c.problem.phases[0].kind == PhaseKind::Liquid ? 0 : 1;
             const ReducedCorrection<double> estimate(at.jacobian, at.rows, result.last_rank, u);
-            result.linear_solve_diagnostics = diagnostics(at, estimate);
-            observe_diagnostics(result, *result.linear_solve_diagnostics, u);
+            observe_correction(result, at, estimate, u);
             scope.probe("one_component_two_density_error", {estimate.inverse, result.linear_solve_diagnostics->forward_error_estimate, at.floor});
             const double achieved = maximum_abs(at.rows);
             const bool contracting = achieved < polish_residual;
@@ -271,10 +301,8 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
                     const Wide temperature = c.problem.temperature.value;
                     const auto wide_evaluate = [&](const std::vector<Wide>& values) {
                         core::Scope extended("one_component_two_density_extended_evaluate");
-                        if (!(values[liquid] > values[1 - liquid])) throw std::runtime_error("one-component two-density density ordering");
-                        if (limits) { limits->check(); if (!limits->spend(limits->evaluations, limits->evaluation_cap))
-                            throw std::runtime_error("one-component two-density evaluation budget"); }
-                        ++result.evaluations;
+                        if (!(values[liquid] > values[vapor_phase])) throw std::runtime_error("one-component two-density density ordering");
+                        evaluation_started();
                         std::vector<Wide> volume; std::vector<PureIsothermalValues<Wide>> phases;
                         for (Wide value : values) {
                             core::AssociationObservations phase_observations(phases.size());
@@ -282,14 +310,13 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
                             phases.push_back(c.model->pure_isothermal(temperature, volume.back()));
                             core::retain_first(result.first_numerical_failure, phases.back().derivative.first_numerical_failure);
                         }
-                        return std::tuple{reduction(phases, volume, values, liquid, temperature), phases[1 - liquid]};
+                        return std::pair{reduction(phases, volume, values, liquid, temperature), std::move(phases[vapor_phase])};
                     };
                     const auto lift = [&](const std::vector<Wide>& values, const PureIsothermalValues<Wide>& vapor) {
-                        PhasePoint point; point.point = at.phase.point;
-                        for (std::size_t p = 0; p < 2; ++p)
-                            point.point[at.phase.shape[p].volume] = double(Wide(log_c) + values[p]);
-                        point.point[c.primal_size - 1] = double(vapor.pressure);
-                        point.point[c.primal_size] = double(vapor.chemical_potential_over_rt + Wide(at.phase.standard.derivative[0][0]));
+                        auto point = at.phase.point;
+                        for (std::size_t p = 0; p < 2; ++p) point[c.shape[p].volume] = double(Wide(log_c) + values[p]);
+                        point[c.primal_size - 1] = double(vapor.pressure);
+                        point[c.primal_size] = double(vapor.chemical_potential_over_rt + Wide(at.phase.standard.derivative[0][0]));
                         return point;
                     };
                     auto [wide, vapor] = wide_evaluate(logs);
@@ -299,42 +326,39 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
                             || (limits && (limits->expired() || limits->iterations_spent())))
                             throw std::runtime_error("one-component two-density extended iteration/elapsed budget");
                         const ReducedCorrection<Wide> correction(wide.jacobian, wide.rows, result.last_rank, logs);
-                        const Wide norm = std::max(wide_math::abs(wide.rows[0]), wide_math::abs(wide.rows[1]));
+                        const Wide norm = maximum_abs(wide.rows);
                         const bool final_wide = norm <= Wide(tolerance);
-                        bool accepted_wide = false;
-                        ++result.iterations; ++refinements; if (limits) ++limits->consumed;
-                        for (Wide damping : {Wide(1), Wide(0.5), Wide(0.25)}) {
-                            if (final_wide && damping != 1) break;
-                            const std::vector<Wide> trial{logs[0] + damping * correction.delta[0], logs[1] + damping * correction.delta[1]};
-                            auto [next, next_vapor] = wide_evaluate(trial);
-                            if (!inside(lift(trial, next_vapor))) continue;
-                            if (!final_wide && !(std::max(wide_math::abs(next.rows[0]), wide_math::abs(next.rows[1])) < norm)) continue;
-                            logs = trial; wide = std::move(next); vapor = std::move(next_vapor); accepted_wide = true; break;
-                        }
-                        if (!accepted_wide) throw std::runtime_error("one-component two-density extended contraction/bounds");
+                        ++result.iterations;
+                        ++refinements;
+                        if (limits) ++limits->consumed;
+                        const auto admit_wide = [&](auto& candidate, const auto& trial, const auto& contracts) {
+                            if (!inside(lift(trial, candidate.second)) || !contracts(candidate.first.rows)) return false;
+                            std::tie(wide, vapor) = std::move(candidate);
+                            return true;
+                        };
+                        if (reduced_step(logs, correction, norm, final_wide,
+                            [&](const auto& trial) { return std::optional{wide_evaluate(trial)}; }, admit_wide) != NewtonTrial::Accepted)
+                            throw std::runtime_error("one-component two-density extended contraction/bounds");
                         const ReducedCorrection<Wide> next(wide.jacobian, wide.rows, result.last_rank, logs);
-                        auto record = diagnostics(wide, next); record.refinement_iterations = refinements;
-                        result.linear_solve_diagnostics = record;
-                        observe_diagnostics(result, record, {double(logs[0]), double(logs[1])});
-                        const Wide achieved = std::max(wide_math::abs(wide.rows[0]), wide_math::abs(wide.rows[1]));
-                        const Wide error = (next.inverse * (achieved + wide.floor) + Wide(0)), correction_norm = next.delta.template lpNorm<Eigen::Infinity>();
+                        observe_correction(result, wide, next, logs, refinements);
+                        const Wide achieved = maximum_abs(wide.rows);
+                        const Wide error = next.inverse * (achieved + wide.floor);
+                        const Wide correction_norm = next.delta.template lpNorm<Eigen::Infinity>();
                         if (!final_wide || achieved > Wide(tolerance)
                             || !((correction_norm <= policy::EQUILIBRIUM_POLISH_CORRECTION.value && error <= policy::EQUILIBRIUM_POLISH_CORRECTION.value)
                                 || (achieved <= wide.floor && correction_norm <= next.inverse * wide.floor))) continue;
                         if (!(logs[liquid] - logs[1 - liquid] > 2 * error)) throw std::runtime_error("one-component two-density unresolved density intervals");
                         if (limits && !limits->spend(limits->evaluations, limits->evaluation_cap)) throw std::runtime_error("one-component two-density evaluation budget");
                         ++result.evaluations;
-                        at.phase = c.prepare(lift(logs, vapor).point, true, &result.first_numerical_failure);
+                        at.phase = c.prepare(lift(logs, vapor), true, &result.first_numerical_failure);
                         std::vector<Wide> exported; Wide displacement = 0;
                         for (std::size_t p = 0; p < 2; ++p) {
                             exported.push_back(wide_math::log(Wide(1.0 / at.phase.volume[p])));
                             displacement = std::max(displacement, wide_math::abs(exported.back() - logs[p]));
                         }
-                        const auto [output, output_vapor] = wide_evaluate(exported);
+                        const auto output = wide_evaluate(exported).first;
                         const ReducedCorrection<Wide> output_step(output.jacobian, output.rows, result.last_rank, exported);
-                        result.linear_solve_diagnostics = diagnostics(output, output_step, displacement);
-                        observe_diagnostics(result, *result.linear_solve_diagnostics, {double(exported[0]), double(exported[1])});
-                        result.linear_solve_diagnostics->refinement_iterations = refinements;
+                        observe_correction(result, output, output_step, exported, refinements, displacement);
                         break;
                     }
                 }
@@ -343,7 +367,7 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
             core::Convergence& convergence = result.convergence;
             convergence = *result.last_full_evaluation;
             result.requested_tolerance_met = convergence.residual <= tolerance;
-            result.candidate = convergence.stop == core::Stop::converged && inside(at.phase) ? Candidate::Admitted : Candidate::Refused;
+            result.candidate = convergence.stop == core::Stop::converged && inside(at.phase.point) ? Candidate::Admitted : Candidate::Refused;
             result.message = core::describe(convergence);
             result.solver_status = "NEWTON_CONVERGED";
             result.constraint_multipliers.assign(c.rows.size(), 0.0);
@@ -359,16 +383,7 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
             if (result.has_state()) {
                 result.linear_solve_diagnostics->point_kind = "endpoint";
                 for (auto& r : result.rank_records) if (r.basis == "log_density") r.observation.point_kind = "endpoint";
-                for (std::size_t p = 0; p < result.molar_densities.size(); ++p) {
-                    const double volume = 1.0 / result.molar_densities[p];
-                    if (volume == at.phase.volume[p] && c.model->parameters().site_component.empty()) {
-                        result.phase_pressures.push_back(at.phase.pure[p].pressure);
-                        continue;
-                    }
-                    const auto pure = c.model->pure_isothermal(*result.temperature, volume);
-                    core::retain_first(result.first_numerical_failure, pure.derivative.first_numerical_failure);
-                    result.phase_pressures.push_back(pure.pressure);
-                }
+                retain_phase_pressures(c, result, &at.phase);
             }
             observations.merge(result.rank_records); return result;
         }
@@ -386,46 +401,24 @@ EquilibriumResult solve_saturation(const CompiledSystem& compiled) {
     core::Scope scope("solve_saturation");
     if (!one_component_two_density_eligible(compiled) || std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE"))
         return solve_compiled(compiled);
-    const auto structural = structural_result(compiled, scope);
-    StageWork stages;
-    std::vector<double> initial;
-    try { initial = boundary_start(compiled, true, nullptr, &stages); }
+    auto result = structural_result(compiled, scope);
+    // The exact two-density equations can remain regular when the full generic Jacobian loses rank.
+    try { result = continue_compiled(compiled, {}, scope, nullptr, {}, false, result); }
     catch (const std::exception& error) {
         rethrow_driver_defect(error);
-        auto failed = structural;
-        failed.message = error.what();
-        failed.convergence.residual = std::numeric_limits<double>::quiet_NaN();
-        core::retain_failure(failed.first_numerical_failure, error, "saturation initialization");
-        if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) failed.terminal_numerical_failure = failure->record;
-        std::move(stages).report(failed);
-        return recover_from_source(compiled, std::move(failed));
+        result.failure = std::current_exception();
     }
-    auto result = one_component_two_density_attempt(compiled, initial, structural, scope, nullptr);
-    if (!result.success) {
-        stages.add(result);
-        const auto rejected = std::make_shared<const EquilibriumResult>(std::move(result));
-        result = structural;
-        result.convergence.residual = std::numeric_limits<double>::quiet_NaN();
-        const auto failed = [&](const std::exception& error) {
-            core::retain_failure(result.first_numerical_failure, error, "saturation continuation");
-            if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) result.terminal_numerical_failure = failure->record;
-            result.message = error.what(); refuse(result);
-            std::move(stages).report(result);
-            result.rejected_reduction = rejected;
-        };
-        try {
-            result = continue_compiled(compiled, std::nullopt, scope, nullptr, {}, false, structural, stages, initial, rejected);
-            if (result.failure) with_failure(result.failure, failed);
-        } catch (const std::exception& error) { rethrow_driver_defect(error); failed(error); }
-    } else std::move(stages).report(result);
+    if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
+        core::retain_failure(result.first_numerical_failure, error,
+            result.rejected_reduction ? "saturation continuation" : "saturation initialization");
+        if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) result.terminal_numerical_failure = failure->record;
+        if (!result.last_full_evaluation) result.convergence.residual = std::numeric_limits<double>::quiet_NaN();
+        result.message = error.what();
+        refuse(result);
+    });
     if (!result.success) result = recover_from_source(compiled, std::move(result));
-    if (result.has_state() && result.phase_pressures.empty()) {
-        for (const auto density : result.molar_densities) {
-            const auto pure = compiled.model->pure_isothermal(*result.temperature, 1.0 / density);
-            core::retain_first(result.first_numerical_failure, pure.derivative.first_numerical_failure);
-            result.phase_pressures.push_back(pure.pressure);
-        }
-    }
+    if (result.has_state() && result.phase_pressures.empty()) retain_phase_pressures(compiled, result);
     return result;
 }
+
 }  // namespace epcsaft::equilibrium
