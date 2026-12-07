@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="docs/site/_static/epcsaft-logo.png" alt="ePC-SAFT logo" width="84" />
+</p>
+
 # ePC-SAFT
 
 [![release](https://img.shields.io/github/v/release/tannerpolley/epcsaft)](https://github.com/tannerpolley/epcsaft/releases)

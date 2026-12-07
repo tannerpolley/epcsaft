@@ -33,6 +33,9 @@ if os.environ.get("READTHEDOCS") == "True":
     nb_execution_mode = "off"
 exclude_patterns = ["**/.ipynb_checkpoints"]
 html_title = "ePC-SAFT"
+html_static_path = ["_static"]
+html_logo = "_static/epcsaft-logo.png"
+html_favicon = "_static/epcsaft-logo.png"
 html_theme_options = {"navigation_depth": 3, "show_toc_level": 2}
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3.13", None),
