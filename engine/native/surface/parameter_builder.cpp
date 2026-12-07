@@ -311,6 +311,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         const auto &t = f.target;
         if (!f.use.allowed) reject("unconsumed " + id(e));
         const bool law = e.field != f.name, declaration = law || f.law == correction_target;
+        if (t.family == F::IonSuppressionCoefficient && e.index.empty() && quotient) reject("unconsumed " + id(e));
         const bool shared = t.family == F::IonSuppressionCoefficient && e.index.empty() && !quotient;
         const auto *shape = shared ? &global : &f.layout;
         if (declaring && !declaration && shape != &cation) return;
