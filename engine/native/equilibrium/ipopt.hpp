@@ -13,6 +13,7 @@
 #include "core/numerical_policy.hpp"
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace epcsaft::equilibrium {
@@ -122,66 +123,72 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     const Ipopt::SmartPtr<Ipopt::IpoptApplication> app = options_file && *options_file ? ::IpoptApplicationFactory()
         : Ipopt::IsValid(logged) ? logged->clone() : base->clone();
     const auto options = app->Options();
-    const auto admit = [](bool ok, const char* name) { if (!ok) throw std::invalid_argument(std::string("Ipopt option rejected: ") + name); };
-    admit(options->SetIntegerValue("print_level", 0), "print_level");
-    admit(options->SetStringValue("sb", "yes"), "sb");  // no banner on stdout
-    admit(options->SetStringValue("nlp_scaling_method", "none"), "nlp_scaling_method");
-    admit(options->SetNumericValue("obj_scaling_factor", objective_factor), "obj_scaling_factor");
-    admit(options->SetStringValue("hessian_approximation", exact ? "exact" : "limited-memory"), "hessian_approximation");
+    const auto admit = [](bool ok, const char* name) {
+        if (!ok) throw std::invalid_argument(std::string("Ipopt option rejected: ") + name);
+    };
+    const auto set = [&](const char* name, auto value) {
+        using Value = decltype(value);
+        if constexpr (std::is_integral_v<Value>) admit(options->SetIntegerValue(name, value), name);
+        else if constexpr (std::is_floating_point_v<Value>) admit(options->SetNumericValue(name, value), name);
+        else admit(options->SetStringValue(name, value), name);
+    };
+    set("print_level", 0);
+    set("sb", "yes");  // no banner on stdout
+    set("nlp_scaling_method", "none");
+    set("obj_scaling_factor", objective_factor);
+    set("hessian_approximation", exact ? "exact" : "limited-memory");
     for (const auto* name : {"tol", "acceptable_tol", "constr_viol_tol"})
-        admit(options->SetNumericValue(name, tolerance), name);
+        set(name, tolerance);
     // ALG-EQUILIBRIUM: the absolute dual stop follows the extensive objective basis.
-    admit(options->SetNumericValue("dual_inf_tol", dual_tolerance), "dual_inf_tol");
-    admit(options->SetIntegerValue("acceptable_iter", 0), "acceptable_iter");
-    admit(options->SetIntegerValue("max_iter", iterations), "max_iter");
-    if (seconds > 0.0) admit(options->SetNumericValue("max_cpu_time", seconds), "max_cpu_time");
+    set("dual_inf_tol", dual_tolerance);
+    set("acceptable_iter", 0);
+    set("max_iter", iterations);
+    if (seconds > 0.0) set("max_cpu_time", seconds);
     // ALG-EQUILIBRIUM: unrelaxed variable bounds; a relaxed zero amount lets a vanished phase lower the objective.
-    admit(options->SetNumericValue("bound_relax_factor", 0.0), "bound_relax_factor");
-    if (amount_limited && (feasibility ? !(free_pressure && linear_solver() == "ma57") : !nonreacting_multiphase)) {
-        admit(options->SetNumericValue("bound_relax_factor", feasibility ? 1e-8 : 1e-12), "bound_relax_factor");
-    }
+    const auto& linear = linear_solver();
+    const bool hsl = linear == "ma57";
+    const bool relax = amount_limited && (feasibility ? !(free_pressure && hsl) : !nonreacting_multiphase);
+    set("bound_relax_factor", relax ? (feasibility ? 1e-8 : 1e-12) : 0.0);
     if (!exact) {
-        admit(options->SetStringValue("limited_memory_update_type", "bfgs"), "limited_memory_update_type");
-        admit(options->SetNumericValue("compl_inf_tol", tolerance), "compl_inf_tol");
+        set("limited_memory_update_type", "bfgs");
+        set("compl_inf_tol", tolerance);
     }
-    admit(options->SetStringValue("linear_solver", linear_solver()), "linear_solver");
-    if (linear_solver() == "ma57") {
+    set("linear_solver", linear);
+    if (hsl) {
         if (const char* path = std::getenv("EPCSAFT_HSL_LIBRARY"); path && *path)
-            admit(options->SetStringValue("hsllib", path), "hsllib");
-        admit(options->SetIntegerValue("ma57_pivot_order", 2), "ma57_pivot_order");          // AMD, as measured in #509
-        admit(options->SetStringValue("ma57_automatic_scaling", "yes"), "ma57_automatic_scaling"); // unscaled, a trace moiety row reads as dependent
+            set("hsllib", path);
+        set("ma57_pivot_order", 2);          // AMD, as measured in #509
+        set("ma57_automatic_scaling", "yes"); // unscaled, a trace moiety row reads as dependent
     }
     if (options_file && *options_file) {
         std::error_code error;
         if (!std::filesystem::is_regular_file(options_file, error) || !std::ifstream(options_file).good())
             throw IpoptOptionsFileError(std::string("EPCSAFT_IPOPT_OPTIONS_FILE must name a readable regular file: ") + options_file);
     }
-    if (feasibility) {
-        if (linear_solver() == "ma57") admit(options->SetStringValue("mu_strategy", free_pressure ? "adaptive" : "monotone"), "mu_strategy");
-        else admit(options->SetStringValue("recalc_y", "yes"), "recalc_y");
-    }
-    if (positive_liquid_restart) admit(options->SetStringValue("mu_strategy", "adaptive"), "mu_strategy");
+    if (feasibility && !hsl) set("recalc_y", "yes");
+    if (positive_liquid_restart || (feasibility && hsl))
+        set("mu_strategy", positive_liquid_restart || free_pressure ? "adaptive" : "monotone");
     // Lock both triggers before Initialize reads a diagnostic file: rollback invalidates the saved amount base.
     if (amount_limited) for (const auto* name : {"watchdog_shortened_iter_trigger", "resto.watchdog_shortened_iter_trigger"})
         admit(options->SetIntegerValue(name, 0, false), name);
     const auto initialized = app->Initialize(options_file ? options_file : "");
     if (solver) options->GetStringValue("linear_solver", *solver, "");  // after any options-file override
     if (consumed) for (const auto* name : {"tol", "acceptable_tol", "constr_viol_tol", "dual_inf_tol"}) {
-        double value = 0.0; admit(options->GetNumericValue(name, value, ""), name); (*consumed)[name] = value;
+        admit(options->GetNumericValue(name, (*consumed)[name], ""), name);
     }
     Ipopt::Index cap = iterations;
     if (consumed && options->GetIntegerValue("max_iter", cap, "")) (*consumed)["max_iter"] = cap;
     if (consumed) options->GetNumericValue("bound_push", (*consumed)["bound_push"], "");  // populated when unset; false then
     if (initialized == Ipopt::Solve_Succeeded && warm) {
         double cap = 0.0;
-        options->GetNumericValue("warm_start_mult_init_max", cap, "");
-        if (warm(options_file && *options_file ? 0.0 : cap)) {
-            admit(options->SetStringValue("warm_start_init_point", "yes"), "warm_start_init_point");
+        if (!options_file || !*options_file) options->GetNumericValue("warm_start_mult_init_max", cap, "");
+        if (warm(cap)) {
+            set("warm_start_init_point", "yes");
             for (const auto* name : {"warm_start_bound_push", "warm_start_bound_frac", "warm_start_mult_bound_push",
                                     "warm_start_slack_bound_push", "warm_start_slack_bound_frac"})
-                admit(options->SetNumericValue(name, policy::EQUILIBRIUM_WARM_PUSH.value), name);
-            admit(options->SetStringValue("mu_strategy", "monotone"), "mu_strategy");
-            admit(options->SetNumericValue("mu_init", policy::EQUILIBRIUM_WARM_MU.value), "mu_init");
+                set(name, policy::EQUILIBRIUM_WARM_PUSH.value);
+            set("mu_strategy", "monotone");
+            set("mu_init", policy::EQUILIBRIUM_WARM_MU.value);
         }
     }
     if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
