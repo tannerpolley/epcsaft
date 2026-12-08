@@ -4,6 +4,7 @@
 // one equilibrium_*_checks.cpp unit.
 namespace equilibrium_checks {
 void check_discovery_work();
+void check_numerical_estimate_endpoint();
 void check_concurrent_first_discovery();
 void check_s1();
 void check_ideal_gas();
@@ -125,6 +126,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.mdea-endpoint-gibbs", "mdea-endpoint-gibbs", "Automatic_fast"}, check_mdea_endpoint_gibbs},
         {{"native.equilibrium.branch-pressure-slope", "branch-pressure-slope", "Automatic_fast"}, check_branch_pressure_slope},
         {{"native.equilibrium.discovery-work", "discovery-work", "Automatic_fast"}, check_discovery_work},
+        {{"native.equilibrium.numerical-estimate-endpoint", "numerical-estimate-endpoint", "Automatic_fast"}, check_numerical_estimate_endpoint},
         {{"native.equilibrium.concurrent-first-discovery", "concurrent-first-discovery", "Automatic_fast"}, check_concurrent_first_discovery},
         {{"native.equilibrium.pressure-basis-quotient", "pressure-basis-quotient", "Automatic_fast"}, check_pressure_basis_quotient},
         {{"native.equilibrium.ideal-gas", "ideal-gas", "Automatic_fast"}, check_ideal_gas},

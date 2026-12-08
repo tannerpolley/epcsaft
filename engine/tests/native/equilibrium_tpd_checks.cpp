@@ -373,6 +373,33 @@ void check_discovery_work() {
     }
 }
 
+void check_numerical_estimate_endpoint() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const HelmholtzModel model(properties_support::neutral_binary());
+    auto problem = equilibrium_support::flash(2);
+    problem.temperature = FreeValue::fixed(150.0);
+    const auto compiled = compile_problem(model, problem);
+    auto result = solve_compiled(compiled);
+    CHECK(result.has_state() && result.prepared_endpoint && !result.coordinates.empty());
+    result.coordinates.front() += 0.01;
+    const auto expected = compiled.evaluate(result.coordinates).values;
+    const auto estimates = equilibrium_numerical_estimates(compiled, result, result.prepared_endpoint.get());
+    CHECK(!expected.empty() && estimates.residuals.size() == expected.size());
+    const auto max_abs = [](const auto& rows) {
+        double largest = 0;
+        for (double row : rows) {
+            CHECK(std::isfinite(row));
+            largest = std::max(largest, std::abs(row));
+        }
+        return largest;
+    };
+    const double shifted = max_abs(expected);
+    CHECK(shifted > 1e-3);
+    recording_support::compare("numerical-estimate-endpoint/residual", "maximum raw defining-row residual", "scaled",
+        max_abs(estimates.residuals), shifted, recording_support::Rule::Absolute, 1e-12, 0.0, "compiled rows at shifted coordinates");
+}
+
 // Concurrent cold discovery on shared parameter sets reports the same work as the serial solve.
 void check_concurrent_first_discovery() {
     using namespace epcsaft;
