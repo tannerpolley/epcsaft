@@ -201,6 +201,7 @@ Derivative column_at(const HelmholtzModel &model, double t, const NeutralReferen
                      const std::vector<double> &values) {
     Derivative out{column.t, column.p, column.first, column.second, {}, 0.0, {}, {}};
     if (fixed_pressure && column.p) return out;
+    core::Scope scope("reference_column");
     try {
         trace.for_insertions(n, [&](const State &state, const std::vector<double> &insertion, bool dilute) {
             const auto part = ReferencePoint{model, t, state, batch, values}.contract(insertion, column, dilute);
@@ -369,6 +370,25 @@ double reaction_reference_log_scale(const HelmholtzModel &model, const NeutralRe
     return scale;
 }
 
+std::optional<std::vector<NeutralReferenceReactionDiagnostic>> HelmholtzModel::stored_references(
+    const std::vector<double> &inputs, std::size_t first, std::size_t last) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto &[stored, result] : references_) {
+        bool covers = stored.size() == inputs.size();
+        for (std::size_t i = 0; covers && i < inputs.size(); ++i)
+            covers = first <= i && i < last ? inputs[i] <= stored[i] : core::bitwise_equal(inputs[i], stored[i]);
+        if (covers) return result;
+    }
+    return std::nullopt;
+}
+
+void HelmholtzModel::store_references(std::vector<double> inputs,
+                                      const std::vector<NeutralReferenceReactionDiagnostic> &result) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (references_.size() == 256) references_.pop_front();
+    references_.emplace_back(std::move(inputs), result);
+}
+
 std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double t, double system_pressure,
                                             const NeutralReferenceDeclaration &declaration,
                                             const std::vector<std::vector<double>> &rows,
@@ -387,7 +407,49 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
         for (const auto slot : *slots)
             if (slot >= active) throw std::invalid_argument("reference parameter coordinate");
     const auto values = parameters.empty() && pairs.empty() ? std::vector<double>{} : model.active_parameter_values();
+    std::vector<double> inputs{t, system_pressure, double(anchor.has_value()), anchor.value_or(0.0),
+        double(pressure_order), double(temperature_order)};
+    for (std::size_t a = 0; a < active; ++a)
+        inputs.push_back(double(std::find(parameters.begin(), parameters.end(), a) != parameters.end()));
+    inputs.insert(inputs.end(), {double(order), double(thermal_parameters),
+        double(declaration.solvent_index.has_value()), double(declaration.solvent_index.value_or(0)),
+        declaration.standard_molality_mol_per_kg, double(declaration.solute_molality_ratios.size()),
+        double(declaration.species_reference.size()), double(rows.size())});
+    inputs.insert(inputs.end(), declaration.solute_molality_ratios.begin(), declaration.solute_molality_ratios.end());
+    for (const auto species : declaration.species_reference) inputs.push_back(double(species));
+    inputs.push_back(double(pairs.size()));
+    for (const auto slot : pairs) inputs.push_back(double(slot));
+    for (std::size_t row = 0; row < rows.size(); ++row) {
+        inputs.push_back(double(rows[row].size()));
+        inputs.insert(inputs.end(), rows[row].begin(), rows[row].end());
+        inputs.insert(inputs.end(), {double(references[row].reference_pressure_pa.has_value()),
+            references[row].reference_pressure_pa.value_or(0.0), double(references[row].source_basis)});
+    }
+    inputs.push_back(double(species_values != nullptr));
+    auto stored = model.stored_references(inputs, 4, species_values ? 4 : 8 + active);
+    if (stored && !species_values) return std::move(*stored);
+    if (!stored) scope.probe("reference_cache_miss", 1.0);
     ReferenceTaylorBatch preparation(model.identity());
+    if (stored) {
+        if (species_values) {
+            species_values->assign(stored->size(), {});
+            for (std::size_t i = 0; i < stored->size(); ++i) {
+                const auto &out = (*stored)[i];
+                auto &columns = (*species_values)[i];
+                columns.resize(rows[i].size());
+                for (std::size_t j = 0; j < columns.size(); ++j) {
+                    auto &c = columns[j];
+                    if (out.status != RefStatus::Available) c.message = out.message;
+                    else if (j < out.trace->causes.size() && !out.trace->causes[j].empty()) {
+                        c.message = out.trace->causes[j];
+                        c.action_status = ActionStatus::DensityUnavailable;
+                    } else
+                        c = column_at(model, t, *out.trace, unit(columns.size(), j), {}, false, preparation, values);
+                }
+            }
+        }
+        return std::move(*stored);
+    }
     std::vector<DeclarationCheck> checks;
     const auto pressure_at = [&](std::size_t row) {
         return references[row].reference_pressure_pa.value_or(system_pressure);
@@ -524,6 +586,7 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
                     for (std::size_t b = 0; b <= std::min(pressure_order, d); ++b)
                         out.derivatives.push_back(column({d - b, b, pairs[j], pairs[k]}));
     }
+    model.store_references(std::move(inputs), result);
     if (species_values) {
         for (std::size_t i = 0; i < result.size(); ++i) {
             const auto &out = result[i];
