@@ -140,24 +140,28 @@ Scalar solve_msa_gamma(const std::vector<Scalar>& inputs) {
 
 template <typename Scalar>
 Scalar msa_gamma(const std::vector<Scalar>& inputs);
+inline CppAD::AD<double> msa_gamma(const std::vector<CppAD::AD<double>>& inputs);
 
-template <std::size_t N, typename Base, bool SolveCenter = false>
+template <std::size_t N, typename Base>
 void msa_gamma_coefficients(const std::vector<Taylor<N, Base>>& inputs, Taylor<N, Base>& gamma,
                            std::size_t first, std::size_t last) {
     std::vector<Base> central;
     central.reserve(inputs.size());
     for (const auto& input : inputs) central.push_back(input.c[0]);
-    Base slope;
-    if constexpr (SolveCenter && (std::is_floating_point_v<Base> || std::is_same_v<Base, WiderScalar>)) {
-        gamma.c[0] = solve_msa_gamma(central, slope);
-    } else {
-        if constexpr (SolveCenter) gamma.c[0] = msa_gamma(central);
+    constexpr bool native = std::is_floating_point_v<Base> || std::is_same_v<Base, WiderScalar>;
+    Base slope{};
+    if (!first) {
+        if constexpr (native) gamma.c[0] = solve_msa_gamma(central, slope);
+        else gamma.c[0] = msa_gamma(central);
+    }
+    if (!last) return;
+    if (first || !native) {
         const auto m = msa_moments<MsaEvaluation::Slope>(gamma.c[0], central);
         slope = Base(1.0) - scalar_sqrt(Base(PI) * central.front()) * m.q_gamma / (Base(2.0) * scalar_sqrt(m.q));
     }
     MsaIons<Taylor<N, Base>> ions(inputs);
     const auto scale = scalar_sqrt(Taylor<N, Base>(PI) * inputs.front());
-    for (std::size_t k = first; k <= last; ++k) {
+    for (std::size_t k = std::max(std::size_t{1}, first); k <= last; ++k) {
         const auto m = ions.template moments<MsaEvaluation::Residual>(gamma);
         gamma.c[k] = -(gamma - scale * scalar_sqrt(m.q)).c[k] / slope;
     }
@@ -168,7 +172,7 @@ Scalar msa_gamma(const std::vector<Scalar>& inputs) {
     if constexpr (is_taylor<Scalar>) {
         Scalar gamma;
         constexpr auto gamma_order = std::tuple_size_v<decltype(gamma.c)> - 1;
-        msa_gamma_coefficients<gamma_order, typename decltype(gamma.c)::value_type, true>(inputs, gamma, 1, gamma_order);
+        msa_gamma_coefficients(inputs, gamma, 0, gamma_order);
         return gamma;
     } else if constexpr (std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>) {
         return solve_msa_gamma(inputs);
@@ -206,29 +210,15 @@ class MsaScreeningAtomic final : public CppAD::atomic_four<double> {
 
     template <typename Base>
     bool forward_coefficients(std::size_t low, std::size_t up, const CppAD::vector<Base>& x, CppAD::vector<Base>& y) {
-        if constexpr (std::is_same_v<Base, double>) {
-            if (low == 0 && up > 0) return at_order(up, [&](auto order) {
-                const auto gamma = msa_gamma(series<order>(x));
-                std::copy(gamma.c.begin(), gamma.c.end(), y.begin());
-            });
+        if (!up) {
+            y[0] = msa_gamma(std::vector<Base>(x.begin(), x.end()));
+            return true;
         }
-        if (low == 0) {
-            std::vector<Base> central;
-            for (std::size_t i = 0; i < x.size(); i += up + 1) central.push_back(x[i]);
-            if constexpr (std::is_same_v<Base, double>) y[0] = solve_msa_gamma(central);
-            else {
-                std::vector<Base> value(1);
-                (*this)(central, value);
-                y[0] = value[0];
-            }
-        }
-        if (up == 0) return true;
-        const std::size_t first = std::max(std::size_t{1}, low);
         return at_order(up, [&](auto order) {
             Taylor<order, Base> gamma;
-            for (std::size_t k = 0; k < first; ++k) gamma.c[k] = y[k];
-            msa_gamma_coefficients(series<order>(x), gamma, first, up);
-            for (std::size_t k = first; k <= up; ++k) y[k] = gamma.c[k];
+            for (std::size_t k = 0; k < low; ++k) gamma.c[k] = y[k];
+            msa_gamma_coefficients(series<order>(x), gamma, low, up);
+            for (std::size_t k = low; k <= up; ++k) y[k] = gamma.c[k];
         });
     }
 

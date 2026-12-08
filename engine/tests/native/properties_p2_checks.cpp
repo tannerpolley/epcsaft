@@ -82,7 +82,7 @@ P2PressureChain p2_fixed_pressure_chain(
         temperature, central.molar_density - density_step, composition
     );
     const auto quantity = [enthalpy](const epcsaft::State& state) {
-        return enthalpy ? state.residual_enthalpy : state.molar_density;
+        return enthalpy ? state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value() : state.molar_density;
     };
     const double quantity_temperature = quantity(fixed_plus) - quantity(fixed_minus);
     const double quantity_density = quantity(density_plus) - quantity(density_minus);

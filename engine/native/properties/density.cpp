@@ -1221,13 +1221,6 @@ template <typename Base> PureIsothermalValues<Base> HelmholtzModel::pure_isother
 template EPC_API PureIsothermalValues<double> HelmholtzModel::pure_isothermal(double, double, double) const;
 template PureIsothermalValues<WiderScalar> HelmholtzModel::pure_isothermal(WiderScalar, WiderScalar, WiderScalar) const;
 
-HelmholtzDerivatives HelmholtzModel::pure_state_derivatives(double t, double v) const {
-    if (t * t == 0 && std::isfinite(v * v)) throw std::runtime_error("nonfinite pure thermal derivatives");
-    return evaluate(t, v, {1.0},
-                    core::Scope("evaluate").diagnostics_on() ? DerivativeOrder::Hessian
-                                                             : DerivativeOrder::StateHessian);
-}
-
 Taylor<3> properties::density_volume_taylor(const HelmholtzModel &model, double t, double rho,
                                             const std::vector<double> &x, double &floor) {
     PressureSeries series(model, t, x);

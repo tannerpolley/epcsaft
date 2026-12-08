@@ -190,7 +190,7 @@ void check_saturation_capped_addition() {
       feed_record, row.temperature, feed_state.molar_density, {1});
   CHECK(feed_ideal.value);
   const double feed_h =
-      feed_ideal.value->enthalpy + feed_state.residual_enthalpy;
+      feed_ideal.value->enthalpy + feed_state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
   const double added = row.basis_amount * alpha;
   const double reference = (final_h - initial_h) / added - feed_h;
   const auto heat_inputs =

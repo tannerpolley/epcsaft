@@ -288,12 +288,6 @@ struct AssociationAction {
     std::array<double, 4> coefficients{};
     std::size_t iterations = 0;
 
-    void pair_tangent(double x, double y, double dq, double dr, double& dx, double& dy) const {
-        const double r = coefficients[0], disc = coefficients[1];
-        dx = -x * ((dq - dr) + x * dr) / disc;
-        dy = -y * y * (x * dr + r * dx);
-    }
-
     template<class Read, class Write>
     bool tangent(Read negative_partial, Write set) const {
         if (strategy != AssociationPlan::BalancedBinary) return false;

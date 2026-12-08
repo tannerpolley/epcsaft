@@ -213,17 +213,23 @@ void register_eos(nb::module_& module) {
             bulk_relative_permittivity, residual_helmholtz, compressibility_factor, pressure,
             // None for a charged component on an ion-free support; see component_property_status (IonicInsertion).
             residual_chemical_potential_over_rt, component_property_status,
-            log_fugacity_coefficient, log_fugacity_parameter_derivative, residual_entropy, residual_internal_energy,
-            residual_enthalpy, residual_isochoric_heat_capacity, residual_isobaric_heat_capacity, ideal_enthalpy,
-            ideal_internal_energy, ideal_entropy, ideal_isobaric_heat_capacity, ideal_isochoric_heat_capacity,
-            total_enthalpy, total_internal_energy, total_entropy, total_isobaric_heat_capacity,
-            total_isochoric_heat_capacity, molar_density, pressure_density_derivative, site_fractions, pathway_weight,
+            log_fugacity_coefficient, log_fugacity_parameter_derivative, molar_density, pressure_density_derivative, site_fractions, pathway_weight,
             density_convergence, thermochemistry_status,
             // Unspecified and absent in the T-rho chart: no pressure-root search was performed.
             density_branch, stable_root_count)
         EPCSAFT_EACH(STATE_FIELD, State, unavailable_properties, rank_records, isothermal_compressibility, isobaric_expansivity, heat_capacity_ratio,
             isentropic_compressibility, speed_of_sound, joule_thomson_coefficient, partial_molar_volume,
             partial_molar_enthalpy, partial_molar_entropy)
+    for (std::size_t i = 0; i < CALORIC_PROPERTY_COUNT; ++i) {
+        const auto observable = static_cast<PropertyObservable>(i);
+        const auto name = caloric_name(property_family(observable), property_kind(observable));
+        const auto get = [observable](const State& row) { return row.caloric(observable); };
+        if (property_family(observable) == 1 && observable != PropertyObservable::ResidualIsobaricHeatCapacity)
+            state.def_prop_ro(name.c_str(), [get](const State& row) { return get(row).value(); });
+        else
+            state.def_prop_ro(name.c_str(), get);
+        batch.def_prop_ro(name.c_str(), [get](const StateBatch& value) { return state_column(value, get); });
+    }
     EPCSAFT_RESULT(module, DensityDiagnosticPoint, molar_density, packing_fraction, pressure,
             pressure_density_derivative, lower, upper, residual, mechanical_sign, linked, declared, cause, stop);
     EPCSAFT_RESULT(module, DensityDiagnosticBracket, lower, upper, lower_residual, upper_residual);

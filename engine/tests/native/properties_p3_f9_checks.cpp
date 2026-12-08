@@ -53,24 +53,17 @@ void properties_thermochemistry_p3() {
                     same("residual_helmholtz", "1", a.residual_helmholtz, b.residual_helmholtz);
                     same("compressibility_factor", "1", a.compressibility_factor, b.compressibility_factor);
                     same("pressure", "Pa", a.pressure, b.pressure);
-                    same("residual_entropy", "J/(mol K)", a.residual_entropy, b.residual_entropy);
-                    same("residual_internal_energy", "J/mol", a.residual_internal_energy, b.residual_internal_energy);
-                    same("residual_enthalpy", "J/mol", a.residual_enthalpy, b.residual_enthalpy);
-                    same("residual_isochoric_heat_capacity", "J/(mol K)", a.residual_isochoric_heat_capacity, b.residual_isochoric_heat_capacity);
+                    same("residual_entropy", "J/(mol K)", a.caloric(epcsaft::PropertyObservable::ResidualEntropy).value(), b.caloric(epcsaft::PropertyObservable::ResidualEntropy).value());
+                    same("residual_internal_energy", "J/mol", a.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value(), b.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value());
+                    same("residual_enthalpy", "J/mol", a.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), b.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value());
+                    same("residual_isochoric_heat_capacity", "J/(mol K)", a.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value(), b.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value());
                     same("pressure_density_derivative", "J/mol", a.pressure_density_derivative, b.pressure_density_derivative);
                     CHECK(a.thermochemistry_status == b.thermochemistry_status);
+                    for (std::size_t i = 0; i < a.calorics.size(); ++i) {
+                        CHECK(a.calorics[i].has_value() == b.calorics[i].has_value());
+                        if (a.calorics[i]) CHECK(close(*a.calorics[i], *b.calorics[i], 1.0e-10));
+                    }
                     for (const auto member : std::array{
-                        &epcsaft::State::residual_isobaric_heat_capacity,
-                        &epcsaft::State::ideal_enthalpy,
-                        &epcsaft::State::ideal_internal_energy,
-                        &epcsaft::State::ideal_entropy,
-                        &epcsaft::State::ideal_isobaric_heat_capacity,
-                        &epcsaft::State::ideal_isochoric_heat_capacity,
-                        &epcsaft::State::total_enthalpy,
-                        &epcsaft::State::total_internal_energy,
-                        &epcsaft::State::total_entropy,
-                        &epcsaft::State::total_isobaric_heat_capacity,
-                        &epcsaft::State::total_isochoric_heat_capacity,
                         &epcsaft::State::isothermal_compressibility,
                         &epcsaft::State::isobaric_expansivity,
                         &epcsaft::State::heat_capacity_ratio,
@@ -85,9 +78,9 @@ void properties_thermochemistry_p3() {
                     if (a.log_fugacity_coefficient) same("ln_phi", "1", *(*a.log_fugacity_coefficient)[0], *(*b.log_fugacity_coefficient)[0]);
                     if ((*a.partial_molar_volume)[0]) same("partial_volume", "m3/mol", *(*a.partial_molar_volume)[0], 1.0 / rho);
                     if ((*a.partial_molar_enthalpy)[0]) {
-                        same("pure_partial_h", "J/mol", *(*a.partial_molar_enthalpy)[0], *a.total_enthalpy);
-                        same("pure_partial_s", "J/(mol K)", *(*a.partial_molar_entropy)[0], *a.total_entropy);
-                        same("h=u+Pv", "J/mol", *a.total_enthalpy, *a.total_internal_energy + a.pressure / rho);
+                        same("pure_partial_h", "J/mol", *(*a.partial_molar_enthalpy)[0], *a.caloric(epcsaft::PropertyObservable::TotalEnthalpy));
+                        same("pure_partial_s", "J/(mol K)", *(*a.partial_molar_entropy)[0], *a.caloric(epcsaft::PropertyObservable::TotalEntropy));
+                        same("h=u+Pv", "J/mol", *a.caloric(epcsaft::PropertyObservable::TotalEnthalpy), *a.caloric(epcsaft::PropertyObservable::TotalInternalEnergy) + a.pressure / rho);
                     }
                 }
             }
@@ -124,16 +117,16 @@ void properties_thermochemistry_p3() {
         epcsaft::HelmholtzModel model(properties_support::ethane(), {}, record);
         const auto state = model.state(temperature, density, {1.0});
         CHECK(state.thermochemistry_status == epcsaft::ThermochemistryStatus::Available);
-        CHECK(state.ideal_enthalpy.has_value() && state.ideal_internal_energy.has_value()
-              && state.ideal_entropy.has_value() && state.ideal_isobaric_heat_capacity.has_value()
-              && state.ideal_isochoric_heat_capacity.has_value()
-              && state.total_enthalpy.has_value() && state.total_internal_energy.has_value()
-              && state.total_entropy.has_value() && state.total_isochoric_heat_capacity.has_value());
+        CHECK(state.caloric(epcsaft::PropertyObservable::IdealEnthalpy).has_value() && state.caloric(epcsaft::PropertyObservable::IdealInternalEnergy).has_value()
+              && state.caloric(epcsaft::PropertyObservable::IdealEntropy).has_value() && state.caloric(epcsaft::PropertyObservable::IdealIsobaricHeatCapacity).has_value()
+              && state.caloric(epcsaft::PropertyObservable::IdealIsochoricHeatCapacity).has_value()
+              && state.caloric(epcsaft::PropertyObservable::TotalEnthalpy).has_value() && state.caloric(epcsaft::PropertyObservable::TotalInternalEnergy).has_value()
+              && state.caloric(epcsaft::PropertyObservable::TotalEntropy).has_value() && state.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity).has_value());
         // Recorded for the Python transport rows; total = ideal + residual is the Engine's own definition.
         for (const auto& [key, unit, value] : std::array<std::tuple<const char*, const char*, double>, 5>{{
-                 {"h", "J/mol", *state.total_enthalpy}, {"u", "J/mol", *state.total_internal_energy},
-                 {"s", "J/(mol K)", *state.total_entropy}, {"cp", "J/(mol K)", *state.total_isobaric_heat_capacity},
-                 {"cv", "J/(mol K)", *state.total_isochoric_heat_capacity}}})
+                 {"h", "J/mol", *state.caloric(epcsaft::PropertyObservable::TotalEnthalpy)}, {"u", "J/mol", *state.caloric(epcsaft::PropertyObservable::TotalInternalEnergy)},
+                 {"s", "J/(mol K)", *state.caloric(epcsaft::PropertyObservable::TotalEntropy)}, {"cp", "J/(mol K)", *state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity)},
+                 {"cv", "J/(mol K)", *state.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity)}}})
             recording_support::observe(std::string("p3-total/") + name + "/" + key, key, unit, value, std::nullopt,
                 "state-total", inputs);
     }
@@ -181,9 +174,8 @@ void properties_thermochemistry_p3() {
             HelmholtzModel model(properties_support::identical_ethane_pair(), {}, record);
             const auto state = model.state(temperature, density, x, true);
             CHECK(state.thermochemistry_status == ThermochemistryStatus::Available);
-            for (const auto field : {&State::total_enthalpy, &State::total_entropy, &State::total_internal_energy,
-                                     &State::total_isobaric_heat_capacity, &State::total_isochoric_heat_capacity})
-                CHECK(close((state.*field).value(), (pure.*field).value(), 1e-12));
+            for (const auto observable : calorics)
+                CHECK(close(state.caloric(observable).value(), pure.caloric(observable).value(), 1e-12));
             for (const auto field : {&State::partial_molar_enthalpy, &State::partial_molar_entropy}) {
                 const auto& partials = (state.*field).value();
                 CHECK(close(partials[0].value(), (pure.*field).value()[0].value(), 1e-12));
@@ -231,8 +223,8 @@ void properties_thermochemistry_p3() {
     const auto outside = epcsaft::HelmholtzModel(
         properties_support::ethane(), {}, endpoint_record
     ).state(400.0, density, {1.0});
-    const bool outside_partial = !outside.ideal_enthalpy.has_value()
-        && std::isfinite(outside.residual_enthalpy);
+    const bool outside_partial = !outside.caloric(epcsaft::PropertyObservable::IdealEnthalpy).has_value()
+        && std::isfinite(outside.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value());
     recording_support::compare_custom("p3-boundary/outside", "residual_only", "bool", outside_partial ? 1.0 : 0.0, 1.0,
         "absolute", outside_partial, "interval-owner", "T=400");
     const auto refused = [](const epcsaft::ThermochemistryRecord& record, const char* cause) {
@@ -288,8 +280,8 @@ void properties_thermochemistry_p3() {
         properties_support::ethane(), {}, endpoint_record
     ).state(280.0, 4000.0, {1.0});
     const bool negative_d_partial = negative_d.thermochemistry_status == epcsaft::ThermochemistryStatus::Available
-        && !negative_d.total_isobaric_heat_capacity.has_value()
-        && std::isfinite(negative_d.residual_enthalpy);
+        && !negative_d.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity).has_value()
+        && std::isfinite(negative_d.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value());
     recording_support::compare_custom("p3-availability/negative-D", "partial_state", "bool",
         negative_d_partial ? 1.0 : 0.0, 1.0, "absolute", negative_d_partial, "partial-state", "T=280,rho=4000,D<0");
     const auto available_state = epcsaft::HelmholtzModel(
@@ -324,11 +316,11 @@ void properties_thermochemistry_p3() {
         properties_support::ethane(), {}, high_pressure
     ).state(temperature, density, {1.0});
     for (const auto& item : std::array<std::tuple<const char*, double, double, const char*>, 5>{
-        std::tuple{"h", *low_total.total_enthalpy, *high_total.total_enthalpy, "J/mol"},
-        {"u", *low_total.total_internal_energy, *high_total.total_internal_energy, "J/mol"},
-        {"s", *low_total.total_entropy, *high_total.total_entropy, "J/(mol K)"},
-        {"cp", *low_total.total_isobaric_heat_capacity, *high_total.total_isobaric_heat_capacity, "J/(mol K)"},
-        {"cv", *low_total.total_isochoric_heat_capacity, *high_total.total_isochoric_heat_capacity, "J/(mol K)"}
+        std::tuple{"h", *low_total.caloric(epcsaft::PropertyObservable::TotalEnthalpy), *high_total.caloric(epcsaft::PropertyObservable::TotalEnthalpy), "J/mol"},
+        {"u", *low_total.caloric(epcsaft::PropertyObservable::TotalInternalEnergy), *high_total.caloric(epcsaft::PropertyObservable::TotalInternalEnergy), "J/mol"},
+        {"s", *low_total.caloric(epcsaft::PropertyObservable::TotalEntropy), *high_total.caloric(epcsaft::PropertyObservable::TotalEntropy), "J/(mol K)"},
+        {"cp", *low_total.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity), *high_total.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity), "J/(mol K)"},
+        {"cv", *low_total.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity), *high_total.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity), "J/(mol K)"}
     }) {
         const auto [quantity, low, high, unit] = item;
         const auto point = std::string("total-") + quantity;
@@ -1539,11 +1531,11 @@ double pure_reference_thermal(const epcsaft::HelmholtzModel& model, double T, do
         for (unsigned j=0; j<thermal; ++j) { PD q; q.composition={0.0}; q.temperature=T; d.push_back(q); }
         for (unsigned j=0; j<b; ++j) { PD q; q.composition={0.0}; q.pressure=ps; d.push_back(q); }
         if (theta) { PD q; q.composition={0.0}; q.parameter={{PF::DispersionEnergyOverK,{0},191.42}}; d.push_back(q); }
-        if (d.empty()) return model.state_at_pressure(T,P,{1},epcsaft::DensityBranch::Liquid,rho).residual_enthalpy;
+        if (d.empty()) return model.state_at_pressure(T,P,{1},epcsaft::DensityBranch::Liquid,rho).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
         // Heat capacity first/second actions independently supply h thermal derivatives.
         const auto observable = thermal ? PO::ResidualIsobaricHeatCapacity : PO::ResidualEnthalpy;
         if (thermal) d.erase(d.begin());
-        if (d.empty()) return *model.state_at_pressure(T,P,{1},epcsaft::DensityBranch::Liquid,rho).residual_isobaric_heat_capacity;
+        if (d.empty()) return *model.state_at_pressure(T,P,{1},epcsaft::DensityBranch::Liquid,rho).caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity);
         return model.pressure_actions(T,P,{1},epcsaft::DensityBranch::Liquid,{observable},d,rho)
             .results.front().action.value_or(reference_nan) / (std::pow(T,int(thermal?thermal-1:0))*std::pow(ps,int(b))*(theta?191.42:1));
     };
@@ -2074,9 +2066,9 @@ void reference_limits() {
             }
             const double scale=std::pow(T,int(a))*std::pow(src,int(b))*(c?353.95:1)*(a==2?R:1);
             const double tolerance=a==2?0.01:5e-5;
-            const auto admitted=a==2?jet.terminal_contraction_temperature_second_derivative
-                :c?(a?jet.terminal_contraction_temperature_parameter_derivative[0]:jet.terminal_contraction_parameter_derivative[0])
-                :b?jet.terminal_contraction_temperature_pressure_derivative:jet.terminal_contraction_temperature_derivative;
+            const auto admitted=a==2?jet.partial(2)
+                :c?jet.partial(a, 0, 0)
+                :b?jet.partial(1, 1):jet.partial(1);
             CHECK(admitted);
             for(unsigned k=0;k<2;++k) {
                 const double change=scale*std::abs(values[k+1]-values[k]);
@@ -2158,8 +2150,8 @@ void reference_limits() {
             const double ct=partial(1,0),ctt=partial(2,0);
             const double cpref=fixed?0:partial(0,1),ctpref=fixed?0:partial(1,1),cppref=fixed?0:partial(0,2);
             const double vg=v-y*R*T*cpref, vgt=vt-y*R*(cpref+T*ctpref),vgp=vp-y*R*T*cppref;
-            const double h=anchor_weight*(-241826-R*T)+y*R*T*T*ct+R*T+center.residual_enthalpy;
-            cp[k]=anchor_weight*(33.59-R)+y*R*(2*T*ct+T*T*ctt)+R+*center.residual_isobaric_heat_capacity;
+            const double h=anchor_weight*(-241826-R*T)+y*R*T*T*ct+R*T+center.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
+            cp[k]=anchor_weight*(33.59-R)+y*R*(2*T*ct+T*T*ctt)+R+*center.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity);
             cv[k]=cp[k]+T*vgt*vgt/vgp;u[k]=h-P*vg;
             const std::string id="F9/completion/"+std::to_string(fixed)+"/"+std::to_string(k);
             recording_support::observe(id, "completed frozen cv", "J/mol/K", cv[k], std::nullopt,
@@ -2190,9 +2182,8 @@ void reference_limits() {
     CHECK(jets.status==epcsaft::NeutralReferenceStatus::Available);
     CHECK(jets.column(1,0,std::nullopt).state==Column::NotRequested);
     const auto admitted=jets.column(0,0,0);
-    CHECK(admitted.state==Column::Available && admitted.value==jets.terminal_contraction_parameter_derivative[0]);
-    jets.terminal_contraction_parameter_derivative[0].reset();  // refuse coordinate 0 as reference_column() records it
-    for(auto& record:jets.lower_derivatives) if(record.parameter && record.temperature_order==0) {
+    CHECK(admitted.state==Column::Available && std::isfinite(admitted.value));
+    for(auto& record:jets.derivatives) if(record.parameter && record.temperature_order==0) {
         record.value.reset();
         record.message="reference action status 12";
     }

@@ -258,40 +258,6 @@ ResidualEnergyAction reference_partial_from_state(const HelmholtzModel &model, d
                                                                                     dilute);
 }
 
-void reference_errors(const HelmholtzModel &model, double t, const std::vector<double> &n, Diagnostic &diagnostic,
-                      bool thermal) {
-    diagnostic.numerical_error = {NAN, NAN};
-    if (!diagnostic.trace || !diagnostic.terminal_contraction ||
-        (thermal && !diagnostic.terminal_contraction_temperature_derivative)) {
-        diagnostic.numerical_error_cause = "reference consumed center unavailable";
-        return;
-    }
-    ReferenceTaylorBatch batch(model.identity());
-    const auto estimate = [&](Column column, double value) {
-        double error = std::numeric_limits<double>::epsilon() * std::abs(value);
-        diagnostic.trace->for_insertions(n, [&](const State &state, const std::vector<double> &insertion, bool dilute) {
-            const auto response = ReferencePoint{model, t, state, batch, {}}.contract(insertion, column, dilute);
-            const double p = diagnostic.reference_pressure_pa;
-            const double defect = std::abs(state.pressure - p) + std::numeric_limits<double>::epsilon() * p;
-            error += std::abs(response.action.value_or(NAN)) * defect;
-            return std::isfinite(error);
-        });
-        return error;
-    };
-    try {
-        diagnostic.numerical_error[0] = estimate({0, 1}, *diagnostic.terminal_contraction);
-        diagnostic.numerical_error[1] =
-            thermal ? estimate({1, 1}, *diagnostic.terminal_contraction_temperature_derivative) +
-                          std::abs(diagnostic.observed_temperature_derivative_change.value_or(0))
-                    : 0;
-        diagnostic.numerical_error_cause =
-            std::isfinite(diagnostic.numerical_error[0]) && std::isfinite(diagnostic.numerical_error[1])
-                ? ""
-                : "reference pressure sensitivity unavailable";
-    } catch (const std::exception &error) {
-        diagnostic.numerical_error_cause = error.what();
-    }
-}
 std::vector<double> formula_composition(const std::vector<double> &x, const Parameters &p,
                                         const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu,
                                         double molality, const std::optional<std::vector<double>> &molalities,
@@ -430,24 +396,26 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
     if (stored && !species_values) return std::move(*stored);
     if (!stored) scope.probe("reference_cache_miss", 1.0);
     ReferenceTaylorBatch preparation(model.identity());
-    if (stored) {
-        if (species_values) {
-            species_values->assign(stored->size(), {});
-            for (std::size_t i = 0; i < stored->size(); ++i) {
-                const auto &out = (*stored)[i];
-                auto &columns = (*species_values)[i];
-                columns.resize(rows[i].size());
-                for (std::size_t j = 0; j < columns.size(); ++j) {
-                    auto &c = columns[j];
-                    if (out.status != RefStatus::Available) c.message = out.message;
-                    else if (j < out.trace->causes.size() && !out.trace->causes[j].empty()) {
-                        c.message = out.trace->causes[j];
-                        c.action_status = ActionStatus::DensityUnavailable;
-                    } else
-                        c = column_at(model, t, *out.trace, unit(columns.size(), j), {}, false, preparation, values);
-                }
+    const auto fill_species = [&](const std::vector<Diagnostic> &references) {
+        if (!species_values) return;
+        species_values->assign(references.size(), {});
+        for (std::size_t i = 0; i < references.size(); ++i) {
+            const auto &out = references[i];
+            auto &columns = (*species_values)[i];
+            columns.resize(rows[i].size());
+            for (std::size_t j = 0; j < columns.size(); ++j) {
+                auto &c = columns[j];
+                if (out.status != RefStatus::Available) c.message = out.message;
+                else if (j < out.trace->causes.size() && !out.trace->causes[j].empty()) {
+                    c.message = out.trace->causes[j];
+                    c.action_status = ActionStatus::DensityUnavailable;
+                } else
+                    c = column_at(model, t, *out.trace, unit(columns.size(), j), {}, false, preparation, values);
             }
         }
+    };
+    if (stored) {
+        fill_species(*stored);
         return std::move(*stored);
     }
     std::vector<DeclarationCheck> checks;
@@ -457,7 +425,6 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
     for (const auto &row : rows) checks.push_back(check_neutral_reference_declaration(p, declaration, row));
     std::map<double, std::shared_ptr<NeutralReferenceTrace>> states;
     std::vector<Diagnostic> result(rows.size());
-    if (species_values) species_values->assign(rows.size(), {});
     for (std::size_t i = 0; i < rows.size(); ++i) {
         auto &out = result[i];
         const auto &n = rows[i];
@@ -550,60 +517,37 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
         out.solvent_density = trace->solvent->molar_density;
         out.density_convergence = trace->solvent->density_convergence;
         const auto column = [&](Column c) {
-            return column_at(model, t, *trace, n, c, fixed, preparation, values);
+            out.derivatives.push_back(column_at(model, t, *trace, n, c, fixed, preparation, values));
         };
-        const auto center = column({});
-        out.terminal_contraction = center.value;
-        out.diagnostics = center.diagnostics;
-        out.message = center.message;
-        if (!center.value) continue;
+        column({});
+        out.diagnostics = out.derivatives.front().diagnostics;
+        out.message = out.derivatives.front().message;
+        if (!out.derivatives.front().value) continue;
         out.status = RefStatus::Available;
-        const auto lower = [&](Column c) {
-            return out.lower_derivatives.emplace_back(column(c)).value;
-        };
-        if (temperature_order) out.terminal_contraction_temperature_derivative = lower({1});
-        if (temperature_order > 1) out.terminal_contraction_temperature_second_derivative = lower({2});
-        if (fixed || pressure_order) out.terminal_contraction_pressure_derivative = lower({0, 1});
-        if (fixed || pressure_order > 1) out.terminal_contraction_pressure_second_derivative = lower({0, 2});
-        if (fixed || (temperature_order && pressure_order > 1))
-            out.terminal_contraction_temperature_pressure_derivative = lower({1, 1});
-        out.terminal_contraction_parameter_derivative.resize(parameters.empty() ? 0 : active);
-        out.terminal_contraction_temperature_parameter_derivative.resize(thermal_parameters ? active : 0);
+        if (temperature_order) column({1});
+        if (temperature_order > 1) column({2});
+        if (fixed || pressure_order) column({0, 1});
+        if (fixed || pressure_order > 1) column({0, 2});
+        if (fixed || (temperature_order && pressure_order > 1)) column({1, 1});
         for (const auto j : parameters) {
-            out.terminal_contraction_parameter_derivative[j] = lower({0, 0, j});
-            if (thermal_parameters) out.terminal_contraction_temperature_parameter_derivative[j] = lower({1, 0, j});
+            column({0, 0, j});
+            if (thermal_parameters) column({1, 0, j});
         }
         for (std::size_t d = 3; d <= order; ++d)
             for (std::size_t b = 0; b <= std::min(pressure_order, d); ++b)
-                out.derivatives.push_back(column({d - b, b}));
+                column({d - b, b});
         for (const auto j : parameters)
             for (std::size_t d = 2; d <= order; ++d)
                 for (std::size_t b = d == 2 ? 1 : 0; b <= std::min(pressure_order, d - 1); ++b)
-                    out.derivatives.push_back(column({d - b - 1, b, j}));
+                    column({d - b - 1, b, j});
         for (std::size_t j = 0; j < pairs.size(); ++j)
             for (std::size_t k = j; k < pairs.size(); ++k)
                 for (std::size_t d = 0; d + 2 <= std::max<std::size_t>(order, 2); ++d)
                     for (std::size_t b = 0; b <= std::min(pressure_order, d); ++b)
-                        out.derivatives.push_back(column({d - b, b, pairs[j], pairs[k]}));
+                        column({d - b, b, pairs[j], pairs[k]});
     }
     model.store_references(std::move(inputs), result);
-    if (species_values) {
-        for (std::size_t i = 0; i < result.size(); ++i) {
-            const auto &out = result[i];
-            auto &columns = (*species_values)[i];
-            columns.resize(rows[i].size());
-            for (std::size_t j = 0; j < columns.size(); ++j) {
-                auto &c = columns[j];
-                if (out.status != RefStatus::Available)
-                    c.message = out.message;
-                else if (j < out.trace->causes.size() && !out.trace->causes[j].empty()) {
-                    c.message = out.trace->causes[j];
-                    c.action_status = ActionStatus::DensityUnavailable;
-                } else
-                    c = column_at(model, t, *out.trace, unit(columns.size(), j), {}, false, preparation, values);
-            }
-        }
-    }
+    fill_species(result);
     return result;
 }
 SpeciesActivities species_activities(const std::vector<double> &x, const State *state,
@@ -672,7 +616,7 @@ std::vector<HenryConstant> henry_constants(const HelmholtzModel &model, double t
         auto &item = result[i];
         item.status = refs[i].status;
         item.message = refs[i].message;
-        item.raw_log_reference = refs[i].terminal_contraction;
+        item.raw_log_reference = refs[i].partial();
         if (!item.raw_log_reference) continue;
         const double value = GAS_CONSTANT_J_PER_MOL_K * t * std::exp(*item.raw_log_reference);
         if (std::isfinite(value) && value > 0)

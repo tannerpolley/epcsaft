@@ -170,7 +170,6 @@ public:
         for (const auto& rank : records_) retain_rank(target, rank);
     }
     template<class Destination> void drain(Destination& target) { merge(target); records_.clear(); }
-    void forward() const { for (const auto& rank : records_) publish(rank, previous_); }
 private:
     std::vector<NumericalRank> records_;
     AssociationObservations* const previous_;
@@ -227,17 +226,12 @@ public:
     }
     bool on() const noexcept { return trace_ != nullptr; }
     bool diagnostics_on() const noexcept { return trace_ && trace_->diagnostics; }
-    static std::optional<Scope> detailed(const char* name) {
-        if (const auto* trace = current_trace(); trace && trace->diagnostics) return std::optional<Scope>(std::in_place, name);
-        return std::nullopt;
-    }
     bool nested(const char* name) const noexcept {
         if (!trace_) return false;
         for (auto parent = trace_->spans[index_].parent; parent; parent = trace_->spans[*parent].parent)
             if (std::strcmp(trace_->spans[*parent].name, name) == 0) return true;
         return false;
     }
-    template<class Observe> void observe(Observe&& fn) { if (trace_) fn(); }
     void finish(const Convergence& record) {
         if (trace_) trace_->spans[index_].convergence = record;
     }

@@ -201,7 +201,7 @@ std::vector<ReactionSpec> central_reference_reactions(const HelmholtzModel& mode
         const auto label = "reaction " + reaction_name(law, r);
         diagnostics.push_back(std::move(reference));
         const auto& ref = diagnostics.back();
-        if (ref.status != NeutralReferenceStatus::Available || !ref.terminal_contraction)
+        if (ref.status != NeutralReferenceStatus::Available || !ref.partial())
             throw ReferenceUnavailable(label + (ref.message.empty() ? "" : " " + ref.message));
         double log_k;
         try {
@@ -211,7 +211,7 @@ std::vector<ReactionSpec> central_reference_reactions(const HelmholtzModel& mode
         } catch (const std::exception& error) {
             throw ReferenceUnavailable(label + " " + error.what());
         }
-        const double target = -gas_constant * T * (log_k + *ref.terminal_contraction);
+        const double target = -gas_constant * T * (log_k + *ref.partial());
         if (!std::isfinite(target)) throw ReferenceUnavailable(label + " has a nonfinite density-basis target");
         law.equilibrium_constant.reset();
         law.correlation.reset();
@@ -255,7 +255,7 @@ std::vector<SolidLogK> solid_log_k(const HelmholtzModel& model, double T, double
     std::vector<SolidLogK> result;
     for (const auto s : rows) {
         auto& ref = refs[s];
-        if (ref.status != NeutralReferenceStatus::Available || !ref.terminal_contraction)
+        if (ref.status != NeutralReferenceStatus::Available || !ref.partial())
             throw ReferenceUnavailable("solid " + solids[s].name + " " + ref.message);
         SolidLogK value;
         value.ln_k = center.log_k(laws[s]);

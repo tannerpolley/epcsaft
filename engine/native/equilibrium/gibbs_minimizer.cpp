@@ -1113,7 +1113,7 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
         const double volume = c.model->parameters().ideal_gas ? at.volume[phase] / sum(at.composition[phase])
             : coefficient / std::exp(topology.log_packing[phase]);
         if (problem.internal_energy_j) {
-            const auto cv = c.model->state(at.temperature, 1.0 / volume, composition).total_isochoric_heat_capacity;
+            const auto cv = c.model->state(at.temperature, 1.0 / volume, composition).caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity);
             if (!cv || !(*cv > 0.0)) throw std::domain_error("UV phase has no positive isochoric heat capacity");
         }
         result.molar_densities.push_back(1.0 / volume);
@@ -1907,10 +1907,8 @@ EquilibriumResult solve_equilibrium_retaining_compiled(const HelmholtzModel& mod
         !request.prescribed_liquid_composition && start && start->belongs_to(model) && start->success && start->requested_tolerance_met.value_or(false)
             ? start->optimizer_state : nullptr, !start, true, reporting);
     if (scope.diagnostics_on() && !scope.nested("solve_equilibrium") && result.has_state() && !result.numerical_estimates)
-        scope.observe([&] {
-            result.numerical_estimates = compiled ? equilibrium_numerical_estimates(*compiled, result)
-                : equilibrium_numerical_estimates(model, result);
-        });
+        result.numerical_estimates = compiled ? equilibrium_numerical_estimates(*compiled, result)
+            : equilibrium_numerical_estimates(model, result);
     scope.finish(result.convergence);
     return result;
 }

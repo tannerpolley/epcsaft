@@ -350,10 +350,10 @@ void admit_solids(CompiledSystem& compiled, const std::vector<bool>& covered) {
     for (std::size_t s = 0; s < p.solids.size(); ++s) {
         const auto& law = laws[s];
         CompiledSolid item{compiled.solids[s].column, matvec(compiled.B, p.solids[s].stoichiometry),
-                           law.ln_k + law.scale + *law.reference.terminal_contraction, std::nullopt, false, std::nullopt};
+                           law.ln_k + law.scale + *law.reference.partial(), std::nullopt, false, std::nullopt};
         // A scalar K carries no temperature law: its T actions are refused.
-        if (law.slope && law.reference.terminal_contraction_temperature_derivative)
-            item.log_k_slope = *law.slope + *law.reference.terminal_contraction_temperature_derivative;
+        if (law.slope && law.reference.partial(1))
+            item.log_k_slope = *law.slope + *law.reference.partial(1);
         item.reference = law.reference;
         compiled.solids[s] = std::move(item);
     }

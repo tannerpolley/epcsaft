@@ -1410,11 +1410,11 @@ void check_association_publication() {
     HelmholtzModel model(association_parameters(0.25 / scale.packing_fraction_coefficient(temperature, x)),
         {}, properties_support::p3_binary_record());
     const auto state = model.state(temperature, density, x);
-    CHECK(state.rank_records.empty() && state.total_enthalpy);
+    CHECK(state.rank_records.empty() && state.caloric(epcsaft::PropertyObservable::TotalEnthalpy));
     auto problem = equilibrium_support::flash(2);
     problem.temperature = eq::FreeValue::variable(temperature);
     problem.pressure = eq::FreeValue::fixed(state.pressure);
-    problem.enthalpy_j = state.total_enthalpy;
+    problem.enthalpy_j = state.caloric(epcsaft::PropertyObservable::TotalEnthalpy);
     const auto compiled = eq::compile_problem(model, problem);
     auto point = compiled.generic_point();
     point[0] = point[1] = std::log(0.5); point[2] = 1;

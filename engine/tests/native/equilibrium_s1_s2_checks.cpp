@@ -257,15 +257,15 @@ void check_neutral_reference_permutations() {
         const auto reference = reaction_reference(HelmholtzModel(equilibrium_support::permute_parameters(p, paired)),
             298.15, 1e5, {0, equilibrium_support::permute_vector(ratios, paired), 1},
             equilibrium_support::permute_vector(nu, paired), source);
-        CHECK(reference.status == NeutralReferenceStatus::Available && reference.terminal_contraction);
+        CHECK(reference.status == NeutralReferenceStatus::Available && reference.partial());
         do {
             const auto solvent = std::find(order.begin(), order.end(), 0) - order.begin();
             const auto row = reaction_reference(HelmholtzModel(equilibrium_support::permute_parameters(p, order)),
                 298.15, 1e5, {std::size_t(solvent), equilibrium_support::permute_vector(ratios, order), 1},
                 equilibrium_support::permute_vector(nu, order), source);
-            CHECK(row.status == reference.status && row.terminal_contraction);
-            CHECK(std::abs(*row.terminal_contraction - *reference.terminal_contraction)
-                <= 1e-12 * std::max(1.0, std::abs(*reference.terminal_contraction)));
+            CHECK(row.status == reference.status && row.partial());
+            CHECK(std::abs(*row.partial() - *reference.partial())
+                <= 1e-12 * std::max(1.0, std::abs(*reference.partial())));
         } while (std::next_permutation(order.begin(), order.end()));
     }
 }
@@ -287,8 +287,8 @@ void check_mixed_reference_work() {
     const auto pure_action = model.reference_taylor(260, 1 / pure.molar_density, {0, 1}, {0, 1}, pressure, 1, false);
     CHECK(pure_action.status == PropertyActionStatus::Available && pure_action.diagnostics.pressure_solves > 0);
     recording_support::compare("mixed-reference/pressure-solves", "pressure_solves", "1",
-        mixed.lower_derivatives.at(0).diagnostics.pressure_solves,
-        dilute.lower_derivatives.at(0).diagnostics.pressure_solves + pure_action.diagnostics.pressure_solves,
+        mixed.derivatives.at(0).diagnostics.pressure_solves,
+        dilute.derivatives.at(0).diagnostics.pressure_solves + pure_action.diagnostics.pressure_solves,
         recording_support::Rule::Absolute, 0.0, 0.0, "sum of independent reference work");
 }
 

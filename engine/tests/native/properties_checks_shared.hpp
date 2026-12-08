@@ -38,9 +38,9 @@ inline bool close(double left, double right, double tolerance) {
 
 inline bool finite_state_without_cp(const epcsaft::State& state) {
     return std::isfinite(state.residual_helmholtz) && std::isfinite(state.pressure)
-        && std::isfinite(state.residual_entropy) && std::isfinite(state.residual_internal_energy)
-        && std::isfinite(state.residual_enthalpy)
-        && std::isfinite(state.residual_isochoric_heat_capacity)
+        && std::isfinite(state.caloric(epcsaft::PropertyObservable::ResidualEntropy).value()) && std::isfinite(state.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value())
+        && std::isfinite(state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value())
+        && std::isfinite(state.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value())
         && std::isfinite(state.molar_density)
         && std::isfinite(state.pressure_density_derivative);
 }
@@ -132,21 +132,21 @@ inline double p4_state_value(const epcsaft::State& state, epcsaft::PropertyObser
     const bool ideal = static_cast<std::size_t>(observable) < 5;
     const bool total = static_cast<std::size_t>(observable) >= 10;
     const auto residual = std::array<double, 5>{
-        state.residual_enthalpy, state.residual_internal_energy, state.residual_entropy,
-        state.residual_isobaric_heat_capacity.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.residual_isochoric_heat_capacity};
+        state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), state.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value(), state.caloric(epcsaft::PropertyObservable::ResidualEntropy).value(),
+        state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value()};
     const auto ideal_values = std::array<double, 5>{
-        state.ideal_enthalpy.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.ideal_internal_energy.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.ideal_entropy.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.ideal_isobaric_heat_capacity.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.ideal_isochoric_heat_capacity.value_or(std::numeric_limits<double>::quiet_NaN())};
+        state.caloric(epcsaft::PropertyObservable::IdealEnthalpy).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::IdealInternalEnergy).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::IdealEntropy).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::IdealIsobaricHeatCapacity).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::IdealIsochoricHeatCapacity).value_or(std::numeric_limits<double>::quiet_NaN())};
     const auto total_values = std::array<double, 5>{
-        state.total_enthalpy.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.total_internal_energy.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.total_entropy.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.total_isobaric_heat_capacity.value_or(std::numeric_limits<double>::quiet_NaN()),
-        state.total_isochoric_heat_capacity.value_or(std::numeric_limits<double>::quiet_NaN())};
+        state.caloric(epcsaft::PropertyObservable::TotalEnthalpy).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::TotalInternalEnergy).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::TotalEntropy).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity).value_or(std::numeric_limits<double>::quiet_NaN()),
+        state.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity).value_or(std::numeric_limits<double>::quiet_NaN())};
     return (ideal ? ideal_values : total ? total_values : residual)[index];
 }
 

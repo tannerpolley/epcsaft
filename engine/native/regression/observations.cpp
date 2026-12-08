@@ -1092,10 +1092,10 @@ static void publish_pressure(const HelmholtzModel& model, const Observation& row
             }
             const auto ideal = evaluate_ideal_properties(record, row.temperature, state.molar_density, support);
             thermal = ideal.status;
-            if (ideal.value) value = ideal.value->enthalpy + state.residual_enthalpy;
+            if (ideal.value) value = ideal.value->enthalpy + state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
         }
     } else if (row.kind == O::Density) value = state.molar_density;
-    else value = state.total_isobaric_heat_capacity;
+    else value = state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity);
     if (!value.has_value())
         return refuse(result, Status::ThermochemistryUnavailable, thermal == ThermochemistryStatus::MissingRecord ? "missing_record"
             : thermal == ThermochemistryStatus::OutsideInterval ? "outside_interval" : "nonfinite");

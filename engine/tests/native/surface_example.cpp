@@ -101,17 +101,17 @@ int main() {
     const State at_pressure = model.state_at_pressure(T, 1.0e5, feed, DensityBranch::Liquid);
     const State at_density = model.state(T, at_pressure.molar_density, feed);
     std::printf("  rho = %.6f mol/m^3, P = %.3f Pa, h_res = %.4f J/mol, cp_total = %.4f J/(mol K)\n", at_pressure.molar_density,
-                at_pressure.pressure, at_pressure.residual_enthalpy, at_pressure.total_isobaric_heat_capacity.value_or(std::nan("")));
+                at_pressure.pressure, at_pressure.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), at_pressure.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity).value_or(std::nan("")));
     const core::Convergence& root = *at_pressure.density_convergence;  // the density owner's own verdict
     std::printf("  density root: %s, residual %.1e against %s = %.1e; P(state) - P = %.1e Pa\n", core::stop_name(root.stop), root.residual,
                 root.criterion->name, root.criterion->value, at_pressure.pressure - 1.0e5);
-    rows("state/calorics", "J/mol or J/(mol K)", {*at_pressure.ideal_enthalpy, *at_pressure.ideal_internal_energy, *at_pressure.ideal_entropy,
-        *at_pressure.ideal_isobaric_heat_capacity, *at_pressure.ideal_isochoric_heat_capacity, *at_pressure.total_enthalpy, *at_pressure.total_internal_energy,
-        *at_pressure.total_entropy, *at_pressure.total_isobaric_heat_capacity, *at_pressure.total_isochoric_heat_capacity});  // ideal, then total: h, u, s, cp, cv
+    rows("state/calorics", "J/mol or J/(mol K)", {*at_pressure.caloric(epcsaft::PropertyObservable::IdealEnthalpy), *at_pressure.caloric(epcsaft::PropertyObservable::IdealInternalEnergy), *at_pressure.caloric(epcsaft::PropertyObservable::IdealEntropy),
+        *at_pressure.caloric(epcsaft::PropertyObservable::IdealIsobaricHeatCapacity), *at_pressure.caloric(epcsaft::PropertyObservable::IdealIsochoricHeatCapacity), *at_pressure.caloric(epcsaft::PropertyObservable::TotalEnthalpy), *at_pressure.caloric(epcsaft::PropertyObservable::TotalInternalEnergy),
+        *at_pressure.caloric(epcsaft::PropertyObservable::TotalEntropy), *at_pressure.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity), *at_pressure.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity)});  // ideal, then total: h, u, s, cp, cv
     rows("state/root", "mixed", {at_pressure.molar_density, at_pressure.pressure, at_pressure.pressure_density_derivative, root.residual,
                                  static_cast<double>(at_pressure.stable_root_count.value_or(0))});
     expect(at_pressure.density_branch == DensityBranch::Liquid && root.residual <= root.criterion->value, "the liquid density root meets its owner's criterion");
-    expect(same(at_density.pressure, at_pressure.pressure) && same(at_density.residual_enthalpy, at_pressure.residual_enthalpy), "both charts give the same state");
+    expect(same(at_density.pressure, at_pressure.pressure) && same(at_density.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), at_pressure.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()), "both charts give the same state");
 
     std::printf("3. selected observables with exact actions, first and mixed second order\n");
     const std::vector<PropertyObservable> selected = {PropertyObservable::ResidualEnthalpy, PropertyObservable::TotalIsobaricHeatCapacity};
@@ -125,11 +125,11 @@ int main() {
                 mixed.results[0].action.value_or(std::nan("")));
     std::printf("  d h_res/dT at rho = %.6f J/(mol K); d2 h_res/(dT d rho) * 1 mol/m^3 = %.6e J/(mol K)\n", fixed_density.results[0].action.value_or(std::nan("")),
                 mixed_density.results[0].action.value_or(std::nan("")));
-    expect(first.results[0].status == PropertyActionStatus::Available && same(*first.results[0].value, at_pressure.residual_enthalpy)
-           && same(*first.results[1].value, *at_pressure.total_isobaric_heat_capacity)
-           && same(*mixed_density.results[0].value, at_pressure.residual_enthalpy), "selected central values equal the full state in both charts");
+    expect(first.results[0].status == PropertyActionStatus::Available && same(*first.results[0].value, at_pressure.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value())
+           && same(*first.results[1].value, *at_pressure.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity))
+           && same(*mixed_density.results[0].value, at_pressure.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()), "selected central values equal the full state in both charts");
     // The T-direction Taylor chain cancels O(1e4) J/(mol K) terms to ~40; its rounding differs from the direct Hessian cp by up to ~2e-12.
-    expect(same(*first.results[0].action, *at_pressure.residual_isobaric_heat_capacity, 1.0e-11), "d h_res/dT at constant P is the residual cp");
+    expect(same(*first.results[0].action, *at_pressure.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity), 1.0e-11), "d h_res/dT at constant P is the residual cp");
 
     std::printf("4. declared equilibria: bubble point (pinned incipient vapor, free P), then a two-phase flash\n");
     EquilibriumProblem bubble;

@@ -130,6 +130,12 @@ enum class PropertyObservable {
 // The first CALORIC_PROPERTY_COUNT members are three families (ideal 0, residual 1, total 2) of
 // five kinds (enthalpy 0, internal energy 1, entropy 2, Cp 3, Cv 4), in that order.
 inline constexpr std::size_t CALORIC_PROPERTY_COUNT = 15;
+inline constexpr std::array caloric_families{"ideal_", "residual_", "total_"};
+inline constexpr std::array caloric_kinds{"enthalpy", "internal_energy", "entropy",
+                                         "isobaric_heat_capacity", "isochoric_heat_capacity"};
+inline std::string caloric_name(std::size_t family, std::size_t kind) {
+    return std::string(caloric_families[family]) + caloric_kinds[kind];
+}
 inline std::size_t property_family(PropertyObservable o) noexcept { return static_cast<std::size_t>(o) / 5; }
 inline std::size_t property_kind(PropertyObservable o) noexcept { return static_cast<std::size_t>(o) % 5; }
 inline PropertyObservable property_observable(std::size_t family, std::size_t kind) noexcept {
@@ -292,21 +298,12 @@ struct State final {
     std::vector<std::optional<double>> residual_chemical_potential_over_rt;
     std::optional<std::vector<std::optional<double>>> log_fugacity_coefficient;
     std::vector<PropertyActionStatus> component_property_status;
-    double residual_entropy = 0.0;
-    double residual_internal_energy = 0.0;
-    double residual_enthalpy = 0.0;
-    double residual_isochoric_heat_capacity = 0.0;
-    std::optional<double> residual_isobaric_heat_capacity;
-    std::optional<double> ideal_enthalpy;
-    std::optional<double> ideal_internal_energy;
-    std::optional<double> ideal_entropy;
-    std::optional<double> ideal_isobaric_heat_capacity;
-    std::optional<double> ideal_isochoric_heat_capacity;
-    std::optional<double> total_enthalpy;
-    std::optional<double> total_internal_energy;
-    std::optional<double> total_entropy;
-    std::optional<double> total_isobaric_heat_capacity;
-    std::optional<double> total_isochoric_heat_capacity;
+    std::array<std::optional<double>, CALORIC_PROPERTY_COUNT> calorics{
+        std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+        0.0, 0.0, 0.0, std::nullopt, 0.0};
+    std::optional<double> caloric(PropertyObservable observable) const {
+        return calorics.at(static_cast<std::size_t>(observable));
+    }
     ThermochemistryStatus thermochemistry_status = ThermochemistryStatus::MissingRecord;
     double molar_density = 0.0;
     double pressure_density_derivative = 0.0;
@@ -461,30 +458,12 @@ struct ReferenceColumn final {
 struct NeutralReferenceTrace;
 struct NeutralReferenceReactionDiagnostic final {
     std::shared_ptr<const NeutralReferenceTrace> trace;
-    std::array<double, 2> numerical_error{NAN, NAN};
-    std::string numerical_error_cause;
     policy::SolverOptions solver_options;
     std::size_t reaction_index = 0;
-    std::optional<double> terminal_contraction;
     PropertyActionDiagnostics diagnostics;
     std::optional<core::Convergence> density_convergence;
-    // Pressure derivatives of the reference contraction, admitted like dC/dT at scales P and P^2;
-    // explicit fixed-pressure sources carry exact zero system-pressure derivatives.
-    std::optional<double> terminal_contraction_pressure_derivative;
-    std::optional<double> terminal_contraction_pressure_second_derivative;
-    // Exact solvent-limit partials, supplied only when requested and numerically regular.
-    std::optional<double> terminal_contraction_temperature_derivative;
-    std::optional<double> observed_temperature_derivative_change;
-    // d2C/dT2 at the reference pressure, set only for temperature order two.
-    std::optional<double> terminal_contraction_temperature_second_derivative;
-    std::optional<double> observed_temperature_second_derivative_change;
-    // d2C/dTdP, only with temperature and pressure jets.
-    std::optional<double> terminal_contraction_temperature_pressure_derivative;
-    // dC/dtheta_a at the reference pressure, nullopt for an unavailable requested column.
-    std::vector<std::optional<double>> terminal_contraction_parameter_derivative;
-    std::vector<std::optional<double>> terminal_contraction_temperature_parameter_derivative;  // d2C/dTdtheta
     double reference_pressure_pa = 0.0;
-    double solvent_density = 0.0;  // liquid density of the trace's pure-solvent point
+    double solvent_density = 0.0;
     NeutralReferenceStatus status = NeutralReferenceStatus::Nonfinite;
     std::string message;
     struct Derivative final {
@@ -496,34 +475,20 @@ struct NeutralReferenceReactionDiagnostic final {
         std::optional<PropertyActionStatus> action_status;
     };
     std::vector<Derivative> derivatives;  // raw SI partials; system-P zeros for fixed sources
-    std::vector<Derivative> lower_derivatives;
-    // d^(a+b+[p]+[q]) C / dT^a dP^b [dtheta_p] [dtheta_q]: the one owner of whether a column was requested and admitted.
     ReferenceColumn column(std::size_t a, std::size_t b, std::optional<std::size_t> p,
-        std::optional<std::size_t> q = std::nullopt) const {
-        const auto same = [&](const Derivative& d) {
-            return d.temperature_order == a && d.pressure_order == b && d.parameter == p && d.second_parameter == q; };
-        const auto stored = [&]() -> std::optional<double> {
-            const auto parameter = [&p](const std::vector<std::optional<double>>& v) {
-                return *p < v.size() ? v[*p] : std::nullopt; };
-            if (p && !q && a + b == 0) return parameter(terminal_contraction_parameter_derivative);
-            if (p && !q && a == 1 && b == 0) return parameter(terminal_contraction_temperature_parameter_derivative);
-            if (!p && a + b == 0) return terminal_contraction;
-            if (!p && a == 1 && b == 0) return terminal_contraction_temperature_derivative;
-            if (!p && a == 2 && b == 0) return terminal_contraction_temperature_second_derivative;
-            if (!p && a == 0 && b == 1) return terminal_contraction_pressure_derivative;
-            if (!p && a == 0 && b == 2) return terminal_contraction_pressure_second_derivative;
-            if (!p && a == 1 && b == 1) return terminal_contraction_temperature_pressure_derivative;
-            for (const auto& d : derivatives)
-                if (same(d)) return d.value;
-            return std::nullopt;
-        };
-        if (const auto value = stored()) return {ReferenceColumnState::Available, *value};
-        for (const auto* columns : {&lower_derivatives, &derivatives})
-            for (const auto& d : *columns)
-                if (same(d) && !d.value) return {ReferenceColumnState::Refused, 0.0, &d.message};
-        // A refused reference never reached the columns it did not record.
+                           std::optional<std::size_t> q = std::nullopt) const {
+        for (const auto& d : derivatives)
+            if (d.temperature_order == a && d.pressure_order == b && d.parameter == p && d.second_parameter == q)
+                return d.value ? ReferenceColumn{ReferenceColumnState::Available, *d.value}
+                               : ReferenceColumn{ReferenceColumnState::Refused, 0.0, &d.message};
         const bool reached = status == NeutralReferenceStatus::Available;
         return {reached ? ReferenceColumnState::NotRequested : ReferenceColumnState::Refused, 0.0, &message};
+    }
+    std::optional<double> partial(std::size_t a = 0, std::size_t b = 0,
+                                  std::optional<std::size_t> p = std::nullopt) const {
+        const auto result = column(a, b, p);
+        if (result.state == ReferenceColumnState::Available) return result.value;
+        return std::nullopt;
     }
 };
 
@@ -691,7 +656,6 @@ private:
     PropertyActionBatch directional_actions(double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
     bool ensure_tape(const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
         const IdealIntervals&, double, bool) const;
-    HelmholtzDerivatives pure_state_derivatives(double temperature, double volume) const;
     HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool,
         detail::StateContributions* = nullptr) const;
     struct EnergyActionCenter;
@@ -753,7 +717,6 @@ EPC_API NeutralReferenceReactionDiagnostic reaction_reference(
     const ReactionReference& reference
 );
 
-void reference_errors(const HelmholtzModel&, double, const std::vector<double>&, NeutralReferenceReactionDiagnostic&, bool temperature_error = true);
 // Raw source-pressure partial; infinite_dilution selects the ion-free first-insertion limit.
 EPC_API ResidualEnergyAction reference_partial_from_state(const HelmholtzModel&, double temperature,
     const std::vector<double>& composition, const std::vector<double>& stoichiometry,

@@ -48,8 +48,8 @@ std::vector<std::tuple<std::string, double, double>> quantities(const epcsaft::S
     const double rt = R * s.temperature;
     std::vector<std::tuple<std::string, double, double>> out = {
         {"a_res", state.residual_helmholtz, 1.0}, {"Z", state.compressibility_factor, 1.0},
-        {"u_res", state.residual_internal_energy, rt}, {"h_res", state.residual_enthalpy, rt},
-        {"cv_res", state.residual_isochoric_heat_capacity, R}, {"cp_res", state.residual_isobaric_heat_capacity.value(), R}};
+        {"u_res", state.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value(), rt}, {"h_res", state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), rt},
+        {"cv_res", state.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value(), R}, {"cp_res", state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity).value(), R}};
     for (std::size_t i = 0; i < (solvent_only ? 2 : 3); ++i)
         out.emplace_back("mu_res/RT[" + std::to_string(i) + "]", state.residual_chemical_potential_over_rt[i].value(), 1.0);
     for (std::size_t site = 0; !solvent_only && site < 5; ++site)
@@ -141,10 +141,10 @@ void f3_state(const epcsaft::HelmholtzModel& model, const StatePoint& s) {
     const std::string id = std::string("F3/") + s.name;
     ladder(id + "/Z-1", base.compressibility_factor - 1.0, 1.0, relative,
         [&](double h) { return value(s.temperature, volume / (1.0 + h), s.x); }, never, context);
-    ladder(id + "/da_dT", -base.residual_internal_energy / (rt * s.temperature), 0.01, kelvin,
+    ladder(id + "/da_dT", -base.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value() / (rt * s.temperature), 0.01, kelvin,
         [&](double h) { return value(s.temperature + h, volume, s.x); }, never, context);
-    ladder(id + "/cv_res", base.residual_isochoric_heat_capacity, rt / 100.0, kelvin,
-        [&](double h) { return model.state(s.temperature + h, s.density, s.x).residual_internal_energy; }, never, context);
+    ladder(id + "/cv_res", base.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value(), rt / 100.0, kelvin,
+        [&](double h) { return model.state(s.temperature + h, s.density, s.x).caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value(); }, never, context);
     const auto hessian = model.evaluate(s.temperature, volume, s.x, epcsaft::DerivativeOrder::Hessian);
     const std::size_t width = hessian.gradient.size();
     for (std::size_t i = 0; i < 3; ++i) {
@@ -249,13 +249,13 @@ void pathway_weight() {
                     field("exact_mu", base.residual_chemical_potential_over_rt[i].value()),
                     field("omitted_dw_dn_mu", omitted), field("omitted_dw_dn_error", omitted_error)}));
         }
-        const double omitted = -held.residual_internal_energy / (R * L.temperature * L.temperature);
+        const double omitted = -held.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value() / (R * L.temperature * L.temperature);
         const double error = ladder("F3/L/caught/da_dT", omitted, 0.01, {0.1, 0.01, 0.001},
             [&](double h) { return value(L.temperature + h, L.x); }, never, "", 0.0);
         recording_support::compare_custom("F3/L/caught/da_dT", "scaled difference error", "1", error, 0.0,
             "error > 1e3 x 1e-7", error > 1e3 * DIFFERENCE, "three-step differences",
-            fields({inputs(L, "blend"), field("omitted_dw_dT_u_res", held.residual_internal_energy),
-                field("exact_u_res", base.residual_internal_energy)}));
+            fields({inputs(L, "blend"), field("omitted_dw_dT_u_res", held.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value()),
+                field("exact_u_res", base.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value())}));
 
         // F3c: the logistic and the fixed weight differ only by the weight chains, both Engine outputs.
         const auto gradient = fixed.evaluate(L.temperature, volume, L.x, epcsaft::DerivativeOrder::Gradient).gradient;
@@ -265,7 +265,7 @@ void pathway_weight() {
             identity("F3c/L/mu" + std::to_string(i), "mu_b - mu_a", base.residual_chemical_potential_over_rt[i].value()
                 - held.residual_chemical_potential_over_rt[i].value(), db0 * LOGISTIC.loading * dalpha[i], 1.0, IDENTITY,
                 inputs(L, "blend"));
-        identity("F3c/L/u_res", "u_b - u_a", base.residual_internal_energy - held.residual_internal_energy,
+        identity("F3c/L/u_res", "u_b - u_a", base.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value() - held.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value(),
             -R * L.temperature * L.temperature * db0 * LOGISTIC.temperature / 40.0, R * L.temperature, IDENTITY,
             inputs(L, "blend"));
 
@@ -278,7 +278,7 @@ void pathway_weight() {
         const double theta = std::abs(LOGISTIC.temperature);
         ladder("F3/L/dcp_db_T", exact, R / theta, {1e-3 * theta, 1e-4 * theta, 1e-5 * theta}, [&](double h) {
             const epcsaft::HelmholtzModel moved(shifted(blend.parameters(), coordinates(Form::Blend)[bt], h));
-            return moved.state_at_pressure(L.temperature, base.pressure, L.x, L.branch, L.density, true).residual_isobaric_heat_capacity.value();
+            return moved.state_at_pressure(L.temperature, base.pressure, L.x, L.branch, L.density, true).caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity).value();
         }, never, inputs(L, "blend"));
     }
 

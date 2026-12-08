@@ -6,7 +6,7 @@
 namespace equilibrium_checks {
 const epcsaft::NeutralReferenceReactionDiagnostic::Derivative& temperature_parameter_column(
     const epcsaft::NeutralReferenceReactionDiagnostic& diagnostic, std::size_t coordinate) {
-    for (const auto& column : diagnostic.lower_derivatives)
+    for (const auto& column : diagnostic.derivatives)
         if (column.temperature_order == 1 && column.pressure_order == 0 && column.parameter == coordinate) return column;
     throw std::logic_error("missing C_Ttheta column");
 }
@@ -68,8 +68,8 @@ void check_s2() {
         reference_model, 300.0, 1.0e5, ratios({0.0, 2.0, 1.0}), nu, reference);
     CHECK(first.status == epcsaft::NeutralReferenceStatus::Available
           && second.status == epcsaft::NeutralReferenceStatus::Available);
-    CHECK(first.terminal_contraction.has_value() && second.terminal_contraction.has_value());
-    const double path_gap = std::abs(*first.terminal_contraction - *second.terminal_contraction);
+    CHECK(first.partial().has_value() && second.partial().has_value());
+    const double path_gap = std::abs(*first.partial() - *second.partial());
     recording_support::compare_custom("neutral-reference/path-gap", "terminal_contraction_gap", "1", path_gap, 5.0e-5,
         "isfinite(model) && model <= reference", path_gap <= 5.0e-5, "independent-neutral-paths",
         recording_support::fields({recording_support::field("T", 300.0),
@@ -87,7 +87,7 @@ void check_s2() {
         identity += nu[i] * ((*terminal.log_fugacity_coefficient)[i].value()
             + std::log(1.0e5 / (epcsaft::GAS_CONSTANT_J_PER_MOL_K * 300.0)));
     recording_support::compare("neutral-reference/lambda-identity", "terminal_contraction", "1",
-        *first.terminal_contraction, identity, recording_support::Rule::ReferenceOrOne, 0.0, 1.0e-9,
+        *first.partial(), identity, recording_support::Rule::ReferenceOrOne, 0.0, 1.0e-9,
         "fugacity-pressure-identity",
         recording_support::field("rho", terminal.molar_density));
     const auto fixed_pressure = epcsaft::reaction_reference(
@@ -111,9 +111,9 @@ void check_s2() {
     CHECK(read_rows.size() == 2 && read_rows[0].reference_pressure_pa == 1e5);
     CHECK(read_rows[0].log_quotient && read_rows[1].log_quotient);
     CHECK(std::abs(*read_rows[1].log_quotient - density_q) <= 1e-10);
-    CHECK(std::abs(*read_rows[0].log_quotient - density_q + *fixed_pressure.terminal_contraction) <= 1e-10);
+    CHECK(std::abs(*read_rows[0].log_quotient - density_q + *fixed_pressure.partial()) <= 1e-10);
     std::printf("activity-source,lnQ=%.17g,densityQ=%.17g,C=%.17g,error=%.17g\n", *read_rows[0].log_quotient,
-        density_q, *fixed_pressure.terminal_contraction, *read_rows[0].log_quotient - density_q + *fixed_pressure.terminal_contraction);
+        density_q, *fixed_pressure.partial(), *read_rows[0].log_quotient - density_q + *fixed_pressure.partial());
     auto two_phases = std::make_shared<epcsaft::equilibrium::EquilibriumProblem>(read_problem);
     two_phases->phases.push_back(read_problem.phases[0]); snapshot.declaration = two_phases; snapshot.phase_count = 2;
     snapshot.amounts.push_back(1); snapshot.molar_densities.push_back(finite.molar_density);
@@ -126,43 +126,43 @@ void check_s2() {
     CHECK(fixed_pressure.status == epcsaft::NeutralReferenceStatus::Available
           && system_pressure.status == epcsaft::NeutralReferenceStatus::Available
           && fixed_pressure.reference_pressure_pa == 1.0e5
-          && fixed_pressure.terminal_contraction.has_value()
-          && system_pressure.terminal_contraction.has_value());
-    CHECK(std::abs(*fixed_pressure.terminal_contraction - *first.terminal_contraction) <= 1.0e-12);
+          && fixed_pressure.partial().has_value()
+          && system_pressure.partial().has_value());
+    CHECK(std::abs(*fixed_pressure.partial() - *first.partial()) <= 1.0e-12);
     const double pressure_gap = std::abs(
-        *system_pressure.terminal_contraction - *fixed_pressure.terminal_contraction);
+        *system_pressure.partial() - *fixed_pressure.partial());
     recording_support::compare_custom("neutral-reference/pressure-path", "pressure_contraction_gap", "1", pressure_gap,
         1.0e-6, "isfinite(model) && model > reference", pressure_gap > 1.0e-6, "source-pressure-selection",
         recording_support::fields({recording_support::field("system_pressure", 2.0e5),
             recording_support::field("reference_pressure", 1.0e5)}));
-    CHECK(system_pressure.terminal_contraction_pressure_derivative.has_value()
-          && system_pressure.terminal_contraction_pressure_second_derivative.has_value()
-          && fixed_pressure.terminal_contraction_pressure_derivative.has_value()
-          && fixed_pressure.terminal_contraction_pressure_second_derivative.has_value()
-          && *fixed_pressure.terminal_contraction_pressure_derivative == 0.0
-          && *fixed_pressure.terminal_contraction_pressure_second_derivative == 0.0);
+    CHECK(system_pressure.partial(0, 1).has_value()
+          && system_pressure.partial(0, 2).has_value()
+          && fixed_pressure.partial(0, 1).has_value()
+          && fixed_pressure.partial(0, 2).has_value()
+          && *fixed_pressure.partial(0, 1) == 0.0
+          && *fixed_pressure.partial(0, 2) == 0.0);
     const double pressure_step = 100.0;
     const auto lower_pressure = epcsaft::reaction_reference(
         reference_model, 300.0, 2.0e5 - pressure_step, ratios({0.0, 1.0, 1.0}), nu, reference);
     const auto upper_pressure = epcsaft::reaction_reference(
         reference_model, 300.0, 2.0e5 + pressure_step, ratios({0.0, 1.0, 1.0}), nu, reference);
-    CHECK(lower_pressure.terminal_contraction.has_value()
-          && upper_pressure.terminal_contraction.has_value());
+    CHECK(lower_pressure.partial().has_value()
+          && upper_pressure.partial().has_value());
     const double centered_pressure_derivative =
-        (*upper_pressure.terminal_contraction - *lower_pressure.terminal_contraction)
+        (*upper_pressure.partial() - *lower_pressure.partial())
         / (2.0 * pressure_step);
     const double centered_pressure_second_derivative =
-        (*upper_pressure.terminal_contraction
-            - 2.0 * *system_pressure.terminal_contraction
-            + *lower_pressure.terminal_contraction)
+        (*upper_pressure.partial()
+            - 2.0 * *system_pressure.partial()
+            + *lower_pressure.partial())
         / (pressure_step * pressure_step);
     const auto jet_close = [](double left, double right) {
         return std::abs(left - right) <= 1.0e-3
             * std::max({std::abs(left), std::abs(right), 1.0e-12});
     };
-    CHECK(jet_close(*system_pressure.terminal_contraction_pressure_derivative,
+    CHECK(jet_close(*system_pressure.partial(0, 1),
                     centered_pressure_derivative)
-          && jet_close(*system_pressure.terminal_contraction_pressure_second_derivative,
+          && jet_close(*system_pressure.partial(0, 2),
                        centered_pressure_second_derivative));
 
     // Identical EOS species provide a finite nonideal counterproof: the density
@@ -179,8 +179,8 @@ void check_s2() {
     const auto identical_reference = epcsaft::reaction_reference(
         identical_model, 300.0, 1.0e7, identical_declaration, identical_nu, reference);
     CHECK(identical_reference.status == epcsaft::NeutralReferenceStatus::Available
-          && identical_reference.terminal_contraction_pressure_derivative.has_value()
-          && identical_reference.terminal_contraction_pressure_second_derivative.has_value());
+          && identical_reference.partial(0, 1).has_value()
+          && identical_reference.partial(0, 2).has_value());
     const double identical_molality = 1.0e-14;
     const double identical_solvent_moles = 1.0 / identical_parameters.molar_mass_kg_per_mol[0];
     const double identical_total = identical_solvent_moles + identical_molality;
@@ -194,8 +194,8 @@ void check_s2() {
         identical_terminal.molar_density * identical_terminal.molar_density
         * epcsaft::GAS_CONSTANT_J_PER_MOL_K * 300.0
         * identical_terminal.pressure_density_derivative);
-    CHECK(jet_close(*identical_reference.terminal_contraction_pressure_derivative, identical_cp)
-          && jet_close(*identical_reference.terminal_contraction_pressure_second_derivative,
+    CHECK(jet_close(*identical_reference.partial(0, 1), identical_cp)
+          && jet_close(*identical_reference.partial(0, 2),
                        identical_cpp));
 
     // #84 temperature slope, common native/Python case: aqueous NaCl with the formula
@@ -224,12 +224,12 @@ void check_s2() {
             {33.59}, 298.15, -241826.0, 188.83}, 1.0e5}}}, {}, {}};
         epcsaft::HelmholtzModel ionic_thermal(properties_support::aqueous_electrolyte(), {}, water_record);
         for (std::size_t row = 0; row < rows.size(); ++row) {
-            CHECK(center[row].terminal_contraction_temperature_derivative.has_value()
-                  && lower[row].terminal_contraction.has_value()
-                  && upper[row].terminal_contraction.has_value());
-            const double slope = *center[row].terminal_contraction_temperature_derivative;
-            const double centered = (*upper[row].terminal_contraction
-                - *lower[row].terminal_contraction) / (2.0 * step);
+            CHECK(center[row].partial(1).has_value()
+                  && lower[row].partial().has_value()
+                  && upper[row].partial().has_value());
+            const double slope = *center[row].partial(1);
+            const double centered = (*upper[row].partial()
+                - *lower[row].partial()) / (2.0 * step);
             const std::string label = row == 0 ? "system-pressure" : "fixed-pressure";
             const auto inputs = recording_support::fields({
                 recording_support::field("T", temperature), recording_support::field("P", pressure),
@@ -268,12 +268,12 @@ void check_s2() {
             // the sqrt(m) limit removes the Debye-Hueckel tail, so it is not tested here) against the
             // centered difference of the order-one slope; floor: step^2 |d4C/dT4|/6 and slope
             // roundoff/step, below 1e-7 relative. Admission is sized to cp: R T^2 max|dD2|.
-            CHECK(center[row].terminal_contraction_temperature_second_derivative.has_value()
-                  && lower[row].terminal_contraction_temperature_derivative.has_value()
-                  && upper[row].terminal_contraction_temperature_derivative.has_value());
-            const double second = center[row].terminal_contraction_temperature_second_derivative.value_or(0.0);
-            const double second_centered = (upper[row].terminal_contraction_temperature_derivative.value_or(0.0)
-                - lower[row].terminal_contraction_temperature_derivative.value_or(0.0)) / (2.0 * step);
+            CHECK(center[row].partial(2).has_value()
+                  && lower[row].partial(1).has_value()
+                  && upper[row].partial(1).has_value());
+            const double second = center[row].partial(2).value_or(0.0);
+            const double second_centered = (upper[row].partial(1).value_or(0.0)
+                - lower[row].partial(1).value_or(0.0)) / (2.0 * step);
             recording_support::compare("neutral-reference/temperature-second-slope/" + label, "d2C_dT2", "1/K^2",
                 second, second_centered, recording_support::Rule::ReferenceScale, 0.0, 1.0e-6,
                 "centered-slope-difference", inputs);
@@ -302,7 +302,7 @@ void check_s2() {
         parameters.relative_permittivity[0] = 30.0;
         const auto low = epcsaft::reaction_reference(epcsaft::HelmholtzModel(parameters),
             298.15, 1.0e5, ratios({0.0, 1.0, 1.0}), {-1.0, 1.0, 1.0}, reference);
-        CHECK(low.status == epcsaft::NeutralReferenceStatus::Available && low.terminal_contraction);
+        CHECK(low.status == epcsaft::NeutralReferenceStatus::Available && low.partial());
     }
     // #138 order-two slope on the associating MEA-water fixture, solvent water, formula
     // reaction H2O = MEA: d2C/dT2|_P against the centered difference of dC/dT|_P; floor:
@@ -322,12 +322,12 @@ void check_s2() {
             associating, temperature - step, pressure, water, rows, sources, 0, std::nullopt, 1);
         const auto upper = epcsaft::reaction_references(
             associating, temperature + step, pressure, water, rows, sources, 0, std::nullopt, 1);
-        CHECK(center[0].terminal_contraction_temperature_second_derivative.has_value()
-              && lower[0].terminal_contraction_temperature_derivative.has_value()
-              && upper[0].terminal_contraction_temperature_derivative.has_value());
-        const double second = center[0].terminal_contraction_temperature_second_derivative.value_or(0.0);
-        const double centered = (upper[0].terminal_contraction_temperature_derivative.value_or(0.0)
-            - lower[0].terminal_contraction_temperature_derivative.value_or(0.0)) / (2.0 * step);
+        CHECK(center[0].partial(2).has_value()
+              && lower[0].partial(1).has_value()
+              && upper[0].partial(1).has_value());
+        const double second = center[0].partial(2).value_or(0.0);
+        const double centered = (upper[0].partial(1).value_or(0.0)
+            - lower[0].partial(1).value_or(0.0)) / (2.0 * step);
         const auto inputs = recording_support::fields({
             recording_support::field("T", temperature), recording_support::field("P", pressure),
             recording_support::field("step", step)});
@@ -353,20 +353,9 @@ void check_s2() {
             const auto diagnostic = epcsaft::reaction_references(
                 pair, temperature, pressure, identical_declaration, {identical_nu},
                 {sources[source]}, 0, std::nullopt, 1, {0, 1}).front();
-            const double mixed = diagnostic.terminal_contraction_temperature_parameter_derivative.size() != 2
-                ? std::numeric_limits<double>::quiet_NaN()
-                : diagnostic.terminal_contraction_temperature_parameter_derivative[0].value_or(
-                    std::numeric_limits<double>::quiet_NaN())
-                    + diagnostic.terminal_contraction_temperature_parameter_derivative[1].value_or(
-                        std::numeric_limits<double>::quiet_NaN());
-            const double mixed_s0 = diagnostic.terminal_contraction_temperature_parameter_derivative.size() > 0
-                ? diagnostic.terminal_contraction_temperature_parameter_derivative[0].value_or(
-                    std::numeric_limits<double>::quiet_NaN())
-                : std::numeric_limits<double>::quiet_NaN();
-            const double mixed_s1 = diagnostic.terminal_contraction_temperature_parameter_derivative.size() > 1
-                ? diagnostic.terminal_contraction_temperature_parameter_derivative[1].value_or(
-                    std::numeric_limits<double>::quiet_NaN())
-                : std::numeric_limits<double>::quiet_NaN();
+            const double mixed_s0 = diagnostic.partial(1, 0, 0).value_or(NAN);
+            const double mixed_s1 = diagnostic.partial(1, 0, 1).value_or(NAN);
+            const double mixed = mixed_s0 + mixed_s1;
             const double reference_pressure = sources[source].reference_pressure_pa.value_or(pressure);
             const auto pure_action = pure.pressure_actions(
                 temperature, reference_pressure, {1.0}, epcsaft::DensityBranch::Liquid,
@@ -396,9 +385,7 @@ void check_s2() {
                 recording_support::field("C_Ttheta_site_residual_s0", temperature_parameter_column(diagnostic, 0).diagnostics.association_residual),
                 recording_support::field("C_Ttheta_site_residual_s1", temperature_parameter_column(diagnostic, 1).diagnostics.association_residual),
                 recording_support::field("R_T2_C_Ttheta_J_per_mol_K", scaled_mixed),
-                recording_support::field("pure_pressure_action_J_per_mol_K", pure_slope),
-                recording_support::field("observed_C_T_admitted_change",
-                    epcsaft::core::optional_number(diagnostic.observed_temperature_derivative_change))});
+                recording_support::field("pure_pressure_action_J_per_mol_K", pure_slope)});
             const std::string id = std::string("neutral-reference/temperature-parameter/N/")
                 + (source == 0 ? "system" : "fixed") + "/tied-epsilon/pure-identity";
             recording_support::compare_custom(id, "R_T2_C_Ttheta", "J/(mol K)", scaled_mixed, pure_slope,
@@ -435,8 +422,8 @@ void check_s2() {
                 current, at_temperature, pressure, declaration, {stoichiometry}, {source},
                 0, std::nullopt, 1, {}).front();
             CHECK(diagnostic.status == epcsaft::NeutralReferenceStatus::Available
-                  && diagnostic.terminal_contraction_temperature_derivative.has_value());
-            return diagnostic.terminal_contraction_temperature_derivative.value_or(
+                  && diagnostic.partial(1).has_value());
+            return diagnostic.partial(1).value_or(
                 std::numeric_limits<double>::quiet_NaN());
         };
         const auto parameter_slope = [&](double at_temperature,
@@ -445,25 +432,19 @@ void check_s2() {
             const auto diagnostic = epcsaft::reaction_references(
                 model, at_temperature, pressure, declaration, {stoichiometry}, {source},
                 0, std::nullopt, 0, {0, 1}).front();
-            CHECK(diagnostic.status == epcsaft::NeutralReferenceStatus::Available
-                  && diagnostic.terminal_contraction_parameter_derivative.size() == active.size()
-                  && diagnostic.terminal_contraction_parameter_derivative[coordinate].has_value());
-            return diagnostic.terminal_contraction_parameter_derivative.size() > coordinate
-                ? diagnostic.terminal_contraction_parameter_derivative[coordinate].value_or(
-                    std::numeric_limits<double>::quiet_NaN())
-                : std::numeric_limits<double>::quiet_NaN();
+            const auto slope = diagnostic.partial(0, 0, coordinate);
+            CHECK(diagnostic.status == epcsaft::NeutralReferenceStatus::Available && slope);
+            return slope.value_or(NAN);
         };
         for (std::size_t source = 0; source < sources.size(); ++source) {
             const auto exact_diagnostic = epcsaft::reaction_references(
                 model, temperature, pressure, declaration, {stoichiometry}, {sources[source]},
                 0, std::nullopt, 1, {0, 1}).front();
-            CHECK(exact_diagnostic.status == epcsaft::NeutralReferenceStatus::Available
-                  && exact_diagnostic.terminal_contraction_temperature_parameter_derivative.size() == active.size());
+            CHECK(exact_diagnostic.status == epcsaft::NeutralReferenceStatus::Available);
             for (std::size_t coordinate = 0; coordinate < active.size(); ++coordinate) {
-                const double exact = exact_diagnostic.terminal_contraction_temperature_parameter_derivative.size() > coordinate
-                    ? exact_diagnostic.terminal_contraction_temperature_parameter_derivative[coordinate].value_or(
-                        std::numeric_limits<double>::quiet_NaN())
-                    : std::numeric_limits<double>::quiet_NaN();
+                const auto partial = exact_diagnostic.partial(1, 0, coordinate);
+                CHECK(partial.has_value());
+                const double exact = partial.value_or(NAN);
                 const auto theta_difference = [&](double step) {
                     const epcsaft::HelmholtzModel plus(shifted_parameters(coordinate, step));
                     const epcsaft::HelmholtzModel minus(shifted_parameters(coordinate, -step));
@@ -482,9 +463,7 @@ void check_s2() {
                     recording_support::field("T_K", temperature),
                     recording_support::field("P_Pa", pressure),
                     recording_support::field("P_ref_Pa", sources[source].reference_pressure_pa.value_or(pressure)),
-                    recording_support::field("C_Ttheta_site_residual", temperature_parameter_column(exact_diagnostic, coordinate).diagnostics.association_residual),
-                    recording_support::field("observed_C_T_admitted_change",
-                        epcsaft::core::optional_number(exact_diagnostic.observed_temperature_derivative_change))});
+                    recording_support::field("C_Ttheta_site_residual", temperature_parameter_column(exact_diagnostic, coordinate).diagnostics.association_residual)});
                 for (const auto& [route, coarse, fine] : std::array<std::tuple<const char*, double, double>, 2>{
                          std::tuple{"theta-difference", theta_difference(2.0 * steps[coordinate]),
                                     theta_difference(steps[coordinate])},
@@ -854,7 +833,7 @@ void check_s2() {
         thermal_reference_model, referenced);
     CHECK(referenced_result.success
           && referenced_result.reference_diagnostics.size() == 1
-          && referenced_result.reference_diagnostics[0].terminal_contraction.has_value());
+          && referenced_result.reference_diagnostics[0].partial().has_value());
     const auto compiled_reference = epcsaft::equilibrium::compile_problem(
         thermal_reference_model, referenced);
     epcsaft::equilibrium::SolvedStateActionRequest action_request;
@@ -888,8 +867,8 @@ void check_s2() {
         referenced_result.mole_fractions.begin(), referenced_result.mole_fractions.begin() + 3);
     const auto central_state = thermal_reference_model.state(
         *referenced_result.temperature, referenced_result.molar_densities[0], central_x);
-    CHECK(central_state.ideal_enthalpy.has_value() && central_state.total_enthalpy.has_value()
-          && std::isfinite(central_state.residual_enthalpy));
+    CHECK(central_state.caloric(epcsaft::PropertyObservable::IdealEnthalpy).has_value() && central_state.caloric(epcsaft::PropertyObservable::TotalEnthalpy).has_value()
+          && std::isfinite(central_state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()));
     CHECK(caloric.results.size() == 3
           && caloric.results[0].status
                  == epcsaft::equilibrium::SolvedStateActionStatus::ReferenceUnavailable
@@ -900,7 +879,7 @@ void check_s2() {
           && caloric.results[2].status
                  == epcsaft::equilibrium::SolvedStateActionStatus::Available
           && caloric.results[2].value.has_value()
-          && close_with_tolerance(*caloric.results[2].value, central_state.residual_enthalpy, 1.0e-9));
+          && close_with_tolerance(*caloric.results[2].value, central_state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), 1.0e-9));
     const std::vector<epcsaft::equilibrium::SolvedStateObservable> source_observables = {
         temperature_action.results[0].observable, composition_observable};
     const std::vector<epcsaft::equilibrium::SolvedStateActionDirection> source_directions = {

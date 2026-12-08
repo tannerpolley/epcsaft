@@ -79,7 +79,7 @@ void check_cp_derivatives() {
         const std::string id = std::string("cp-a/") + c.name;
         const auto inputs = fields({field("T_K", c.T), field("P_Pa", c.P), field("x", c.x)});
         agree(id + "/ideal-value", "ideal_cp", "J/(mol K)",
-            *value.value - *state.residual_isobaric_heat_capacity, 4.0 * GAS_CONSTANT_J_PER_MOL_K,
+            *value.value - *state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity), 4.0 * GAS_CONSTANT_J_PER_MOL_K,
             1e-12 * std::max(1.0, *value.value), 0.0, inputs);
         double lift_ratio = 0.0;
         for (std::size_t k = 0; k < c.active.size(); ++k) {
@@ -154,7 +154,7 @@ void check_enthalpy_targets() {
     problem.temperature = FreeValue::variable(330.0);
     problem.pressure = FreeValue::fixed(5e6);
     for (double T : {320.0, 340.0}) {
-        problem.enthalpy_j = model.state_at_pressure(T, 5e6, {1.0}, DensityBranch::Liquid).total_enthalpy.value();
+        problem.enthalpy_j = model.state_at_pressure(T, 5e6, {1.0}, DensityBranch::Liquid).caloric(epcsaft::PropertyObservable::TotalEnthalpy).value();
         auto row = solved(ObservationKind::EquilibriumTemperature, problem);
         row.observed = T;
         request.observations.push_back(row);
@@ -998,8 +998,8 @@ void check_neutral_electrostatics() {
     const auto control = HelmholtzModel(selected).state_at_pressure(298.15, 1e5, {1}, DensityBranch::Liquid);
     agree("neutral-electrostatics/density", "rho", "mol/m3", neutral.molar_density, control.molar_density,
         0, 1e-9, water_inputs);
-    reference_scale_agrees("neutral-electrostatics/enthalpy", "h_res", "J/mol", neutral.residual_enthalpy,
-        control.residual_enthalpy, 1e-6, 1e-9, water_inputs);
+    reference_scale_agrees("neutral-electrostatics/enthalpy", "h_res", "J/mol", neutral.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(),
+        control.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), 1e-6, 1e-9, water_inputs);
     auto boundary = equilibrium_support::flash(3);
     boundary.temperature = FreeValue::fixed(298.15); boundary.pressure = FreeValue::variable(1e5);
     boundary.feed.values = {1, 0, 0};
@@ -1027,8 +1027,8 @@ void check_neutral_electrostatics() {
         agree(id + "/density", "rho_seed", "mol/m3", density, selected_state.molar_density,
             0, 1e-9, seed_inputs);
         reference_scale_agrees(id + "/enthalpy", "h_res_seed", "J/mol",
-            model.state(seed.temperature, density, seed.composition[phase]).residual_enthalpy,
-            selected_state.residual_enthalpy,
+            model.state(seed.temperature, density, seed.composition[phase]).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(),
+            selected_state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(),
             1e-6, 1e-9, seed_inputs);
         agree(id + "/amount", "n_phase_seed", "mol", seed.amount[phase], selected_seed.amount[phase],
             0, 0, seed_inputs);
@@ -1132,10 +1132,10 @@ void check_neutral_electrostatics() {
         const auto changed = model.state(298.15, neutral.molar_density, x);
         const auto repeated = model.state_at_pressure(298.15, 1e5, {1, 0, 0}, DensityBranch::Liquid);
         const auto fresh = HelmholtzModel(p, active).state(298.15, neutral.molar_density, x);
-        agree("neutral-electrostatics/support-tape/" + number(salt), "h_res", "J/mol", changed.residual_enthalpy,
-            fresh.residual_enthalpy, 0, 1e-12, inputs);
-        agree("neutral-electrostatics/neutral-tape/" + number(salt), "h_res", "J/mol", repeated.residual_enthalpy,
-            neutral.residual_enthalpy, 0, 1e-12, inputs);
+        agree("neutral-electrostatics/support-tape/" + number(salt), "h_res", "J/mol", changed.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(),
+            fresh.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), 0, 1e-12, inputs);
+        agree("neutral-electrostatics/neutral-tape/" + number(salt), "h_res", "J/mol", repeated.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(),
+            neutral.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), 0, 1e-12, inputs);
     }
 }
 

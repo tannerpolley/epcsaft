@@ -133,21 +133,21 @@ std::optional<double> mapped(const SolvedStateObservable& item, const epcsaft::H
     case Kind::PhaseProperty: {
         const auto s = state(item.phase);
         switch (item.property) {
-        case PropertyObservable::IdealEnthalpy: return s.ideal_enthalpy;
-        case PropertyObservable::IdealInternalEnergy: return s.ideal_internal_energy;
-        case PropertyObservable::IdealEntropy: return s.ideal_entropy;
-        case PropertyObservable::IdealIsobaricHeatCapacity: return s.ideal_isobaric_heat_capacity;
-        case PropertyObservable::IdealIsochoricHeatCapacity: return s.ideal_isochoric_heat_capacity;
-        case PropertyObservable::ResidualEnthalpy: return s.residual_enthalpy;
-        case PropertyObservable::ResidualInternalEnergy: return s.residual_internal_energy;
-        case PropertyObservable::ResidualEntropy: return s.residual_entropy;
-        case PropertyObservable::ResidualIsobaricHeatCapacity: return s.residual_isobaric_heat_capacity;
-        case PropertyObservable::ResidualIsochoricHeatCapacity: return s.residual_isochoric_heat_capacity;
-        case PropertyObservable::TotalEnthalpy: return s.total_enthalpy;
-        case PropertyObservable::TotalInternalEnergy: return s.total_internal_energy;
-        case PropertyObservable::TotalEntropy: return s.total_entropy;
-        case PropertyObservable::TotalIsobaricHeatCapacity: return s.total_isobaric_heat_capacity;
-        case PropertyObservable::TotalIsochoricHeatCapacity: return s.total_isochoric_heat_capacity;
+        case PropertyObservable::IdealEnthalpy: return s.caloric(epcsaft::PropertyObservable::IdealEnthalpy);
+        case PropertyObservable::IdealInternalEnergy: return s.caloric(epcsaft::PropertyObservable::IdealInternalEnergy);
+        case PropertyObservable::IdealEntropy: return s.caloric(epcsaft::PropertyObservable::IdealEntropy);
+        case PropertyObservable::IdealIsobaricHeatCapacity: return s.caloric(epcsaft::PropertyObservable::IdealIsobaricHeatCapacity);
+        case PropertyObservable::IdealIsochoricHeatCapacity: return s.caloric(epcsaft::PropertyObservable::IdealIsochoricHeatCapacity);
+        case PropertyObservable::ResidualEnthalpy: return s.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
+        case PropertyObservable::ResidualInternalEnergy: return s.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value();
+        case PropertyObservable::ResidualEntropy: return s.caloric(epcsaft::PropertyObservable::ResidualEntropy).value();
+        case PropertyObservable::ResidualIsobaricHeatCapacity: return s.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity);
+        case PropertyObservable::ResidualIsochoricHeatCapacity: return s.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value();
+        case PropertyObservable::TotalEnthalpy: return s.caloric(epcsaft::PropertyObservable::TotalEnthalpy);
+        case PropertyObservable::TotalInternalEnergy: return s.caloric(epcsaft::PropertyObservable::TotalInternalEnergy);
+        case PropertyObservable::TotalEntropy: return s.caloric(epcsaft::PropertyObservable::TotalEntropy);
+        case PropertyObservable::TotalIsobaricHeatCapacity: return s.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity);
+        case PropertyObservable::TotalIsochoricHeatCapacity: return s.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity);
         }
         return std::nullopt;
     }

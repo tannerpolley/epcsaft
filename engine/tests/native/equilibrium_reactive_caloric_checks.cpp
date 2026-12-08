@@ -140,10 +140,10 @@ inline Local local(const HelmholtzModel& model,const CompiledSystem& compiled,do
         const double eos_quotient=T*(*raw.results[0].value)*(*raw.results[0].value)/(*raw.results[1].value);
         result.ideal[4]=result.ideal[3]-R+T*result.vt*result.vt/result.vp-eos_quotient;
     } else {
-        CHECK(state.ideal_enthalpy&&state.ideal_internal_energy&&state.ideal_entropy
-              &&state.ideal_isobaric_heat_capacity&&state.ideal_isochoric_heat_capacity);
-        result.ideal={*state.ideal_enthalpy,*state.ideal_internal_energy,*state.ideal_entropy,
-                      *state.ideal_isobaric_heat_capacity,*state.ideal_isochoric_heat_capacity};
+        CHECK(state.caloric(epcsaft::PropertyObservable::IdealEnthalpy)&&state.caloric(epcsaft::PropertyObservable::IdealInternalEnergy)&&state.caloric(epcsaft::PropertyObservable::IdealEntropy)
+              &&state.caloric(epcsaft::PropertyObservable::IdealIsobaricHeatCapacity)&&state.caloric(epcsaft::PropertyObservable::IdealIsochoricHeatCapacity));
+        result.ideal={*state.caloric(epcsaft::PropertyObservable::IdealEnthalpy),*state.caloric(epcsaft::PropertyObservable::IdealInternalEnergy),*state.caloric(epcsaft::PropertyObservable::IdealEntropy),
+                      *state.caloric(epcsaft::PropertyObservable::IdealIsobaricHeatCapacity),*state.caloric(epcsaft::PropertyObservable::IdealIsochoricHeatCapacity)};
         for(std::size_t i=0;i<x.size();++i) {
             const auto& correlation=model.thermochemistry()->component_intervals[i][0].correlation;
             const auto thermal=evaluate_ideal_correlation(correlation,T,1e5);
@@ -151,9 +151,9 @@ inline Local local(const HelmholtzModel& model,const CompiledSystem& compiled,do
             result.g+=x[i]*(thermal.h-T*thermal.s+R*T*std::log(R*T/1e5));
         }
     }
-    CHECK(state.residual_isobaric_heat_capacity);
-    const std::array<double,5> residual={state.residual_enthalpy,state.residual_internal_energy,state.residual_entropy,
-        *state.residual_isobaric_heat_capacity,state.residual_isochoric_heat_capacity};
+    CHECK(state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity));
+    const std::array<double,5> residual={state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(),state.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value(),state.caloric(epcsaft::PropertyObservable::ResidualEntropy).value(),
+        *state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity),state.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value()};
     for(std::size_t k=0;k<5;++k) result.total[k]=result.ideal[k]+residual[k];
     const auto energy=model.evaluate(T,1/result.rho,x,DerivativeOrder::Value);
     double mixing=-1.0;for(std::size_t i=0;i<x.size();++i) mixing+=x[i]*std::log(x[i]*result.rho);
@@ -542,8 +542,8 @@ inline void identities(const Case& c,const HelmholtzModel& model,const CompiledS
     if(!c.ionic&&!c.problem.reactions[0].reference->reference_pressure_pa) {
         const auto references=reaction_references(model,T,P,*c.problem.source_reference,
             {c.problem.reactions[0].stoichiometry},{*c.problem.reactions[0].reference},1,std::nullopt,1);
-        CHECK(references[0].terminal_contraction_pressure_derivative);
-        const double rtcp=R*T**references[0].terminal_contraction_pressure_derivative;
+        CHECK(references[0].partial(0, 1));
+        const double rtcp=R*T**references[0].partial(0, 1);
         ReferenceJets jets; jets.temperature_order=2; jets.pressure_order = jets.temperature_order;
         const auto ref=reference_calorics(compiled,T,P,jets);
         const double anchored_a=column(ref,0,1,0),anchored_b=column(ref,0,1,1);
@@ -588,7 +588,7 @@ inline void identities(const Case& c,const HelmholtzModel& model,const CompiledS
         check("F5/fixed-mechanical-u","total-u_G",value[index(q,"total-u_G")],value[index(q,"total-h")]-P/center.phase.rho,1e-10);
         check("F5/fixed-mechanical-v","v_G",value[index(q,"v_G")],1/center.phase.rho,1e-10);
         const auto state=model.state(T,center.phase.rho,center.solved.mole_fractions);
-        check("F5/fixed-cv","total-cv_G",value[index(q,"total-cv_G")],center.phase.ideal[3]-R+state.residual_isochoric_heat_capacity,1e-10);
+        check("F5/fixed-cv","total-cv_G",value[index(q,"total-cv_G")],center.phase.ideal[3]-R+state.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value(),1e-10);
     }
 }
 
@@ -1179,7 +1179,7 @@ inline void pure_boundary(const Case& c,Actions& actions,const Sample& center,co
       recording_support::field("pure_T_bracket",std::vector<double>{lo,hi})}),1e-8,"native-pure-fugacity-bisection");
     if(c.problem.temperature.free) {
         const double clapeyron=T*(1/s[1].molar_density-1/s[0].molar_density)
-            /(s[1].residual_enthalpy-s[0].residual_enthalpy);
+            /(s[1].caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()-s[0].caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value());
         auto quantity=q[index(q,"T")];quantity.name="dT_dP";quantity.unit="K/Pa";quantity.atol/=1e5;
         compare("F6/"+c.name+"/Clapeyron",quantity,actions.get({basis[0].value})[index(q,"T")]/1e5,
       clapeyron,inputs,1e-8,"pure-Properties-Clapeyron");
@@ -1189,7 +1189,7 @@ inline void pure_boundary(const Case& c,Actions& actions,const Sample& center,co
         recording_support::compare_custom("F6/"+c.name+"/pure-feed-zero", "DT_feed", "K", tangent, 0,
             "abs(DT)<=atol+64*epsilon*sigma", good, "identical-species", inputs);
     } else {
-        const double clapeyron=(s[1].residual_enthalpy-s[0].residual_enthalpy)
+        const double clapeyron=(s[1].caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()-s[0].caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value())
             /(T*(1/s[1].molar_density-1/s[0].molar_density));
         auto quantity=q[index(q,"P")];quantity.name="dP_dT";quantity.unit="Pa/K";
         compare("F6/"+c.name+"/Clapeyron",quantity,actions.get({basis[0].value})[index(q,"P")],

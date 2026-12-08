@@ -78,9 +78,7 @@ struct detail::HelmholtzEvaluation final {
     SegmentGeometry<double> geometry;
     AssociationJacobian derivative;
     Eigen::MatrixXd sensitivity, partials;
-    Eigen::VectorXd site_vector;
     std::vector<double> composition, point, weights, direction, site_weights;
-    PredicateSignature signature;
     std::vector<std::size_t> coordinates;
 };
 
@@ -2255,32 +2253,24 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         }
         out.permittivity_parameter_derivative[a] = optional(key("permittivity_parameter_derivative", a), eps_a, closure);
     }
-    std::tie(out.residual_enthalpy, out.residual_internal_energy, out.residual_entropy, std::ignore,
-        out.residual_isochoric_heat_capacity) = std::apply([](auto... x) { return std::make_tuple(x...); }, thermal);
-    out.residual_isobaric_heat_capacity = optional("residual_isobaric_heat_capacity", thermal[3], stable ? Status::Nonfinite : Status::PressureSingular);
-    for (const auto& [name, value] : {Named{"residual_enthalpy", thermal[0]}, {"residual_internal_energy", thermal[1]},
-        {"residual_entropy", thermal[2]}, {"residual_isochoric_heat_capacity", thermal[4]}}) mandatory(name, value);
-    if (thermochemistry_) {
-        const auto ideal = evaluate_ideal_properties(*thermochemistry_, t, rho, x);
-        out.thermochemistry_status = ideal.status;
-        if (ideal.value) {
-            const auto& f = *ideal.value;
-            using Field = std::optional<double> State::*;
-            struct Caloric { Field ideal, total; const char* name; double value; };
-            const std::array<Caloric, 5> fields{{
-                {&State::ideal_enthalpy, &State::total_enthalpy, "enthalpy", f.enthalpy},
-                {&State::ideal_internal_energy, &State::total_internal_energy, "internal_energy", f.internal_energy},
-                {&State::ideal_entropy, &State::total_entropy, "entropy", f.entropy},
-                {&State::ideal_isobaric_heat_capacity, &State::total_isobaric_heat_capacity, "isobaric_heat_capacity", f.isobaric_heat_capacity},
-                {&State::ideal_isochoric_heat_capacity, &State::total_isochoric_heat_capacity, "isochoric_heat_capacity", f.isochoric_heat_capacity}
-            }};
-            for (std::size_t k = 0; k < fields.size(); ++k) {
-                const auto& field = fields[k];
-                out.*field.ideal = optional(std::string("ideal_") + field.name, field.value);
-                if (k != 3 || out.residual_isobaric_heat_capacity)
-                    out.*field.total = optional(std::string("total_") + field.name, field.value + thermal[k]);
-            }
+    const auto ideal = thermochemistry_ ? evaluate_ideal_properties(*thermochemistry_, t, rho, x)
+                                       : IdealPropertiesEvaluation{};
+    if (thermochemistry_) out.thermochemistry_status = ideal.status;
+    for (std::size_t k = 0; k < thermal.size(); ++k) {
+        const auto name = caloric_name(1, k);
+        auto& residual = out.calorics[static_cast<std::size_t>(property_observable(1, k))];
+        if (k == 3) residual = optional(name, thermal[k], stable ? Status::Nonfinite : Status::PressureSingular);
+        else {
+            mandatory(name, thermal[k]);
+            residual = thermal[k];
         }
+        if (!ideal.value) continue;
+        const auto& f = *ideal.value;
+        const std::array values{f.enthalpy, f.internal_energy, f.entropy, f.isobaric_heat_capacity, f.isochoric_heat_capacity};
+        out.calorics[k] = optional(caloric_name(0, k), values[k]);
+        if (residual)
+            out.calorics[static_cast<std::size_t>(property_observable(2, k))] =
+                optional(caloric_name(2, k), values[k] + *residual);
     }
     observations.merge(out.rank_records);
     if (!derived) return out;
@@ -2291,7 +2281,8 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         out.isobaric_expansivity = optional("isobaric_expansivity", pt / (rho * slope));
     } else for (const char* name : {"isothermal_compressibility", "isobaric_expansivity", "partial_molar_volume",
         "partial_molar_enthalpy", "partial_molar_entropy"}) out.unavailable_properties.emplace_back(name, Status::PressureSingular);
-    const double cp = out.total_isobaric_heat_capacity.value_or(0.0), cv = out.total_isochoric_heat_capacity.value_or(0.0);
+    const double cp = out.caloric(PropertyObservable::TotalIsobaricHeatCapacity).value_or(0.0);
+    const double cv = out.caloric(PropertyObservable::TotalIsochoricHeatCapacity).value_or(0.0);
     if (cp > 0.0) {
         out.joule_thomson_coefficient = optional("joule_thomson_coefficient", (t * vt - v) / cp);
         if (cv > 0.0 && out.isothermal_compressibility) {
@@ -2312,7 +2303,7 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     for (std::size_t i = 0; stable && i < nc; ++i) if (mu[i]) {
         const double fnt = h(2 + i, 0), fnv = h(2 + i, 1);
         volumes[i] = optional(key("partial_molar_volume", i), -r * t * (1.0 / v - fnv) / pv);
-        if (!out.ideal_enthalpy) continue;
+        if (!out.caloric(PropertyObservable::IdealEnthalpy)) continue;
         const auto& intervals = thermochemistry_->component_intervals[i];
         const auto* interval = ideal_interval(intervals, t);
         if (!interval) {

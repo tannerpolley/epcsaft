@@ -130,9 +130,9 @@ void binary_critical() {
         const auto cp=solved_state_actions(c,r,{{{SolvedStateObservableKind::PhaseProperty,0,0,PropertyObservable::ResidualIsobaricHeatCapacity},
             {SolvedStateObservableKind::PhaseProperty,0,0,PropertyObservable::TotalIsobaricHeatCapacity}},{d}}).results;
         const auto state=m.state(*r.temperature,r.molar_densities[0],{r.mole_fractions[0],r.mole_fractions[1]});
-        compare(id+"/cp-residual",cp[0].value.value_or(NAN),*state.residual_isobaric_heat_capacity,std::abs(*state.residual_isobaric_heat_capacity),1e-10,
+        compare(id+"/cp-residual",cp[0].value.value_or(NAN),*state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity),std::abs(*state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity)),1e-10,
             recording_support::field("P_rho_over_RT",state.pressure_density_derivative/(GAS_CONSTANT_J_PER_MOL_K * *r.temperature)));
-        compare(id+"/cp-total",cp[1].value.value_or(NAN),*state.total_isobaric_heat_capacity,std::abs(*state.total_isobaric_heat_capacity),1e-10);
+        compare(id+"/cp-total",cp[1].value.value_or(NAN),*state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity),std::abs(*state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity)),1e-10);
     }
 }
 // B-curvature: the shared F5 ladder on critical (nonassociating and associating) and envelope callbacks.
@@ -211,7 +211,7 @@ void pure() {
         const auto r=solve_equilibrium(m,sat);if(!r.has_state())throw std::runtime_error("E3 saturation: "+r.message);
         const auto slope=solved_state_actions(compile_problem(m,sat),r,{{{SolvedStateObservableKind::Pressure}},{{1,0,{0},{}}}}).results[0];CHECK(slope.action);
         const auto liquid=m.state(t,r.molar_densities[0],{1}),vapor=m.state(t,r.molar_densities[1],{1});
-        const double clapeyron=(vapor.residual_enthalpy-liquid.residual_enthalpy)/(t*(1/r.molar_densities[1]-1/r.molar_densities[0]));
+        const double clapeyron=(vapor.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()-liquid.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value())/(t*(1/r.molar_densities[1]-1/r.molar_densities[0]));
         compare("E3/clapeyron-"+std::to_string(static_cast<int>(t)),*slope.action,clapeyron,std::abs(clapeyron),1e-10);
     }
     const auto c1=solved(m,critical_cell({1},375,5000),"E3/C1");const double W=policy::DENSITY_ANCHOR_LOG_WINDOW.value;

@@ -871,8 +871,8 @@ void liquid_reference_branch_evidence() {
     const auto pure_gas = epcsaft::reaction_reference(epcsaft::HelmholtzModel(identical_ethane), 300.0, 100.0,
         {0, {0.0, 1.0}, 1.0, {epcsaft::SpeciesReference::PureGas, epcsaft::SpeciesReference::PureGas}}, {-2.0, 1.0},
         {std::nullopt, epcsaft::ReferenceSourceBasis::RawMoleFractionInfiniteDilution});
-    CHECK(pure_gas.status == epcsaft::NeutralReferenceStatus::Available && pure_gas.terminal_contraction
-          && close(*pure_gas.terminal_contraction, 3.2166161799675423, 1e-10));
+    CHECK(pure_gas.status == epcsaft::NeutralReferenceStatus::Available && pure_gas.partial()
+          && close(*pure_gas.partial(), 3.2166161799675423, 1e-10));
     epcsaft::State extreme; extreme.molar_density = 1; extreme.residual_chemical_potential_over_rt = {1000,-1000};
     const auto range = epcsaft::species_activities({0.5,0.5}, &extreme);
     CHECK(range.log_activities[0] && range.log_activities[1] && !range.activities[0] && !range.activities[1]);
@@ -887,9 +887,9 @@ void liquid_reference_branch_evidence() {
         const auto finite = fluid.state_at_pressure(300, pressure, {0.4,0.6}, choice == epcsaft::SpeciesReference::PureGas ? epcsaft::DensityBranch::Vapor : epcsaft::DensityBranch::Liquid);
         const auto read = epcsaft::species_activities({0.4,0.6}, &finite, columns[0]);
         std::printf("activity-pure,choice=%d,P=%.17g,cause=%s\n", int(choice), pressure, contracted[0].message.c_str());
-        CHECK(contracted[0].terminal_contraction && read.log_activities[0] && read.log_activities[1]);
+        CHECK(contracted[0].partial() && read.log_activities[0] && read.log_activities[1]);
         const double expected = -2 * (std::log(0.4 * finite.molar_density) + *finite.residual_chemical_potential_over_rt[0])
-            + std::log(0.6 * finite.molar_density) + *finite.residual_chemical_potential_over_rt[1] - *contracted[0].terminal_contraction;
+            + std::log(0.6 * finite.molar_density) + *finite.residual_chemical_potential_over_rt[1] - *contracted[0].partial();
         CHECK(std::abs(-2 * *read.log_activities[0] + *read.log_activities[1] - expected) <= 1e-10);
     }
     const epcsaft::HelmholtzModel aqueous(properties_support::aqueous_electrolyte());

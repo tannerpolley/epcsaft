@@ -351,18 +351,18 @@ PackingTermsValues<Base> packing_terms(const Parameters& model_parameters, Base 
         result.component.assign(composition.size(), 0.0);
         return result;
     }
-    const auto sigma = segment_sigma(temperature, parameters);
-    const auto diameter = segment_diameter(temperature, parameters, sigma);
-    const auto diameter_t = segment_diameter_temperature_derivative(temperature, parameters, sigma);
+    Taylor<1, Base> thermal(temperature);
+    thermal.c[1] = 1;
+    const auto diameter = segment_diameter(thermal, parameters, segment_sigma(thermal, parameters));
     PackingTermsValues<Base> result;
     result.component.resize(composition.size());
     const Base scale = (Base(PI) / Base(6.0)) * Base(NUMBER_DENSITY_PER_ANGSTROM3);
     for (std::size_t i = 0; i < composition.size(); ++i) {
-        result.component[i] = scale * composition[i] * parameters.segment_count[i]
-            * diameter[i] * diameter[i] * diameter[i];
+        const auto [d, dt] = diameter[i].c;
+        const Base factor = scale * composition[i] * parameters.segment_count[i];
+        result.component[i] = factor * d * d * d;
         result.coefficient += result.component[i];
-        result.temperature_derivative += scale * composition[i]
-            * parameters.segment_count[i] * 3.0 * diameter[i] * diameter[i] * diameter_t[i];
+        result.temperature_derivative += factor * 3.0 * d * d * dt;
     }
     return result;
 }

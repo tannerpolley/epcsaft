@@ -150,9 +150,11 @@ void register_equilibrium(nb::module_& module) {
             UnsupportedSourceBasis, FreeTemperature, FreePressure, DensityUnavailable, BranchChange, Nonfinite);
     EPCSAFT_CLASS(module, NeutralReferenceReactionDiagnostic)
         EPCSAFT_SOLVER_OPTIONS(NeutralReferenceReactionDiagnostic, PROPERTY_SCOPE)
-        EPCSAFT_READONLY(NeutralReferenceReactionDiagnostic, reaction_index, terminal_contraction,
-            diagnostics, density_convergence, terminal_contraction_pressure_derivative,
-            terminal_contraction_pressure_second_derivative, reference_pressure_pa, status, message);
+        .def_prop_ro("terminal_contraction", [](const NeutralReferenceReactionDiagnostic& d) { return d.partial(); })
+        .def_prop_ro("terminal_contraction_pressure_derivative", [](const NeutralReferenceReactionDiagnostic& d) { return d.partial(0, 1); })
+        .def_prop_ro("terminal_contraction_pressure_second_derivative", [](const NeutralReferenceReactionDiagnostic& d) { return d.partial(0, 2); })
+        EPCSAFT_READONLY(NeutralReferenceReactionDiagnostic, reaction_index, diagnostics, density_convergence,
+            reference_pressure_pa, status, message);
     EPCSAFT_CLASS(module, ReactionReference)
         .def("__init__", [](ReactionReference* self, ReferenceSourceBasis basis, std::optional<double> pressure) {
             new (self) ReactionReference{pressure, basis};

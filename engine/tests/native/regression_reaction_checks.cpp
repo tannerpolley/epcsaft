@@ -596,10 +596,10 @@ double addition_oracle_phase_enthalpy(const HelmholtzModel& pure, const Equilibr
     const double h_a = 52.0 * dt + 0.06 * dt * dt;
     const double ell = -law.b / (T * T) + law.c / T + law.d;
     const double h_b = 2.0 * h_a + GAS_CONSTANT_J_PER_MOL_K * T * T * ell
-        + pure.state_at_pressure(T, P_ref, {1.0}, DensityBranch::Liquid).residual_enthalpy;
+        + pure.state_at_pressure(T, P_ref, {1.0}, DensityBranch::Liquid).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
     const double x_a = solved_state.mole_fractions[phase * 2];
     const double x_b = solved_state.mole_fractions[phase * 2 + 1];
-    const double residual = pure.state(T, solved_state.molar_densities[phase], {1.0}).residual_enthalpy;
+    const double residual = pure.state(T, solved_state.molar_densities[phase], {1.0}).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
     return x_a * h_a + x_b * h_b + residual;
 }
 
@@ -700,13 +700,13 @@ void check_ionic_addition_enthalpy() {
         const auto state = rebuilt.state(T, solved.molar_densities[0], solved.mole_fractions);
         // Accumulate the independently composed oracle in extended precision:
         // the trace ionic increment subtracts ~3e5 J endpoints.
-        long double h = state.residual_enthalpy;
+        long double h = state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
         // Subtract the feed enthalpy on the conserved water-equivalent basis
         // (1, 1/2, 1/2), not total moles: H2O -> Na+ + Cl- changes N.
         // Then (H'_final-H'_initial)/n_add is exactly the same increment,
         // without amplifying endpoint amount/normalization rounding by 3e5 J/mol.
         const double feed_residual = centered
-            ? rebuilt.state_at_pressure(T, P, {1.0, 0.0, 0.0}, DensityBranch::Liquid).residual_enthalpy : 0.0;
+            ? rebuilt.state_at_pressure(T, P, {1.0, 0.0, 0.0}, DensityBranch::Liquid).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value() : 0.0;
         for (std::size_t i = 0; i < 3; ++i) {
             const double basis = i == 0 ? 1.0 : 0.5;
             // g_rho includes RT ln(RT/P0); its physical standard enthalpy restores RT.
@@ -718,7 +718,7 @@ void check_ionic_addition_enthalpy() {
         return solved.amounts[0] * h;
     };
     const auto feed_h = [&](const HelmholtzModel& rebuilt) {
-        return rebuilt.state_at_pressure(T, P, {1.0, 0.0, 0.0}, DensityBranch::Liquid).residual_enthalpy - 241826.0;
+        return rebuilt.state_at_pressure(T, P, {1.0, 0.0, 0.0}, DensityBranch::Liquid).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value() - 241826.0;
     };
     const double H_initial = endpoint(model, initial), H_final = endpoint(model, final);
     const double oracle = (H_final - H_initial) / amount - feed_h(model);
@@ -734,7 +734,7 @@ void check_ionic_addition_enthalpy() {
     const auto residual_endpoint = [&](const EquilibriumProblem& problem) {
         const auto solved = equilibrium::solve_equilibrium(model, problem);
         CHECK(solved.success);
-        return solved.amounts[0] * model.state(T, solved.molar_densities[0], solved.mole_fractions).residual_enthalpy;
+        return solved.amounts[0] * model.state(T, solved.molar_densities[0], solved.mole_fractions).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
     };
     const double reference_share = (H_final - H_initial - residual_endpoint(final) + residual_endpoint(initial)) / amount + 241826.0;
     truth("addition-ionic/reference-signal",
@@ -818,8 +818,8 @@ void check_free_temperature_addition() {
         auto feed_record=record;feed_record.component_intervals.resize(1);
         const HelmholtzModel feed(properties_support::ethane(),{},feed_record);
         const auto incoming=feed.state_at_pressure(300,1.5e6,{1},DensityBranch::Vapor);
-        CHECK(incoming.total_enthalpy);
-        const double value=(second-first)/0.01-*incoming.total_enthalpy;
+        CHECK(incoming.caloric(epcsaft::PropertyObservable::TotalEnthalpy));
+        const double value=(second-first)/0.01-*incoming.caloric(epcsaft::PropertyObservable::TotalEnthalpy);
         agree(id+"/value","delta_h_add","J/mol",*center.value,value,1e-5,1e-6,inputs);
         for(std::size_t column=0;column<2;++column) {
             const double action=column==0?exact.value[0]+exact.value[1]:exact.value[2];
@@ -1227,7 +1227,7 @@ void check_addition_enthalpy() {
         CHECK(action.results.size() == 1 && action.results[0].status == equilibrium::SolvedStateActionStatus::Available
             && action.results[0].action);
         const HelmholtzModel pure(properties_support::ethane());
-        const double h_feed = pure.state_at_pressure(260.0, 1.0e5, {1.0}, DensityBranch::Vapor).residual_enthalpy;
+        const double h_feed = pure.state_at_pressure(260.0, 1.0e5, {1.0}, DensityBranch::Vapor).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
         const double q0 = -GAS_CONSTANT_J_PER_MOL_K * 260.0 * 260.0 * *action.results[0].action
             - GAS_CONSTANT_J_PER_MOL_K * 260.0 - h_feed;
         const auto h_initial = endpoint_enthalpy(model, row.problem, *prediction.compiled, *prediction.solved);
@@ -1309,7 +1309,7 @@ void check_addition_enthalpy() {
     }
     const auto& solved_initial = *two_phase->prediction.solved;
     const auto& solved_final = *two_phase->prediction.final_solved;
-    const double hfeed = pure.state_at_pressure(260.0, 1.0e5, {1.0}, DensityBranch::Vapor).residual_enthalpy
+    const double hfeed = pure.state_at_pressure(260.0, 1.0e5, {1.0}, DensityBranch::Vapor).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()
         + 52.0 * (260.0 - 300.0) + 0.06 * (260.0 - 300.0) * (260.0 - 300.0);
     const double oracle_delta = (oracle_final - oracle_initial) / amount - hfeed;
     const double value_tolerance = 1.0e-9 * (std::abs(oracle_initial) + std::abs(oracle_final)) / amount + 1.0e-6;

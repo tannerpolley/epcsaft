@@ -270,11 +270,9 @@ void same_state(const epcsaft::State& left, const epcsaft::State& right) {
 #define SAME(field) CHECK(left.field == right.field)
     SAME(hard_chain); SAME(dispersion); SAME(association); SAME(debye_huckel);
     SAME(born); SAME(bulk_relative_permittivity); SAME(residual_helmholtz);
-    SAME(compressibility_factor); SAME(pressure); SAME(residual_entropy);
-    SAME(residual_internal_energy); SAME(residual_enthalpy);
-    SAME(residual_isochoric_heat_capacity); SAME(molar_density);
+    SAME(compressibility_factor); SAME(pressure); SAME(calorics); SAME(molar_density);
     SAME(pressure_density_derivative); SAME(residual_chemical_potential_over_rt);
-    SAME(log_fugacity_coefficient); SAME(residual_isobaric_heat_capacity);
+    SAME(log_fugacity_coefficient);
     SAME(site_fractions);
     SAME(density_branch); SAME(stable_root_count);
     CHECK(left.density_convergence.has_value() == right.density_convergence.has_value());

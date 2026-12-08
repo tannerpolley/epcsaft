@@ -736,7 +736,7 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
         }
         const auto& C = law.reference;
         const double V = solid.molar_volume_m3_per_mol, dnu = std::accumulate(solid.stoichiometry.begin(), solid.stoichiometry.end(), 0.0);
-        rows.values[s] = law.ln_k + law.scale + *C.terminal_contraction + V * (P - P0) / RT - dnu * std::log(P / RT);
+        rows.values[s] = law.ln_k + law.scale + *C.partial() + V * (P - P0) / RT - dnu * std::log(P / RT);
         // A requested column the reference owner did not admit fails the row at its order.
         const auto column = [&](int k, std::size_t a, std::optional<std::size_t> i = {}, std::optional<std::size_t> j = {}) {
             const auto v = C.column(a, 0, i, j);

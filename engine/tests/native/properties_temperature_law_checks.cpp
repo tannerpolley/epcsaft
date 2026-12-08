@@ -137,7 +137,7 @@ Actions actions(const epcsaft::HelmholtzModel& model, double T) {
     };
     const epcsaft::DensityActionDirection along_t{1.0, 0.0, {0.0, 0.0}, {}};
     const double phi_v = d.gradient[1], phi_tv = d.hessian[1], phi_ttv = energy({unit(0), unit(0), unit(1)});
-    out.value = {d.value, state.pressure, state.residual_enthalpy};
+    out.value = {d.value, state.pressure, state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()};
     out.thermal[0] = {d.gradient[0], d.hessian[0], energy({unit(0), unit(0), unit(0)})};
     out.thermal[1] = {R / V - R * phi_v - R * T * phi_tv, -2.0 * R * phi_tv - R * T * phi_ttv,
                       -3.0 * R * phi_ttv - R * T * energy({unit(0), unit(0), unit(0), unit(1)})};
@@ -372,7 +372,7 @@ void temperature_laws() {
         for (std::size_t o = 0; o < 3; ++o) {
             const auto value = [&](double t) {
                 return o == 0 ? model.evaluate(t, 1.0 / RHO, X, epcsaft::DerivativeOrder::Value).value
-                    : o == 1 ? model.state(t, RHO, X).pressure : model.state(t, RHO, X).residual_enthalpy;
+                    : o == 1 ? model.state(t, RHO, X).pressure : model.state(t, RHO, X).caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
             };
             ladder(tag + "/" + outputs[o] + "/dT", units[o], exact.thermal[o][0], t_steps,
                 [&](double step) { return value(temperature + step); }, inputs);
@@ -395,7 +395,7 @@ void temperature_laws() {
                     found = rebuilt.emplace(step, std::array<std::array<double, 2>, 3>{{
                         {d.value, d.gradient[0]},
                         {other_state.pressure, R * RHO - R * d.gradient[1] - R * temperature * d.hessian[1]},
-                        {other_state.residual_enthalpy, h_t}}}).first;
+                        {other_state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), h_t}}}).first;
                 }
                 return found->second;
             };

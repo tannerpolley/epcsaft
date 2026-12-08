@@ -469,8 +469,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                 p.born_solvation_membership[i] = 1;
             }
             const bool constant = rows["relative_permittivity"].count({i});
-            const bool law = constant || std::count(p.permittivity_term_component.begin(),
-                                                    p.permittivity_term_component.end(), int(i));
+            const auto &thermal = p.permittivity_term_component;
+            const bool law = constant || std::find(thermal.begin(), thermal.end(), int(i)) != thermal.end();
             if (volume) p.permittivity_solvent[i] = rows["solvent_molar_volume"].count({i});
             if ((mole || volume) && law != bool(p.permittivity_solvent[i]))
                 reject("missing or unconsumed solvent dielectric law");
@@ -482,12 +482,12 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                 const bool excluded = p.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) &&
                                       (static_cast<long long>(p.charge_number[i]) * p.charge_number[j] > 0) &&
                                       !(p.molecular_ion[i] && p.molecular_ion[j]);
-                if (excluded) {
-                    for (auto name : {"k_ij", "k_ij_reference_temperature", "k_ij_reciprocal_temperature_slope"})
-                        if (rows[name].count({i, j}))
-                            reject("unconsumed " + id(*rows[name].at({i, j})) + " under exclude-same-sign-ion-pairs");
-                } else if (!rows["k_ij"].count({i, j}))
+                if (!excluded && !rows["k_ij"].count({i, j}))
                     reject("missing " + path + "/k_ij");
+                if (excluded)
+                    for (auto name : {"k_ij", "k_ij_reference_temperature", "k_ij_reciprocal_temperature_slope"})
+                        if (const auto it = rows[name].find({i, j}); it != rows[name].end())
+                            reject("unconsumed " + id(*it->second) + " under exclude-same-sign-ion-pairs");
                 if (owners[int(Law::Kij)].count(slot) && p.k_ij_reference_temperature_k[slot] != 0)
                     reject("unconsumed k_ij slope of a temperature law pair");
                 if (p.k_ij_reciprocal_temperature_slope[slot] != 0 && p.k_ij_reference_temperature_k[slot] == 0)

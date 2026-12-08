@@ -1095,7 +1095,7 @@ void joule_thomson_identities() {
         const double mu = state.joule_thomson_coefficient.value();
         const std::array<std::pair<const char*, double>, 2> routes{{
             {"volume", (T * t.results[0].value.value() - 1.0 / state.molar_density)
-                / state.total_isobaric_heat_capacity.value()},
+                / state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity).value()},
             {"enthalpy", -p.results[1].action.value() / t.results[1].action.value()}}};
         const auto inputs = recording_support::fields({recording_support::field("T_K", T),
             recording_support::field("P_Pa", P), recording_support::field("x", x),

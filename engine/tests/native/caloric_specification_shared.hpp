@@ -82,7 +82,7 @@ inline double total(const HelmholtzModel& m, const EquilibriumResult& r, bool h)
     for(std::size_t p=0;p<r.phase_count;++p) {
         std::vector<double> x(r.mole_fractions.begin()+p*c,r.mole_fractions.begin()+(p+1)*c);
         const auto s=m.state(*r.temperature,r.molar_densities[p],x);
-        value+=r.amounts[p]*(h?*s.total_enthalpy:*s.total_entropy);
+        value+=r.amounts[p]*(h?*s.caloric(epcsaft::PropertyObservable::TotalEnthalpy):*s.caloric(epcsaft::PropertyObservable::TotalEntropy));
     }
     return value;
 }

@@ -107,7 +107,7 @@ void residual_internal_energy_identity_ladder() {
             recording_support::field("T_plus", temperature + delta_temperature),
             recording_support::field("T_minus", temperature - delta_temperature),
         });
-        recording_support::compare(comparison_id, "residual_internal_energy", "J/mol", state.residual_internal_energy,
+        recording_support::compare(comparison_id, "residual_internal_energy", "J/mol", state.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value(),
             centered, recording_support::Rule::ReferenceOrOne, 0.0, 2.0e-7, "centered_temperature_derivative",
             point_inputs);
     }
@@ -115,9 +115,9 @@ void residual_internal_energy_identity_ladder() {
     const double entropy = -gas_constant * (state.residual_helmholtz + temperature * a_t);
     const double enthalpy = gas_constant * temperature * (state.compressibility_factor - 1.0 - temperature * a_t);
     // The 0.003 K difference agrees to about 2e-10 (truncation-limited); 1e-8 keeps a 50x margin.
-    recording_support::compare("residual_entropy", "residual_entropy", "J/mol/K", state.residual_entropy, entropy,
+    recording_support::compare("residual_entropy", "residual_entropy", "J/mol/K", state.caloric(epcsaft::PropertyObservable::ResidualEntropy).value(), entropy,
         recording_support::Rule::ReferenceOrOne, 0.0, 1.0e-8, "centered_temperature_derivative", inputs);
-    recording_support::compare("residual_enthalpy", "residual_enthalpy", "J/mol", state.residual_enthalpy, enthalpy,
+    recording_support::compare("residual_enthalpy", "residual_enthalpy", "J/mol", state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), enthalpy,
         recording_support::Rule::ReferenceOrOne, 0.0, 1.0e-8, "centered_temperature_derivative", inputs);
 }
 
@@ -132,9 +132,9 @@ void residual_properties_and_caloric_ladders() {
         const auto density_state = model.state(item.temperature, pressure_state.molar_density, item.composition);
         const double D = pressure_state.pressure_density_derivative / (gas_constant * item.temperature);
         CHECK(std::isfinite(D) && D > 0.0);
-        CHECK(std::isfinite(density_state.residual_isochoric_heat_capacity));
-        CHECK(pressure_state.residual_isobaric_heat_capacity.has_value());
-        const double cp = *pressure_state.residual_isobaric_heat_capacity;
+        CHECK(std::isfinite(density_state.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value()));
+        CHECK(pressure_state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity).has_value());
+        const double cp = *pressure_state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity);
         CHECK(std::isfinite(cp));
         const auto inputs = recording_support::fields({model_inputs(item.parameters, item.temperature, 1.0 / pressure_state.molar_density, item.composition), p1_pressure_record("central", pressure_state, item.pressure, item.branch_name), recording_support::field("D", D)});
         double cv_coarse = 0.0;
@@ -143,15 +143,15 @@ void residual_properties_and_caloric_ladders() {
             const double delta = deltas[step];
             const auto cv_plus = model.state(item.temperature + delta, pressure_state.molar_density, item.composition);
             const auto cv_minus = model.state(item.temperature - delta, pressure_state.molar_density, item.composition);
-            const double cv_reference = (cv_plus.residual_internal_energy - cv_minus.residual_internal_energy) / (2.0 * delta);
+            const double cv_reference = (cv_plus.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value() - cv_minus.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value()) / (2.0 * delta);
             const double tolerance = delta <= 0.01 ? 1.0e-8 : 1.0e-5;
             const std::string point = std::string(item.name) + "/" + recording_support::number(delta);
-            p1_compare("cv-ladder/" + point, "residual_isochoric_heat_capacity", "J/mol/K", density_state.residual_isochoric_heat_capacity, cv_reference, recording_support::fields({inputs, recording_support::field("route", "fixed-density"), recording_support::field("delta_T", delta), recording_support::field("P_plus", cv_plus.pressure), recording_support::field("P_minus", cv_minus.pressure)}), tolerance, "p1-cv");
+            p1_compare("cv-ladder/" + point, "residual_isochoric_heat_capacity", "J/mol/K", density_state.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value(), cv_reference, recording_support::fields({inputs, recording_support::field("route", "fixed-density"), recording_support::field("delta_T", delta), recording_support::field("P_plus", cv_plus.pressure), recording_support::field("P_minus", cv_minus.pressure)}), tolerance, "p1-cv");
             const auto cp_plus = model.state_at_pressure(item.temperature + delta, item.pressure, item.composition, item.branch);
             const auto cp_minus = model.state_at_pressure(item.temperature - delta, item.pressure, item.composition, item.branch);
             CHECK(close(cp_plus.pressure, item.pressure, 1.0e-9));
             CHECK(close(cp_minus.pressure, item.pressure, 1.0e-9));
-            const double cp_reference = (cp_plus.residual_enthalpy - cp_minus.residual_enthalpy) / (2.0 * delta);
+            const double cp_reference = (cp_plus.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value() - cp_minus.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()) / (2.0 * delta);
             p1_compare("cp-ladder/" + point, "residual_isobaric_heat_capacity", "J/mol/K", cp, cp_reference, recording_support::fields({inputs, p1_pressure_record("plus", cp_plus, item.pressure, item.branch_name), p1_pressure_record("minus", cp_minus, item.pressure, item.branch_name), recording_support::field("route", "fixed-pressure"), recording_support::field("delta_T", delta)}), tolerance, "p1-cp");
             if (step == 2) {
                 cv_coarse = cv_reference;
@@ -170,14 +170,14 @@ void residual_properties_and_caloric_ladders() {
         const double reference = gas_constant * 300 * (-300 * derivatives.gradient[0] - derivatives.gradient[1] / rho);
         const auto inputs = model_inputs(ethane.parameters(), 300, 1 / rho, {1});
         recording_support::compare("dilute-enthalpy/" + recording_support::number(rho), "residual_enthalpy", "J/mol",
-            state.residual_enthalpy, reference, recording_support::Rule::ReferenceScale, 0, 1e-10, "residual_enthalpy",
+            state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value(), reference, recording_support::Rule::ReferenceScale, 0, 1e-10, "residual_enthalpy",
             inputs);
     }
 
     for (double rho : {1e-12, 1e-15}) {
         const auto state = ethane.state(300, rho, {1});
         const auto action = ethane.density_actions(300, rho, {1}, {epcsaft::PropertyObservable::ResidualEnthalpy}, {{1, 0, {0}, {}}});
-        CHECK(action.results[0].value && std::abs(*action.results[0].value / state.residual_enthalpy - 1) <= 1e-10);
+        CHECK(action.results[0].value && std::abs(*action.results[0].value / state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value() - 1) <= 1e-10);
     }
 
     epcsaft::HelmholtzModel dilute_model(properties_support::neutral_binary());
@@ -188,23 +188,24 @@ void residual_properties_and_caloric_ladders() {
         dilute_states[index] = dilute_model.state(300.0, dilute_densities[index], dilute_composition);
         const auto& state = dilute_states[index];
         CHECK(finite_state_without_cp(state));
-        CHECK(state.residual_isobaric_heat_capacity.has_value());
+        CHECK(state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity).has_value());
         const double D = state.pressure_density_derivative / (gas_constant * 300.0);
-        p1_observe("dilute-state/" + recording_support::number(dilute_densities[index]), "residual_helmholtz_over_rho", "m3/mol", state.residual_helmholtz / dilute_densities[index], recording_support::fields({model_inputs(dilute_model.parameters(), 300.0, 1.0 / dilute_densities[index], dilute_composition), recording_support::field("D", D), recording_support::field("fields_over_rho", std::vector<double>{state.residual_entropy / dilute_densities[index], state.residual_internal_energy / dilute_densities[index], state.residual_enthalpy / dilute_densities[index], state.residual_isochoric_heat_capacity / dilute_densities[index], *state.residual_isobaric_heat_capacity / dilute_densities[index]})}), "dilute_ladder");
+        p1_observe("dilute-state/" + recording_support::number(dilute_densities[index]), "residual_helmholtz_over_rho", "m3/mol", state.residual_helmholtz / dilute_densities[index], recording_support::fields({model_inputs(dilute_model.parameters(), 300.0, 1.0 / dilute_densities[index], dilute_composition), recording_support::field("D", D), recording_support::field("fields_over_rho", std::vector<double>{state.caloric(epcsaft::PropertyObservable::ResidualEntropy).value() / dilute_densities[index], state.caloric(epcsaft::PropertyObservable::ResidualInternalEnergy).value() / dilute_densities[index], state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value() / dilute_densities[index], state.caloric(epcsaft::PropertyObservable::ResidualIsochoricHeatCapacity).value() / dilute_densities[index], *state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity) / dilute_densities[index]})}), "dilute_ladder");
     }
     const auto& coarse = dilute_states[2];
     const auto& fine = dilute_states[3];
     const auto dilute_inputs = recording_support::fields({model_inputs(dilute_model.parameters(), 300.0, 1.0 / dilute_densities[2], dilute_composition), recording_support::field("rho_coarse", dilute_densities[2]), recording_support::field("rho_fine", dilute_densities[3])});
-    const std::array<std::pair<const char*, double epcsaft::State::*>, 4> dilute_fields = {{{"residual_entropy", &epcsaft::State::residual_entropy}, {"residual_internal_energy", &epcsaft::State::residual_internal_energy}, {"residual_enthalpy", &epcsaft::State::residual_enthalpy}, {"residual_isochoric_heat_capacity", &epcsaft::State::residual_isochoric_heat_capacity}}};
-    for (const auto& [quantity, field] : dilute_fields) {
-        p1_compare(std::string("dilute-limit/") + quantity, quantity,
-                   std::string(quantity) == "residual_entropy"
-                       || std::string(quantity) == "residual_isochoric_heat_capacity"
-                       ? "J m3/(mol2 K)" : "J m3/mol2",
-                   coarse.*field / dilute_densities[2], fine.*field / dilute_densities[3],
+    using O = epcsaft::PropertyObservable;
+    for (auto observable : {O::ResidualEntropy, O::ResidualInternalEnergy, O::ResidualEnthalpy,
+                            O::ResidualIsochoricHeatCapacity}) {
+        const auto quantity = epcsaft::caloric_name(1, epcsaft::property_kind(observable));
+        const bool per_kelvin = observable == O::ResidualEntropy || observable == O::ResidualIsochoricHeatCapacity;
+        p1_compare("dilute-limit/" + quantity, quantity.c_str(), per_kelvin ? "J m3/(mol2 K)" : "J m3/mol2",
+                   coarse.caloric(observable).value() / dilute_densities[2],
+                   fine.caloric(observable).value() / dilute_densities[3],
                    dilute_inputs, 5.0e-6, "p1-dilute-limit");
     }
-    p1_compare("dilute-limit/residual_isobaric_heat_capacity", "residual_isobaric_heat_capacity", "J m3/(mol2 K)", *coarse.residual_isobaric_heat_capacity / dilute_densities[2], *fine.residual_isobaric_heat_capacity / dilute_densities[3], dilute_inputs, 5.0e-6, "p1-dilute-limit");
+    p1_compare("dilute-limit/residual_isobaric_heat_capacity", "residual_isobaric_heat_capacity", "J m3/(mol2 K)", *coarse.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity) / dilute_densities[2], *fine.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity) / dilute_densities[3], dilute_inputs, 5.0e-6, "p1-dilute-limit");
 
     epcsaft::HelmholtzModel conditioning_model(properties_support::ethane());
     const auto conditioned = conditioning_model.state(280.0, 3000.0, {1.0});
@@ -212,11 +213,11 @@ void residual_properties_and_caloric_ladders() {
     const double conditioned_D = conditioned.pressure_density_derivative / (gas_constant * 280.0);
     const double unavailable_D = unavailable.pressure_density_derivative / (gas_constant * 280.0);
     CHECK(std::isfinite(conditioned_D) && conditioned_D > 0.0);
-    CHECK(conditioned.residual_isobaric_heat_capacity.has_value());
-    p1_observe("conditioning/near-zero-positive-D", "D", "1", conditioned_D, recording_support::fields({model_inputs(conditioning_model.parameters(), 280.0, 1.0 / 3000.0, {1.0}), recording_support::field("D", conditioned_D), recording_support::field("cp", *conditioned.residual_isobaric_heat_capacity)}), "conditioning_stress");
-    p1_observe("conditioning/near-zero-positive-cp", "residual_isobaric_heat_capacity", "J/mol/K", *conditioned.residual_isobaric_heat_capacity, recording_support::fields({model_inputs(conditioning_model.parameters(), 280.0, 1.0 / 3000.0, {1.0}), recording_support::field("D", conditioned_D)}), "conditioning_stress");
+    CHECK(conditioned.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity).has_value());
+    p1_observe("conditioning/near-zero-positive-D", "D", "1", conditioned_D, recording_support::fields({model_inputs(conditioning_model.parameters(), 280.0, 1.0 / 3000.0, {1.0}), recording_support::field("D", conditioned_D), recording_support::field("cp", *conditioned.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity))}), "conditioning_stress");
+    p1_observe("conditioning/near-zero-positive-cp", "residual_isobaric_heat_capacity", "J/mol/K", *conditioned.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity), recording_support::fields({model_inputs(conditioning_model.parameters(), 280.0, 1.0 / 3000.0, {1.0}), recording_support::field("D", conditioned_D)}), "conditioning_stress");
     CHECK(std::isfinite(unavailable_D) && unavailable_D < 0.0);
-    const bool unavailable_cp = !unavailable.residual_isobaric_heat_capacity.has_value();
+    const bool unavailable_cp = !unavailable.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity).has_value();
     recording_support::compare_custom("conditioning/negative-D-cp-unavailable",
         "residual_isobaric_heat_capacity_available", "bool", unavailable_cp ? 0.0 : 1.0, 0.0, "absolute",
         unavailable_cp, "mechanical_conditioning",
@@ -266,11 +267,11 @@ void derivatives_and_limits() {
         for (double rho : {1e-100, 1e-150, 1e-300}) {
             try {
                 const auto state = dilute.state(300, rho, {1}, derived);
-                CHECK(std::isfinite(state.pressure) && std::isfinite(state.residual_enthalpy));
+                CHECK(std::isfinite(state.pressure) && std::isfinite(state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value()));
                 CHECK(std::abs(state.pressure / (epcsaft::GAS_CONSTANT_J_PER_MOL_K * 300 * rho) - 1) <= 1e-10);
                 CHECK(std::isfinite(state.pressure_density_derivative));
                 std::cout << std::setprecision(17) << "state," << derived << ',' << rho << ',' << state.pressure << ','
-                    << state.residual_enthalpy << ',' << state.pressure_density_derivative << '\n';
+                    << state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value() << ',' << state.pressure_density_derivative << '\n';
                 CHECK(state.density_parameter_derivative.empty());
             } catch (const std::runtime_error& error) {
                 std::cout << "refusal," << derived << ',' << rho << ',' << error.what() << '\n';

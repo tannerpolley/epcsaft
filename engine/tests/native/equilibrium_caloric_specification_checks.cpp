@@ -75,7 +75,7 @@ void roundtrips() {
     auto q=sat;q.phases[1].amount=AmountSpec{};
     const auto liquid=pure.state(*ref.temperature,ref.molar_densities[0],{1});
     const auto vapor=pure.state(*ref.temperature,ref.molar_densities[1],{1});
-    const double hl=*liquid.total_enthalpy,hv=*vapor.total_enthalpy,sl=*liquid.total_entropy,sv=*vapor.total_entropy;
+    const double hl=*liquid.caloric(epcsaft::PropertyObservable::TotalEnthalpy),hv=*vapor.caloric(epcsaft::PropertyObservable::TotalEnthalpy),sl=*liquid.caloric(epcsaft::PropertyObservable::TotalEntropy),sv=*vapor.caloric(epcsaft::PropertyObservable::TotalEntropy);
     for(bool h:{true,false}) {
         const auto result=recovered(pure,q,ref,h,300,h?"PH3":"PS3");
         for(std::size_t i=0;i<2;++i) CHECK(pure.state(*result.temperature,result.molar_densities[i],{1}).pressure_density_derivative>0);
@@ -203,7 +203,7 @@ void actions() {
     // alpha/cp identity: P_T = R/v - R F_V - RT F_TV, alpha = P_T/(rho P_rho).
     const auto state=pure.state(350,ref.molar_densities[0],{1});
     const double pt=GAS_CONSTANT_J_PER_MOL_K*(ref.molar_densities[0]-e.gradient[1]-350*e.hessian[3]);
-    const double expected=350*pt/(ref.molar_densities[0]*ref.molar_densities[0]*state.pressure_density_derivative* *state.total_isobaric_heat_capacity);
+    const double expected=350*pt/(ref.molar_densities[0]*ref.molar_densities[0]*state.pressure_density_derivative* *state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity));
     compare("PS4/isentropic",action(c,r,{pd}),expected,std::abs(expected),1e-8);
     auto sat=vapor;sat.phases={equilibrium_support::phase("L",PhaseKind::Liquid),equilibrium_support::phase("V",PhaseKind::Vapor,AmountSpec::pinned(0))};
     sat.pressure.value=1e6;sat.temperature=FreeValue::variable(300);sat.feed.values={2.5};sat.solver_options.values[epcsaft::policy::row] = 1e-11;

@@ -129,7 +129,7 @@ symbol that evaluates them.
 |---|---|---|
 | Which parameter document is admitted, and with what structure? | `surface/parameter_builder.cpp` | `build_parameters` |
 | Which parameter values are admitted for a model? | `properties/helmholtz_model.cpp` | `HelmholtzModel` constructor |
-| Segment sigma, diameter and their temperature derivative | `contributions/helmholtz.hpp` | `segment_sigma`, `segment_diameter`, `segment_diameter_temperature_derivative` |
+| Segment sigma and diameter, including their temperature dependence | `contributions/helmholtz.hpp` | `segment_sigma`, `segment_diameter` |
 | Residual and ideal Helmholtz terms | `contributions/` | `helmholtz.hpp`, `association.hpp`, `electrolyte.hpp`, `born.hpp`, `ideal.hpp` |
 | State properties and their derivative tapes | `properties/helmholtz_model.cpp`, `properties/helmholtz_tape.hpp` | `HelmholtzModel::state`, `admitted_segment_geometry` |
 | Packing coefficient read by compiled rows | `properties/helmholtz_tape.hpp`, `properties/helmholtz_model.hpp` | `packing_terms`, `PackingTermsValues` |

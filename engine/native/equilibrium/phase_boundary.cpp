@@ -1203,13 +1203,13 @@ bool caloric_seed(const CompiledSystem& c, std::vector<double>& point, const Dri
         double part, capacity;
         if (destination.calorics) {
             const auto ideal = anchored_ideal(*destination.calorics, c.problem.phases[p].support, at.composition[p], 1 / rho, t, 0.0);
-            part = enthalpy ? ideal.enthalpy + state.residual_enthalpy : ideal.entropy + state.residual_entropy;
-            capacity = ideal.isobaric_heat_capacity + state.residual_isobaric_heat_capacity.value_or(NAN);
+            part = enthalpy ? ideal.enthalpy + state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value() : ideal.entropy + state.caloric(epcsaft::PropertyObservable::ResidualEntropy).value();
+            capacity = ideal.isobaric_heat_capacity + state.caloric(epcsaft::PropertyObservable::ResidualIsobaricHeatCapacity).value_or(NAN);
         } else {
-            const auto& property = enthalpy ? state.total_enthalpy : state.total_entropy;
+            const auto& property = enthalpy ? state.caloric(epcsaft::PropertyObservable::TotalEnthalpy) : state.caloric(epcsaft::PropertyObservable::TotalEntropy);
             if (!property) throw std::domain_error("caloric seed state has no finite total caloric value");
             part = *property;
-            capacity = state.total_isobaric_heat_capacity.value_or(NAN);
+            capacity = state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity).value_or(NAN);
         }
         if (pure) endpoints[p] = part;
         else { value += at.amount[p] * part; cp += at.amount[p] * capacity; }

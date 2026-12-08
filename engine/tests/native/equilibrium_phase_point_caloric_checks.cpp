@@ -15,7 +15,7 @@ void internal_energy_specification() {
         double value=0;const auto c=m.parameters().component_count();
         for(std::size_t p=0;p<r.phase_count;++p) {
             const std::vector<double> x(r.mole_fractions.begin()+p*c,r.mole_fractions.begin()+(p+1)*c);
-            value+=r.amounts[p]* *m.state(*r.temperature,r.molar_densities[p],x).total_internal_energy;
+            value+=r.amounts[p]* *m.state(*r.temperature,r.molar_densities[p],x).caloric(epcsaft::PropertyObservable::TotalInternalEnergy);
         }
         return value;
     };
@@ -65,7 +65,7 @@ void internal_energy_specification() {
                 for(std::size_t i=0;i<4;++i)for(std::size_t j=0;j<4;++j)expected+=move[i]*derivative.hessian[i*4+j]*move[j];
                 expected+=dn[0]*dn[0]/amounts[0]+dn[1]*dn[1]/amounts[1]-2*dv*dtotal/vol+amount*dv*dv/(vol*vol);
                 const auto state=model.state(180,1/at.volume[phase],at.composition[phase]);
-                expected+=amount* *state.total_isochoric_heat_capacity/(R*180*180)*dt*dt;
+                expected+=amount* *state.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity)/(R*180*180)*dt*dt;
                 for(std::size_t i=0;i<2;++i)tangent[shape.x[i]]=dn[i]/amounts[i]-dtotal/amount;
                 tangent[*shape.amount]=dtotal;
                 tangent[shape.volume]=(at.packing[phase].component[0]*dn[0]/amounts[0]+at.packing[phase].component[1]*dn[1]/amounts[1])/at.packing[phase].coefficient
@@ -105,7 +105,7 @@ void internal_energy_specification() {
     compare("UV/reference/homogeneous-U",energy(model,tp),3720.0048586268294,3720.0048586268294,1e-8);
     const auto c=compile_problem(model,solved.first);auto u=direction(c),v=direction(c);u.internal_energy_j=1;v.volume_m3=*solved.first.volume_m3;
     const auto state=model.state(300,tp.molar_densities[0],{0.5,0.5});const auto eos=model.evaluate(300,1/tp.molar_densities[0],{0.5,0.5},DerivativeOrder::Hessian);
-    const double cv=*state.total_isochoric_heat_capacity,pt=R*(tp.molar_densities[0]-eos.gradient[1]-300*eos.hessian[1]);
+    const double cv=*state.caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity),pt=R*(tp.molar_densities[0]-eos.gradient[1]-300*eos.hessian[1]);
     compare("UV/action/TU",action(c,solved.second,{u}),1/cv,1/cv,1e-8);
     compare("UV/action/PU",action(c,solved.second,{u},SolvedStateObservableKind::Pressure),pt/cv,std::abs(pt/cv),1e-8);
     const double tv=(1e5-300*pt)/cv* *solved.first.volume_m3;
@@ -135,20 +135,20 @@ void isothermal_row_columns() {
     const auto solved=solve_compiled(compiled);CHECK(solved.has_state());
     const auto diagnostics=reaction_references(model,298.15,1e5,*c.problem.source_reference,
         {c.problem.reactions[0].stoichiometry},{*c.problem.reactions[0].reference},0,std::nullopt,1,{0});
-    CHECK(diagnostics[0].terminal_contraction_parameter_derivative[0]);
-    CHECK(diagnostics[0].terminal_contraction_temperature_parameter_derivative[0]);
-    const auto lower_entry=std::find_if(diagnostics[0].lower_derivatives.begin(),diagnostics[0].lower_derivatives.end(),
+    CHECK(diagnostics[0].partial(0, 0, 0));
+    CHECK(diagnostics[0].partial(1, 0, 0));
+    const auto lower_entry=std::find_if(diagnostics[0].derivatives.begin(),diagnostics[0].derivatives.end(),
         [](const auto& d){return d.temperature_order==1 && d.pressure_order==0 && d.parameter==0;});
-    CHECK(lower_entry!=diagnostics[0].lower_derivatives.end());
+    CHECK(lower_entry!=diagnostics[0].derivatives.end());
     const auto& lower=*lower_entry;
     const auto inputs=recording_support::fields({equilibrium_support::state_inputs(compiled),
         recording_support::field("dielectric_T_slope_per_K",1e10),
-        recording_support::field("C_theta",*diagnostics[0].terminal_contraction_parameter_derivative[0]),
+        recording_support::field("C_theta",*diagnostics[0].partial(0, 0, 0)),
         recording_support::field("C_Ttheta",*lower.value),
         recording_support::field("site_residual",lower.diagnostics.association_residual)});
     Quantity theta{"C_theta","1/angstrom",1e-10,{}};
     compare("reference-calorics/dependencies/lower-column/available-theta",theta,
-        *diagnostics[0].terminal_contraction_parameter_derivative[0],46.619570441218094,inputs,1e-10);
+        *diagnostics[0].partial(0, 0, 0),46.619570441218094,inputs,1e-10);
     const auto shifted_rows=[&](double delta) {
         auto p=c.parameters;auto problem=c.problem;p.born_diameter_angstrom[1]+=delta;problem.feed.values[0]+=delta;
         HelmholtzModel shifted_model(p,c.active);const auto shifted_compiled=compile_problem(shifted_model,problem);
