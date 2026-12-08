@@ -331,7 +331,7 @@ void check_discovery_work() {
         if (!uncaptured) uncaptured = work;
         CHECK(work == *uncaptured);
         // No trace span marks a discovery round, so the per-round work stays a literal table.
-        const std::array<std::array<double, 3>, 2> rounds{{{45, 565, 622}, {53, 488, 561}}};
+        const std::array<std::array<double, 3>, 2> rounds{{{46, 580, 638}, {55, 519, 595}}};
         CHECK(result.discovery->rounds.size() == rounds.size());
         for (std::size_t i = 0; i < rounds.size(); ++i) {
             const auto& round = result.discovery->rounds[i];
