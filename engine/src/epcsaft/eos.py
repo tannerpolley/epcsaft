@@ -10,7 +10,7 @@ Parameter names and array order come from ``Parameters``.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -205,10 +205,11 @@ def _branch(phase: str | None) -> _core.DensityBranch:
     raise ParameterError(f"unknown phase {phase}; expected liquid, vapor or None")
 
 
-def _state_coordinate(rho, pressure):
-    if (rho is None) == (pressure is None):
+def _state_coordinate[T](rho: T | None, pressure: T | None) -> T:
+    value = rho if pressure is None else pressure
+    if value is None or (rho is not None and pressure is not None):
         raise ParameterError("exactly one of rho or P is required")
-    return rho if pressure is None else pressure
+    return value
 
 
 def _anchor_density(anchor: State | None) -> float | None:
@@ -484,6 +485,7 @@ class Mixture:
             if len(ions) < 2 or ions[0] not in self.component_ids or ions[1] not in self.component_ids:
                 raise ParameterError(f"unknown ion component in {ions}")
             indices = (self.component_ids.index(ions[0]), self.component_ids.index(ions[1]))
+            assert stoichiometry is not None
             formula = cast(tuple[int, int], tuple(stoichiometry))
             native = _core.infinite_dilution_reference(self._model, T, P, fractions, indices, formula)
         return Reference(self._model, self.component_ids, T, P, fractions, indices, formula, native)
@@ -543,14 +545,20 @@ class Mixture:
             T, rho, self._composition(x), observables, self._directions(directions, "molar_density", DensityActionDirection)
         )
 
-    def _directions(self, directions, coordinate, constructor):
+    def _directions[D: (DensityActionDirection, PressureActionDirection)](
+        self, directions: Sequence[D], coordinate: str, constructor: type[D],
+    ) -> Sequence[D]:
         if len(self.component_ids) != 1:
             return directions
         return [
             constructor(d.temperature, getattr(d, coordinate), d.composition or (0.0,), d.parameter) for d in directions
         ]
 
-    def _pressure_action(self, function, T, P, x, phase, observables, directions, anchor):
+    def _pressure_action[R](
+        self, function: Callable[..., R],
+        T: float, P: float, x: Sequence[float] | None, phase: str, observables: Sequence[PropertyObservable],
+        directions: Sequence[PressureActionDirection], anchor: State | None,
+    ) -> R:
         return function(T, P, self._composition(x), _branch(phase), observables,
                         self._directions(directions, "pressure", PressureActionDirection), _anchor_density(anchor))
 

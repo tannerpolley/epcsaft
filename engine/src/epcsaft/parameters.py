@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import tomllib
 import warnings
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
@@ -51,6 +51,7 @@ def _text(record: Mapping[str, Any], key: str, name: str) -> str:
 
 
 def _walk_mappings(value: object) -> Iterator[Mapping[str, Any]]:
+    children: Iterable[object]
     if isinstance(value, Mapping):
         yield value
         children = value.values()
@@ -98,7 +99,7 @@ class _Entries(list[_core.ParameterEntry]):
     def cite(self, declared: object) -> None:
         self.cited |= {(source.get("packet"), source["domain_id"]) for source in _sources(declared)}
 
-    def add(self, identity: object, field: str, index: Sequence[int], value: object, name: str, declared: object, *,
+    def add(self, identity: object, field: str, index: Sequence[int], value: object, name: object, declared: object, *,
             repeat_of: str | None = None) -> None:
         """Append one scalar; ``declared`` is what the document declares it with, None for a value the reader supplies."""
         self.cite(declared)
@@ -203,7 +204,7 @@ _FIELD_ERRORS = {
 }
 
 
-def _field(record, group):
+def _field(record: Mapping[str, object], group: str) -> str:
     family = record.get("family")
     fields = _FIELDS[group]
     if not isinstance(family, str) or family not in fields:
@@ -211,7 +212,8 @@ def _field(record, group):
     return fields[family] or family
 
 
-def _model_families(document, entries, positions, component_records):
+def _model_families(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
+                    component_records: Mapping[str, object]) -> dict[str, str]:
     records = {}
     for record in _records(document.get("model_families", ()), "model_families"):
         kind = record.get("kind")
@@ -263,7 +265,7 @@ def _model_families(document, entries, positions, component_records):
     return choices
 
 
-def _correlations(document, entries, positions):
+def _correlations(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int]) -> None:
     sigma_term = permittivity_term = 0
     for index, item in enumerate(_records(document.get("correlations", ()), "correlation")):
         component = _text(item, "component_id", f"correlation[{index}]")
@@ -301,14 +303,17 @@ def _correlations(document, entries, positions):
             permittivity_term += 1
 
 
-def _association(document, entries, positions, laws):
+def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
+                 laws: dict[str, tuple[int, Mapping[str, object]]]) -> tuple[Mapping[str, Any], dict[tuple[str, str], tuple[int, Any]]]:
     topology = _mapping(document.get("topology", {}), "topology")
     presets = topology.get("presets", ())
     if isinstance(presets, Sequence) and not isinstance(presets, (str, bytes)) and presets:
         raise ParameterError("topology.presets is not supported")
-    sites = {}
+    sites: dict[tuple[str, str], tuple[int, Any]] = {}
+    pathways: Mapping[object, int] = {"weighted": 1, "complement": 2}
     for index, item in enumerate(_records(topology.get("sites", ()), "topology.sites")):
-        key = tuple(_text(item, name, f"topology site[{index}]") for name in ("component_id", "site_id"))
+        label = f"topology site[{index}]"
+        key = (_text(item, "component_id", label), _text(item, "site_id", label))
         if key[0] not in positions:
             continue
         if key in sites:
@@ -317,17 +322,19 @@ def _association(document, entries, positions, laws):
         sites[key] = (slot, item.get("multiplicity"))
         entries.cite(_own(item))
         for field, name, value in (
-            ("site_pathway", "pathway", {"weighted": 1, "complement": 2}.get(item.get("pathway"), 0)),
+            ("site_pathway", "pathway", pathways.get(item.get("pathway"), 0)),
             ("site_correction", "symmetric_reactive_site_correction", 1),
         ):
             if item.get(name):
                 entries.marker(f"topology/{key[0]}/{key[1]}/{name}", field, (slot,), value)
-    edges, identities = [], {}
+    edges = []
+    identities: dict[str, tuple[str, tuple[int, ...]]] = {}
     for index, edge in enumerate(_records(topology.get("edges", ()), "topology.edges")):
         ends = []
         for name in ("endpoint_a", "endpoint_b"):
             endpoint = _mapping(edge.get(name), "topology endpoint")
-            ends.append(tuple(_text(endpoint, field, f"topology edge[{index}].{name}") for field in ("component_id", "site_id")))
+            label = f"topology edge[{index}].{name}"
+            ends.append((_text(endpoint, "component_id", label), _text(endpoint, "site_id", label)))
         if any(component not in positions for component, _ in ends):
             continue
         if missing := next((end for end in ends if end not in sites), None):
@@ -360,8 +367,8 @@ def _association(document, entries, positions, laws):
                 values = inputs.get(name)
                 if not isinstance(values, Sequence) or len(values) != 2:
                     raise ParameterError("combining rule requires two self edges")
-                if missing := [value for value in values if value not in identities]:
-                    raise ParameterError(f"missing association input {missing[0]}")
+                if unknown := [key for key in values if key not in identities]:
+                    raise ParameterError(f"missing association input {unknown[0]}")
                 found = [identities[value] for value in values]
                 if any(family != name for family, _ in found):
                     raise ParameterError(f"association {name} input has wrong family")
@@ -389,7 +396,7 @@ def _packet_manifest(path: Path) -> dict[str, Any] | None:
     return tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
-def _packet_records(document: Mapping[str, Any]):
+def _packet_records(document: Mapping[str, Any]) -> dict[str, Any]:
     topology = document.get("topology", {})
     return {key: document.get(key, ()) for key in _RECORD_KEYS} | {
         key: topology.get(key, ()) for key in _TOPOLOGY_KEYS
@@ -502,7 +509,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         schema="epcsaft.parameters", schema_version=1, components=[], correlations=[], pairs=[],
         model_coefficients=None, materialization=[], topology={key: [] for key in _TOPOLOGY_KEYS},
     )
-    families = {}
+    families: dict[str, tuple[str, Mapping[str, Any]]] = {}
     absent = {kind: {"kind": kind, "choice": "none"} for kind in _FAMILY_DEFAULTS}
     documents = []
     all_selected = [name for _, names in packets for name in names]
@@ -797,16 +804,17 @@ class Parameters:
         if missing := next((name for name in selected_ids if name not in component_records), None):
             raise ParameterError(f"unknown component_id {missing}")
 
-        entries, laws = _Entries(), {}
+        entries = _Entries()
+        laws: dict[str, tuple[int, Mapping[str, object]]] = {}
         for mixing in _cation_mixing(document, selected_ids):
-            indices = [positions[name] for name in (mixing["solvent"], *mixing["cations"], mixing["anion"])]
+            mixing_indices = [positions[name] for name in (mixing["solvent"], *mixing["cations"], mixing["anion"])]
             for item in _records(mixing["coefficients"], "cation_mixing coefficient"):
                 if set(item) != {"identity", "family", "value"}:
                     raise ParameterError(f"cation_mixing coefficient keys {sorted(item)}; expected family, identity, value")
                 field = _field(item, "cation_mixing")
                 if set(_mapping(item["value"], "cation_mixing value")) != {"magnitude", "unit"}:
                     raise ParameterError(f"cation_mixing coefficient {item['identity']} value needs exactly magnitude and unit")
-                entries.coefficient(item, field, indices, name="cation_mixing")
+                entries.coefficient(item, field, mixing_indices, name="cation_mixing")
         for name, position in positions.items():
             prefix = f"component/{name}"
             record = component_records[name]
@@ -830,15 +838,15 @@ class Parameters:
             indices = (positions[a], positions[b])
             for item in _records(pair.get("coefficients", ()), f"pair/{a}/{b} coefficients"):
                 field = _field(item, "pair")
-                identity = item.get("identity")
-                if not isinstance(identity, str):
+                pair_identity = item.get("identity")
+                if not isinstance(pair_identity, str):
                     raise ParameterError(f"pair/{a}/{b} coefficient has no identity")
                 if field == "k_ij_reciprocal_temperature_slope":
                     entries.coefficient(item, field, indices)
                     if "reference_temperature" not in item:
-                        raise ParameterError(f"missing reference temperature for {identity}")
+                        raise ParameterError(f"missing reference temperature for {pair_identity}")
                     reference = _mapping(item["reference_temperature"], "pair reference temperature")
-                    entries.add(f"{identity}/reference_temperature", "k_ij_reference_temperature", indices, reference, identity, reference)
+                    entries.add(f"{pair_identity}/reference_temperature", "k_ij_reference_temperature", indices, reference, pair_identity, reference)
                 else:
                     _scalar(item, field, indices, laws, entries)
         choices = _model_families(document, entries, positions, component_records)
@@ -909,8 +917,8 @@ class Parameters:
                         values = domain[key] if field == "solute_molality" else {"": domain[key]}
                         for solute, value in values.items():
                             names = [] if intensive else [solute] if solute else domain.get("ionic_strength_solutes", [])
-                            indices = [positions[n] for n in names if n in chosen]
-                            if not intensive and not fraction and not indices:
+                            bound_indices = [positions[n] for n in names if n in chosen]
+                            if not intensive and not fraction and not bound_indices:
                                 continue
                             magnitude, unit = (value["magnitude"], value["unit"]) if isinstance(value, Mapping) else (value, default_unit)
                             if intensive:
@@ -918,7 +926,7 @@ class Parameters:
                                     continue
                                 intensive_bounds.add(bound)
                             solvent = 0 if intensive or fraction else positions[domain["solvent"]]
-                            bounds.append(_core.DomainBound(packet, domain_id, solute, unit, quantity, limit, solvent, indices, magnitude))
+                            bounds.append(_core.DomainBound(packet, domain_id, solute, unit, quantity, limit, solvent, bound_indices, magnitude))
         if bounds:
             result._bounds = _core.admit_domains(result._native, bounds)
         result._document = native_document

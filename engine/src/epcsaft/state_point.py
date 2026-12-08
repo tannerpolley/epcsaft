@@ -325,17 +325,20 @@ class _Reads:
 class _Phase(_Reads):
     """Property view of one phase at the time it was solved."""
 
-    def __init__(self, model, label, kind, state: State | None, temperature=None, pressure=None, composition=None,
-                 result=None, index=None, compiled=None, fraction=None):
+    def __init__(self, model: Mixture, label: str, kind: str, state: State | None, temperature: float | None = None,
+                 pressure: float | None = None, composition: Sequence[float] | None = None,
+                 result: eq.EquilibriumResult | None = None, index: int | None = None,
+                 compiled: _core.CompiledSystem | None = None, fraction: float | None = None) -> None:
         self._model, self._result, self._index, self._compiled = model, result, index, compiled
         self._label, self.stateOfAggregation, self.state = label, kind, state
         self._values = dict(temperature=temperature, pressure=pressure, fraction=composition, phaseFraction=fraction)
         self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction] = {}
 
-    def _material_values(self, label):
+    def _material_values(self, label: str) -> list[tuple[str, str, str | None, tuple[Any, ...]]]:
         return [(name, label, basis, _as_vector(self[name])) for name, basis in _PHASE_INPUTS.items()]
 
-    def _amount(self):
+    def _amount(self) -> float:
+        assert self._result is not None and self._index is not None
         return self._result.amounts[self._index]
 
     def __getitem__(self, name: str) -> Any:
@@ -350,6 +353,7 @@ class _Phase(_Reads):
             raise StatePointError("volume: no native molar-volume state field")
         field, _, _ = _FIELDS[key]
         if self._result is not None and key in _CALORICS:
+            assert self._index is not None
             observable = eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, self._index, 0, _CALORICS[key])
             return self._observable(key, observable)
         return getattr(self.state, field)
