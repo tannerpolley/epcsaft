@@ -148,7 +148,7 @@ template<class State> bool liquid_side(const State& state) {
 void write_guess(const CompiledSystem& c, std::size_t p, std::vector<double>& x, std::vector<double>& point, bool declared = false) {
     const auto& support = c.problem.phases[p].support;
     for (std::size_t i = 0; i < x.size(); ++i)
-        if (!std::binary_search(support.begin(), support.end(), i)) x[i] = 0;
+        if (std::find(support.begin(), support.end(), i) == support.end()) x[i] = 0;
     const double trace = policy::EQUILIBRIUM_TRACE_MOIETY_FRACTION.value;
     double total = 0;
     for (auto i : support) total += x[i] = std::max(x[i] > 0 ? x[i] : 1.0 / support.size(), declared ? trace : 0);
@@ -296,7 +296,7 @@ Seed phase_start(const CompiledSystem& c, std::vector<double>& point, bool speci
         for (std::size_t p = 0; p < 2; ++p) {
             const auto& support = phases[1 - p].support;
             const bool confined = std::any_of(phases[p].support.begin(), phases[p].support.end(),
-                [&](auto i) { return z[i] > 0 && !std::binary_search(support.begin(), support.end(), i); });
+                [&](auto i) { return z[i] > 0 && std::find(support.begin(), support.end(), i) == support.end(); });
             x[p] = z;
             if (c.has_reaction || !phases[p].is_free() || !phases[1 - p].is_zero_pinned() || !((p == l && liquid_side(liquid)) || confined)) {
                 for (std::size_t i = 0; i < z.size(); ++i) x[p][i] = p == l ? z[i] / k[i] : z[i] * k[i];
@@ -307,11 +307,11 @@ Seed phase_start(const CompiledSystem& c, std::vector<double>& point, bool speci
         }
     }
 
-    const bool bubble = phases[v].is_zero_pinned();
-    if (!problem.pressure.free || problem.temperature.free || (!loop && (!bubble || pure))) return seed;
-    const auto incipient = bubble ? v : l;
+    const bool vapor_pinned = phases[v].is_zero_pinned();
+    if (!problem.pressure.free || problem.temperature.free || (!loop && (!vapor_pinned || pure))) return seed;
+    const auto pinned = vapor_pinned ? v : l;
     if (loop) {
-        for (auto i : phases[1 - incipient].support) x[1 - incipient][i] = z[i];
+        for (auto i : phases[1 - pinned].support) x[1 - pinned][i] = z[i];
     } else {
         for (std::size_t p = 0; p < 2; ++p) x[p] = chart_composition(c, p, point);
     }
@@ -335,18 +335,18 @@ Seed phase_start(const CompiledSystem& c, std::vector<double>& point, bool speci
             const bool ideal = loop && gas.stable_root_count == 1 && liquid_side(gas);
             const double dz = (ideal ? 1 : gas.compressibility_factor) - liquid.compressibility_factor;
             if (loop && (dz <= 0 || !liquid_side(liquid))) break;
-            auto next = x[incipient];
+            auto next = x[pinned];
             double sum = 0;
-            for (auto j : phases[incipient].support) {
+            for (auto j : phases[pinned].support) {
                 const double log_k = log_phi(liquid, j) - (ideal ? 0 : log_phi(gas, j));
-                sum += next[j] = x[1 - incipient][j] * std::exp(bubble ? log_k : -log_k);
+                sum += next[j] = x[1 - pinned][j] * std::exp(vapor_pinned ? log_k : -log_k);
             }
-            const double delta = (bubble ? std::log(sum) : -std::log(sum)) / dz;
+            const double delta = (vapor_pinned ? std::log(sum) : -std::log(sum)) / dz;
             pressure *= loop ? std::exp(delta) : sum;
             if (!(pressure > 0 && std::isfinite(pressure))) break;
-            for (auto j : phases[incipient].support) next[j] /= sum;
-            const auto change = largest_difference(next, x[incipient]);
-            x[incipient] = std::move(next);
+            for (auto j : phases[pinned].support) next[j] /= sum;
+            const auto change = largest_difference(next, x[pinned]);
+            x[pinned] = std::move(next);
             if (loop && std::max(std::abs(delta), change) >= policy::EQUILIBRIUM_START_PRESSURE_STEP.value) continue;
             if (!ideal) {
                 seed.pressure = pressure;
@@ -1366,6 +1366,15 @@ DensityRoot declared_root(const HelmholtzModel& model, double T, double P, const
     return root;
 }
 
+const char* phase_packing_order_refusal(const CompiledSystem& c, const PhasePoint& at) {
+    for (std::size_t l = 0; l < at.eta.size(); ++l)
+        for (std::size_t v = 0; v < at.eta.size(); ++v)
+            if (c.problem.phases[l].kind == PhaseKind::Liquid && c.problem.phases[v].kind == PhaseKind::Vapor
+                && !(at.eta[l] > at.eta[v]))
+                return "declared liquid is not more densely packed than declared vapor: swapped phase labels";
+    return nullptr;
+}
+
 namespace {
 
 // Corrected-phase branch identity: the corrected density and the selected stable
@@ -1376,11 +1385,8 @@ BranchCheck density_branches_at(const CompiledSystem& c, const PhasePoint& at,
     std::optional<BranchEndCondition>* witness = nullptr) {
     const auto& model = *c.model;
     const bool pure = one_component_two_density_eligible(c);
-    if (initial) for (std::size_t l = 0; l < at.eta.size(); ++l)
-        for (std::size_t v = 0; v < at.eta.size(); ++v)
-            if (c.problem.phases[l].kind == PhaseKind::Liquid && c.problem.phases[v].kind == PhaseKind::Vapor
-                && !(at.eta[l] > at.eta[v]))
-                return {false, false, "declared liquid is not more densely packed than declared vapor: swapped phase labels"};
+    if (initial)
+        if (const auto* refusal = phase_packing_order_refusal(c, at)) return {false, false, refusal};
     for (std::size_t index = 0; index < c.shape.size(); ++index) {
         const auto p = witness && c.problem.phases[0].kind == PhaseKind::Vapor ? 1 - index : index;
         const auto& phase = c.problem.phases[p];
@@ -1879,6 +1885,8 @@ SaturationSearch search_loading(const HelmholtzModel& model, EquilibriumProblem 
         retain_limit(out.refusal_convergence, record);
         out.refused_operation = record.limit != core::WorkLimit::none && record.limit == work.refused
             ? RefusedOperation::loading_search : operation;
+        if (out.refused_operation == RefusedOperation::loading_search && cause != "budget_exhausted")
+            out.causes.push_back("budget_exhausted");
         out.causes.push_back(std::move(cause));
         out.causes.push_back("unexamined_gap");
     };
@@ -1903,7 +1911,7 @@ SaturationSearch search_loading(const HelmholtzModel& model, EquilibriumProblem 
                 throw std::invalid_argument("start: loading node " + std::to_string(i) + ": " + cause);
     }
     const auto solve = [&](const CompiledSystem& c, const std::optional<EquilibriumResult>& start) {
-        if (work.attempt_cap && work.attempts >= work.attempt_cap) work.deny(core::WorkLimit::attempts);
+        if (work.attempt_cap && work.attempts >= work.attempt_cap) work.exhausted = work.deny(core::WorkLimit::attempts);
         work.check();
         auto state = try_solve_compiled(c, start, nullptr, &work);
         core::retain_first(out.first_numerical_failure, state.first_numerical_failure);
@@ -2044,9 +2052,9 @@ SaturationSearch search_loading(const HelmholtzModel& model, EquilibriumProblem 
     } catch (const std::exception& error) {
         rethrow_driver_defect(error);
         core::retain_failure(out.first_numerical_failure, error, "saturation search");
-        const auto* record = dynamic_cast<const core::ConvergenceFailure*>(&error);
-        refuse(dynamic_cast<const BudgetExhausted*>(&error) ? "budget_exhausted" : error.what(),
-            record ? record->record : core::refusal(error.what()));
+        if (const auto* record = dynamic_cast<const core::ConvergenceFailure*>(&error))
+            refuse(error.what(), record->record);
+        else refuse(error.what(), core::refusal(error.what()));
     }
     admit_loading_search(out, loading_cap);
     if (!out.causes.empty() && !out.refusal_convergence) {

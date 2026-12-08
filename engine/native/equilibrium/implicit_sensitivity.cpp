@@ -44,7 +44,12 @@ struct EquilibratedFactor {
 
     explicit EquilibratedFactor(const Matrix& j) {
         if (!j.size() || !j.allFinite()) return;
-        const auto power = [](double v) { return v > 0 ? std::exp2(std::clamp(-std::round(std::log2(v)), -1022.0, 1023.0)) : 1.0; };
+        const auto power = [](double v) {
+            if (v == 0.0) return 1.0;
+            const double exponent = -std::round(std::log2(v));
+            // Leave a line unscaled when no finite power of two can normalize it.
+            return exponent < std::numeric_limits<double>::max_exponent ? std::exp2(std::max(exponent, -1022.0)) : 1.0;
+        };
         column = j.cwiseAbs().colwise().maxCoeff().transpose().unaryExpr(power);
         scaled = j * column.asDiagonal();
         row = scaled.cwiseAbs().rowwise().maxCoeff().unaryExpr(power);
@@ -546,7 +551,9 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
             throw std::invalid_argument("solved-state property observable");
         if (o.kind == Kind::EquilibriumIsobaricHeatCapacity && (!c.admits_apparent_cp() || order != 1))
             throw std::invalid_argument("apparent Cp requires driven T/P or free T with a fixed-P enthalpy target, and first actions only");
-        if ((o.kind == Kind::PhaseBulkRelativePermittivity || o.kind == Kind::AssociationSiteFraction) && order != 1)
+        if (o.kind == Kind::PhaseBulkRelativePermittivity && order != 1)
+            throw std::invalid_argument("bulk relative permittivity supports first actions only");
+        if (o.kind == Kind::AssociationSiteFraction && order != 1)
             throw std::invalid_argument("observable supports first actions only");
         if (o.kind == Kind::AssociationSiteFraction) validate_phase_site(c.model->parameters(), p.phases[o.phase], o.site);
         if (o.kind == Kind::PhaseLogActivity || o.kind == Kind::PhaseResidualChemicalPotentialOverRt) {
@@ -859,6 +866,7 @@ Vector row_floor(const Matrix& j, const Vector& scale, const RowUncertainty& u) 
 SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable>& os, const std::vector<SolvedStateActionDirection>& ds) {
     const auto order = ds.size();
     auto batch = empty_batch(c, os, order);
+    scope.probe("results", static_cast<double>(batch.results.size()));
     last = nullptr;
     if (!center.origin)
         center.origin = c.row_series(center.geometry, {center.at.point}, Series(c.extended_control_width()), 0, center.plane);
@@ -1083,7 +1091,10 @@ void Context::cp(SolvedStateActionBatch& batch, const std::vector<SolvedStateObs
     const double feed = c.feed_total, basis = molar ? 1.0 : feed;
     const double delta = inverse ? basis * GAS_CONSTANT_J_PER_MOL_K * center.at.temperature : 1.0;
     const auto kind = inverse ? Kind::Temperature : Kind::SystemEnthalpy;
-    SolvedStateActionDirection t{inverse ? 0.0 : 1.0, 0.0, Series(c.n_feed.size()), Series(c.model->active_parameters().size())};
+    SolvedStateActionDirection t;
+    t.temperature_k = inverse ? 0.0 : 1.0;
+    t.feed_amounts_mol.resize(c.n_feed.size());
+    t.active_parameters.resize(c.model->active_parameters().size());
     if (inverse) (molar ? t.enthalpy_j_per_mol : t.enthalpy_j) = delta;
     const auto* ordinary = last;
     if (!thermal) {
@@ -1489,7 +1500,7 @@ std::vector<core::DifferenceCheck> solved_state_difference(const CompiledSystem&
         })
         && (feed_zero || d.feed_amounts_mol.size() == compiled.n_feed.size());
     std::vector<core::DifferenceCheck> out;
-    for (const auto& o : observables) out.push_back({solved_state_observable_id(o), "unsupported_direction"});
+    for (const auto& o : observables) out.push_back({solved_state_observable_id(o), "unsupported_direction", {}});
     if (!supported) return out;
     const SolvedStateActionRequest request{observables, {d}};
     const auto exact = solved_state_actions(compiled, central, request);

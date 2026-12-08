@@ -154,6 +154,7 @@ struct BranchCheck final {
 };
 
 BranchCheck admit_null_mode(const CompiledSystem&, EquilibriumResult&);
+const char* phase_packing_order_refusal(const CompiledSystem&, const PhasePoint&);
 BranchCheck check_density_branches(
     const CompiledSystem& compiled, const EquilibriumResult& result,
     const std::vector<double>& anchors, bool initial, core::Scope& scope, const DriverLimits* limits = nullptr
@@ -181,7 +182,7 @@ struct DriverLimits final {
     std::size_t attempt_cap = 0;
     mutable std::size_t attempts = 0;
     // #21: a guarded pass refuses an optimizer or polish point for which this returns a cause.
-    std::function<std::optional<std::string>(const PhasePoint&)> admit;
+    std::function<std::optional<std::string>(const PhasePoint&)> admit = {};
     static DriverLimits recovery_allowance(std::chrono::steady_clock::time_point deadline, std::size_t iterations) {
         return {iterations, deadline, 0, true, static_cast<std::size_t>(policy::EQUILIBRIUM_RECOVERY_EVALUATIONS.value),
             static_cast<std::size_t>(policy::EQUILIBRIUM_RECOVERY_HESSIAN_CALLS.value)};

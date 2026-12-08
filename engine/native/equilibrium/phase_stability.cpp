@@ -29,6 +29,7 @@
 namespace epcsaft::equilibrium {
 
 std::map<std::string, std::size_t> StabilityReport::evidence_counts(const std::vector<std::size_t>& multiplicities) const {
+    core::Scope scope("stability_evidence_counts");
     if (!multiplicities.empty() && multiplicities.size() != trials.size())
         throw std::invalid_argument("one multiplicity is required for each recorded trial");
     std::map<std::string, std::size_t> counts;
@@ -198,8 +199,12 @@ void tangent_plane_trial(const HelmholtzModel& model, double T, double P, const 
         }
         const double residual = p.g.template lpNorm<Eigen::Infinity>();
         const auto stop = core::classify(residual, criterion, std::nullopt, std::nullopt, true);  // converged or the cap
-        o.convergence = core::Convergence{residual, {std::shared_ptr<const policy::Tolerance>{}, &criterion}, std::nullopt, std::nullopt, std::nullopt, o.iterations,
-            o.evaluations, stop};
+        auto& convergence = o.convergence;
+        convergence.residual = residual;
+        convergence.criterion = {std::shared_ptr<const policy::Tolerance>{}, &criterion};
+        convergence.iterations = o.iterations;
+        convergence.evaluations = o.evaluations;
+        convergence.stop = stop;
         if (o.convergence.stop == core::Stop::converged) {
             o.success = true; o.message = trial.message = "Michelsen tangent-plane trial " + core::describe(o.convergence);
             o.packing_fractions = {model.packing_fraction_coefficient(T, p.w) * p.density};
@@ -269,14 +274,21 @@ std::optional<DensityRoot> retain_density_side(const HelmholtzModel& model, doub
 }
 
 // Reduced energy and Euler/association estimates use unit-mol amount columns and the SI volume column.
+HelmholtzDerivatives phase_energy_derivatives(const HelmholtzModel& model, double T, double v,
+    const std::vector<double>& w, bool curvature) {
+    const auto& params = model.parameters();
+    const bool gradient_only = !curvature && !core::CalculationWork::active_limit()
+        && model.has_association() && params.site_pathway.empty() && params.site_correction.empty();
+    return model.evaluate(T, v, w, gradient_only ? DerivativeOrder::IsothermalPhaseGradient : DerivativeOrder::IsothermalPhaseHessian);
+}
+
 Quantities phase_energy(const HelmholtzModel& model, double T, double P, double v,
     const std::vector<double>& w, const std::vector<double>& standard,
-    HelmholtzDerivatives* retained = nullptr) {
+    HelmholtzDerivatives* retained = nullptr, const HelmholtzDerivatives* cached = nullptr) {
     packing_admission(model.packing_fraction_coefficient(T, w) / v);
-    const auto& params = model.parameters();
-    const bool gradient_only = !retained && !core::CalculationWork::active_limit()
-        && model.has_association() && params.site_pathway.empty() && params.site_correction.empty();
-    auto d = model.evaluate(T, v, w, gradient_only ? DerivativeOrder::IsothermalPhaseGradient : DerivativeOrder::IsothermalPhaseHessian);
+    HelmholtzDerivatives computed;
+    if (!cached) computed = phase_energy_derivatives(model, T, v, w, retained != nullptr);
+    const auto& d = cached ? *cached : computed;
     const double rt = GAS_CONSTANT_J_PER_MOL_K * T;
     const double ideal = ideal_mechanical_helmholtz(w, v, 1.0);
     double euler = v * d.gradient[1], magnitude = std::abs(d.value);
@@ -298,8 +310,8 @@ Quantities phase_energy(const HelmholtzModel& model, double T, double P, double 
         {"euler_defect_over_rt", std::abs(d.value - euler)},
         {"summation_estimate_over_rt", gamma * (magnitude + std::abs(pv))}};
     if (retained) {
-        d.complete_hessian = {};
-        *retained = std::move(d);
+        computed.complete_hessian = {};
+        *retained = std::move(computed);
     }
     return q;
 }
@@ -393,7 +405,19 @@ std::vector<double> trial_coordinates(const CompiledSystem& c, const std::vector
 }
 } // namespace
 
+struct PreparedSuppliedPoints {
+    struct Entry {
+        std::vector<double> seed;
+        std::optional<PhasePoint> raw;
+        std::vector<double> composition;
+        std::optional<State> vapor_state;
+        std::optional<HelmholtzDerivatives> energy;
+    };
+    std::vector<Entry> entries;
+};
+
 std::vector<DensityBranch> EquilibriumResult::identified_phase_states(const CompiledSystem& compiled) const {
+    core::Scope scope("identified_phase_states");
     if (!has_state()) return {};
     if (!same_result_origin(compiled, *this)) throw std::invalid_argument("central result does not match the compiled system");
     std::vector<DensityBranch> states(phase_count, DensityBranch::Unspecified);
@@ -421,8 +445,12 @@ void check_standard_uncertainty(const StabilityOptions& options, std::size_t spe
 
 std::vector<double> plane_row_errors(const CompiledSystem& c, const EquilibriumResult& result) {
     std::vector<SolvedStateObservable> plane;
-    for (std::size_t i = 0; i < c.n_feed.size(); ++i)
-        plane.push_back({.kind = SolvedStateObservableKind::SpeciesStandardMinusPlane, .component = i, .plane_uncertainty = true});
+    for (std::size_t i = 0; i < c.n_feed.size(); ++i) {
+        SolvedStateObservable observable{SolvedStateObservableKind::SpeciesStandardMinusPlane};
+        observable.component = i;
+        observable.plane_uncertainty = true;
+        plane.push_back(observable);
+    }
     SolvedStateActionDirection zero;
     zero.feed_amounts_mol.assign(c.n_feed.size(), 0.0);
     zero.active_parameters.assign(c.model->active_parameters().size(), 0.0);
@@ -607,9 +635,9 @@ GibbsDifference integrate_split(const CompiledSystem& c, const ParentPlane& pare
     GibbsDifference out;
     if (split.model_identity != c.model->identity() || split_c.model->identity() != c.model->identity())
         throw std::domain_error("Gibbs split endpoints use different models");
-    [[maybe_unused]] const core::ScopedX87Precision precision;
     StabilityReport end;
     const auto after = parent_plane(split_c, split, end);
+    [[maybe_unused]] const core::ScopedX87Precision precision;
     const auto& a = parent.at;
     const auto& b = after.at;
     if (b.amount.size() != 2 || donor >= a.amount.size() || !(a.amount[donor] > 0 && b.amount[0] > 0 && b.amount[1] > 0)
@@ -914,7 +942,9 @@ GibbsDifference relaxed_split(const CompiledSystem& c, const PhasePoint& at, con
             local.phases[j].packing_guess = c.model->packing_fraction_coefficient(at.temperature, *guess[j]) / volume[j];
         }
         for (const double x : at.composition[p]) local.feed.values.push_back(at.amount[p] * x);
-        const auto compiled = compile_reaction_relaxed_split(*c.model, local);
+        auto compiled = compile_reaction_relaxed_split(*c.model, local);
+        // The donor split fixes the parent's intensives and reaction references.
+        compiled.fixed_standard = at.standard;
         const auto limits = DriverLimits::recovery_allowance(std::chrono::steady_clock::time_point::max(),
             static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value));
         const auto start = [&] {
@@ -1144,6 +1174,40 @@ void conserved_split_check(const CompiledSystem& c, const ParentPlane& parent, S
 
 enum class TrialMode { Supplied, Optimize, Grid, Refine };
 
+using TrialSystems = std::map<std::pair<PhaseKind, std::vector<std::size_t>>,
+    std::pair<CompiledSystem, std::vector<std::vector<double>>>>;
+
+CompiledSystem& supplied_system(TrialSystems& systems, const HelmholtzModel& model, double T, double P,
+    const PhaseSpec& phase, const std::vector<double>& seed, const std::vector<double>& shift,
+    std::vector<std::vector<double>>& transformation) {
+    auto key = std::make_pair(phase.kind, phase.support);
+    auto found = systems.find(key);
+    if (found == systems.end()) {
+        auto c = compile_stability_trial(model, T, P, phase, seed, shift, transformation);
+        found = systems.emplace(std::move(key), std::make_pair(std::move(c), transformation)).first;
+    } else {
+        transformation = found->second.second;
+        auto& c = found->second.first;
+        c.problem.feed.values = seed;
+        c.n_feed = resolve_feed(model, c.problem.feed);
+        admit_trial_feed(c);
+        normalize_trial_feed(c);
+    }
+    return found->second.first;
+}
+
+std::vector<double> supplied_seed(const HelmholtzModel& model, const PhaseSpec& phase,
+    const std::vector<double>& seed, Quantities& work) {
+    const auto& charges = model.parameters().charge_number;
+    if (seed.size() != charges.size()) throw std::domain_error("supplied trial composition size");
+    for (std::size_t i = 0; i < seed.size(); ++i)
+        if (seed[i] != 0 && std::find(phase.support.begin(), phase.support.end(), i) == phase.support.end())
+            throw std::domain_error("supplied trial composition outside support");
+    auto x = reconstruct_trial_composition(seed, phase.support, charges, phase.kind);
+    ++work["reconstruction_evaluations"];
+    return x;
+}
+
 class TrialEvaluator {
 public:
     TrialEvaluator(const CompiledSystem& compiled, const ParentPlane& parent, StabilityReport& report,
@@ -1155,7 +1219,7 @@ public:
 
     void evaluate_trial(StabilityTrial& trial, const std::vector<double>& seed, TrialMode mode,
         const DriverLimits* limits = nullptr, std::optional<double> eta = {}, bool explicit_search = false,
-        bool fitting = false) {
+        bool fitting = false, const PreparedSuppliedPoints::Entry* cached = nullptr) {
         const auto& phase = trial.phase;
         const bool supplied = mode == TrialMode::Supplied;
         const bool grid = mode == TrialMode::Grid || mode == TrialMode::Refine;
@@ -1165,11 +1229,8 @@ public:
         trial.evidence = "unresolved";
         try {
             if (limits) limits->check();
-            if (seed.size() != charges.size()) throw std::domain_error("supplied trial composition size");
-            if (supplied) for (std::size_t i = 0; i < seed.size(); ++i)
-                if (seed[i] != 0 && !std::binary_search(phase.support.begin(), phase.support.end(), i))
-                    throw std::domain_error("supplied trial composition outside support");
-            auto x = reconstruct_trial_composition(seed, phase.support, charges, phase.kind);
+            auto x = cached && !cached->seed.empty() ? cached->seed : supplied ? supplied_seed(model, phase, seed, report.work)
+                : reconstruct_trial_composition(seed, phase.support, charges, phase.kind);
             double rho = 0;
             if (!eta) {
                 const auto& root = roots_at(phase.kind, x, limits);
@@ -1188,7 +1249,8 @@ public:
                 else tangent_plane_trial<false>(model, at.temperature, at.pressure, phase,
                     optimum, rho, shift, trial, report.work, limits);
             }
-            std::optional<CompiledSystem> system;
+            std::optional<CompiledSystem> optimized;
+            CompiledSystem* system = nullptr;
             PhasePoint rows;
             double dual = optimum.stationary_dual.value_or(0);
             double stationarity = NAN;
@@ -1198,13 +1260,19 @@ public:
                 stationarity = trial.optimizer.convergence.residual;
             } else if (mode != TrialMode::Grid) {
                 if (limits) limits->check();
-                system.emplace(compile_stability_trial(model, at.temperature, at.pressure, phase, x, shift,
+                if (supplied) system = &supplied_system(supplied_systems, model, at.temperature, at.pressure, phase, x, shift,
+                    trial.row_transformation);
+                else system = &optimized.emplace(compile_stability_trial(model, at.temperature, at.pressure, phase, x, shift,
                     trial.row_transformation));
                 trial.basis = system->B;
                 if (supplied) trial.raw_coordinates = trial_coordinates(*system, x, *eta);
                 else optimize_trial(*system, x, *eta, trial, report.work, limits);
                 if (trial.raw_coordinates.empty()) throw std::domain_error("no admitted nonfatal optimizer point");
-                rows = system->prepare(trial.raw_coordinates, true);
+                if (cached && cached->raw) {
+                    rows = *cached->raw;
+                    rows.pressure = at.pressure;
+                    rows.standard = *system->fixed_standard;
+                } else rows = system->prepare(trial.raw_coordinates, true);
                 trial.raw_residuals = system->evaluate_at(rows).values;
                 x = rows.composition[0];
                 eta = rows.eta[0];
@@ -1213,8 +1281,12 @@ public:
             }
             const bool repair = !supplied && phase.kind == PhaseKind::Liquid && trial.optimizer.success
                 && trial.optimizer.convergence.stop == core::Stop::converged;
-            trial.composition = reconstruct_trial_composition(std::move(x), phase.support, charges, phase.kind,
-                repair ? &trial.pivot_only : nullptr, fitting);
+            if (cached && cached->energy) trial.composition = cached->composition;
+            else {
+                trial.composition = reconstruct_trial_composition(std::move(x), phase.support, charges, phase.kind,
+                    repair ? &trial.pivot_only : nullptr, fitting);
+                if (supplied) ++report.work["reconstruction_evaluations"];
+            }
             const auto& w = trial.composition;
             double v = model.packing_fraction_coefficient(at.temperature, w) / *eta;
             if (reservoir && coincident_trial_point(w, v, at.composition[0], at.volume[0])) {
@@ -1222,15 +1294,15 @@ public:
                 q["volume_m3_per_mol"] = v;
                 return;
             }
-            const bool charged_vapor = phase.kind == PhaseKind::Vapor && has_charge_support(phase, charges);
-            if (charged_vapor) {
-                const auto state = model.state(at.temperature, 1 / v, w);
+            const bool vapor_has_charge = phase.kind == PhaseKind::Vapor && has_charge_support(phase, charges);
+            if (vapor_has_charge) {
+                const auto state = cached && cached->vapor_state ? *cached->vapor_state : model.state(at.temperature, 1 / v, w);
                 q["pressure_pa"] = state.pressure;
                 q["pressure_density_derivative"] = state.pressure_density_derivative;
                 if (!(state.pressure_density_derivative > 0))
                     throw std::domain_error("charged Vapor point outside its own vapor pressure-root window");
             }
-            if (grid || reservoir || condensed || charged_vapor) {
+            if (grid || reservoir || condensed || vapor_has_charge) {
                 const auto& root = roots_at(phase.kind, w, limits);
                 const auto side = properties::reported_density_branch(root.density_side());
                 const bool on_root = root.convergence.criterion && root.convergence.residual <= root.convergence.criterion->value
@@ -1250,13 +1322,14 @@ public:
                     throw std::domain_error("trial pressure root not closed");
                 if (grid && side != branch_of(phase.kind))
                     throw std::domain_error("grid pressure root on wrong or unresolved density side");
-                if (!grid && (reservoir || charged_vapor) && !anchored)
+                if (!grid && (reservoir || vapor_has_charge) && !anchored)
                     throw std::domain_error("trial endpoint outside its declared pressure-root window");
                 if (grid || reservoir) v = 1 / root.molar_density;
                 q["root_density_side"] = q["density_side"] = static_cast<double>(side);
             }
             auto* derivative = system && trial.optimizer.success ? &rows.derivative[0] : nullptr;
-            q.merge(phase_energy(model, at.temperature, at.pressure, v, w, report.standard_over_rt, derivative));
+            const auto* energy = cached && cached->energy ? &*cached->energy : nullptr;
+            q.merge(phase_energy(model, at.temperature, at.pressure, v, w, report.standard_over_rt, derivative, energy));
             if (derivative) {
                 rows.volume[0] = v;
                 stationarity = std::abs(q.at("pressure_row"));
@@ -1363,6 +1436,7 @@ private:
     const PhasePoint& at;
     StabilityReport& report;
     const StabilityOptions& options;
+    TrialSystems supplied_systems;
     Reservoir* reservoir;
     std::vector<double> shift;
     const std::vector<int>& charges;
@@ -1403,8 +1477,8 @@ std::vector<Seed> trial_seeds(const PhaseSpec& phase, const ParentPlane& parent,
         if (!reservoir->retry.empty()) seeds.push_back({"physical-mol-liquid", reservoir->retry});
     }
     const bool fast = options.mode == DiscoveryMode::Fast;
-    const bool charged = has_charge_support(phase, z);
-    if (!fast || charged) seeds.push_back({"positive-neutral-base", base});
+    const bool has_charge = has_charge_support(phase, z);
+    if (!fast || has_charge) seeds.push_back({"positive-neutral-base", base});
     if (fast && phase.kind == PhaseKind::Liquid && support.size() == 1)
         seeds.push_back({"near-pure-" + std::to_string(support.front()), base});
     if (support.size() > 1 && !(fast && phase.kind == PhaseKind::Vapor))
@@ -1420,7 +1494,7 @@ std::vector<Seed> trial_seeds(const PhaseSpec& phase, const ParentPlane& parent,
         for (auto i : support) start[i] = std::exp(shift[pivot] - shift[i]);
         seeds.push_back({"ideal-gas", std::move(start)});
     }
-    if (options.mode == DiscoveryMode::Full && phase.kind == PhaseKind::Liquid && charged
+    if (options.mode == DiscoveryMode::Full && phase.kind == PhaseKind::Liquid && has_charge
         && std::any_of(support.begin(), support.end(), [&](auto i) { return z[i] == 0; })) {
         dominant_charge_pair_midpoint(center, support, z);
         seeds.push_back({"dominant-charge-pair-midpoint", std::move(center)});
@@ -1508,8 +1582,9 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
                     continue;
                 }
             }
+            const auto* cached = options.prepared_trials ? &options.prepared_trials->points->entries.at(k) : nullptr;
             evaluator.evaluate_trial(trial, seed.x, options.evaluate_supplied_trials ? TrialMode::Supplied : TrialMode::Optimize,
-                limits, options.evaluate_supplied_trials ? phase.packing_guess : std::nullopt, explicit_search, fitting);
+                limits, options.evaluate_supplied_trials ? phase.packing_guess : std::nullopt, explicit_search, fitting, cached);
             if (retry_budget && !options.evaluate_supplied_trials && !trial.quantities.count("tpd_over_rt")
                 && trial.message.find("outside the condensed domain of density-independent permittivity") != std::string::npos) {
                 auto next = seed.x;
@@ -1593,16 +1668,43 @@ void admit_explicit_test(const CompiledSystem& c, const StabilityOptions& option
 
 std::shared_ptr<const PreparedSuppliedTrials> prepare_supplied_trials(const HelmholtzModel& model, double temperature,
     const std::vector<PhaseSpec>& trials) {
+    core::Scope scope("prepare_supplied_trials");
     auto prepared = std::shared_ptr<PreparedSuppliedTrials>(new PreparedSuppliedTrials);
     prepared->model = model.identity();
     prepared->temperature = temperature;
     prepared->trials = trials;
-    prepared->work = {{"energy_evaluations", 0}, {"root_calls", 0},
-        {"root_evaluations", 0}, {"reconstruction_evaluations", 0}};
+    prepared->work["reconstruction_evaluations"] = 0;
+    auto points = std::make_shared<PreparedSuppliedPoints>();
+    prepared->points = points;
+    TrialSystems systems;
+    core::CalculationWork work;
+    const auto& charges = model.parameters().charge_number;
+    const std::vector<double> shift(charges.size());
     for (auto& phase : prepared->trials) {
         if (phase.support.empty()) throw std::invalid_argument("prepared trial requires declared support");
         phase.support = resolve_support(phase, phase.support, model.parameters().charge_number, &model.parameters());
+        auto& point = points->entries.emplace_back();
+        try {
+            point.seed = supplied_seed(model, phase, phase.composition_guess, prepared->work);
+            if (!phase.packing_guess) continue;
+            packing_admission(*phase.packing_guess);
+            std::vector<std::vector<double>> transformation;
+            auto& system = supplied_system(systems, model, temperature, 1e5, phase, point.seed, shift, transformation);
+            point.raw = system.prepare(trial_coordinates(system, point.seed, *phase.packing_guess), true);
+            point.raw->derivative[0].complete_hessian = {};
+            point.composition = reconstruct_trial_composition(point.raw->composition[0], phase.support, charges, phase.kind);
+            ++prepared->work["reconstruction_evaluations"];
+            const double v = model.packing_fraction_coefficient(temperature, point.composition) / point.raw->eta[0];
+            if (phase.kind == PhaseKind::Vapor && has_charge_support(phase, charges))
+                point.vapor_state = model.state(temperature, 1 / v, point.composition);
+            point.energy = phase_energy_derivatives(model, temperature, v, point.composition, false);
+            point.energy->complete_hessian = {};
+            point.energy->hessian.clear();
+        } catch (const std::exception& error) {
+            rethrow_driver_defect(error);
+        }
     }
+    report_work(prepared->work, work);
     return prepared;
 }
 
@@ -1610,7 +1712,7 @@ GibbsDifference conserved_split_difference(const CompiledSystem& c, const Equili
     const CompiledSystem& split_c, const EquilibriumResult& split, std::size_t donor, const StabilityOptions& options) {
     check_standard_uncertainty(options, c.n_feed.size());
     if (!parent.has_state() || parent.model_identity != c.model->identity() || !parent.declaration)
-        return {.cause = "stability test requires this model's accepted declared result"};
+        return {GibbsDifferenceStatus::Unavailable, {}, {}, "stability test requires this model's accepted declared result"};
     try {
         StabilityReport report;
         const auto plane = parent_plane(c, parent, report);
@@ -1618,7 +1720,7 @@ GibbsDifference conserved_split_difference(const CompiledSystem& c, const Equili
             plane_row_errors(c, parent));
     } catch (const std::exception& error) {
         rethrow_driver_defect(error);
-        return {.cause = error.what()};
+        return {GibbsDifferenceStatus::Unavailable, {}, {}, error.what()};
     }
 }
 
@@ -1652,6 +1754,7 @@ std::pair<StabilityReport, bool> supplied_trial_measure(const CompiledSystem& c,
 StabilityGridResult stability_grid(const CompiledSystem& c, const EquilibriumResult& parent,
     const std::vector<PhaseSpec>& phases, std::uint64_t denominator, std::uint64_t ceiling,
     bool refine, std::optional<std::size_t> trial_budget) {
+    core::Scope scope("stability_grid");
     using namespace stability_grid_detail;
     const auto start = std::chrono::steady_clock::now();
     if (!denominator || phases.empty() || c.ideal || c.model->parameters().ideal_gas || !c.problem.solids.empty()
@@ -1973,7 +2076,7 @@ StabilityReport recovery_stability(const CompiledSystem& input, const DriverLimi
     StabilityReport attempts;
     std::optional<std::pair<CompiledSystem, EquilibriumResult>> best;
     for (auto kind : {PhaseKind::Liquid, PhaseKind::Vapor}) {
-        single.phases = {PhaseSpec{kind == PhaseKind::Liquid ? "L1" : "V1", kind}};
+        single.phases = {{kind == PhaseKind::Liquid ? "L1" : "V1", kind, {}, false, {}, {}, true, {}}};
         auto compiled = compile_problem(*input.model, single);
         auto parent = try_solve_compiled(compiled, std::nullopt, nullptr, &limits);
         count_driver(attempts.work, parent, "parent_declarations");
@@ -2080,6 +2183,7 @@ StabilityReport vanished_phase_stability(const CompiledSystem& input, std::size_
 }
 
 std::pair<EquilibriumResult, std::vector<StabilityReport>> cooling_onset(const CompiledSystem& input) {
+    core::Scope scope("cooling_onset");
     auto c = input; c.phase_calculation = c.problem.phase_calculation = PhaseCalculation::Discovery;
     if (c.ideal) throw std::invalid_argument("ideal cooling onset unavailable");
     if (c.model->parameters().ideal_gas) throw std::invalid_argument("ideal-gas cooling onset is deferred");
@@ -2270,7 +2374,9 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
     declaration.discovery.reset();
     declaration.phase_calculation = PhaseCalculation::Discovery;
     declaration.topology_declared = true;
-    declaration.phases = {PhaseSpec{"L1", PhaseKind::Liquid}};
+    declaration.phases = {PhaseSpec{}};
+    declaration.phases.front().name = "L1";
+    core::CalculationWork work;
     auto current = compile_problem(model, declaration);
     stability_supports(current, options);
     const auto rank = current.rank;
@@ -2280,7 +2386,6 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
     auto record = std::make_shared<DiscoveryRecord>();
     record->mode = options.mode;
     if (fast) record->unsearched = {"alternative descending additions", "post-flash stability", "three-or-more-phase topologies"};
-    core::CalculationWork work;
     std::size_t calls = 0;
     EquilibriumResult best;
     const auto solve = [&](const CompiledSystem& c, std::vector<double> coordinates, const char* role) {
@@ -2319,7 +2424,8 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
     };
     best = solve(current, {}, "initial");
     if (!ions && calls < cap) {
-        declaration.phases = {PhaseSpec{"V1", PhaseKind::Vapor}};
+        declaration.phases.front().name = "V1";
+        declaration.phases.front().kind = PhaseKind::Vapor;
         auto vapor = compile_problem(model, declaration);
         auto state = solve(vapor, {}, "initial");
         if (state.success && (!best.success || state.objective < best.objective)) {

@@ -22,6 +22,7 @@ inline const char* solver_status_name(Ipopt::SolverReturn status) noexcept {
     case Ipopt::SUCCESS: return "SUCCESS";
     case Ipopt::MAXITER_EXCEEDED: return "MAXITER_EXCEEDED";
     case Ipopt::CPUTIME_EXCEEDED: return "CPUTIME_EXCEEDED";
+    case Ipopt::WALLTIME_EXCEEDED: return "WALLTIME_EXCEEDED";
     case Ipopt::STOP_AT_TINY_STEP: return "STOP_AT_TINY_STEP";
     case Ipopt::STOP_AT_ACCEPTABLE_POINT: return "STOP_AT_ACCEPTABLE_POINT";
     case Ipopt::LOCAL_INFEASIBILITY: return "LOCAL_INFEASIBILITY";

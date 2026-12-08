@@ -803,6 +803,7 @@ std::vector<std::size_t> CompiledSystem::phase_offsets() const {
 // The layout owners of generic_point name each column: phase compositions, free amounts and volume slots (log packing,
 // or log molar density for an ideal-gas model), free solids, critical mode, loading, free T/P, then multipliers.
 std::vector<std::string> CompiledSystem::coordinate_labels() const {
+    core::Scope scope("coordinate_labels");
     const auto id = [](std::size_t component) { return "component " + std::to_string(component); };  // model order
     std::vector<std::string> labels(unknown_count());
     if (ideal) {
@@ -830,6 +831,7 @@ std::vector<std::string> CompiledSystem::coordinate_labels() const {
 
 std::vector<core::DifferenceCheck> CompiledSystem::jacobian_difference(const std::vector<double>& point, double relative_step,
     double tau, double kappa) const {
+    core::Scope scope("jacobian_difference");
     core::admit_difference_parameters(relative_step, tau, kappa);
     if (point.size() != unknown_count()) throw std::invalid_argument("jacobian difference needs every solved-chart coordinate");
     const auto exact = jacobian(point);
@@ -1008,6 +1010,9 @@ template PointEvaluationValues<WiderScalar> CompiledSystem::evaluate_at(const Ph
 template<class Base>
 RowUncertaintyValues<Base> CompiledSystem::row_uncertainty_at(const PhasePointValues<Base>& at,
     const std::vector<std::vector<Base>>& gradient_error) const {
+    auto inventory = balance;
+    if constexpr (std::is_same_v<Base, double>) if (problem.loading) inventory = matvec(B, feed_at(at.point));
+    const auto total = feed_scale(*this, at);
     RowUncertaintyValues<Base> out;
     out.terms.resize(rows.size(), 1.0);
     out.inner.resize(rows.size());
@@ -1021,10 +1026,18 @@ RowUncertaintyValues<Base> CompiledSystem::row_uncertainty_at(const PhasePointVa
         if (!row.held_column && row.kind == RowKind::Chemical) {
             out.terms[r] = Base(1.0) + wide_math::abs(activity(at, p, row.index, at.composition[p][row.index]));
             out.inner[r] = error(p, 2 + row.index);
+        } else if (row.kind == RowKind::Moiety) {
+            Base magnitude = std::abs(inventory[row.index]);
+            for (std::size_t phase = 0; phase < at.amount.size(); ++phase)
+                for (std::size_t i = 0; i < at.composition[phase].size(); ++i)
+                    magnitude += wide_math::abs(at.amount[phase] * B[row.index][i] * at.composition[phase][i]);
+            for (const auto& solid : solids)
+                if (solid.column) magnitude += wide_math::abs(solid.balance[row.index] * at.point[*solid.column]);
+            out.terms[r] = magnitude / total;
         } else if (row.kind == RowKind::Pressure) out.inner[r] = wide_math::abs(at.volume[p]) * error(p, 1);
         else if (row.kind == RowKind::Enthalpy || row.kind == RowKind::Entropy || row.kind == RowKind::InternalEnergy)
             for (std::size_t j = 0; j < at.amount.size(); ++j)
-                out.inner[r] += at.amount[j] / feed_scale(*this, at) * (at.temperature * error(j, 0) + at.volume[j] * error(j, 1));
+                out.inner[r] += at.amount[j] / total * (at.temperature * error(j, 0) + at.volume[j] * error(j, 1));
     }
     return out;
 }
@@ -1159,11 +1172,8 @@ std::vector<Base> CompiledSystem::jacobian_at(const PhasePointValues<Base>& prep
     const auto& packings = prepared.packing;
     const auto& derivatives = prepared.derivative;
     const auto& shape = prepared.shape;
-    std::size_t offset = primal_size - free_intensive_count;
-    const std::optional<std::size_t> temperature = problem.temperature.free
-        ? std::optional<std::size_t>(offset++) : std::nullopt;
-    const std::optional<std::size_t> pressure = problem.pressure.free
-        ? std::optional<std::size_t>(offset++) : std::nullopt;
+    const std::size_t temperature = primal_size - free_intensive_count;
+    const std::size_t pressure = temperature + problem.temperature.free;
     const Base T = prepared.temperature;
     const Base P = prepared.pressure;
     const Base rt = GAS_CONSTANT_J_PER_MOL_K * T;
@@ -1215,13 +1225,13 @@ std::vector<Base> CompiledSystem::jacobian_at(const PhasePointValues<Base>& prep
                 if (!chemical && model->parameters().ideal_gas) at(row_index, shape[phase].x[local]) += x[i];
             }
             at(row_index, shape[phase].volume) = -v * dv;
-            if (temperature) {
+            if (problem.temperature.free) {
                 const Base thermal = chemical ? Base(d.hessian[offset])
                     : Base(-d.hessian[offset] * v + P * v / (GAS_CONSTANT_J_PER_MOL_K * T * T));
-                at(row_index, *temperature) = thermal + dv * packing.temperature_derivative / prepared.eta[phase];
-                if (chemical) at(row_index, *temperature) += standard_temperature_derivative[row.index];
+                at(row_index, temperature) = thermal + dv * packing.temperature_derivative / prepared.eta[phase];
+                if (chemical) at(row_index, temperature) += standard_temperature_derivative[row.index];
             }
-            if (pressure) at(row_index, *pressure) = chemical ? Base(prepared.standard.pressure_derivative[row.index]) : Base(-v / rt);
+            if (problem.pressure.free) at(row_index, pressure) = chemical ? Base(prepared.standard.pressure_derivative[row.index]) : Base(-v / rt);
             if (chemical) {
                 for (std::size_t k = 0; k < rank && primal_size + k < n; ++k) at(row_index, primal_size + k) = -B[k][row.index];
                 if (const auto charge = charge_row[phase]; charge && primal_size + rank + *charge < n)
@@ -1255,7 +1265,7 @@ std::vector<Base> CompiledSystem::jacobian_at(const PhasePointValues<Base>& prep
                 at(row_index, shape[p].volume) = -scale * volumes[p];
                 for (std::size_t i = 0; i < shape[p].x.size(); ++i)
                     at(row_index, shape[p].x[i]) = scale * packings[p].component[problem.phases[p].support[i]] / prepared.eta[p];
-                if (temperature) at(row_index, *temperature) += scale * packings[p].temperature_derivative / prepared.eta[p];
+                if (problem.temperature.free) at(row_index, temperature) += scale * packings[p].temperature_derivative / prepared.eta[p];
             }
         } else if (!condition_row(row.kind)) {
             for (std::size_t local = 0; local < shape[row.phase].x.size(); ++local) {
@@ -1270,6 +1280,7 @@ std::vector<Base> CompiledSystem::jacobian_at(const PhasePointValues<Base>& prep
 template std::vector<WiderScalar> CompiledSystem::jacobian_at(const PhasePointValues<WiderScalar>&, bool) const;
 
 std::vector<double> CompiledSystem::lever_jacobian(const std::vector<double>& point) const {
+    core::Scope scope("equilibrium_lever_jacobian");
     if (problem.prescribed_liquid_composition) throw std::invalid_argument("feed actions unavailable for prescribed liquid composition");
     if (!reference_diagnostics.empty()) {
         throw ReferenceUnavailable("source reference T/P/parameter lever derivatives are not admitted");
