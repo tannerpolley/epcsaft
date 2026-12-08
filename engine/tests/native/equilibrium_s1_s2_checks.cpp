@@ -287,8 +287,8 @@ void check_mixed_reference_work() {
     const auto pure_action = model.reference_taylor(260, 1 / pure.molar_density, {0, 1}, {0, 1}, pressure, 1, false);
     CHECK(pure_action.status == PropertyActionStatus::Available && pure_action.diagnostics.pressure_solves > 0);
     recording_support::compare("mixed-reference/pressure-solves", "pressure_solves", "1",
-        mixed.derivatives.at(0).diagnostics.pressure_solves,
-        dilute.derivatives.at(0).diagnostics.pressure_solves + pure_action.diagnostics.pressure_solves,
+        mixed.derivatives.at(1).diagnostics.pressure_solves,
+        dilute.derivatives.at(1).diagnostics.pressure_solves + pure_action.diagnostics.pressure_solves,
         recording_support::Rule::Absolute, 0.0, 0.0, "sum of independent reference work");
 }
 
