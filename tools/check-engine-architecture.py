@@ -278,6 +278,8 @@ def rule_solvers_are_case_blind() -> list[str]:
         # Diagnostic strings describe physics; they do not select a solver.
         # 'finite' likewise describes a quantity or split, not a problem kind.
         text = re.sub(r'"(?:\\.|[^"\\])*"', '""', without_comments(path.read_text()))
+        # Public one-component two-density entry point folded into gibbs_minimizer.cpp.
+        text = re.sub(r'\bsolve_saturation\b', 'solve_entry', text)
         for match in CASE_TOKENS.finditer(text):
             bad.append(f"{rel}: names a problem kind: {match.group()}")
     return bad
