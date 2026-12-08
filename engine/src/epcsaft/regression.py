@@ -274,12 +274,13 @@ def coordinate(parameters: Parameters, targets: Sequence[tuple[str, object, floa
     return _coordinate(origin, scale, bounds, targets=rows)
 
 
-def _coordinate(origin, scale, bounds, **fields):
+def _coordinate(origin: float, scale: float, bounds: tuple[float, float] | None, **fields: object) -> Coordinate:
     lower, upper = (-math.inf, math.inf) if bounds is None else bounds
     return _set_fields(Coordinate(), origin=origin, scale=scale, lower=lower, upper=upper, **fields)
 
 
-def _reaction_coordinate(origin, scale, bounds, coefficient, **fields):
+def _reaction_coordinate(origin: float, scale: float, bounds: tuple[float, float] | None,
+                         coefficient: _core.ReactionCoefficient, **fields: object) -> Coordinate:
     target = _set_fields(_core.ReactionCoordinate(), coefficient=coefficient, **fields)
     return _coordinate(origin, scale, bounds, reaction=target)
 
@@ -381,20 +382,22 @@ def reaction_enthalpy_shift(name: str, *, pivot_temperature: float, origin: floa
     )
 
 
-def _composition(parameters, mapping, what):
+def _composition(parameters: Parameters, mapping: Mapping[str, float], what: str) -> list[float]:
     ids = parameters.component_ids
     for name in mapping:
         _index(ids, name, what)
     return [mapping.get(name, 0.0) for name in ids]
 
 
-def _species(parameters, names):
+def _species(parameters: Parameters, names: Sequence[str] | None) -> list[int]:
     return [_index(parameters.component_ids, name, "species") for name in names or ()]
 
 
-def _declared(problem, message):
-    if isinstance(problem.phases, Discover):
+def _declared(problem: Problem, message: str) -> Sequence[Phase]:
+    phases = problem.phases
+    if isinstance(phases, Discover):
         raise ParameterError(message)
+    return phases
 
 
 def _finish(result: Observation, observed: float, form: str, scale: float | None, mass_basis: bool) -> Observation:
@@ -584,7 +587,7 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
     """
     if kind not in _KINDS:
         raise ParameterError(f"unknown observation kind {kind}; expected one of {', '.join(_KINDS)}")
-    _declared(problem, "a regression observation needs declared phases")
+    declared = _declared(problem, "a regression observation needs declared phases")
     result = _set_fields(Observation(), kind=_KINDS[kind], negative_log10=negative_log10 is True)
     if analytical_solute_molality is not None:
         result.analytical_solute_molality = analytical_solute_molality
@@ -593,7 +596,7 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
     if mass_basis is None and kind == "phase_density":
         raise ParameterError("phase_density needs mass_basis: True for kg/m^3, False for mol/m^3")
     result.problem = problem._native(parameters)
-    phases = [item.name for item in problem.phases]
+    phases = [item.name for item in declared]
     result.phase = 0 if phase is None else _index(phases, phase, "phase")
     result.species = _species(parameters, species)
     for name, value, ids, label in (

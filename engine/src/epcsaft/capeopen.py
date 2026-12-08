@@ -768,7 +768,7 @@ class PropertyPackage:
                     (f"epcsaft:{name}", label, None, (value,))
                     for label, value in zip(solids, point[name], strict=True)
                 )
-        if not all(isfinite(value) for row in (*phase_values, *overall_values, *extensions) for value in row[-1]):
+        if not all(isfinite(value) for rows in (phase_values, overall_values, extensions) for row in rows for value in row[-1]):
             raise ECapeSolvingError(f"{method}: equilibrium returned a non-finite value")
         labels = (*matched, *solids)
         with _material_errors(method):

@@ -9,7 +9,7 @@ thermodynamic equations until compiled or evaluated by the native driver.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
@@ -72,7 +72,10 @@ class IdealMoleFraction:
         self.charge_number = tuple(self._model.charge_number)
 
 
-def reaction_activities(model: _Model | IdealMoleFraction, result: _core.EquilibriumResult) -> list[_core.ReactionActivities]:
+type _EquilibriumModel = _Model | IdealMoleFraction
+
+
+def reaction_activities(model: _EquilibriumModel, result: _core.EquilibriumResult) -> list[_core.ReactionActivities]:
     """Read native dimensionless species activities and ln Q at the returned state, on each declared basis."""
     return _call(model, _core.reaction_activities, result)
 
@@ -719,13 +722,14 @@ class Problem:
     solids: Sequence[Solid] = ()
 
     def __post_init__(self) -> None:  # None selects each default
-        discover = isinstance(self.phases, Discover)
-        if not discover:
-            self.phases = tuple(() if self.phases is None else self.phases)
+        phases = self.phases
+        if not isinstance(phases, Discover):
+            self.phases = tuple(() if phases is None else phases)
         for name in ("reactions", "solids", "standard_gibbs_j_per_mol"):
             value = getattr(self, name)
             setattr(self, name, tuple(() if value is None else value))
-        self.topology_declared = (True if self.topology_declared is None else self.topology_declared) and not discover
+        topology = self.topology_declared
+        self.topology_declared = (True if topology is None else topology) and not isinstance(phases, Discover)
 
     def _native(self, model: _Species) -> _core.EquilibriumProblem:
         ids, phases = model.component_ids, self.phases
@@ -811,12 +815,12 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     if not isinstance(topology, bool | None):
         raise _core.ParameterError(f"topology_declared must be a bool, got {topology!r}")
     return Problem(
-        phases=phases, **{name: _intensive_from_mapping(mapping.get(name), name) for name in ("T", "P")},
+        phases=phases, T=_intensive_from_mapping(mapping.get("T"), "T"), P=_intensive_from_mapping(mapping.get("P"), "P"),
         feed=feed, reactions=reactions, topology_declared=topology,
-        prescribed_liquid_composition=None if prescribed is None else _record(prescribed, "prescribed_liquid_composition"),
-        standard_gibbs_j_per_mol=tuple(mapping.get("standard_gibbs_j_per_mol", ())),
+        prescribed_liquid_composition=None if prescribed is None else cast(Mapping[str, float], _record(prescribed, "prescribed_liquid_composition")),
+        standard_gibbs_j_per_mol=tuple(cast(Sequence[float], mapping.get("standard_gibbs_j_per_mol", ()))),
         neutral_reference=_neutral_reference_from_mapping(mapping.get("neutral_reference")),
-        **{name: mapping[name] for name in (*_TARGETS, "row_tolerance") if name in mapping},
+        **cast(Any, {name: mapping[name] for name in (*_TARGETS, "row_tolerance") if name in mapping}),
     )
 
 
@@ -904,9 +908,11 @@ def _feed_from_mapping(value: object) -> Feed:
 
 def _reaction_from_mapping(value: Mapping[str, object]) -> Reaction:
     return Reaction(
-        value.get("stoichiometry"), name=str(value.get("name", "")),
+        cast(Mapping[str, float], value.get("stoichiometry")), name=str(value.get("name", "")),
         reference=_reaction_reference_from_mapping(value.get("reference")),
-        **{name: value.get(name) for name in _REACTION_FIELDS},
+        equilibrium_constant=cast(float | None, value.get("equilibrium_constant")),
+        affinity_j_per_mol=cast(float | None, value.get("affinity_j_per_mol")),
+        correlation=cast(_core.ReactionLogPolynomial | None, value.get("correlation")),
     )
 
 
@@ -927,20 +933,21 @@ def _phase_kind(phase: Phase) -> _core.PhaseKind:
     if kind is None:
         raise _core.ParameterError(f"phase {phase.name} requires an explicit kind (liquid or vapor)")
     if kind in ("liquid", "vapor"):
-        return getattr(_core.PhaseKind, kind.title())
+        return _core.PhaseKind.Liquid if kind == "liquid" else _core.PhaseKind.Vapor
     raise _core.ParameterError(f"unknown phase kind {kind}; expected liquid or vapor")
 
 
-def _native_problem(model, problem):
+def _native_problem(model: _Species, problem: Problem | _core.EquilibriumProblem) -> _core.EquilibriumProblem:
     return problem._native(model) if isinstance(problem, Problem) else problem
 
 
-def _call(model, function, *args, report=None, **kwargs):
+def _call[R](model: _EquilibriumModel, function: Callable[..., R], *args: object,
+             report: bool | None = None, **kwargs: object) -> R:
     return (logged(function, model._model, *args, **kwargs) if report else function(model._model, *args, **kwargs))
 
 
 def solve_equilibrium(
-    model: _Model | IdealMoleFraction,
+    model: _EquilibriumModel,
     problem: Problem | _core.EquilibriumProblem,
     start: _core.EquilibriumResult | None = None,
     *,
@@ -1009,7 +1016,7 @@ def solve_equilibrium(
     )
 
 
-def compile_problem(model: _Model | IdealMoleFraction, problem: Problem | _core.EquilibriumProblem) -> _core.CompiledSystem:
+def compile_problem(model: _EquilibriumModel, problem: Problem | _core.EquilibriumProblem) -> _core.CompiledSystem:
     """Compile a physical equilibrium declaration for reuse and exact actions.
 
     Parameters
@@ -1200,6 +1207,7 @@ def bubble_point(*, liquid: Phase, T: float, feed: Feed, reactions: Sequence[Rea
     admitted phase kinds, supports, reactions and boundary existence.
     """
     vapor = Phase("V", kind="vapor", support=vapor_support, amount=Pinned(0.0))
+    reactions = () if reactions is None else reactions
     return Problem(phases=[liquid, vapor], T=T, P=Free(), feed=feed, reactions=reactions)
 
 
@@ -1229,6 +1237,7 @@ def dew_point(*, vapor: Phase, T: float, feed: Feed, reactions: Sequence[Reactio
     admitted phase kinds, supports, reactions and boundary existence.
     """
     liquid = Phase("L", kind="liquid", amount=Pinned(0.0))
+    reactions = () if reactions is None else reactions
     return Problem(phases=[liquid, vapor], T=T, P=Free(), feed=feed, reactions=reactions)
 
 
