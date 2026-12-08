@@ -1436,7 +1436,8 @@ struct StageState {
 
 EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std::vector<double>& initial,
     EquilibriumResult result, core::Scope& scope, std::vector<double>* attempt, const DriverLimits* limits, Attempt kind,
-    const std::shared_ptr<const OptimizerState>& warm, bool predicted, bool trial, EquilibriumAttemptReporting reporting) {
+    const std::shared_ptr<const OptimizerState>& warm, bool predicted, bool trial, EquilibriumAttemptReporting reporting,
+    int handoff_iterations = 0) {
     auto& record = result.convergence;
     record.residual = NAN;
     core::stopping_criterion(record, declared.problem.solver_options, policy::row);
@@ -1471,7 +1472,7 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
                 limits->deadline - std::chrono::steady_clock::now()).count()) : 0.0;
             const auto [initialized, returned] = run_ipopt(nlp,
                 tolerance * (gibbs ? policy::EQUILIBRIUM_INNER_TOLERANCE_FACTOR.value : 1.0),
-                static_cast<int>(std::min(remaining, cap)), seconds, true, 1.0 / declared.feed_total,
+                handoff_iterations ? handoff_iterations : static_cast<int>(std::min(remaining, cap)), seconds, true, 1.0 / declared.feed_total,
                 &result.solver_settings, tolerance, warm_start, &result.linear_solver, nlp->amount_limited(),
                 !gibbs, declared.problem.pressure.free, !declared.has_reaction && declared.problem.phases.size() > 1,
                 reporting.positive_liquid_restart && !physical);
@@ -1588,7 +1589,7 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
                 result.requested_tolerance_met = record.residual <= tolerance;
             }
             if (time_limit) record.limit = core::WorkLimit::deadline;
-            if (status == Ipopt::MAXITER_EXCEEDED && result.solver_settings.at("max_iter") == static_cast<double>(std::min(remaining, cap)))
+            if (!handoff_iterations && status == Ipopt::MAXITER_EXCEEDED && result.solver_settings.at("max_iter") == static_cast<double>(std::min(remaining, cap)))
                 record.limit = limits && remaining <= cap ? core::WorkLimit::iterations : core::WorkLimit::attempt_iterations;
             result.retry = retry_after(result.attempt, declared.has_reaction, correct, fatal, status,
                 result.topology_event, record.stop, result.candidate);
@@ -2242,6 +2243,23 @@ bool recovery_eligible(const CompiledSystem& compiled) {
         && std::all_of(compiled.n_feed.begin(), compiled.n_feed.end(), [](double n) { return n > 0.0; });
 }
 
+static bool supplied_two_liquid_split(const CompiledSystem& c) {
+    const auto& p = c.problem;
+    if (p.phase_calculation != PhaseCalculation::Declared || !p.topology_declared || !c.has_ions
+        || c.has_reaction || c.feasibility_cell() || c.unknown_count() != c.rows.size()
+        || p.temperature.free || p.pressure.free || !p.temperature.is_positive() || !p.pressure.is_positive()
+        || p.phases.size() != 2 || !p.solids.empty() || c.has_caloric_condition() || p.volume_m3
+        || p.source_reference || p.prescribed_liquid_composition || p.discovery || p.loading || p.envelope
+        || p.critical || p.spinodal || p.azeotrope || p.solver_options.nested_solve) return false;
+    const auto& support = p.phases.front().support;
+    for (const auto& phase : p.phases)
+        if (phase.kind != PhaseKind::Liquid || !phase.is_free() || !phase.declared_composition_guess
+            || phase.composition_guess.empty() || phase.support != support) return false;
+    const auto positive = std::count_if(c.n_feed.begin(), c.n_feed.end(), [](double n) { return n > 0.0; });
+    return support.size() == static_cast<std::size_t>(positive)
+        && std::all_of(support.begin(), support.end(), [&](std::size_t i) { return c.n_feed[i] > 0.0; });
+}
+
 
 EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::optional<EquilibriumResult>& start,
     core::Scope& scope, const DriverLimits* limits, std::shared_ptr<const OptimizerState> warm,
@@ -2313,6 +2331,21 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
             auto fast = reduced ? one_component_two_density_attempt(c, initial, structural, scope, limits)
                 : newton_attempt(c, initial, structural, limits);
             if (fast.success) return stages.finish(std::move(fast));
+            stages.add(fast);
+        }
+        if (select_endpoint && recover && !original && !start && !warm && !limits && !seeded
+            && !core::CalculationWork::active_limit() && !scope.nested("solve_equilibrium")
+            && !std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE") && supplied_two_liquid_split(c)) {
+            core::Scope handoff("electrolyte_liquid_split");
+            // Three Ipopt steps reach the existing exact polish on the qualified supplied splits.
+            auto fast = run_ipopt_or_newton(c, initial, structural, handoff, nullptr, nullptr,
+                Attempt::Cold, {}, false, false, reporting, 3);
+            if (fast.requested_tolerance_met.value_or(false) && admit_branch(c, fast, handoff, nullptr)) {
+                fast.solver_status = "NEWTON_CONVERGED";
+                auto accepted = stages.finish(std::move(fast));
+                scope.finish(accepted.convergence);
+                return accepted;
+            }
             stages.add(fast);
         }
         result = run_driver(c, std::move(initial), structural, scope, nullptr, limits, Attempt::Cold, warm, false, false, Retry::None, reporting);
