@@ -1,6 +1,28 @@
 #include "regression_checks_shared.hpp"
 
 namespace regression_checks {
+void check_addition_loading_cap_origin() {
+#include "fixtures/mea_capped_addition.inc"
+  const HelmholtzModel model(parameters, coordinates.active_parameters(), thermal);
+  row.loading_bounds[0] = 0.001;
+  row.loading_grid.insert(row.loading_grid.begin(), {0.001, 0.01});
+  row.loading_cap = 0.035;
+  const auto retained = predict(model, row);
+  row.loading_cap = 0.045;
+  const auto fresh = predict(model, row);
+  CHECK(retained.cap_branch == "source_cap" && fresh.cap_branch == "source_cap");
+  const auto gradient = [&](const auto& center) {
+    return differentiate_group(model, {&row}, center, coordinates).front();
+  };
+  const auto cold = gradient(fresh), stale = gradient(retained);
+  CHECK(cold.status == ObservationStatus::Available && cold.central_value && !cold.value.empty());
+  std::cout << "addition enthalpy (J/mol), retained " << number(retained.value.value())
+            << ", cold " << number(*cold.central_value) << ", stale " << number(stale.central_value.value_or(NAN))
+            << ", cold J[0] " << number(cold.value.front())
+            << ", stale J[0] " << number(stale.value.empty() ? NAN : stale.value.front()) << '\n';
+  CHECK(stale.status == ObservationStatus::ActionUnavailable && !stale.central_value && stale.value.empty());
+}
+
 void check_saturation_capped_addition() {
 #include "fixtures/mea_capped_addition.inc"
   using namespace epcsaft::equilibrium;

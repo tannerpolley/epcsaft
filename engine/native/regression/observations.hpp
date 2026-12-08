@@ -164,6 +164,7 @@ struct Prediction final {
     std::shared_ptr<const equilibrium::SolvedStateCaloricCenter> caloric_center, final_caloric_center;
     std::optional<equilibrium::EquilibriumResult> final_solved;
     std::optional<equilibrium::CompiledSystem> final_compiled;
+    std::shared_ptr<const Observation> addition_declaration;
     std::shared_ptr<equilibrium::SaturationSearch> saturation;
     std::optional<double> saturation_loading, endpoint_loading, added_amount, enthalpy_difference;
     std::string cap_branch;
