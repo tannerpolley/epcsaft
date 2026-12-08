@@ -59,13 +59,13 @@ fi
 timed versions python3 tools/check-release-versions.py
 [[ ! -f AGENTS.md ]] || timed agent-docs python3 tools/check-agent-docs.py
 
-# Setup first: the budget count formats Python with the locked .venv Ruff. Only --python builds the extension.
+# Only --python builds the extension.
 setup_args=(--native)
 [[ "$python_batch" == false ]] || setup_args=()
 timed setup bash tools/setup.sh "${setup_args[@]}"
 timed readiness bash -e -c '
 [[ "${EPCSAFT_REGISTRY_CHECKED:-}" == 1 ]] || python3 engine/tools/sync_equation_registry.py --check
-python3 tools/diffstat.py --budgets
+# Owner paused the code-budget gate in #464. Run python3 tools/diffstat.py --budgets manually.
 python3 tools/project-map.py
 [[ "$1" == true ]] || python3 tools/tests/test-time-key-solves-gate.py
 .venv/bin/python data/tools/validate_packets.py' readiness "$tools_changed"

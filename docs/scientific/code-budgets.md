@@ -1,10 +1,14 @@
 # Engine code budgets
 
-A hard line ceiling per runtime layer, and one for the total, constrains
-duplication and unnecessary machinery. The single numeric table is
-`ARCHITECTURE.yaml:code_budgets`. Run `python3 tools/diffstat.py --budgets` to
-display each count, ceiling and band. `check-affected.sh` enforces it after setup.
-Numerical evidence is a separate acceptance condition.
+**Paused (owner decision, 2026-12-08; [#464](https://github.com/tannerpolley/epcsaft/issues/464)).**
+Runtime line ceilings are paused for readiness and acceptance. Run
+`python3 tools/diffstat.py --budgets` manually to display each count, ceiling
+and band. The single numeric table is `ARCHITECTURE.yaml:code_budgets`.
+
+Active review follows [Coding standards](../../CODING_STANDARDS.md#budgets).
+Prefer clean in-place rewrites and consolidation, and avoid layering band-aid
+patches over broken or awkward code. Duplication constraints and required
+numerical evidence still apply.
 
 ## Counting and scope
 
@@ -57,35 +61,22 @@ strings, relocating runtime code, or splitting/renaming files to
 evade a budget is unacceptable. Spare lines never justify a second
 thermodynamic or solver owner.
 
-## Ceilings and the band
+## Ceilings and the band (paused policy reference)
+
+This section records how ceilings were adjusted for possible re-enablement.
 
 The band of a layer, or of the total, is 1% of its current count, rounded up.
 
-1. **Raise to count plus band.** Report an overrun with its count and open the
-   PR. The lead approves a raise to exactly the count plus the band or asks for
-   a reduction; record the raise in the issue body in the same change.
-   Line-count uncertainty alone does not block a numerically resolved design at
-   readiness. No override flag or automatic upward ratchet exists.
-2. **Lower after consolidation.** When a ceiling sits more than one band above
-   the count, readiness fails with the ceiling to lower to (count plus band;
-   for the total, no more than the sum of the layer ceilings).
-   Lower it in the same change; lowering needs no approval. A ceiling up to one
-   band above the count needs no table change.
-3. **Approve once per issue.** The lead approves a line allowance per layer
-   from the design's measured count once readiness is Ready (owner standing
-   delegation, 2026-11-18), and the issue body records it. A merge whose
-   raises stay within that allowance needs no second approval. Growth beyond
-   it is a new lead decision recorded with the scientific requirement and
-   alternatives.
-
-A temporary over-budget working state may be simplified and repaired. Do not
-freeze uncompilable code because an intermediate write exceeded a number. The
-completed candidate must satisfy both band limits before acceptance.
-
-Never satisfy a budget by dropping required physics, domain checks, derivative
-terms, failure diagnostics or numerical falsifiers. If the smallest correct
-method does not fit, report that evidence and revise the design/budget openly.
-Budget changes must not silently change scientific scope.
+1. **Raise to count plus band.** An overrun was reported in the PR with its
+   count. The lead approved a raise to exactly the count plus the band or
+   asked for a reduction. The issue body recorded the raise in the same change.
+2. **Lower after consolidation.** A ceiling more than one band above the count
+   was lowered to count plus band (capped at the sum of layer ceilings for the
+   total). Lowering needed no approval.
+3. **Approve once per issue.** Under the 2026-11-18 owner delegation, the lead
+   approved a per-layer allowance from the measured design count at readiness.
+   The issue body recorded the allowance. Growth beyond it required a new lead
+   decision with the scientific requirement and alternatives.
 
 ## History
 
@@ -103,6 +94,3 @@ fitting and discovery retain their distinct numerical operations using the
 shared owners. Existing architecture checks cover known
 include/constant/call patterns; size and regex checks cannot establish absence
 of semantic duplication. Scientific/code review must inspect the actual calls.
-
-This budget is a local readiness rule, not CI/CD and not a numerical accuracy or
-runtime-speed threshold.

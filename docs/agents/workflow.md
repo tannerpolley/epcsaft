@@ -16,9 +16,9 @@ a reference is ambiguous.
 
 Separate unresolved scientific choices from specified implementation before
 dependent coding. Scope readiness to the slice being built: its equations,
-consumed inputs and falsifying checks come before implementation. Line
-allowances follow [code budgets](../scientific/code-budgets.md). Size a slice to
-deliver within a few rounds. Track coordinated slices in the umbrella checklist
+consumed inputs and falsifying checks come before implementation. Runtime
+line-ceiling enforcement is paused (see [code budgets](../scientific/code-budgets.md)).
+Size a slice to deliver within a few rounds. Track coordinated slices in the umbrella checklist
 and use `Part of #N` on their PRs. Give independently executable work a leaf
 issue and close it once its acceptance is met. Use the issue body for scope and
 readiness and the active task thread for ownership.
@@ -31,7 +31,9 @@ A builder is the sole writer in its worktree and starts no subagents. It may
 implement and qualify a clear local defect fix of about 20 lines or fewer with an
 obvious numerical falsifier. It stops and reports to the lead before an
 unresolved scientific choice, a new solver, derivative or method design, or a
-scope change. Handle line ceilings through [code budgets](../scientific/code-budgets.md).
+scope change. Prefer clean in-place rewrites and consolidation, and avoid
+layering band-aid fixes over existing code. Follow the
+[coding standards](../../CODING_STANDARDS.md#budgets).
 It never loosens a tolerance or adds
 per-case epsilons, application selectors or outer retries; never pushes, opens
 pull requests, merges or edits issue bodies or labels (comments are fine); and

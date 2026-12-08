@@ -361,10 +361,11 @@ are separate solvent selections; the packet has no ethanol-methanol pair.
    evidence against the actual code and installed wheel. Application acceptance
    remains distinct.
 
-New capability must earn its equations, inputs, ownership, evidence and budget.
-The layer line ceilings of [code budgets](code-budgets.md) constrain the
-current scope. General-platform ambition does not authorize
-speculative frameworks or automatic budget growth.
+New capability must earn its equations, inputs, ownership and evidence.
+Runtime line-ceiling enforcement is paused (see [code budgets](code-budgets.md)).
+Follow the [coding standards](../../CODING_STANDARDS.md#budgets) by preferring
+clean in-place rewrites and consolidation and avoiding layered band-aid fixes.
+General-platform ambition does not authorize speculative frameworks.
 
 Superseded setup documents, stage briefs and agent execution instructions live
 only in Git history. Keep current decisions and scientifically useful evidence
@@ -388,7 +389,7 @@ recovery question. Historical stage completion is never current acceptance.
 | Reusable source packets and source applicability | `data/packets/`, `data/docs/packet-contract.md` |
 | Numerical claims and retained evidence | `engine/tests/`, studies in the private validation repository, dated reviews |
 | Numerical policy values | `engine/native/core/numerical_policy.hpp`; algorithm requirements explain their meaning |
-| Runtime source-size budgets | `ARCHITECTURE.yaml:code_budgets`; [meaning and review](code-budgets.md) |
+| Runtime source-size budgets (paused) | `ARCHITECTURE.yaml:code_budgets`; [counting and status](code-budgets.md) |
 | Execution and check selection | root `AGENTS.md`, `tools/check-affected.sh` |
 
 Mathematics defines required behavior. Code records actual behavior. Evidence
