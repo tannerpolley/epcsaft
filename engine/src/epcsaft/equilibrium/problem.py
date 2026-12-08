@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, SupportsFloat, cast
 
 from .. import _core
 from .._declarations import array as _array, mapping as _mapping, set_fields as _set_fields
@@ -823,7 +823,7 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     )
     for name in (*_TARGETS, "row_tolerance"):
         if (val := mapping.get(name)) is not None:
-            if isinstance(val, bool) or not isinstance(val, (int, float)):
+            if isinstance(val, bool) or not isinstance(val, SupportsFloat):
                 raise _core.ParameterError(f"{name} must be a number, got {val!r}")
             setattr(problem, name, float(val))
     return problem
