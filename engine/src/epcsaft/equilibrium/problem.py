@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol, SupportsFloat, cast
+from numbers import Real
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from .. import _core
 from .._declarations import array as _array, mapping as _mapping, set_fields as _set_fields
@@ -821,11 +822,10 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
         standard_gibbs_j_per_mol=tuple(cast(Sequence[float], mapping.get("standard_gibbs_j_per_mol", ()))),
         neutral_reference=_neutral_reference_from_mapping(mapping.get("neutral_reference")),
     )
-    for name in (*_TARGETS, "row_tolerance"):
-        if (val := mapping.get(name)) is not None:
-            if isinstance(val, bool) or not isinstance(val, SupportsFloat):
-                raise _core.ParameterError(f"{name} must be a number, got {val!r}")
-            setattr(problem, name, float(val))
+    for name, val in ((k, mapping[k]) for k in (*_TARGETS, "row_tolerance") if mapping.get(k) is not None):
+        if isinstance(val, bool) or not isinstance(val, Real):
+            raise _core.ParameterError(f"{name} must be a number, got {val!r}")
+        setattr(problem, name, float(val))
     return problem
 
 
