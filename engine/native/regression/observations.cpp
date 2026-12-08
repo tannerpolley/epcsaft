@@ -1832,11 +1832,13 @@ static PredictionGradient stability_gradient(const HelmholtzModel& model, const 
 }
 
 static bool matching_addition(const Observation& row, const Observation& retained) {
-    if (row.kind != retained.kind || !same_pressure_point(row, retained)) return false;
+    if (row.kind != retained.kind || !same_pressure_point(row, retained)
+        || !same_problem_state(row.problem, retained.problem)
+        || !same_problem_state(row.final_problem, retained.final_problem))
+        return false;
     if (row.kind == O::AdditionEnthalpy) return core::bitwise_equal(row.feed_amount, retained.feed_amount);
     return core::bitwise_equal(std::array{row.basis_amount, row.loading_cap}, std::array{retained.basis_amount, retained.loading_cap})
-        && core::bitwise_equal(row.loading_bounds, retained.loading_bounds) && core::bitwise_equal(row.loading_grid, retained.loading_grid)
-        && same_problem_state(row.final_problem, retained.final_problem);
+        && core::bitwise_equal(row.loading_bounds, retained.loading_bounds) && core::bitwise_equal(row.loading_grid, retained.loading_grid);
 }
 
 template<class HeatCache>
