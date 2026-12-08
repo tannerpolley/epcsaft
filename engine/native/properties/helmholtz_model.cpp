@@ -613,8 +613,8 @@ std::array<PropertyActionStatus, 2> support_status(
 bool ionic_insertion_value(const Parameters& p, const std::vector<double>& x, std::size_t component, bool charged) {
     if (!charged && p.charge_number[component] != 0) return true;
     for (const auto& [s, i, j, k] : p.cation_mixing)
-        if (x[s] == 0.0 && ((component == i && x[i] == 0.0 && x[j] > 0.0)
-            || (component == j && x[j] == 0.0 && x[i] > 0.0))) return true;
+        if (x[s] == 0.0 && ((component == static_cast<std::size_t>(i) && x[i] == 0.0 && x[j] > 0.0)
+            || (component == static_cast<std::size_t>(j) && x[j] == 0.0 && x[i] > 0.0))) return true;
     return false;
 }
 
@@ -1820,13 +1820,14 @@ std::vector<core::DifferenceCheck> HelmholtzModel::pressure_action_difference(do
     std::vector<core::DifferenceCheck> out;
     if (std::any_of(d.parameter.begin(), d.parameter.end(), [](const auto& p) { return std::isfinite(p.value) && p.value != 0.0; })
         || (d.composition.size() == x.size() && std::abs(sum) > static_cast<double>(x.size()) * std::numeric_limits<double>::epsilon() * size)) {
-        for (const auto o : observables) out.push_back({"observable " + std::to_string(static_cast<int>(o)), "unsupported_direction"});
+        for (const auto o : observables)
+            out.push_back({"observable " + std::to_string(static_cast<int>(o)), "unsupported_direction", {}});
         return out;
     }
     const auto exact = pressure_actions(temperature, pressure, x, branch, observables, {d});
     for (const auto& r : exact.results)
         out.push_back({"observable " + std::to_string(static_cast<int>(r.observable))
-            + (r.component ? "[" + std::to_string(*r.component) + "]" : ""), "nonfinite"});
+            + (r.component ? "[" + std::to_string(*r.component) + "]" : ""), "nonfinite", {}});
     if (!exact.molar_density) {
         for (auto& c : out) { c.status = "neighbor_unavailable"; c.cause = exact.density_message; }
         return out;

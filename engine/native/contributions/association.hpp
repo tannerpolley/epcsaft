@@ -383,7 +383,7 @@ inline std::vector<double> solve_site_fractions(
     core::Convergence convergence;
     core::stopping_criterion(convergence, options, policy::association);
     if (count == 0) {
-        convergence.stop = core::Stop::converged;
+        convergence.stop = core::classify(0.0, *convergence.criterion, {}, {}, false);
         if (record) *record = convergence;
         return {};
     }
@@ -433,14 +433,17 @@ inline std::vector<double> solve_site_fractions(
         if (action.strategy != AssociationPlan::General && physical(next)
             && (convergence.residual = trial()) <= convergence.criterion->value) {
             if (accepted) *accepted = action;
-            finish(action.iterations, core::Stop::converged);
+            finish(action.iterations, core::classify(convergence.residual, *convergence.criterion, {}, {}, false));
             return next;
         }
     }
     std::vector<double> fractions = start ? *start : std::vector<double>(count, 1.0);
     bonded = bonded_densities(mole_fractions, parameters, fractions, delta, std::move(bonded));
     std::optional<core::Convergence> first;
-    for (std::size_t iteration = 0; iteration < budget; ++iteration) {
+    bool full_pivot = false;
+    core::ResidualHistory history;
+    for (std::size_t iteration = 0;;) {
+        const auto ordinal = iteration + (full_pivot ? budget : 0);
         next.resize(count);
         convergence.amplification.reset();
         const bool analytic_start = iteration == 0 && ((pair_start && !start)
@@ -471,7 +474,7 @@ inline std::vector<double> solve_site_fractions(
             double pivot = 0.0;
             bool solved = false;
             // The scaled matrix has row dominance >= 1. Use the cheaper pivoting when the growth bound is safe.
-            if (matrix.allFinite() && matrix.minCoeff() >= 0.0
+            if (!full_pivot && matrix.allFinite() && matrix.minCoeff() >= 0.0
                 && std::ldexp(policy::ASSOCIATION_JACOBIAN_CONDITION.value * count * matrix.maxCoeff(), count)
                     < *std::min_element(fractions.begin(), fractions.end())) {
                 scratch.partial.compute(matrix);
@@ -487,7 +490,7 @@ inline std::vector<double> solve_site_fractions(
                 scratch.newton.compute(matrix);
                 std::optional<core::NumericalRank> rank;
                 solved = solve_linear(scratch.newton, rhs, scratch.step, &pivot, &first,
-                    convergence.rank ? nullptr : &rank, fractions, iteration);
+                    convergence.rank ? nullptr : &rank, fractions, ordinal);
                 if (rank) {
                     auto& controls = rank->first_conditioning_warning->controls;
                     controls = {temperature, molar_density};
@@ -520,19 +523,37 @@ inline std::vector<double> solve_site_fractions(
             residual = physical(next) ? trial() : INFINITY;
         }
         convergence.residual = residual;
-        if (!std::isfinite(residual) || residual <= convergence.criterion->value) {
-            finish(iteration + 1, std::isfinite(residual) ? core::Stop::converged : core::Stop::nonfinite);
+        if (std::isfinite(residual)) history.push(residual);
+        convergence.contraction = history.contraction();
+        const auto stop = core::classify(residual, *convergence.criterion, {}, {}, false);
+        if (stop == core::Stop::nonfinite || stop == core::Stop::converged) {
+            finish(ordinal + 1, stop);
             if (first_numerical_failure) core::retain_first(*first_numerical_failure, first);
-            if (std::isfinite(residual)) { fractions.swap(next); return fractions; }
+            if (stop == core::Stop::converged) { fractions.swap(next); return fractions; }
             throw core::ConvergenceFailure(convergence, first);
         }
         fractions.swap(next);
         bonded.swap(trial_bonded);
+        if (++iteration < budget) continue;
+        const auto exhaustion = core::classify(residual, *convergence.criterion, convergence.floor,
+                                               convergence.contraction, true, convergence.amplification);
+        if (full_pivot || exhaustion != core::Stop::converged_to_floor) {
+            convergence.limit = core::WorkLimit::iterations;
+            finish(ordinal + 1, exhaustion);
+            if (first_numerical_failure) core::retain_first(*first_numerical_failure, first);
+            throw core::ConvergenceFailure(convergence, first);
+        }
+        auto floor = convergence;
+        floor.iterations = ordinal + 1;
+        floor.stop = exhaustion;
+        core::retain_first(first, floor);
+        fractions = start ? *start : std::vector<double>(count, 1.0);
+        bonded = bonded_densities(mole_fractions, parameters, fractions, delta, std::move(bonded));
+        history.clear();
+        convergence.rank.reset();
+        full_pivot = true;
+        iteration = 0;
     }
-    convergence.limit = core::WorkLimit::iterations;
-    finish(budget, core::classify(convergence.residual, *convergence.criterion, {}, {}, true));
-    if (first_numerical_failure) core::retain_first(*first_numerical_failure, first);
-    throw core::ConvergenceFailure(convergence, first);
 }
 
 }  // namespace epcsaft
