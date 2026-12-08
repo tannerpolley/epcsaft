@@ -1911,6 +1911,7 @@ EquilibriumResult solve_equilibrium_retaining_compiled(const HelmholtzModel& mod
             result.numerical_estimates = compiled ? equilibrium_numerical_estimates(*compiled, result)
                 : equilibrium_numerical_estimates(model, result);
         });
+    scope.finish(result.convergence);
     return result;
 }
 
