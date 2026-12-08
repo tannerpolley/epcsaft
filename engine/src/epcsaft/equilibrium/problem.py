@@ -909,8 +909,10 @@ def _feed_from_mapping(value: object) -> Feed:
 
 
 def _reaction_from_mapping(value: Mapping[str, object]) -> Reaction:
+    if (stoichiometry := value.get("stoichiometry")) is None:
+        raise _core.ParameterError("reaction stoichiometry is required")
     return Reaction(
-        _mapping(value.get("stoichiometry"), "reaction stoichiometry"), name=str(value.get("name", "")),
+        cast(Mapping[str, float], stoichiometry), name=str(value.get("name", "")),
         reference=_reaction_reference_from_mapping(value.get("reference")),
         equilibrium_constant=cast(float | None, value.get("equilibrium_constant")),
         affinity_j_per_mol=cast(float | None, value.get("affinity_j_per_mol")),
