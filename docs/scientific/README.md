@@ -4,7 +4,7 @@ This is the PSE owner map for the ePC-SAFT monorepo. Start with
 [`CONTEXT.md`](CONTEXT.md) for mathematical authority, methods, implementation
 and evidence owners. [ADRs](decisions/README.md) retain the sole accepted decision
 sequence; editorial style is maintained in
-[`Publications/docs/scientific/writing/STYLE.md`](../../../Publications/docs/scientific/writing/STYLE.md).
+`Publications/docs/scientific/writing/STYLE.md`.
 Research documents and dated evidence keep their original source locators and
 historical software names; they inform scientific choices but do not replace the
 current specifications.
