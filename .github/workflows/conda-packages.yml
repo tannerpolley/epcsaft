@@ -17,7 +17,7 @@ on:
       platform:
         type: choice
         default: win-64
-        options: [win-64, linux-64]
+        options: [win-64, linux-64, osx-64, osx-arm64]
       upload_to_anaconda:
         description: Upload the tested packages to Anaconda.org
         type: boolean
@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ${{ inputs.platform == 'linux-64' && 'ubuntu-24.04' || 'windows-2022' }}
+    runs-on: ${{ fromJSON('{"linux-64":"ubuntu-24.04","win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[inputs.platform || 'win-64'] }}
     timeout-minutes: ${{ inputs.platform == 'linux-64' && 90 || 120 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -54,12 +54,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           version=$(cat engine/VERSION.txt)
           archive="epcsaft-$version.tar.gz"
           if [[ "$MODE" == archive ]]; then
             if [[ -z "$ARTIFACT" ]]; then
               git archive --prefix="epcsaft-$version/" HEAD | gzip -n > "$archive"
-              DIGEST=$(sha256sum "$archive" | cut -d' ' -f1)
+              if [[ "$RUNNER_OS" == macOS ]]; then
+                DIGEST=$(shasum -a 256 "$archive" | cut -d' ' -f1)
+              else
+                DIGEST=$(sha256sum "$archive" | cut -d' ' -f1)
+              fi
             fi
             args=(--local-archive "$archive" --revision "$(git rev-parse HEAD)" --expected-sha256 "$DIGEST")
           elif [[ "$MODE" == release ]]; then
@@ -68,7 +74,7 @@ jobs:
           else
             exit 1
           fi
-          python packaging/conda-forge/render_recipe.py "${args[@]}" --output packaging/conda-forge/build-recipe.yaml
+          "$python" packaging/conda-forge/render_recipe.py "${args[@]}" --output packaging/conda-forge/build-recipe.yaml
       - name: Configure rattler cache
         shell: bash
         run: echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
@@ -80,7 +86,7 @@ jobs:
             ${{ runner.temp }}/rattler-cache/repodata
           key: rattler-0.79.0-packages-${{ inputs.platform || 'win-64' }}-${{ hashFiles('packaging/conda-forge/recipe.yaml', 'packaging/conda-forge/variants*.yaml') }}
       - name: Build and test Windows packages
-        if: inputs.platform != 'linux-64'
+        if: inputs.platform == 'win-64' || inputs.platform == ''
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-pc-windows-msvc.exe -OutFile rattler-build.exe
@@ -99,6 +105,15 @@ jobs:
           chmod +x rattler-build
           ./rattler-build build --recipe packaging/conda-forge/build-recipe.yaml --target-platform linux-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-linux-64.yaml -c conda-forge --output-dir out
           (cd out/linux-64 && sha256sum ./*.conda | sed 's|  \./|  |' > SHA256SUMS)
+      - name: Build and test macOS packages
+        if: inputs.platform == 'osx-64' || inputs.platform == 'osx-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o rattler-build "https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-$(uname -m | sed s/arm64/aarch64/)-apple-darwin"
+          chmod +x rattler-build
+          ./rattler-build build --recipe packaging/conda-forge/build-recipe.yaml --target-platform ${{ inputs.platform }} --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-${{ inputs.platform }}.yaml -c conda-forge --output-dir out
+          (cd out/${{ inputs.platform }} && shasum -a 256 ./*.conda | sed 's|  \./|  |' > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: conda-packages-${{ inputs.platform || 'win-64' }}
@@ -113,7 +128,7 @@ jobs:
           ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
           OWNER: ${{ inputs.anaconda_owner }}
           PLATFORM: ${{ inputs.platform }}
-          RATTLER_BUILD: ${{ inputs.platform == 'linux-64' && './rattler-build' || './rattler-build.exe' }}
+          RATTLER_BUILD: ${{ (inputs.platform == 'win-64' || inputs.platform == '') && './rattler-build.exe' || './rattler-build' }}
         run: |
           set -euo pipefail
           if [ -z "$ANACONDA_API_TOKEN" ]; then

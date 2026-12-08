@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -28,8 +29,13 @@ nb_execution_allow_errors = False
 nb_execution_raise_on_error = True
 nb_execution_timeout = 120
 nb_execution_cache_path = str(REPO / "build/docs/jupyter-cache")
+if os.environ.get("READTHEDOCS") == "True":
+    nb_execution_mode = "off"
 exclude_patterns = ["**/.ipynb_checkpoints"]
 html_title = "ePC-SAFT"
+html_static_path = ["_static"]
+html_logo = "_static/epcsaft-logo.png"
+html_favicon = "_static/epcsaft-logo.png"
 html_theme_options = {"navigation_depth": 3, "show_toc_level": 2}
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3.13", None),
