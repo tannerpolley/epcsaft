@@ -25,6 +25,14 @@ from . import pynumero as _pynumero  # noqa: F401 - initialize PyNumero ASL disc
 from .eos import DensityBranch, PressureActionDirection, _branch, property_asl_record
 
 
+def _phase_options(block: Any, phase: str) -> Any:
+    return block.params.get_phase(phase).config.equation_of_state_options
+
+
+def _phase_composition(block: Any, phase: str) -> dict[Any, Any]:
+    return {j: block.mole_frac_phase_comp[phase, j] for j in block.component_list}
+
+
 class PropertyExternalFunction(AMPLExternalFunction):  # type: ignore[misc]
     """Read the native ASL error that Pyomo 6.10.1 leaves unchecked."""
 
@@ -123,9 +131,7 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
 
     @staticmethod
     def _bulk_row(b: Any, p: str, row: int) -> Any:
-        return PressureProperties._at(
-            b, p, row, b.temperature, b.pressure, {j: b.mole_frac_phase_comp[p, j] for j in b.component_list}, False
-        )
+        return PressureProperties._at(b, p, row, b.temperature, b.pressure, _phase_composition(b, p), False)
 
     @staticmethod
     def dens_mol_phase(b: Any, p: str) -> Any:
@@ -137,28 +143,23 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
 
     @staticmethod
     def _log_fugacity(b: Any, p: str, j: str, T: Any, P: Any, x: Any) -> Any:
-        row = 2 + b.params.get_phase(p).config.equation_of_state_options["model"].component_ids.index(j)
+        row = 2 + _phase_options(b, p)["model"].component_ids.index(j)
         return log(x[j]) + log(P / b.params.pressure_ref) + PressureProperties._at(b, p, row, T, P, x, True)
 
     @staticmethod
     def log_fug_phase_comp_eq(b: Any, p: str, j: str, pp: Any) -> Any:
-        return PressureProperties._log_fugacity(
-            b, p, j, b._teq[pp], b.pressure, {k: b.mole_frac_phase_comp[p, k] for k in b.component_list}
-        )
+        return PressureProperties._log_fugacity(b, p, j, b._teq[pp], b.pressure, _phase_composition(b, p))
 
     @staticmethod
     def _boundary(b: Any, p: str, j: str, pp: Any, kind: str) -> Any:
         phase = b.params.get_phase(p)
-        saturated = phase.is_liquid_phase() if kind.endswith("bub") else phase.is_vapor_phase()
-        x = {
-            k: b.mole_frac_comp[k] if saturated else b.component("_mole_frac_" + kind)[pp, k] for k in b.component_list
-        }
-        T = (
-            b.component("temperature_bubble" if kind == "tbub" else "temperature_dew")[pp]
-            if kind[0] == "t"
-            else b.temperature
-        )
-        P = b.component("pressure_bubble" if kind == "pbub" else "pressure_dew")[pp] if kind[0] == "p" else b.pressure
+        bubble = kind.endswith("bub")
+        saturated = phase.is_liquid_phase() if bubble else phase.is_vapor_phase()
+        composition = b.mole_frac_comp if saturated else b.component("_mole_frac_" + kind)
+        x = {k: composition[k] if saturated else composition[pp, k] for k in b.component_list}
+        suffix = "bubble" if bubble else "dew"
+        T = b.component(f"temperature_{suffix}")[pp] if kind.startswith("t") else b.temperature
+        P = b.component(f"pressure_{suffix}")[pp] if kind.startswith("p") else b.pressure
         return PressureProperties._log_fugacity(b, p, j, T, P, x)
 
     @staticmethod
@@ -251,8 +252,8 @@ def solid_saturation(state: Any, phase: str, s: int) -> Any:
     l_s(T, P; theta) is the record's solid row: ln K on the 1 mol/m3 density basis at the source pressure plus
     V_s (P - P0)/RT, minus sum(nu) ln(P/(RT rho0)). The flowsheet owns the solid amount and its presence.
     """
-    options = state.params.get_phase(phase).config.equation_of_state_options
-    ids, x = options["model"].component_ids, {j: state.mole_frac_phase_comp[phase, j] for j in state.component_list}
+    options = _phase_options(state, phase)
+    ids, x = options["model"].component_ids, _phase_composition(state, phase)
 
     def row(r: int) -> Any:
         return PressureProperties._at(state, phase, r, state.temperature, state.pressure, x, True)

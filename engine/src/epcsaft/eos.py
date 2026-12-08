@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from . import _core
-from .equilibrium.problem import _set_fields, _vector
+from ._declarations import set_fields as _set_fields
+from .equilibrium.problem import _vector
 from .parameters import Parameters, _record_document
 from .reference import Reference
 
@@ -156,21 +157,20 @@ class ThermochemistryPacket:
         if len(set(self.species_ids)) != len(self.species_ids):
             raise ParameterError("duplicate thermochemistry species")
 
-        if polynomial:
-            intervals = []
-            for item in species:
-                cp = IdealPolynomial(item["coefficients"], item["reference_temperature_K"],
+        def interval(item: Any, last: bool) -> IdealInterval:
+            coefficients = item["coefficients"]
+            cp: IdealPolynomial | IdealNASA9
+            if polynomial:
+                cp = IdealPolynomial(coefficients, item["reference_temperature_K"],
                                      item["reference_enthalpy_J_per_mol"], item["reference_entropy_J_per_mol_K"])
-                intervals.append([IdealInterval(item["lower_K"], item["upper_K"], False, False, IdealCorrelation(cp, p0))])
-            self._record = ThermochemistryRecord(p0, intervals)
-            return
+            else:
+                cp = IdealNASA9(coefficients)
+            return IdealInterval(item["lower_K"], item["upper_K"], not polynomial, last and not polynomial,
+                                 IdealCorrelation(cp, p0))
 
-        def interval(i: Any, last: bool) -> IdealInterval:
-            return IdealInterval(i["lower_K"], i["upper_K"], True, last, IdealCorrelation(IdealNASA9(i["coefficients"]), p0))
-
-        ordered = [sorted(item["intervals"], key=lambda record: record["lower_K"]) for item in species]
-        record = ThermochemistryRecord(p0, [[interval(item, item is items[-1]) for item in items] for items in ordered])
-        self._record = _core.prepare_thermochemistry(record, document["gas_constant_J_per_mol_K"])
+        groups = [[item] if polynomial else sorted(item["intervals"], key=lambda row: row["lower_K"]) for item in species]
+        record = ThermochemistryRecord(p0, [[interval(item, item is group[-1]) for item in group] for group in groups])
+        self._record = record if polynomial else _core.prepare_thermochemistry(record, document["gas_constant_J_per_mol_K"])
 
     def select(self, species_ids: Sequence[str]) -> ThermochemistryRecord:
         """Copy prepared thermochemistry into the requested species order.

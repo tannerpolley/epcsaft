@@ -48,6 +48,8 @@ _MOLAR_TARGETS = {
     "volume": "volume_m3_per_mol",
 }
 _MOLAR_CALORIC_TOTALS = {_MOLAR_TARGETS["enthalpy"]: "enthalpy_j", _MOLAR_TARGETS["entropy"]: "entropy_j_per_k"}
+_CALORIC_INPUTS = {name: target for name, target in _MOLAR_TARGETS.items() if target in _MOLAR_CALORIC_TOTALS}
+_CALORIC_INPUTS.update((name, name) for name in _MOLAR_CALORIC_TOTALS.values())
 _PROPERTY = _core.PropertyObservable
 _CALORICS = {
     name: getattr(_PROPERTY, field.title().replace("_", "")) for name, (field, _, _) in _FIELDS.items()
@@ -118,10 +120,7 @@ _INPUT_ROUTES = (
     ("temperature density", _PairRoute.TRHO, ""),
     ("temperature phaseFraction", _PairRoute.QUALITY, ""),
     ("pressure phaseFraction", _PairRoute.QUALITY, ""),
-    ("pressure enthalpy", _PairRoute.CALORIC, _MOLAR_TARGETS["enthalpy"]),
-    ("pressure entropy", _PairRoute.CALORIC, _MOLAR_TARGETS["entropy"]),
-    ("pressure enthalpy_j", _PairRoute.CALORIC, "enthalpy_j"),
-    ("pressure entropy_j_per_k", _PairRoute.CALORIC, "entropy_j_per_k"),
+    *((f"pressure {name}", _PairRoute.CALORIC, target) for name, target in _CALORIC_INPUTS.items()),
     ("temperature volume", _PairRoute.TV, ""),
     ("internalEnergy volume", _PairRoute.UV, ""),
 )
@@ -181,9 +180,15 @@ def _property_refusal(key: str) -> str:
 
 def _identifier(name: str) -> str:
     key = name.lower()
-    if key in _NAMES:
-        return _NAMES[key]
-    raise StatePointError(f"{name}: {_property_refusal(key)}")
+    if key not in _NAMES:
+        raise StatePointError(f"{name}: {_property_refusal(key)}")
+    return _NAMES[key]
+
+
+def _property_derivative_spec(name: str) -> tuple[str, _core.PropertyObservable | str | None, str | None]:
+    key = _DERIVATIVE_NAMES.get(name.lower(), name)
+    observable, reason = STATE_PROPERTY_DERIVATIVES.get(key, (None, _NO_OBSERVABLE))
+    return key, observable, reason
 
 
 def _chemistry_fields(**fields: Any) -> dict[str, Any]:
@@ -213,8 +218,8 @@ def _phases(phase: _PhaseSpec | None) -> eq.Discover | tuple[eq.Phase, ...]:
             raise StatePointError(f"phase {entries!r}: expected a phase declaration")
         phases = []
         for i, item in enumerate(entries, 1):
-            if isinstance(item, str) and item in _SINGLE:
-                base = _SINGLE[item][0]
+            if isinstance(item, str) and (branch := _SINGLE.get(item)):
+                base = branch[0]
                 item = base if entries.count(item) == 1 else eq.Phase(f"{base.name}{i}", kind=base.kind)
             if not isinstance(item, eq.Phase):
                 raise StatePointError(f"phase {item!r}: expected Liquid, Vapor, or a Phase")
@@ -249,10 +254,8 @@ def admit_state_input_pair(
         raise StatePointError(f"{tuple(pair)}: only the Mole basis is supported")
     if len(pair) != 2 or len(keys) != 2:
         raise StatePointError(f"{tuple(pair)}: exactly two independent state inputs are required")
-    if entry is None:
-        raise StatePointError(f"{tuple(pair)}: unsupported state input pair")
-    if isinstance(entry, str):
-        raise StatePointError(f"{tuple(pair)}: {entry}")
+    if entry is None or isinstance(entry, str):
+        raise StatePointError(f"{tuple(pair)}: {entry if entry is not None else 'unsupported state input pair'}")
     route, target = entry
     chemistry = chemistry or {}
     solids = chemistry.get("solids", ())
@@ -365,8 +368,7 @@ class _Phase(_Reads):
         ).results
 
     def _property_derivative(self, name: str) -> Any:
-        key = _DERIVATIVE_NAMES.get(name.lower(), name)
-        observable, reason = STATE_PROPERTY_DERIVATIVES.get(key, (None, _NO_OBSERVABLE))
+        key, observable, reason = _property_derivative_spec(name)
         if observable is None:
             raise StatePointError(f"{name}: {reason}")
         if self.stateOfAggregation in STATE_DERIVATIVE_PHASE_REFUSALS:
@@ -497,12 +499,9 @@ class StatePoint(_Reads):
                 raise StatePointError(f"{key}_guess: {key} is fixed by {tuple(pair)}")
         if route is _PairRoute.QUALITY:
             declared = _quality_phases(pair["phaseFraction"])
-        targets = {}
+        targets = {_MOLAR_TARGETS[key]: pair[key] for key in ("volume", "internalEnergy") if key in pair}
         if target:
             targets[target] = next(value for key, value in pair.items() if key != "pressure")
-        for key in ("volume", "internalEnergy"):
-            if key in pair:
-                targets[_MOLAR_TARGETS[key]] = pair[key]
         feed = self._feed if fraction is None and self._feed is not None else self._mole_fractions(fraction)
         x = self._composition if fraction is None else None
         phases: dict[str, _Phase] = {}
@@ -515,9 +514,8 @@ class StatePoint(_Reads):
                 problem = eq.Problem(T=T, P=pair["pressure"], feed=feed, phases=(single,))
                 state_x = tuple(eq.compile_problem(self._model, problem).feed_composition)
             else:
-                if x is None:
-                    x = tuple(eq.feed_composition(self._model, feed))
-                state_x = x
+                state_x = x if x is not None else tuple(eq.feed_composition(self._model, feed))
+                x = state_x
             if single:
                 state = self._model.state(T, P=pair["pressure"], phase=single.kind, x=state_x, derived_properties=True)
                 label = single.name

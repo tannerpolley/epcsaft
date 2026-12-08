@@ -14,6 +14,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from .. import _core
+from .._declarations import array as _array, mapping as _mapping, set_fields as _set_fields
 from .._log import logged
 from ..parameters import _record_document
 
@@ -261,10 +262,9 @@ class Feed:
         self.solvent = () if self.solvent is None else tuple(self.solvent)
 
     def _native(self, model: _Species) -> _core.FeedSpec:
-        native = _core.FeedSpec()
-        native.kind = self.basis
-        native.values = _vector(self.values, model.component_ids)
-        native.solvent = [_index(model.component_ids, name) for name in self.solvent]
+        ids = model.component_ids
+        native = _set_fields(_core.FeedSpec(), kind=self.basis, values=_vector(self.values, ids),
+                             solvent=[_index(ids, name) for name in self.solvent])
         if self.solvent_mass_kg is not None:
             native.solvent_mass_kg = self.solvent_mass_kg
         return native
@@ -450,15 +450,16 @@ class NeutralReference:
         self.species_reference = dict(species_reference or {})
 
     def _native(self, model: _Species) -> _core.NeutralReferenceDeclaration:
-        item = _core.NeutralReferenceDeclaration()
-        item.solvent_index = _index(model.component_ids, self.solvent)
-        item.solute_molality_ratios = _vector(self.solute_molality_ratios, model.component_ids)
-        item.standard_molality_mol_per_kg = self.standard_molality_mol_per_kg
+        ids = model.component_ids
+        solvent = _index(ids, self.solvent)
+        item = _set_fields(_core.NeutralReferenceDeclaration(), solvent_index=solvent,
+                           solute_molality_ratios=_vector(self.solute_molality_ratios, ids),
+                           standard_molality_mol_per_kg=self.standard_molality_mol_per_kg)
         if self.species_reference:
-            choices = [_core.SpeciesReference.InfiniteDilution] * len(model.component_ids)
-            choices[item.solvent_index] = _core.SpeciesReference.PureLiquid
+            choices = [_core.SpeciesReference.InfiniteDilution] * len(ids)
+            choices[solvent] = _core.SpeciesReference.PureLiquid
             for species, choice in self.species_reference.items():
-                choices[_index(model.component_ids, species)] = choice
+                choices[_index(ids, species)] = choice
             item.species_reference = choices
         return item
 
@@ -577,16 +578,11 @@ class Solid:
     calorics: Sequence[_core.IdealInterval] = ()
 
     def _native(self, model: _Species) -> _core.SolidSpec:
-        item = _core.SolidSpec()
-        item.name = self.name
-        item.stoichiometry = _vector(self.formula, model.component_ids)
-        item.equilibrium_constant = self.equilibrium_constant
-        item.correlation = self.correlation
-        item.reference = self.reference
-        item.molar_volume_m3_per_mol = self.molar_volume_m3_per_mol
-        item.amount = _amount_spec(self.amount, self.name)
-        item.calorics = list(self.calorics)
-        return item
+        return _set_fields(
+            _core.SolidSpec(), name=self.name, stoichiometry=_vector(self.formula, model.component_ids),
+            **_fields(self, ("equilibrium_constant", "correlation", "reference", "molar_volume_m3_per_mol")),
+            amount=_amount_spec(self.amount, self.name), calorics=list(self.calorics),
+        )
 
 
 def _index(component_ids: tuple[str, ...], name: str) -> int:
@@ -610,13 +606,7 @@ _NATIVE_FIELDS = (*_TARGETS, "critical", "spinodal", "envelope", "azeotrope")
 _REACTION_FIELDS = ("equilibrium_constant", "affinity_j_per_mol", "correlation")
 
 
-def _set_fields[T](record: T, **fields: object) -> T:
-    for name, value in fields.items():
-        setattr(record, name, value)
-    return record
-
-
-def _fields(source, names):
+def _fields(source: object, names: Sequence[str]) -> dict[str, Any]:
     return {name: getattr(source, name) for name in names}
 
 
@@ -831,15 +821,11 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
 
 
 def _records(value: object, name: str) -> Sequence[Mapping[str, object]]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        raise _core.ParameterError(f"{name} must be a sequence")
-    return tuple(_record(item, name) for item in value)
+    return tuple(_record(item, name) for item in _array(value, name, sequence=True))
 
 
 def _record(value: object, name: str) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise _core.ParameterError(f"{name} entries must be mappings")
-    return value
+    return _mapping(value, name, entries=True)
 
 
 def _neutral_reference_from_mapping(value: object) -> NeutralReference | None:

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from . import _core
+from ._declarations import array as _array, enum_members as _enum_members, mapping as _mapping, set_fields as _set_fields
 
 ParameterError = _core.ParameterError
 OutsideDomain = _core.OutsideDomain
@@ -36,18 +37,6 @@ def _warn_domains(violations: list[OutsideDomain]) -> None:
 _KEYS = {*"schema schema_version components correlations pairs model_families model_coefficients topology".split(),
          *"document_id document_version purpose sources domains materialization".split(),
          *"reaction_correlations empirical_density_correction cation_mixing pathway_weight".split()}
-
-
-def _mapping(value: object, name: str) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise _core.ParameterError(f"{name} must be a mapping")
-    return value
-
-
-def _array(value: object, name: str) -> Sequence[object]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        raise _core.ParameterError(f"{name} must be an array")
-    return value
 
 
 def _records(value: object, name: str) -> Iterator[Mapping[str, Any]]:
@@ -116,17 +105,16 @@ class _Entries(list[_core.ParameterEntry]):
         if repeat_of is not None:
             slot = next(i for i, entry in enumerate(self) if entry.identity == repeat_of and entry.field == field)
             self.values[slot].append(value)
-        else:
-            if not isinstance(identity, str):
-                raise _core.ParameterError(f"{name} has no parameter identity")
-            item = _mapping(value, f"{name}.value")
-            magnitude, unit = item.get("magnitude"), item.get("unit")
-            if not isinstance(unit, str) or magnitude is None:
-                raise _core.ParameterError(f"{name}.value must contain magnitude and unit")
-            entry = _core.ParameterEntry()
-            entry.identity, entry.field, entry.index, entry.magnitude, entry.unit = identity, field, list(index), cast(float, magnitude), unit
-            self.append(entry)
-            self.values.append([value])
+            return
+        if not isinstance(identity, str):
+            raise ParameterError(f"{name} has no parameter identity")
+        item = _mapping(value, f"{name}.value")
+        magnitude, unit = item.get("magnitude"), item.get("unit")
+        if not isinstance(unit, str) or magnitude is None:
+            raise ParameterError(f"{name}.value must contain magnitude and unit")
+        self.append(_set_fields(_core.ParameterEntry(), identity=identity, field=field, index=list(index),
+                                magnitude=magnitude, unit=unit))
+        self.values.append([value])
 
 
     def coefficient(
@@ -205,24 +193,21 @@ _CORRELATIONS = {
     "relative_permittivity": ("relative_permittivity", ("constant", _POLYNOMIAL, _RECIPROCAL)),
 }
 _ASSOCIATION_FIELDS = {"energy_over_k": "association_energy_over_k", "volume": "association_volume"}
+_DOMAIN_QUANTITIES = _enum_members(_core.DomainQuantity, "temperature pressure solute_molality ionic_strength ion_mole_fraction")
+_FIELD_ERRORS = {
+    "component": "unknown component family {family} for {identity}",
+    "pair": "unsupported pair coefficient {identity}",
+    "pathway_weight": "unknown pathway_weight coefficient {family}",
+    "cation_mixing": "cation_mixing coefficient family {family}; expected cation_pair_mixing or cation_triple_mixing",
+    "model": "unknown model coefficient {identity}",
+}
 
 
 def _field(record, group):
     family = record.get("family")
     fields = _FIELDS[group]
     if not isinstance(family, str) or family not in fields:
-        match group:
-            case "component":
-                message = f"unknown component family {family} for {record.get('identity')}"
-            case "pair":
-                message = f"unsupported pair coefficient {record.get('identity')}"
-            case "pathway_weight":
-                message = f"unknown pathway_weight coefficient {family}"
-            case "cation_mixing":
-                message = f"cation_mixing coefficient family {family}; expected cation_pair_mixing or cation_triple_mixing"
-            case _:
-                message = f"unknown model coefficient {record.get('identity')}"
-        raise ParameterError(message)
+        raise ParameterError(_FIELD_ERRORS[group].format(family=family, identity=record.get("identity")))
     return fields[family] or family
 
 
@@ -393,6 +378,10 @@ def _association(document, entries, positions, laws):
 
 _TOPOLOGY_KEYS = ("sites", "edges", "no_cross_association")
 _RECORD_KEYS = ("correlations", "pairs")
+_FAMILY_FIELDS = {
+    ("permittivity", "solvent-volume-weighting"): ("normalization", "reference_temperature", "reference_pressure"),
+    ("permittivity", "solvent-mole-weighting"): ("solvents", "normalization"),
+}
 
 
 def _packet_manifest(path: Path) -> dict[str, Any] | None:
@@ -410,15 +399,12 @@ def _packet_records(document: Mapping[str, Any]):
 def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
     """Consumed fields of a model_families record, without supplier stamps."""
     kind, choice = record.get("kind"), record.get("choice")
-    fields = (
-        ("normalization", "reference_temperature", "reference_pressure")
-        if kind == "permittivity" and choice == "solvent-volume-weighting"
-        else ("solvents", "normalization") if kind == "permittivity" and choice == "solvent-mole-weighting" else ()
-    )
+    fields: tuple[str, ...]
     if kind == "electrolyte":
-        fields = ("ionic_dispersion", *(("c_shell", "c_dielectric") if choice in ("born", "msa-born") else ()))
-    fields = ("choice", *fields)
-    key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in fields if k in record}
+        fields = ("ionic_dispersion", "c_shell", "c_dielectric") if choice in ("born", "msa-born") else ("ionic_dispersion",)
+    else:
+        fields = _FAMILY_FIELDS.get((kind, choice), ()) if isinstance(kind, str) and isinstance(choice, str) else ()
+    key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in ("choice", *fields) if k in record}
     if kind == "permittivity" and choice == "solvent-volume-weighting":
         key.setdefault("normalization", "solvent-normalized")
     return key
@@ -858,18 +844,19 @@ class Parameters:
         choices = _model_families(document, entries, positions, component_records)
         topology, sites = _association(document, entries, positions, laws)
         declared: set[frozenset[str]] = set()
-        for index, value in enumerate(_array(topology.get("no_cross_association", ()), "no_cross_association")):
-            item = _mapping(value, "no_cross_association")
+        for index, item in enumerate(_records(topology.get("no_cross_association", ()), "no_cross_association")):
             a, b = str(item.get("component_id_a")), str(item.get("component_id_b"))
+            label = f"no_cross_association[{index}]"
             if unknown := {a, b} - set(component_records):
-                raise ParameterError(f"no_cross_association[{index}]: unknown components {sorted(unknown)}")
+                raise ParameterError(f"{label}: unknown components {sorted(unknown)}")
             if a == b:
-                raise ParameterError(f"no_cross_association[{index}]: {a} paired with itself")
-            if frozenset((a, b)) in declared:
-                raise ParameterError(f"no_cross_association[{index}]: {a}/{b} declared twice")
+                raise ParameterError(f"{label}: {a} paired with itself")
+            pair_key = frozenset((a, b))
+            if pair_key in declared:
+                raise ParameterError(f"{label}: {a}/{b} declared twice")
             if "provenance" not in item:
-                raise ParameterError(f"no_cross_association[{index}]: {a}/{b} has no provenance")
-            declared.add(frozenset((a, b)))
+                raise ParameterError(f"{label}: {a}/{b} has no provenance")
+            declared.add(pair_key)
             if a in positions and b in positions:
                 entries.marker(f"no_cross_association/{a}/{b}", "no_cross_association", (positions[a], positions[b]), 0, declared=_own(item))
 
@@ -884,13 +871,12 @@ class Parameters:
                 term = tuple(_FIELDS["pathway_weight"]).index(_field(item, "pathway_weight"))
                 entries.coefficient(item, "pathway_weight", (term,), name="pathway_weight")
 
-        native_document = _core.ParameterDocument()
-        for name, value in dict(
+        native_document = _set_fields(
+            _core.ParameterDocument(),
             component_ids=list(selected_ids), site_ids=[f"{component}/{site}" for component, site in sites],
             site_component=[positions[component] for component, _ in sites],
             site_multiplicity=[multiplicity for _, multiplicity in sites.values()], entries=entries, **choices,
-        ).items():
-            setattr(native_document, name, value)
+        )
         result = cls(_core.build_parameters(native_document), selected_ids, tuple(sites))
         bounds = []
         own_domains = cast(list[Any], document.get("domains", []))
@@ -909,38 +895,30 @@ class Parameters:
                 if domain.get("kind") == "unknown" or (bound_source is not own_source and domain_id in own_ids):
                     continue
                 cited = domain_id in own_cited if bound_source is own_source else (packet, domain_id) in entries.cited
-                for field, quantity in (("temperature", _core.DomainQuantity.Temperature),
-                                        ("pressure", _core.DomainQuantity.Pressure),
-                                        ("solute_molality", _core.DomainQuantity.SoluteMolality),
-                                        ("ionic_strength", _core.DomainQuantity.IonicStrength),
-                                        ("ion_mole_fraction", _core.DomainQuantity.IonMoleFraction)):
+                for field, quantity in _DOMAIN_QUANTITIES.items():
+                    fraction, intensive = field == "ion_mole_fraction", field in ("temperature", "pressure")
+                    if intensive:
+                        if not (cited or (chosen and domain_id in document_wide)):
+                            continue
+                    elif not chosen or (not fraction and domain.get("solvent") not in selected_ids):
+                        continue
+                    default_unit = "dimensionless" if fraction else domain.get(f"{field}_unit", "")
                     for suffix, limit in (("min", _core.DomainLimit.Minimum), ("max", _core.DomainLimit.Maximum)):
                         if (key := f"{field}_{suffix}") not in domain:
-                            continue
-                        fraction = field == "ion_mole_fraction"
-                        intensive = field in ("temperature", "pressure")
-                        if intensive and not (cited or (chosen and domain_id in document_wide)):
-                            continue
-                        if not intensive and not chosen:
-                            continue
-                        if not intensive and not fraction and domain.get("solvent") not in selected_ids:
                             continue
                         values = domain[key] if field == "solute_molality" else {"": domain[key]}
                         for solute, value in values.items():
                             names = [] if intensive else [solute] if solute else domain.get("ionic_strength_solutes", [])
-                            indices = [selected_ids.index(n) for n in names if n in chosen]
+                            indices = [positions[n] for n in names if n in chosen]
                             if not intensive and not fraction and not indices:
                                 continue
-                            unit = "dimensionless" if fraction else domain.get(f"{field}_unit", "")
-                            if isinstance(value, Mapping):
-                                value, unit = value["magnitude"], value["unit"]
+                            magnitude, unit = (value["magnitude"], value["unit"]) if isinstance(value, Mapping) else (value, default_unit)
                             if intensive:
-                                if (bound := (packet, domain_id, key, value, unit)) in intensive_bounds:
+                                if (bound := (packet, domain_id, key, magnitude, unit)) in intensive_bounds:
                                     continue
                                 intensive_bounds.add(bound)
-                            bounds.append(_core.DomainBound(packet, domain_id, solute,
-                                unit, quantity, limit,
-                                0 if intensive or fraction else selected_ids.index(domain["solvent"]), indices, value))
+                            solvent = 0 if intensive or fraction else positions[domain["solvent"]]
+                            bounds.append(_core.DomainBound(packet, domain_id, solute, unit, quantity, limit, solvent, indices, magnitude))
         if bounds:
             result._bounds = _core.admit_domains(result._native, bounds)
         result._document = native_document

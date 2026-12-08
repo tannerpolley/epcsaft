@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, overload
 
 from . import _core
+from ._declarations import enum_members as _enum_members, set_fields as _set_fields
 from ._log import logged
 from ._core import (
     MinimaxRequest, MinimaxResult, MinimaxRow, ObservationEvaluation, HydrationHold, HoldResult, EvaluatedCoordinates, CheckMetric, CheckGroup, CheckResult,
@@ -25,33 +26,25 @@ from ._core import (
 )
 from .eos import Mixture, Pure, ThermochemistryRecord, _branch
 from .equilibrium import StabilityOptions, Amounts, Discover, Free, Phase, Pinned, Problem
-from .equilibrium.problem import _set_fields
 from .parameters import ParameterError, Parameters
 
-_FAMILIES = {
-    "born_c_dielectric": _core.ParameterFamily.BornCDielectric,
-    "ionic_region_relative_permittivity": _core.ParameterFamily.IonicRegionRelativePermittivity,
-    "segment_count": _core.ParameterFamily.SegmentCount,
-    "packing_diameter": _core.ParameterFamily.PackingDiameter,
-    "debye_huckel_diameter": _core.ParameterFamily.DebyeHuckelDiameter,
-    "born_diameter": _core.ParameterFamily.BornDiameter,
-    "ion_suppression_coefficient": _core.ParameterFamily.IonSuppressionCoefficient,
-    "segment_diameter": _core.ParameterFamily.SigmaConstant,
-    "dispersion_energy_over_k": _core.ParameterFamily.DispersionEnergyOverK,
-    "k_ij": _core.ParameterFamily.Kij,
-    "l_ij": _core.ParameterFamily.Lij,
-    "association_energy_over_k": _core.ParameterFamily.AssociationEnergyOverK,
-    "association_volume": _core.ParameterFamily.AssociationVolume,
-    "k_ij_reciprocal_temperature_slope": _core.ParameterFamily.KijReciprocalTemperatureSlope,
-    "dielectric_volume": _core.ParameterFamily.DielectricVolume,  # m3/mol; an L/mol coordinate takes coefficient 1e-3
-    "dielectric_temperature": _core.ParameterFamily.DielectricTemperature,
-    "temperature_law_coefficient": _core.ParameterFamily.TemperatureLawCoefficient,  # target: the coefficient identity
-    "cation_pair_mixing": _core.ParameterFamily.CationPairMixing,
-    "cation_triple_mixing": _core.ParameterFamily.CationTripleMixing,
-}
+_FAMILIES = _enum_members(
+    _core.ParameterFamily,
+    "born_c_dielectric ionic_region_relative_permittivity segment_count packing_diameter debye_huckel_diameter "
+    "born_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij "
+    "association_energy_over_k association_volume k_ij_reciprocal_temperature_slope dielectric_volume "
+    "dielectric_temperature temperature_law_coefficient cation_pair_mixing cation_triple_mixing",
+    aliases={"segment_diameter": "SigmaConstant", "k_ij": "Kij", "l_ij": "Lij",
+             "k_ij_reciprocal_temperature_slope": "KijReciprocalTemperatureSlope"},
+)
 _PAIRS = {"k_ij", "l_ij", "k_ij_reciprocal_temperature_slope"}
 _SITE_PAIRS = {"association_energy_over_k", "association_volume"}
 _FORMS = {"difference": ResidualForm.Difference, "log_ratio": ResidualForm.LogRatio}
+_MEASURED_KINDS = _enum_members(MeasuredInputKind, "temperature pressure mole_fraction molality")
+_ELECTROLYTE_KINDS = _enum_members(
+    ObservationKind,
+    "mean_ionic_activity_coefficient osmotic_coefficient solvation_gibbs_energy transfer_gibbs_energy bulk_relative_permittivity",
+)
 _KINDS = {
     "equilibrium_isobaric_heat_capacity": ObservationKind.EquilibriumIsobaricHeatCapacity,
     "phase_density": ObservationKind.PhaseDensity,
@@ -118,12 +111,10 @@ def measured_input(parameters: Parameters, kind: str, *, sigma: float, bounds: t
     covariance or correlation; without one, the measurement errors are treated
     independently (ALG-FIT).
     """
-    kinds = {"temperature": MeasuredInputKind.Temperature, "pressure": MeasuredInputKind.Pressure,
-             "mole_fraction": MeasuredInputKind.MoleFraction, "molality": MeasuredInputKind.Molality}
-    if kind not in kinds or (kind == "mole_fraction") != (species is not None):
+    if kind not in _MEASURED_KINDS or (kind == "mole_fraction") != (species is not None):
         raise ParameterError("a measured input needs a known kind and only mole_fraction needs a species")
-    result = MeasuredInput()
-    result.kind, result.sigma, result.lower, result.upper, result.unit = kinds[kind], sigma, *bounds, unit
+    lower, upper = bounds
+    result = _set_fields(MeasuredInput(), kind=_MEASURED_KINDS[kind], sigma=sigma, lower=lower, upper=upper, unit=unit)
     if species is not None:
         result.species = _index(parameters.component_ids, species, "measured component")
     return result
@@ -162,8 +153,7 @@ def measurement_group(parameters: Parameters, rows: Sequence[int], inputs: Seque
     Native fitting validates row membership, closure and shared-measurement
     requirements before solving the input-error objective (ALG-FIT).
     """
-    result = MeasurementGroup()
-    result.rows, result.inputs = list(rows), list(inputs)
+    result = _set_fields(MeasurementGroup(), rows=list(rows), inputs=list(inputs))
     if dependent_species is not None:
         result.dependent_species = [_index(parameters.component_ids, name, "dependent component") for name in dependent_species]
     if feed_total_mol is not None:
@@ -630,9 +620,8 @@ def log_linear(terms: Sequence[tuple[float, Observation]], *, observed: float,
     """
     if not terms:
         raise ParameterError("log-linear observation needs terms")
-    result = Observation()
-    result.kind, result.problem, result.log_terms = ObservationKind.LogLinear, terms[0][1].problem, list(terms)
-    return _finish(result, observed, form, scale, False)
+    return _finish(_set_fields(Observation(), kind=ObservationKind.LogLinear, problem=terms[0][1].problem,
+                               log_terms=list(terms)), observed, form, scale, False)
 
 
 def countercurrent_concentration(
@@ -665,9 +654,8 @@ def countercurrent_concentration(
     linked.fixed_feeds = [_composition(parameters, feed, "feed component") for feed in fixed_feeds]
     linked.aqueous_transfer, linked.organic_transfer = columns(aqueous_transfer), columns(organic_transfer)
     linked.volume_m3, linked.link_tolerance, linked.max_sweeps = volume_m3, link_tolerance, max_sweeps
-    result = Observation()
-    result.kind, result.countercurrent = ObservationKind.CountercurrentConcentration, linked
-    result.species = [_index(ids, species, "terminal aqueous component")]
+    result = _set_fields(Observation(), kind=ObservationKind.CountercurrentConcentration, countercurrent=linked,
+                         species=[_index(ids, species, "terminal aqueous component")])
     return _finish(result, observed, form, scale, False)
 
 
@@ -1116,12 +1104,9 @@ def electrolyte(parameters: Parameters, kind: str, T: float, P: float, x: Mappin
     its transfer difference. They retain the declared single-ion convention
     (ALG-REFERENCE and ALG-FIT).
     """
-    kinds = {"mean_ionic_activity_coefficient": ObservationKind.MeanIonicActivityCoefficient,
-             "osmotic_coefficient": ObservationKind.OsmoticCoefficient, "solvation_gibbs_energy": ObservationKind.SolvationGibbsEnergy,
-             "transfer_gibbs_energy": ObservationKind.TransferGibbsEnergy, "bulk_relative_permittivity": ObservationKind.BulkRelativePermittivity}
-    if kind not in kinds:
-        raise ParameterError(f"unknown electrolyte observation {kind}; expected one of {', '.join(kinds)}")
-    result = _pressure_closed(parameters, kinds[kind], T, P, x, "liquid", observed, form, scale, False)
+    if kind not in _ELECTROLYTE_KINDS:
+        raise ParameterError(f"unknown electrolyte observation {kind}; expected one of {', '.join(_ELECTROLYTE_KINDS)}")
+    result = _pressure_closed(parameters, _ELECTROLYTE_KINDS[kind], T, P, x, "liquid", observed, form, scale, False)
     result.ion_indices = (_index(parameters.component_ids, ions[0], "ion"), _index(parameters.component_ids, ions[1], "ion"))
     result.stoichiometry, result.molality = stoichiometry, molality
     result.species = [] if species is None else [_index(parameters.component_ids, species, "ion")]
@@ -1243,8 +1228,7 @@ def evaluate_coordinates(parameters: Parameters, coordinates: Sequence[Coordinat
         or a hold reference/action is unavailable, its root is not bracketed,
         its derivative is singular, or its iteration budget is exhausted (ALG-FIT).
     """
-    chart = CoordinateSet()
-    chart.coordinates = list(coordinates)
+    chart = _set_fields(CoordinateSet(), coordinates=list(coordinates))
     return _core.evaluate_coordinates(parameters._native, chart, list(optimizer), list(holds), thermochemistry, solver_options)
 
 
@@ -1313,10 +1297,9 @@ def stability(parameters: Parameters, problem: Problem, *, scale: float,
     unresolved searches supply no stable zero. A finite penalty is no global
     stability certificate and can leave a resolved witness at the endpoint.
     """
-    result = Observation()
-    result.kind, result.problem, result.scale = ObservationKind.Stability, problem._native(parameters), scale
-    result.stability_options = StabilityOptions() if options is None else options
-    result.pressure_reference = None if pressure_reference is None else pressure_reference._native(parameters)
+    result = _set_fields(Observation(), kind=ObservationKind.Stability, problem=problem._native(parameters), scale=scale,
+                         stability_options=StabilityOptions() if options is None else options,
+                         pressure_reference=None if pressure_reference is None else pressure_reference._native(parameters))
     if pressure_ratio is not None:
         result.pressure_ratio = pressure_ratio
     return result
