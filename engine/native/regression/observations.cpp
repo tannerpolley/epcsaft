@@ -1444,14 +1444,17 @@ Prediction ObservationPredictor::addition(const Observation& declaration, const 
     initial.final_solved = std::move(final.solved);
     initial.final_compiled = std::move(final.compiled);
     initial.final_solved_request = std::move(final.solved_request);
+    initial.addition_declaration = std::make_shared<const Observation>(declaration);
     return publish(std::move(initial));
 }
 Prediction ObservationPredictor::pressure(const Observation& row, const Prediction* previous,
     const HelmholtzModel* previous_model, bool same_parameters) const {
-    const auto prior = [&](const State* old, const auto& x, const auto& old_x, DensityBranch branch) -> std::optional<double> {
-        if (!old || !previous_model || !(model.solver_options() == previous_model->solver_options()) || !core::bitwise_equal(x, old_x) || branch == DensityBranch::Unspecified
+    const auto prior = [&](const State* old, const auto& x, DensityBranch branch) -> std::optional<double> {
+        if (!old || !previous_model || !(model.solver_options() == old->solver_options)
+            || !old->closed_at(previous_model->identity(), row.temperature, row.pressure, x)
+            || branch == DensityBranch::Unspecified || old->requested_density_branch != branch || old->density_branch_mismatch()
             || !properties::regular_density(old->molar_density, old->pressure_density_derivative, old->density_convergence)) return std::nullopt;
-        if (!same_parameters) {
+        if (!same_parameters || old->model != model.identity()) {
             const auto witness = old->density_loop.outer(branch);
             const double w = policy::DENSITY_ANCHOR_LOG_WINDOW.value;
             const double lower = row.pressure / (GAS_CONSTANT_J_PER_MOL_K * row.temperature)
@@ -1474,7 +1477,7 @@ Prediction ObservationPredictor::pressure(const Observation& row, const Predicti
         state.density_loop = old->density_loop;
     };
     const auto close = [&](const auto& x, const State* old) {
-        const auto anchor = prior(old, x, x, row.branch);
+        const auto anchor = prior(old, x, row.branch);
         auto state = properties::close_density(model, row.temperature, row.pressure, x, row.branch, anchor);
         accepted(state, old, anchor);
         return state;
@@ -1503,7 +1506,7 @@ Prediction ObservationPredictor::pressure(const Observation& row, const Predicti
             for (std::size_t i = 0; i < water.size(); ++i)
                 if (row.composition[i] > 0.0 && model.parameters().charge_number[i] == 0) water[i] = 1.0;
             const State* pure = previous && previous->reference && previous->reference->pure_solvent_state ? &*previous->reference->pure_solvent_state : nullptr;
-            const auto anchor = prior(pure, water, water, DensityBranch::Liquid);
+            const auto anchor = prior(pure, water, DensityBranch::Liquid);
             result.reference = solvent_reference(model, row.temperature, row.pressure, water, anchor);
             if (result.reference->pure_solvent_state) accepted(*result.reference->pure_solvent_state, pure, anchor);
             auto activity = solvent_activity(model, row.temperature, row.pressure, row.composition, *result.reference,
@@ -1529,7 +1532,7 @@ Prediction ObservationPredictor::pressure(const Observation& row, const Predicti
                 for (const auto& entry : cache)
                     if (same_electrolyte_inputs(key, entry.first)) return entry.second;
                 const State* solvent = old && old->solvent_state ? &*old->solvent_state : nullptr;
-                const auto anchor = prior(solvent, x, x, DensityBranch::Liquid);
+                const auto anchor = prior(solvent, x, DensityBranch::Liquid);
                 auto value = infinite_dilution_reference(model, key.temperature, key.pressure, x,
                     key.ion_indices, key.stoichiometry, anchor);
                 accepted(*value.solvent_state, solvent, anchor);
@@ -1541,10 +1544,8 @@ Prediction ObservationPredictor::pressure(const Observation& row, const Predicti
                 old(&Prediction::second_reference));
             if (formula_activity(row.kind) && row.molality > 0.0) {
                 const auto x = formula_composition(row.composition, model.parameters(), row.ion_indices, row.stoichiometry, row.molality, row.finite_solute_molalities);
-                const auto old_x = previous_model ? formula_composition(row.composition, previous_model->parameters(),
-                    row.ion_indices, row.stoichiometry, row.molality, row.finite_solute_molalities) : x;
                 const State* past = old(&Prediction::activity) ? &previous->activity->state : nullptr;
-                const auto anchor = prior(past, x, old_x, DensityBranch::Liquid);
+                const auto anchor = prior(past, x, DensityBranch::Liquid);
                 result.activity = electrolyte_activity(model, row.temperature, row.pressure,
                     row.composition, row.ion_indices, row.stoichiometry, row.molality, *result.reference, anchor, row.finite_solute_molalities);
                 accepted(result.activity->state, past, anchor);
@@ -1830,12 +1831,24 @@ static PredictionGradient stability_gradient(const HelmholtzModel& model, const 
     out.status = Status::Available; return out;
 }
 
+static bool matching_addition(const Observation& row, const Observation& retained) {
+    if (row.kind != retained.kind || !same_pressure_point(row, retained)
+        || !same_problem_state(row.problem, retained.problem)
+        || !same_problem_state(row.final_problem, retained.final_problem))
+        return false;
+    if (row.kind == O::AdditionEnthalpy) return core::bitwise_equal(row.feed_amount, retained.feed_amount);
+    return core::bitwise_equal(std::array{row.basis_amount, row.loading_cap}, std::array{retained.basis_amount, retained.loading_cap})
+        && core::bitwise_equal(row.loading_bounds, retained.loading_bounds) && core::bitwise_equal(row.loading_grid, retained.loading_grid);
+}
+
 template<class HeatCache>
 static PredictionGradient addition_gradient(const HelmholtzModel& model, const Observation& row, const Prediction& prediction,
     const CoordinateSet& coordinates, const std::vector<SolvedStateActionDirection>& directions,
     std::vector<ReactionCoordinate> reactions, HeatCache* cache, std::vector<ReactionCoordinate>* cache_columns) {
     const auto width = directions.size();
     if (prediction.status != Status::Available) return unavailable_gradient(prediction);
+    if (!prediction.addition_declaration || !matching_addition(row, *prediction.addition_declaration))
+        return unavailable_gradient(Status::ActionUnavailable, "addition prediction declaration mismatch");
     if (!prediction.final_solved_request || !prediction.enthalpy_difference ||
         (row.kind == O::SaturationCappedAdditionEnthalpy && (!prediction.added_amount || !prediction.endpoint_loading)) ||
         (prediction.saturation_loading && (!prediction.saturation || !prediction.saturation->accepted ||

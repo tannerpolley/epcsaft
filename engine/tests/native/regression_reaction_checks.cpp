@@ -972,6 +972,31 @@ void check_electrolyte_row_signed_zero() {
     CHECK(!same_state(positive, negative));
 }
 
+void check_pressure_prediction_origin() {
+    const HelmholtzModel model(properties_support::ethane());
+    auto row = density(200, properties_support::ethane_two_root_pressure, {1}, DensityBranch::Vapor);
+    const auto vapor = predict(model, row);
+    row.branch = DensityBranch::Liquid;
+    const auto cold = predict(model, row);
+    const auto warm = predict(model, row, {}, {}, nullptr, &vapor, &model, true);
+    CHECK(vapor.value && cold.value && warm.value);
+    std::cout << "ethane density (mol/m^3), vapor " << number(*vapor.value)
+              << ", cold liquid " << number(*cold.value) << ", vapor-seeded liquid " << number(*warm.value) << '\n';
+    CHECK(*cold.value > 100 * *vapor.value && warm.value == cold.value);
+
+    const auto continued = predict(model, row, {}, {}, nullptr, &cold, &model, true);
+    CHECK(continued.value && !continued.stable_root_count && std::abs(*continued.value / *cold.value - 1) <= 1e-10);
+    auto other_point = row;
+    other_point.pressure *= 1.01;
+    const auto off_point = predict(model, other_point);
+    const HelmholtzModel other_model(properties_support::ethane());
+    const auto foreign = predict(other_model, row);
+    for (const auto* seed : {&off_point, &foreign}) {
+        const auto result = predict(model, row, {}, {}, nullptr, seed, &model, true);
+        CHECK(result.value == cold.value && result.stable_root_count == cold.stable_root_count);
+    }
+}
+
 void check_electrolyte_prediction_origin() {
     auto parameters = properties_support::aqueous_electrolyte();
     const std::vector<ActiveParameter> active{{ParameterFamily::Kij, {1, 3}}};
