@@ -531,9 +531,7 @@ def test_source_reference_numerical_error() -> None:
     assert captured is not None and captured.cause == error.cause == ''
     assert captured.row_inner == error.row_inner
     assert captured.source_reference_method == error.source_reference_method
-    assert 'local higher-precision re-evaluation plus first-order pressure/site propagation' in error.source_reference_method
-    assert 'underestimate shared errors and internal cancellation' in error.source_reference_method
-    assert 'excludes supplied operand uncertainty' in error.source_reference_method
+    assert error.source_reference_method == 'local source-reference error projected by the defining Jacobian'
     assert error.precision_bits == 53
     assert all(math.isfinite(value) and value >= 0 for value in error.row_inner)
     assert math.isfinite(error.condition)

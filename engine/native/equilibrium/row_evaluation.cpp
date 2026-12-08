@@ -338,14 +338,19 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
         missing.col(j) = nu.col(derived[j]);
         charge[j] = z[derived[j]];
     }
+    // A duplicate stoichiometric row still checks its record but cannot shift the caloric gauge.
+    std::vector<Eigen::Index> distinct;
+    for (Eigen::Index r = 0; r < missing.rows(); ++r)
+        if (std::none_of(distinct.begin(), distinct.end(), [&](auto i) { return missing.row(i) == missing.row(r); }))
+            distinct.push_back(r);
     Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> factor;
-    if (!derived.empty()) factor.compute(missing);
+    if (!derived.empty()) factor.compute(missing(distinct, Eigen::all));
     const auto nullity = derived.empty() ? Eigen::Index(0) : Eigen::Index(derived.size()) - factor.rank();
     const double epsilon = std::sqrt(std::numeric_limits<double>::epsilon());
     if (nullity > 1 || (nullity == 1 && (supplied_ion || !charge.norm() || (missing * charge).norm() > epsilon * charge.norm())))
         return refuse(SolvedStateActionStatus::ReferenceUnavailable, "undetermined neutral calorics: record-less freedom exceeds full charge gauge");
-    Eigen::MatrixXd inverse(derived.size(), rows);
-    if (!derived.empty()) inverse = factor.solve(Eigen::MatrixXd::Identity(rows, rows));
+    Eigen::MatrixXd inverse = Eigen::MatrixXd::Zero(derived.size(), rows);
+    if (!derived.empty()) inverse(Eigen::all, distinct) = factor.solve(Eigen::MatrixXd::Identity(distinct.size(), distinct.size())).eval();
     const Eigen::MatrixXd defect = Eigen::MatrixXd::Identity(rows, rows) - missing * inverse;
     const Eigen::VectorXd row_weight = missing.cwiseAbs().rowwise().sum();
     result.reaction_map.assign(rows, std::vector<double>(m));
@@ -1041,7 +1046,21 @@ RowUncertaintyValues<Base> CompiledSystem::row_uncertainty_at(const PhasePointVa
     }
     return out;
 }
-RowUncertainty CompiledSystem::row_uncertainty(const PhasePoint& at) const { return row_uncertainty_at(at, {}); }
+RowUncertainty CompiledSystem::row_uncertainty(const PhasePoint& at) const {
+    if (!one_component_two_density_eligible(*this)) return row_uncertainty_at(at, {});
+    // Replay each relevant coefficient instead of propagating the generic gradient bound
+    // through the exponentially dilute saturation-pressure coordinate.
+    std::vector<std::vector<double>> errors(at.shape.size(), std::vector<double>(3));
+    for (std::size_t p = 0; p < at.shape.size(); ++p) {
+        const std::vector<double> point{at.temperature, at.volume[p], at.composition[p][0]};
+        for (std::size_t i : {1, 2}) {
+            std::vector<double> direction(point.size());
+            direction[i] = 1.0;
+            errors[p][i] = model->residual_coefficient_errors({point, direction}, at.derivative[p].site_fractions)[1];
+        }
+    }
+    return row_uncertainty_at(at, errors);
+}
 template RowUncertaintyValues<WiderScalar> CompiledSystem::row_uncertainty_at(const PhasePointValues<WiderScalar>&, const std::vector<std::vector<WiderScalar>>&) const;
 
 double CompiledSystem::solid_gibbs(const PhasePoint& at, std::size_t s) const {

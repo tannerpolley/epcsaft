@@ -397,6 +397,10 @@ Polynomial Projection::system(Kind kind, SolvedStateActionResult& item) {
     const auto nonzero = [this](const Polynomial& x) {
         return std::any_of(x.c.begin(), x.c.begin() + order + 1, [](double v) { return v != 0.0; });
     };
+    if (kind != Kind::SystemVolume)
+        for (std::size_t s = 0; s < c.solids.size(); ++s)
+            if (c.solids[s].present && c.problem.solids[s].calorics.empty())
+                throw Unavailable(Status::MissingThermochemistry, "solid " + c.problem.solids[s].name + " has no enthalpy record");
     for (std::size_t p = 0; p < phase.size(); ++p)
         if (nonzero(phase[p].amount))
             total += phase[p].amount * (kind == Kind::SystemVolume ? phase[p].volume : property(p, property_kind, item));
@@ -408,8 +412,6 @@ Polynomial Projection::system(Kind kind, SolvedStateActionResult& item) {
             total += amount * volume;
             continue;
         }
-        if (c.solids[s].present && solid.calorics.empty())
-            throw Unavailable(Status::MissingThermochemistry, "solid " + solid.name + " has no enthalpy record");
         if (!nonzero(amount)) continue;
         if (!ref) throw Unavailable(Status::MissingThermochemistry);
         if (ref->status != Status::Available) throw Unavailable(ref->status, ref->message);
@@ -1374,6 +1376,10 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
         const auto c = classify_result(declared, result);
         const auto owned = prepared && prepared == result.prepared_endpoint.get() ? std::nullopt : std::optional(c.prepare(result.coordinates, false));
         const auto& at = owned ? *owned : *prepared;
+        if (!(at.pressure > 0.0 && std::isfinite(at.pressure))) {
+            out.cause = "nonpositive_or_nonfinite_pressure";
+            return out;
+        }
         const auto n = at.point.size(), m = c.component_count();
         const auto u = c.row_uncertainty(at);
         if (!u.cause.empty() || c.rows.size() != n) {
@@ -1387,9 +1393,16 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
         if (!prescribed.empty()) {
             const auto& x = c.problem.prescribed_liquid_composition;
             if (!x || prescribed.size() != m) throw std::invalid_argument("prescribed composition uncertainty shape");
-            for (std::size_t i = 0; i < m; ++i)
-                if (!(prescribed[i] >= 0.0) || (prescribed[i] > 0.0 && prescribed[i] >= (*x)[i]))
-                    throw std::invalid_argument("prescribed composition uncertainty reaches support boundary");
+            for (std::size_t i = 0; i < m; ++i) {
+                if ((*x)[i] == 0.0 && prescribed[i] != 0.0) {
+                    out.cause = "prescribed composition uncertainty changes support";
+                    return out;
+                }
+                if (!(prescribed[i] >= 0.0) || (prescribed[i] > 0.0 && prescribed[i] >= (*x)[i])) {
+                    out.cause = "prescribed composition uncertainty reaches support boundary";
+                    return out;
+                }
+            }
             for (std::size_t r = 0; r < n; ++r)
                 if (c.rows[r].kind == RowKind::PrescribedComposition) {
                     const auto i = c.problem.phases[0].support[c.rows[r].index];

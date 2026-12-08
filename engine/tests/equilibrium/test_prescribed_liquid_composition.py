@@ -169,8 +169,7 @@ def test_prescribed_liquid_seeds_feed_split(khudaida_model: Mixture) -> None:
         split = eq.solve_equilibrium(khudaida_model, problem, start=result)
     assert split.success and split.requested_tolerance_met, split.message
     events, spans = captured.events, captured.spans
-    initial = next(e.values for e in events if e.name == "row_values"
-                   and (parent := spans[e.span].parent) is not None and spans[parent].name == "ipopt_eval_g")
+    initial = next(e.values for e in events if e.name == "row_values" and spans[e.span].name == "ipopt_eval_g")
     for row, residual in zip(split.rows, initial, strict=True):
         if row.kind == _core.RowKind.Moiety:
             # Without previous amounts the default is the feed total per phase.

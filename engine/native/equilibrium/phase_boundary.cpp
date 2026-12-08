@@ -638,6 +638,7 @@ EquilibriumResult correct(const CompiledSystem& c, std::vector<double> point,
         previous ? previous->optimizer_state : nullptr);
     work.add_counts(result.iterations, result.evaluations, result.hessian_calls);
     if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
+        if (dynamic_cast<const IpoptOptionsFileError*>(&error)) throw;
         rethrow_driver_defect(error);
         core::retain_failure(result.first_numerical_failure, error, "boundary corrector");
     });
@@ -773,7 +774,9 @@ ContinuationResult trace_path(const HelmholtzModel& model, const ContinuationReq
         const auto& y = state.coordinates;
         if (direction.empty()) {
             const auto* prepared = published_point(current, state);
-            const auto local = prepared ? std::optional<PhasePoint>{} : std::make_optional(current.prepare(y));
+            if (prepared && parameters_move && !prepared->parameter_actions) prepared = nullptr;
+            const auto local = prepared ? std::optional<PhasePoint>{}
+                : std::make_optional(current.prepare(y, false, nullptr, {}, {}, parameters_move));
             const auto& at = prepared ? *prepared : *local;
             direction = tangent(current, at, envelope ? std::vector<double>{} : path->direction,
                 out.cause_convergence, orientation);
@@ -1366,13 +1369,17 @@ DensityRoot declared_root(const HelmholtzModel& model, double T, double P, const
     return root;
 }
 
-const char* phase_packing_order_refusal(const CompiledSystem& c, const PhasePoint& at) {
+static std::optional<std::pair<std::size_t, std::size_t>> swapped_phase_labels(const CompiledSystem& c, const PhasePoint& at) {
     for (std::size_t l = 0; l < at.eta.size(); ++l)
         for (std::size_t v = 0; v < at.eta.size(); ++v)
             if (c.problem.phases[l].kind == PhaseKind::Liquid && c.problem.phases[v].kind == PhaseKind::Vapor
                 && !(at.eta[l] > at.eta[v]))
-                return "declared liquid is not more densely packed than declared vapor: swapped phase labels";
-    return nullptr;
+                return std::pair{l, v};
+    return std::nullopt;
+}
+
+const char* phase_packing_order_refusal(const CompiledSystem& c, const PhasePoint& at) {
+    return swapped_phase_labels(c, at) ? "declared liquid is not more densely packed than declared vapor: swapped phase labels" : nullptr;
 }
 
 namespace {
@@ -1385,8 +1392,12 @@ BranchCheck density_branches_at(const CompiledSystem& c, const PhasePoint& at,
     std::optional<BranchEndCondition>* witness = nullptr) {
     const auto& model = *c.model;
     const bool pure = one_component_two_density_eligible(c);
-    if (initial)
-        if (const auto* refusal = phase_packing_order_refusal(c, at)) return {false, false, refusal};
+    if (const auto swapped = initial ? swapped_phase_labels(c, at) : std::nullopt) {
+        const auto [l, v] = *swapped;
+        return {false, false, "declared liquid " + c.problem.phases[l].name + " (packing fraction " + core::optional_number(at.eta[l])
+            + ") is not more densely packed than declared vapor " + c.problem.phases[v].name + " ("
+            + core::optional_number(at.eta[v]) + "): swapped phase labels"};
+    }
     for (std::size_t index = 0; index < c.shape.size(); ++index) {
         const auto p = witness && c.problem.phases[0].kind == PhaseKind::Vapor ? 1 - index : index;
         const auto& phase = c.problem.phases[p];
