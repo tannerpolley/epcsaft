@@ -1244,7 +1244,10 @@ CorrectorPoint polish(const CompiledSystem& c, std::vector<double> point, Equili
         const Eigen::VectorXd delta = lu.solve(-Eigen::Map<const Eigen::VectorXd>(rows.data(), n));
         if (!delta.allFinite()) break;
         const double relative = delta.cwiseQuotient(coordinate_scale(c, current.phase, n)).lpNorm<Eigen::Infinity>();
-        if (ready && relative <= policy::EQUILIBRIUM_POLISH_CORRECTION.value && (!newton || step || relative == 0)) break;
+        const bool final_correction = newton && ready && !c.feasibility_cell();
+        if (ready && (relative == 0.0 || (!final_correction && relative <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
+            && (!newton || step)))) break;
+        if (final_correction) damping = 1.0;
         if (trial) {
             double largest = 0.0;
             for (const auto& phase : c.shape) {
@@ -1259,7 +1262,7 @@ CorrectorPoint polish(const CompiledSystem& c, std::vector<double> point, Equili
             if (limits) ++limits->consumed;
         }
         bool moved = false;
-        for (int backtrack = 0; backtrack < (trial ? 12 : 4); ++backtrack, damping *= 0.5) {
+        for (int backtrack = 0; backtrack < (final_correction ? 1 : trial ? 12 : 4); ++backtrack, damping *= 0.5) {
             auto next = shifted_coordinates(current.phase.point, delta, damping);
             if (!bounded(next) || next == current.phase.point) continue;
             try {
@@ -1280,7 +1283,7 @@ CorrectorPoint polish(const CompiledSystem& c, std::vector<double> point, Equili
                 core::retain_failure(result.first_numerical_failure, error, "row correction");
             }
         }
-        if (!moved || (newton && ready && !best)) break;
+        if (!moved || final_correction || (newton && ready && !best)) break;
     }
     return best ? std::move(*best) : std::move(current);
 }

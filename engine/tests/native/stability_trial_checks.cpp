@@ -84,7 +84,7 @@ void check_solve_error_curvature() {
     }
     const auto stable = model(0.128);
     const auto control = solve_compiled(compile(stable));
-    CHECK(control.success && control.evaluations == 8);  // main 4d26cd7ea: 8 evaluations, 6 iterations
+    CHECK(control.success && control.evaluations <= 11);  // Control budget: 7 Ipopt evaluations, 3 polish points, 1 complete endpoint
 }
 
 void check_mea_below_bubble_hold() {

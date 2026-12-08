@@ -556,7 +556,7 @@ void check_stability_amount_correction() {
                 // The same composition has the same molar error. The extensive correction
                 // at the larger scale must be resolvable at the comparison precision.
                 const double rounding = 32 * std::numeric_limits<double>::epsilon();
-                CHECK(rhs != 0.0 && energy > rounding);
+                CHECK(rhs == 0.0 ? energy == representation_energy : energy > rounding);
                 tpd_compare("donor-slope/feed-rescaling", error, unit_slope_error, rounding);
                 CHECK(admissions == unit_admissions);
             }

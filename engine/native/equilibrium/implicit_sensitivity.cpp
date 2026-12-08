@@ -40,15 +40,20 @@ struct EquilibratedFactor {
     Vector row, column;
     Eigen::FullPivLU<Matrix> lu;
     bool factored = false;
+    bool scale_overflow = false;
     mutable std::optional<double> condition;
 
     explicit EquilibratedFactor(const Matrix& j) {
         if (!j.size() || !j.allFinite()) return;
-        const auto power = [](double v) {
+        const auto power = [&](double v) {
             if (v == 0.0) return 1.0;
             const double exponent = -std::round(std::log2(v));
             // Leave a line unscaled when no finite power of two can normalize it.
-            return exponent < std::numeric_limits<double>::max_exponent ? std::exp2(std::max(exponent, -1022.0)) : 1.0;
+            if (exponent >= std::numeric_limits<double>::max_exponent) {
+                scale_overflow = true;
+                return 1.0;
+            }
+            return std::exp2(std::max(exponent, -1022.0));
         };
         column = j.cwiseAbs().colwise().maxCoeff().transpose().unaryExpr(power);
         scaled = j * column.asDiagonal();
@@ -157,6 +162,8 @@ bool check_held_responses(const CompiledSystem& c, const std::function<Matrix()>
                 return held_refusal(result, core::Stop::infeasible, "hold_dependent",
                                     "phase " + c.problem.phases[phase].name + " uses a ratio of held solvents");
     const EquilibratedFactor factor(jacobian());
+    if (factor.scale_overflow)
+        return held_refusal(result, core::Stop::nonfinite, "held_response_unavailable", "scaled Jacobian is nonfinite");
     if (factor.status() != Status::Available)
         return held_refusal(result, factor.factored ? core::Stop::singular : core::Stop::nonfinite,
                             "held_response_unavailable", solved_state_status_name(factor.status()));

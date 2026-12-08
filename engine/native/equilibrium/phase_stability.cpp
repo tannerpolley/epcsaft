@@ -1340,6 +1340,11 @@ public:
             if (!std::isfinite(distance)) throw std::domain_error("nonfinite TPD");
             q["tpd_over_rt"] = distance;
             q["tpd_error_estimate_over_rt"] = energy_estimate(q) + plane_roundoff(trial, report, 2 * w.size() + 2);
+            if (optimum.stationary_dual) {
+                // G(T,P) uses the specified pressure, while the dual uses the trial's chemical potentials.
+                dual -= q.at("pressure_row");
+                stationarity = std::max(stationarity, std::abs(q.at("pressure_row")));
+            }
             if (!supplied && mode != TrialMode::Grid) q["trial_identity_defect_over_rt"] = distance - dual;
             if (std::isfinite(stationarity)) q["reconstructed_stationarity_residual"] = stationarity;
             q["packing_fraction"] = *eta;
@@ -2207,8 +2212,23 @@ std::pair<EquilibriumResult, std::vector<StabilityReport>> cooling_onset(const C
     // structurally rank-deficient declaration (no solve run) return unchanged.
     if (!failed.success && failed.candidate != equilibrium::Candidate::Unstable
         && !(c.feasible && failed.convergence.stop == core::Stop::stalled && failed.convergence.cause == "LOCAL_INFEASIBILITY"
-             && failed.topology_event == TopologyEvent::None))
+             && failed.topology_event == TopologyEvent::None)) {
+        if (failed.convergence.stop == core::Stop::budget_exhausted && failed.topology_event == TopologyEvent::None) {
+            core::CalculationWork scan;
+            try {
+                const auto root = stability_root(*c.model, c.seed_temperature(), request.pressure.value, c.feed_composition, PhaseKind::Vapor);
+                if (const auto cause = root.density_loop.density_reference_refusal(root.branch, root.molar_density, DensityBranch::Vapor)) {
+                    refuse(failed);
+                    failed.message += "; vapor reference at the temperature seed: " + *cause;
+                }
+            } catch (const std::exception& error) {
+                rethrow_driver_defect(error);
+                core::retain_failure(failed.first_numerical_failure, error, "cooling onset seed vapor reference");
+            }
+            failed.evaluations += scan.counts().root_evaluations;
+        }
         return {std::move(failed), {}};
+    }
     std::vector<StabilityReport> reports; StageWork work; std::vector<double> composition;
     auto reference = c.problem;
     reference.phases = {c.problem.phases[vapor]};
