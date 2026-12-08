@@ -2544,7 +2544,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         result.message = message;
         if (!success) {
             refuse(result);
-            result.declaration.reset();
+            if (!best.success) result.declaration.reset();
         }
         return result;
     };
