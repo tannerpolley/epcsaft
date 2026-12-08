@@ -1634,6 +1634,7 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
                 q["restart_residual"] = restart.convergence.residual;
                 q["restart_liquid_amount_mol"] = restart.success ? restart.amounts[reservoir->liquid] : restart.vanished_amount;
                 q["restart_g_over_rt_mol"] = restart.objective;
+                bool accepted = false;
                 try {
                     if (restart.success && restart.requested_tolerance_met.value_or(false)) {
                         const auto& donor = report.present_phases.front();
@@ -1651,13 +1652,14 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
                         const auto& liquid = admitted.at.composition[reservoir->liquid];
                         q["restart_liquid_tpd_over_rt"] = endpoint.present_phases[reservoir->liquid].at("g_over_rt")
                             - std::inner_product(liquid.begin(), liquid.end(), report.plane_over_rt.begin(), 0.0);
-                        if (descent_resolved(q.at("tpd_over_rt"), delta, error)) reservoir->restart = std::move(restart);
+                        accepted = descent_resolved(q.at("tpd_over_rt"), delta, error);
                     }
                 } catch (const std::exception& error) {
                     rethrow_driver_defect(error);
                     core::retain_failure(report.first_numerical_failure, error, "vanished liquid restart");
                 }
-                if (!reservoir->restart.success) trial.message += "; positive-amount restart unresolved: " + restart.message;
+                if (accepted) reservoir->restart = std::move(restart);
+                else trial.message += "; positive-amount restart unresolved: " + restart.message;
             }
             if ((options.mode == DiscoveryMode::Fast && trial.resolved_descent) || (reservoir && reservoir->restart.success)) {
                 report.completed = false;

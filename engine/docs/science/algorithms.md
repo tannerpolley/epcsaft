@@ -1590,8 +1590,10 @@ $10^{-12}$ for the other objective solves, including single-phase stability tria
 MA57 with free pressure, which uses unrelaxed bounds throughout. MUMPS feasibility solves recalculate equality multipliers.
 MA57 free-pressure feasibility solves use adaptive barrier updates, with the
 existing monotone policy for warm starts. Coalesced phases on a singular cold
-step enter the existing source recovery. A stalled nonfatal restoration on a
-reacting primary attempt can enter the existing physical-mol retry. At 265.95 K five methane/ethane starts
+step enter source recovery. An eligible declared neutral fixed-temperature bubble
+can also enter source recovery after a stalled step computation with no topology
+event. A stalled nonfatal restoration on a reacting primary attempt can enter the
+existing physical-mol retry. At 265.95 K five methane/ethane starts
 needed 523 recovery evaluations apiece with unrelaxed bounds on MA57. With
 relaxed bounds each exhausted its 2,048-evaluation allowance.
 
@@ -1932,7 +1934,9 @@ branch check uses that trial model for its complete lifetime. Accepted
 record; the latter must be positive. The tangent includes the full direct,
 packing, association and source-reference parameter chain. A singular tangent
 stops this straight path; it establishes neither a turning point nor absence of
-an endpoint solution. Held-composition charts and arclength are outside this method. The controller predicts each step
+an endpoint solution. Held-composition charts and arclength are outside this method.
+The controller targets the exact endpoint when the proposed straight-path step
+leaves a remainder smaller than the minimum step. It predicts each step
 from the implicit tangent (EqID: `implicit_sensitivity`: the first row
 coefficient along the lever at the fixed state, the directional series of
 ALG-ACTIONS, so source references carry their T/P chains), corrects with the same Ipopt driver seeded by the

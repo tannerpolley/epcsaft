@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, ParameterError, Pure, _core, equilibrium
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, ParameterError, Pure, _core, equilibrium, tolerances
 from epcsaft.equilibrium import (
     Amounts,
     Free,
@@ -401,6 +401,22 @@ def test_declared_liquid_stays_on_its_metastable_root_inside_the_loop() -> None:
         assert result.success, result.message
         root = model.state(305.0, P=P, x=(0.5, 0.5), phase="liquid").molar_density
         assert math.isclose(result.molar_densities[0], root, rel_tol=1e-10, abs_tol=0.0), (P, root)
+
+
+@pytest.mark.parametrize("P0", [1e5, 1e6, 2.02606e6, 3e6, 5e6, 6.75e6, 7e6])
+@pytest.mark.parametrize(("T", "admitted"), [(265.95, True), (266.5, False)])
+def test_near_critical_methane_ethane_bubble(T: float, P0: float, admitted: bool) -> None:
+    """#479: cold starts reach the subcritical bubble point within the default recovery allowance."""
+    model = Mixture(parameters(((16.043, 1.0, 3.7039, 150.03), ETHANE), [("k_ij", (0, 1), 0.0)]))
+    result = solve_equilibrium(model, Problem(T=T, P=Free(P0), feed=Amounts({"s0": 0.5, "s1": 0.5}),
+                                              phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))]))
+    assert result.success is admitted, result.message
+    if admitted:
+        row_tolerance = next(row.value for row in tolerances() if row.name == "EQUILIBRIUM_ROW_RESIDUAL")
+        assert result.temperature == T
+        assert 0.0 <= result.convergence.residual <= row_tolerance
+        liquid, vapor = result.molar_densities
+        assert 0.0 < vapor < liquid < math.inf
 
 
 def test_declared_liquid_less_densely_packed_than_the_vapor_is_refused() -> None:
