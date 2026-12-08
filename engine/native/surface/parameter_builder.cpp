@@ -396,6 +396,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             reject("unknown parameter field " + e.field + " for " + id(e));
         const double scale = factor(e, coefficient || !f.unit ? kelvin(exponent) : f.unit), v = e.magnitude * scale;
         const auto range = f.use.range;
+        if (t.integers == &P::molecular_ion && v != 1) reject("charged_molecule_ion is not 1: " + id(e));
         if ((coefficient && !std::isfinite(v)) || (range == Positive && !(std::isfinite(v) && v > 0)) ||
             (range == Nonnegative && !(std::isfinite(v) && v >= 0)) || (range == One && v != 1) ||
             (range == Flag && v != 0 && v != 1))

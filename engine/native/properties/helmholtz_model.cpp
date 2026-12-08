@@ -156,7 +156,9 @@ void properties::site_factorization(
         const auto failure = singular ? PropertyActionStatus::AssociationSingular : PropertyActionStatus::AssociationIllConditioned;
         if (status) { *status = failure; return; }
         std::string message = singular ? "association Jacobian is singular" : "association Jacobian is ill-conditioned";
-        if (singular) for (const auto& id : parameters.site_ids) message += " " + id;
+        if (singular)
+            for (std::size_t i = 0; i < parameters.site_ids.size(); ++i)
+                message += (i ? ", " : "; declared association sites: ") + parameters.site_ids[i];
         throw AssociationJacobianFailure(failure, message);
     }
     present.clear();
@@ -1427,6 +1429,9 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
         auto& tape = dilute ? reference_tapes_[point.size() != physical] : tape_;
         if (!dilute) work.recordings = ensure_tape(point, center.site_fractions, signature, {}, 0.0, true);
         else {
+            if (solvent_weighted_permittivity(parameters_.permittivity_form)
+                && parameters_.permittivity_solvent_normalized)
+                (void)bulk_relative_permittivity(t, rho, x, parameters_);
             const auto eps = electrolyte_contribution(t, rho, x, x, parameters_).bulk_relative_permittivity;
             (void)born_contribution(t, x, parameters_, eps);
             if (!tape || tape->predicates != signature || tape->regular_count != point.size()) {

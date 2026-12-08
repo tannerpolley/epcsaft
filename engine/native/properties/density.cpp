@@ -227,6 +227,7 @@ struct PressureSeries {
 
 struct Sample {
     double rho, pressure, slope, curvature, floor;
+    std::optional<double> fold_gap{};
 };
 struct Crossing {
     Sample sample, low, high;
@@ -254,13 +255,14 @@ struct Isotherm {
     Samples &samples;
     properties::DensityLoopWitnesses loop;
     bool subdivide = false;
+    bool has_marginal_fold = false;
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
 
     Isotherm(PressureSeries &preparation, double p, core::Scope &trace, Samples *cache = nullptr)
         : series(preparation), target(p), rt(GAS_CONSTANT_J_PER_MOL_K * series.temperature), cap(series.cap()),
           scope(trace), samples(cache ? *cache : local_samples) {}
 
-    double difference(const Sample &point) const { return point.pressure - target; }
+    double difference(const Sample &point) const { return point.fold_gap.value_or(point.pressure - target); }
     double reduced(const Sample &point) const { return difference(point) / (point.rho * rt); }
     double residual_slope(const Sample &point) const {
         return (point.slope - difference(point) / point.rho) / (point.rho * rt);
@@ -305,6 +307,13 @@ struct Isotherm {
         const auto value = [&](const Sample &point) {
             return fold ? point.slope : difference(point);
         };
+        const bool checked_enclosure = !strict_width && !fold && subdivide &&
+            !series.model.parameters().site_component.empty();
+        // After a structural contradiction, an in-tolerance sample does not
+        // by itself certify a crossing when association pressure is ill-conditioned.
+        const auto side = [&](const Sample &point) {
+            return checked_enclosure && std::abs(reduced(point)) <= tolerance() ? 0 : sign(value(point));
+        };
         for (std::size_t k = 0;; ++k) {
             const auto best = std::abs(value(low)) <= std::abs(value(high)) ? low : high;
             if (!refine || value(best) == 0 ||
@@ -316,19 +325,25 @@ struct Isotherm {
                 return {best, low, high, k};
             if (!strict_width && !fold && std::abs(reduced(best)) <= tolerance() &&
                 std::abs(difference(best) / best.slope) <=
-                    std::min(tolerance(), std::sqrt(std::numeric_limits<double>::epsilon())) * best.rho)
+                    std::min(tolerance(), std::sqrt(std::numeric_limits<double>::epsilon())) * best.rho &&
+                (!checked_enclosure || (high.rho - low.rho) * std::abs(residual_slope(best)) <= tolerance()))
                 return {best, low, high, k};
             if (k == max_steps || middle == low.rho || middle == high.rho) {
+                if (checked_enclosure && !(side(low) < 0 && side(high) > 0 &&
+                    low.slope > 0 && high.slope > 0 && std::nextafter(low.rho, high.rho) == high.rho))
+                    throw std::runtime_error("density root bracket unresolved within the search budget");
                 if (!strict_width) return {best, low, high, k};
                 throw std::runtime_error("density diagnostic bracket unresolved within search budget");
             }
             const double slope = fold ? best.curvature : best.slope;
-            const double next = best.rho - value(best) / slope;
+            const bool from_lower = best.rho == low.rho;
+            const double next = checked_enclosure && side(best) == 0
+                ? best.rho + std::copysign(0.25 * tolerance() / std::abs(residual_slope(best)), from_lower ? 1.0 : -1.0)
+                : best.rho - value(best) / slope;
             const auto trial = at(next > low.rho && next < high.rho && next != best.rho ? next : middle);
-            if (sign(value(trial)) == sign(value(low)))
-                low = trial;
-            else
-                high = trial;
+            const bool replace_upper = checked_enclosure && side(best) == 0 ? from_lower
+                : checked_enclosure && side(trial) == 0 ? !from_lower : side(trial) != side(low);
+            (replace_upper ? high : low) = trial;
         }
     }
 
@@ -350,12 +365,35 @@ struct Isotherm {
                 {}};
     }
 
-    void witness(const Sample &point) {
+    void witness(const Sample &point, bool fold = false) {
         if (point.slope >= 0) return;
+        // Keep the sampled interior witness for starts that use its pressure.
+        // A localized fold endpoint is only evidence about the outer sides.
+        if (!fold && !loop.negative_slope_density) loop.negative_slope_density = point.rho;
         if (!loop.first_negative_slope_density || point.rho < *loop.first_negative_slope_density)
             loop.first_negative_slope_density = point.rho;
         if (!loop.last_negative_slope_density || point.rho > *loop.last_negative_slope_density)
             loop.last_negative_slope_density = point.rho;
+    }
+
+    bool marginal_fold(Sample &point) {
+        const double limit = tolerance() * point.rho * rt;
+        const double gap = std::abs(difference(point));
+        const double roundoff = policy::DENSITY_STRUCTURE_ROUNDOFF.value *
+            (std::abs(point.pressure) + target);
+        if (gap > limit + roundoff && !(subdivide && series.model.parameters().site_component.empty())) return false;
+        charge();
+        [[maybe_unused]] const core::ScopedX87Precision precision;
+        using Wide = WiderScalar;
+        const Wide rho = point.rho, gas = GAS_CONSTANT_J_PER_MOL_K, temperature = series.temperature;
+        const std::vector<Wide> x(series.x.begin(), series.x.end());
+        const auto energy = series.model.isothermal(temperature, 1 / rho, x);
+        const auto wide_gap = gas * temperature * (rho - energy.gradient[1]) - Wide(target);
+        point.fold_gap = static_cast<double>(wide_gap);
+        const bool marginal = std::abs(*point.fold_gap) <= limit;
+        if (marginal)
+            scope.probe("density_marginal_fold", {point.rho, point.pressure - target, *point.fold_gap, limit});
+        return marginal;
     }
 
     Crossing publish(Sample a, Sample b, bool fold, bool diagnostics, std::vector<Crossing> &roots) {
@@ -394,25 +432,29 @@ struct Isotherm {
                (apart && ((convex_a && convex_b) || (concave_a && concave_b)) && reversal > radius);
     }
 
-    void cell(Sample a, Sample b, bool diagnostics, std::vector<Crossing> &roots, bool adaptive) {
+    using Folds = std::vector<std::pair<double, bool>>;
+
+    void cell(Sample a, Sample b, bool diagnostics, std::vector<Crossing> &roots, bool adaptive, Folds &folds) {
         const auto cross = [&](Sample lo, Sample hi) {
             if (sign(difference(lo)) * sign(difference(hi)) < 0) publish(lo, hi, false, diagnostics, roots);
         };
         if (!diagnostics) subdivide |= contradicts_order(a, b);
-        if (a.slope * b.slope < 0) {
+        if (diagnostics ? a.slope * b.slope < 0 : (a.slope > 0) != (b.slope > 0)) {
             const bool rises = a.slope > 0;
-            if (!diagnostics && (rises ? difference(a) >= 0 : difference(b) <= 0)) return;
-            const auto fold = publish(a, b, true, diagnostics, roots);
-            witness(rises ? fold.high : fold.low);
-            if (diagnostics && (!request.refine || !adaptive))
+            auto fold = publish(a, b, true, diagnostics, roots);
+            witness(rises ? fold.high : fold.low, true);
+            const bool marginal = !diagnostics && marginal_fold(fold.sample);
+            has_marginal_fold |= marginal;
+            if (!diagnostics) folds.emplace_back(fold.sample.rho, marginal);
+            if (diagnostics && (!request.refine || !request.adaptive))
                 cross(a, b);
-            else if (diagnostics || std::abs(reduced(fold.sample)) > policy::DENSITY_STRUCTURE_ROUNDOFF.value) {
+            else if (!marginal) {
                 if (rises || diagnostics) cross(a, fold.sample);
                 if (!rises || diagnostics) cross(fold.sample, b);
             }
             return;
         }
-        if (adaptive && a.curvature * b.curvature < 0 && a.curvature * a.slope < 0) {
+        if (adaptive && a.curvature * a.slope < 0 && b.curvature * b.slope > 0) {
             auto lo = a;
             auto hi = b;
             for (std::size_t k = 0; k < max_steps; ++k) {
@@ -426,12 +468,19 @@ struct Isotherm {
                     result.samples.push_back(std::move(entry));
                 }
                 if (tested.slope * a.slope <= 0) {
+                    const auto before = folds.size();
+                    cell(a, tested, diagnostics, roots, false, folds);
+                    cell(tested, b, diagnostics, roots, false, folds);
+                    if (a.slope > 0 && !loop.negative_slope_density && folds.size() == before + 2) {
+                        // The first negative sample can lie within pressure
+                        // tolerance of a fold. Seed from inside both boundaries.
+                        const double lo = folds[before].first, hi = folds.back().first;
+                        witness(at(lo + (hi - lo) / 2));
+                    }
                     witness(tested);
-                    cell(a, tested, diagnostics, roots, false);
-                    cell(tested, b, diagnostics, roots, false);
                     return;
                 }
-                if (std::abs(tested.slope) >
+                if (!subdivide && std::abs(tested.slope) >
                     std::max(std::abs(lo.curvature), std::abs(hi.curvature)) * (hi.rho - lo.rho))
                     break;
                 (tested.curvature * lo.curvature > 0 ? lo : hi) = tested;
@@ -444,6 +493,8 @@ struct Isotherm {
         scope.probe("density_scan_input",
                     {series.temperature, target, nodes.front(), nodes.back(), double(nodes.size() - 1)});
         std::vector<Crossing> roots;
+        Folds folds;
+        has_marginal_fold = false;
         std::optional<Sample> previous;
         std::string interruptions;
         for (std::size_t index = 0; index < nodes.size(); ++index) {
@@ -489,15 +540,47 @@ struct Isotherm {
                 if (previous && sign(difference(*previous)) * sign(difference(*point)) < 0)
                     result.declared_brackets.push_back({previous->rho, rho, difference(*previous), difference(*point)});
             }
-            if (point->slope == 0) publish(*point, *point, true, diagnostics, roots);
+            if (point->slope == 0 && diagnostics) publish(*point, *point, true, diagnostics, roots);
             if (difference(*point) == 0 && (diagnostics || point->slope > 0))
                 publish(*point, *point, false, diagnostics, roots);
-            if (previous) cell(*previous, *point, diagnostics, roots, request.adaptive);
+            if (previous) cell(*previous, *point, diagnostics, roots, !diagnostics && request.adaptive, folds);
             witness(*point);
             previous = point;
         }
         if (!interruptions.empty())
             throw DensityStructureError("density scan interrupted by association: " + interruptions, series.failure);
+        if (!diagnostics) roots.erase(std::remove_if(roots.begin(), roots.end(), [&](const Crossing &root) {
+            const double interior = root.low.rho + (root.high.rho - root.low.rho) / 2;
+            const auto next = std::lower_bound(folds.begin(), folds.end(), interior,
+                [](const auto &fold, double rho) { return fold.first < rho; });
+            return (next != folds.end() && next->second) || (next != folds.begin() && std::prev(next)->second);
+        }), roots.end());
+        if (diagnostics && request.adaptive) {
+            const auto &rows = result.samples;
+            std::size_t minimum = 0;
+            for (std::size_t i = 1; i + 1 < rows.size(); ++i) {
+                const auto slope = rows[i].pressure_density_derivative;
+                if (rows[i].linked && rows[i + 1].linked && slope > 0 &&
+                    slope <= std::min(rows[i - 1].pressure_density_derivative, rows[i + 1].pressure_density_derivative) &&
+                    (!minimum || slope < rows[minimum].pressure_density_derivative)) minimum = i;
+            }
+            if (minimum) {
+                const auto lo = rows[minimum - 1].molar_density, hi = rows[minimum + 1].molar_density;
+                try {
+                    cell(at(lo), at(hi), true, roots, true, folds);
+                } catch (const BudgetExhausted &error) {
+                    if (result.unresolved.empty()) {
+                        DensityDiagnosticPoint entry;
+                        entry.lower = lo;
+                        entry.upper = hi;
+                        entry.stop = "unresolved_slope_search";
+                        entry.cause = error.what();
+                        result.unresolved.push_back(std::move(entry));
+                    }
+                    throw;
+                }
+            }
+        }
         std::sort(roots.begin(), roots.end(), [](const auto &a, const auto &b) { return a.sample.rho < b.sample.rho; });
         return roots;
     }
@@ -549,9 +632,9 @@ struct Isotherm {
                 const auto far = at(beyond);
                 if (far.slope <= 0 || sign(difference(point)) * sign(difference(far)) >= 0) break;
                 scope.probe("density_root_bracket", {std::min(point.rho, far.rho), std::max(point.rho, far.rho)});
-                // The enclosure certifies the branch. Polish its pressure residual before
-                // nearby states use the density in a pressure-basis difference.
-                if (next != point.rho && next != far.rho) {
+                // Keep a closing anchor at the same state. Polish a moved
+                // density before it is used in a pressure-basis difference.
+                if (k && next != point.rho && next != far.rho) {
                     const auto corrected = at(next);
                     if (corrected.slope > 0 && std::abs(difference(corrected)) < std::abs(difference(point)))
                         return root({corrected, corrected, corrected, k + 1}, branch);
@@ -565,18 +648,26 @@ struct Isotherm {
         }
         auto nodes = properties::log_nodes(std::log(lower), std::log(upper),
             static_cast<std::size_t>(policy::DENSITY_ANCHOR_SCAN_INTERVALS.value));
-        nodes.insert(std::lower_bound(nodes.begin(), nodes.end(), start), start);
+        const auto at_start = std::lower_bound(nodes.begin(), nodes.end(), start);
+        if (at_start == nodes.end() || *at_start != start) nodes.insert(at_start, start);
         const auto roots = scan(nodes, false);
-        if (roots.size() == 1 && anchor.slope > 0) {
+        std::optional<double> disconnected;
+        if (roots.size() == 1) {
             auto selected = root(roots.front(), branch);
             const auto [lo, hi] = std::minmax(start, selected.molar_density);
-            const auto separates = [&](std::optional<double> witness) { return witness && lo < *witness && *witness < hi; };
-            if (!separates(loop.first_negative_slope_density) && !separates(loop.last_negative_slope_density)) {
+            if (anchor.slope < 0 && (branch == DensityBranch::Vapor ? selected.molar_density >= start
+                                                                   : selected.molar_density <= start)) disconnected = start;
+            for (auto sample = samples.upper_bound(lo); !disconnected && sample != samples.end() && sample->first < hi; ++sample)
+                if (at(sample->first).slope < 0) disconnected = sample->first;
+            if (!disconnected) {
                 scope.probe("density_root_bracket", {roots.front().low.rho, roots.front().high.rho});
                 return selected;
             }
         }
         auto record = core::refusal("density anchor cannot reach a unique root inside its local window");
+        if (disconnected)
+            record.cause = "density anchor " + core::optional_number(start) + "; unstable witness " +
+                core::optional_number(*disconnected) + " mol/m3";
         core::stopping_criterion(record, series.model.solver_options(), policy::density);
         record.residual = std::abs(reduced(anchor));
         record.evaluations = result.evaluations;
@@ -944,7 +1035,9 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
     if (!TrialStart && start) {
         if (branch == DensityBranch::Unspecified) throw std::invalid_argument("density anchor requires explicit branch");
         if (!(*start > lower && *start < upper)) {
-            auto record = core::refusal("density anchor outside the admitted density domain");
+            core::Convergence record;
+            record.cause = "density anchor outside the admitted density domain; anchor=" + core::optional_number(*start)
+                + "; lower=" + core::optional_number(lower) + "; upper=" + core::optional_number(upper);
             core::stopping_criterion(record, model.solver_options(), policy::density);
             record.stop = core::Stop::left_domain;
             throw core::ConvergenceFailure(record);
@@ -990,33 +1083,29 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
             iso.loop = {};
             roots = iso.scan(nodes, false);
         }
-        if (iso.loop.first_negative_slope_density) {
-            const auto negative = [&](double rho) { return iso.at(rho).slope < 0; };
-            const auto first = std::find_if(log_grid.begin(), log_grid.end(), negative);
-            if (first == log_grid.end()) {
-                iso.loop.negative_slope_density = iso.loop.first_negative_slope_density;
-            } else {
-                // Keep the inherited branch witness. Additional cells can expose crossings
-                // without changing which side the logarithmic scan assigns to a sole root.
-                const auto rising = std::find_if_not(first, log_grid.end(), negative);
-                const auto another = std::find_if(rising, log_grid.end(), negative);
-                if (another == log_grid.end()) iso.loop = {*first, {}, {}};
-                else iso.loop = {*first, *first, *std::find_if(log_grid.rbegin(), log_grid.rend(), negative)};
-            }
-        }
     }
     scope.probe("stable_root_count", double(roots.size()));
     if (!iso.loop.outer(DensityBranch::Vapor)) scope.probe("structured_broken", {}, 0, "loop absence unresolved");
     if (roots.empty())
-        throw DensityStructureError("no stable density root (count 0); check the units (K, Pa)", iso.series.failure);
+        throw DensityStructureError("no stable density root (count 0); check the units (K, Pa)", iso.series.failure,
+                                    iso.has_marginal_fold);
     if (roots.size() > 1 && branch == DensityBranch::Unspecified)
         throw DensityStructureError("density root is ambiguous (stable count " + std::to_string(roots.size()) + ")",
                                     iso.series.failure);
     const auto choose = [&](DensityBranch side) {
         const auto &cross = side == DensityBranch::Vapor ? roots.front() : roots.back();
-        auto root = iso.root(cross, roots.size() > 1 ? side : DensityBranch::Unspecified);
-        root.stable_root_count = roots.size();
-        return root;
+        try {
+            auto root = iso.root(cross, roots.size() > 1 ? side : DensityBranch::Unspecified);
+            root.stable_root_count = roots.size();
+            return root;
+        } catch (const std::runtime_error &error) {
+            if (!iso.subdivide) throw;
+            retain_density_failure(iso.series.failure, error, "density enumeration");
+            throw DensityStructureError("could not resolve the density structure; curvature order; T=" +
+                core::optional_number(t) + " K; P=" + core::optional_number(p) + " Pa; enumeration interval=[" +
+                core::optional_number(lower) + "," + core::optional_number(upper) + "] mol/m3; unresolved: " + error.what(),
+                iso.series.failure);
+        }
     };
     auto root = choose(branch);
     if (sibling)
