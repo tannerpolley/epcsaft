@@ -1168,7 +1168,7 @@ std::vector<SolvedStateActionBatch> run_actions(const CompiledSystem& c, const E
         return out;
     };
     if (!center) try {
-        auto at = !order && central.prepared_endpoint && central.prepared_endpoint->point == central.coordinates ?
+        auto at = !order && central.prepared_endpoint && core::bitwise_equal(central.prepared_endpoint->point, central.coordinates) ?
             *central.prepared_endpoint : !order ? system.prepare_values(central.coordinates, true, nullptr, {}, {}, false, true) :
             system.prepare(central.coordinates, false, nullptr, {}, sites, !plane_uncertainty || std::any_of(ds.begin(), ds.end(), eos_motion));
         center = std::make_shared<Center>(std::move(at));
@@ -1374,7 +1374,9 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
     }
     try {
         const auto c = classify_result(declared, result);
-        const auto owned = prepared && prepared == result.prepared_endpoint.get() ? std::nullopt : std::optional(c.prepare(result.coordinates, false));
+        const bool reuse = prepared && prepared == result.prepared_endpoint.get()
+            && core::bitwise_equal(prepared->point, result.coordinates);
+        const auto owned = reuse ? std::nullopt : std::optional(c.prepare(result.coordinates, false));
         const auto& at = owned ? *owned : *prepared;
         if (!(at.pressure > 0.0 && std::isfinite(at.pressure))) {
             out.cause = "nonpositive_or_nonfinite_pressure";
