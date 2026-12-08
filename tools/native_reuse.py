@@ -858,11 +858,11 @@ def self_test(root, build):
         yield f"aliased std::optional<Prediction> in ObservationEvaluator::Impl::{name} flagged"
 
     def stale(text):
-        current = "density_branches_at(compiled, prepared, anchors, initial, scope, limits, &roots)"
+        current = "density_branches_at(c, c.prepare(result.coordinates, true), anchors, initial, scope, limits)"
         assert current in text
         return text.replace(
             current,
-            "density_branches_at(compiled, *result.prepared_endpoint, anchors, initial, scope, limits, &roots)",
+            "density_branches_at(c, *result.prepared_endpoint, anchors, initial, scope, limits)",
             1,
         )
 
@@ -932,7 +932,7 @@ double replay_activity(const Prediction& prediction) {
     yield "numeric fallback from an absent retained activity flagged"
 
     def shared_spinodal_output(text):
-        marker = "    static auto& begin_diagnostics(const CompiledSystem& c)"
+        marker = "    static SpinodalSearch scan(const CompiledSystem& c, const DriverLimits* limits, double anchor,"
         assert marker in text
         plant = """    static void shared_output(const CompiledSystem& c, const SpinodalSearch& carried) {
         spinodal_search(c, nullptr, carried.seed, &carried, &*c.spinodal_diagnostics_);
