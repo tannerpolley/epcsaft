@@ -814,14 +814,19 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     topology = mapping.get("topology_declared")
     if not isinstance(topology, bool | None):
         raise _core.ParameterError(f"topology_declared must be a bool, got {topology!r}")
-    return Problem(
+    problem = Problem(
         phases=phases, T=_intensive_from_mapping(mapping.get("T"), "T"), P=_intensive_from_mapping(mapping.get("P"), "P"),
         feed=feed, reactions=reactions, topology_declared=topology,
         prescribed_liquid_composition=None if prescribed is None else cast(Mapping[str, float], _record(prescribed, "prescribed_liquid_composition")),
         standard_gibbs_j_per_mol=tuple(cast(Sequence[float], mapping.get("standard_gibbs_j_per_mol", ()))),
         neutral_reference=_neutral_reference_from_mapping(mapping.get("neutral_reference")),
-        **cast(Any, {name: mapping[name] for name in (*_TARGETS, "row_tolerance") if name in mapping}),
     )
+    for name in (*_TARGETS, "row_tolerance"):
+        if (val := mapping.get(name)) is not None:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise _core.ParameterError(f"{name} must be a number, got {val!r}")
+            setattr(problem, name, float(val))
+    return problem
 
 
 def _records(value: object, name: str) -> Sequence[Mapping[str, object]]:
@@ -908,7 +913,7 @@ def _feed_from_mapping(value: object) -> Feed:
 
 def _reaction_from_mapping(value: Mapping[str, object]) -> Reaction:
     return Reaction(
-        cast(Mapping[str, float], value.get("stoichiometry")), name=str(value.get("name", "")),
+        _mapping(value.get("stoichiometry"), "reaction stoichiometry"), name=str(value.get("name", "")),
         reference=_reaction_reference_from_mapping(value.get("reference")),
         equilibrium_constant=cast(float | None, value.get("equilibrium_constant")),
         affinity_j_per_mol=cast(float | None, value.get("affinity_j_per_mol")),
