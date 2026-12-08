@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
-from numbers import Real
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from .. import _core
@@ -815,18 +814,16 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     topology = mapping.get("topology_declared")
     if not isinstance(topology, bool | None):
         raise _core.ParameterError(f"topology_declared must be a bool, got {topology!r}")
-    problem = Problem(
-        phases=phases, T=_intensive_from_mapping(mapping.get("T"), "T"), P=_intensive_from_mapping(mapping.get("P"), "P"),
-        feed=feed, reactions=reactions, topology_declared=topology,
-        prescribed_liquid_composition=None if prescribed is None else cast(Mapping[str, float], _record(prescribed, "prescribed_liquid_composition")),
-        standard_gibbs_j_per_mol=tuple(cast(Sequence[float], mapping.get("standard_gibbs_j_per_mol", ()))),
-        neutral_reference=_neutral_reference_from_mapping(mapping.get("neutral_reference")),
+    return _set_fields(
+        Problem(
+            phases=phases, T=_intensive_from_mapping(mapping.get("T"), "T"), P=_intensive_from_mapping(mapping.get("P"), "P"),
+            feed=feed, reactions=reactions, topology_declared=topology,
+            prescribed_liquid_composition=None if prescribed is None else cast(Mapping[str, float], _record(prescribed, "prescribed_liquid_composition")),
+            standard_gibbs_j_per_mol=tuple(cast(Sequence[float], mapping.get("standard_gibbs_j_per_mol", ()))),
+            neutral_reference=_neutral_reference_from_mapping(mapping.get("neutral_reference")),
+        ),
+        **{name: mapping[name] for name in (*_TARGETS, "row_tolerance") if name in mapping},
     )
-    for name, val in ((k, mapping[k]) for k in (*_TARGETS, "row_tolerance") if mapping.get(k) is not None):
-        if isinstance(val, bool) or not isinstance(val, Real):
-            raise _core.ParameterError(f"{name} must be a number, got {val!r}")
-        setattr(problem, name, float(val))
-    return problem
 
 
 def _records(value: object, name: str) -> Sequence[Mapping[str, object]]:
