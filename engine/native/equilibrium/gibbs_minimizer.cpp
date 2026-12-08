@@ -669,7 +669,7 @@ bool GibbsMinimizer::intermediate_callback(
     Ipopt::Number alpha_du, Ipopt::Number alpha_pr, Ipopt::Index ls_trials,
     const Ipopt::IpoptData* ip_data, Ipopt::IpoptCalculatedQuantities* ip_cq
 ) {
-    if (scope_ && core::CalculationWork::active_limit()) scope_->probe("ipopt_iteration", obj_value, iter);
+    if (scope_) scope_->probe("ipopt_iteration", obj_value, iter);
     if (observations_.ipopt_diagnostics)
         observe_ipopt(*observations_.ipopt_diagnostics, nullptr, {int(mode), iter, ls_trials, obj_value, inf_pr, inf_du,
             mu, d_norm, regularization_size, alpha_du, alpha_pr});
