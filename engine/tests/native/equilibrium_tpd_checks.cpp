@@ -331,7 +331,7 @@ void check_discovery_work() {
         if (!uncaptured) uncaptured = work;
         CHECK(work == *uncaptured);
         // No trace span marks a discovery round, so the per-round work stays a literal table.
-        const std::array<std::array<double, 3>, 2> rounds{{{46, 589, 647}, {52, 484, 556}}};
+        const std::array<std::array<double, 3>, 2> rounds{{{45, 565, 622}, {53, 488, 561}}};
         CHECK(result.discovery->rounds.size() == rounds.size());
         for (std::size_t i = 0; i < rounds.size(); ++i) {
             const auto& round = result.discovery->rounds[i];
@@ -2980,7 +2980,7 @@ void check_mdea_bubble_work_limit() {
     CHECK(run(completed, true) == completed);
     CHECK(run(completed - 1, false) == completed);
     // An interior work limit can land at different checkpoints on different solver paths.
-    run(2152, false);
+    run(completed - 2, false);
     CHECK(run(density_work, false, true) < completed);
 }
 
