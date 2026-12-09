@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset EPCSAFT_GLOBAL_NINJA_LOCK AGENT_NINJA_HOST_LOCKED
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 root="$(mktemp -d)"
 trap 'rm -rf -- "$root"' EXIT
@@ -89,3 +90,66 @@ set -e
 [[ $status == 124 ]]
 flock "$lock" env EPCSAFT_NINJA_LOCKED="$root" timeout 1 "$ninja" --version
 echo 'Ninja lock and re-entrancy checks passed'
+
+# Synchronize on lock contention and build entry so the two invocations overlap regardless of scheduling.
+export EPCSAFT_GLOBAL_NINJA_LOCK="$root/host/ninja.lock"
+export LOCK_TEST_ROOT="$root" REAL_FLOCK="$(command -v flock)"
+mkfifo "$root/events" "$root/release"
+exec 3<>"$root/events" 4<>"$root/release"
+cat > "$root/bin/flock" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+if [[ "${LOCK_TEST_CONTENDER:-}" == 1 && "$1" == -- && "$2" == "$EPCSAFT_GLOBAL_NINJA_LOCK" ]]; then
+    if "$REAL_FLOCK" -n -E 42 -- "$2" true; then
+        exit 1
+    else
+        [[ $? == 42 ]]
+    fi
+    printf 'contended\n' >&3
+fi
+exec "$REAL_FLOCK" "$@"
+STUB
+cat > "$det/tools/build-jobs" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[[ "${AGENT_NINJA_HOST_LOCKED:-}" == 1 ]]
+if "$REAL_FLOCK" -n -E 42 -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true; then
+    exit 1
+else
+    [[ $? == 42 ]]
+fi
+echo 3
+STUB
+cp "$det/tools/build-jobs" "$other/tools/build-jobs"
+cat > "$root/bin/ninja" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+case "${!#}" in
+    first)
+        printf 'first started\n' >> "$LOCK_TEST_ROOT/build-order"
+        "$CCACHE_BASEDIR/tools/locked-ninja" nested
+        printf 'holding\n' >&3
+        read -r -t 10 -u 4 release
+        printf 'first finished\n' >> "$LOCK_TEST_ROOT/build-order"
+        ;;
+    nested|second) printf '%s\n' "${!#}" >> "$LOCK_TEST_ROOT/build-order" ;;
+    *) printf '%s\n' "$@" ;;
+esac
+STUB
+chmod +x "$root/bin/flock"
+export PATH="$root/bin:$original_path"
+timeout 15 "$det/tools/locked-ninja" first &
+first_pid=$!
+read -r -t 5 -u 3 state
+[[ "$state" == holding ]]
+LOCK_TEST_CONTENDER=1 timeout 15 "$other/tools/locked-ninja" second &
+second_pid=$!
+read -r -t 5 -u 3 state
+[[ "$state" == contended ]]
+check_args stdout "$other/tools/locked-ninja" --version :: --version
+check_args stdout "$other/tools/locked-ninja" -n target :: -n target
+printf 'release\n' >&4
+wait "$first_pid"
+wait "$second_pid"
+diff -u <(printf '%s\n' 'first started' nested 'first finished' second) "$root/build-order"
+echo 'Ninja cross-checkout serialization, query bypass, and nested build checks passed'

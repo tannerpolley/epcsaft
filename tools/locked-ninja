@@ -56,6 +56,12 @@ done
 # Build output goes to stderr, so an import-time rebuild cannot write into a script's stdout.
 if [[ "$query" == false ]]; then
     exec >&2
+    if [[ -n "${EPCSAFT_GLOBAL_NINJA_LOCK:-}" && "${AGENT_NINJA_HOST_LOCKED:-}" != 1 ]]; then
+        # Take the host lock first so queued builds size their jobs with current RAM headroom.
+        mkdir -p -- "$(dirname -- "$EPCSAFT_GLOBAL_NINJA_LOCK")" 2>/dev/null || true
+        export AGENT_NINJA_HOST_LOCKED=1
+        exec flock -- "$EPCSAFT_GLOBAL_NINJA_LOCK" "$self" "$@"
+    fi
     max_jobs="$("$root/tools/build-jobs")"
     if ((${#job_args[@]} == 0)); then
         args=(-j "$max_jobs" "${args[@]}")
