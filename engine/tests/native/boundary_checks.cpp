@@ -1,5 +1,6 @@
 #include "equilibrium/problem.hpp"
 #include "surface/parameter_builder.hpp"
+#include "equilibrium/continuation.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium_support.hpp"
 #include "recording_support.hpp"

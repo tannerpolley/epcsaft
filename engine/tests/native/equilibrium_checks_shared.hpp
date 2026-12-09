@@ -2,6 +2,7 @@
 // Includes and helpers shared by the equilibrium_checks translation units.
 #include "quad_base.hpp"
 #include "properties/helmholtz_tape.hpp"
+#include "equilibrium/continuation.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium/stoichiometry.hpp"
 #include "properties/thermochemistry.hpp"

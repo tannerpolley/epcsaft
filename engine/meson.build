@@ -189,6 +189,7 @@ else
     'native/equilibrium/one_component_two_density.cpp',
     'native/equilibrium/phase_stability.cpp',
     'native/equilibrium/phase_boundary.cpp',
+    'native/equilibrium/continuation.cpp',
     'native/equilibrium/implicit_sensitivity.cpp',
     'native/equilibrium/singular_value_decompositions.cpp',
   )
