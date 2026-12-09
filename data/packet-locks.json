@@ -39,6 +39,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "feos-gross-sadowski-2002-binary",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-gross-sadowski-2002-binary/1",
+      "packet_fingerprint": "d5ee7ece7d3ae6111c88f3bd99bb43d08e7a9f64d72acddcc6f203ef50c2d742",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "figiel-2025-aqueous-iodides",
       "packet_version": "2",
       "packet_path": "data/packets/figiel-2025-aqueous-iodides/2",
@@ -305,6 +312,20 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "nasa-cea-condensed-thermochemistry",
+      "packet_version": "1",
+      "packet_path": "data/packets/nasa-cea-condensed-thermochemistry/1",
+      "packet_fingerprint": "e5035fc5890663e9c91ada6c078bb0522a19ce8bf2e9adb90c79420e9b559c50",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "nasa-glenn-2002-ideal-gas",
+      "packet_version": "2",
+      "packet_path": "data/packets/nasa-glenn-2002-ideal-gas/2",
+      "packet_fingerprint": "d3a0087133008570dfc670c9d079bb701b92b75c1826e28ebe70f3966b285919",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "sodium-acetate-butanol-reacting-lle",
       "packet_version": "1",
       "packet_path": "data/packets/sodium-acetate-butanol-reacting-lle/1",
@@ -431,6 +452,41 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "phreeqc-bischofite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-bischofite/1",
+      "packet_fingerprint": "a8cfefbdeb485a94a79a407fdd0b23e2c609a0173feb561d418e775348221f9d",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-calcite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-calcite/1",
+      "packet_fingerprint": "d042307bff16e712c69cfe549d36fd8b181fd056ae6244cfd0cbc117b93f54bc",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-calcium-sulfates",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-calcium-sulfates/1",
+      "packet_fingerprint": "8c79499e3faae297a73d7cfeced373f5ee3efd8214c45527c95f27a14ef9e374",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sodium-sulfates",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sodium-sulfates/1",
+      "packet_fingerprint": "9aa80dfae3c3224d7267e4a9de328caf8aad4ecf3b504ff7e8cf0cc499338987",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sylvite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sylvite/1",
+      "packet_fingerprint": "525252d31b238056b8f0e556c1ea9a5c80893ffac6fe2abd1e037671262c4bfd",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "robinson-covington-1968-kcl-cacl2-observations",
       "packet_version": "1",
       "packet_path": "data/packets/robinson-covington-1968-kcl-cacl2-observations/1",
@@ -463,6 +519,13 @@
       "packet_version": "1",
       "packet_path": "data/packets/pahlavanzadeh-2013-mdea/1",
       "packet_fingerprint": "d7c29cdb4377bde7649b0c445bacba65b3b000f99395dc9e6a5b7a0c08050a73",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "iapws-2009-ice-ih",
+      "packet_version": "1",
+      "packet_path": "data/packets/iapws-2009-ice-ih/1",
+      "packet_fingerprint": "92233edce15e1767a2d3d593dc034a711fc040f0f1750f1120450620d1daf088",
       "materialization": "byte-for-byte"
     },
     {

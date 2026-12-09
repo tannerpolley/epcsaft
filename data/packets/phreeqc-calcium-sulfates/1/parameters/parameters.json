@@ -1,0 +1,59 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "anhydrite",
+      "formula": {
+        "calcium-cation": 1,
+        "sulfate-anion": 1
+      },
+      "molar_volume_m3_per_mol": 4.61e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          303.15,
+          368.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": 11.533648730807176,
+          "b": -1833.778768060458,
+          "c": 0.0,
+          "d": -0.05088713055516842,
+          "e": 0.0,
+          "f": 0.0
+        }
+      }
+    },
+    {
+      "solid_id": "gypsum",
+      "formula": {
+        "calcium-cation": 1,
+        "sulfate-anion": 1,
+        "water": 2
+      },
+      "molar_volume_m3_per_mol": 7.39e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          273.15,
+          368.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": 18.78870954310375,
+          "b": -8760.184986295848,
+          "c": -29.9952,
+          "d": 0.0,
+          "e": 0.0,
+          "f": 0.0
+        }
+      }
+    }
+  ]
+}

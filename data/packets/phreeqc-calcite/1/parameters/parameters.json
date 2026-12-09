@@ -1,0 +1,32 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "calcite",
+      "formula": {
+        "carbonate-anion": 1,
+        "calcium-cation": 1
+      },
+      "molar_volume_m3_per_mol": 3.69e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          283.15,
+          333.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": 15.419752483514628,
+          "b": 0.0,
+          "c": 29.8956,
+          "d": -0.11689533741602873,
+          "e": 0.0,
+          "f": 0.0
+        }
+      }
+    }
+  ]
+}

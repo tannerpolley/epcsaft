@@ -2201,7 +2201,8 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     const auto width = d.gradient.size(), nc = x.size(), columns = fixed ? 0 : active_.size();
     const auto h = [&](std::size_t a, std::size_t b) { return d.hessian[a * width + b]; };
     const double fv = d.gradient[1], fvv = h(1, 1), rt = r * t;
-    double p = pressure_value(t, rho, fv);
+    double p = pressure_value(t, 1.0 / v, fv);
+    double z = 1.0 - v * fv;
     double slope = pressure_density_slope(t, rho, fvv);
     const double site_error = rt * d.gradient_floor;
     const double uncertainty = parameters_.ideal_gas ? 0.0 : properties::pressure_roundoff(rt, rho, fv) + site_error;
@@ -2211,19 +2212,20 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         if (root && root->pressure_replayed) {
             p = root->pressure_closure.achieved_pressure_pa;
             slope = root->pressure_density_derivative;
+            z = p / (rho * rt);
         } else if (!root) {
             try {
                 const auto endpoint = properties::wider_pressure(*this, t, rho, x);
                 p = endpoint.pressure;
                 slope = endpoint.slope;
+                z = p / (rho * rt);
                 core::retain_first(d.first_numerical_failure, endpoint.first_numerical_failure);
             } catch (const std::runtime_error& error) {
                 core::retain_failure(d.first_numerical_failure, error, "wider direct-density pressure");
             }
         }
     }
-    const double z = p / (rho * rt);
-    const double pt = pressure_temperature(t, rho, fv, h(0, 1)), pv = pressure_volume(t, rho, fvv);
+    const double pt = pressure_temperature(t, 1.0 / v, fv, h(0, 1)), pv = pressure_volume(t, rho, fvv);
     const bool stable = std::isfinite(slope) && slope > 0.0;
     const auto thermal = residual_calorics(t, v, [&](std::size_t nt, std::size_t nv) {
         if (nt + nv == 2) return h(nv == 2, nv != 0);

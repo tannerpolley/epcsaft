@@ -163,7 +163,7 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_RECORD(module, ReactionSpec, name, stoichiometry, equilibrium_constant, affinity_j_per_mol, correlation,
             reference);
     EPCSAFT_RECORD(module, SolidSpec, name, stoichiometry, equilibrium_constant, correlation, reference,
-            molar_volume_m3_per_mol, amount, calorics);
+            molar_volume_m3_per_mol, amount, calorics, pressure_min_pa, pressure_max_pa);
     EPCSAFT_ENUM(module, DiscoveryMode, Full, Fast, FastTested);
     EPCSAFT_CLASS(module, PreparedSuppliedTrials)
         .def_ro("temperature", &PreparedSuppliedTrials::temperature)

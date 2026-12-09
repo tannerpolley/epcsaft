@@ -1,0 +1,71 @@
+schema_version = 2
+packet_id = "feos-gross-sadowski-2002-binary"
+packet_version = "1"
+title = "Gross–Sadowski 2002 PC-SAFT binary interactions (FeOs distribution)"
+description = "Nine constant PC-SAFT k_ij records from FeOs gross2002_binary.json with 12 exact pure-component records from feos-gross-sadowski-2001/1 and feos-gross-sadowski-2002/1."
+license_or_use_basis = "MIT option of the FeOs MIT OR Apache-2.0 distribution, with verbatim notice in sources/LICENSE. The journal citation identifies the parameter lineage."
+attribution = "Copyright (c) 2021-2026 feos-org and Contributors. Numerical interaction values retained from the pinned FeOs file; Engine format joins the pairs to the exact admitted pure records by CAS."
+tolerance_rationale = "Source k_ij values require exact agreement at binary64 precision. The source JSON gives no fit bounds or coefficient uncertainties."
+
+[[sources]]
+source_id = "feos-gross-sadowski-2002-binary"
+citation = "Gross, J.; Sadowski, G. Ind. Eng. Chem. Res. 2002, 41, 5510-5515, Table 2 (PC-SAFT)."
+use_basis = "Coefficients from the FeOs MIT distribution, all nine rows corroborated by the PC-SAFT column of Gross and Sadowski 2002 Table 2."
+doi = "10.1021/ie010954d"
+url = "https://github.com/feos-org/feos/blob/af84e3f9da2fac2d102d449cd07cbbb48237617b/parameters/pcsaft/gross2002_binary.json"
+
+[[sources]]
+source_id = "feos-mit"
+citation = "FeOs contributors, feos-org/feos af84e3f9da2fac2d102d449cd07cbbb48237617b, license-mit."
+url = "https://github.com/feos-org/feos/blob/af84e3f9da2fac2d102d449cd07cbbb48237617b/license-mit"
+use_basis = "Verbatim upstream MIT license and copyright notice."
+
+[[sources]]
+source_id = "feos-gross-sadowski-2001"
+citation = "ePC-SAFT packet feos-gross-sadowski-2001/1, admitted FeOs pure basis."
+use_basis = "Copied numerical distribution under the FeOs MIT licence."
+
+[[sources]]
+source_id = "feos-gross-sadowski-2002"
+citation = "ePC-SAFT packet feos-gross-sadowski-2002/1, admitted FeOs pure basis."
+use_basis = "Copied numerical distribution under the FeOs MIT licence."
+
+[[domains]]
+domain_id = "feos-gross-sadowski-2002-binary"
+description = "Neutral, nonpolar PC-SAFT; 2B sites on associating species. Unlike site-bearing pairs retain Gross–Sadowski 2002 Eqs. 2–3 (Wolbach–Sandler) from the pure basis. Alkane and aromatic partners have no sites. Explicit selection is limited to the nine tabulated pairs; FeOs supplies no per-pair temperature, pressure or composition bounds."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "7c9b181afe093ee0a78996fba60d198a00b5071d6c721a2cb4c03c4180bf4922"
+source_refs = ["feos-gross-sadowski-2002-binary", "feos-gross-sadowski-2001", "feos-gross-sadowski-2002"]
+domain_refs = ["feos-gross-sadowski-2002-binary"]
+units_basis = "Explicit units per coefficient; k_ij is dimensionless."
+
+[[files]]
+path = "sources/gross2002_binary.json"
+role = "source"
+media_type = "application/json"
+sha256 = "1093a489fe6b98e2bdb3ece7280fbc4d10570d32d427cf51b4cfbe0f0a10d64f"
+source_refs = ["feos-gross-sadowski-2002-binary"]
+domain_refs = ["feos-gross-sadowski-2002-binary"]
+units_basis = "Verbatim FeOs component identities and dimensionless k_ij."
+
+[[files]]
+path = "sources/LICENSE"
+role = "source"
+media_type = "text/plain"
+sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"
+source_refs = ["feos-mit"]
+domain_refs = ["feos-gross-sadowski-2002-binary"]
+units_basis = "Non-numeric license notice."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "1319ad420dc2f7d4115b2b119be2c726dd6d859f2685d030948adaa85ad34455"
+source_refs = ["feos-gross-sadowski-2002-binary", "feos-mit", "feos-gross-sadowski-2001", "feos-gross-sadowski-2002"]
+domain_refs = ["feos-gross-sadowski-2002-binary"]
+units_basis = "Non-numeric source versions, paths, hashes and transformations."

@@ -1,11 +1,13 @@
 """Acceptance cases for chemical identifier lookup in the parameter packets."""
 
+import json
 from pathlib import Path
 
 import pytest
 
 import epcsaft
 from epcsaft.packet_lookup import PacketMatches
+from epcsaft import packet_lookup
 
 ROOT = Path(__file__).resolve().parents[2] / "data" / "packets"
 WATER_KEY = "XLYOFNOQVPJJNP-UHFFFAOYSA-N"
@@ -16,6 +18,7 @@ WATER = {
     ("ascani-2022-case-study-2-electrolyte-lle/2", "water", False),
     ("ascani-2022-case-study-2-electrolyte-lle/3", "water", True),
     ("feos-gross-sadowski-2002/1", "water", True),
+    ("feos-gross-sadowski-2002-binary/1", "water", True),
     ("figiel-2025-aqueous-iodides/2", "water", False),
     ("figiel-2025-aqueous-iodides/3", "water", True),
     ("figiel-2025-chloride-activity-refit/1", "water", True),
@@ -138,6 +141,60 @@ SULFATE = {
 }
 ESPER_PRESENT = (ROOT / "feos-esper-2023/1/parameters/parameters.json").is_file()
 REHNER_PRESENT = (ROOT / "feos-rehner-2023/1/parameters/parameters.json").is_file()
+
+
+def test_literal_smiles() -> None:
+    matches = epcsaft.find_packets(" CCO ", root=ROOT)
+    assert ("feos-gross-sadowski-2002/1", "ethanol", True) in {
+        (row.packet, row.component_id, row.loadable) for row in matches
+    }
+    assert not any(row.component_id == "ethanol" for row in epcsaft.find_packets("OCC", root=ROOT))
+    assert [row.component_id for row in epcsaft.find_packets("C=C")] == ["ethylene"]
+    assert not epcsaft.find_packets("c=c")
+    assert not epcsaft.find_packets("C = C")
+
+
+def test_canonical_smiles() -> None:
+    pytest.importorskip("rdkit")
+    matches = epcsaft.find_packets("OCC", structure=True)
+    assert [(row.packet, row.component_id, row.loadable) for row in matches] == [
+        ("feos-gross-sadowski-2002/1", "ethanol", True),
+    ]
+    assert [row.component_id for row in epcsaft.find_packets("COC", structure=True)] == ["dimethyl ether"]
+    assert not epcsaft.find_packets("[13CH3]CO", structure=True)
+    assert not epcsaft.find_packets("CCO.[Na+]", structure=True)
+    for query in ("", "C1CC", "OCC ethanol", "C(C)(C)(C)(C)C"):
+        with pytest.raises(ValueError, match="Invalid SMILES"):
+            epcsaft.find_packets(query, structure=True)
+
+
+def test_structure_stereo_and_malformed_supplier_record(tmp_path: Path) -> None:
+    pytest.importorskip("rdkit")
+    document_path = tmp_path / "example/1/parameters/parameters.json"
+    document_path.parent.mkdir(parents=True)
+    document_path.write_text(json.dumps({
+        "schema": "epcsaft.parameters",
+        "components": [
+            {"component_id": name, "identifier": {"smiles": smiles}}
+            for name, smiles in (
+                ("invalid", "C1"),
+                ("first-enantiomer", "F[C@](Cl)(Br)I"),
+                ("second-enantiomer", "F[C@@](Cl)(Br)I"),
+            )
+        ],
+    }), encoding="utf-8")
+    found = epcsaft.find_packets("Cl[C@@](F)(Br)I", root=tmp_path, structure=True)
+    assert [row.component_id for row in found] == ["first-enantiomer"]
+
+
+def test_structure_extra_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing_rdkit(name: str) -> None:
+        raise ModuleNotFoundError(name)
+
+    monkeypatch.setattr(packet_lookup, "import_module", missing_rdkit)
+    assert epcsaft.find_packets("CCO")
+    with pytest.raises(ImportError, match=r"epcsaft\[structure\]"):
+        epcsaft.find_packets("OCC", structure=True)
 
 
 def _assert_matches(

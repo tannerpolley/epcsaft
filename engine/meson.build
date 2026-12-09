@@ -19,6 +19,7 @@ if build_mode == 'native'
   py = import('python').find_installation(pure: false)
 else
   py = import('python').find_installation('python3', pure: false)
+  meson.add_dist_script(py, '-B', files('tools/stage_bundled_packets.py'), 'dist')
 endif
 cpp = meson.get_compiler('cpp')
 windows = host_machine.system() == 'windows'
@@ -48,6 +49,30 @@ native_release_args = linux and cpp.get_id() == 'gcc' and get_option('buildtype'
 threads_dep = dependency('threads')
 # The public amount-step callbacks and equilibrium corpora are qualified on this release.
 ipopt_dep = dependency('ipopt', method: 'pkg-config', version: '==3.14.20', include_type: 'system')
+# Test the production declarations with the LAPACK provider on Ipopt's link line.
+# Each scalar has a high word so an ILP64 provider fails the query safely.
+lapack_probe = '''
+#include "equilibrium/dense_kkt_solver.hpp"
+using namespace epcsaft::equilibrium::lapack;
+int main() {
+  constexpr char lower = 'L';
+  alignas(8) const Int two[] = {2, 0}, query[] = {-1, -1}, length[] = {2, 0};
+  alignas(8) Int ipiv[] = {0, 0, 91, 91}, info[] = {-1, 91};
+  double a[] = {0, 1, 0, 0}, work[2] = {}, rhs[] = {2, 3, -1, 4};
+  dsytrf_(&lower, two, a, two, ipiv, work, query, info, 1);
+  if (info[0] != 0 || info[1] != 91 || !(work[0] >= 1)) return 1;
+  dsytrf_(&lower, two, a, two, ipiv, work, length, info, 1);
+  if (info[0] != 0 || info[1] != 91 || ipiv[0] != -2 || ipiv[1] != -2 || ipiv[2] != 91) return 2;
+  dsytrs_(&lower, two, two, a, two, ipiv, rhs, two, info, 1);
+  return info[0] != 0 || info[1] != 91 || rhs[0] != 3 || rhs[1] != 2 || rhs[2] != 4 || rhs[3] != -1;
+}
+'''
+lapack_probe_inc = include_directories('native')
+assert(cpp.links(lapack_probe, dependencies: ipopt_dep, include_directories: lapack_probe_inc,
+  name: 'Ipopt-linked LAPACK dsytrf_ and dsytrs_'), 'Ipopt must link LAPACK with dsytrf_ and dsytrs_')
+lapack_abi = cpp.run(lapack_probe, dependencies: ipopt_dep, include_directories: lapack_probe_inc,
+  name: 'Ipopt-linked LAPACK LP64 Bunch–Kaufman factor and solve')
+assert(lapack_abi.compiled() and lapack_abi.returncode() == 0, 'Dense KKT requires the tested LP64 Fortran LAPACK ABI')
 # On Linux the native library and ASL adapter each carry hidden static Ipopt (#348).
 # Targets linked to the native library need only the headers.
 ipopt_headers_dep = ipopt_dep
@@ -158,6 +183,7 @@ else
     'native/equilibrium/stoichiometry.cpp',
     'native/equilibrium/request_compile.cpp',
     'native/equilibrium/row_evaluation.cpp',
+    'native/equilibrium/dense_kkt_solver.cpp',
     'native/equilibrium/gibbs_minimizer.cpp',
     'native/equilibrium/reaction_activities.cpp',
     'native/equilibrium/one_component_two_density.cpp',
@@ -353,6 +379,15 @@ equilibrium_checks = executable(
 # Two composite cases share compiled fixtures between the private-linked suites.
 equilibrium_fixture_sources = files('tests/native/equilibrium_s6_e2_checks.cpp',
                                     'tests/native/equilibrium_reactive_caloric_checks.cpp')
+equilibrium_dense_solver_checks = executable(
+  'equilibrium_dense_solver_checks',
+  'tests/native/equilibrium_dense_solver_checks.cpp',
+  kwargs: private_check_kwargs,
+)
+foreach case : ['algebra', 'dispatch', 'source-recovery']
+  test('equilibrium/Automatic_fast/dense-' + case, equilibrium_dense_solver_checks,
+    args: [case, meson.current_build_dir()], timeout: 600)
+endforeach
 equilibrium_private_checks = executable(
   'equilibrium_private_checks',
   files('tests/native/equilibrium_private_checks.cpp', 'tests/native/equilibrium_phase_point_checks.cpp',

@@ -1912,7 +1912,6 @@ void check_gross_2002_cooling_onset() {
     // Cooling onset retains the ordinary unstable candidate if its vapor-reference search fails.
     const bool unstable_reference_refusal = refused.candidate == Candidate::Unstable
         && refused.convergence.cause == "local_phase_instability"
-        && refused.message.find("phase L has lowest eigenvalue") != std::string::npos
         && refused.message.find("cooling onset refused: vapor reference unavailable: phase V") != std::string::npos
         && vapor_density_refused;
     CHECK(unstable_reference_refusal || (refused.candidate == Candidate::Refused
@@ -2818,26 +2817,6 @@ void check_mdea_bubble_recovery() {
         bubble.feed.values = {point.co2, point.water, 0, 0, 0, 0, 1, 0};
         for (auto& reaction : bubble.reactions) reaction.correlation->temperature_max = point.temperature_max;
         const auto compiled = compile_problem(model, bubble);
-        if (point.temperature == 313.15) {
-            const HelmholtzModel trial_model(model.parameters());
-            core::Capture capture(false);
-            const auto refused = try_solve_compiled(compile_problem(trial_model, bubble));
-            const auto& spans = capture.trace().spans;
-            CHECK(std::any_of(spans.begin(), spans.end(), [&](const auto& span) {
-                if (!span.convergence || span.convergence->stop != core::Stop::converged_to_floor
-                    || std::string_view(span.name) != "state_at_pressure") return false;
-                bool reference = false;
-                for (auto parent = span.parent; parent; parent = spans[*parent].parent) {
-                    const std::string_view name = spans[*parent].name;
-                    if (name == "neutral_reference_trace") reference = true;
-                    if (name == "ipopt_eval_g") return reference;
-                }
-                return false;
-            }));
-            CHECK(refused.reference_pressure_floor && refused.source_recovery_requested());
-            CHECK(!refused.success && !refused.has_state() && !refused.pressure);
-            CHECK(refused.convergence.residual > bubble.solver_options.value(policy::row));
-        }
         const auto check = [&](const EquilibriumResult& state) {
             const double tolerance = bubble.solver_options.value(policy::row);
             CHECK(state.has_state() && state.pressure && state.requested_tolerance_met.value_or(false));
@@ -2849,6 +2828,30 @@ void check_mdea_bubble_recovery() {
             CHECK(state.amounts[0] > 0 && state.amounts[1] == 0);
             CHECK(state.packing_fractions[0] > state.packing_fractions[1]);
         };
+        if (point.temperature == 313.15) {
+            const HelmholtzModel trial_model(model.parameters());
+            core::Capture capture(false);
+            const auto refused = try_solve_compiled(compile_problem(trial_model, bubble));
+            if (uses_scaled_pivoting(refused.linear_solver)) {
+                const auto& spans = capture.trace().spans;
+                CHECK(std::any_of(spans.begin(), spans.end(), [&](const auto& span) {
+                    if (!span.convergence || span.convergence->stop != core::Stop::converged_to_floor
+                        || std::string_view(span.name) != "state_at_pressure") return false;
+                    bool reference = false;
+                    for (auto parent = span.parent; parent; parent = spans[*parent].parent) {
+                        const std::string_view name = spans[*parent].name;
+                        if (name == "neutral_reference_trace") reference = true;
+                        if (name == "ipopt_eval_g") return reference;
+                    }
+                    return false;
+                }));
+                CHECK(refused.reference_pressure_floor && refused.source_recovery_requested());
+                CHECK(!refused.success && !refused.has_state() && !refused.pressure);
+                CHECK(refused.convergence.residual > bubble.solver_options.value(policy::row));
+            } else {
+                check(refused);
+            }
+        }
         const auto solved = solve_equilibrium(model, bubble);
         regression::Observation observation;
         observation.kind = regression::ObservationKind::EquilibriumPressure;

@@ -1747,23 +1747,35 @@ the driver's solver options, including iteration limits; unset the variable afte
 the experiment. Iterate logging can use `output_file <log-path>` and
 `file_print_level 12` in that file.
 
-The same owner chooses Ipopt's linear solver once per loaded native library.
-`EPCSAFT_IPOPT_LINEAR_SOLVER=mumps`
-or `ma57` forces a solver; any other nonempty value, or a forced `ma57` that
-cannot load, is an error at the first Ipopt solve or `_core.linear_solver()`
-call, before that solve starts; a solve the free-amount Newton path finishes
-never reads the variable. Otherwise Ipopt's own HSL loader
-opens `EPCSAFT_HSL_LIBRARY` (unset or empty: `libhsl.so` on the runtime linker
-path), and the driver uses MA57 with AMD ordering (`ma57_pivot_order 2`) when
-that library provides it, and MUMPS otherwise. MA57 runs with its own scaling
-(`ma57_automatic_scaling yes`, ICNTL(15)) because, unscaled, a trace moiety row
-reads as dependent; an options file can override it. HSL is user-supplied under its
-own licence and is never bundled; work whose results used MA57 acknowledges
-"HSL, a collection of Fortran codes for large-scale scientific computation. See
-https://www.hsl.rl.ac.uk/". An options file still overrides the choice. Each
-equilibrium and minimax result's `linear_solver` reads back the solver Ipopt
-ran (empty when the Newton path finished without Ipopt), and
-`_core.linear_solver()` records the process choice that fits and predictions use.
+The same owner selects Ipopt's linear solver per attempt while caching only HSL
+availability once per loaded native library.
+`EPCSAFT_IPOPT_LINEAR_SOLVER=mumps`, `ma57`, or `dense` forces a solver; any
+other nonempty value, or a forced `ma57` that cannot load, is an error at the
+first Ipopt solve or `_core.linear_solver()` call, before that solve starts; a
+solve the free-amount Newton path finishes never reads the variable. Otherwise
+Ipopt's own HSL loader opens `EPCSAFT_HSL_LIBRARY` (unset or empty: `libhsl.so`
+on the runtime linker path), and the driver uses MA57 with AMD ordering
+(`ma57_pivot_order 2`) when that library provides it, and MUMPS otherwise. MA57
+runs with its own scaling (`ma57_automatic_scaling yes`, ICNTL(15)) because,
+unscaled, a trace moiety row reads as dependent; an options file can override
+it, while explicit `ma57_*` options on a non-MA57 backend are checked after
+Ipopt's `Initialize` reads the options file and rejected before optimization
+starts. Opt-in `dense` runs the native thread-safe LAPACK Bunch–Kaufman
+(`dsytrf`/`dsytrs`) symmetric dense solver (`DenseKktSolver`) with symmetric
+diagonal equilibration, exact-zero/non-finite 1×1 and 2×2 pivot-block
+singularity detection (plus a finite-solution guard returning
+`SYMSOLVER_SINGULAR` on overflow/NaN so Ipopt regularizes cleanly without
+rejecting valid barrier-scaled interior-point pivots), and requires
+`linear_system_scaling=none`. It shares MA57's non-HSL behavioral defaults and
+reacting source-recovery eligibility. HSL is user-supplied under its own
+licence and is never bundled; work whose results used MA57 acknowledges "HSL, a
+collection of Fortran codes for large-scale scientific computation. See
+https://www.hsl.rl.ac.uk/". An options file still overrides the configured
+choice (e.g., `linear_solver mumps` bypasses `dense` with zero dense
+factorizations). Each equilibrium and minimax result's `linear_solver` reads
+back the effective solver Ipopt ran (empty when the Newton path finished
+without Ipopt), and `_core.linear_solver()` records the configured policy that
+fits and predictions use.
 
 The caller supplies one dimensionless row tolerance per solve request; the
 named `EQUILIBRIUM_ROW_RESIDUAL` policy is its only default. That value alone

@@ -1,0 +1,59 @@
+schema_version = 2
+packet_id = "iapws-2009-ice-ih"
+packet_version = "1"
+title = "Ice Ih near normal melting"
+description = "Hexagonal ice dissolves as one H2O on the pure liquid water activity standard. The local fusion law uses constant molar enthalpy of fusion and constant ice molar volume."
+license_or_use_basis = "IAPWS permits republication with attribution to the International Association for the Properties of Water and Steam. Only the NIST-authored numerical fusion datum and NASA CEA water molar mass are reused from those sources."
+tolerance_rationale = "The tests check faithful evaluation of the local law and material balances. The validity interval limits the constant enthalpy approximation to about 1 K below normal melting. No physical accuracy tolerance is adopted for PC-SAFT freezing in brine."
+
+[[sources]]
+source_id = "iapws-r10-06-2009"
+citation = "International Association for the Properties of Water and Steam, Revised Release on the Equation of State 2006 for H2O Ice Ih, IAPWS R10-06(2009), Table 6."
+url = "https://iapws.org/public/documents/S1atB/Ice-Rev2009.pdf"
+retrieved_on = "2026-12-09"
+file_sha256 = "d1cc6886c423b257576fbd5ef546cae9896b62230915e17ff26fa059cfe4f127"
+use_basis = "Normal melting temperature 273.152519 K at 101325 Pa and specific volume 0.00109084388214 m³/kg at that point. Reproduction with attribution is permitted on the release cover."
+
+[[sources]]
+source_id = "harvey-2019"
+citation = "Harvey, A. H. Properties of Ice and Supercooled Water, CRC Handbook of Chemistry and Physics (2019), page 1."
+url = "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=926353"
+retrieved_on = "2026-12-09"
+file_sha256 = "38c21c7bcdf0b0345b4a5f5f7ad590d10d6c4e1fefafea7f86b66dcbd41ac1e3"
+use_basis = "Factual heat of fusion 333.4 J/g at 0 °C and 101.325 kPa in the NIST-authored table. Apply it at the IAPWS anchor within the datum's stated precision."
+
+[[sources]]
+source_id = "nasa-cea-thermo-inp"
+citation = "NASA CEA thermo.inp, commit 985fd33368b2334c4162a586c499e0ab41d12bd3, H2O(cr) at lines 12476–12480."
+url = "https://raw.githubusercontent.com/nasa/cea/985fd33368b2334c4162a586c499e0ab41d12bd3/data/thermo.inp"
+file_sha256 = "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"
+use_basis = "Molar mass 18.01528 g/mol from the Apache-2.0 distribution. The existing NASA CEA condensed thermochemistry packet retains the separate 200–273.15 K caloric interval."
+
+[[domains]]
+domain_id = "ice-ih-fusion-near-normal-pressure"
+kind = "source-interval"
+temperature_min = 272.15
+temperature_max = 273.16
+temperature_unit = "kelvin"
+pressure_min = 100000
+pressure_max = 101325
+pressure_unit = "pascal"
+description = "Adopted local interval near normal melting, including the metastable branch for testing signs across melting. Use ln K = ΔH_fus/R (1/T_m − 1/T) at 101325 Pa and the Engine's constant solid-volume pressure term. This approximation is limited to the declared interval around the IAPWS anchor."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "2615ef360597f5634666eca3b92e96c6d45a43973a4459131b7796c4bb7fecdf"
+source_refs = ["iapws-r10-06-2009", "harvey-2019", "nasa-cea-thermo-inp"]
+domain_refs = ["ice-ih-fusion-near-normal-pressure"]
+units_basis = "Dimensionless natural log K. Coefficients a = ΔH_fus/(R T_m) and b = −ΔH_fus/R in 1 and K. Convert enthalpy and specific volume with the molar mass. Temperature in K, pressure in Pa, volume in m³/mol of Ice Ih."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "cf3644b4a18877b6418210edffd804a199a6d2b3a3d916131798a4ac4457430d"
+source_refs = ["iapws-r10-06-2009", "harvey-2019", "nasa-cea-thermo-inp"]
+domain_refs = ["ice-ih-fusion-near-normal-pressure"]
+units_basis = "Source locators and hashes."
