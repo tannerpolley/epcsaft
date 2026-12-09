@@ -25,6 +25,7 @@ if sys.platform == "win32":
             _dll_directories.append(os.add_dll_directory(str(_directory)))
 
 from . import _core  # noqa: E402 -- Windows DLL directories must be registered before native imports.
+from . import association_schemes  # noqa: E402
 from .eos import (  # noqa: E402
     ActiveParameter,
     DensityActionDirection,
@@ -214,6 +215,7 @@ __all__ = (
     "ThermochemistryStatus",
     "ReactionThermochemistry",
     "reaction_thermochemistry_density",
+    "association_schemes",
     "find_packets",
     "installed_packet_root",
     "provenance",
