@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from epcsaft import Parameters, Pure, Superancillary, equilibrium
+from epcsaft import DomainWarning, Parameters, Pure, Superancillary, equilibrium
 from epcsaft._core import SuperancillaryQueryCause, SuperancillaryStop
 from tests.packets import parameters_json
 
@@ -61,3 +61,26 @@ def test_superancillary_unresolved_reference() -> None:
     assert result.stop == SuperancillaryStop.UnresolvedReference
     assert "reference uncertainty" in result.stop_reason
     assert result.P_sat(300.0) is None
+
+
+def test_superancillary_reports_packet_domain_violations() -> None:
+    model = Pure(Parameters.from_json(
+        parameters_json("mea-co2-h2o-nine-species-estimation", 5),
+        components=["monoethanolamine"],
+    ))
+    with pytest.warns(DomainWarning):
+        interpolate = model.build_superancillary(550.0, 575.0)
+    assert interpolate.stop == SuperancillaryStop.RequestedLimit
+    assert interpolate.domain is not None
+    assert (interpolate.domain.T_min, interpolate.domain.T_max) == (550.0, 575.0)
+    assert max(interpolate.observed_errors.combined) <= 1e-12
+    violations = interpolate.domain_violations
+    assert violations is not None and len(violations) > 0
+    variables = {item.variable for item in violations}
+    assert {"temperature", "pressure"} <= variables
+
+    in_domain = Pure(Parameters.from_json(
+        parameters_json("feos-gross-sadowski-2002", 1),
+        components=["water"],
+    )).build_superancillary(550.0, 575.0)
+    assert in_domain.domain_violations is None

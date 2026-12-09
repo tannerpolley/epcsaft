@@ -87,7 +87,7 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_RESULT(module, SuperancillaryStats, driver_solves, intervals, validation_points, minimum_precision_bits,
         maximum_precision_bits, build_seconds);
     EPCSAFT_RESULT(module, SuperancillaryDomain, T_min, T_max, P_min, P_max, T_critical, P_critical, rho_critical);
-    EPCSAFT_CLASS(module, Superancillary)
+    EPCSAFT_DOMAIN_CLASS(module, Superancillary)
         .def_prop_ro("domain", &Superancillary::domain)
         .def_prop_ro("observed_errors", &Superancillary::observed_errors, nb::rv_policy::reference_internal)
         .def_prop_ro("build_stats", &Superancillary::build_stats, nb::rv_policy::reference_internal)
@@ -108,8 +108,18 @@ void register_equilibrium(nb::module_& module) {
             return result.value ? std::optional(result.value->P_sat) : std::nullopt;
         }, "T"_a)
         .def("T_sat", [](const Superancillary& s, double p) { return s.temperature_at_pressure(p).value; }, "P"_a);
-    module.def("build_superancillary", &build_superancillary, "model"_a, "T_min"_a, "T_max"_a.none() = nb::none(),
-        "tolerance"_a.none() = nb::none());
+    module.def("build_superancillary", [](const HelmholtzModel& model, double t_min, std::optional<double> t_max,
+        std::optional<double> tolerance) {
+        return bindings::domain_result(build_superancillary(model, t_min, t_max, tolerance), &model,
+            [&](auto& rows, const Superancillary& result) {
+                if (const auto& d = result.domain()) {
+                    const std::vector<double> pure{1.0};
+                    outside_domains(rows, model.parameters(), model.domains.get(), pure, d->T_min, d->P_min, 0);
+                    if (d->T_max != d->T_min || d->P_max != d->P_min)
+                        outside_domains(rows, model.parameters(), model.domains.get(), pure, d->T_max, d->P_max, 1);
+                }
+            });
+    }, "model"_a, "T_min"_a, "T_max"_a.none() = nb::none(), "tolerance"_a.none() = nb::none());
 
     EPCSAFT_RESULT_AS(module, core::ConditioningObservation, "ConditioningObservation", operation, basis, norm, method, cause, point_kind, criterion,
             dimension, rank, precision_bits, attempt, stage, iteration, threshold, condition, matrix_norm, error,

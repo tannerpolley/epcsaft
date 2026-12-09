@@ -3239,6 +3239,7 @@ class SuperancillaryDomain:
 
 class Superancillary:
     """Immutable interpolant of pure saturation from the equilibrium driver."""
+    domain_violations: list[OutsideDomain] | None
     @property
     def domain(self) -> SuperancillaryDomain | None: ...
     @property
