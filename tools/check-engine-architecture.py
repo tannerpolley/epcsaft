@@ -243,7 +243,7 @@ CASE_TOKENS = re.compile(
     r"(?![A-Za-z0-9])", re.IGNORECASE)
 SOLVER_FILES = {
     "equilibrium/gibbs_minimizer.hpp", "equilibrium/gibbs_minimizer.cpp",
-    "equilibrium/phase_boundary.cpp", "equilibrium/continuation.cpp", "equilibrium/implicit_sensitivity.cpp",
+    "equilibrium/phase_boundary.cpp", "equilibrium/continuation.hpp", "equilibrium/continuation.cpp", "equilibrium/implicit_sensitivity.cpp",
     "equilibrium/request_compile.cpp", "equilibrium/row_evaluation.cpp", "equilibrium/reaction_activities.cpp",
     "equilibrium/phase_stability.cpp",
 }
