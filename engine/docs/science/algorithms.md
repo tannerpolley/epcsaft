@@ -1935,8 +1935,8 @@ record; the latter must be positive. The tangent includes the full direct,
 packing, association and source-reference parameter chain. A singular tangent
 stops this straight path; it establishes neither a turning point nor absence of
 an endpoint solution. Held-composition charts and arclength are outside this method.
-The controller snaps a straight-path step to the exact endpoint when accumulated
-floating-point rounding leaves `1 - q` within `64 * eps` of `1`. It predicts each step
+The controller snaps a straight-path step to the exact endpoint `1` when
+accumulated floating-point rounding leaves a remainder `1 - q <= 64 * eps`. It predicts each step
 from the implicit tangent (EqID: `implicit_sensitivity`: the first row
 coefficient along the lever at the fixed state, the directional series of
 ALG-ACTIONS, so source references carry their T/P chains), corrects with the same Ipopt driver seeded by the
