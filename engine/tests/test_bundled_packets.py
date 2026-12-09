@@ -51,16 +51,20 @@ def test_staged_inventory_rejects_bad_bytes(tmp_path: Path) -> None:
     assert other_version.returncode != 0 and "Unexpected staged packet inventory" in other_version.stderr
     shutil.rmtree(packet.with_name("2"))
     index_path = stage / "packet-index.json"
-    original_index = index_path.read_text(encoding="utf-8")
-    assert '"64-17-5"' in original_index
-    index_path.write_text(original_index.replace('"64-17-5"', '"123-45-6"', 1), encoding="utf-8")
+    original_index = index_path.read_bytes()
+    assert b'"64-17-5"' in original_index
+    index_path.write_bytes(original_index.replace(b'"64-17-5"', b'"123-45-6"', 1))
     tampered_index = subprocess.run(verify, capture_output=True, text=True)
     assert tampered_index.returncode != 0 and "differs from allowlist" in tampered_index.stderr
-    index_path.write_text(original_index, encoding="utf-8")
+    index_path.write_bytes(original_index)
     stray_dir = tmp_path / "tests" / "cases" / "stray"
     stray_dir.mkdir(parents=True)
-    (stray_dir / "packet.toml").write_text("packet_id = 'stray'\n", encoding="utf-8")
+    (stray_dir / "packet.toml").write_bytes(b"packet_id = 'stray'\n")
     stray_archive = subprocess.run([*verify, "--archive-root", str(tmp_path)], capture_output=True, text=True)
     assert stray_archive.returncode != 0 and "Archive packet manifests mismatch" in stray_archive.stderr
+    (stray_dir / "packet.toml").unlink()
+    (stray_dir / "packet.toml").symlink_to(manifest)
+    symlink_archive = subprocess.run([*verify, "--archive-root", str(tmp_path)], capture_output=True, text=True)
+    assert symlink_archive.returncode != 0 and "Symlinked packet manifests" in symlink_archive.stderr
     shutil.rmtree(tmp_path / "tests")
     subprocess.run([*verify, "--archive-root", str(tmp_path)], check=True)

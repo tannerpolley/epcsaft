@@ -144,13 +144,19 @@ def verify_staged(data, *, archive_root=None):
         if has_repo_data and read_json(path) != filtered(DATA, packets):
             raise ValueError(f"Staged metadata {path} differs from repository Data source")
     if archive_root is not None:
-        expected_manifests = {(root / ref / "packet.toml").resolve() for ref in packets}
-        found_manifests = {path.resolve() for path in archive_root.rglob("packet.toml")}
+        archive_base = archive_root.resolve()
+        data_rel = data.resolve().relative_to(archive_base)
+        expected_manifests = {(data_rel / "packets" / ref / "packet.toml").as_posix() for ref in packets}
+        found_paths = list(archive_base.rglob("packet.toml"))
+        symlink_manifests = sorted(
+            path.relative_to(archive_base).as_posix() for path in found_paths if path.is_symlink()
+        )
+        if symlink_manifests:
+            raise ValueError(f"Symlinked packet manifests under {archive_root}: {symlink_manifests}")
+        found_manifests = {path.relative_to(archive_base).as_posix() for path in found_paths}
         if found_manifests != expected_manifests:
-            stray = sorted(str(path.relative_to(archive_root.resolve())) for path in found_manifests - expected_manifests)
-            missing = sorted(
-                str(path.relative_to(archive_root.resolve())) for path in expected_manifests - found_manifests
-            )
+            stray = sorted(found_manifests - expected_manifests)
+            missing = sorted(expected_manifests - found_manifests)
             raise ValueError(
                 f"Archive packet manifests mismatch under {archive_root}: unexpected={stray}, missing={missing}"
             )
