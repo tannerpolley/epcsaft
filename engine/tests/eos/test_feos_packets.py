@@ -1,5 +1,4 @@
-"""#569: the four FeOs packets (feos-org/feos af84e3f9, data/tools/import_feos.py) against their sources and the
-Engine's association conventions. Input verification only; no physical-validation claim."""
+"""FeOs packet source, native admission and coexistence checks (#569, #474)."""
 import csv
 import importlib.util
 import json
@@ -11,9 +10,13 @@ from typing import Any
 import pytest
 
 from epcsaft import Mixture, Parameters
+from epcsaft import equilibrium as eq
+from epcsaft.eos import ActiveParameter, ParameterError, ParameterFamily
+from tests.equilibrium.test_neutral_coexistence import CROSS, fugacity_closure, package_rows, record_solved
 from tests.packets import PACKETS
 
 ROOT = PACKETS.parents[1]
+BINARY = "feos-gross-sadowski-2002-binary"
 SOURCE_RECORDS = {"feos-gross-sadowski-2001": 78, "feos-gross-sadowski-2002": 18, "feos-esper-2023": 1842, "feos-rehner-2023": 7848}
 
 
@@ -79,6 +82,75 @@ def test_gross_2002_equals_table_1_and_declares_its_rules() -> None:
     assert (len(rows), compared) == (18, 108)
     rules = [e for e in packet["topology"]["edges"] if e["source"]["kind"] == "combining-rule"]
     assert len(rules) == 18 * 17 and {e["source"]["rule_id"] for e in rules} == {"wolbach-sandler"}
+
+
+def test_gross_2002_binary_admits_every_source_pair_on_its_pure_basis() -> None:
+    pure = [document(f"feos-gross-sadowski-{year}") for year in (2001, 2002)]
+    by_cas = {c["identifier"]["cas"]: c for basis in pure for c in basis["components"]}
+    packet = document(BINARY)
+    source = json.loads((PACKETS / BINARY / "1/sources/gross2002_binary.json").read_text())
+    assert len(packet["pairs"]) == len(source) == 9
+    used: dict[str, dict[str, Any]] = {}
+    for row in source:
+        a, b = (by_cas[row[end]["cas"]] for end in ("id1", "id2"))
+        ids = (a["component_id"], b["component_id"])
+        used.update(zip(ids, (a, b), strict=True))
+        for order in (ids, ids[::-1]):
+            params = Parameters.from_packets(PACKETS, [(f"{BINARY}/1", order)])
+            assert params.component_ids == order
+            model = Mixture(params, active_parameters=[ActiveParameter(ParameterFamily.Kij, [1, 2])])
+            assert model.active_parameter_values == [row["k_ij"]], order
+    assert {c["component_id"]: c for c in packet["components"]} == used
+
+    pairs = {frozenset((p["component_id_a"], p["component_id_b"])) for p in packet["pairs"]}
+    topology = pure[1]["topology"]
+    assert packet["topology"]["sites"] == [s for s in topology["sites"] if s["component_id"] in used]
+    expected_edges = []
+    for edge in topology["edges"]:
+        ends = frozenset(edge[end]["component_id"] for end in ("endpoint_a", "endpoint_b"))
+        if (len(ends) == 1 and ends <= used.keys()) or ends in pairs:
+            expected_edges.append(edge)
+    assert packet["topology"]["edges"] == expected_edges
+    with pytest.raises(ParameterError, match=r"missing pair/cyclohexane/ethanol/k_ij"):
+        Parameters.from_packets(PACKETS, [(f"{BINARY}/1", ("ethanol", "cyclohexane"))])
+
+
+def test_gross_2002_binary_shifts_native_ethanol_butane_coexistence(evidence: Any) -> None:
+    ids = ("ethanol", "butane")
+    feed = eq.MoleFractions(dict.fromkeys(ids, 0.5))
+    branches = ("liquid", "vapor")
+    bubble = eq.bubble_point(T=373.15, liquid=eq.Phase("L", kind="liquid"), feed=feed)
+    bubble.P = eq.Free(1.4e6)
+    bubble.row_tolerance = 1e-12
+    flash = eq.Problem(T=373.15, P=1e6, feed=feed, row_tolerance=1e-12,
+                       phases=[eq.Phase("L", kind="liquid"), eq.Phase("V", kind="vapor")])
+    reference = [row for row in package_rows(CROSS / "results", "retained-coexistence")
+                 if row["id"] == "C2-0.5" and row["package"] == "Clapeyron"]
+    pressures, vapor_fractions = [], []
+    for k_ij in (None, {ids: 0.0}):
+        model = Mixture(Parameters.from_packets(PACKETS, [(f"{BINARY}/1", ids)], k_ij=k_ij))
+        for mode, problem in (("bubble", bubble), ("flash", flash)):
+            result = eq.solve_equilibrium(model, problem)
+            label = f"feos-gross2002-ethanol-butane/{mode}/{'packet' if k_ij is None else 'zero'}"
+            evidence.observe(label, pressure_Pa=result.pressure, compositions=result.mole_fractions,
+                             densities=result.molar_densities, phase_fractions=result.phase_fractions,
+                             residuals=result.residuals, classified_residuals=result.classified_residuals)
+            assert result.success and result.requested_tolerance_met, result.message
+            assert max(map(abs, result.residuals)) <= 1e-10
+            assert max(map(abs, result.classified_residuals)) <= 1e-10
+            assert result.molar_densities[0] > result.molar_densities[1]
+            fugacity_closure(evidence, label, model, result, branches, 1e-10)
+            if mode == "bubble":
+                assert result.pressure is not None and result.phase_fractions == [1.0, 0.0]
+                if k_ij is None:
+                    record_solved(evidence, label, result, branches, reference)
+                pressures.append(result.pressure)
+            else:
+                assert 0.0 < result.phase_fractions[1] < 1.0
+                vapor_fractions.append(result.phase_fractions[1])
+    # Resolve a percent-scale response, well above the phase-point comparison tolerance.
+    assert pressures[0] > 1.01 * pressures[1]
+    assert vapor_fractions[0] - vapor_fractions[1] > 0.01
 
 
 def test_esper_maps_nonpolar_dipolar_self_and_acceptor_only_records() -> None:

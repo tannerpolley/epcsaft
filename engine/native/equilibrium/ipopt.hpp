@@ -13,6 +13,7 @@
 #include "core/numerical_policy.hpp"
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -67,9 +68,15 @@ inline std::string application_return_name(Ipopt::ApplicationReturnStatus code) 
     }
 }
 
-// The one linear-solver rule, decided once per loaded library: EPCSAFT_IPOPT_LINEAR_SOLVER forces mumps or
-// ma57; otherwise MA57 when linked or loadable from EPCSAFT_HSL_LIBRARY (default libhsl.so), else MUMPS.
-EPC_API const std::string& linear_solver();
+// Configured backend, before any attempt-local diagnostic options.
+EPC_API std::string linear_solver();
+bool linked_ma57();
+inline bool uses_scaled_pivoting(std::string_view backend) {
+    return backend == "ma57" || backend == "dense";
+}
+
+Ipopt::ApplicationReturnStatus optimize_dense_kkt(Ipopt::IpoptApplication& app,
+    const Ipopt::SmartPtr<Ipopt::TNLP>& nlp, core::Scope& scope);
 
 inline void observe_ipopt(IpoptDiagnostics& d, core::Scope* scope, const IpoptIteration& iteration) {
     ++d.callbacks;
@@ -127,11 +134,13 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     const auto admit = [](bool ok, const char* name) {
         if (!ok) throw std::invalid_argument(std::string("Ipopt option rejected: ") + name);
     };
-    const auto set = [&](const char* name, auto value) {
+    const auto set = [&](const char* name, auto value, bool preserve_file_value = false) {
         using Value = decltype(value);
-        if constexpr (std::is_integral_v<Value>) admit(options->SetIntegerValue(name, value), name);
-        else if constexpr (std::is_floating_point_v<Value>) admit(options->SetNumericValue(name, value), name);
-        else admit(options->SetStringValue(name, value), name);
+        if constexpr (std::is_integral_v<Value>)
+            admit(preserve_file_value ? options->SetIntegerValueIfUnset(name, value) : options->SetIntegerValue(name, value), name);
+        else if constexpr (std::is_floating_point_v<Value>)
+            admit(preserve_file_value ? options->SetNumericValueIfUnset(name, value) : options->SetNumericValue(name, value), name);
+        else admit(preserve_file_value ? options->SetStringValueIfUnset(name, value) : options->SetStringValue(name, value), name);
     };
     set("print_level", 0);
     set("sb", "yes");  // no banner on stdout
@@ -145,42 +154,68 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     set("acceptable_iter", 0);
     set("max_iter", iterations);
     if (seconds > 0.0) set("max_cpu_time", seconds);
-    // ALG-EQUILIBRIUM: unrelaxed variable bounds; a relaxed zero amount lets a vanished phase lower the objective.
-    const auto& linear = linear_solver();
-    const bool hsl = linear == "ma57";
-    const bool relax = amount_limited && (feasibility ? !(free_pressure && hsl) : !nonreacting_multiphase);
-    set("bound_relax_factor", relax ? (feasibility ? 1e-8 : 1e-12) : 0.0);
     if (!exact) {
         set("limited_memory_update_type", "bfgs");
         set("compl_inf_tol", tolerance);
-    }
-    set("linear_solver", linear);
-    if (hsl) {
-        if (const char* path = std::getenv("EPCSAFT_HSL_LIBRARY"); path && *path)
-            set("hsllib", path);
-        set("ma57_pivot_order", 2);          // AMD, as measured in #509
-        set("ma57_automatic_scaling", "yes"); // unscaled, a trace moiety row reads as dependent
     }
     if (options_file && *options_file) {
         std::error_code error;
         if (!std::filesystem::is_regular_file(options_file, error) || !std::ifstream(options_file).good())
             throw IpoptOptionsFileError(std::string("EPCSAFT_IPOPT_OPTIONS_FILE must name a readable regular file: ") + options_file);
     }
-    if (feasibility && !hsl) set("recalc_y", "yes");
-    if (positive_liquid_restart || (feasibility && hsl))
-        set("mu_strategy", positive_liquid_restart || free_pressure ? "adaptive" : "monotone");
     // Lock both triggers before Initialize reads a diagnostic file: rollback invalidates the saved amount base.
     if (amount_limited) for (const auto* name : {"watchdog_shortened_iter_trigger", "resto.watchdog_shortened_iter_trigger"})
         admit(options->SetIntegerValue(name, 0, false), name);
     const auto initialized = app->Initialize(options_file ? options_file : "");
-    if (solver) options->GetStringValue("linear_solver", *solver, "");  // after any options-file override
+    if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
+    std::string backend;
+    if (!options->GetStringValue("linear_solver", backend, "")) backend = linear_solver();
+    const bool dense = backend == "dense";
+    const bool from_file = options_file && *options_file;
+    if (from_file && backend != "ma57") {
+        for (const auto& [name, setting] : app->RegOptions()->RegisteredOptionsList()) {
+            if (name.compare(0, 5, "ma57_") != 0) continue;
+            Ipopt::Index integer;
+            Ipopt::Number number;
+            std::string value;
+            for (const std::string& prefix : {std::string{}, std::string{"resto."}}) {
+                const bool specified = setting->Type() == Ipopt::OT_Integer ? options->GetIntegerValue(name, integer, prefix)
+                    : setting->Type() == Ipopt::OT_Number ? options->GetNumericValue(name, number, prefix)
+                    : options->GetStringValue(name, value, prefix);
+                if (specified) throw IpoptOptionsFileError("Ipopt option " + prefix + name + " requires MA57");
+            }
+        }
+    }
+    if (dense) {
+        std::string scaling;
+        for (const auto* prefix : {"", "resto."})
+            if (options->GetStringValue("linear_system_scaling", scaling, prefix) && scaling != "none")
+                throw IpoptOptionsFileError("dense KKT solver requires linear_system_scaling=none");
+        // A registered sparse dispatch value keeps Ipopt's standard augmented-system builder.
+        set("linear_solver", "mumps");
+    } else {
+        set("linear_solver", backend, from_file);
+    }
+    if (backend == "ma57") {
+        if (const char* path = std::getenv("EPCSAFT_HSL_LIBRARY"); path && *path && !linked_ma57())
+            set("hsllib", path, from_file);
+        set("ma57_pivot_order", 2, from_file);          // AMD, as measured in #509
+        set("ma57_automatic_scaling", "yes", from_file); // unscaled, a trace moiety row reads as dependent
+    }
+    const bool scaled_pivoting = uses_scaled_pivoting(backend);
+    // ALG-EQUILIBRIUM: a relaxed zero amount lets a vanished phase lower the objective.
+    const bool relax = amount_limited && (feasibility ? !(free_pressure && scaled_pivoting) : !nonreacting_multiphase);
+    set("bound_relax_factor", relax ? (feasibility ? 1e-8 : 1e-12) : 0.0, from_file);
+    if (feasibility && !scaled_pivoting) set("recalc_y", "yes", from_file);
+    if (positive_liquid_restart || (feasibility && scaled_pivoting))
+        set("mu_strategy", positive_liquid_restart || free_pressure ? "adaptive" : "monotone", from_file);
     if (consumed) for (const auto* name : {"tol", "acceptable_tol", "constr_viol_tol", "dual_inf_tol"}) {
         admit(options->GetNumericValue(name, (*consumed)[name], ""), name);
     }
     Ipopt::Index cap = iterations;
     if (consumed && options->GetIntegerValue("max_iter", cap, "")) (*consumed)["max_iter"] = cap;
     if (consumed) options->GetNumericValue("bound_push", (*consumed)["bound_push"], "");  // populated when unset; false then
-    if (initialized == Ipopt::Solve_Succeeded && warm) {
+    if (warm) {
         double cap = 0.0;
         if (!options_file || !*options_file) options->GetNumericValue("warm_start_mult_init_max", cap, "");
         if (warm(cap)) {
@@ -192,8 +227,17 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
             set("mu_init", policy::EQUILIBRIUM_WARM_MU.value);
         }
     }
-    if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
+    if (lifecycle.diagnostics_on()) {
+        double bound_relaxation;
+        bool recalc_y;
+        std::string strategy;
+        options->GetNumericValue("bound_relax_factor", bound_relaxation, "");
+        options->GetBoolValue("recalc_y", recalc_y, "");
+        options->GetStringValue("mu_strategy", strategy, "");
+        lifecycle.probe("ipopt_backend_options", {bound_relaxation, double(recalc_y), double(strategy == "adaptive")}, 0, backend.c_str());
+    }
     core::Scope optimize("ipopt_optimize");
-    return {initialized, app->OptimizeTNLP(nlp)};
+    if (solver) *solver = backend;
+    return {initialized, dense ? optimize_dense_kkt(*app, nlp, optimize) : app->OptimizeTNLP(nlp)};
 }
 }  // namespace epcsaft::equilibrium
