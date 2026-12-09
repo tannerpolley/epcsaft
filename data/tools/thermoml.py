@@ -102,7 +102,7 @@ class ObservationRow:
                 parameters, component=names[0], T=self.temperature.si_value,
                 observed=self.pressure.si_value, form="log_ratio",
             ),)
-        if self.pressure is not None and self.pressure.role == "constraint":
+        if self.pressure is not None and self.pressure.role != "property":
             raise _fixed_pressure_error(self.pressure)
         x: dict[str, float] = {}
         for quantity in self.liquid:
@@ -289,7 +289,7 @@ def _read_point(doi: str, series: str, ordinal: int, point: ET.Element,
     if len(ids) == 1:
         if not pressure or pressure[0].label != "Vapor or sublimation pressure, kPa" or pressure[0].role != "property" or x or y:
             raise ValueError("expected one measured pure liquid–vapor pressure")
-    elif pressure and pressure[0].role == "constraint":
+    elif pressure and pressure[0].role != "property":
         raise _fixed_pressure_error(pressure[0])
     elif (not x or (not y and not pressure)
           or any(item.role != "property" for item in y)):

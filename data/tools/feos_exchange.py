@@ -18,12 +18,25 @@ from .parameter_exchange import (
 )
 
 
+class _DuplicateObject(dict[str, object]):
+    pass
+
+
+def _has_duplicate_member(value: object) -> bool:
+    if isinstance(value, _DuplicateObject):
+        return True
+    if isinstance(value, dict):
+        return any(_has_duplicate_member(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_duplicate_member(item) for item in value)
+    return False
+
+
 def _records(payload: str) -> list[object]:
     def object_pairs(items: list[tuple[str, object]]) -> Record:
-        result = dict(items)
-        if len(result) != len(items):
-            raise ValueError("duplicate FeOs JSON member")
-        return result
+        if len({key for key, _ in items}) != len(items):
+            return _DuplicateObject(items)
+        return dict(items)
 
     data = json.loads(payload, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=object_pairs)
     if not isinstance(data, list):
@@ -34,6 +47,8 @@ def _records(payload: str) -> list[object]:
 def _row(value: object) -> Record:
     if not isinstance(value, dict):
         raise ValueError("expected a FeOs record object")
+    if _has_duplicate_member(value):
+        raise ValueError("duplicate FeOs JSON member")
     return value
 
 
@@ -101,7 +116,7 @@ def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs 
     self_edges: set[str] = set()
     sizes: dict[str, float] = {}
     identifiers: dict[str, Record] = {}
-    identities: dict[tuple[str, str], str] = {}
+    identities: dict[tuple[str, str], set[str]] = {}
     for locator, field, component, component_sites, own, size in admitted:
         cid = component["component_id"]
         if field is not None and polar is None:
@@ -118,26 +133,30 @@ def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs 
         identifiers[cid] = component["identifier"]
         for key, label in identifiers[cid].items():
             if label:
-                # Only a consistently identifying key may resolve a binary endpoint.
-                identity = (key, label)
-                identities[identity] = cid if identity not in identities else ""
+                identities.setdefault((key, label), set()).add(cid)
 
-    def matches(identifier: Record) -> set[str]:
-        return {cid for key, label in identifier.items()
-                if isinstance(label, str) and (cid := identities.get((key, label)))}
+    def candidate_sets(identifier: Record) -> list[set[str]]:
+        return [identities[(key, label)] for key, label in identifier.items()
+                if isinstance(label, str) and label and (key, label) in identities]
 
     def resolve(identifier: Record) -> str:
-        found = matches(identifier)
-        if len(found) != 1:
+        sets = candidate_sets(identifier)
+        common = set.intersection(*sets) if sets else set()
+        if len(common) != 1:
             raise ValueError(f"unknown or ambiguous FeOs binary endpoint {identifier!r}")
-        cid, = found
+        cid, = common
         retained = identifiers[cid]
         if any(key in retained and retained[key] != label for key, label in identifier.items() if label):
             raise ValueError(f"conflicting FeOs binary endpoint {identifier!r}")
         return cid
 
     def endpoints(identifier: object) -> tuple[str, ...]:
-        return tuple(dict.fromkeys((*_names(identifier), *sorted(matches(identifier))))) if isinstance(identifier, dict) else ()
+        if not isinstance(identifier, dict):
+            return ()
+        sets = candidate_sets(identifier)
+        common = set.intersection(*sets) if sets else set()
+        found = common if len(common) == 1 else set().union(*sets)
+        return tuple(dict.fromkeys((*_names(identifier), *sorted(found))))
 
     binaries: dict[frozenset[str], tuple[float, list[Record] | None, Record]] = {}
     site_labels = {(site["component_id"], site["site_id"]) for site in sites}

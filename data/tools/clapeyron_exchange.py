@@ -202,6 +202,7 @@ def import_clapeyron(single_csv: str, pair_csv: str | None = None, assoc_csv: st
             packing = model._model.packing_fraction_coefficient(t, [1.0])
             diameters[cid] = cbrt(packing / (6.02214076e23 * pi / 6 * segments[cid])) * 1e10
 
+    pair_refusals = [row for row in rejected if row.locator.startswith("pair:")]
     site_order = {(site["component_id"], site["site_id"]): i for i, site in enumerate(sites)}
     taken: set[frozenset[tuple[str, str]]] = set()
     for line, row in raw_edges:
@@ -214,8 +215,13 @@ def import_clapeyron(single_csv: str, pair_csv: str | None = None, assoc_csv: st
             key_ends = frozenset(ends)
             if key_ends in taken:
                 raise ValueError("duplicate association edge")
+            pair_key = frozenset((a, b))
+            if a != b and pair_key not in chem_pairs:
+                pair_names = {a, b, *identifiers[a].get("aliases", ()), *identifiers[b].get("aliases", ())}
+                if any(refusal.applies_to(pair_names) for refusal in pair_refusals):
+                    raise ValueError(f"unresolved binary pair {a}/{b} for association conversion")
             sa, sb = sizes[a], sizes[b]
-            size_correction = chem_pairs.get(frozenset((a, b)), (0.0, 0.0, {}))[1]
+            size_correction = chem_pairs.get(pair_key, (0.0, 0.0, {}))[1]
             sigma = 0.5 * (sa + sb) * (1 - size_correction)
             if min(sa, sb, sigma) <= 0:
                 raise ValueError("nonpositive segment size")
@@ -241,7 +247,6 @@ def import_clapeyron(single_csv: str, pair_csv: str | None = None, assoc_csv: st
             taken.add(key_ends)
             for cid, smiles in updates.items():
                 identifiers[cid]["smiles"] = smiles
-    pair_refusals = [row for row in rejected if row.locator.startswith("pair:")]
     assoc_refusals = [row for row in rejected if row.locator.startswith("assoc:")]
     unresolved: set[frozenset[str]] = set()
     for a, b in combinations(sizes, 2):

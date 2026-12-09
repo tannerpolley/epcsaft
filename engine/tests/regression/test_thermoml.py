@@ -165,6 +165,54 @@ def test_thermoml_accounts_for_fixed_pressure_binary_vle(
     ]
 
 
+def test_thermoml_rejects_variable_pressure_binary_vle_at_both_boundaries(
+    thermoml: Any, tmp_path: Path,
+) -> None:
+    ns = {"": thermoml.NAMESPACE}
+    root = ET.parse(BINARY).getroot()
+    series = root.findall("PureOrMixtureData", ns)[-1]
+    var_def = ET.fromstring(f"""
+        <Variable xmlns="{thermoml.NAMESPACE}">
+          <nVarNumber>2</nVarNumber>
+          <VariableID><VariableType><ePressure>Pressure, kPa</ePressure></VariableType></VariableID>
+        </Variable>
+    """)
+    series.insert(list(series).index(series.findall("Variable", ns)[-1]) + 1, var_def)
+    for point in series.findall("NumValues", ns):
+        var_val = ET.fromstring(f"""
+            <VariableValue xmlns="{thermoml.NAMESPACE}">
+              <nVarNumber>2</nVarNumber>
+              <nVarValue>1100</nVarValue>
+            </VariableValue>
+        """)
+        point.insert(list(point).index(point.findall("VariableValue", ns)[-1]) + 1, var_val)
+    path = tmp_path / "variable-pressure.xml"
+    ET.ElementTree(root).write(path, encoding="utf-8")
+    report = thermoml.read_thermoml(path, expected_sha256=sha256(path.read_bytes()).hexdigest())
+    assert not any(row.series == "5" for row in report.observations)
+    assert [(row.point, row.rejection) for row in report.ledger if row.series == "5"] == [
+        (point, "fixed-pressure binary VLE at 1100 kPa with specified liquid composition is unsupported "
+                "by the native bubble-point observation")
+        for point in range(1, 8)
+    ]
+    base_report = thermoml.read_thermoml(BINARY, expected_sha256=BINARY_SHA)
+    base_row = next(row for row in base_report.observations if row.series == "5")
+    pressure_var = thermoml.Quantity(
+        "variable", "2", "Pressure, kPa", "1100", "kPa", 1.1e6, "Pa", (), None, None, None, (),
+    )
+    injected = thermoml.ObservationRow(
+        base_row.doi, base_row.series, base_row.point, base_row.components,
+        (*base_row.quantities, pressure_var), base_row.temperature, pressure_var,
+        base_row.liquid, base_row.vapor,
+    )
+    params = Parameters.from_packets(
+        ROOT / "data/packets", [("feos-gross-sadowski-2001/1", ["methane", "pentane"])],
+        k_ij={("methane", "pentane"): 0.0},
+    )
+    with pytest.raises(ValueError, match="fixed-pressure binary VLE at 1100 kPa"):
+        injected.native_observations(params, {"1": "methane", "2": "pentane"})
+
+
 def test_thermoml_joins_reversed_property_values_by_index(thermoml: Any, tmp_path: Path) -> None:
     ns = {"": thermoml.NAMESPACE}
     root = ET.parse(BINARY).getroot()

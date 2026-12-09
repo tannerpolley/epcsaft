@@ -210,6 +210,52 @@ def test_clapeyron_accounts_for_rejected_pair_and_association_rows(formats: tupl
     assert result.select(("donor",)).component_ids == ("donor",)
 
 
+def test_feos_ambiguous_cas_refusal_blocks_both_candidate_selections(formats: tuple[Any, Any]) -> None:
+    feos, _ = formats
+    ethanol_b = FEOS[0] | {"identifier": {"name": "ethanol-alt", "cas": "64-17-5"}}
+    result = feos.import_feos(json.dumps([FEOS[0], ethanol_b, FEOS[1]]), json.dumps([BINARY]))
+    refusal, = result.rejected
+    assert refusal.locator == "binary[0]"
+    assert ("ethanol", "ethanol-alt") in refusal.endpoints
+    assert result.parameters is not None
+    assert [(p["component_id_a"], p["component_id_b"]) for p in result.parameters["pairs"]] == [
+        ("ethanol", "ethanol-alt"),
+    ]
+    for candidate in ("ethanol", "ethanol-alt"):
+        with pytest.raises(ValueError, match="ambiguous FeOs binary endpoint"):
+            result.select((candidate, "second"))
+    assert result.select(("ethanol",)).component_ids == ("ethanol",)
+
+
+def test_feos_duplicate_json_member_rejects_row_and_keeps_neighbors(formats: tuple[Any, Any]) -> None:
+    feos, _ = formats
+    duplicate_row = json.dumps(FEOS[0]).replace('"m": 2.3827', '"m": 2.3827, "m": 2.5')
+    payload = f"[{duplicate_row}, {json.dumps(FEOS[1])}]"
+    result = feos.import_feos(payload)
+    refusal, = result.rejected
+    assert (refusal.locator, refusal.reason) == ("pure[0]", "duplicate FeOs JSON member")
+    assert result.select(("second",)).component_ids == ("second",)
+    with pytest.raises(ValueError, match="duplicate FeOs JSON member"):
+        result.select(("ethanol",))
+
+
+def test_clapeyron_rejects_dependent_association_when_pair_is_rejected(formats: tuple[Any, Any]) -> None:
+    _, clapeyron = formats
+    result = clapeyron.import_clapeyron(
+        SINGLE,
+        PAIR.replace("-0.03", "not-a-number"),
+        ASSOC.replace("0.04", "3.0e-30"),
+        volume_basis="m3",
+    )
+    assert [row.locator for row in result.rejected] == ["pair:4", "assoc:4"]
+    assert "unresolved binary pair" in result.rejected[1].reason
+    assert result.parameters is not None
+    assert result.parameters["pairs"] == []
+    assert result.parameters["topology"]["edges"] == []
+    with pytest.raises(ValueError, match="pair:4"):
+        result.select(("donor", "acceptor"))
+
+
 def test_clapeyron_default_preserves_no_cross_association(formats: tuple[Any, Any]) -> None:
     _, clapeyron = formats
     # Vanilla PCSAFT_like and PCSAFT_assoc at the design's pinned Clapeyron revision.
