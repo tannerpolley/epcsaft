@@ -22,8 +22,10 @@ instructions. Keep a record only while it supports a scientific result,
 derivation, accepted decision or diagnosis. Update current scientific owners in
 place and remove duplicate progress summaries; Git preserves edit history.
 
-[Code budgets](code-budgets.md) define how runtime lines are counted and how
-each ceiling is raised or lowered; their single numeric owner is `ARCHITECTURE.yaml`.
+[Code-budget enforcement](code-budgets.md) is paused. The reference retains
+the counting rules and `ARCHITECTURE.yaml` owns the ceilings.
+Follow the [coding standards](../../CODING_STANDARDS.md#budgets) by preferring
+clean in-place rewrites and consolidation and avoiding layered band-aid fixes.
 
 [ADR 0011](decisions/0011-optional-dipole-dipole-term.md) owns the optional
 Gross–Vrabec dipole–dipole term, and

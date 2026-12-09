@@ -1,10 +1,10 @@
 # Coding standards
 
 Reviewers apply these judgement calls to every change, and builders meet them
-before asking for review. Mechanical rules are owned by their checks:
-`tools/check-engine-architecture.py` (layers, trace payloads, policy entries),
-`python3 tools/diffstat.py --budgets` (code budgets). The [native calculation rule](AGENTS.md#native-calculation-rule) is
-owned by `AGENTS.md`.
+before asking for review. `tools/check-engine-architecture.py` owns mechanical
+checks for layers, trace payloads and policy entries. Runtime line-ceiling
+enforcement is paused (see [code budgets](docs/scientific/code-budgets.md)).
+`AGENTS.md` owns the [native calculation rule](AGENTS.md#native-calculation-rule).
 
 ## Numerical verification
 
@@ -93,9 +93,10 @@ Use Numerical Verification-Driven Development:
 
 ## Budgets
 
-A change stays within its issue's line allowance. `ARCHITECTURE.yaml:code_budgets`
-owns the numbers and [code budgets](docs/scientific/code-budgets.md) the counting,
-the band and when a ceiling is raised or lowered.
+Builders should rewrite and consolidate code cleanly in place and avoid
+layering band-aid fixes over broken or awkward code. Reviewers apply the same
+standard. The [paused code-budget policy](docs/scientific/code-budgets.md) retains
+the counting rules, and `ARCHITECTURE.yaml:code_budgets` retains the ceilings.
 
 ## Documentation
 

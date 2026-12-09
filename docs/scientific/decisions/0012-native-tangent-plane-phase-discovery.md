@@ -27,8 +27,10 @@ Only explicit searches own a native work capture. Its recorded calls supply
 cost diagnostics; they never determine a thermodynamic or solver decision.
 
 - **D1/D2:** one issue, neutral qualification followed by ionic/reacting
-  qualification; measured physical-line counts must fit the current owner
-  budgets. Numeric ceilings remain in `ARCHITECTURE.yaml:code_budgets`.
+  qualification. The line-count requirement against
+  `ARCHITECTURE.yaml:code_budgets` is paused by owner decision
+  ([code budgets](../code-budgets.md), #464); prefer clean in-place rewrites
+  and consolidation over layered patches.
 - **D3/D4:** run all enumerated distinct trials. Default supports are union
   Liquid and neutral-only Liquid/Vapor; caller support/label entries replace
   defaults. Charge-neutral reconstruction admits ionic Liquid and the explicit
