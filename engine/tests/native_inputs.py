@@ -373,11 +373,16 @@ HALITE_V_SOLID = _HALITE["molar_volume_m3_per_mol"]
 
 
 def halite_solid() -> Solid:
-    packet = json.loads(parameters_json("nist-janaf-1998-halite", 2).read_text())
+    return solid_from_packet("nist-janaf-1998-halite", 2, "halite")
+
+
+def solid_from_packet(packet_id: str, version: int, solid_id: str) -> Solid:
+    packet = json.loads(parameters_json(packet_id, version).read_text())
     assert (packet["schema"], packet["schema_version"]) == ("pure-solid-caloric-records", 2)
-    solid = packet["solids"][0]
+    solid, = (record for record in packet["solids"] if record["solid_id"] == solid_id)
     dissolution = solid["dissolution"]
     assert dissolution["form"] == "reaction_constant_ln_polynomial"
+    assert dissolution["source_basis"] == "molality-infinite-dilution"
     lower, upper = dissolution["valid_K"]
     law = ReactionLogPolynomial(**dissolution["coefficients"], reference_temperature=dissolution["T_ref_K"],
                                 temperature_min=lower, temperature_max=upper,
