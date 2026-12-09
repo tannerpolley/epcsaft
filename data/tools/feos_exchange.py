@@ -13,11 +13,12 @@ import json
 from .association_volume import geometric_to_arithmetic_volume
 from .import_feos import Refused, edge, pure, rule
 from .parameter_exchange import (
-    Record, coefficient, document, exchange_parameters, number, pair, pair_values, provenance, require_keys, scalar,
+    ExchangeResult, Record, RejectedRow, account, coefficient, document, exchange_parameters, number, pair,
+    pair_values, positive_association, provenance, require_keys, scalar,
 )
 
 
-def _records(payload: str) -> list[Record]:
+def _records(payload: str) -> list[object]:
     def object_pairs(items: list[tuple[str, object]]) -> Record:
         result = dict(items)
         if len(result) != len(items):
@@ -25,101 +26,167 @@ def _records(payload: str) -> list[Record]:
         return result
 
     data = json.loads(payload, parse_float=Decimal, parse_int=Decimal, object_pairs_hook=object_pairs)
-    if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+    if not isinstance(data, list):
         raise ValueError("expected a FeOs JSON record array")
     return data
 
 
-def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs PC-SAFT") -> Record:
+def _row(value: object) -> Record:
+    if not isinstance(value, dict):
+        raise ValueError("expected a FeOs record object")
+    return value
+
+
+def _names(identifier: object) -> tuple[str, ...]:
+    if not isinstance(identifier, dict):
+        return ()
+    name = identifier.get("name")
+    return (name,) if isinstance(name, str) and name else ()
+
+
+def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs PC-SAFT") -> ExchangeResult:
+    """Return admitted records and refusals using zero k_ij for undeclared pairs."""
     records = _records(pure_json)
     if not records:
         raise ValueError("empty FeOs pure record array")
-    polar = {field for field in ("mu", "q") if any(field in record for record in records)}
-    if len(polar) > 1:
-        raise ValueError("combined dipole/quadrupole FeOs law is unsupported")
+    rejected: list[RejectedRow] = []
+    choice = {"mu": ("dipole-dipole", "dipole", "debye"),
+              "q": ("quadrupole-quadrupole", "quadrupole", "debye * angstrom")}
+    admitted: list[tuple[str, str | None, Record, list[Record], list[Record], float]] = []
+    names: set[str] = set()
+
+    def add_moment(component: Record, field: str, moment: float, locator: str) -> None:
+        _, stem, unit = choice[field]
+        for family, value, units in ((f"{stem}_moment", moment, unit),
+                                     (f"{stem}_count", float(moment > 0), "dimensionless")):
+            component["coefficients"].append(coefficient(f"component/{component['component_id']}", family,
+                                                         value, units, provenance(source, f"{locator}.{field}")))
+
+    for index, raw in enumerate(records):
+        locator = f"pure[{index}]"
+        labels = _names(raw.get("identifier")) if isinstance(raw, dict) else ()
+        with account(rejected, locator, (labels,)):
+            record = _row(raw)
+            if not labels or labels[0] in names:
+                raise ValueError("invalid or duplicate component name")
+            identifier = record["identifier"]
+            for key, label in identifier.items():
+                if label is not None and not isinstance(label, str):
+                    raise ValueError(f"invalid identifier {key}")
+            if "mu" in record and "q" in record:
+                raise ValueError("combined dipole/quadrupole FeOs law is unsupported")
+            if not isinstance(record.get("association_sites", []), list):
+                raise ValueError("expected a FeOs association_sites array")
+            field = next((field for field in choice if field in record), None)
+            moment = number(record[field], field) if field is not None else 0.0
+            if field is not None and moment < 0:
+                raise ValueError(f"negative {choice[field][1]} moment")
+            try:
+                component, component_sites, own, size = pure(
+                    {k: v for k, v in record.items() if k not in choice}, locator, source, False,
+                )
+            except (Refused, KeyError, TypeError, ArithmeticError, AttributeError) as error:
+                raise ValueError(str(error)) from error
+            if field is not None:
+                add_moment(component, field, moment, locator)
+            document(source, [component], [], component_sites, own, polar=choice[field][0] if field else "none")
+            names.add(labels[0])
+            admitted.append((locator, field, component, component_sites, own, size))
+
+    polar_fields = {field for _, field, *_ in admitted if field is not None}
+    polar = next(iter(polar_fields)) if len(polar_fields) == 1 else None
     components: list[Record] = []
     sites: list[Record] = []
     edges: list[Record] = []
     self_edges: set[str] = set()
     sizes: dict[str, float] = {}
+    identifiers: dict[str, Record] = {}
     identities: dict[tuple[str, str], str] = {}
-    for index, record in enumerate(records):
-        locator = f"pure[{index}]"
-        try:
-            identifier = record["identifier"]
-            cid = identifier["name"]
-            if not isinstance(cid, str) or not cid or cid in sizes:
-                raise ValueError("invalid or duplicate component name")
-            if "mu" in record and number(record["mu"], "mu") < 0:
-                raise ValueError("negative dipole moment")
-            component, component_sites, own, sizes[cid] = pure(
-                {k: v for k, v in record.items() if k != "q"}, locator, source, "mu" in polar
-            )
-            if "q" in polar:
-                q = number(record.get("q", 0), "q")
-                if q < 0:
-                    raise ValueError("negative quadrupole moment")
-                for family, value, unit in (
-                    ("quadrupole_moment", q, "debye * angstrom"), ("quadrupole_count", float(q > 0), "dimensionless")
-                ):
-                    component["coefficients"].append(coefficient(f"component/{cid}", family, value, unit,
-                                                                 provenance(source, f"{locator}.q")))
-            for key, label in identifier.items():
-                if label and not isinstance(label, str):
-                    raise ValueError(f"invalid identifier {key}")
-                if label:
-                    identity = (key, label)
-                    # Only a consistently identifying key may resolve a binary endpoint.
-                    identities[identity] = cid if identity not in identities else ""
-        except (Refused, KeyError, TypeError, ArithmeticError, ValueError) as error:
-            raise ValueError(f"{locator}: {error}") from error
+    for locator, field, component, component_sites, own, size in admitted:
+        cid = component["component_id"]
+        if field is not None and polar is None:
+            rejected.append(RejectedRow(locator, ((cid,),), "combined dipole/quadrupole FeOs law is unsupported"))
+            continue
+        if field is None and polar is not None:
+            add_moment(component, polar, 0.0, locator)
         components.append(component)
         sites.extend(component_sites)
         edges.extend(own)
         if own:
             self_edges.add(cid)
+        sizes[cid] = size
+        identifiers[cid] = component["identifier"]
+        for key, label in identifiers[cid].items():
+            if label:
+                # Only a consistently identifying key may resolve a binary endpoint.
+                identity = (key, label)
+                identities[identity] = cid if identity not in identities else ""
+
+    def matches(identifier: Record) -> set[str]:
+        return {cid for key, label in identifier.items()
+                if isinstance(label, str) and (cid := identities.get((key, label)))}
 
     def resolve(identifier: Record) -> str:
-        matches = {identities[key, label] for key, label in identifier.items() if (key, label) in identities}
-        matches.discard("")
-        if len(matches) != 1:
+        found = matches(identifier)
+        if len(found) != 1:
             raise ValueError(f"unknown or ambiguous FeOs binary endpoint {identifier!r}")
-        cid, = matches
-        retained = next(item["identifier"] for item in components if item["component_id"] == cid)
+        cid, = found
+        retained = identifiers[cid]
         if any(key in retained and retained[key] != label for key, label in identifier.items() if label):
             raise ValueError(f"conflicting FeOs binary endpoint {identifier!r}")
         return cid
 
-    binaries: dict[frozenset[str], tuple[Record, Record]] = {}
-    for index, row in enumerate(_records(binary_json)):
-        locator = f"binary[{index}]"
-        require_keys(row, "id1 id2 k_ij association_sites", locator)
-        a, b = (resolve(row[key]) for key in ("id1", "id2"))
-        key = frozenset((a, b))
-        if a == b or key in binaries:
-            raise ValueError(f"{locator}: duplicate or self binary pair")
-        binaries[key] = row, provenance(source, locator)
+    def endpoints(identifier: object) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*_names(identifier), *sorted(matches(identifier))))) if isinstance(identifier, dict) else ()
 
+    binaries: dict[frozenset[str], tuple[float, list[Record] | None, Record]] = {}
+    site_labels = {(site["component_id"], site["site_id"]) for site in sites}
+    for index, raw in enumerate(_records(binary_json)):
+        locator = f"binary[{index}]"
+        ends = tuple(endpoints(raw.get(key)) for key in ("id1", "id2")) if isinstance(raw, dict) else ()
+        with account(rejected, locator, ends):
+            row = _row(raw)
+            require_keys(row, "id1 id2 k_ij association_sites", "FeOs binary record")
+            a, b = (resolve(_row(row.get(key))) for key in ("id1", "id2"))
+            key = frozenset((a, b))
+            if a == b or key in binaries:
+                raise ValueError("duplicate or self binary pair")
+            k = number(row.get("k_ij", 0), "k_ij")
+            prov = provenance(source, locator)
+            explicit: list[Record] | None = None
+            if "association_sites" in row:
+                cross = row["association_sites"]
+                donors = [(i, j) for i, j in ((a, b), (b, a))
+                          if (i, "a") in site_labels and (j, "b") in site_labels]
+                if not isinstance(cross, list) or len(cross) != 1 or not donors:
+                    raise ValueError("unsupported cross-association site record")
+                record = _row(cross[0])
+                if set(record) != {"kappa_ab", "epsilon_k_ab"}:
+                    raise ValueError("unsupported cross-association site record")
+                energy = number(record["epsilon_k_ab"], "epsilon_k_ab")
+                volume = number(record["kappa_ab"], "kappa_ab")
+                converted = geometric_to_arithmetic_volume(volume, sizes[a], sizes[b])
+                positive_association(energy, converted)
+                explicit = [edge(i, j, energy, converted, prov) for i, j in donors]
+            binaries[key] = k, explicit, prov
+
+    refusals = [row for row in rejected if len(row.endpoints) == 2]
+    unresolved: set[frozenset[str]] = set()
     pairs: list[Record] = []
-    labels = {(site["component_id"], site["site_id"]) for site in sites}
     for a, b in combinations(sizes, 2):
-        row, prov = binaries.get(frozenset((a, b)), ({}, provenance(source, "FeOs default k_ij=0")))
-        pairs.append(pair(a, b, number(row.get("k_ij", 0), "k_ij"), 0.0, prov))
-        donors = [(i, j) for i, j in ((a, b), (b, a)) if (i, "a") in labels and (j, "b") in labels]
-        if "association_sites" in row:
-            cross = row["association_sites"]
-            if (len(cross) != 1 or not donors or
-                    set(cross[0]) != {"kappa_ab", "epsilon_k_ab"}):
-                raise ValueError(f"{prov['locator']}: unsupported cross-association site record")
-            energy = number(cross[0]["epsilon_k_ab"], "epsilon_k_ab")
-            volume = number(cross[0]["kappa_ab"], "kappa_ab")
-            if min(energy, volume) <= 0:
-                raise ValueError(f"{prov['locator']}: nonpositive cross-association parameter")
-            edges.extend(edge(i, j, energy, geometric_to_arithmetic_volume(volume, sizes[i], sizes[j]), prov) for i, j in donors)
+        key = frozenset((a, b))
+        if key not in binaries and any(row.applies_to({a, b}) for row in refusals):
+            unresolved.add(key)
+            continue
+        k, explicit, prov = binaries.get(key, (0.0, None, provenance(source, "FeOs default k_ij=0")))
+        pairs.append(pair(a, b, k, 0.0, prov))
+        if explicit is not None:
+            edges.extend(sorted(explicit, key=lambda item: item["endpoint_a"]["component_id"] != a))
         elif {a, b} <= self_edges:
-            edges.extend(rule(i, j, prov) for i, j in donors)
-    choice = {"mu": "dipole-dipole", "q": "quadrupole-quadrupole"}
-    return document(source, components, pairs, sites, edges, polar=choice[next(iter(polar))] if polar else "none")
+            edges.extend(rule(i, j, prov) for i, j in ((a, b), (b, a)))
+    params = (document(source, components, pairs, sites, edges, polar=choice[polar][0] if polar else "none",
+                       unresolved=unresolved) if components else None)
+    return ExchangeResult(params, tuple(rejected))
 
 
 def export_feos(params: Record) -> tuple[str, str]:
@@ -165,7 +232,10 @@ def export_feos(params: Record) -> tuple[str, str]:
         key = (a["component_id"], b["component_id"])
         kind = item["source"]["kind"]
         if kind == "explicit":
-            active[key] = scalar(item["energy_over_k"], "kelvin"), scalar(item["volume"], "dimensionless")
+            energy = scalar(item["energy_over_k"], "kelvin")
+            volume = scalar(item["volume"], "dimensionless")
+            positive_association(energy, volume)
+            active[key] = energy, volume
         elif (kind == "combining-rule" and key[0] != key[1] and "volume_correction" not in item and
               item["source"]["rule_id"] == "wolbach-sandler" and
               item["source"]["inputs"] == rule(*key, {})["source"]["inputs"]):

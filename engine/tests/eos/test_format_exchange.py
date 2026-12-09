@@ -47,6 +47,12 @@ def formats(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
     return import_module("data.tools.feos_exchange"), import_module("data.tools.clapeyron_exchange")
 
 
+def _admitted(result: Any) -> dict[str, Any]:
+    assert result.rejected == ()
+    assert isinstance(result.parameters, dict)
+    return result.parameters
+
+
 def _native_signature(mapping: dict[str, Any]) -> tuple[Any, ...]:
     parameters = Parameters.from_mapping(mapping)
     components = [(c["identifier"], c["fixed"]["molar_mass"]["value"]["unit"],
@@ -64,8 +70,8 @@ def _native_signature(mapping: dict[str, Any]) -> tuple[Any, ...]:
 def test_feos_exchange_preserves_order_units_and_topology(formats: tuple[Any, Any], explicit: bool) -> None:
     feos, _ = formats
     binary = BINARY if explicit else {k: v for k, v in BINARY.items() if k != "association_sites"}
-    original = feos.import_feos(json.dumps(FEOS), json.dumps([binary]))
-    replay = feos.import_feos(*feos.export_feos(original))
+    original = _admitted(feos.import_feos(json.dumps(FEOS), json.dumps([binary])))
+    replay = _admitted(feos.import_feos(*feos.export_feos(original)))
     assert _native_signature(original) == _native_signature(replay)
     assert _native_signature(original)[0:2] == (("ethanol", "second"), (
         ("ethanol", "a"), ("ethanol", "b"), ("second", "a"), ("second", "b"),
@@ -82,8 +88,11 @@ def test_feos_exchange_preserves_order_units_and_topology(formats: tuple[Any, An
             )
     if explicit:
         assert edges[2]["volume"]["value"]["magnitude"] == pytest.approx(0.03667248986030364, rel=1e-12)
+    rejected = feos.import_feos(json.dumps(FEOS), json.dumps([binary | {"l_ij": 0.02}]))
+    assert rejected.rejected[0].reason == "FeOs binary record: unsupported fields l_ij"
+    assert rejected.parameters["pairs"] == []
     with pytest.raises(ValueError, match="l_ij"):
-        feos.import_feos(json.dumps(FEOS), json.dumps([binary | {"l_ij": 0.02}]))
+        rejected.select(("ethanol", "second"))
 
 
 @pytest.mark.parametrize(("field", "family", "unit"), [
@@ -91,19 +100,21 @@ def test_feos_exchange_preserves_order_units_and_topology(formats: tuple[Any, An
 ])
 def test_feos_polar_units(formats: tuple[Any, Any], field: str, family: str, unit: str) -> None:
     feos, _ = formats
-    native = feos.import_feos(json.dumps([FEOS[0] | {field: 1.52}]))
-    replay = feos.import_feos(*feos.export_feos(native))
+    native = _admitted(feos.import_feos(json.dumps([FEOS[0] | {field: 1.52}])))
+    replay = _admitted(feos.import_feos(*feos.export_feos(native)))
     assert (family, unit, 1.52) in _native_signature(native)[2][0][-1]
     assert _native_signature(native) == _native_signature(replay)
+    rejected = feos.import_feos(json.dumps([FEOS[0] | {"mu": 1.52, "q": 1.52}]))
+    assert rejected.parameters is None
     with pytest.raises(ValueError, match="combined dipole/quadrupole"):
-        feos.import_feos(json.dumps([FEOS[0] | {"mu": 1.52, "q": 1.52}]))
+        rejected.select(("ethanol",))
 
 
 def test_clapeyron_csv_types_and_round_trip(formats: tuple[Any, Any]) -> None:
     _, clapeyron = formats
-    original = clapeyron.import_clapeyron(SINGLE, PAIR, ASSOC)
+    original = _admitted(clapeyron.import_clapeyron(SINGLE, PAIR, ASSOC))
     exported = clapeyron.export_clapeyron(original)
-    replay = clapeyron.import_clapeyron(*exported)
+    replay = _admitted(clapeyron.import_clapeyron(*exported))
     assert _native_signature(original) == _native_signature(replay)
     ids, sites, components, pairs, topology = _native_signature(original)
     assert ids == ("donor", "acceptor")
@@ -128,6 +139,77 @@ def test_clapeyron_csv_types_and_round_trip(formats: tuple[Any, Any]) -> None:
         clapeyron.import_clapeyron(SINGLE, ASSOC, PAIR)
 
 
+def test_clapeyron_refuses_spcsaft_declaration(formats: tuple[Any, Any]) -> None:
+    _, clapeyron = formats
+    with pytest.raises(ValueError, match="unsupported Clapeyron model declaration 'sPCSAFT'"):
+        clapeyron.import_clapeyron(SINGLE.replace("PCSAFT", "sPCSAFT"), PAIR, ASSOC)
+    with pytest.raises(ValueError, match="unsupported Clapeyron model declaration 'sPCSAFT'"):
+        clapeyron.import_clapeyron(SINGLE, PAIR, ASSOC.replace("PCSAFT", "sPCSAFT"))
+
+
+def test_clapeyron_resolves_pair_and_association_alias_lists(formats: tuple[Any, Any]) -> None:
+    _, clapeyron = formats
+    params = _admitted(clapeyron.import_clapeyron(
+        SINGLE, PAIR.replace("B,A,", "acceptor~|~B,A~|~donor,"),
+        ASSOC.replace("A,H,B,e2,", "donor~|~A~|~new-name,H,B~|~acceptor,e2,"),
+    ))
+    assert params["pairs"][0]["coefficients"][0]["value"]["magnitude"] == -0.03
+    edge, = params["topology"]["edges"]
+    assert edge["endpoint_a"] == {"component_id": "donor", "site_id": "H"}
+    assert edge["endpoint_b"] == {"component_id": "acceptor", "site_id": "e2"}
+
+
+@pytest.mark.parametrize("case", ["FeOs self", "FeOs cross", "Clapeyron cross"])
+def test_export_refuses_zero_volume_association(formats: tuple[Any, Any], case: str) -> None:
+    feos, clapeyron = formats
+    if case == "Clapeyron cross":
+        params = _admitted(clapeyron.import_clapeyron(SINGLE, PAIR, ASSOC))
+        export = clapeyron.export_clapeyron
+    else:
+        params = _admitted(feos.import_feos(json.dumps(FEOS), json.dumps([BINARY])))
+        export = feos.export_feos
+    for edge in params["topology"]["edges"]:
+        is_self = edge["endpoint_a"]["component_id"] == edge["endpoint_b"]["component_id"]
+        if is_self == (case == "FeOs self"):
+            edge["volume"]["value"]["magnitude"] = 0.0
+    assert Parameters.from_mapping(params).site_ids
+    with pytest.raises(ValueError, match="explicit association energy and volume must be positive"):
+        export(params)
+
+
+@pytest.mark.parametrize("foreign", ["feos", "clapeyron"])
+def test_catalog_accounts_for_rejected_rows_and_retains_valid_neighbors(formats: tuple[Any, Any], foreign: str) -> None:
+    feos, clapeyron = formats
+    if foreign == "feos":
+        result = feos.import_feos(json.dumps([
+            FEOS[0], FEOS[0] | {"identifier": {"name": "refused"}, "unsupported": 1}, FEOS[1],
+        ]))
+        selected = ("ethanol", "second")
+        expected = ("pure[1]", "unconsumed field unsupported")
+    else:
+        singles = SINGLE.replace("acceptor~|~B,", "refused,20,1,3,150,1,0,-1,0\nacceptor~|~B,")
+        result = clapeyron.import_clapeyron(singles, PAIR, ASSOC)
+        selected = ("donor", "acceptor")
+        expected = ("like:5", "invalid n_e1")
+    refusal, = result.rejected
+    assert (refusal.locator, refusal.reason) == expected
+    assert result.select(selected).component_ids == selected
+    with pytest.raises(ValueError, match=expected[1]):
+        result.select(("refused",))
+
+
+def test_clapeyron_accounts_for_rejected_pair_and_association_rows(formats: tuple[Any, Any]) -> None:
+    _, clapeyron = formats
+    result = clapeyron.import_clapeyron(SINGLE, PAIR.replace("0.08", "1.08"), ASSOC.replace(",e2,", ",missing,"))
+    assert [(row.locator, row.reason) for row in result.rejected] == [
+        ("pair:4", "l: size correction must be less than 1"),
+        ("assoc:4", "unknown association site"),
+    ]
+    assert result.parameters["pairs"] == []
+    assert result.parameters["topology"]["no_cross_association"] == []
+    assert result.select(("donor",)).component_ids == ("donor",)
+
+
 def test_clapeyron_default_preserves_no_cross_association(formats: tuple[Any, Any]) -> None:
     _, clapeyron = formats
     # Vanilla PCSAFT_like and PCSAFT_assoc at the design's pinned Clapeyron revision.
@@ -143,8 +225,8 @@ species1,site1,species2,site2,epsilon_assoc,bondvol
 methanol,H,methanol,e,2899.5,0.035176
 ethanol,H,ethanol,e,2653.4,0.032384
 """
-    params = clapeyron.import_clapeyron(like, assoc_csv=assoc)
-    replay = clapeyron.import_clapeyron(*clapeyron.export_clapeyron(params))
+    params = _admitted(clapeyron.import_clapeyron(like, assoc_csv=assoc))
+    replay = _admitted(clapeyron.import_clapeyron(*clapeyron.export_clapeyron(params)))
     assert _native_signature(params) == _native_signature(replay)
     absent, = replay["topology"]["no_cross_association"]
     assert (absent["component_id_a"], absent["component_id_b"]) == ("methanol", "ethanol")
@@ -161,10 +243,10 @@ def test_dimensional_association_prefactor_and_native_fractions(
     _, clapeyron = formats
     # Reference prefactors in Å³ computed from (0.92 * (d_A + d_B) / 2)^3 * 0.04.
     # Use native state calculations with that dimensionful input and the same sigma^3 kernel.
-    original = clapeyron.import_clapeyron(SINGLE, PAIR, ASSOC, volume_basis="d(T)", at_temperature=temperature)
-    direct = clapeyron.import_clapeyron(
+    original = _admitted(clapeyron.import_clapeyron(SINGLE, PAIR, ASSOC, volume_basis="d(T)", at_temperature=temperature))
+    direct = _admitted(clapeyron.import_clapeyron(
         SINGLE, PAIR, ASSOC.replace("0.04", str(prefactor * 1e-30)), volume_basis="m3",
-    )
+    ))
     mapped = original["topology"]["edges"][0]["volume"]["value"]["magnitude"]
     assert mapped == pytest.approx(volume, rel=1e-14)
     assert mapped * 4.14 ** 3 == pytest.approx(prefactor, rel=1e-14)
@@ -172,7 +254,7 @@ def test_dimensional_association_prefactor_and_native_fractions(
         clapeyron.export_clapeyron(original)
     with pytest.raises(ValueError, match="temperature-limited.*#467"):
         clapeyron.export_clapeyron(original, at_temperature=temperature + 1)
-    replay = clapeyron.import_clapeyron(*clapeyron.export_clapeyron(original, at_temperature=temperature))
+    replay = _admitted(clapeyron.import_clapeyron(*clapeyron.export_clapeyron(original, at_temperature=temperature)))
     assert replay["domains"][0]["temperature_min"] == replay["domains"][0]["temperature_max"] == temperature
     wrong = deepcopy(original)
     wrong["topology"]["edges"][0]["volume"]["value"]["magnitude"] = 0.04 * (volume / 0.04) ** (1 / 3)
@@ -199,12 +281,12 @@ def test_native_helmholtz_against_pinned_foreign_cases(
     with (RETAINED / f"{foreign}-neutral-fixed-rows.csv").open(encoding="utf-8", newline="") as stream:
         reference = next(row for row in csv.DictReader(stream) if row["id"] == case and row["quantity"] == "ar")
     if foreign == "feos":
-        params = feos.import_feos(json.dumps(FEOS[:1]))
+        params = _admitted(feos.import_feos(json.dumps(FEOS[:1])))
     else:
-        params = clapeyron.import_clapeyron(
+        params = _admitted(clapeyron.import_clapeyron(
             "Clapeyron Database File\nPCSAFT Like Parameters\n"
             "species,Mw,segment,sigma,epsilon\npropane,44.096,2.002,3.6184,208.11\n"
-        )
+        ))
     state = Pure(Parameters.from_mapping(params)).state(float(reference["temperature_K"]),
                                                         rho=float(reference["density_mol_m3"]))
     assert state.residual_helmholtz == pytest.approx(float(reference["value"]), rel=1e-9)

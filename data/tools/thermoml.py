@@ -57,6 +57,13 @@ class Uncertainty:
     coverage_factor: str | None
 
 
+def _fixed_pressure_error(pressure: Quantity) -> ValueError:
+    return ValueError(
+        f"fixed-pressure binary VLE at {pressure.original_value} {pressure.original_unit} "
+        "with specified liquid composition is unsupported by the native bubble-point observation"
+    )
+
+
 @dataclass(frozen=True)
 class Component:
     compound_id: str
@@ -95,6 +102,8 @@ class ObservationRow:
                 parameters, component=names[0], T=self.temperature.si_value,
                 observed=self.pressure.si_value, form="log_ratio",
             ),)
+        if self.pressure is not None and self.pressure.role == "constraint":
+            raise _fixed_pressure_error(self.pressure)
         x: dict[str, float] = {}
         for quantity in self.liquid:
             assert quantity.compound_id is not None
@@ -107,7 +116,7 @@ class ObservationRow:
                           feed=Amounts(x), phases=[Phase("L", kind="liquid"),
                                                    Phase("V", kind="vapor", amount=Pinned(0.0))])
         items = []
-        if self.pressure is not None and self.pressure.role != "constraint":
+        if self.pressure is not None:
             items.append(regression.observation(parameters, "pressure", problem, observed=self.pressure.si_value,
                                                 form="log_ratio"))
         for quantity in self.vapor:
@@ -280,7 +289,9 @@ def _read_point(doi: str, series: str, ordinal: int, point: ET.Element,
     if len(ids) == 1:
         if not pressure or pressure[0].label != "Vapor or sublimation pressure, kPa" or pressure[0].role != "property" or x or y:
             raise ValueError("expected one measured pure liquid–vapor pressure")
-    elif (not x or (not y and (not pressure or pressure[0].role == "constraint"))
+    elif pressure and pressure[0].role == "constraint":
+        raise _fixed_pressure_error(pressure[0])
+    elif (not x or (not y and not pressure)
           or any(item.role != "property" for item in y)):
         raise ValueError("binary VLE requires liquid composition and observed pressure or vapor composition")
     return ObservationRow(doi, series, ordinal, tuple(components), tuple(quantities), temperature[0],

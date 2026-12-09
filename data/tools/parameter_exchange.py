@@ -1,5 +1,8 @@
 """Shared schema-1 record construction and loss checks for PC-SAFT exchange."""
 
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from itertools import combinations
 from math import isfinite
 from typing import Any
@@ -7,6 +10,47 @@ from typing import Any
 from epcsaft import Parameters
 
 Record = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class RejectedRow:
+    locator: str
+    endpoints: tuple[tuple[str, ...], ...]
+    reason: str
+
+    def applies_to(self, selected: set[str]) -> bool:
+        return bool(self.endpoints) and all(selected.intersection(names) for names in self.endpoints)
+
+
+@dataclass(frozen=True)
+class ExchangeResult:
+    """Source records and refusals. Use select to admit a model from a partial import."""
+
+    parameters: Record | None
+    rejected: tuple[RejectedRow, ...]
+
+    def select(self, components: Sequence[str]) -> Parameters:
+        """Admit a named selection only if no rejected row applies to it."""
+        selected = set(components)
+        if self.parameters is not None:
+            for component in self.parameters["components"]:
+                if component["component_id"] in components:
+                    selected.update(component["identifier"].get("aliases", ()))
+        for row in self.rejected:
+            if row.applies_to(selected):
+                raise ValueError(f"{row.locator}: {row.reason}")
+        if self.parameters is None:
+            raise ValueError("no admitted parameter records")
+        return Parameters.from_mapping(self.parameters, components=components)
+
+
+@contextmanager
+def account(rejected: list[RejectedRow], locator: str,
+            endpoints: tuple[tuple[str, ...], ...]) -> Iterator[None]:
+    try:
+        yield
+    except (ValueError, ArithmeticError) as error:
+        rejected.append(RejectedRow(locator, endpoints, str(error)))
 
 
 def require_keys(record: Record, allowed: str, location: str) -> None:
@@ -28,7 +72,7 @@ def number(value: object, field: str) -> float:
 
 def document(source: str, components: list[Record], pairs: list[Record],
              sites: list[Record], edges: list[Record], *, polar: str = "none",
-             at_temperature: float | None = None) -> Record:
+             at_temperature: float | None = None, unresolved: set[frozenset[str]] | None = None) -> Record:
     connected = {
         frozenset((edge["endpoint_a"]["component_id"], edge["endpoint_b"]["component_id"]))
         for edge in edges
@@ -57,11 +101,12 @@ def document(source: str, components: list[Record], pairs: list[Record],
                 {"component_id_a": a, "component_id_b": b,
                  "provenance": provenance(source, "source association policy has no edge between this pair")}
                 for a, b in combinations(site_components, 2)
-                if frozenset((a, b)) not in connected
+                if frozenset((a, b)) not in connected and frozenset((a, b)) not in (unresolved or ())
             ],
         },
     }
-    Parameters.from_mapping(result)
+    if not unresolved:
+        Parameters.from_mapping(result)
     return result
 
 
@@ -93,6 +138,11 @@ def scalar(record: Record, unit: str) -> float:
     if value["unit"] != unit:
         raise ValueError(f"unsupported export unit {value['unit']!r}, expected {unit!r}")
     return number(value["magnitude"], "magnitude")
+
+
+def positive_association(energy: float, volume: float) -> None:
+    if not (isfinite(energy) and isfinite(volume) and min(energy, volume) > 0):
+        raise ValueError("explicit association energy and volume must be positive")
 
 
 def exchange_parameters(params: Record, *, polar: set[str]) -> None:

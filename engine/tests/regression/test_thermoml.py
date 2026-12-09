@@ -137,3 +137,54 @@ def test_thermoml_rejection_ledger(thermoml: Any, tmp_path: Path, mutation: str,
     assert rejected[0].point == (8 if mutation == "duplicate" else 1)
     assert "PropertyValue" in rejected[0].source_values_xml
     assert rejected[0].point not in {row.point for row in report.observations if row.series == "5"}
+
+
+@pytest.mark.parametrize("pressure_kpa", ["1100", "3500"])
+def test_thermoml_accounts_for_fixed_pressure_binary_vle(
+    thermoml: Any, tmp_path: Path, pressure_kpa: str,
+) -> None:
+    ns = {"": thermoml.NAMESPACE}
+    root = ET.parse(BINARY).getroot()
+    series = root.findall("PureOrMixtureData", ns)[-1]
+    constraint = ET.fromstring(f"""
+        <Constraint xmlns="{thermoml.NAMESPACE}">
+          <nConstraintNumber>2</nConstraintNumber>
+          <ConstraintID><ConstraintType><ePressure>Pressure, kPa</ePressure></ConstraintType></ConstraintID>
+          <nConstraintValue>{pressure_kpa}</nConstraintValue>
+        </Constraint>
+    """)
+    series.insert(list(series).index(series.findall("Constraint", ns)[0]) + 1, constraint)
+    path = tmp_path / "fixed-pressure.xml"
+    ET.ElementTree(root).write(path, encoding="utf-8")
+    report = thermoml.read_thermoml(path, expected_sha256=sha256(path.read_bytes()).hexdigest())
+    assert not any(row.series == "5" for row in report.observations)
+    assert [(row.point, row.rejection) for row in report.ledger if row.series == "5"] == [
+        (point, f"fixed-pressure binary VLE at {pressure_kpa} kPa with specified liquid composition is unsupported "
+                "by the native bubble-point observation")
+        for point in range(1, 8)
+    ]
+
+
+def test_thermoml_joins_reversed_property_values_by_index(thermoml: Any, tmp_path: Path) -> None:
+    ns = {"": thermoml.NAMESPACE}
+    root = ET.parse(BINARY).getroot()
+    pressure_series, vapor_series = root.findall("PureOrMixtureData", ns)[-2:]
+    vapor_definition = vapor_series.findall("Property", ns)[0]
+    pressure_definition = pressure_series.findall("Property", ns)[0]
+    pressure_definition.findall("nPropNumber", ns)[0].text = "2"
+    vapor_series.insert(list(vapor_series).index(vapor_definition) + 1, pressure_definition)
+    point, *remaining = vapor_series.findall("NumValues", ns)
+    for extra in remaining:
+        vapor_series.remove(extra)
+    pressure_value = pressure_series.findall("NumValues/PropertyValue", ns)[0]
+    pressure_value.findall("nPropNumber", ns)[0].text = "2"
+    vapor_value = point.findall("PropertyValue", ns)[0]
+    point.insert(list(point).index(vapor_value), pressure_value)
+    root.remove(pressure_series)
+    path = tmp_path / "reversed-properties.xml"
+    ET.ElementTree(root).write(path, encoding="utf-8")
+    report = thermoml.read_thermoml(path, expected_sha256=sha256(path.read_bytes()).hexdigest())
+    row, = [row for row in report.observations if row.series == "5"]
+    assert (row.pressure.index, row.pressure.si_value, row.pressure.si_unit) == ("2", 1.1e6, "Pa")
+    vapor, = row.vapor
+    assert (vapor.index, vapor.si_value, vapor.phase, vapor.compound_id) == ("1", 0.823, ("Gas",), "1")
