@@ -44,6 +44,11 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `nasrifar-2010-mdea` | 1 | 1 | Nasrifar and Tafazzol 2010 molecular PC-SAFT: MDEA 3B and water 2B with neutral gases; no reactive or electrolyte calculation. |
 | `nist-janaf-1998-halite` | 2 | 1, 2 | Crystalline halite calorics at 1 bar, Clarke–Glew dissolution properties and the PHREEQC molar volume for NaCl precipitation energy balances. |
 | `pahlavanzadeh-2013-mdea` | 1 | 1 | Pahlavanzadeh 2013 raw molecular MDEA/water association alternatives; Engine sigma-cubed differs from printed d-cubed; Figure 4 k_ij=0; no ideal chemistry. |
+| `phreeqc-bischofite` | 1 | 1 | Bischofite MgCl₂·6H₂O dissolution on the common molality standard, with six solvent waters; pair with separately selected liquid parameters. |
+| `phreeqc-calcite` | 1 | 1 | Calcite CaCO₃ dissolution on the common molality standard using the pinned PHREEQC polynomial; carbonate speciation and liquid parameters are separate. |
+| `phreeqc-calcium-sulfates` | 1 | 1 | Anhydrite CaSO₄ and gypsum CaSO₄·2H₂O dissolution on the common molality standard, with solvent-water activity for gypsum. |
+| `phreeqc-sodium-sulfates` | 1 | 1 | Mirabilite Na₂SO₄·10H₂O and thenardite Na₂SO₄ dissolution on the common molality standard, with solvent-water activity for mirabilite. |
+| `phreeqc-sylvite` | 1 | 1 | Sylvite KCl dissolution on the common molality standard; pair with separately selected liquid parameters for single-salt or halite/sylvite SLE. |
 | `robinson-covington-1968-kcl-cacl2-observations` | 1 | 1 | Robinson and Covington 1968 Table 1 KCl-CaCl2 isopiestic observations; starred measurements and pure-salt endpoints retained. |
 | `saad-padova-marcus-1980-nacl-kcl-cacl2-observations` | 1 | 1 | Observations, not parameters: isopiestic NaCl-KCl-CaCl2 osmotic coefficients at 298.15 K (Saad, Padova and Marcus 1980). |
 | `schick-2023-co2-thf` | 1 | 1 | Schick 2023 dry CO2-THF binary: published pure records and k_ij for full binary VLE replay of Table S10 (no water, salts or reactions). |

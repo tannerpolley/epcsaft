@@ -1,0 +1,49 @@
+schema_version = 2
+packet_id = "phreeqc-bischofite"
+packet_version = "1"
+title = "Bischofite dissolution"
+description = "Bischofite MgCl₂·6H₂O dissolution on the common molality standard, with six solvent waters; pair with separately selected liquid parameters."
+license_or_use_basis = "Selected factual values from the USGS PHREEQC Version 3 public-domain release, with source revision and original citation retained."
+tolerance_rationale = "The pinned phase rows supply no coefficient uncertainties. Verification against PHREEQC and its analytical expression uses floating-point roundoff. No experimental acceptance tolerance is implied."
+
+[[sources]]
+source_id = "phreeqc-pitzer"
+citation = "USGS PHREEQC Version 3, database/pitzer.dat, PHASES."
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat"
+retrieved_on = "2026-12-09"
+file_sha256 = "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba"
+use_basis = "USGS PHREEQC Version 3 public-domain release (https://www.usgs.gov/software/phreeqc-version-3). Selected factual dissolution coefficients and molar volumes with original attribution."
+
+[[sources]]
+source_id = "appelo-2015"
+citation = "Appelo, C. A. J. (2015), Applied Geochemistry 55, 62–71, doi:10.1016/j.apgeochem.2014.11.007, Table 2 and supporting appendix."
+url = "https://www.hydrochemistry.eu/pub/pitzer_db/read_me.pdf"
+retrieved_on = "2026-12-09"
+file_sha256 = "996634e755dea0f6f939820e9f21d3338dc5847cc714b9d7449fe1a0185cf795"
+use_basis = "Citation for the analytical convention and comparison windows. No article or appendix content redistributed."
+
+[[domains]]
+domain_id = "bischofite-dissolution"
+kind = "source-interval"
+temperature_min = 273.15
+temperature_max = 373.15
+temperature_unit = "kelvin"
+description = "Appelo Appendix A3 compares MgCl₂ hydrates over 0–200 °C. The packet uses the 0–100 °C subset. This interval applies to the analytical dissolution expression at 101325 Pa. Crystal stability and aqueous-model applicability require separate evidence."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "6ad8c642e7f3727e8418c12a2ce58772f9d144f51b589fcd2042d56fc8a0549a"
+source_refs = ["phreeqc-pitzer", "appelo-2015"]
+domain_refs = ["bischofite-dissolution"]
+units_basis = "Formula-unit stoichiometry in source product order. Natural-log K on the common infinite-dilution molality basis (1 mol/kg water), hydrate water relative to pure liquid water, temperature in K, reference pressure in Pa, and pure-solid volume in m³/mol of formula units."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "a03b1789bf74fb330d956439e15380b18e683883c4898b1e58aad57c35114ec8"
+source_refs = ["phreeqc-pitzer", "appelo-2015"]
+domain_refs = ["bischofite-dissolution"]
+units_basis = "PHREEQC reaction products in source order, base-10 temperature coefficients for T in kelvin, and source molar volume in cm³/mol."

@@ -1,0 +1,47 @@
+{
+  "phreeqc-pitzer": {
+    "url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat",
+    "revision": "5c2475cadd37ec1e1b7124a86bc33366597b9b6e",
+    "sha256": "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba",
+    "retrieved_on": "2026-12-09",
+    "section": "PHASES",
+    "phase_reference": "pitzer.dat reference 3, Appelo (2015).",
+    "activity_basis": "Unit activity for the pure solid, ions on the infinite-dilution molality scale (standard molality 1 mol/kg water), and solvent water relative to pure liquid water at the same temperature and pressure.",
+    "reference_pressure_Pa": 101325.0,
+    "source_expression": "log10(K) = A1 + A2*T + A3/T + A4*log10(T) + A5/T^2 + A6*T^2 with numerical T in kelvin. Omitted trailing coefficients are zero. The analytical expression takes precedence over log_k and delta_h.",
+    "coefficient_mapping": "At T_ref = 298.15 K, (a, b, c, d, e, f) = (ln(10)*A1 + A4*ln(T_ref/1 K), ln(10)*A3, A4, ln(10)*A2, ln(10)*A5, ln(10)*A6).",
+    "volume_mapping": "Multiply PHREEQC Vm in cm³/mol by 1e-6 to obtain m³/mol of solid formula units.",
+    "phases": {
+      "sylvite": {
+        "phase_name": "Sylvite",
+        "phase_line": 431,
+        "reaction_line": 432,
+        "formula_unit": "KCl",
+        "aqueous_products": [
+          {
+            "source_species": "K+",
+            "component_id": "potassium-cation",
+            "coefficient": 1
+          },
+          {
+            "source_species": "Cl-",
+            "component_id": "chloride-anion",
+            "coefficient": 1
+          }
+        ],
+        "analytical_expression_line": 434,
+        "log10_K_coefficients_A1_through_A6": [
+          "-50.571",
+          "9.8815e-2",
+          "1.3135e4",
+          "0",
+          "-1.3754e6",
+          "-7.393e-5"
+        ],
+        "molar_volume_line": 435,
+        "molar_volume_cm3_per_mol": "37.5"
+      }
+    },
+    "pressure_convention": "The analytical temperature law is referenced to 1 atm (101325 Pa). Pure-solid volume is retained separately for the Engine pressure term."
+  }
+}
