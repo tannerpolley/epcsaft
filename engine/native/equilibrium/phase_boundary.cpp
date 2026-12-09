@@ -1768,7 +1768,7 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, EquilibriumR
     if (failed.success || std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE")) return failed;
     if (target.has_reaction) {
         const auto& p = target.problem;
-        if (failed.linear_solver != "ma57" || !failed.source_recovery_requested() || failed.topology_event != TopologyEvent::None || !supports_work_limit(p)
+        if (!uses_scaled_pivoting(failed.linear_solver) || !failed.source_recovery_requested() || failed.topology_event != TopologyEvent::None || !supports_work_limit(p)
             || !p.topology_declared || p.prescribed_liquid_composition || p.solver_options.nested_solve
             || core::CalculationWork::active_limit()) return failed;
         if (allowance && failed.retry != Retry::Source) {
