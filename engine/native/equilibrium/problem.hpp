@@ -131,6 +131,12 @@ struct SolidSpec final {
     double molar_volume_m3_per_mol = 0.0;
     AmountSpec amount;
     std::vector<IdealInterval> calorics = {};
+    std::optional<double> pressure_min_pa = std::nullopt;
+    std::optional<double> pressure_max_pa = std::nullopt;
+
+    bool outside_pressure_interval(double pressure) const {
+        return (pressure_min_pa && pressure < *pressure_min_pa) || (pressure_max_pa && pressure > *pressure_max_pa);
+    }
 };
 
 // A solid's source ln K law as a reaction record, for the shared law comparisons below.

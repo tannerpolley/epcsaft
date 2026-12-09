@@ -37,7 +37,8 @@ namespace {
 #define INPUT_FIELDS(Type, ...) auto input_fields(const Type& item) { const auto& [__VA_ARGS__] = item; return std::tie(__VA_ARGS__); }
 INPUT_FIELDS(ReactionReference, reference_pressure, source_basis)
 INPUT_FIELDS(AmountSpec, kind, fraction)
-INPUT_FIELDS(SolidSpec, name, stoichiometry, equilibrium_constant, correlation, reference, molar_volume, amount, calorics)
+INPUT_FIELDS(SolidSpec, name, stoichiometry, equilibrium_constant, correlation, reference, molar_volume, amount, calorics,
+    pressure_min_pa, pressure_max_pa)
 INPUT_FIELDS(NeutralReferenceDeclaration, solvent, molality_ratios, standard_molality, species_reference)
 INPUT_FIELDS(CriticalDeclaration, density_guess, mode_guess)
 INPUT_FIELDS(AffineLoading, initial, direction, lower, upper, seed, pressure)

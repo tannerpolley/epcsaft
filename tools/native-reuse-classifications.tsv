@@ -698,6 +698,8 @@ member	epcsaft::equilibrium::SolidSpec	correlation: std::optional<epcsaft::React
 member	epcsaft::equilibrium::SolidSpec	equilibrium_constant: std::optional<double>	1	false positive	Defines the phase, row or coordinate layout in the compiled equilibrium declaration.
 member	epcsaft::equilibrium::SolidSpec	molar_volume_m3_per_mol: double	1	false positive	Defines the phase, row or coordinate layout in the compiled equilibrium declaration.
 member	epcsaft::equilibrium::SolidSpec	name: std::basic_string<char>	1	false positive	Defines the phase, row or coordinate layout in the compiled equilibrium declaration.
+member	epcsaft::equilibrium::SolidSpec	pressure_max_pa: std::optional<double>	1	false positive	Defines the upper system-pressure limit of the declared solid correlation.
+member	epcsaft::equilibrium::SolidSpec	pressure_min_pa: std::optional<double>	1	false positive	Defines the lower system-pressure limit of the declared solid correlation.
 member	epcsaft::equilibrium::SolidSpec	reference: std::optional<epcsaft::ReactionReference>	1	false positive	Defines the phase, row or coordinate layout in the compiled equilibrium declaration.
 member	epcsaft::equilibrium::SolidSpec	stoichiometry: std::vector<double>	1	false positive	Defines the phase, row or coordinate layout in the compiled equilibrium declaration.
 member	epcsaft::equilibrium::SolvedStateActionDiagnostics	central_floor: std::optional<double>	1	false positive	Records the outcome, numerical evidence or work of the producing calculation.

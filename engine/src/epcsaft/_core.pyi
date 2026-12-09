@@ -2420,6 +2420,10 @@ class SolidSpec:
     """Pure solid caloric intervals at their source pressures."""
     amount: AmountSpec
     """Free solid amount or Pinned(0) absent solid; other pinned fractions are not admitted."""
+    pressure_min_pa: Optional[float]
+    """Inclusive lower equilibrium pressure in Pa."""
+    pressure_max_pa: Optional[float]
+    """Inclusive upper equilibrium pressure in Pa."""
     def __init__(self) -> None:
         """Initialize SolidSpec from the declared inputs.
 
