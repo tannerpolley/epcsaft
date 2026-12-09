@@ -449,35 +449,40 @@
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-bischofite/1",
       "packet_fingerprint": "6a1a8054d2d6da480c74851042c3266cb4a7141710ff500c07040730e071a067",
-      "materialization": "byte-for-byte"
+      "materialization": "byte-for-byte",
+      "sha256": "a8cfefbdeb485a94a79a407fdd0b23e2c609a0173feb561d418e775348221f9d"
     },
     {
       "packet_id": "phreeqc-calcite",
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-calcite/1",
       "packet_fingerprint": "67a88b2a198c057856f6dc6e32e604dd89b703c478292cbfadace2ad8db18a78",
-      "materialization": "byte-for-byte"
+      "materialization": "byte-for-byte",
+      "sha256": "d042307bff16e712c69cfe549d36fd8b181fd056ae6244cfd0cbc117b93f54bc"
     },
     {
       "packet_id": "phreeqc-calcium-sulfates",
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-calcium-sulfates/1",
       "packet_fingerprint": "bb13a9cf436328ea3a7191b8f2e65feda2eef73627576a331a4bc156428fcd76",
-      "materialization": "byte-for-byte"
+      "materialization": "byte-for-byte",
+      "sha256": "8c79499e3faae297a73d7cfeced373f5ee3efd8214c45527c95f27a14ef9e374"
     },
     {
       "packet_id": "phreeqc-sodium-sulfates",
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-sodium-sulfates/1",
       "packet_fingerprint": "6954abb85dfafb2230202ec4f7ace79c913c2c49bfff0babcc8426b6efa4de1b",
-      "materialization": "byte-for-byte"
+      "materialization": "byte-for-byte",
+      "sha256": "9aa80dfae3c3224d7267e4a9de328caf8aad4ecf3b504ff7e8cf0cc499338987"
     },
     {
       "packet_id": "phreeqc-sylvite",
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-sylvite/1",
       "packet_fingerprint": "d06395383c1e320c7a3e28c7fe285057b29d3835cbddf18ad06c66442a5214d4",
-      "materialization": "byte-for-byte"
+      "materialization": "byte-for-byte",
+      "sha256": "525252d31b238056b8f0e556c1ea9a5c80893ffac6fe2abd1e037671262c4bfd"
     },
     {
       "packet_id": "robinson-covington-1968-kcl-cacl2-observations",

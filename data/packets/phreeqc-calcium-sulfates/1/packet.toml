@@ -3,7 +3,7 @@ packet_id = "phreeqc-calcium-sulfates"
 packet_version = "1"
 title = "Anhydrite and Gypsum dissolution"
 description = "Anhydrite CaSO₄ and gypsum CaSO₄·2H₂O dissolution on the common molality standard, with solvent-water activity for gypsum."
-license_or_use_basis = "Selected factual values from the USGS PHREEQC Version 3 public-domain release, with source revision and original citation retained."
+license_or_use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/pitzer.dat (not the original distribution); USGS PHREEQC User Rights Notice retained verbatim in sources/NOTICE.txt. Modifications by epcsaft maintainers on 2026-12-09: selected PHASES rows extracted, base-10 log10(K) analytical coefficients converted to natural-log ln K at T_ref = 298.15 K, and molar volumes converted from cm³/mol to m³/mol."
 tolerance_rationale = "The pinned phase rows supply no coefficient uncertainties. Verification against PHREEQC and its analytical expression uses floating-point roundoff. No experimental acceptance tolerance is implied."
 
 [[sources]]
@@ -12,7 +12,9 @@ citation = "USGS PHREEQC Version 3, database/pitzer.dat, PHASES."
 url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat"
 retrieved_on = "2026-12-09"
 file_sha256 = "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba"
-use_basis = "USGS PHREEQC Version 3 public-domain release (https://www.usgs.gov/software/phreeqc-version-3). Selected factual dissolution coefficients and molar volumes with original attribution."
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "USGS PHREEQC Version 3 public-domain release (https://www.usgs.gov/software/phreeqc-version-3; User Rights Notice verbatim in sources/NOTICE.txt). Modified extract by epcsaft maintainers on 2026-12-09 (not the original distribution): selected PHASES rows extracted, base-10 log10(K) coefficients converted to natural-log ln K at T_ref = 298.15 K, and Vm converted from cm³/mol to m³/mol."
 
 [[sources]]
 source_id = "appelo-2015"
@@ -51,7 +53,16 @@ units_basis = "Formula-unit stoichiometry in source product order. Natural-log K
 path = "sources/source-locators.json"
 role = "source"
 media_type = "application/json"
-sha256 = "600c40deb2b96d050509dcd1b9c5b406bf19f6a1f9250b59b22d47a171a41c69"
+sha256 = "e1942e8b8708c7f3327a4d4a362cbbc67325e7d69c9edeb0d1b1b1b67ed17c00"
 source_refs = ["phreeqc-pitzer", "appelo-2015"]
 domain_refs = ["anhydrite-dissolution", "gypsum-dissolution"]
 units_basis = "PHREEQC reaction products in source order, base-10 temperature coefficients for T in kelvin, and source molar volume in cm³/mol."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+source_refs = ["phreeqc-pitzer"]
+domain_refs = ["anhydrite-dissolution", "gypsum-dissolution"]
+units_basis = "Verbatim USGS PHREEQC Version 3 User Rights Notice (doc/NOTICE.TXT at pinned commit 5c2475cadd37ec1e1b7124a86bc33366597b9b6e)."

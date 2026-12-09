@@ -44,6 +44,10 @@
         "molar_volume_cm3_per_mol": "127.1"
       }
     },
-    "pressure_convention": "The analytical temperature law is referenced to 1 atm (101325 Pa). Pure-solid volume is retained separately for the Engine pressure term."
+    "pressure_convention": "The analytical temperature law is referenced to 1 atm (101325 Pa). Pure-solid volume is retained separately for the Engine pressure term.",
+    "notice_file": "sources/NOTICE.txt",
+    "notice_url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT",
+    "notice_sha256": "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34",
+    "modification_notice": "Modified extract of USGS PHREEQC Version 3 database/pitzer.dat (recipients do not have the original distribution). Modified by epcsaft maintainers on 2026-12-09: selected PHASES rows extracted, base-10 log10(K) analytical coefficients converted to natural-log ln K at T_ref = 298.15 K, and molar volumes Vm converted from cm^3/mol to m^3/mol."
   }
 }
