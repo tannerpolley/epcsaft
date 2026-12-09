@@ -1110,6 +1110,7 @@ struct EquilibriumAttemptReporting final {
     const std::vector<std::string>* composition_bound_species = nullptr;
     bool positive_liquid_restart = false;
     std::optional<std::pair<std::size_t, double>> log_packing_lower_bound;
+    bool refine_two_density = false;
 };
 EPC_API EquilibriumResult solve_equilibrium(
     const HelmholtzModel& model,
@@ -1137,6 +1138,7 @@ EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::opti
                                  std::shared_ptr<const OptimizerState> warm = {}, bool recover = false, bool select_endpoint = false, EquilibriumAttemptReporting reporting = {});
 
 EPC_API EquilibriumResult solve_saturation(const CompiledSystem&);
+EquilibriumResult solve_saturation(const CompiledSystem&, const std::optional<EquilibriumResult>& start, bool refine);
 bool one_component_two_density_eligible(const CompiledSystem&);
 struct SensitivityInfo final {
     std::size_t rank = 0;

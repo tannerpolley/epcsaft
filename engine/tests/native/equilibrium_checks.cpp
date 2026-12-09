@@ -18,6 +18,7 @@ void check_mixed_reference_work();
 void check_trace_reaction_balance();
 void check_s6();
 void check_saturation_x87_precision();
+void check_superancillary();
 void check_s7();
 void check_c1_multiplier_scale();
 void check_c1_ideal_caller_chart();
@@ -222,6 +223,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.mixed-reference-work", "mixed-reference-work", "Automatic_fast"}, check_mixed_reference_work},
         {{"native.equilibrium.trace-reaction-balance", "trace-reaction-balance", "Automatic_fast"}, check_trace_reaction_balance},
         {{"native.equilibrium.s6", "S6", "Automatic_fast"}, check_s6},
+        {{"native.equilibrium.superancillary", "superancillary", "Automatic_fast"}, check_superancillary},
         {{"native.equilibrium.saturation-x87-precision", "saturation-x87-precision", "Automatic_fast"}, check_saturation_x87_precision},
         {{"native.equilibrium.s7", "S7", "Automatic_fast"}, check_s7},
         {{"native.equilibrium.c1-multipliers", "C1", "Automatic_fast"}, check_c1_multiplier_scale},

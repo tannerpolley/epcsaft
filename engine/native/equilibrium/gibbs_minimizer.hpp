@@ -114,7 +114,7 @@ struct OneComponentTwoDensityPoint final {
 };
 OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem&, const std::vector<double>&, std::optional<core::Convergence>* = nullptr, const PhasePoint* = nullptr, std::optional<double> log_coefficient = std::nullopt);
 EquilibriumResult one_component_two_density_attempt(const CompiledSystem&, const std::vector<double>&,
-    const EquilibriumResult&, core::Scope&, const DriverLimits*);
+    const EquilibriumResult&, core::Scope&, const DriverLimits*, bool refine = false);
 void retain_endpoint_rows(const CompiledSystem&, const PhasePoint&, PointEvaluation, EquilibriumResult&, core::Convergence&);
 EquilibriumResult publish_candidate(const CompiledSystem&, const PhasePoint&, EquilibriumResult,
     core::Scope&, const DriverLimits* = nullptr);

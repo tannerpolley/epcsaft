@@ -1,6 +1,7 @@
 #include "equilibrium/problem.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium/stoichiometry.hpp"
+#include "equilibrium/superancillary.hpp"
 #include "equilibrium_record.hpp"
 
 #include "domain_reports.hpp"
@@ -77,6 +78,39 @@ static auto traced(const char* name, R (C::*method)(Args...) const) {
 }
 
 void register_equilibrium(nb::module_& module) {
+    EPCSAFT_ENUM(module, SuperancillaryStop, RequestedLimit, CriticalLimit, DriverRefusal, UnresolvedReference, UnresolvedInterval);
+    EPCSAFT_ENUM(module, SuperancillaryQueryCause, Available, OutsideCertifiedDomain);
+    EPCSAFT_RESULT(module, SaturationValues, rho_L, rho_V, P_sat);
+    EPCSAFT_RESULT_AS(module, SuperancillaryQuery<SaturationValues>, "SuperancillaryTemperatureQuery", value, cause);
+    EPCSAFT_RESULT_AS(module, SuperancillaryQuery<double>, "SuperancillaryPressureQuery", value, cause);
+    EPCSAFT_RESULT(module, SuperancillaryErrors, discrepancy, reference_uncertainty, combined);
+    EPCSAFT_RESULT(module, SuperancillaryStats, driver_solves, intervals, validation_points, minimum_precision_bits,
+        maximum_precision_bits, build_seconds);
+    EPCSAFT_RESULT(module, SuperancillaryDomain, T_min, T_max, P_min, P_max, T_critical, P_critical, rho_critical);
+    EPCSAFT_CLASS(module, Superancillary)
+        .def_prop_ro("domain", &Superancillary::domain)
+        .def_prop_ro("observed_errors", &Superancillary::observed_errors, nb::rv_policy::reference_internal)
+        .def_prop_ro("build_stats", &Superancillary::build_stats, nb::rv_policy::reference_internal)
+        .def_prop_ro("stop", &Superancillary::stop)
+        .def_prop_ro("stop_reason", &Superancillary::stop_reason)
+        .def("at_temperature", traced("superancillary.at_temperature", &Superancillary::at_temperature), "T"_a)
+        .def("temperature_at_pressure", traced("superancillary.temperature_at_pressure", &Superancillary::temperature_at_pressure), "P"_a)
+        .def("rho_L", [](const Superancillary& s, double t) -> std::optional<double> {
+            const auto result = s.at_temperature(t);
+            return result.value ? std::optional(result.value->rho_L) : std::nullopt;
+        }, "T"_a)
+        .def("rho_V", [](const Superancillary& s, double t) -> std::optional<double> {
+            const auto result = s.at_temperature(t);
+            return result.value ? std::optional(result.value->rho_V) : std::nullopt;
+        }, "T"_a)
+        .def("P_sat", [](const Superancillary& s, double t) -> std::optional<double> {
+            const auto result = s.at_temperature(t);
+            return result.value ? std::optional(result.value->P_sat) : std::nullopt;
+        }, "T"_a)
+        .def("T_sat", [](const Superancillary& s, double p) { return s.temperature_at_pressure(p).value; }, "P"_a);
+    module.def("build_superancillary", &build_superancillary, "model"_a, "T_min"_a, "T_max"_a.none() = nb::none(),
+        "tolerance"_a.none() = nb::none());
+
     EPCSAFT_RESULT_AS(module, core::ConditioningObservation, "ConditioningObservation", operation, basis, norm, method, cause, point_kind, criterion,
             dimension, rank, precision_bits, attempt, stage, iteration, threshold, condition, matrix_norm, error,
             criterion_value, coordinates, row_scale, column_scale, controls, phase, component, export_displacement, available)
