@@ -29,9 +29,10 @@ python -c 'import epcsaft; print(epcsaft.__file__)'
 
 The package contains the Python interface, the native extension and its
 property library, a private Ipopt build with MUMPS, and the third-party
-notices. The conda package also includes the FeOs Gross–Sadowski 2001 and
-2002 packets. Wheels do not include the packet tree. For other packets,
-download the matching source archive and pass its `data/packets` directory to
+notices. Wheels, Conda packages and builds from the Python source distribution
+include the FeOs Gross–Sadowski 2001 and 2002 EOS packets and the NASA Glenn
+ideal-gas caloric packet. For other packets, download the matching source archive
+and pass its `data/packets` directory to
 `Parameters.from_packets`; see [packet selection](guide/parameters-and-models.md#installed-and-downloaded-packets).
 Each packet states its own use terms.
 

@@ -115,6 +115,14 @@ jobs:
           if missing := required - files:
               raise SystemExit(f"Missing sdist files: {', '.join(sorted(missing))}")
           PY
+          scratch=$(mktemp -d "$RUNNER_TEMP/sdist.XXXXXX")
+          tar -xzf dist/*.tar.gz --strip-components=1 -C "$scratch"
+          python3 -B engine/tools/stage_bundled_packets.py verify "$scratch/data/bundled"
+          uv build --wheel --out-dir "$scratch/wheels" -C compile-args=-j2 "$scratch"
+          uv venv --python 3.13 "$scratch/venv"
+          uv pip install --offline --no-deps --python "$scratch/venv/bin/python" "$scratch"/wheels/*.whl
+          smoke="$PWD/tools/check-installed-packets.py"
+          (cd "$scratch" && "$scratch/venv/bin/python" "$smoke")
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist

@@ -99,7 +99,9 @@ jobs:
           cache: release
       - name: Build Engine
         id: engine
-        run: bash tools/setup.sh
+        run: |
+          uv sync --python 3.13 --locked --all-packages --no-install-workspace --extra structure
+          bash tools/setup.sh
       - name: Import
         run: .venv/bin/python -c 'import epcsaft; print(epcsaft.provenance())'
       - name: Provision external IDAES tools
@@ -128,14 +130,9 @@ jobs:
             build/test-results/native-default.xml
             build/test-results/pytest-mirabilite-calcite.xml
           retention-days: 14
-      # The conda build installs these two packets into the package; the smoke case checks them there.
-      - name: Smoke case
+      - name: Installed packet and interface smoke cases
         run: |
-          for packet in feos-gross-sadowski-2001 feos-gross-sadowski-2002; do
-            mkdir -p "engine/src/epcsaft/data/packets/$packet"
-            cp -a "data/packets/$packet/1" "engine/src/epcsaft/data/packets/$packet/"
-          done
-          cp data/packet-index.json engine/src/epcsaft/data/
+          .venv/bin/python tools/check-installed-packets.py
           .venv/bin/python packaging/conda-forge/run_test.py
       - name: Ruff
         if: github.event_name == 'push'
