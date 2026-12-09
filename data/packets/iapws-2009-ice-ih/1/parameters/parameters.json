@@ -1,0 +1,29 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "ice-ih",
+      "formula": {
+        "water": 1
+      },
+      "molar_volume_m3_per_mol": 1.96518579730391e-05,
+      "dissolution": {
+        "source_basis": "pure-liquid-mole-fraction",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 273.152519,
+        "valid_K": [
+          272.15,
+          273.16
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": 2.644643986588549,
+          "b": -722.3911667948643,
+          "c": 0.0,
+          "d": 0.0
+        }
+      }
+    }
+  ]
+}
