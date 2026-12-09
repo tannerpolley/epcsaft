@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Emit a local schema-1 ideal-gas Cp estimate from Joback group counts or SMILES."""
 
 import argparse
