@@ -64,6 +64,9 @@ Re-exported names
 * ``epcsaft.regression.Coordinate`` → :py:obj:`epcsaft._core.Coordinate`
 * ``epcsaft.regression.CoordinateSet`` → :py:obj:`epcsaft._core.CoordinateSet`
 * ``epcsaft.regression.FitControls`` → :py:obj:`epcsaft._core.FitControls`
+* ``epcsaft.regression.FitLoss`` → :py:obj:`epcsaft._core.FitLoss`
+* ``epcsaft.regression.LossKind`` → :py:obj:`epcsaft._core.LossKind`
+* ``epcsaft.regression.GaussianPrior`` → :py:obj:`epcsaft._core.GaussianPrior`
 * ``epcsaft.regression.FitCovariance`` → :py:obj:`epcsaft._core.FitCovariance`
 * ``epcsaft.regression.PredictionUncertainty`` → :py:obj:`epcsaft._core.PredictionUncertainty`
 * ``epcsaft.regression.FitResult`` → :py:obj:`epcsaft._core.FitResult`

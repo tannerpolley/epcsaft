@@ -129,10 +129,126 @@ RowIndices objective_rows(const FitRequest& request, std::size_t inputs, bool in
     RowIndices rows;
     for (std::size_t i = 0; i < request.observations.size(); ++i)
         if ((request.weights.empty() || request.weights[i] > 0.0) &&
+            (request.multiplicities.empty() || request.multiplicities[i] > 0) &&
             (include_stability || request.observations[i].kind != ObservationKind::Stability)) rows.push_back(i);
     for (std::size_t c = 0; c < inputs; ++c) rows.push_back(request.observations.size() + c);
     return rows;
 }
+
+bool robust_loss(const FitRequest& request) { return request.controls.loss.kind != LossKind::None; }
+
+void validate_objective(const FitRequest& request) {
+    const auto loss = request.controls.loss;
+    require(!robust_loss(request) || (std::isfinite(loss.scale) && loss.scale > 0), "robust loss needs a positive finite scale");
+    require(!robust_loss(request) || !request.uncertainty, "robust loss with measurement uncertainty is unsupported");
+    require((!robust_loss(request) && request.priors.empty()) || !request.minimax, "robust loss or priors with minimax are unsupported");
+}
+
+std::string target_kind(const FitRequest& request) {
+    const auto loss = request.controls.loss;
+    const bool score = loss.kind == LossKind::Arctan || (loss.kind == LossKind::Cauchy && loss.scale <= 1.0);
+    if (request.priors.empty()) return score ? "robust_score" : "likelihood";
+    return score ? "generalized_posterior" : "posterior";
+}
+
+// Ceres 2.2 loses the small-s cost in sqrt(1+x)-1 and log(1+x).
+// Preserve its loss derivatives and evaluate those same values without cancellation.
+template<class CeresLoss> class StableLoss final : public ceres::LossFunction {
+public:
+    explicit StableLoss(double scale) : loss_(scale), scale_(scale) {}
+    void Evaluate(double s, double rho[3]) const override {
+        loss_.Evaluate(s, rho);
+        if constexpr (std::is_same_v<CeresLoss, ceres::SoftLOneLoss>) {
+            rho[0] = s * (2.0 * rho[1] / (1.0 + rho[1]));
+        } else {
+            const double ratio = (s / scale_) / scale_;
+            if (std::isfinite(ratio)) rho[0] = ratio == 0.0 ? s : s * (std::log1p(ratio) / ratio);
+        }
+    }
+private:
+    CeresLoss loss_;
+    double scale_;
+};
+
+std::unique_ptr<ceres::LossFunction> make_loss(FitLoss loss) {
+    switch (loss.kind) {
+        case LossKind::None: return {};
+        case LossKind::Huber: return std::make_unique<ceres::HuberLoss>(loss.scale);
+        case LossKind::SoftLOne: return std::make_unique<StableLoss<ceres::SoftLOneLoss>>(loss.scale);
+        case LossKind::Cauchy: return std::make_unique<StableLoss<ceres::CauchyLoss>>(loss.scale);
+        case LossKind::Arctan: return std::make_unique<ceres::ArctanLoss>(loss.scale);
+    }
+    throw std::invalid_argument("fit unknown loss kind");
+}
+
+double loss_curvature(FitLoss loss, double s, const double* rho) {
+    // Avoid cancellation of the identically zero Huber tail and the positive SoftLOne curvature.
+    if (loss.kind == LossKind::Huber) return s > loss.scale * loss.scale ? 0.0 : 1.0;
+    if (loss.kind == LossKind::SoftLOne) return rho[1] * rho[1] * rho[1];
+    return rho[1] + 2.0 * (s * rho[2]);
+}
+
+struct PriorRows final {
+    std::vector<Eigen::MatrixXd> whitening;
+    std::vector<std::vector<double>> contrast_variances;
+    RowMatrix jacobian;
+
+    PriorRows(const FitRequest& request, std::size_t width) {
+        if (request.priors.empty()) return;
+        RowIndices used;
+        for (const auto& block : request.priors) {
+            const auto count = block.coordinates.size();
+            require(count > 0 && count <= request.coordinates.coordinates.size()
+                && block.mean.size() == count && block.covariance.size() == count * count, "prior block dimensions");
+            require(all_finite(block.mean) && all_finite(block.covariance), "prior mean and covariance must be finite");
+            const Eigen::Map<const RowMatrix> covariance(block.covariance.data(), count, count);
+            require(covariance == covariance.transpose(), "prior covariance must be symmetric");
+            const Eigen::LLT<Eigen::MatrixXd> llt(covariance);
+            require(llt.info() == Eigen::Success, "prior covariance must be positive definite");
+            auto& variances = contrast_variances.emplace_back();
+            for (const auto& contrast : block.contrasts) {
+                require(contrast.size() == count && all_finite(contrast), "prior contrast width and finiteness");
+                const Eigen::Map<const Eigen::VectorXd> c(contrast.data(), count);
+                const double variance = (llt.matrixU() * c).squaredNorm();
+                require(std::isfinite(variance) && variance > 0.0, "prior contrast must have positive finite variance");
+                variances.push_back(variance);
+            }
+            for (auto column : block.coordinates) {
+                require(column < request.coordinates.coordinates.size(), "prior coordinate must be a declared base coordinate");
+                require(std::find(used.begin(), used.end(), column) == used.end(), "prior coordinate listed twice");
+                used.push_back(column);
+            }
+            whitening.emplace_back(llt.matrixL().solve(Eigen::MatrixXd::Identity(count, count)));
+        }
+        jacobian = RowMatrix::Zero(used.size(), width);
+        Eigen::Index offset = 0;
+        for (const auto& factor : whitening) {
+            for (Eigen::Index i = 0; i < factor.cols(); ++i) {
+                const auto column = used[offset + i];
+                jacobian.col(column).segment(offset, factor.rows()) = factor.col(i) * request.coordinates.coordinates[column].scale;
+            }
+            offset += factor.rows();
+        }
+        require(jacobian.allFinite(), "prior Jacobian must be finite");
+    }
+
+    void append(const FitRequest& request, const std::vector<double>& point, ObservationEvaluation& out, bool columns) const {
+        for (std::size_t k = 0; k < whitening.size(); ++k) {
+            const auto& block = request.priors[k];
+            const auto& factor = whitening[k];
+            Eigen::VectorXd delta(factor.cols());
+            for (Eigen::Index i = 0; i < delta.size(); ++i) {
+                const auto column = block.coordinates[i];
+                delta[i] = request.coordinates.coordinates[column].affine().decode(point[column]) - block.mean[i];
+            }
+            const Eigen::VectorXd residual = factor * delta;
+            out.prior_cost += 0.5 * residual.squaredNorm();
+            out.weighted.insert(out.weighted.end(), residual.data(), residual.data() + residual.size());
+        }
+        out.cost += out.prior_cost;
+        if (columns) out.optimizer_gradient.insert(out.optimizer_gradient.end(), jacobian.data(), jacobian.data() + jacobian.size());
+    }
+};
 
 bool empty_uncertainty(const FitRequest& request) {
     const auto& u = request.uncertainty;
@@ -307,6 +423,8 @@ struct ObservationEvaluator::Impl final {
     const bool compiled_admission;
     const std::size_t n = request.observations.size(), parameters = request.coordinates.coordinates.size();
     const std::size_t raw = request.coordinates.tie().size() + request.holds.size(), latent = measurement.width();
+    const std::unique_ptr<ceres::LossFunction> loss = make_loss(request.controls.loss);
+    const PriorRows prior{request, width()};
     const bool capped = contains(ObservationKind::SaturationCappedAdditionEnthalpy), stability = contains(ObservationKind::Stability);
     const bool reactions = has_reaction_coordinates(request.coordinates);
     RowLists partitions = indexed_rows(RowIndices(n), 1);
@@ -325,6 +443,12 @@ struct ObservationEvaluator::Impl final {
     }
     RowLayout layout(bool columns) const { return {columns ? raw : 0, columns ? latent : 0, bool(request.uncertainty), stability, capped}; }
     std::size_t width() const { return parameters + latent; }
+    bool robust_row(std::size_t i) const {
+        return i < n && weights[i] > 0.0 && request.observations[i].kind != ObservationKind::Stability;
+    }
+    std::size_t multiplicity(std::size_t i) const {
+        return request.multiplicities.empty() ? 1 : request.multiplicities[i];
+    }
     auto bounds() const {
         auto box = request.coordinates.optimizer_bounds();
         measurement.bounds(box);
@@ -593,17 +717,35 @@ struct ObservationEvaluator::Impl final {
         return result;
     }
 
+    // EqID: robust_fit_objective
     std::optional<Failure> objective(Trial& trial) const {
         auto& out = trial.rows;
         out.weighted.reserve(n);
+        if (loss) {
+            out.robust_weights.resize(n);
+            out.loss_curvature.resize(n);
+        }
         double sum = 0;
         for (std::size_t i = 0; i < n; ++i) {
             const double w = weights[i] * out.residuals[i];
-            sum += w * w;
-            if (!std::isfinite(sum))
+            const double s = w * w;
+            double value = s;
+            if (loss && robust_row(i) && std::isfinite(s)) {
+                double rho[3];
+                loss->Evaluate(s, rho);
+                value = multiplicity(i) * rho[0];
+                out.robust_weights[i] = rho[1];
+                out.loss_curvature[i] = loss_curvature(request.controls.loss, s, rho);
+                if (!std::isfinite(out.robust_weights[i]) || !std::isfinite(out.loss_curvature[i]))
+                    return Failure{i, i, ObservationStatus::Nonfinite, trial.columns, "loss derivatives not finite"};
+            } else if (loss && weights[i] > 0.0) out.robust_weights[i] = 1.0;
+            sum += value;
+            if (!std::isfinite(s) || !std::isfinite(sum))
                 return Failure{i, i, ObservationStatus::Nonfinite, trial.columns,
                     std::isfinite(w) ? "accumulated weighted cost not finite" : "weighted residual not finite"};
-            (request.observations[i].kind == ObservationKind::Stability ? out.stability_cost : out.data_cost) += 0.5 * w * w;
+            // Preserve the default path's multiplication order.
+            (request.observations[i].kind == ObservationKind::Stability ? out.stability_cost : out.data_cost)
+                += loss ? 0.5 * value : 0.5 * w * w;
             out.weighted.push_back(w);
         }
         out.cost = 0.5 * sum;
@@ -617,6 +759,11 @@ struct ObservationEvaluator::Impl final {
         if (request.uncertainty)
             if (const char* cause = measurement.reconcile(out, trial.point, parameters, trial.columns))
                 return Failure{n, n, ObservationStatus::Nonfinite, trial.columns, cause};
+        if (!request.priors.empty()) {
+            prior.append(request, trial.point, out, trial.columns);
+            if (!std::isfinite(out.cost))
+                return Failure{n, n, ObservationStatus::Nonfinite, trial.columns, "prior penalty not finite"};
+        }
         return {};
     }
 
@@ -743,7 +890,14 @@ struct ObservationEvaluator::Impl final {
         const auto count = rows->weighted.size();
         const Eigen::Map<const RowMatrix> j(rows->optimizer_gradient.data(), count, width());
         out.resize(width());
-        Eigen::Map<Eigen::VectorXd>(out.data(), width()).noalias() = j.transpose() * Eigen::Map<const Eigen::VectorXd>(rows->weighted.data(), count);
+        const Eigen::Map<const Eigen::VectorXd> residual(rows->weighted.data(), count);
+        Eigen::Map<Eigen::VectorXd> gradient(out.data(), width());
+        if (loss) {
+            Eigen::VectorXd score = residual;
+            for (std::size_t i = 0; i < n; ++i)
+                if (robust_row(i)) score[i] *= rows->robust_weights[i] * multiplicity(i);
+            gradient.noalias() = j.transpose() * score;
+        } else gradient.noalias() = j.transpose() * residual;
         return all_finite(out) || fail(point, {count, count, ObservationStatus::Nonfinite, true, "weighted objective gradient not finite"}, *rows);
     }
 };
@@ -796,6 +950,8 @@ ObservationEvaluator::ObservationEvaluator(const FitRequest& request, FitResult&
     for (const auto row : rows) { require(row < selection.size(), "evaluator row"); selection[row] = 1.0; }
     auto canonical = request;
     if (empty_uncertainty(canonical)) canonical.uncertainty.reset();
+    canonical.controls.loss = {};
+    canonical.priors.clear();
     auto measurement = admitted ? std::optional{MeasurementChart(canonical)} : std::nullopt;
     impl_ = std::make_shared<Impl>(std::move(canonical), failures, std::move(selection), std::move(measurement));
 }
@@ -817,7 +973,7 @@ std::vector<int> select_held(const std::vector<double>& point, const std::vector
                             const std::vector<double>& lower, const std::vector<double>& upper) {
     std::vector<int> held;
     for (std::size_t c = 0; c < point.size(); ++c)
-        if ((point[c] - lower[c] < policy::FIT_ACTIVE_BOUND_DISTANCE.value && gradient[c] > 0.0)
+        if (lower[c] == upper[c] || (point[c] - lower[c] < policy::FIT_ACTIVE_BOUND_DISTANCE.value && gradient[c] > 0.0)
             || (upper[c] - point[c] < policy::FIT_ACTIVE_BOUND_DISTANCE.value && gradient[c] < 0.0))
             held.push_back(static_cast<int>(c));
     return held;
@@ -890,9 +1046,9 @@ private:
 
 class Cost final : public ceres::CostFunction {
 public:
-    Cost(const FitRequest& request, ObservationEvaluator::Impl& evaluator)
-        : evaluator_(evaluator) {
-        set_num_residuals(static_cast<int>(request.observations.size() + evaluator.measurement.width()));
+    Cost(ObservationEvaluator::Impl& evaluator, std::size_t count, RowIndices rows = {})
+        : evaluator_(evaluator), rows_(std::move(rows)) {
+        set_num_residuals(static_cast<int>(count));
         mutable_parameter_block_sizes()->push_back(static_cast<int>(evaluator.width()));
     }
 
@@ -902,31 +1058,126 @@ public:
         const bool jacobian = jacobians != nullptr && jacobians[0] != nullptr;
         const auto* trial = evaluator_.evaluated_point(optimizer, jacobian);
         if (!trial) return false;
-        std::copy(trial->weighted.begin(), trial->weighted.end(), residuals);
-        if (jacobian) std::copy(trial->optimizer_gradient.begin(), trial->optimizer_gradient.end(), jacobians[0]);
+        if (rows_.empty()) {
+            std::copy(trial->weighted.begin(), trial->weighted.end(), residuals);
+            if (jacobian) std::copy(trial->optimizer_gradient.begin(), trial->optimizer_gradient.end(), jacobians[0]);
+        } else for (std::size_t i = 0; i < rows_.size(); ++i) {
+            residuals[i] = trial->weighted[rows_[i]];
+            if (jacobian) std::copy_n(trial->optimizer_gradient.data() + rows_[i] * width, width, jacobians[0] + i * width);
+        }
         return true;
     }
 
 private:
     ObservationEvaluator::Impl& evaluator_;
+    RowIndices rows_;
 };
 
-FitCovarianceStatus covariance(FitResult& result, const FitRequest& request, std::size_t n, const std::vector<double>& point,
+Eigen::Index jacobian_rank(const Eigen::VectorXd& singular) {
+    if (singular.size() == 0) return 0;
+    return (singular.array() > policy::FIT_RANK_RECIPROCAL_CONDITION.value * singular[0]).count();
+}
+
+double spectral_norm(const Eigen::MatrixXd& rows) {
+    return rows.cols() == 0 || rows.rows() == 0 ? 0.0 : Eigen::JacobiSVD<Eigen::MatrixXd>(rows).singularValues()[0];
+}
+
+// EqID: robust_fit_information
+FitCovarianceStatus inverse_information(const Eigen::MatrixXd& jacobian, const Eigen::VectorXd& curvature,
+                                      FitCovariance& cov, Eigen::MatrixXd& inverse) {
+    using C = FitCovarianceStatus;
+    const auto width = jacobian.cols();
+    Eigen::MatrixXd positive((curvature.array() > 0).count(), width), negative((curvature.array() < 0).count(), width);
+    Eigen::Index p = 0, n = 0;
+    for (Eigen::Index i = 0; i < curvature.size(); ++i) {
+        if (curvature[i] > 0) positive.row(p++) = std::sqrt(curvature[i]) * jacobian.row(i);
+        if (curvature[i] < 0) negative.row(n++) = std::sqrt(-curvature[i]) * jacobian.row(i);
+    }
+    if (!positive.allFinite() || !negative.allFinite()) return C::Unavailable;
+    if (!p) return spectral_norm(negative) > 0.0 ? C::IndefiniteInformation : C::SingularInformation;
+    const Eigen::JacobiSVD<Eigen::MatrixXd> svd(positive, Eigen::ComputeFullV);
+    const auto& singular = svd.singularValues();
+    const auto rank = jacobian_rank(singular);
+    cov.information_singular_values.assign(singular.data(), singular.data() + singular.size());
+    if (!n) {
+        if (rank < width) return C::SingularInformation;
+        inverse = svd.matrixV() * singular.cwiseAbs2().cwiseInverse().asDiagonal() * svd.matrixV().transpose();
+        return C::Available;
+    }
+    const double epsilon = std::numeric_limits<double>::epsilon();
+    if (rank < width && spectral_norm(negative * svd.matrixV().rightCols(width - rank)) > epsilon * spectral_norm(negative))
+        return C::IndefiniteInformation;
+    if (!rank) return C::SingularInformation;
+    const Eigen::MatrixXd scaled = svd.matrixV().leftCols(rank) * singular.head(rank).cwiseInverse().asDiagonal();
+    const Eigen::MatrixXd k = negative * scaled;
+    if (!k.allFinite()) return C::Unavailable;
+    const double norm = spectral_norm(k), squared = norm * norm;
+    if (!std::isfinite(squared)) return C::Unavailable;
+    cov.information_margin = 1.0 - squared;
+    const double rounding = epsilon * (singular[0] / singular[rank - 1]) * std::max(1.0, squared);
+    if (*cov.information_margin < -rounding) return C::IndefiniteInformation;
+    if (rank < width || *cov.information_margin <= rounding) return C::SingularInformation;
+    const Eigen::MatrixXd identity = Eigen::MatrixXd::Identity(width, width);
+    const Eigen::LLT<Eigen::MatrixXd> llt(identity - k.transpose() * k);
+    if (llt.info() != Eigen::Success) return C::Unavailable;
+    inverse = scaled * llt.solve(identity) * scaled.transpose();
+    return C::Available;
+}
+
+void prior_ratios(const FitRequest& request, const PriorRows& prior, const Eigen::MatrixXd& optimizer, FitCovariance& cov) {
+    for (std::size_t k = 0; k < request.priors.size(); ++k) {
+        const auto& block = request.priors[k];
+        const auto count = block.coordinates.size();
+        Eigen::VectorXd scale(count);
+        for (std::size_t i = 0; i < count; ++i) scale[i] = request.coordinates.coordinates[block.coordinates[i]].scale;
+        const Eigen::MatrixXd base = scale.asDiagonal() * optimizer(block.coordinates, block.coordinates) * scale.asDiagonal();
+        auto& ratios = cov.prior_variance_ratio.emplace_back();
+        for (std::size_t i = 0; i < count; ++i) ratios.push_back(base(i, i) / block.covariance[i * count + i]);
+        auto& contrasts = cov.prior_contrast_variance_ratio.emplace_back();
+        for (std::size_t i = 0; i < block.contrasts.size(); ++i) {
+            const Eigen::Map<const Eigen::VectorXd> c(block.contrasts[i].data(), count);
+            contrasts.push_back(c.dot(base * c) / prior.contrast_variances[k][i]);
+        }
+    }
+}
+
+FitCovarianceStatus covariance(FitResult& result, const ObservationEvaluator::Impl& evaluator,
+    const std::vector<double>& loss_curvatures, const std::vector<double>& point,
     const std::vector<double>& lower, const std::vector<double>& upper, FitTermination termination) {
     auto& cov = result.covariance;
+    const auto& request = evaluator.request;
+    const auto n = evaluator.n;
     const auto& set = request.coordinates;
     const auto width = static_cast<Eigen::Index>(point.size());
+    const bool robust = robust_loss(request), has_prior = !request.priors.empty();
     cov.assumption = "unit-variance weighted residuals, independent errors and a regular local "
                      "linearization at an interior point; multiply by variance_factor for an "
                      "unknown common variance; no claim under bounds, rank deficiency or model discrepancy";
     if (request.uncertainty) cov.assumption = std::string("known absolute ")
         + (request.uncertainty->covariance || request.uncertainty->correlation ? "joint Gaussian covariance" : "independent Gaussian sigmas")
         + "; local Gaussian linearization, with reconciled inputs eliminated; no common variance estimate";
+    if (robust || has_prior) {
+        const bool score = result.target_kind == "robust_score" || result.target_kind == "generalized_posterior";
+        cov.assumption = score ? "linearized inverse objective curvature has no likelihood meaning"
+            : has_prior ? "linearized inverse information is a local Laplace posterior covariance"
+                        : "linearized inverse information for the declared proper residual likelihood";
+        cov.assumption += "; assumes absolute inverse-variance weighting or declared absolute measurement uncertainties; "
+                          "residual second derivatives are omitted";
+        if (robust || !request.groups.empty())
+            cov.assumption += "; linearized sandwich uses independent sampling groups and excludes the prior from the score";
+    }
     const auto latent = result.reconciliation ? result.reconciliation->corrections.size() : 0;
-    cov.objective_rows = objective_rows(request, latent, true);
-    if (cov.objective_rows.empty()) return FitCovarianceStatus::RankDeficient;
+    cov.objective_rows = objective_rows(request, latent, !robust && !has_prior);
     const auto& values = result.reconciliation ? result.reconciliation->jacobian : result.optimizer_jacobian;
-    const Eigen::MatrixXd jacobian = Eigen::Map<const RowMatrix>(values.data(), n + latent, width)(cov.objective_rows, Eigen::all);
+    const auto observed_count = static_cast<Eigen::Index>(cov.objective_rows.size());
+    const auto& prior_jacobian = evaluator.prior.jacobian;
+    Eigen::MatrixXd jacobian(observed_count + prior_jacobian.rows(), width);
+    jacobian.topRows(observed_count) = Eigen::Map<const RowMatrix>(values.data(), n + latent, width)(cov.objective_rows, Eigen::all);
+    if (has_prior) {
+        jacobian.bottomRows(prior_jacobian.rows()) = prior_jacobian;
+        for (Eigen::Index i = 0; i < prior_jacobian.rows(); ++i) cov.objective_rows.push_back(n + latent + i);
+    }
+    if (cov.objective_rows.empty()) return FitCovarianceStatus::RankDeficient;
     const Eigen::JacobiSVD<Eigen::MatrixXd> svd(jacobian, Eigen::ComputeThinU | Eigen::ComputeThinV);
     const auto& singular = svd.singularValues();
     cov.singular_values.assign(singular.data(), singular.data() + singular.size());
@@ -936,8 +1187,13 @@ FitCovarianceStatus covariance(FitResult& result, const FitRequest& request, std
         cov.left_vectors.assign(left.data(), left.data() + left.size());
     }
     const double floor = policy::FIT_RANK_RECIPROCAL_CONDITION.value * (singular.size() > 0 ? singular(0) : 0.0);
-    cov.rank = static_cast<std::size_t>(std::count_if(cov.singular_values.begin(), cov.singular_values.end(),
-        [&](double value) { return value > floor && value > 0.0; }));
+    cov.rank = static_cast<std::size_t>(jacobian_rank(singular));
+    cov.data_rank = cov.rank;
+    if (has_prior || (!robust && evaluator.stability)) {
+        const auto data = objective_rows(request, latent, false);
+        cov.data_rank = data.empty() ? 0 : jacobian_rank(Eigen::JacobiSVD<Eigen::MatrixXd>(
+            Eigen::Map<const RowMatrix>(values.data(), n + latent, width)(data, Eigen::all)).singularValues());
+    }
     result.rank_records.push_back({"weighted optimizer observation Jacobian", point.size(), cov.rank, floor});
     if (cov.rank < point.size()) core::retain_first(result.first_numerical_failure, [&] {
         core::Convergence record; record.residual = NAN; record.stop = core::Stop::singular;
@@ -949,34 +1205,54 @@ FitCovarianceStatus covariance(FitResult& result, const FitRequest& request, std
         if (std::min(point[c] - lower[c], upper[c] - point[c]) < policy::FIT_ACTIVE_BOUND_DISTANCE.value)
             cov.active_bounds.push_back(c);
     // The variance factor counts only rows that enter the objective (w > 0).
-    if (!request.uncertainty && cov.objective_rows.size() > cov.rank) cov.variance_factor = 2.0 * result.data_cost / static_cast<double>(cov.objective_rows.size() - cov.rank);
+    if (!robust && !has_prior && !request.uncertainty && cov.objective_rows.size() > cov.rank)
+        cov.variance_factor = 2.0 * result.data_cost / static_cast<double>(cov.objective_rows.size() - cov.rank);
     // An unfinished iterate keeps its rank, singular values and bound diagnostics but is not a
     // parameter-covariance estimate.
     if (termination != FitTermination::Settled && termination != FitTermination::AllHeld) {
         cov.variance_factor.reset();
         return FitCovarianceStatus::NotConverged;
     }
-    if (cov.rank < point.size()) return FitCovarianceStatus::RankDeficient;
-    if (std::any_of(request.observations.begin(), request.observations.end(), [](const auto& o) { return o.kind == ObservationKind::Stability; })) {
+    if (!robust && cov.rank < point.size()) return FitCovarianceStatus::RankDeficient;
+    if (evaluator.stability) {
         cov.variance_factor.reset();
-        cov.assumption = "numerical rank includes requirement rows; no statistical covariance claim";
+        cov.assumption = robust || has_prior ? "requirement rows withhold statistical covariance"
+                                            : "numerical rank includes requirement rows; no statistical covariance claim";
         return FitCovarianceStatus::StabilityPenalty;
     }
     if (!cov.active_bounds.empty()) return FitCovarianceStatus::ActiveBound;
-    const Eigen::MatrixXd complete = svd.matrixV() * singular.cwiseAbs2().cwiseInverse().asDiagonal()
-        * svd.matrixV().transpose();
+    Eigen::MatrixXd complete;
+    if (robust) {
+        Eigen::VectorXd curvature = Eigen::VectorXd::Ones(jacobian.rows());
+        for (Eigen::Index i = 0; i < observed_count; ++i) {
+            const auto row = cov.objective_rows[i];
+            curvature[i] = evaluator.multiplicity(row) * loss_curvatures[row];
+        }
+        const auto status = inverse_information(jacobian, curvature, cov, complete);
+        if (status != FitCovarianceStatus::Available) return status;
+    } else {
+        cov.information_singular_values = cov.singular_values;
+        complete = svd.matrixV() * singular.cwiseAbs2().cwiseInverse().asDiagonal() * svd.matrixV().transpose();
+    }
     const Eigen::MatrixXd optimizer = complete.topLeftCorner(set.coordinates.size(), set.coordinates.size());
     const Eigen::Map<const RowMatrix> map(
         result.chart.map.data(), static_cast<Eigen::Index>(result.physical.size()), static_cast<Eigen::Index>(set.coordinates.size()));
     const Eigen::MatrixXd physical = map * optimizer * map.transpose();
     cov.optimizer.assign(optimizer.data(), optimizer.data() + optimizer.size());
     cov.physical.assign(physical.data(), physical.data() + physical.size());
-    if (!request.groups.empty() && all_finite(cov.optimizer) && all_finite(cov.physical)) {
+    if (!optimizer.allFinite() || !physical.allFinite()) {
+        cov.optimizer.clear(); cov.physical.clear();
+        return FitCovarianceStatus::Unavailable;
+    }
+    if (has_prior) prior_ratios(request, evaluator.prior, optimizer, cov);
+    if ((!request.groups.empty() || robust) && request.multiplicities.empty()) {
         std::map<std::size_t, Eigen::VectorXd> scores;
-        for (Eigen::Index i = 0; i < jacobian.rows(); ++i) {
+        for (Eigen::Index i = 0; i < observed_count; ++i) {
             const auto row = cov.objective_rows[i];
-            auto& score = scores.try_emplace(request.groups[row], Eigen::VectorXd::Zero(width)).first->second;
-            score += jacobian.row(i).transpose() * result.weighted_residuals[row];
+            const auto group = request.groups.empty() ? row : request.groups[row];
+            auto& score = scores.try_emplace(group, Eigen::VectorXd::Zero(width)).first->second;
+            const auto weight = robust ? result.robust_weights[row] : 1.0;
+            score += jacobian.row(i).transpose() * (weight * result.weighted_residuals[row]);
         }
         Eigen::MatrixXd sandwich = Eigen::MatrixXd::Zero(width, width);
         for (const auto& entry : scores) {
@@ -994,9 +1270,7 @@ FitCovarianceStatus covariance(FitResult& result, const FitRequest& request, std
             }
         }
     }
-    if (all_finite(cov.optimizer) && all_finite(cov.physical)) return FitCovarianceStatus::Available;
-    cov.optimizer.clear(); cov.physical.clear();
-    return FitCovarianceStatus::Unavailable;
+    return FitCovarianceStatus::Available;
 }
 
 void validate_checks(const FitRequest& request) {
@@ -1160,12 +1434,17 @@ void publish_candidate(FitResult& result, ObservationEvaluation final, const std
     result.parameters = result.chart.parameters;
     result.saturation_predictions = std::move(final.saturation_predictions);
     result.stability_predictions = std::move(final.stability_predictions);
-    result.data_cost = final.data_cost; result.stability_cost = final.stability_cost;
+    result.data_cost = final.data_cost; result.stability_cost = final.stability_cost; result.prior_cost = final.prior_cost;
     result.predictions = std::move(final.predictions);
     result.residuals = std::move(final.residuals);
     result.statuses = std::move(final.statuses);
     result.physical_jacobian = std::move(final.gradient);
+    if (final.weighted.size() > result.predictions.size()) {
+        final.weighted.resize(result.predictions.size());
+        final.optimizer_gradient.resize(result.predictions.size() * result.optimizer.size());
+    }
     result.weighted_residuals = std::move(final.weighted);
+    result.robust_weights = std::move(final.robust_weights);
     result.optimizer_jacobian = std::move(final.optimizer_gradient);
     result.final_cost = final.cost;
 }
@@ -1219,6 +1498,9 @@ void label(FitResult& result, const FitOutcome& outcome) {
 void validate_fit_request(const FitRequest& request, bool optimizing) {
     const auto& set = request.coordinates;
     const auto n = request.observations.size();
+    validate_objective(request);
+    require(request.multiplicities.empty() || (robust_loss(request) && request.multiplicities.size() == n),
+        "robust bootstrap multiplicity width");
     require(request.groups.empty() || request.groups.size() == n, "groups need one label per observation");
     require(request.groups.empty() || !request.uncertainty, "group sandwich with measurement uncertainty is unsupported");
     require(request.groups.empty() || !request.minimax, "group sandwich with minimax is unsupported");
@@ -1264,8 +1546,14 @@ std::vector<double> fit_start(const FitRequest& request) {
 }
 
 static FitResult fit_parameters(const FitRequest& request) {
+    FitResult result(request);
+    try {
+        validate_objective(request);
+    } catch (const std::invalid_argument& error) {
+        result.message = error.what();
+        return result;
+    }
     if (request.minimax && !request.groups.empty()) {
-        FitResult result(request);
         result.message = "fit group sandwich with minimax is unsupported";
         return result;
     }
@@ -1275,11 +1563,11 @@ static FitResult fit_parameters(const FitRequest& request) {
         return fit_parameters(canonical);
     }
     if (request.minimax && !request.uncertainty) return fit_minimax(request);
-    FitResult result(request);
     if (request.minimax) {
         result.message = "fit uncertainty with minimax is unsupported";
         return result;
     }
+    result.target_kind = target_kind(request);
     const auto& set = request.coordinates;
     const std::size_t n = request.observations.size();
     std::vector<double> sqrt_weights(n, 1.0);
@@ -1287,6 +1575,8 @@ static FitResult fit_parameters(const FitRequest& request) {
     try {
         validate_fit_request(request);
         for (std::size_t i = 0; i < request.weights.size(); ++i) sqrt_weights[i] = std::sqrt(request.weights[i]);
+        for (std::size_t i = 0; i < request.multiplicities.size(); ++i)
+            if (request.multiplicities[i] == 0) sqrt_weights[i] = 0.0;
         owned = std::make_unique<ObservationEvaluator::Impl>(request, result, sqrt_weights, MeasurementChart(request));
     } catch (const std::invalid_argument& error) {
         core::retain_failure(result.first_numerical_failure, error, "fit setup");
@@ -1308,9 +1598,33 @@ static FitResult fit_parameters(const FitRequest& request) {
         return result;
     }
     result.initial_cost = evaluator.accepted->rows.cost;
-    Cost cost(request, evaluator);
+    const std::size_t residual_count = evaluator.accepted->rows.weighted.size();
+    Cost cost(evaluator, residual_count);
+    // All blocks read the same committed raw trial. Ceres evaluates them on one thread.
+    std::vector<std::pair<std::unique_ptr<Cost>, ceres::LossFunction*>> blocks;
+    std::vector<std::unique_ptr<ceres::ScaledLoss>> scaled;
+    if (evaluator.loss) {
+        RowIndices remaining_rows;
+        for (std::size_t i = 0; i < residual_count; ++i) {
+            if (!evaluator.robust_row(i)) {
+                remaining_rows.push_back(i);
+                continue;
+            }
+            auto* loss = evaluator.loss.get();
+            if (const auto count = evaluator.multiplicity(i); count != 1) {
+                scaled.push_back(std::make_unique<ceres::ScaledLoss>(loss, count, ceres::DO_NOT_TAKE_OWNERSHIP));
+                loss = scaled.back().get();
+            }
+            blocks.emplace_back(std::make_unique<Cost>(evaluator, 1, RowIndices{i}), loss);
+        }
+        if (!remaining_rows.empty()) {
+            const auto count = remaining_rows.size();
+            blocks.emplace_back(std::make_unique<Cost>(evaluator, count, std::move(remaining_rows)), nullptr);
+        }
+    }
     ceres::Problem::Options problem_options;
     problem_options.cost_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+    problem_options.loss_function_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
     const auto [lower, upper] = evaluator.bounds();
     ceres::Solver::Options options;
     options.trust_region_strategy_type = ceres::LEVENBERG_MARQUARDT;
@@ -1326,7 +1640,7 @@ static FitResult fit_parameters(const FitRequest& request) {
     // Bounds as an active set (a projected step alone stalls against a bound it wants to cross): a
     // coordinate on a bound (within FIT_ACTIVE_BOUND_DISTANCE) whose objective gradient points out of the
     // box is held where it is for a round. A round ends on Ceres convergence, accepted new bound contact,
-    // or an accepted coordinate joining the set; the set is rebuilt from the cached Jacobian, g = J^T r
+    // or an accepted coordinate joining the set; the set is rebuilt from the cached objective gradient
     // through the same evaluation, checks and failure records as a Ceres trial. Joins are added; a held
     // coordinate whose gradient turns inward is released only after a Ceres convergence report or when none
     // would stay free (Nocedal & Wright 2006, Alg. 16.3): its sign is a multiplier only where free gradients vanish.
@@ -1353,7 +1667,8 @@ static FitResult fit_parameters(const FitRequest& request) {
         std::set_union(held.begin(), held.end(), next.begin(), next.end(), std::back_inserter(kept));
         held = summary.termination_type == ceres::CONVERGENCE || kept.size() == width ? next : kept;
         ceres::Problem problem(problem_options);
-        problem.AddResidualBlock(&cost, nullptr, optimizer.data());
+        if (blocks.empty()) problem.AddResidualBlock(&cost, nullptr, optimizer.data());
+        else for (const auto& [block, loss] : blocks) problem.AddResidualBlock(block.get(), loss, optimizer.data());
         auto* box = new BoxChart(optimizer, lower, upper, held, evaluator);  // owned by the problem
         problem.SetManifold(optimizer.data(), box);
         options.callbacks = {box};
@@ -1384,10 +1699,16 @@ static FitResult fit_parameters(const FitRequest& request) {
     const bool usable = outcome.termination != T::Failure && outcome.termination != T::CallbackFailure
         && all_finite(evaluator.accepted->rows.chart.physical);
     const bool finite_gradient = usable && evaluator.gradient_at(optimizer, gradient);
+    const auto loss_curvatures = std::move(evaluator.accepted->rows.loss_curvature);
+    if (!evaluator.loss) {
+        auto& weights = evaluator.accepted->rows.robust_weights;
+        weights.reserve(n);
+        for (const auto weight : evaluator.weights) weights.push_back(weight > 0.0 ? 1.0 : 0.0);
+    }
     publish_candidate(result, std::move(evaluator.accepted->rows), optimizer);
     outcome.candidate = usable ? FitCandidate::Usable : FitCandidate::Values;
     if (usable) {
-        result.covariance.outcome = covariance(result, request, n, optimizer, lower, upper, outcome.termination);
+        result.covariance.outcome = covariance(result, evaluator, loss_curvatures, optimizer, lower, upper, outcome.termination);
         std::vector<Observation> reconciled;
         if (request.uncertainty) {
             reconciled = request.observations;
@@ -1396,9 +1717,12 @@ static FitResult fit_parameters(const FitRequest& request) {
         }
         outcome.acceptance = finish_checks(result, request, request.uncertainty ? &reconciled : nullptr);
         if (!finite_gradient) result.covariance.projected_gradient_norm = NAN;
-        else for (std::size_t c = 0; c < width; ++c)
-            result.covariance.projected_gradient_norm = std::max(result.covariance.projected_gradient_norm,
-                std::abs(optimizer[c] - std::clamp(optimizer[c] - gradient[c], lower[c], upper[c])));
+        else {
+            for (std::size_t c = 0; c < width; ++c)
+                result.covariance.projected_gradient_norm = std::max(result.covariance.projected_gradient_norm,
+                    std::abs(optimizer[c] - std::clamp(optimizer[c] - gradient[c], lower[c], upper[c])));
+            result.objective_gradient = std::move(gradient);
+        }
     }
     owned.reset();
     if (!result.stability_predictions.empty()) {
@@ -1463,7 +1787,9 @@ static std::vector<RefitPrediction> admit_predictions(const FitRequest& request,
 static void predict_fit(const FitRequest& request, const std::vector<RefitPrediction>& rows, FitResult& result, bool values_only = false) {
     const auto& covariance = result.covariance;
     // A published reconciliation is present for an absolute measurement model, including zero latent inputs.
-    const auto scale = result.reconciliation ? std::optional{1.0} : covariance.variance_factor;
+    const bool absolute = result.reconciliation || result.target_kind == "posterior"
+        || (robust_loss(request) && result.target_kind == "likelihood");
+    const auto scale = absolute ? std::optional{1.0} : covariance.variance_factor;
     using C = FitCovarianceStatus;
     const C outcome = values_only ? C::NotEvaluated : covariance.outcome != C::Available ? covariance.outcome
         : covariance.optimizer.empty() ? C::Unavailable : !scale ? C::MissingVarianceFactor : C::Available;
@@ -1487,6 +1813,7 @@ static void predict_fit(const FitRequest& request, const std::vector<RefitPredic
         const auto count = end - begin;
         if (!count) return;
         FitRequest point{request.parameters, request.thermochemistry, request.coordinates, {}, {}, request.controls, request.holds};
+        point.controls.loss = {};
         point.observations.reserve(count);
         for (auto j = begin; j < end; ++j) point.observations.push_back(std::get<Observation>(rows[selected[j]]));
         FitResult failures;
@@ -1538,7 +1865,7 @@ FitResult fit(const FitRequest& request, const std::vector<Observation>& predict
     return result;
 }
 
-static FitResult fit_from_start(FitRequest request, const std::vector<double>& start) {
+FitResult fit_from_start(FitRequest request, const std::vector<double>& start) {
     try {
         request.parameters = evaluate_coordinates(request.parameters, request.coordinates, start, request.holds,
             request.thermochemistry, request.controls.solver_options).parameters;
@@ -1576,8 +1903,13 @@ namespace {
 BootstrapRecord run_refit(FitRequest request, BootstrapRecord draw, const std::vector<std::size_t>& groups,
     const std::vector<std::vector<double>>& starts, const std::vector<RefitPrediction>& prediction_rows) {
     draw.process_id = process_id();
-    for (std::size_t i = 0; i < groups.size(); ++i) if (groups[i] < draw.multiplicities.size())
-        request.weights[i] *= draw.multiplicities[groups[i]];
+    const bool robust = robust_loss(request);
+    if (robust) request.multiplicities.assign(groups.size(), 1);
+    for (std::size_t i = 0; i < groups.size(); ++i) if (groups[i] < draw.multiplicities.size()) {
+        const auto count = draw.multiplicities[groups[i]];
+        if (robust) request.multiplicities[i] = count;
+        else request.weights[i] *= count;
+    }
     const auto [lower, upper] = request.coordinates.optimizer_bounds();
     for (const auto& start : starts) {
         const auto begin = std::chrono::steady_clock::now();

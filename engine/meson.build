@@ -462,6 +462,7 @@ regression_checks = executable(
         'tests/native/regression_j2_inventory_checks.cpp',
         'tests/native/regression_reaction_checks.cpp',
         'tests/native/regression_bootstrap_checks.cpp',
+        'tests/native/regression_loss_prior_checks.cpp',
         'tests/native/regression_measurement_checks.cpp',
         'tests/native/regression_stability_checks.cpp',
         'tests/native/regression_capped_addition_checks.cpp'),
@@ -469,6 +470,7 @@ regression_checks = executable(
 )
 # R1 falsifiers and the #86 density actions in the fast gate; the fitter's cases by explicit selector.
 test('regression', regression_checks, args: ['R1'])
+test('regression/Automatic_fast/loss-prior', regression_checks, args: ['loss-prior'])
 test('regression/Automatic_fast/stability-requirement', regression_checks, args: ['stability-requirement'])
 test('regression/Automatic_fast/nested-support-tangent-plane-action', regression_checks, args: ['nested-support-tangent-plane-action'])
 foreach name : ['electrolyte-prediction-origin', 'compiled-result-origin', 'addition-endpoint-admission', 'addition-endpoint-cache', 'supplied-trial-model',

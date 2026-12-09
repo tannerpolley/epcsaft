@@ -13,6 +13,17 @@
 
 namespace epcsaft::regression {
 
+enum class LossKind { None, Huber, SoftLOne, Cauchy, Arctan };
+struct FitLoss final {
+    LossKind kind = LossKind::None;
+    double scale = 0.0;  // required for a robust loss
+};
+struct GaussianPrior final {
+    std::vector<std::size_t> coordinates;
+    std::vector<double> mean, covariance;  // base-value units, covariance is row-major
+    std::vector<std::vector<double>> contrasts{};
+};
+
 // Ceres trust-region controls; omitted tolerances select their named policies. The
 // iteration and time budgets are caller inputs with no default (ALG-FIT): a fit refuses its
 // request until the caller sets both.
@@ -21,6 +32,7 @@ struct FitControls final {
     int maximum_iterations = 0;
     double maximum_elapsed_time_seconds = 0.0;
     int workers = 0;  // processes evaluating state groups, this one included; 0: one per hardware thread
+    FitLoss loss{};
 };
 
 struct CheckGroup final {
@@ -111,6 +123,8 @@ struct FitRequest final {
     // Engine-internal (fit_sequence): optimizer start; only enthalpy-shift entries are read (see fit_start).
     std::optional<std::vector<double>> start{};
     std::vector<std::size_t> groups{};  // declared labels, one per observation
+    std::vector<GaussianPrior> priors{};
+    std::vector<std::size_t> multiplicities{};  // internal robust bootstrap replication, one count per observation
 };
 
 // One rejected trial: the observation that failed, its typed cause and the optimizer point. A
@@ -132,29 +146,35 @@ struct TrialFailure final {
 // NotEvaluated until a usable candidate's covariance is examined. Available needs a settled interior point of
 // full rank without stability rows; every other value is the cause it is not.
 enum class FitCovarianceStatus {
-    NotEvaluated, Available, NotConverged, RankDeficient, StabilityPenalty, ActiveBound, Unavailable, MinimaxUnavailable, MissingVarianceFactor
+    NotEvaluated, Available, NotConverged, RankDeficient, StabilityPenalty, ActiveBound, Unavailable, MinimaxUnavailable, MissingVarianceFactor,
+    SingularInformation, IndefiniteInformation
 };
 template<class Record>
 const char* covariance_status(const Record& record) noexcept {
     return std::array{"not_evaluated", "available", "not_converged", "rank_deficient", "stability_penalty",
-        "active_bound", "unavailable", "minimax_unavailable", "missing_variance_factor"}[std::size_t(record.outcome)];
+        "active_bound", "unavailable", "minimax_unavailable", "missing_variance_factor",
+        "singular_information", "indefinite_information"}[std::size_t(record.outcome)];
 }
 
-// (J^T J)^-1 of the weighted (whitened, under a declared matrix) optimizer Jacobian, mapped to physical rows by the evaluated D.
-// Available only at an interior point of full rank; otherwise the cause is the status.
+// Linearized inverse information and its map to physical rows. The Jacobian rank
+// and the signed curvature of the objective have separate diagnostics.
 struct FitCovariance final {
     FitCovarianceStatus outcome = FitCovarianceStatus::NotEvaluated;
     std::string assumption;
     std::size_t rank = 0;
+    std::size_t data_rank = 0;
     std::vector<double> singular_values, right_vectors, left_vectors;
+    std::vector<double> information_singular_values;  // singular values of the positive-curvature rows
+    std::optional<double> information_margin;  // 1 - ||K||^2 on the retained subspace, when tested
     double projected_gradient_norm = 0.0;
-    std::vector<std::size_t> objective_rows;  // left-vector row labels, positive-weight observations
+    std::vector<std::size_t> objective_rows;  // left-vector row labels: observations, inputs, then priors
     std::vector<std::size_t> active_bounds;  // optimizer coordinates at a bound
     std::vector<double> optimizer;  // U x U, symmetric
     std::vector<double> physical;   // R x R, symmetric
     std::optional<double> variance_factor;  // sum(w r^2) / (n_w - rank) over the n_w rows with w > 0
     std::vector<double> sandwich_optimizer, sandwich_physical;
     std::vector<std::optional<double>> sandwich_se_ratio;
+    std::vector<std::vector<double>> prior_variance_ratio, prior_contrast_variance_ratio;  // per prior block
 };
 
 struct StabilityTransition final {
@@ -207,7 +227,8 @@ struct FitResult final {
     std::string termination = "not_run";
     std::string message;
     bool usable = false;  // a finite candidate point with values was published; status says how it terminated
-    double data_cost = 0.0, stability_cost = 0.0;
+    double data_cost = 0.0, stability_cost = 0.0, prior_cost = 0.0;
+    std::string target_kind;
     std::vector<double> optimizer;
     std::vector<double> physical;  // one value per physical row of the coordinate set
     Parameters parameters;
@@ -216,6 +237,8 @@ struct FitResult final {
     std::vector<double> predictions;
     std::vector<double> residuals;           // declared form, unweighted
     std::vector<double> weighted_residuals;  // sqrt(w) r, the optimizer residual; whitened under a declared matrix
+    std::vector<double> robust_weights;      // rho' per observation, zero for rows excluded from the objective
+    std::vector<double> objective_gradient;  // all optimizer columns, including measured inputs
     std::vector<double> physical_jacobian;   // n x R: d(value)/d(theta)
     std::vector<double> optimizer_jacobian;  // n x U: Ceres weighted residual columns; minimax raw value columns
     std::vector<ObservationStatus> statuses;  // NotEvaluated for skipped rows or rows after a failed prediction
@@ -225,7 +248,7 @@ struct FitResult final {
     std::size_t jacobian_evaluations = 0;
     std::size_t trial_failures = 0;
     std::vector<double> iteration_seconds, iteration_costs;  // per Ceres iteration, 0 = the start
-    // Ceres: 0.5 sum(w r^2); minimax: unavailable (NaN). A failed Ceres evaluation leaves zero, never a partial
+    // Ceres: complete objective; minimax: unavailable (NaN). A failed Ceres evaluation leaves zero, never a partial
     // or infinite sum. final_cost and the row vectors are evaluated if and only if a candidate was published
     // (predictions non-empty). initial_cost is evaluated once the start was committed and survives a later
     // final-point failure, where final_cost keeps its default zero.
@@ -250,7 +273,8 @@ struct ObservationEvaluation final {
     // complete standardized and, under a declared matrix, whitened objective columns).
     std::vector<double> residual_optimizer_gradient;
     std::vector<ObservationStatus> statuses;
-    double cost = 0.0, data_cost = 0.0, stability_cost = 0.0;
+    double cost = 0.0, data_cost = 0.0, stability_cost = 0.0, prior_cost = 0.0;
+    std::vector<double> robust_weights, loss_curvature;
     std::optional<core::Convergence> first_numerical_failure;
     std::size_t first_numerical_failure_observation = 0;
     EvaluatedCoordinates chart;
@@ -287,6 +311,7 @@ struct EPC_EXCEPTION FitInterrupted final {};
 [[noreturn]] EPC_API void serve_fit(int fd);
 #endif  // a worker process: its rows of every evaluation, over fd
 EPC_API FitResult fit(const FitRequest& request, const std::vector<Observation>& prediction_rows = {});
+EPC_API FitResult fit_from_start(FitRequest request, const std::vector<double>& start);
 EPC_API std::vector<FitResult> fit_sequence(FitRequest request, const std::vector<std::vector<double>>& starts,
     int iterations, double seconds, const std::vector<Observation>& prediction_rows = {});  // shared budgets, ordered results; unstarted points are absent
 

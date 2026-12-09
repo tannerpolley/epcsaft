@@ -406,6 +406,27 @@ reported row is where the row-order running sum stops being representable. That
 row, or a row whose own weighted residual is not finite, is a typed `nonfinite`
 trial failure at every evaluation, and no infinite or partial sum is reported as
 a cost.
+
+The optional Huber, SoftLOne, Cauchy or Arctan loss changes each standardized
+data row's cost according to EqID: `robust_fit_objective`. Retain the
+unrobustified residuals and report their influence weights $\rho'(z_i^2)$
+alongside them. A declared Gaussian prior adds its own cost in the physical
+base-coordinate units. Its covariance ratios compare local fitted variance to
+the declared prior variance, either per coordinate or in a declared contrast.
+A ratio above one is possible with negative data curvature. A robust loss or
+prior withholds the common residual variance factor.
+
+The residual kernel is proper for ordinary Gaussian loss, Huber, SoftLOne and
+Cauchy with scale greater than one. Cauchy at scale at most one and Arctan
+give a robust score. `target_kind` reports `likelihood` or `robust_score` without
+a prior and `posterior` or `generalized_posterior` with one. A likelihood
+interpretation uses absolute inverse-variance weighting and excludes stability
+requirements. The linearized inverse information and sandwich use EqID:
+`robust_fit_information`. For a robust score the first matrix is inverse
+objective curvature and the sandwich estimates local statistical covariance.
+Both matrices are withheld for singular or indefinite information. See
+[ALG-FIT](../../science/algorithms.md#robust-losses-and-gaussian-priors).
+
 The result carries a `status` field (converged, limit_reached,
 initial_evaluation_failed, failed) and the solver's own termination message,
 which distinguishes an iteration limit from a time limit; a nonzero count of

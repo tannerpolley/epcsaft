@@ -19,7 +19,8 @@ from ._declarations import enum_members as _enum_members, set_fields as _set_fie
 from ._log import logged
 from ._core import (
     MinimaxRequest, MinimaxResult, MinimaxRow, ObservationEvaluation, HydrationHold, HoldResult, EvaluatedCoordinates, CheckMetric, CheckGroup, CheckResult,
-    CoordinateTarget, Coordinate, CoordinateSet, FitControls, FitCovariance, FitResult, Observation, PredictionUncertainty, ObservationKind,
+    CoordinateTarget, Coordinate, CoordinateSet, FitControls, FitCovariance, FitLoss, FitResult, GaussianPrior, LossKind,
+    Observation, PredictionUncertainty, ObservationKind,
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
     MeasuredInputKind, MeasuredInput, MeasurementGroup, MeasurementUncertainty, InputReconciliation,
     BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
@@ -60,7 +61,7 @@ _KINDS = {
     "solute_activity": ObservationKind.PhaseSoluteActivity,
     "concentration": ObservationKind.PhaseConcentration,
 }
-__all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitResult", "PredictionUncertainty", "Observation", "ObservationKind",
+__all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitLoss", "FitResult", "GaussianPrior", "LossKind", "PredictionUncertainty", "Observation", "ObservationKind",
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
            "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "differentiate", "fit", "fitted_parameters", "observation",
            "predict", "log_linear", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
@@ -885,7 +886,8 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, singular_vectors: bool | None = None,
         minimax: MinimaxRequest | None = None, uncertainty: MeasurementUncertainty | None = None,
-        prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None) -> FitResult: ...
+        prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None,
+        priors: Sequence[GaussianPrior] | None = None) -> FitResult: ...
 
 
 @overload
@@ -896,7 +898,8 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         starts: Sequence[Sequence[float]], shared_iterations: int | None = None,
         shared_seconds: float | None = None, minimax: MinimaxRequest | None = None,
         uncertainty: MeasurementUncertainty | None = None,
-        prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None) -> list[FitResult]: ...
+        prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None,
+        priors: Sequence[GaussianPrior] | None = None) -> list[FitResult]: ...
 
 
 @overload
@@ -906,7 +909,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None,
         starts: Sequence[Sequence[float]] | None = None, groups: Sequence[int],
         bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]],
-        prediction_rows: Sequence[Observation] | None = None) -> BootstrapResult: ...
+        prediction_rows: Sequence[Observation] | None = None, priors: Sequence[GaussianPrior] | None = None) -> BootstrapResult: ...
 
 
 def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
@@ -918,6 +921,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         uncertainty: MeasurementUncertainty | None = None,
         prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None,
         bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None,
+        priors: Sequence[GaussianPrior] | None = None,
 ) -> FitResult | list[FitResult] | BootstrapResult:
     """Fit physical parameters with native least squares or declared guarded minimax.
 
@@ -970,6 +974,11 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         Each supplied start gets the full controls budget. With no supplied
         starts, every draw begins at the fitted base point. Observable ranges
         propagate parameter variation at fixed inputs.
+    priors : sequence of GaussianPrior, optional
+        Gaussian blocks on distinct declared base coordinates, with means and
+        positive-definite covariances in their physical units. A prior assumes
+        absolute observation weighting. It can include coordinate contrasts
+        for reporting posterior to prior variance ratios.
 
     Returns
     -------
@@ -1003,7 +1012,8 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         parameters._native, thermochemistry, list(coordinates), list(observations), list(weights or ()), controls,
         list(holds or ()), list(checks or ()), None if baseline is None else baseline._native, bool(singular_vectors),
         None if starts is None else [list(start) for start in starts], shared_iterations, shared_seconds, minimax, uncertainty,
-        () if prediction_rows is None else prediction_rows, () if groups is None else groups, bootstrap)
+        () if prediction_rows is None else prediction_rows, () if groups is None else groups, bootstrap,
+        () if priors is None else priors)
 
 
 def fitted_parameters(start: Parameters, result: FitResult) -> Parameters:
