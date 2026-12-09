@@ -593,11 +593,39 @@ crossings with the shared safeguarded Newton and bisection method.
 
 Enumeration has a cap of
 `DENSITY_BRACKET_INTERVALS * DENSITY_MAX_ITERATIONS` = 2,400 new evaluations,
-including derivative isolation and Newton refinement. A rising sign-changing
-bracket at adjacent representable densities is resolved. Return the endpoint
-with the smaller absolute reduced residual and retain the measured residual.
-The regularity check consumes this convergence decision and bounds density
-uncertainty using the larger of the requested and measured reduced residuals.
+including derivative isolation and Newton refinement. At the selected crossing,
+require both the caller's reduced criterion $\tau_d$ and the pressure criterion
+`DENSITY_PRESSURE_RELATIVE_RESIDUAL` ($\tau_p=10^{-7}$). With
+$F=P(\rho)-P^*$, the effective limit is
+$L(\rho)=\min(\tau_d\rho RT,\tau_pP^*)$ in Pa. The requested reduced tolerance
+and the reported reduced residual keep their original units.
+
+If the residual and local binary64 assembly and association uncertainty consume
+the pressure budget, polish the connected stable crossing in the existing wider
+scalar. Evaluate $P=RT(\rho-\Phi^r_V)$ and its exact density derivatives
+through the composition-fixed affine volume lane. Classify the actual binary64
+endpoints. With $E_i$ the wider assembly rounding, public pressure rounding and
+propagated association uncertainty, a proved density floor requires adjacent
+densities, positive slope and $F_\mathrm{lo}+E_\mathrm{lo}<-L(\rho_\mathrm{lo})$
+and $F_\mathrm{hi}-E_\mathrm{hi}>L(\rho_\mathrm{hi})$. The EOS pressure step
+and the local slope and curvature must also agree within the decision margin.
+Report the endpoint with the smaller measured pressure discrepancy and retain
+the signed witness. Uncertainty that could change the decision leaves it unresolved.
+
+Fixed-pressure and direct-density State publication choose precision at the
+exported density using the same target-free check. Use the wider volume lane
+when the binary64 assembly and association warning for each of the two
+independent pressure evaluations, search and State, plus half the local density
+step in pressure, $|P_\rho|\,\operatorname{ulp}(\rho)/2$, reaches
+$\min(\tau_d\rho RT,\tau_p|P|)$ at the binary64 sample. The step leaves room
+for rounding a root to the nearest public density. The fixed-pressure solve
+also checks closure against the prescribed pressure. Compute $Z=P/(\rho RT)$
+from the published pressure and use that $Z$ for direct-density fugacity.
+Fixed-pressure fugacity retains its specified pressure basis. The analytic
+ideal-gas branch checks the measured residual from $P=\rho RT$ without the
+residual-EOS assembly warning. Inverse density actions require the achieved
+closure to meet both criteria. A proved density floor retains available
+central observable values at the reported density.
 
 Unresolved helper work, cap exhaustion, adjacency before agreement or pressure
 closure, nonfinite evaluations, association interruptions, tangent pressure
@@ -1041,7 +1069,13 @@ b_{a,1}=\frac{w_{a,1}r_{a,0}+w_{a,0}r_{a,1}
 -w_{a,0}r_{a,0}\widetilde X_{a,1}/\widetilde X_{a,0}}{\widetilde X_{a,0}}.
 $$
 Here $w_{a,1}=\nu_a s_{n_i}\mathbf1_{i(a)=i}$ on an amount path and zero on
-a volume path; $w_{a,2}=0$. The gradient error is $E_1/|s_i|$. Second-coefficient
+a volume path; $w_{a,2}=0$. The gradient error is $E_1/|s_i|$. For the wider pressure lane, form residual
+radii from the achieved coefficients plus working epsilon times the site count
+and coefficient scale. Propagate them through the coupled first two equations
+using the absolute inverse action and a checked wider preconditioner defect.
+For corrected blocks use the declared association site gradient. Multiply
+the resulting volume-gradient estimate by $RT$ to obtain the pressure
+contribution in Pa. Second-coefficient
 verification uses $E_2=\sum_a\sum_{k=0}^2|b_{a,k}e_{a,2-k}|$,
 $2E_2/s_i^2$ for a diagonal Hessian entry and
 $(E_2^{i+j}+E_2^i+E_2^j)/|s_i s_j|$ for a polarized mixed entry.
@@ -1061,7 +1095,12 @@ and physical projection. Arithmetic error remains separate from achieved inner
 error; a tiny inner estimate is not the total floating-point error.
 
 Refinement engages once when the double estimate or its actual correction
-exceeds `TWO_DENSITY_FORWARD_ERROR`, the 1e-10 log-density target. It repeats the shared Helmholtz,
+exceeds `TWO_DENSITY_FORWARD_ERROR`, the 1e-10 log-density target, or the
+liquid pressure check consumes its closure budget. Evaluate achieved pressures
+again at the densities exported by the packing chart. A nearer chart
+coordinate is used only if the original equilibrium rows and branch admission
+still pass. The phase closure record can carry a signed bracket on that chart.
+Equilibrium row convergence and phase pressure closure have separate records. It repeats the shared Helmholtz,
 temperature/geometry, polar and association arithmetic in the selected wider scalar
 (defined in `engine/native/core/wider_scalar.hpp`; see ALG-REFERENCE), using
 the existing Newton damping and bounds and remaining work limits. No fluid or
@@ -1592,8 +1631,13 @@ MA57 free-pressure feasibility solves use adaptive barrier updates, with the
 existing monotone policy for warm starts. Coalesced phases on a singular cold
 step enter source recovery. An eligible declared neutral fixed-temperature bubble
 can also enter source recovery after a stalled step computation with no topology
-event. A stalled nonfatal restoration on a reacting primary attempt can enter the
-existing physical-mol retry. At 265.95 K five methane/ethane starts
+event. An eligible reacting fixed-temperature bubble can enter the same source
+recovery when a strict reference evaluation during an optimizer trial refuses a
+proved binary64 pressure floor. The trial remains refused, and admission of the
+recovered reacting endpoint requires the requested equilibrium row tolerance and
+the existing reference and branch checks. A stalled nonfatal restoration on a
+reacting primary attempt can enter the existing physical-mol retry. At 265.95 K
+five methane/ethane starts
 needed 523 recovery evaluations apiece with unrelaxed bounds on MA57. With
 relaxed bounds each exhausted its 2,048-evaluation allowance.
 

@@ -251,6 +251,7 @@ double largest_difference(const std::vector<double>& left, const std::vector<dou
 
 static void clear_state(EquilibriumResult& result) {
     result.phase_pressures.clear();
+    result.phase_pressure_closures.clear();
     result.optimizer_state.reset();
     result.prepared_endpoint.reset();
     result.temperature.reset();
@@ -2026,13 +2027,45 @@ void two_density_iteration(EquilibriumResult& result, const DriverLimits* limits
     ++result.iterations;
 }
 
+properties::PressurePoint phase_pressure_sample(const PureIsothermalValues<double>& phase, double rt, double rho) {
+    const auto fv = phase.derivative.gradient[1];
+    const double p = rt * (rho - fv), site = rt * phase.derivative.gradient_floor;
+    return {rho, p, phase.pressure_density_derivative, 0,
+        properties::pressure_roundoff(rt, rho, fv) + site, site, {}, phase.derivative.first_numerical_failure};
+}
+
+bool phase_pressure_replay(const properties::PressurePoint& point, double rt, double p, double tolerance) {
+    return properties::pressure_cancellation(point.pressure, point.uncertainty) ||
+        !properties::pressure_closure(point, rt, p, tolerance).requested_tolerance_met;
+}
+
+struct ChartNeighbor {
+    double density, coordinate, from;
+};
+
+std::optional<ChartNeighbor> adjacent_chart_density(double coordinate, double density, double packing, bool increase) {
+    const double toward = increase ? INFINITY : -INFINITY;
+    for (std::size_t i = 0; i < policy::DENSITY_MAX_ITERATIONS.value; ++i) {
+        const double next = std::nextafter(coordinate, toward);
+        const double rho = 1.0 / (packing / std::exp(next));
+        if (rho != density) return ChartNeighbor{rho, next, coordinate};
+        coordinate = next;
+    }
+    return {};
+}
+
 PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std::vector<double>& logs,
-    std::size_t vapor, double shift, EquilibriumResult& result, const DriverLimits* limits) {
+    std::size_t vapor, EquilibriumResult& result, const DriverLimits* limits, bool pressure_replay) {
     using Real = WiderScalar;
     using Vector = Eigen::Matrix<Real, 2, 1>;
     [[maybe_unused]] const core::ScopedX87Precision precision;
     const auto liquid = 1 - vapor;
     const Real t = at.temperature;
+    const double packing = c.model->packing_fraction_coefficient(double(t), {1.0});
+    const Real chart_shift = wide_math::log(Real(packing));
+    const auto exported_density = [&](const PhasePoint& endpoint, std::size_t phase) {
+        return 1.0 / (packing / std::exp(endpoint.point[c.shape[phase].volume]));
+    };
     const auto evaluate = [&](const Vector& u) {
         two_density_evaluation(result, limits);
         const Real vl = wide_math::exp(-u[0]), vv = wide_math::exp(-u[1]);
@@ -2043,21 +2076,52 @@ PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std:
     };
     Vector u{Real(logs[liquid]), Real(logs[vapor])};
     auto sample = evaluate(u);
+    bool locally_stalled = false;
     for (;;) {
         const auto& [rows, pressure, potential] = sample;
         const auto lu = rows.jacobian.fullPivLu();
         if (lu.rank() != 2) throw std::domain_error("two-density Jacobian rank");
         const Vector delta = lu.solve(-rows.residual);
         const Real norm = rows.residual.cwiseAbs().maxCoeff();
-        if (norm <= rows.floor || delta.cwiseAbs().maxCoeff() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value) {
+        if (norm <= rows.floor || (!pressure_replay && delta.cwiseAbs().maxCoeff() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value)
+            || locally_stalled || (u + delta).eval() == u) {
             auto point = std::move(at.point);
-            point[c.shape[liquid].volume] = double(u[0] + shift);
-            point[c.shape[vapor].volume] = double(u[1] + shift);
+            point[c.shape[liquid].volume] = double(u[0] + chart_shift);
+            point[c.shape[vapor].volume] = double(u[1] + chart_shift);
             point[c.primal_size - 1] = double(pressure);
             point[c.primal_size] = double(potential + at.standard.derivative[0][0]);
             two_density_evaluation(result, limits);
             auto endpoint = c.prepare(point, true, &result.first_numerical_failure);
-            const Vector exported(wide_math::log(Real(1.0 / endpoint.volume[liquid])), wide_math::log(Real(1.0 / endpoint.volume[vapor])));
+            const double rt = GAS_CONSTANT_J_PER_MOL_K * double(t);
+            const double target = double(pressure);
+            const double tolerance = c.model->solver_options().value(policy::density);
+            const double rho = exported_density(endpoint, liquid);
+            const auto initial_pressure = phase_pressure_sample(endpoint.pure[liquid], rt, rho);
+            if (phase_pressure_replay(initial_pressure, rt, target, tolerance)) {
+                two_density_evaluation(result, limits);
+                const auto current = properties::pressure_closure(
+                    properties::wider_pressure(*c.model, double(t), rho, {1.0}), rt, target, tolerance);
+                const auto column = c.shape[liquid].volume;
+                if (!current.requested_tolerance_met)
+                    if (const auto neighbor = adjacent_chart_density(point[column], rho,
+                            packing, current.signed_residual_pa < 0)) {
+                        two_density_evaluation(result, limits);
+                        const auto probe = properties::wider_pressure(*c.model, double(t), neighbor->density, {1.0});
+                        if (probe.slope > 0 && std::abs(probe.pressure - target) < std::abs(current.signed_residual_pa)) {
+                            point[column] = neighbor->coordinate;
+                            two_density_evaluation(result, limits);
+                            auto candidate = c.prepare(point, true, &result.first_numerical_failure);
+                            const auto rows = c.evaluate_at(candidate);
+                            if (candidate.volume[liquid] < candidate.volume[vapor] &&
+                                maximum_abs(c.classified_residuals(candidate, rows.values)) <=
+                                    c.problem.solver_options.value(policy::row) &&
+                                (!limits || !limits->admit || !limits->admit(candidate)))
+                                endpoint = std::move(candidate);
+                        }
+                    }
+            }
+            const Vector exported(wide_math::log(Real(exported_density(endpoint, liquid))),
+                wide_math::log(Real(exported_density(endpoint, vapor))));
             const auto checked = std::get<0>(evaluate(exported));
             retain_precision(result, checked.jacobian, double(checked.residual.cwiseAbs().maxCoeff()),
                 double(checked.floor), double((exported - u).cwiseAbs().maxCoeff()));
@@ -2075,14 +2139,59 @@ PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std:
             moved = true;
             break;
         }
-        if (!moved) throw std::domain_error("two-density correction did not contract at working precision");
+        if (!moved) {
+            if (!pressure_replay || delta.cwiseAbs().maxCoeff() > policy::EQUILIBRIUM_POLISH_CORRECTION.value)
+                throw std::domain_error("two-density correction did not contract at working precision");
+            // Keep the finite row solution. Its exported pressure receives a separate check.
+            locally_stalled = true;
+        }
     }
 }
 
-void report_branch_pressures(const CompiledSystem& c, EquilibriumResult& result) {
-    if (result.success && result.phase_pressures.empty())
-        for (const double rho : result.molar_densities)
-            result.phase_pressures.push_back(c.model->pure_isothermal(*result.temperature, 1.0 / rho).pressure);
+void report_branch_pressures(const CompiledSystem& c, EquilibriumResult& result, const DriverLimits* limits = nullptr) {
+    if (!result.success || !result.phase_pressures.empty() || !one_component_two_density_eligible(c)) return;
+    const double t = *result.temperature, target = *result.pressure, rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    const double tolerance = c.model->solver_options().value(policy::density);
+    const auto replay = [&](double rho) -> std::optional<properties::PressurePoint> {
+        try {
+            two_density_evaluation(result, limits);
+            auto point = properties::wider_pressure(*c.model, t, rho, {1.0});
+            core::retain_first(result.first_numerical_failure, point.first_numerical_failure);
+            return point;
+        } catch (const std::exception& error) {
+            rethrow_driver_defect(error);
+            core::retain_failure(result.first_numerical_failure, error, "saturation pressure replay");
+            return {};
+        }
+    };
+    for (std::size_t phase = 0; phase < result.molar_densities.size(); ++phase) {
+        const double rho = result.molar_densities[phase];
+        auto point = phase_pressure_sample(c.model->pure_isothermal(t, 1.0 / rho), rt, rho);
+        core::retain_first(result.first_numerical_failure, point.first_numerical_failure);
+        if (phase_pressure_replay(point, rt, target, tolerance)) {
+            if (auto wide = replay(rho)) point = *wide;
+            else point.uncertainty = INFINITY;
+        }
+        auto closure = properties::pressure_closure(point, rt, target, tolerance);
+        if (!closure.requested_tolerance_met) {
+            const auto coord = result.coordinates[c.shape[phase].volume];
+            const double packing = c.model->packing_fraction_coefficient(t, {1.0});
+            if (std::isfinite(point.uncertainty))
+                if (const auto neighbor = adjacent_chart_density(coord, point.density, packing, closure.signed_residual_pa < 0))
+                    if (const auto adjacent = replay(neighbor->density)) {
+                        const auto& lo = adjacent->density < point.density ? *adjacent : point;
+                        const auto& hi = adjacent->density < point.density ? point : *adjacent;
+                        closure.witness = properties::pressure_witness(lo, hi, rt, target, tolerance,
+                            std::minmax(neighbor->from, neighbor->coordinate));
+                    }
+            result.message += "; phase " + std::to_string(phase + 1) +
+                (closure.witness ? " pressure closure limited by the packing chart, residual "
+                                 : " pressure closure unresolved, residual ") +
+                core::optional_number(closure.signed_residual_pa) + " Pa";
+        }
+        result.phase_pressures.push_back(closure.achieved_pressure_pa);
+        result.phase_pressure_closures.push_back(std::move(closure));
+    }
 }
 } // namespace
 
@@ -2156,15 +2265,18 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
                 retain_precision(result, jacobian, norm, at.floor);
                 const double error = result.linear_solve_diagnostics->forward_error_estimate;
                 auto rank = core::numerical_rank(lu, "log_density");
-                if (error > policy::TWO_DENSITY_FORWARD_ERROR.value
-                    && std::numeric_limits<WiderScalar>::digits > std::numeric_limits<double>::digits) {
+                const double rt = GAS_CONSTANT_J_PER_MOL_K * at.phase.temperature;
+                const double tolerance = c.model->solver_options().value(policy::density);
+                const bool pressure_replay = phase_pressure_replay(phase_pressure_sample(at.phase.pure[1 - vapor], rt,
+                    1.0 / at.phase.volume[1 - vapor]), rt, at.phase.pressure, tolerance);
+                if (error > policy::TWO_DENSITY_FORWARD_ERROR.value || pressure_replay) {
                     core::ConditioningObservation warning{"two-density saturation", "", "infinity", "inverse action"};
                     warning.controls = {at.phase.temperature};
                     warning.error = error;
                     warning.criterion = policy::TWO_DENSITY_FORWARD_ERROR.name;
                     warning.criterion_value = policy::TWO_DENSITY_FORWARD_ERROR.value;
                     core::observe_conditioning(rank, warning, u);
-                    at.phase = refine_two_density(c, std::move(at.phase), u, vapor, shift, result, limits);
+                    at.phase = refine_two_density(c, std::move(at.phase), u, vapor, result, limits, pressure_replay);
                     retain_endpoint_rows(c, at.phase, c.evaluate_at(at.phase), result, record);
                     if (!(record.residual <= record.criterion->value)) throw std::domain_error("two-density exported rows miss the caller criterion");
                 }
@@ -2195,7 +2307,7 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
         result.message = core::describe(record);
         result = publish_candidate(c, at.phase, std::move(result), scope, limits);
         admit_branch(c, result, scope, limits);
-        report_branch_pressures(c, result);
+        report_branch_pressures(c, result, limits);
     } catch (const BudgetExhausted& error) {
         result.message = error.what();
         reject_elapsed(result, scope, limits);
@@ -2598,15 +2710,16 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
             return failed;
         }
     }();
-    if (pure_recovery || (automatic_recovery && compiled.has_reaction && result.retry == Retry::Source)) {
+    if (pure_recovery || (automatic_recovery && compiled.has_reaction && result.source_recovery_requested())) {
         if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
             core::retain_failure(result.first_numerical_failure, error, "saturation initialization");
             if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) result.terminal_numerical_failure = failure->record;
             refuse(result);
             if (!result.last_full_evaluation) result.convergence.residual = std::numeric_limits<double>::quiet_NaN();
         });
-        return recover_from_source(compiled, std::move(result));
+        result = recover_from_source(compiled, std::move(result));
     }
+    report_branch_pressures(compiled, result, limits);
     if (critical && result.failure) with_failure(result.failure, [&](const std::exception& error) {
         core::retain_failure(result.first_numerical_failure, error, "critical initialization"); });
     return critical && !result.success ? recover_critical(compiled, std::move(result), scope) : result;
@@ -2758,10 +2871,20 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model, co
                 auto point = ordered_seed(c, starts[i], work, stages.work);
                 if (work.iterations_spent()) throw BudgetExhausted("iteration budget exhausted by the seed solves");
                 result = structural_result(c, scope);
-                if (c.feasible) *result = run_driver(c, std::move(point), *result, scope, nullptr, &work);
-                if (result->failure) std::rethrow_exception(result->failure);
-                admit_branch(c, *result, scope, &work);
+                if (c.feasible) {
+                    if (one_component_two_density_eligible(c)) {
+                        auto reduced = one_component_two_density_attempt(c, point, *result, scope, &work);
+                        if (reduced.success) *result = std::move(reduced);
+                        else stages.add(reduced);
+                    }
+                    if (!result->success) {
+                        *result = run_driver(c, std::move(point), *result, scope, nullptr, &work);
+                        if (result->failure) std::rethrow_exception(result->failure);
+                        admit_branch(c, *result, scope, &work);
+                    }
+                }
                 work.check("elapsed work budget exhausted in admission");
+                report_branch_pressures(c, *result, &work);
                 out.causes[i] = result->message;
                 if (result->success) {
                     if (result->requested_tolerance_met.value_or(false)) out.selected = i;
