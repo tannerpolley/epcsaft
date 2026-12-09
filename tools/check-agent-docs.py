@@ -41,7 +41,7 @@ def check():
             problem = None
             if re.search(r"tannerpolley/ePC-SAFT(?![\w-])", line):
                 problem = "use tannerpolley/epcsaft"
-            elif re.search(r"(?<![\w-])analyses/", line):
+            elif re.search(r"(?<![\w-])analyses/(?!authority\.json\b)", line):
                 problem = "use the current validation path"
             marker = re.match(r"^\s*(`{3,}|~{3,})", line)
             if marker:

@@ -84,7 +84,9 @@ reactive Lithium by implication.
 ## Engine responsibilities
 
 The private repository's study index, `index.qmd`, organizes the validation
-studies.
+studies, and its checked analysis authority inventory lives at
+`validation/analyses/authority.json` (with ignored `.pse-runs/` scratch and
+verified remote `archive/<study>/<run>` tags).
 
 Native dependencies run downward in `ARCHITECTURE.yaml`; the root
 [native calculation rule](../../AGENTS.md#native-calculation-rule) owns execution.
