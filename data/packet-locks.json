@@ -445,6 +445,41 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "phreeqc-bischofite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-bischofite/1",
+      "packet_fingerprint": "a8cfefbdeb485a94a79a407fdd0b23e2c609a0173feb561d418e775348221f9d",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-calcite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-calcite/1",
+      "packet_fingerprint": "d042307bff16e712c69cfe549d36fd8b181fd056ae6244cfd0cbc117b93f54bc",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-calcium-sulfates",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-calcium-sulfates/1",
+      "packet_fingerprint": "8c79499e3faae297a73d7cfeced373f5ee3efd8214c45527c95f27a14ef9e374",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sodium-sulfates",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sodium-sulfates/1",
+      "packet_fingerprint": "9aa80dfae3c3224d7267e4a9de328caf8aad4ecf3b504ff7e8cf0cc499338987",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sylvite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sylvite/1",
+      "packet_fingerprint": "525252d31b238056b8f0e556c1ea9a5c80893ffac6fe2abd1e037671262c4bfd",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "robinson-covington-1968-kcl-cacl2-observations",
       "packet_version": "1",
       "packet_path": "data/packets/robinson-covington-1968-kcl-cacl2-observations/1",

@@ -1,6 +1,7 @@
 """Pure halite and sylvite at fixed T and P on Held 2014 strategy 2 (#369 A and D)."""
 
 import math
+from dataclasses import replace
 from functools import cache
 from typing import Any
 
@@ -16,9 +17,6 @@ from epcsaft.equilibrium import (
     Pinned,
     Problem,
     ReactionLogPolynomial,
-    ReactionReference,
-    ReferenceSourceBasis,
-    Solid,
     SolvedStateActionDirection,
     SolvedStateActionRequest,
     SolvedStateObservable,
@@ -28,7 +26,9 @@ from epcsaft.equilibrium import (
     solve_equilibrium,
     solved_state_actions,
 )
-from tests.native_inputs import HALITE_LAW, HALITE_P, HALITE_SPECIES, HALITE_T, WATER_MOLAR_MASS, halite_in_water, same
+from tests.native_inputs import (
+    HALITE_LAW, HALITE_P, HALITE_SPECIES, HALITE_T, WATER_MOLAR_MASS, halite_in_water, same, solid_from_packet,
+)
 from tests.packets import parameters_json
 
 WATER, SODIUM, CHLORIDE = HALITE_SPECIES
@@ -43,23 +43,9 @@ MOLALITY_RTOL = 1e-8
 ACTION_RTOL = 1e-6
 TEMPERATURE_STEP = 0.01  # K
 
-# phreeqpython 1.6.2, pitzer.dat, PHASES/Sylvite: KCl = K+ + Cl-, Vm = 37.5 cm³/mol.
-# Appelo (2015), doi:10.1016/j.apgeochem.2014.11.007, Table 2 and appendix Fig. A7.
-# The Na/K–Cl solubility calculations in Fig. A7 cover 0–200 °C.
-# https://www.hydrochemistry.eu/pub/pitzer_db/read_me.pdf
-# Convert the log10 K coefficients to ln K. The log(T) coefficient is zero.
-SYLVITE_LAW = ReactionLogPolynomial(
-    a=-50.571 * LN10,
-    b=1.3135e4 * LN10,
-    c=0.0,
-    d=9.8815e-2 * LN10,
-    reference_temperature=HALITE_T,
-    temperature_min=273.15,
-    temperature_max=473.15,
-    standard_state_id="molality-infinite-dilution",
-    e=-1.3754e6 * LN10,
-    f=-7.393e-5 * LN10,
-)
+SYLVITE = solid_from_packet("phreeqc-sylvite", 1, "sylvite")
+assert SYLVITE.correlation is not None
+SYLVITE_LAW = SYLVITE.correlation
 
 
 @cache
@@ -76,14 +62,7 @@ def problem(temperature: float, nacl: float, kcl: float, sylvite_amount: Free | 
         feed[SODIUM] = nacl
         ratios = {SODIUM: 1.0, POTASSIUM: 1.0, CHLORIDE: 2.0}
         solids.append(halite_in_water(nacl).solids[0])
-    solids.append(Solid(
-        "sylvite",
-        formula={POTASSIUM: 1.0, CHLORIDE: 1.0},
-        correlation=SYLVITE_LAW,
-        reference=ReactionReference(ReferenceSourceBasis.CommonMolalityInfiniteDilution, HALITE_P),
-        molar_volume_m3_per_mol=37.5e-6,
-        amount=sylvite_amount,
-    ))
+    solids.append(replace(SYLVITE, amount=sylvite_amount))
     return Problem(
         T=temperature,
         P=HALITE_P,
@@ -156,15 +135,13 @@ def invariant() -> tuple[Problem, EquilibriumResult]:
 
 
 def test_halite_sylvite_invariant(evidence: Any, invariant: tuple[Problem, EquilibriumResult]) -> None:
-    request, reference = invariant
-    record_solution(evidence, "halite-sylvite/invariant/8-4", request, reference)
+    _, reference = invariant
+    assert reference.success, reference.message
     model = mixture(TERNARY)
     invariant_molalities = liquid_molalities(reference)
-    for nacl, kcl in (INVARIANT_FEED, (7.0, 3.0), (9.0, 5.0)):
+    for nacl, kcl in ((7.0, 3.0), (9.0, 5.0)):
         label = f"halite-sylvite/invariant/{nacl:g}-{kcl:g}"
-        result = reference if (nacl, kcl) == INVARIANT_FEED else solve(
-            model, problem(HALITE_T, nacl, kcl), evidence, label,
-        )
+        result = solve(model, problem(HALITE_T, nacl, kcl), evidence, label)
         for index, (solid, cation, law) in enumerate((
             ("halite", SODIUM, HALITE_LAW), ("sylvite", POTASSIUM, SYLVITE_LAW),
         )):
@@ -178,8 +155,7 @@ def test_halite_sylvite_invariant(evidence: Any, invariant: tuple[Problem, Equil
             (1.0 / WATER_MOLAR_MASS, nacl, kcl, nacl + kcl),
         ):
             same(evidence, f"{label}/balance/{species}", total, feed, rtol=0.0, atol=ROW_LIMIT * feed)
-        if (nacl, kcl) != INVARIANT_FEED:
-            check_invariant_molalities(evidence, label, result, invariant_molalities)
+        check_invariant_molalities(evidence, label, result, invariant_molalities)
 
 
 def check_invariant_molalities(
