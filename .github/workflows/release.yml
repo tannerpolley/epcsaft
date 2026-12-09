@@ -48,8 +48,15 @@ jobs:
           tar -xzf "$archive" --strip-components=1 -C source
           uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
           bad=$(find source \( -name '*.pdf' -o -name 'libhsl.so*' -o -name '*.pem' -o -name '.env' \
-            -o -name feos-esper-2023 -o -name feos-rehner-2023 \) -print)
+            -o -name feos-esper-2023 -o -name feos-rehner-2023 -o -name esper-parameters.json \
+            -o -path 'source/analyses/reproduction/2025-figiel' \) -print)
           if [[ -n "$bad" ]]; then echo "$bad"; exit 1; fi
+          if grep -ilE '^[[:space:]]*(license_or_use_basis|use_basis)[[:space:]]*=.*(CC[-[:space:]]+BY[-[:space:]]+NC|creativecommons.org/licenses/by-nc)' source/data/packets/*/*/packet.toml; then
+            echo "CC BY-NC packet in release archive" >&2
+            exit 1
+          fi
+          python3 -B source/engine/tools/stage_bundled_packets.py stage "$RUNNER_TEMP/release-packets"
+          python3 -B source/engine/tools/stage_bundled_packets.py verify "$RUNNER_TEMP/release-packets"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

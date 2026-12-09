@@ -6,12 +6,7 @@ jobs=$("$PYTHON" "$RECIPE_DIR/build-jobs.py" bindings-ninja)
     --config-settings=setup-args=--wrap-mode=nodownload \
     --config-settings=setup-args=-Depcsaft_build=python \
     --config-settings=compile-args=-j"$jobs"
-mkdir -p "$SP_DIR/epcsaft/data/packets"
-cp "$SRC_DIR/data/packet-index.json" "$SP_DIR/epcsaft/data/"
-for packet in feos-gross-sadowski-2001 feos-gross-sadowski-2002; do
-    mkdir -p "$SP_DIR/epcsaft/data/packets/$packet"
-    cp -a "$SRC_DIR/data/packets/$packet/1" "$SP_DIR/epcsaft/data/packets/$packet/"
-done
+"$PYTHON" -B engine/tools/stage_bundled_packets.py verify "$SP_DIR/epcsaft/data" --licenses licenses/bundled-packets
 if [[ $target_platform == osx-* ]]; then
     ipopt_library=$(basename "$(otool -D "$IPOPT_PREFIX/lib/libipopt.dylib" | tail -n 1)")
     install -m755 "$IPOPT_PREFIX/lib/$ipopt_library" "$SP_DIR/epcsaft/"

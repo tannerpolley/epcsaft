@@ -1,5 +1,19 @@
 {
   "source_sha256": "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363",
+  "catalog_inventory": {
+    "products/gas": 1269,
+    "products/condensed": 761,
+    "reactants-only/gas": 8,
+    "reactants-only/condensed": 73,
+    "reactants-only/no-cp-fit": 54
+  },
+  "assigned_enthalpy_source": {
+    "source_id": "gordon-mcbride-cea-1996",
+    "citation": "Gordon, S.; McBride, B. J. Computer Program for Calculation of Complex Chemical Equilibrium Compositions and Applications. II. Users Manual and Program Description. NASA RP-1311, June 1996, Appendix A.",
+    "url": "https://ntrs.nasa.gov/api/citations/19960044559/downloads/19960044559.pdf",
+    "file_sha256": "09bc8a8d215daa8d7902c194e812a67466074f8154c81fb4c94f95a42b435a1a",
+    "use_basis": "Appendix A specifies that zero-interval reactants carry assigned enthalpy at the source temperature."
+  },
   "species": {
     "hydrogen": {"name": "H2", "appendix_page": 130},
     "methane": {"name": "CH4", "appendix_page": 83},

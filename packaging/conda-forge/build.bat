@@ -7,11 +7,7 @@ set /p JOBS=<jobs.txt
 if not defined JOBS exit /b 1
 "%PYTHON%" -m pip install ./engine -vv --no-deps --no-build-isolation "--config-settings=build-dir=%SRC_DIR%\engine\build-bindings" --config-settings=setup-args=--wrap-mode=nodownload --config-settings=setup-args=-Depcsaft_build=python --config-settings=compile-args=-j%JOBS%
 if errorlevel 1 exit /b 1
-for %%P in (feos-gross-sadowski-2001 feos-gross-sadowski-2002) do (
-  xcopy /e /i /y /q "%SRC_DIR%\data\packets\%%P\1" "%SP_DIR%\epcsaft\data\packets\%%P\1"
-  if errorlevel 1 exit /b 1
-)
-copy /y "%SRC_DIR%\data\packet-index.json" "%SP_DIR%\epcsaft\data\"
+"%PYTHON%" -B engine/tools/stage_bundled_packets.py verify "%SP_DIR%\epcsaft\data" --licenses licenses/bundled-packets
 if errorlevel 1 exit /b 1
 copy "%LIBRARY_PREFIX%\bin\epcsaft_ipopt_31420.dll" "%SP_DIR%\epcsaft\"
 if errorlevel 1 exit /b 1

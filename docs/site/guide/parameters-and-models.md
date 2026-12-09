@@ -85,31 +85,35 @@ as unknown; the [limits](../limits.md) explain this distinction.
 
 ## Installed and downloaded packets
 
-Conda installs `feos-gross-sadowski-2001/1` for nonassociating fluids and
-`feos-gross-sadowski-2002/1` for associating fluids.
-`epcsaft.installed_packet_root()` returns their root,
-`Path(epcsaft.__file__).resolve().parent / "data" / "packets"`, which can be
-absent when the installation contains no bundled packets. A misspelled
-component name raises `ParameterError` that points to the valid names.
+Wheels and Conda packages include `feos-gross-sadowski-2001/1` for
+nonassociating fluids, `feos-gross-sadowski-2002/1` for associating fluids,
+and `nasa-glenn-2002-ideal-gas/1` for ideal-gas calorics.
+`epcsaft.installed_packet_root()` returns their filesystem root.
+A misspelled component name raises `ParameterError` that points to the valid names.
 
 ```{doctest}
->>> from pathlib import Path
 >>> import epcsaft
->>> assert epcsaft.installed_packet_root() == Path(epcsaft.__file__).resolve().parent / "data" / "packets"
->>> packets = Path("data/packets")  # extracted source or checkout
->>> epcsaft.Parameters.from_packets(packets, [("feos-gross-sadowski-2001/1", ["propan"])])
-Traceback (most recent call last):
-    ...
-epcsaft._core.ParameterError: feos-gross-sadowski-2001/1 has no component propan; see components[].component_id in data/packets/feos-gross-sadowski-2001/1/parameters/parameters.json
+>>> packets = epcsaft.installed_packet_root()
+>>> ethanol = epcsaft.Parameters.from_packets(packets, [("feos-gross-sadowski-2002/1", ["ethanol"])])
+>>> ethanol.component_ids
+('ethanol',)
 ```
 
 Use `epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-N")` to list
 the installed water parameterizations. For a checkout or extracted source
 release, call `epcsaft.find_packets("water", root="data/packets")`.
-Search by exact name, synonym, formula, CAS number or whole InChIKey.
+Search by exact name, synonym, formula, CAS number, whole InChIKey or SMILES.
 Names ignore case and whitespace. Formulas preserve element-symbol case and
 ionic charge, so `Ca2+` and `Ca+2` find calcium ions. Search individual ions
 for an electrolyte.
+
+Literal SMILES lookup preserves case and trims leading and trailing whitespace.
+`epcsaft.find_packets("CCO")` finds the bundled ethanol record. Install
+`epcsaft[structure]` to compare canonical isomeric SMILES, for example
+`epcsaft.find_packets("OCC", structure=True)`. This mode preserves isotopes,
+stereochemistry, charge and fragments. It raises `ValueError` for malformed
+queries. A different valid structure such as dimethyl ether (`COC`) does
+not match ethanol.
 
 Each row gives the packet version, component ID, source citations and
 intended use. `loadable` reports whether that component alone passes
@@ -171,9 +175,10 @@ also omits them. Total enthalpy requires an ideal-gas thermal record for each
 component. The [propane quickstart](../quickstart.md#pure-propane-saturation)
 shows the returned `MissingRecord` and `None` for total enthalpy.
 
-The downloadable `nasa-glenn-2002-hda-species/1` packet supplies NASA9
-ideal-gas records for hydrogen, methane, benzene and toluene. Load those
-records separately from the EOS parameters. The
+The bundled `nasa-glenn-2002-ideal-gas/1` packet supplies NASA9 ideal-gas
+records at 1 bar for 17 species, including benzene and toluene. Construct
+`ThermochemistryPacket` from its `parameters/nasa9-records.json` and call
+`select` with the same ordered species IDs as the EOS parameters. The
 [methane caloric example](../examples/methane-caloric-properties.ipynb)
 shows how to attach the methane record and read total and residual properties.
 
