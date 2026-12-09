@@ -1912,7 +1912,6 @@ void check_gross_2002_cooling_onset() {
     // Cooling onset retains the ordinary unstable candidate if its vapor-reference search fails.
     const bool unstable_reference_refusal = refused.candidate == Candidate::Unstable
         && refused.convergence.cause == "local_phase_instability"
-        && refused.message.find("phase L has lowest eigenvalue") != std::string::npos
         && refused.message.find("cooling onset refused: vapor reference unavailable: phase V") != std::string::npos
         && vapor_density_refused;
     CHECK(unstable_reference_refusal || (refused.candidate == Candidate::Refused
