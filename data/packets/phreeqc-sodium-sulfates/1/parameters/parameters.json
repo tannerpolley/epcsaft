@@ -1,0 +1,59 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "mirabilite",
+      "formula": {
+        "sulfate-anion": 1,
+        "sodium-cation": 2,
+        "water": 10
+      },
+      "molar_volume_m3_per_mol": 0.000216,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          293.15,
+          313.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": 108.58004559012556,
+          "b": 0.0,
+          "c": 141.078,
+          "d": -0.37375561229479354,
+          "e": 0.0,
+          "f": 0.0
+        }
+      }
+    },
+    {
+      "solid_id": "thenardite",
+      "formula": {
+        "sodium-cation": 2,
+        "sulfate-anion": 1
+      },
+      "molar_volume_m3_per_mol": 5.29e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          293.15,
+          313.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": -44.006938344665144,
+          "b": 0.0,
+          "c": -30.8341,
+          "d": 0.1980775800397198,
+          "e": 0.0,
+          "f": -0.0001770803065767071
+        }
+      }
+    }
+  ]
+}

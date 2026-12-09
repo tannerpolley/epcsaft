@@ -39,6 +39,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "feos-gross-sadowski-2002-binary",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-gross-sadowski-2002-binary/1",
+      "packet_fingerprint": "d5ee7ece7d3ae6111c88f3bd99bb43d08e7a9f64d72acddcc6f203ef50c2d742",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "figiel-2025-aqueous-iodides",
       "packet_version": "2",
       "packet_path": "data/packets/figiel-2025-aqueous-iodides/2",
@@ -442,6 +449,41 @@
       "packet_version": "1",
       "packet_path": "data/packets/el-guendouzi-2004-licl-nacl-observations/1",
       "packet_fingerprint": "020992ba5ec1f655206cecc0c7dae1f02dca422a0f2c4122dfd5add07a5924e6",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-bischofite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-bischofite/1",
+      "packet_fingerprint": "a8cfefbdeb485a94a79a407fdd0b23e2c609a0173feb561d418e775348221f9d",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-calcite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-calcite/1",
+      "packet_fingerprint": "d042307bff16e712c69cfe549d36fd8b181fd056ae6244cfd0cbc117b93f54bc",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-calcium-sulfates",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-calcium-sulfates/1",
+      "packet_fingerprint": "8c79499e3faae297a73d7cfeced373f5ee3efd8214c45527c95f27a14ef9e374",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sodium-sulfates",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sodium-sulfates/1",
+      "packet_fingerprint": "9aa80dfae3c3224d7267e4a9de328caf8aad4ecf3b504ff7e8cf0cc499338987",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sylvite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sylvite/1",
+      "packet_fingerprint": "525252d31b238056b8f0e556c1ea9a5c80893ffac6fe2abd1e037671262c4bfd",
       "materialization": "byte-for-byte"
     },
     {

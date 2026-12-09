@@ -18,6 +18,7 @@ WATER = {
     ("ascani-2022-case-study-2-electrolyte-lle/2", "water", False),
     ("ascani-2022-case-study-2-electrolyte-lle/3", "water", True),
     ("feos-gross-sadowski-2002/1", "water", True),
+    ("feos-gross-sadowski-2002-binary/1", "water", True),
     ("figiel-2025-aqueous-iodides/2", "water", False),
     ("figiel-2025-aqueous-iodides/3", "water", True),
     ("figiel-2025-chloride-activity-refit/1", "water", True),

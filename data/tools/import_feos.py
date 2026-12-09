@@ -5,42 +5,62 @@ Usage: python3 data/tools/import_feos.py <directory holding the four FeOs JSON f
 Every source record becomes an admitted Engine record or a refusal with its cause
 (sources/record-accounting.csv). Decimal source values convert before binary64 rounding. No equation
 of state is evaluated. Rerun data/tools/parameter_index.py afterwards."""
-import csv, io, json, math, sys
+import csv
+import io
+import json
+import sys
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
-from validate_packets import ROOT, sha256
+if __package__:
+    from .association_volume import geometric_to_arithmetic_volume
+    from .validate_packets import ROOT, sha256
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from data.tools.association_volume import geometric_to_arithmetic_volume
+    from data.tools.validate_packets import ROOT, sha256
 
 REPO, COMMIT, TREE = "feos-org/feos", "af84e3f9da2fac2d102d449cd07cbbb48237617b", "1e7fb4770d9055b96d010e0b3f3f2d0241269508"
 HASH = {"gross2001.json": "f4b4018c7f02341b937c086cbb38626b72c1f3f3d9677a26b463112e16dfd404",
         "gross2002.json": "9680ae8998565feabf6b3808bc2f11df288f55db049677ccebe08a937332c491",
         "esper2023.json": "87fdcd8733245d90cd6ad9e9d7d0583bd3f7ffb3c4d67a25197190f289e2a679",
         "rehner2023_binary.json": "8b7d008b2bdf7ec49542eb443e36078fbe46e2737775126589c1718dfa13c335"}
-META = json.loads((Path(__file__).with_name("import_feos.json")).read_text())  # citations, licences, domains: data
+META = json.loads((Path(__file__).with_name("import_feos.json")).read_text(encoding="utf-8"))  # citations, licences, domains: data
 
 
 class Refused(Exception):
     pass
 
 
-def value(magnitude, unit):
+Record = dict[str, Any]
+PureRecord = tuple[Record, list[Record], list[Record], float]
+AccountingRow = tuple[str, str, int, str, str, str]
+
+
+def value(magnitude: float | Decimal, unit: str) -> Record:
     return {"magnitude": float(magnitude), "unit": unit}
 
 
-def positive(*numbers):
+def positive(*numbers: object) -> None:
     if not all(isinstance(x, Decimal) and x.is_finite() and x > 0 for x in numbers):
         raise Refused("missing, nonpositive or nonfinite parameter")
 
 
-def pure(record, locator, source, polar):
+def pure(record: Record, locator: str, source: str, polar: bool) -> PureRecord:
     """Component, sites and self edge of one pure record; FeOs na are donor (a), nb acceptor (b) sites."""
     if unknown := set(record) - {"identifier", "molarweight", "m", "sigma", "epsilon_k", "association_sites", "mu"}:
         raise Refused(f"unconsumed field {','.join(sorted(unknown))}")  # e.g. a quadrupole: no polar expansion here
     cid = record["identifier"]["name"]
     positive(*(record.get(k) for k in ("molarweight", "m", "sigma", "epsilon_k")))
-    prov = lambda field: {"source_id": source, "locator": f"{locator}.{field}", "domain_id": source}
-    coef = lambda family, field, magnitude, unit: {"identity": f"component/{cid}/{family}", "family": family,
-                                                  "value": value(magnitude, unit), "provenance": prov(field)}
+
+    def prov(field: str) -> Record:
+        return {"source_id": source, "locator": f"{locator}.{field}", "domain_id": source}
+
+    def coef(family: str, field: str, magnitude: float | Decimal, unit: str) -> Record:
+        return {"identity": f"component/{cid}/{family}", "family": family,
+                "value": value(magnitude, unit), "provenance": prov(field)}
+
     coefficients = [coef("segment_count", "m", record["m"], "dimensionless"), coef("segment_diameter", "sigma", record["sigma"], "angstrom"),
                     coef("dispersion_energy_over_k", "epsilon_k", record["epsilon_k"], "kelvin")]
     if polar:  # Gross-Vrabec 2006 via FeOs: one dipole per molecule; mu absent is nonpolar (Esper 2023 Sec. III)
@@ -68,7 +88,8 @@ def pure(record, locator, source, polar):
     return {"component_id": cid, "identifier": record["identifier"], "fixed": fixed, "coefficients": coefficients}, sites, edges, sigma
 
 
-def edge(a, b, energy, volume, provenance, source=None):
+def edge(a: str, b: str, energy: float | Decimal, volume: float | Decimal,
+         provenance: Record | None, source: Record | None = None) -> Record:
     names = f"association/{a}/a/{b}/b"
     return {"endpoint_a": {"component_id": a, "site_id": "a"}, "endpoint_b": {"component_id": b, "site_id": "b"},
             **({} if source else {"energy_over_k": {"identity": f"{names}/energy_over_k", "value": value(energy, "kelvin")},
@@ -76,49 +97,58 @@ def edge(a, b, energy, volume, provenance, source=None):
             "source": source or {"kind": "explicit", "provenance": [provenance]}}
 
 
-def rule(a, b, provenance):
+def rule(a: str, b: str, provenance: Record) -> Record:
     inputs = {k: [f"association/{c}/a/{c}/b/{k}" for c in (a, b)] for k in ("energy_over_k", "volume")}
     return edge(a, b, 0, 0, None, {"kind": "combining-rule", "rule_id": "wolbach-sandler", "inputs": inputs, "provenance": [provenance]})
 
 
-def convert(directory):
-    loaded, rows, packets = {}, [], {}
+def convert(directory: Path) -> list[AccountingRow]:
+    loaded: dict[str, Any] = {}
+    rows: list[AccountingRow] = []
+    packets: dict[str, tuple[dict[str, PureRecord], list[Record], list[Record], list[Record]]] = {}
     for name, digest in HASH.items():
         if sha256(directory / name) != digest:
             raise SystemExit(f"{name}: SHA-256 differs from the pinned FeOs {COMMIT} file")
-        loaded[name] = json.loads((directory / name).read_text(), parse_float=Decimal, parse_int=Decimal)
+        loaded[name] = json.loads((directory / name).read_text(encoding="utf-8"), parse_float=Decimal, parse_int=Decimal)
     for name, packet_id in (("gross2001.json", "feos-gross-sadowski-2001"), ("gross2002.json", "feos-gross-sadowski-2002"),
                             ("esper2023.json", "feos-esper-2023")):
         admitted = {}
-        for index, record in enumerate(loaded[name]):
+        for pure_index, record in enumerate(loaded[name]):
             try:
-                admitted[record["identifier"]["cas"]] = pure(record, f"parameters/pcsaft/{name}[{index}]", packet_id, name == "esper2023.json")
-                rows.append((packet_id, name, index, record["identifier"]["name"], "admitted", ""))
+                admitted[record["identifier"]["cas"]] = pure(record, f"parameters/pcsaft/{name}[{pure_index}]", packet_id, name == "esper2023.json")
+                rows.append((packet_id, name, pure_index, record["identifier"]["name"], "admitted", ""))
             except Refused as cause:
-                rows.append((packet_id, name, index, record["identifier"].get("name"), "refused", str(cause)))
+                rows.append((packet_id, name, pure_index, record["identifier"].get("name"), "refused", str(cause)))
         packets[packet_id] = (admitted, [], [], [])
     esper, gross2002 = packets["feos-esper-2023"][0], packets["feos-gross-sadowski-2002"]
     associating = [cas for cas, item in gross2002[0].items() if item[2]]
     provenance = {"source_id": "feos-gross-sadowski-2002", "locator": "Gross-Sadowski 2002 Eqs. 2-3 (Wolbach-Sandler)",
                   "domain_id": "feos-gross-sadowski-2002"}
-    for i, a in enumerate(associating):  # explicit source rules; k_ij stays absent, so a binary selection refuses on it
-        for b in associating[i + 1:]:
-            ida, idb = gross2002[0][a][0]["component_id"], gross2002[0][b][0]["component_id"]
+    for i, cas_a in enumerate(associating):  # explicit source rules; k_ij stays absent, so a binary selection refuses on it
+        for cas_b in associating[i + 1:]:
+            ida, idb = gross2002[0][cas_a][0]["component_id"], gross2002[0][cas_b][0]["component_id"]
             gross2002[2].extend((rule(ida, idb, provenance), rule(idb, ida, provenance)))
-    used, pairs, edges, none = {}, [], [], []
+    used: dict[str, PureRecord] = {}
+    pairs: list[Record] = []
+    edges: list[Record] = []
+    none: list[Record] = []
     for index, record in enumerate(loaded["rehner2023_binary.json"]):
         locator, source = f"parameters/pcsaft/rehner2023_binary.json[{index}]", "feos-rehner-2023"
-        ends = [esper.get(record.get(k, {}).get("cas")) for k in ("id1", "id2")]
+        ends = [esper.get(record.get(k, {}).get("cas", "")) for k in ("id1", "id2")]
         try:
             if set(record) - {"id1", "id2", "k_ij", "association_sites"}:
                 raise Refused("unconsumed binary field")
-            if None in ends:
+            end_a, end_b = ends
+            if end_a is None or end_b is None:
                 raise Refused("endpoint absent from or refused in esper2023.json")
             if ("k_ij" in record) == ("association_sites" in record):
                 raise Refused("expected exactly one fitted binary parameter")  # Rehner 2023 Sec. 3: k_ij or eps^AiBj
-            (a, sa, ea, sig_a), (b, sb, eb, sig_b) = ends
+            (a, sa, ea, sig_a), (b, sb, eb, sig_b) = end_a, end_b
             ida, idb = a["component_id"], b["component_id"]
-            prov = lambda note: {"source_id": source, "locator": f"{locator}{note}", "domain_id": source}
+
+            def prov(note: str) -> Record:
+                return {"source_id": source, "locator": f"{locator}{note}", "domain_id": source}
+
             k = record.get("k_ij", Decimal(0))
             if not k.is_finite():
                 raise Refused("nonfinite k_ij")
@@ -134,7 +164,7 @@ def convert(directory):
                     raise Refused("nonpositive fitted cross-association energy: Eq. 17 strength below zero")
                 positive(site["kappa_ab"], site["epsilon_k_ab"])
                 # Eq. 17 volume basis (sigma_i sigma_j)^(3/2) -> the Engine's ((sigma_i + sigma_j)/2)^3 at constant sigma
-                volume = float(site["kappa_ab"]) * (sig_a * sig_b) ** 1.5 / ((sig_a + sig_b) / 2) ** 3
+                volume = geometric_to_arithmetic_volume(float(site["kappa_ab"]), sig_a, sig_b)
                 pair_edges = [edge(x, y, site["epsilon_k_ab"], volume, prov(".association_sites")) for x, y in donors]
             elif ea and eb:
                 pair_edges = [rule(ida, idb, prov(": Eqs. 17-18 combining rule")), rule(idb, ida, prov(": Eqs. 17-18 combining rule"))]
@@ -144,7 +174,7 @@ def convert(directory):
                 {"identity": f"pair/{ida}/{idb}/k_ij", "family": "k_ij", "value": value(k, "dimensionless"), "provenance": prov(note)}]})
             edges += pair_edges
             none += [declared] if declared else []
-            used.update({c["identifier"]["cas"]: e for c, e in ((a, ends[0]), (b, ends[1]))})
+            used.update({c["identifier"]["cas"]: e for c, e in ((a, end_a), (b, end_b))})
             rows.append((source, "rehner2023_binary.json", index, f"{record['id1']['cas']}/{record['id2']['cas']}", "admitted", ""))
         except Refused as cause:
             rows.append((source, "rehner2023_binary.json", index, f"{record['id1'].get('cas')}/{record['id2'].get('cas')}", "refused", str(cause)))
@@ -154,7 +184,8 @@ def convert(directory):
     return rows
 
 
-def write(packet_id, admitted, pairs, extra, none, rows):
+def write(packet_id: str, admitted: dict[str, PureRecord], pairs: list[Record], extra: list[Record],
+          none: list[Record], rows: list[AccountingRow]) -> None:
     meta, root = META[packet_id], ROOT / "packets" / packet_id / "1"
     components = [item[0] for item in admitted.values()]
     sites = [s for item in admitted.values() for s in item[1]]
@@ -173,7 +204,7 @@ def write(packet_id, admitted, pairs, extra, none, rows):
     files["sources/record-accounting.csv"] = table.getvalue()
     for relative, text in files.items():
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
-        (root / relative).write_text(text)
+        (root / relative).write_text(text, encoding="utf-8")
     origin = "\n".join(f'\n[[records]]\nretained_path = "{p}"\nsha256 = "{sha256(root / p)}"\norigin_repository = "{REPO}"\n'
                        f'origin_commit = "{COMMIT}"\norigin_tree = "{TREE}"\norigin_path = "parameters/pcsaft/{meta["file"]}"\n'
                        f'origin_sha256 = "{HASH[meta["file"]]}"\nrecipe = "data/tools/import_feos.py"' for p in files)
@@ -191,12 +222,11 @@ def write(packet_id, admitted, pairs, extra, none, rows):
                                      ("provenance/source-origin.toml", "provenance", "application/toml", "Non-numeric repository, commit, path and hash identifiers.")):
         toml.append(f"\n[[files]]\npath = {q(path)}\nrole = {q(role)}\nmedia_type = {q(media)}\nsha256 = {q(sha256(root / path))}\n"
                     f"source_refs = {ids}\ndomain_refs = [{q(packet_id)}]\nunits_basis = {q(units)}")
-    (root / "packet.toml").write_text("\n".join(toml) + "\n")
-
+    (root / "packet.toml").write_text("\n".join(toml) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
-    counts = {}
-    for packet_id, _, _, _, disposition, _ in convert(Path(sys.argv[1])):
+    counts: dict[tuple[str, str], int] = {}
+    for packet_id, _file, _index, _identity, disposition, _cause in convert(Path(sys.argv[1])):
         counts[packet_id, disposition] = counts.get((packet_id, disposition), 0) + 1
     print(json.dumps({f"{p}/{d}": n for (p, d), n in sorted(counts.items())}, indent=1))

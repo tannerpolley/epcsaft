@@ -1,0 +1,61 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+transformations = [
+ "Join each FeOs binary endpoint CAS to the unique admitted component in the two explicit pure packet versions.",
+ "Copy endpoint components, their site records and self edges verbatim. Preserve explicit Wolbach–Sandler cross edges from the 2002 pure basis only for listed pairs.",
+ "Map each FeOs k_ij directly to the dimensionless native pair coefficient, with a zero-based upstream row locator. Carry every upstream pair and leave unlisted pair coefficients absent.",
+]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "7c9b181afe093ee0a78996fba60d198a00b5071d6c721a2cb4c03c4180bf4922"
+
+[[records]]
+retained_path = "sources/gross2002_binary.json"
+sha256 = "1093a489fe6b98e2bdb3ece7280fbc4d10570d32d427cf51b4cfbe0f0a10d64f"
+
+[[records]]
+retained_path = "sources/LICENSE"
+sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"
+
+[[sources]]
+source_id = "feos-gross-sadowski-2002-binary"
+packet_id = "feos-gross-sadowski-2002-binary"
+packet_version = "1"
+packet_member = "sources/gross2002_binary.json"
+role = "binary interactions"
+sha256 = "1093a489fe6b98e2bdb3ece7280fbc4d10570d32d427cf51b4cfbe0f0a10d64f"
+origin_repository = "feos-org/feos"
+origin_commit = "af84e3f9da2fac2d102d449cd07cbbb48237617b"
+origin_tree = "1e7fb4770d9055b96d010e0b3f3f2d0241269508"
+origin_path = "parameters/pcsaft/gross2002_binary.json"
+origin_sha256 = "1093a489fe6b98e2bdb3ece7280fbc4d10570d32d427cf51b4cfbe0f0a10d64f"
+
+[[sources]]
+source_id = "feos-mit"
+packet_id = "feos-gross-sadowski-2002-binary"
+packet_version = "1"
+packet_member = "sources/LICENSE"
+role = "license"
+sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"
+origin_repository = "feos-org/feos"
+origin_commit = "af84e3f9da2fac2d102d449cd07cbbb48237617b"
+origin_tree = "1e7fb4770d9055b96d010e0b3f3f2d0241269508"
+origin_path = "license-mit"
+origin_sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"
+
+[[sources]]
+source_id = "feos-gross-sadowski-2001"
+packet_id = "feos-gross-sadowski-2001"
+packet_version = "1"
+packet_member = "parameters/parameters.json"
+role = "pure parameter and association basis"
+sha256 = "cefc2e03edb436121c4270492071c86b1f1021a58168c3348fc421d9143aaa6f"
+
+[[sources]]
+source_id = "feos-gross-sadowski-2002"
+packet_id = "feos-gross-sadowski-2002"
+packet_version = "1"
+packet_member = "parameters/parameters.json"
+role = "pure parameter and association basis"
+sha256 = "10c9e8fb1a65c4e063b34165ef56590e3b6282cbcbbb1de990978c022e80bd73"

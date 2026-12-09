@@ -1,0 +1,1734 @@
+{
+ "schema": "epcsaft.parameters",
+ "schema_version": 1,
+ "document_id": "feos-gross-sadowski-2002-binary",
+ "document_version": 1,
+ "purpose": "external-document",
+ "sources": [
+  {
+   "source_id": "gross-sadowski-2001",
+   "citation": "Gross, J.; Sadowski, G. Ind. Eng. Chem. Res. 2001, 40, 1244-1260.",
+   "use_basis": "Table 2 pure-component parameters (cited, not copied)."
+  },
+  {
+   "source_id": "gross-sadowski-2002",
+   "citation": "Gross, J.; Sadowski, G. Ind. Eng. Chem. Res. 2002, 41, 5510-5515.",
+   "use_basis": "Table 1 pure-component parameters and Eqs. 2-3 cross-association rules (cited, not copied)."
+  },
+  {
+   "source_id": "feos-gross-sadowski-2002-binary",
+   "citation": "Gross, J.; Sadowski, G. Ind. Eng. Chem. Res. 2002, 41, 5510-5515, Table 2 (PC-SAFT).",
+   "use_basis": "Coefficients from the FeOs MIT distribution, all nine rows corroborated by the PC-SAFT column of Gross and Sadowski 2002 Table 2."
+  }
+ ],
+ "domains": [
+  {
+   "domain_id": "feos-gross-sadowski-2001",
+   "kind": "source-parametrization"
+  },
+  {
+   "domain_id": "feos-gross-sadowski-2002",
+   "kind": "source-parametrization"
+  },
+  {
+   "domain_id": "feos-gross-sadowski-2002-binary",
+   "kind": "source-parametrization"
+  }
+ ],
+ "components": [
+  {
+   "component_id": "butane",
+   "identifier": {
+    "cas": "106-97-8",
+    "name": "butane",
+    "iupac_name": "butane",
+    "smiles": "CCCC",
+    "inchi": "InChI=1/C4H10/c1-3-4-2/h3-4H2,1-2H3",
+    "formula": "C4H10"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.058123,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[3].molarweight",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[3].identifier",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/butane/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.3316,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[3].m",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    {
+     "identity": "component/butane/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.7086,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[3].sigma",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    {
+     "identity": "component/butane/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 222.88,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[3].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "cyclohexane",
+   "identifier": {
+    "cas": "110-82-7",
+    "name": "cyclohexane",
+    "iupac_name": "cyclohexane",
+    "smiles": "C1CCCCC1",
+    "inchi": "InChI=1/C6H12/c1-2-4-6-5-3-1/h1-6H2",
+    "formula": "C6H12"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.084147,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[29].molarweight",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[29].identifier",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/cyclohexane/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.5303,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[29].m",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    {
+     "identity": "component/cyclohexane/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.8499,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[29].sigma",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    {
+     "identity": "component/cyclohexane/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 278.11,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[29].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "benzene",
+   "identifier": {
+    "cas": "71-43-2",
+    "name": "benzene",
+    "iupac_name": "benzene",
+    "smiles": "c1ccccc1",
+    "inchi": "InChI=1/C6H6/c1-2-4-6-5-3-1/h1-6H",
+    "formula": "C6H6"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.078114,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[41].molarweight",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[41].identifier",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/benzene/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.4653,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[41].m",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    {
+     "identity": "component/benzene/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.6478,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[41].sigma",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    {
+     "identity": "component/benzene/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 287.35,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[41].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "ethylbenzene",
+   "identifier": {
+    "cas": "100-41-4",
+    "name": "ethylbenzene",
+    "iupac_name": "ethylbenzene",
+    "smiles": "CCc1ccccc1",
+    "inchi": "InChI=1/C8H10/c1-2-8-6-4-3-5-7-8/h3-7H,2H2,1H3",
+    "formula": "C8H10"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.106167,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[43].molarweight",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[43].identifier",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/ethylbenzene/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.0799,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[43].m",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    {
+     "identity": "component/ethylbenzene/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.7974,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[43].sigma",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    },
+    {
+     "identity": "component/ethylbenzene/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 287.35,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2001",
+      "locator": "parameters/pcsaft/gross2001.json[43].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2001"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "methanol",
+   "identifier": {
+    "cas": "67-56-1",
+    "name": "methanol",
+    "iupac_name": "methanol",
+    "smiles": "CO",
+    "inchi": "InChI=1/CH4O/c1-2/h2H,1H3",
+    "formula": "CH4O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.032042,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[0].molarweight",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[0].identifier",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/methanol/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 1.5255,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[0].m",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/methanol/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.23,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[0].sigma",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/methanol/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 188.9,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[0].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "ethanol",
+   "identifier": {
+    "cas": "64-17-5",
+    "name": "ethanol",
+    "iupac_name": "ethanol",
+    "smiles": "CCO",
+    "inchi": "InChI=1/C2H6O/c1-2-3/h3H,2H2,1H3",
+    "formula": "C2H6O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.046069,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[1].molarweight",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[1].identifier",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/ethanol/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.3827,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[1].m",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/ethanol/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.1771,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[1].sigma",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/ethanol/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 198.24,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[1].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "1-propanol",
+   "identifier": {
+    "cas": "71-23-8",
+    "name": "1-propanol",
+    "iupac_name": "propan-1-ol",
+    "smiles": "CCCO",
+    "inchi": "InChI=1/C3H8O/c1-2-3-4/h4H,2-3H2,1H3",
+    "formula": "C3H8O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.060096,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[2].molarweight",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[2].identifier",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/1-propanol/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.9997,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[2].m",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/1-propanol/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.2522,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[2].sigma",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/1-propanol/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 233.4,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[2].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "1-butanol",
+   "identifier": {
+    "cas": "71-36-3",
+    "name": "1-butanol",
+    "iupac_name": "butan-1-ol",
+    "smiles": "CCCCO",
+    "inchi": "InChI=1/C4H10O/c1-2-3-4-5/h5H,2-4H2,1H3",
+    "formula": "C4H10O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.074123,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[3].molarweight",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[3].identifier",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/1-butanol/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.7515,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[3].m",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/1-butanol/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.6139,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[3].sigma",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/1-butanol/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 259.59,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[3].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "1-pentanol",
+   "identifier": {
+    "cas": "71-41-0",
+    "name": "1-pentanol",
+    "iupac_name": "pentan-1-ol",
+    "smiles": "CCCCCO",
+    "inchi": "InChI=1/C5H12O/c1-2-3-4-5-6/h6H,2-5H2,1H3",
+    "formula": "C5H12O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.08815,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[4].molarweight",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[4].identifier",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/1-pentanol/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.626,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[4].m",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/1-pentanol/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4508,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[4].sigma",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/1-pentanol/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 247.28,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[4].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "1-octanol",
+   "identifier": {
+    "cas": "111-87-5",
+    "name": "1-octanol",
+    "iupac_name": "octan-1-ol",
+    "smiles": "CCCCCCCCO",
+    "inchi": "InChI=1/C8H18O/c1-2-3-4-5-6-7-8-9/h9H,2-8H2,1H3",
+    "formula": "C8H18O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.13023,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[7].molarweight",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[7].identifier",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/1-octanol/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 4.3555,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[7].m",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/1-octanol/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.7145,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[7].sigma",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/1-octanol/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 262.74,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[7].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "2-propanol",
+   "identifier": {
+    "cas": "67-63-0",
+    "name": "2-propanol",
+    "iupac_name": "propan-2-ol",
+    "smiles": "CC(C)O",
+    "inchi": "InChI=1/C3H8O/c1-3(2)4/h3-4H,1-2H3",
+    "formula": "C3H8O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.060096,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[9].molarweight",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[9].identifier",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/2-propanol/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.0929,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[9].m",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/2-propanol/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.2085,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[9].sigma",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/2-propanol/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 208.42,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[9].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "water",
+   "identifier": {
+    "cas": "7732-18-5",
+    "name": "water",
+    "iupac_name": "oxidane",
+    "smiles": "O",
+    "inchi": "InChI=1/H2O/h1H2",
+    "formula": "H2O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.018015,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[11].molarweight",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[11].identifier",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/water/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 1.0656,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[11].m",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/water/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.0007,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[11].sigma",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    },
+    {
+     "identity": "component/water/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 366.51,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002",
+      "locator": "parameters/pcsaft/gross2002.json[11].epsilon_k",
+      "domain_id": "feos-gross-sadowski-2002"
+     }
+    }
+   ]
+  }
+ ],
+ "pairs": [
+  {
+   "component_id_a": "methanol",
+   "component_id_b": "cyclohexane",
+   "coefficients": [
+    {
+     "identity": "pair/methanol/cyclohexane/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.051,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[0].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  },
+  {
+   "component_id_a": "methanol",
+   "component_id_b": "1-octanol",
+   "coefficients": [
+    {
+     "identity": "pair/methanol/1-octanol/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.02,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[1].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  },
+  {
+   "component_id_a": "ethanol",
+   "component_id_b": "butane",
+   "coefficients": [
+    {
+     "identity": "pair/ethanol/butane/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.028,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[2].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  },
+  {
+   "component_id_a": "1-propanol",
+   "component_id_b": "benzene",
+   "coefficients": [
+    {
+     "identity": "pair/1-propanol/benzene/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.02,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[3].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  },
+  {
+   "component_id_a": "1-propanol",
+   "component_id_b": "ethylbenzene",
+   "coefficients": [
+    {
+     "identity": "pair/1-propanol/ethylbenzene/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.023,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[4].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  },
+  {
+   "component_id_a": "2-propanol",
+   "component_id_b": "benzene",
+   "coefficients": [
+    {
+     "identity": "pair/2-propanol/benzene/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.021,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[5].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  },
+  {
+   "component_id_a": "1-butanol",
+   "component_id_b": "butane",
+   "coefficients": [
+    {
+     "identity": "pair/1-butanol/butane/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.015,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[6].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  },
+  {
+   "component_id_a": "1-pentanol",
+   "component_id_b": "benzene",
+   "coefficients": [
+    {
+     "identity": "pair/1-pentanol/benzene/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.0135,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[7].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  },
+  {
+   "component_id_a": "water",
+   "component_id_b": "1-pentanol",
+   "coefficients": [
+    {
+     "identity": "pair/water/1-pentanol/k_ij",
+     "family": "k_ij",
+     "value": {
+      "magnitude": 0.016,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-sadowski-2002-binary",
+      "locator": "parameters/pcsaft/gross2002_binary.json[8].k_ij",
+      "domain_id": "feos-gross-sadowski-2002-binary"
+     }
+    }
+   ]
+  }
+ ],
+ "model_families": [
+  {
+   "family_id": "model/base",
+   "kind": "base",
+   "choice": "pc-saft"
+  },
+  {
+   "family_id": "model/association",
+   "kind": "association",
+   "choice": "general-site"
+  },
+  {
+   "family_id": "model/electrolyte",
+   "kind": "electrolyte",
+   "choice": "none"
+  },
+  {
+   "family_id": "model/permittivity",
+   "kind": "permittivity",
+   "choice": "none"
+  },
+  {
+   "family_id": "model/polar",
+   "kind": "polar",
+   "choice": "none"
+  }
+ ],
+ "model_coefficients": [],
+ "correlations": [],
+ "topology": {
+  "presets": [],
+  "sites": [
+   {
+    "component_id": "methanol",
+    "site_id": "a",
+    "site_role": "donor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[0].association_sites.na",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "methanol",
+    "site_id": "b",
+    "site_role": "acceptor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[0].association_sites.nb",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "ethanol",
+    "site_id": "a",
+    "site_role": "donor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[1].association_sites.na",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "ethanol",
+    "site_id": "b",
+    "site_role": "acceptor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[1].association_sites.nb",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "1-propanol",
+    "site_id": "a",
+    "site_role": "donor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[2].association_sites.na",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "1-propanol",
+    "site_id": "b",
+    "site_role": "acceptor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[2].association_sites.nb",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "1-butanol",
+    "site_id": "a",
+    "site_role": "donor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[3].association_sites.na",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "1-butanol",
+    "site_id": "b",
+    "site_role": "acceptor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[3].association_sites.nb",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "1-pentanol",
+    "site_id": "a",
+    "site_role": "donor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[4].association_sites.na",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "1-pentanol",
+    "site_id": "b",
+    "site_role": "acceptor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[4].association_sites.nb",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "1-octanol",
+    "site_id": "a",
+    "site_role": "donor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[7].association_sites.na",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "1-octanol",
+    "site_id": "b",
+    "site_role": "acceptor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[7].association_sites.nb",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "2-propanol",
+    "site_id": "a",
+    "site_role": "donor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[9].association_sites.na",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "2-propanol",
+    "site_id": "b",
+    "site_role": "acceptor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[9].association_sites.nb",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "water",
+    "site_id": "a",
+    "site_role": "donor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[11].association_sites.na",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   },
+   {
+    "component_id": "water",
+    "site_id": "b",
+    "site_role": "acceptor",
+    "multiplicity": 1,
+    "provenance": {
+     "source_id": "feos-gross-sadowski-2002",
+     "locator": "parameters/pcsaft/gross2002.json[11].association_sites.nb",
+     "domain_id": "feos-gross-sadowski-2002"
+    }
+   }
+  ],
+  "edges": [
+   {
+    "endpoint_a": {
+     "component_id": "methanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "methanol",
+     "site_id": "b"
+    },
+    "energy_over_k": {
+     "identity": "association/methanol/a/methanol/b/energy_over_k",
+     "value": {
+      "magnitude": 2899.5,
+      "unit": "kelvin"
+     }
+    },
+    "volume": {
+     "identity": "association/methanol/a/methanol/b/volume",
+     "value": {
+      "magnitude": 0.035176,
+      "unit": "dimensionless"
+     }
+    },
+    "source": {
+     "kind": "explicit",
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "parameters/pcsaft/gross2002.json[0].association_sites",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "ethanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "ethanol",
+     "site_id": "b"
+    },
+    "energy_over_k": {
+     "identity": "association/ethanol/a/ethanol/b/energy_over_k",
+     "value": {
+      "magnitude": 2653.4,
+      "unit": "kelvin"
+     }
+    },
+    "volume": {
+     "identity": "association/ethanol/a/ethanol/b/volume",
+     "value": {
+      "magnitude": 0.032384,
+      "unit": "dimensionless"
+     }
+    },
+    "source": {
+     "kind": "explicit",
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "parameters/pcsaft/gross2002.json[1].association_sites",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "1-propanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "1-propanol",
+     "site_id": "b"
+    },
+    "energy_over_k": {
+     "identity": "association/1-propanol/a/1-propanol/b/energy_over_k",
+     "value": {
+      "magnitude": 2276.8,
+      "unit": "kelvin"
+     }
+    },
+    "volume": {
+     "identity": "association/1-propanol/a/1-propanol/b/volume",
+     "value": {
+      "magnitude": 0.015268,
+      "unit": "dimensionless"
+     }
+    },
+    "source": {
+     "kind": "explicit",
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "parameters/pcsaft/gross2002.json[2].association_sites",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "1-butanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "1-butanol",
+     "site_id": "b"
+    },
+    "energy_over_k": {
+     "identity": "association/1-butanol/a/1-butanol/b/energy_over_k",
+     "value": {
+      "magnitude": 2544.6,
+      "unit": "kelvin"
+     }
+    },
+    "volume": {
+     "identity": "association/1-butanol/a/1-butanol/b/volume",
+     "value": {
+      "magnitude": 0.006692,
+      "unit": "dimensionless"
+     }
+    },
+    "source": {
+     "kind": "explicit",
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "parameters/pcsaft/gross2002.json[3].association_sites",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "1-pentanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "1-pentanol",
+     "site_id": "b"
+    },
+    "energy_over_k": {
+     "identity": "association/1-pentanol/a/1-pentanol/b/energy_over_k",
+     "value": {
+      "magnitude": 2252.1,
+      "unit": "kelvin"
+     }
+    },
+    "volume": {
+     "identity": "association/1-pentanol/a/1-pentanol/b/volume",
+     "value": {
+      "magnitude": 0.010319,
+      "unit": "dimensionless"
+     }
+    },
+    "source": {
+     "kind": "explicit",
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "parameters/pcsaft/gross2002.json[4].association_sites",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "1-octanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "1-octanol",
+     "site_id": "b"
+    },
+    "energy_over_k": {
+     "identity": "association/1-octanol/a/1-octanol/b/energy_over_k",
+     "value": {
+      "magnitude": 2754.8,
+      "unit": "kelvin"
+     }
+    },
+    "volume": {
+     "identity": "association/1-octanol/a/1-octanol/b/volume",
+     "value": {
+      "magnitude": 0.002197,
+      "unit": "dimensionless"
+     }
+    },
+    "source": {
+     "kind": "explicit",
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "parameters/pcsaft/gross2002.json[7].association_sites",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "2-propanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "2-propanol",
+     "site_id": "b"
+    },
+    "energy_over_k": {
+     "identity": "association/2-propanol/a/2-propanol/b/energy_over_k",
+     "value": {
+      "magnitude": 2253.9,
+      "unit": "kelvin"
+     }
+    },
+    "volume": {
+     "identity": "association/2-propanol/a/2-propanol/b/volume",
+     "value": {
+      "magnitude": 0.024675,
+      "unit": "dimensionless"
+     }
+    },
+    "source": {
+     "kind": "explicit",
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "parameters/pcsaft/gross2002.json[9].association_sites",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "water",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "water",
+     "site_id": "b"
+    },
+    "energy_over_k": {
+     "identity": "association/water/a/water/b/energy_over_k",
+     "value": {
+      "magnitude": 2500.7,
+      "unit": "kelvin"
+     }
+    },
+    "volume": {
+     "identity": "association/water/a/water/b/volume",
+     "value": {
+      "magnitude": 0.034868,
+      "unit": "dimensionless"
+     }
+    },
+    "source": {
+     "kind": "explicit",
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "parameters/pcsaft/gross2002.json[11].association_sites",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "methanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "1-octanol",
+     "site_id": "b"
+    },
+    "source": {
+     "kind": "combining-rule",
+     "rule_id": "wolbach-sandler",
+     "inputs": {
+      "energy_over_k": [
+       "association/methanol/a/methanol/b/energy_over_k",
+       "association/1-octanol/a/1-octanol/b/energy_over_k"
+      ],
+      "volume": [
+       "association/methanol/a/methanol/b/volume",
+       "association/1-octanol/a/1-octanol/b/volume"
+      ]
+     },
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "Gross-Sadowski 2002 Eqs. 2-3 (Wolbach-Sandler)",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "1-octanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "methanol",
+     "site_id": "b"
+    },
+    "source": {
+     "kind": "combining-rule",
+     "rule_id": "wolbach-sandler",
+     "inputs": {
+      "energy_over_k": [
+       "association/1-octanol/a/1-octanol/b/energy_over_k",
+       "association/methanol/a/methanol/b/energy_over_k"
+      ],
+      "volume": [
+       "association/1-octanol/a/1-octanol/b/volume",
+       "association/methanol/a/methanol/b/volume"
+      ]
+     },
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "Gross-Sadowski 2002 Eqs. 2-3 (Wolbach-Sandler)",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "1-pentanol",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "water",
+     "site_id": "b"
+    },
+    "source": {
+     "kind": "combining-rule",
+     "rule_id": "wolbach-sandler",
+     "inputs": {
+      "energy_over_k": [
+       "association/1-pentanol/a/1-pentanol/b/energy_over_k",
+       "association/water/a/water/b/energy_over_k"
+      ],
+      "volume": [
+       "association/1-pentanol/a/1-pentanol/b/volume",
+       "association/water/a/water/b/volume"
+      ]
+     },
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "Gross-Sadowski 2002 Eqs. 2-3 (Wolbach-Sandler)",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   },
+   {
+    "endpoint_a": {
+     "component_id": "water",
+     "site_id": "a"
+    },
+    "endpoint_b": {
+     "component_id": "1-pentanol",
+     "site_id": "b"
+    },
+    "source": {
+     "kind": "combining-rule",
+     "rule_id": "wolbach-sandler",
+     "inputs": {
+      "energy_over_k": [
+       "association/water/a/water/b/energy_over_k",
+       "association/1-pentanol/a/1-pentanol/b/energy_over_k"
+      ],
+      "volume": [
+       "association/water/a/water/b/volume",
+       "association/1-pentanol/a/1-pentanol/b/volume"
+      ]
+     },
+     "provenance": [
+      {
+       "source_id": "feos-gross-sadowski-2002",
+       "locator": "Gross-Sadowski 2002 Eqs. 2-3 (Wolbach-Sandler)",
+       "domain_id": "feos-gross-sadowski-2002"
+      }
+     ]
+    }
+   }
+  ],
+  "no_cross_association": []
+ }
+}
