@@ -311,7 +311,7 @@ void check_physical_amount_work() {
     CHECK(accumulated.hessian_calls == invocation.hessian_calls + 3);
 }
 
-// Gross--Sadowski methane/ethane: Full search work must survive nested counting and failed roots.
+// #472 S1: the EOS seed saves the first round and retains the Full endpoint trial set.
 void check_discovery_work() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
@@ -332,15 +332,12 @@ void check_discovery_work() {
         const auto& work = result.discovery->work;
         if (!uncaptured) uncaptured = work;
         CHECK(work == *uncaptured);
-        // No trace span marks a discovery round, so the per-round work stays a literal table.
-        const std::array<std::array<double, 3>, 2> rounds{{{46, 580, 638}, {55, 519, 595}}};
-        CHECK(result.discovery->rounds.size() == rounds.size());
-        for (std::size_t i = 0; i < rounds.size(); ++i) {
-            const auto& round = result.discovery->rounds[i];
-            CHECK(round.completed && round.trials.size() == 7);
-            CHECK(round.work.at("root_calls") == rounds[i][0] && round.work.at("root_evaluations") == rounds[i][1]
-                && round.work.at("energy_evaluations") == rounds[i][2]);
-        }
+        CHECK(result.discovery->declaration_roles == std::vector<std::string>({"initial", "initial", "k-seed"}));
+        CHECK(result.discovery->declarations.back().success);
+        CHECK(result.discovery->rounds.size() == 1);
+        const auto& round = result.discovery->rounds.front();
+        CHECK(round.completed && round.no_descent_in_trial_set && round.trials.size() == 7);
+        CHECK(work.at("trial_invocations") <= 7 && work.at("root_evaluations") <= 1192 / 2);
         if (capture) {
             std::size_t roots = 0, density = 0, energy = 0;
             const auto& spans = capture->trace().spans;

@@ -2332,13 +2332,14 @@ their existing scopes and perform no trial work.
 ### Explicit fast discovery
 
 `Discover(mode="full")` is the default, including `phases="discover"`.
-`Discover(mode="fast")` selects one reduced round at fixed positive T/P,
+`Discover(mode="fast")` selects at most one reduced round at fixed positive T/P,
 without reactions, solids, supplied-point evaluation or explicit trial supports.
 Ordinary `stability_test` rejects this mode. Selection is native and applies
 identically to ordinary and prepared requests.
 
 Keep the full initial declarations: Liquid then Vapor for a neutral union,
 Liquid only for a charged union, retaining the admitted lower-G parent.
+The neutral K-value start below can admit a split before the reduced round.
 For an all-neutral union use one near-pure Liquid start per positive-feed
 species in native order, then one ideal-Vapor start. Each near-pure start
 assigns 0.99 to its selected species and distributes 0.01 over the other
@@ -2362,9 +2363,9 @@ conserved-descent and uncertainty check. Stop at the first resolved descent,
 then attempt one added declaration from its conserved split using the shared
 solver, exact Newton eligibility, original-start driver fallback, branch and
 local-state admission, and extensive uncertainty-qualified Gibbs decrease.
-Do not recover through another declaration, remove phases, retry an alternate
-addition or test the flashed endpoint. Declaration and trial budgets still
-count all actual work; no numerical limits are reset.
+Fast mode ends at an admitted split. Work counters include speculative
+declaration solves, and a caller-specified budget uses the trial schedule
+directly.
 
 `DiscoveryRecord.mode` records the selection. For fast results, `termination`
 is `admitted_two_phase` for an admitted split, `no_admitted_split` only for
@@ -2674,8 +2675,12 @@ Cholesky factor exists, α stays positive and g* does not increase; otherwise ta
 Each objective point requests the shared Helmholtz gradient. Only an attempted second-order step
 requests the exact isothermal phase Hessian at that current composition and volume, without another
 density solve. The first objective point reuses its seed's density root only when the full normalized
-composition is exactly equal; every other point uses the trial label's unanchored density-owner root.
-The root is local to that trial and is never reused at a changed composition. A trial converges when
+composition is exactly equal. The density owner closes each changed composition on the trial label.
+After an admitted K-value addition, when the last two trial iterates differ in log density by at most
+`DENSITY_ANCHOR_LOG_WINDOW`, anchor at the last iterate. A failed anchor or a wrong density side
+uses the structured label search seeded from that same density. Reclose each converged endpoint
+from the unanchored label root and check its stationarity there before determining its verdict.
+A trial converges when
 ‖ln Wᵢ + ψᵢ + sᵢ‖∞ ≤ `EQUILIBRIUM_ROW_RESIDUAL`, and its trial dual is k = −ln ΣW. A start that reaches
 `EQUILIBRIUM_MAX_ITERATIONS`, throws, or leaves finite positive W runs through the shared driver unchanged. Run
 every other enumerated distinct start, and every start of ionic or reacting systems, through the shared driver. Compile an
@@ -2923,6 +2928,21 @@ resolution, not an energy-error threshold. Never discard actual resolved finite
 descent solely because the trial is close to a present phase.
 
 ### Conserved topology changes and work limits
+
+For neutral nonreacting feeds with the default work budgets and trial families,
+try a two-phase start from the admitted feed roots. Compute $K_i$ as the liquid
+to vapor fugacity-coefficient ratio at the feed composition, or as the liquid
+coefficient when only the liquid parent was admitted. Coincident feed roots
+give $K_i = 1$. An interior Rachford–Rice vapor fraction $\beta$ requires
+$\sum_i z_i K_i > 1$ and $\sum_i z_i/K_i > 1$. Solve the fraction again after
+each of `TANGENT_PLANE_SUBSTITUTIONS` updates of $K_i$ at the liquid and vapor
+compositions $x_i=z_i/[1+\beta(K_i-1)]$ and $y_i=K_i x_i$ on their label roots.
+Use the final compositions and phase amounts only as a start for the shared
+driver. Record the attempt as `k-seed`. It can replace the first trial round
+only with an admitted branch, closed rows, and the same uncertainty-qualified
+Gibbs decrease as any other addition. Otherwise run the original first round
+with its original budget. Full discovery still runs the complete endpoint
+trial set.
 
 Rank distinct resolved descending trials by actual donor slope, more negative
 first, ties by enumeration. This is deterministic, not a claim of the best
