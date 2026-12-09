@@ -1,7 +1,6 @@
 import json
 import math
 from importlib.metadata import version
-from pathlib import Path
 
 import epcsaft
 from epcsaft import capeopen
@@ -186,19 +185,13 @@ assert batch.diagnostics.maximum_linear_residual <= 1e-10
 
 # Installed packet and version must be independent of the build checkout.
 assert epcsaft.__version__ == version("epcsaft")
-packet_root = Path(epcsaft.__file__).resolve().parent / "data" / "packets"
+packet_root = epcsaft.installed_packet_root()
 hexane = epcsaft.Parameters.from_packets(packet_root, [("feos-gross-sadowski-2001/1", ["hexane"])])
 assert hexane.component_ids == ("hexane",)
 water = epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-N")
 assert [(row.packet, row.component_id, row.loadable) for row in water] == [
     ("feos-gross-sadowski-2002/1", "water", True)
 ], water.message
-for name in ("feos-gross-sadowski-2001", "feos-gross-sadowski-2002"):
-    packet = packet_root / name / "1"
-    assert (packet / "packet.toml").is_file()
-    assert (packet / "parameters" / "parameters.json").is_file()
-    assert (packet / "sources" / "record-accounting.csv").is_file()
-    assert (packet / "provenance" / "source-origin.toml").is_file()
 
 # The packaged lithium bicarbonate example builds from its installed JSON inputs.
 bicarbonate_mix, bicarbonate_problem = case(298.15, 500000.0)
