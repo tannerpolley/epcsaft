@@ -54,7 +54,8 @@ def document(source: str, components: list[Record], pairs: list[Record],
         "topology": {
             "sites": sites, "edges": edges,
             "no_cross_association": [
-                {"component_id_a": a, "component_id_b": b}
+                {"component_id_a": a, "component_id_b": b,
+                 "provenance": provenance(source, "source association policy has no edge between this pair")}
                 for a, b in combinations(site_components, 2)
                 if frozenset((a, b)) not in connected
             ],

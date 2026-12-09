@@ -128,6 +128,29 @@ def test_clapeyron_csv_types_and_round_trip(formats: tuple[Any, Any]) -> None:
         clapeyron.import_clapeyron(SINGLE, ASSOC, PAIR)
 
 
+def test_clapeyron_default_preserves_no_cross_association(formats: tuple[Any, Any]) -> None:
+    _, clapeyron = formats
+    # Vanilla PCSAFT_like and PCSAFT_assoc at the design's pinned Clapeyron revision.
+    like = """Clapeyron Database File
+PCSAFT Like Parameters
+species,Mw,segment,sigma,epsilon,n_H,n_e
+methanol,32.042,1.5255,3.23,188.9,1,1
+ethanol,46.069,2.3827,3.1771,198.24,1,1
+"""
+    assoc = """Clapeyron Database File
+PCSAFT Assoc Parameters
+species1,site1,species2,site2,epsilon_assoc,bondvol
+methanol,H,methanol,e,2899.5,0.035176
+ethanol,H,ethanol,e,2653.4,0.032384
+"""
+    params = clapeyron.import_clapeyron(like, assoc_csv=assoc)
+    replay = clapeyron.import_clapeyron(*clapeyron.export_clapeyron(params))
+    assert _native_signature(params) == _native_signature(replay)
+    absent, = replay["topology"]["no_cross_association"]
+    assert (absent["component_id_a"], absent["component_id_b"]) == ("methanol", "ethanol")
+    assert len(replay["topology"]["edges"]) == 2
+
+
 @pytest.mark.parametrize(("temperature", "volume", "prefactor"), [
     (260.0, 0.03895040787228737, 2.763840860578926),
     (460.0, 0.0370291018209744, 2.6275089333829995),
