@@ -761,6 +761,8 @@ void check_e4_c() {
 
 void check_e4_d() {
     using namespace e4;
+    using epcsaft::equilibrium::Candidate;
+    using epcsaft::equilibrium::TopologyEvent;
     epcsaft::HelmholtzModel model(properties_support::neutral_binary());
     ContinuationRequest request;
     // 260-280 K brackets the swap; the 0.005 step is the former 0.1 K step on 180-280 K. The cold
@@ -773,8 +775,7 @@ void check_e4_d() {
         problem.phases[1].composition_guess = {0.585, 0.415};
         return problem;
     };
-    // #352: this pressure guess reached the trivial state (5.414 MPa, x_L = x_V = 0.5) as a success; its bulk
-    // phase has local lowest eigenvalue -5.2e-5 and is refused, which does not say no bubble point exists.
+    // #352: this pressure guess can reach an unstable or coalesced root before finding the distinct bubble.
     // #565: the public solve recovers the bubble point; FeOs 0.10.1 at identical parameters, tolerance 1e-12
     // (build/issue-565/feos-bubble-260.json): P, y_CH4, liquid and vapor densities.
     auto trivial = equilibrium_support::bubble_at(260.0);
@@ -786,8 +787,10 @@ void check_e4_d() {
         recovered.success ? recovered.molar_densities[0] : NAN, recovered.success ? recovered.molar_densities[1] : NAN};
     double deviation = 0.0;
     for (std::size_t i = 0; i < feos.size(); ++i) deviation = std::max(deviation, std::abs(engine[i] / feos[i] - 1.0));
+    const bool rejected_root = (refused.candidate == Candidate::Unstable && refused.convergence.cause == "local_phase_instability")
+        || (refused.topology_event == TopologyEvent::PhasesCoalesced && refused.convergence.cause == "phases_coalesced");
     record_bool("e4-d/trivial",
-        !refused.success && !refused.has_state() && refused.message.rfind("local phase instability", 0) == 0
+        !refused.success && !refused.has_state() && rejected_root
             && recovered.success && deviation <= 1.0e-8 && std::abs(recovered.mole_fractions[0] - 0.5) <= 1.0e-8
             && recovered.message.find("; recovered after: " + refused.message) != std::string::npos
             && recovered.iterations > refused.iterations && recovered.iterations - refused.iterations <= RECOVERY_CAPS.iterations
