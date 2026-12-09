@@ -17,9 +17,19 @@ class RejectedRow:
     locator: str
     endpoints: tuple[tuple[str, ...], ...]
     reason: str
+    distinct: bool = False
 
-    def applies_to(self, selected: set[str]) -> bool:
-        return bool(self.endpoints) and all(selected.intersection(names) for names in self.endpoints)
+    def applies_to(self, *groups: set[str]) -> bool:
+        if not self.endpoints or not groups:
+            return False
+        if self.distinct and len(self.endpoints) == 2:
+            return any(
+                i != j and bool(groups[i].intersection(self.endpoints[0]))
+                and bool(groups[j].intersection(self.endpoints[1]))
+                for i in range(len(groups)) for j in range(len(groups))
+            )
+        selected = set().union(*groups)
+        return all(selected.intersection(names) for names in self.endpoints)
 
 
 @dataclass(frozen=True)
@@ -31,13 +41,13 @@ class ExchangeResult:
 
     def select(self, components: Sequence[str]) -> Parameters:
         """Admit a named selection only if no rejected row applies to it."""
-        selected = set(components)
-        if self.parameters is not None:
-            for component in self.parameters["components"]:
-                if component["component_id"] in components:
-                    selected.update(component["identifier"].get("aliases", ()))
+        aliases = {
+            component["component_id"]: set(component["identifier"].get("aliases", ()))
+            for component in (self.parameters["components"] if self.parameters is not None else ())
+        }
+        groups = [{cid, *aliases.get(cid, ())} for cid in dict.fromkeys(components)]
         for row in self.rejected:
-            if row.applies_to(selected):
+            if row.applies_to(*groups):
                 raise ValueError(f"{row.locator}: {row.reason}")
         if self.parameters is None:
             raise ValueError("no admitted parameter records")
@@ -46,11 +56,11 @@ class ExchangeResult:
 
 @contextmanager
 def account(rejected: list[RejectedRow], locator: str,
-            endpoints: tuple[tuple[str, ...], ...]) -> Iterator[None]:
+            endpoints: tuple[tuple[str, ...], ...], *, distinct: bool = False) -> Iterator[None]:
     try:
         yield
     except (ValueError, ArithmeticError) as error:
-        rejected.append(RejectedRow(locator, endpoints, str(error)))
+        rejected.append(RejectedRow(locator, endpoints, str(error), distinct=distinct))
 
 
 def require_keys(record: Record, allowed: str, location: str) -> None:

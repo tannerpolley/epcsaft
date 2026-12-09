@@ -175,7 +175,7 @@ def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs 
             tuple(dict.fromkeys(name for key, value in _items(raw) if key == slot for name in endpoints(value)))
             for slot in ("id1", "id2")
         ) if isinstance(raw, dict) else ()
-        with account(rejected, locator, ends):
+        with account(rejected, locator, ends, distinct=True):
             row = _row(raw)
             require_keys(row, "id1 id2 k_ij association_sites", "FeOs binary record")
             a, b = (resolve(_row(row.get(key))) for key in ("id1", "id2"))
@@ -206,7 +206,7 @@ def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs 
     pairs: list[Record] = []
     for a, b in combinations(sizes, 2):
         key = frozenset((a, b))
-        if key not in binaries and any(row.applies_to({a, b}) for row in refusals):
+        if key not in binaries and any(row.applies_to({a}, {b}) for row in refusals):
             unresolved.add(key)
             continue
         k, explicit, prov = binaries.get(key, (0.0, None, provenance(source, "FeOs default k_ij=0")))

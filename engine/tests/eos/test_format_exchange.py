@@ -260,6 +260,33 @@ def test_feos_duplicate_binary_endpoint_blocks_all_candidates(
             result.select((candidate, "second"))
 
 
+@pytest.mark.parametrize("bad_row", [
+    '{"id1": {"name": "comp-b"}, "id1": {"name": "comp-a"}, "id2": {"name": "comp-b"}, "k_ij": -0.03}',
+    '{"id1": {"name": "comp-b", "name": "comp-a"}, "id2": {"name": "comp-b"}, "k_ij": -0.03}',
+])
+def test_feos_binary_refusal_matches_distinct_components_only(
+    formats: tuple[Any, Any], bad_row: str,
+) -> None:
+    feos, _ = formats
+    pure = [
+        FEOS[0] | {"identifier": {"name": name, "cas": f"100-00-{i}"}}
+        for i, name in enumerate(("comp-a", "comp-b", "comp-c", "comp-d"))
+    ]
+    valid_bc = '{"id1": {"name": "comp-b"}, "id2": {"name": "comp-c"}, "k_ij": -0.12}'
+    result = feos.import_feos(json.dumps(pure), f"[{bad_row}, {valid_bc}]")
+    assert len(result.rejected) == 1
+    assert result.parameters is not None
+    pair_keys = {frozenset((p["component_id_a"], p["component_id_b"])) for p in result.parameters["pairs"]}
+    assert frozenset(("comp-a", "comp-b")) not in pair_keys
+    assert frozenset(("comp-b", "comp-c")) in pair_keys
+    assert frozenset(("comp-b", "comp-d")) in pair_keys
+    with pytest.raises(ValueError, match="duplicate FeOs JSON member"):
+        result.select(("comp-a", "comp-b"))
+    assert result.select(("comp-b",)).component_ids == ("comp-b",)
+    assert result.select(("comp-b", "comp-c")).component_ids == ("comp-b", "comp-c")
+    assert result.select(("comp-b", "comp-d")).component_ids == ("comp-b", "comp-d")
+
+
 def test_clapeyron_rejects_dependent_association_when_pair_is_rejected(formats: tuple[Any, Any]) -> None:
     _, clapeyron = formats
     result = clapeyron.import_clapeyron(

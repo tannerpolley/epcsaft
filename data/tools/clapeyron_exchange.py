@@ -66,7 +66,8 @@ def _table(payload: str, kind: str, rejected: list[RejectedRow]) -> tuple[list[t
             continue
         row = dict(zip(fields, (value.strip() for value in raw)))
         if len(raw) != len(fields):
-            rejected.append(RejectedRow(f"{kind}:{line}", _names(row, kind), "wrong number of columns"))
+            rejected.append(RejectedRow(f"{kind}:{line}", _names(row, kind), "wrong number of columns",
+                                        distinct=kind == "pair"))
         else:
             rows.append((line, row))
     match = _POINT.search(description[0])
@@ -180,7 +181,7 @@ def import_clapeyron(single_csv: str, pair_csv: str | None = None, assoc_csv: st
     chem_pairs: dict[frozenset[str], tuple[float, float, Record]] = {}
     for line, row in raw_pairs:
         names = endpoint_names(row, "pair")
-        with account(rejected, f"pair:{line}", names):
+        with account(rejected, f"pair:{line}", names, distinct=True):
             a, b, updates = endpoints(row, names)
             key = frozenset((a, b))
             if a == b or key in chem_pairs:
@@ -217,8 +218,9 @@ def import_clapeyron(single_csv: str, pair_csv: str | None = None, assoc_csv: st
                 raise ValueError("duplicate association edge")
             pair_key = frozenset((a, b))
             if a != b and pair_key not in chem_pairs:
-                pair_names = {a, b, *identifiers[a].get("aliases", ()), *identifiers[b].get("aliases", ())}
-                if any(refusal.applies_to(pair_names) for refusal in pair_refusals):
+                ga = {a, *identifiers[a].get("aliases", ())}
+                gb = {b, *identifiers[b].get("aliases", ())}
+                if any(refusal.applies_to(ga, gb) for refusal in pair_refusals):
                     raise ValueError(f"unresolved binary pair {a}/{b} for association conversion")
             sa, sb = sizes[a], sizes[b]
             size_correction = chem_pairs.get(pair_key, (0.0, 0.0, {}))[1]
@@ -251,13 +253,14 @@ def import_clapeyron(single_csv: str, pair_csv: str | None = None, assoc_csv: st
     unresolved: set[frozenset[str]] = set()
     for a, b in combinations(sizes, 2):
         key = frozenset((a, b))
-        pair_names = {a, b, *identifiers[a].get("aliases", ()), *identifiers[b].get("aliases", ())}
-        if key not in chem_pairs and any(row.applies_to(pair_names) for row in pair_refusals):
+        ga = {a, *identifiers[a].get("aliases", ())}
+        gb = {b, *identifiers[b].get("aliases", ())}
+        if key not in chem_pairs and any(row.applies_to(ga, gb) for row in pair_refusals):
             unresolved.add(key)
             continue
         k, size_correction, prov = chem_pairs.get(key, (0.0, 0.0, provenance(source, "Clapeyron default k=l=0")))
         pairs.append(pair(a, b, k, size_correction, prov))
-        if any(row.applies_to(pair_names) for row in assoc_refusals):
+        if any(row.applies_to(ga, gb) for row in assoc_refusals):
             unresolved.add(key)
     params = document(source, components, pairs, sites, edges, at_temperature=t, unresolved=unresolved) if components else None
     return ExchangeResult(params, tuple(rejected))
