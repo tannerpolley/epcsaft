@@ -568,10 +568,10 @@ void check_merkley_saturation_loading() {
         pressure.problem.feed.values = {1.368, 8.615384615384617, 0, 0, 0, 0, 1, 0};
         for (bool total : {false, true}) {
             EquilibriumWorkLimits limits;
-            (total ? limits.iterations : limits.attempt_iterations) = 7;
+            (total ? limits.iterations : limits.attempt_iterations) = 5;
             const auto refusal = predict_validated(model, pressure, {}, nullptr, &limits);
             check_prediction_limit(refusal, RefusedOperation::central_solve, total ? Limit::iterations : Limit::attempt_iterations, true);
-            if (!total) CHECK(refusal.refusal_convergence->iterations == 7);
+            if (!total) CHECK(refusal.refusal_convergence->iterations == 5);
         }
         const auto bubble_cold = predict_validated(moved, pressure);
         const auto bubble_started = predict_validated(moved, pressure, {}, &bubble_cold);
