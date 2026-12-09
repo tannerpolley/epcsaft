@@ -239,6 +239,27 @@ def test_feos_duplicate_json_member_rejects_row_and_keeps_neighbors(formats: tup
         result.select(("ethanol",))
 
 
+@pytest.mark.parametrize("binary_payload", [
+    '[{"id1": {"name": "ethanol"}, "id1": {"name": "ethanol-alt"}, "id2": {"name": "second"}, "k_ij": -0.03}]',
+    '[{"id1": {"name": "ethanol", "name": "ethanol-alt"}, "id2": {"name": "second"}, "k_ij": -0.03}]',
+])
+def test_feos_duplicate_binary_endpoint_blocks_all_candidates(
+    formats: tuple[Any, Any], binary_payload: str,
+) -> None:
+    feos, _ = formats
+    ethanol_b = FEOS[0] | {"identifier": {"name": "ethanol-alt", "cas": "999-99-9"}}
+    result = feos.import_feos(json.dumps([FEOS[0], ethanol_b, FEOS[1]]), binary_payload)
+    refusal, = result.rejected
+    assert (refusal.locator, refusal.reason) == ("binary[0]", "duplicate FeOs JSON member")
+    assert result.parameters is not None
+    assert [(p["component_id_a"], p["component_id_b"]) for p in result.parameters["pairs"]] == [
+        ("ethanol", "ethanol-alt"),
+    ]
+    for candidate in ("ethanol", "ethanol-alt"):
+        with pytest.raises(ValueError, match="duplicate FeOs JSON member"):
+            result.select((candidate, "second"))
+
+
 def test_clapeyron_rejects_dependent_association_when_pair_is_rejected(formats: tuple[Any, Any]) -> None:
     _, clapeyron = formats
     result = clapeyron.import_clapeyron(

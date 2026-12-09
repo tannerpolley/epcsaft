@@ -19,7 +19,13 @@ from .parameter_exchange import (
 
 
 class _DuplicateObject(dict[str, object]):
-    pass
+    def __init__(self, items: list[tuple[str, object]]) -> None:
+        super().__init__(items)
+        self.pairs = tuple(items)
+
+
+def _items(record: Record) -> tuple[tuple[str, object], ...]:
+    return record.pairs if isinstance(record, _DuplicateObject) else tuple(record.items())
 
 
 def _has_duplicate_member(value: object) -> bool:
@@ -55,8 +61,9 @@ def _row(value: object) -> Record:
 def _names(identifier: object) -> tuple[str, ...]:
     if not isinstance(identifier, dict):
         return ()
-    name = identifier.get("name")
-    return (name,) if isinstance(name, str) and name else ()
+    return tuple(dict.fromkeys(
+        value for key, value in _items(identifier) if key == "name" and isinstance(value, str) and value
+    ))
 
 
 def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs PC-SAFT") -> ExchangeResult:
@@ -79,7 +86,9 @@ def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs 
 
     for index, raw in enumerate(records):
         locator = f"pure[{index}]"
-        labels = _names(raw.get("identifier")) if isinstance(raw, dict) else ()
+        labels = tuple(dict.fromkeys(
+            name for key, value in _items(raw) if key == "identifier" for name in _names(value)
+        )) if isinstance(raw, dict) else ()
         with account(rejected, locator, (labels,)):
             record = _row(raw)
             if not labels or labels[0] in names:
@@ -136,7 +145,7 @@ def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs 
                 identities.setdefault((key, label), set()).add(cid)
 
     def candidate_sets(identifier: Record) -> list[set[str]]:
-        return [identities[(key, label)] for key, label in identifier.items()
+        return [identities[(key, label)] for key, label in _items(identifier)
                 if isinstance(label, str) and label and (key, label) in identities]
 
     def resolve(identifier: Record) -> str:
@@ -155,14 +164,17 @@ def import_feos(pure_json: str, binary_json: str = "[]", *, source: str = "FeOs 
             return ()
         sets = candidate_sets(identifier)
         common = set.intersection(*sets) if sets else set()
-        found = common if len(common) == 1 else set().union(*sets)
+        found = common if (len(common) == 1 and not isinstance(identifier, _DuplicateObject)) else set().union(*sets)
         return tuple(dict.fromkeys((*_names(identifier), *sorted(found))))
 
     binaries: dict[frozenset[str], tuple[float, list[Record] | None, Record]] = {}
     site_labels = {(site["component_id"], site["site_id"]) for site in sites}
     for index, raw in enumerate(_records(binary_json)):
         locator = f"binary[{index}]"
-        ends = tuple(endpoints(raw.get(key)) for key in ("id1", "id2")) if isinstance(raw, dict) else ()
+        ends = tuple(
+            tuple(dict.fromkeys(name for key, value in _items(raw) if key == slot for name in endpoints(value)))
+            for slot in ("id1", "id2")
+        ) if isinstance(raw, dict) else ()
         with account(rejected, locator, ends):
             row = _row(raw)
             require_keys(row, "id1 id2 k_ij association_sites", "FeOs binary record")
