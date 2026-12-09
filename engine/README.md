@@ -59,8 +59,10 @@ install `engine/` editable for the downstream batch; imports then rebuild change
 native sources with Ninja and Python edits need no rebuild. `uv.lock` is the only dependency lock;
 declarations and lock changes land together. Rerun setup after a lock change. Setup rebuilds after a compiler or HiGHS change; after another
 system library upgrade, remove `build/engine-meson/shared` and rerun setup.
-`epcsaft.provenance()` identifies the loaded Engine. `tools/locked-ninja` and the
-`.venv/bin/ninja` shim enforce the compile-job cap from `tools/build-jobs`,
+`epcsaft.provenance()` identifies the loaded Engine. `tools/build-engine.sh`
+(called by `tools/setup.sh`) and `tools/native-run` are the supported build entry
+points; `tools/build-engine.sh` installs the `.venv/bin/ninja` shim, and
+`tools/locked-ninja` enforces the compile-job cap from `tools/build-jobs`,
 which uses available memory and the active CPU allowance. Use
 `EPCSAFT_BUILD_JOBS` to request a lower maximum. New Engine Ninja trees allow
 one link at a time.
