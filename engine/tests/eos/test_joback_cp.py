@@ -140,11 +140,20 @@ def test_refuses_invalid_counts(joback: ModuleType, counts: dict[str, object], m
     ("C1COCC1", "carbocyclic"),
     ("c1ccc2ccccc2c1", "carbocyclic"),
     ("CC(=O)Cl", r"atom indices \[1, 2\]"),
+    ("C1(->C)=CCCCC1", "unsupported bond type"),
 ])
 def test_refuses_partial_or_unsupported_smiles(joback: ModuleType, smiles: str, message: str) -> None:
     pytest.importorskip("rdkit")
     with pytest.raises(joback.JobackRefusal, match=message):
         joback.estimate_record("invalid", smiles=smiles)
+
+
+def test_aromatic_ring_ketone_tropone_matches_explicit_counts(joback: ModuleType) -> None:
+    pytest.importorskip("rdkit")
+    from_smiles = joback.estimate_record("tropone", smiles="O=C1C=CC=CC=C1")["species"][0]
+    from_counts = joback.estimate_record("tropone", group_counts={"14": 6, "25": 1})["species"][0]
+    assert from_smiles["provenance"]["group_counts"] == {"14": 6, "25": 1}
+    assert from_smiles["coefficients"] == from_counts["coefficients"]
 
 
 def test_cli_writes_local_record_and_refuses_replacement(tmp_path: Path) -> None:

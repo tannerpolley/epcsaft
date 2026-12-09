@@ -46,6 +46,9 @@ def _fragment_smiles(smiles: str, rows: Mapping[str, dict[str, str]]) -> tuple[d
     if any(atom.GetAtomicNum() not in {6, 8, 9, 17, 35, 53} or atom.GetIsotope()
            or atom.GetNumRadicalElectrons() for atom in molecule.GetAtoms()):
         raise JobackRefusal("unsupported element, explicit hydrogen atom, isotope or radical")
+    allowed_bonds = {chem.BondType.SINGLE, chem.BondType.DOUBLE, chem.BondType.TRIPLE, chem.BondType.AROMATIC}
+    if any(bond.GetBondType() not in allowed_bonds for bond in molecule.GetBonds()):
+        raise JobackRefusal("unsupported bond type")
     rings = molecule.GetRingInfo().AtomRings()
     if len(rings) > 1 or any(molecule.GetAtomWithIdx(i).GetAtomicNum() != 6 for ring in rings for i in ring):
         raise JobackRefusal("only a single carbocyclic ring is supported")

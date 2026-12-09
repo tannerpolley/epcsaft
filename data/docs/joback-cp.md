@@ -43,8 +43,10 @@ Cp(T) = (Σ n_i a_i - 37.93) + (Σ n_i b_i + 0.210) T
 ```
 
 The tool shifts the polynomial to ascending powers of (T − 298.15 K)
-for the Engine. The record declares 298 K < T < 1000 K. This uses
-the source fit range and the open endpoints of the Engine polynomial format.
+for the Engine. The record declares 298 K < T < 1000 K as the estimator's
+evaluation domain using the open endpoints of the Engine polynomial format
+(Joback and Reid, p. 238, describe the source correlation from 273 K to
+about 1000 K).
 The Engine evaluates Cp and integrates H and S, including the ideal-gas
 pressure correction to S.
 
