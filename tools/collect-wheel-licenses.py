@@ -13,6 +13,9 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from wheel_compliance import SHARED, check_inventory, verify_licenses
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine" / "tools"))
+from stage_bundled_packets import notice_paths, selection
+
 
 def collect(wheel: Path, ceres: Path, mumps: Path, ipopt: Path, highs: Path) -> None:
     engine = Path(__file__).resolve().parents[1] / "engine"
@@ -41,6 +44,9 @@ def collect(wheel: Path, ceres: Path, mumps: Path, ipopt: Path, highs: Path) -> 
     licenses["robin-map"] = robin[:robin.index(b"*/") + 2] + b"\n"
     with TemporaryDirectory(dir=wheel.parent) as tmp, ZipFile(wheel) as source:
         info = check_inventory(source)
+        for notice in notice_paths(selection()):
+            relative = notice.as_posix()
+            licenses[f"bundled-packets/{relative}"] = source.read(f"epcsaft/data/packets/{relative}")
         metadata = f"{info}/METADATA"
         record = f"{info}/RECORD"
         headers, body = source.read(metadata).split(b"\n\n", 1)

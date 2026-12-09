@@ -1,0 +1,33 @@
+{
+  "metadata_sha256": {
+    "packet-index.json": "ee6cc27c159e2c37208d68cfa3dcb9e4db44a7be605bc50b0cd9bc7643ea9c95",
+    "packet-locks.json": "f6501533f84013d95080c54c066e45fb17c610af415eae449b34abd9f1607b7e"
+  },
+  "packets": {
+    "feos-gross-sadowski-2001/1": {
+      "packet_fingerprint": "75f8c9327337043642db49d785ccf7dd68714909a810cf4fd2bc3aad1487bcb3",
+      "license": "MIT",
+      "rights_basis": "Pinned FeOs numerical distribution under MIT. Gross and Sadowski are cited for the numerical values without reproducing article content. See the feos-distribution source in packet.toml.",
+      "notices": [
+        "packet.toml"
+      ]
+    },
+    "feos-gross-sadowski-2002/1": {
+      "packet_fingerprint": "2cf03c941d839b4d2cbdd501351233efc7ae73ef6e8d73deec0f55f561ba7934",
+      "license": "MIT",
+      "rights_basis": "Pinned FeOs numerical distribution under MIT. Gross and Sadowski are cited for the numerical values without reproducing article content. See the feos-distribution source in packet.toml.",
+      "notices": [
+        "packet.toml"
+      ]
+    },
+    "nasa-glenn-2002-ideal-gas/1": {
+      "packet_fingerprint": "007e574e0e7df1c7c12138f58f9057112692e3b37ec1832f57c107d88b879adc",
+      "license": "Apache-2.0",
+      "rights_basis": "Pinned NASA CEA machine-readable distribution under Apache-2.0. The source excerpt, full license and upstream NASA/database attribution are retained. NASA/TP-2002-211556 is cited separately.",
+      "notices": [
+        "sources/LICENSE.txt",
+        "sources/NOTICE.txt"
+      ]
+    }
+  }
+}

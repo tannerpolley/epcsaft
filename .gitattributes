@@ -19,8 +19,8 @@ data/packets/**/parameters/parameters.json                      -diff linguist-g
 # Keep line endings sane and let git detect text properly.
 * text=auto
 
-# Retained numerical CSV hashes include their original line endings.
-data/packets/mixed-chloride-water-observations/** -text
+# Packet manifests bind the exact bytes, including in Windows checkouts.
+data/packets/** -text
 data/packets/el-guendouzi-2004-licl-nacl-observations/*/observations/*.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 data/packets/nasa-glenn-2002-ideal-gas/1/sources/cea-thermo-inp-excerpt.txt -text whitespace=cr-at-eol,-blank-at-eol
 
@@ -36,3 +36,7 @@ CLAUDE.md export-ignore
 /validation export-ignore
 /build export-ignore
 /docs/scientific/latex export-ignore
+/data/packets/feos-esper-2023 export-ignore
+/data/packets/feos-rehner-2023 export-ignore
+/analyses/reproduction/2025-figiel export-ignore
+/analyses/2026-neutral-solvent-densities/inputs/esper-parameters.json export-ignore

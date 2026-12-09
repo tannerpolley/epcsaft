@@ -141,9 +141,16 @@ outputs:
             file: check_blas.py
           requirements:
             run: [binutils]
-      # The water InChIKey lookup exercises the installed packets and packet-index.json.
       - script:
           file: run_test.py
+      - script:
+          - python tools/check-installed-packets.py
+        files:
+          source:
+            - tools/check-installed-packets.py
+            - engine/tools/stage_bundled_packets.py
+            - engine/data/bundled-packets.json
+            - data/tools/validate_packets.py
 
 about:
   homepage: https://github.com/tannerpolley/epcsaft
@@ -156,12 +163,11 @@ about:
     download alongside the matching version at
     https://github.com/tannerpolley/epcsaft/releases. It contains the exact
     Engine and Ipopt sources, embedded dependency sources, and recipe.
-  license: LicenseRef-GPL-3.0-with-Ipopt-permission AND EPL-2.0 AND (EPL-2.0 OR GPL-2.0-or-later) AND MPL-2.0 AND BSD-3-Clause AND MIT AND Zlib AND LicenseRef-NIST AND LicenseRef-ASL-headers
+  license: LicenseRef-GPL-3.0-with-Ipopt-permission AND EPL-2.0 AND (EPL-2.0 OR GPL-2.0-or-later) AND MPL-2.0 AND BSD-3-Clause AND MIT AND Apache-2.0 AND Zlib AND LicenseRef-NIST AND LicenseRef-ASL-headers
   license_file:
     - LICENSE
     - NOTICE
-    - data/packets/feos-gross-sadowski-2001/1/packet.toml
-    - data/packets/feos-gross-sadowski-2002/1/packet.toml
+    - licenses/bundled-packets/**
     - ipopt-source/LICENSE
     - engine/build/subprojects/CppAD-20250000.3/COPYING
     - engine/build/subprojects/CppAD-20250000.3/epl-2.0.txt

@@ -1,0 +1,835 @@
+source_start_line,source_end_line,source_section,source_name,source_date_code,cea_phase_index,source_name_count,cp_interval_count,disposition,packet_record_id
+10982,10986,products,Ag(cr),coda89,1,1,1,retained-condensed-nasa9,Ag(cr)#1
+10987,10991,products,Ag(L),coda89,2,1,1,retained-condensed-nasa9,Ag(L)#2
+10992,10996,products,AL(cr),coda89,1,1,1,retained-condensed-nasa9,AL(cr)#1
+10997,11001,products,AL(L),coda89,2,1,1,retained-condensed-nasa9,AL(L)#2
+11002,11006,products,ALBr3(cr),tpis96,1,1,1,retained-condensed-nasa9,ALBr3(cr)#1
+11007,11011,products,ALBr3(L),tpis96,2,1,1,retained-condensed-nasa9,ALBr3(L)#2
+11012,11016,products,ALCL3(cr),tpis96,1,1,1,retained-condensed-nasa9,ALCL3(cr)#1
+11017,11021,products,ALCL3(L),tpis96,2,1,1,retained-condensed-nasa9,ALCL3(L)#2
+11022,11029,products,ALF3(II),tpis96,1,1,2,retained-condensed-nasa9,ALF3(II)#1
+11030,11034,products,ALF3(I),tpis96,2,1,1,retained-condensed-nasa9,ALF3(I)#2
+11035,11039,products,ALH3(a),tpis96,1,1,1,retained-condensed-nasa9,ALH3(a)#1
+11040,11044,products,ALI3(cr),tpis96,1,1,1,retained-condensed-nasa9,ALI3(cr)#1
+11045,11049,products,ALI3(L),tpis96,2,1,1,retained-condensed-nasa9,ALI3(L)#2
+11050,11057,products,ALN(cr),tpis96,1,1,2,retained-condensed-nasa9,ALN(cr)#1
+11058,11065,products,ALN(L),tpis96,3,1,2,retained-condensed-nasa9,ALN(L)#3
+11066,11070,products,AL(OH)3(a),tpis96,1,1,1,retained-condensed-nasa9,AL(OH)3(a)#1
+11071,11081,products,AL2O3(a),tpis96,1,1,3,retained-condensed-nasa9,AL2O3(a)#1
+11082,11086,products,AL2O3(L),tpis96,3,1,1,retained-condensed-nasa9,AL2O3(L)#3
+11087,11094,products,AL2S3(a),tpis96,1,1,2,retained-condensed-nasa9,AL2S3(a)#1
+11095,11099,products,AL2S3(b),tpis96,3,1,1,retained-condensed-nasa9,AL2S3(b)#3
+11100,11104,products,AL2S3(L),tpis96,4,1,1,retained-condensed-nasa9,AL2S3(L)#4
+11105,11115,products,AL2SiO5(an),j 9/67,1,1,3,retained-condensed-nasa9,AL2SiO5(an)#1
+11116,11123,products,AL4C3(cr),tpis96,1,1,2,retained-condensed-nasa9,AL4C3(cr)#1
+11124,11131,products,B(b),j 6/83,1,1,2,retained-condensed-nasa9,B(b)#1
+11132,11136,products,B(L),j 6/83,2,1,1,retained-condensed-nasa9,B(L)#2
+11137,11144,products,BN(cr),tpis96,1,1,2,retained-condensed-nasa9,BN(cr)#1
+11145,11149,products,BN(L),tpis96,2,1,1,retained-condensed-nasa9,BN(L)#2
+11150,11154,products,B2O3(cr),tpis96,1,1,1,retained-condensed-nasa9,B2O3(cr)#1
+11155,11159,products,B2O3(L),tpis96,2,1,1,retained-condensed-nasa9,B2O3(L)#2
+11160,11164,products,B2S3(cr),tpis96,1,1,1,retained-condensed-nasa9,B2S3(cr)#1
+11165,11169,products,B2S3(L),tpis96,2,1,1,retained-condensed-nasa9,B2S3(L)#2
+11170,11180,products,B3O3H3(cr),j 3/65,1,1,3,retained-condensed-nasa9,B3O3H3(cr)#1
+11181,11188,products,B4C(cr),tpis96,1,1,2,retained-condensed-nasa9,B4C(cr)#1
+11189,11193,products,B4C(L),j 6/83,2,1,1,retained-condensed-nasa9,B4C(L)#2
+11194,11201,products,Ba(cr),srd 93,1,1,2,retained-condensed-nasa9,Ba(cr)#1
+11202,11206,products,Ba(L),srd 93,2,1,1,retained-condensed-nasa9,Ba(L)#2
+11207,11211,products,BaBr2(cr),tpis96,1,1,1,retained-condensed-nasa9,BaBr2(cr)#1
+11212,11216,products,BaBr2(L),tpis96,2,1,1,retained-condensed-nasa9,BaBr2(L)#2
+11217,11224,products,BaCO3(a),tpis96,1,1,2,retained-condensed-nasa9,BaCO3(a)#1
+11225,11229,products,BaCO3(b),tpis96,3,1,1,retained-condensed-nasa9,BaCO3(b)#3
+11230,11234,products,BaCO3(c),tpis96,4,1,1,retained-condensed-nasa9,BaCO3(c)#4
+11235,11239,products,BaCO3(L),tpis96,5,1,1,retained-condensed-nasa9,BaCO3(L)#5
+11240,11247,products,BaCL2(a),tpis96,1,1,2,retained-condensed-nasa9,BaCL2(a)#1
+11248,11252,products,BaCL2(b),tpis96,3,1,1,retained-condensed-nasa9,BaCL2(b)#3
+11253,11257,products,BaCL2(L),tpis96,4,1,1,retained-condensed-nasa9,BaCL2(L)#4
+11258,11265,products,BaF2(a),tpis96,1,1,2,retained-condensed-nasa9,BaF2(a)#1
+11266,11270,products,BaF2(b),tpis96,3,1,1,retained-condensed-nasa9,BaF2(b)#3
+11271,11275,products,BaF2(c),tpis96,4,1,1,retained-condensed-nasa9,BaF2(c)#4
+11276,11280,products,BaF2(L),tpis96,5,1,1,retained-condensed-nasa9,BaF2(L)#5
+11281,11285,products,BaH2(a),tpis96,1,1,1,retained-condensed-nasa9,BaH2(a)#1
+11286,11290,products,BaH2(b),tpis96,2,1,1,retained-condensed-nasa9,BaH2(b)#2
+11291,11295,products,BaH2(L),tpis96,3,1,1,retained-condensed-nasa9,BaH2(L)#3
+11296,11303,products,BaI2(cr),tpis96,1,1,2,retained-condensed-nasa9,BaI2(cr)#1
+11304,11308,products,BaI2(L),tpis96,3,1,1,retained-condensed-nasa9,BaI2(L)#3
+11309,11319,products,BaO(cr),tpis96,1,1,3,retained-condensed-nasa9,BaO(cr)#1
+11320,11324,products,BaO(L),tpis96,3,1,1,retained-condensed-nasa9,BaO(L)#3
+11325,11329,products,Ba(OH)2(b),tpis96,1,1,1,retained-condensed-nasa9,Ba(OH)2(b)#1
+11330,11334,products,Ba(OH)2(a),tpis96,2,1,1,retained-condensed-nasa9,Ba(OH)2(a)#2
+11335,11339,products,Ba(OH)2(L),tpis96,3,1,1,retained-condensed-nasa9,Ba(OH)2(L)#3
+11340,11347,products,BaS(cr),tpis96,1,1,2,retained-condensed-nasa9,BaS(cr)#1
+11348,11352,products,BaS(L),tpis96,3,1,1,retained-condensed-nasa9,BaS(L)#3
+11353,11360,products,BaSO4(a),tpis96,1,1,2,retained-condensed-nasa9,BaSO4(a)#1
+11361,11365,products,BaSO4(b),tpis96,3,1,1,retained-condensed-nasa9,BaSO4(b)#3
+11366,11370,products,BaSO4(L),tpis96,4,1,1,retained-condensed-nasa9,BaSO4(L)#4
+11371,11378,products,Be(a),srd 93,1,1,2,retained-condensed-nasa9,Be(a)#1
+11379,11383,products,Be(b),srd 93,2,1,1,retained-condensed-nasa9,Be(b)#2
+11384,11388,products,Be(L),srd 93,3,1,1,retained-condensed-nasa9,Be(L)#3
+11389,11399,products,BeAL2O4(cr),j12/79,1,1,3,retained-condensed-nasa9,BeAL2O4(cr)#1
+11400,11404,products,BeAL2O4(L),j12/79,2,1,1,retained-condensed-nasa9,BeAL2O4(L)#2
+11405,11409,products,BeBr2(cr),tpis96,1,1,1,retained-condensed-nasa9,BeBr2(cr)#1
+11410,11414,products,BeBr2(L),tpis96,2,1,1,retained-condensed-nasa9,BeBr2(L)#2
+11415,11419,products,BeCO3(cr),tpis96,1,1,1,retained-condensed-nasa9,BeCO3(cr)#1
+11420,11424,products,BeCL2(a),tpis96,1,1,1,retained-condensed-nasa9,BeCL2(a)#1
+11425,11429,products,BeCL2(b),tpis96,2,1,1,retained-condensed-nasa9,BeCL2(b)#2
+11430,11434,products,BeCL2(L),tpis96,3,1,1,retained-condensed-nasa9,BeCL2(L)#3
+11435,11439,products,BeF2(a),tpis96,1,1,1,retained-condensed-nasa9,BeF2(a)#1
+11440,11444,products,BeF2(b),tpis96,2,1,1,retained-condensed-nasa9,BeF2(b)#2
+11445,11449,products,BeF2(L),tpis96,3,1,1,retained-condensed-nasa9,BeF2(L)#3
+11450,11454,products,BeI2(cr),tpis96,1,1,1,retained-condensed-nasa9,BeI2(cr)#1
+11455,11459,products,BeI2(L),tpis96,2,1,1,retained-condensed-nasa9,BeI2(L)#2
+11460,11467,products,BeO(a),tpis96,1,1,2,retained-condensed-nasa9,BeO(a)#1
+11468,11472,products,BeO(b),tpis96,2,1,1,retained-condensed-nasa9,BeO(b)#2
+11473,11477,products,BeO(L),tpis96,3,1,1,retained-condensed-nasa9,BeO(L)#3
+11478,11485,products,Be(OH)2(b),tpis96,1,1,2,retained-condensed-nasa9,Be(OH)2(b)#1
+11486,11490,products,BeS(cr),tpis96,1,1,1,retained-condensed-nasa9,BeS(cr)#1
+11491,11495,products,BeSO4(a),tpis96,1,1,1,retained-condensed-nasa9,BeSO4(a)#1
+11496,11500,products,BeSO4(b),tpis96,2,1,1,retained-condensed-nasa9,BeSO4(b)#2
+11501,11505,products,BeSO4(c),tpis96,3,1,1,retained-condensed-nasa9,BeSO4(c)#3
+11506,11510,products,BeSO4(L),tpis96,4,1,1,retained-condensed-nasa9,BeSO4(L)#4
+11511,11515,products,Be2C(cr),bar 89,1,1,1,retained-condensed-nasa9,Be2C(cr)#1
+11516,11520,products,Be2C(L),bar 89,2,1,1,retained-condensed-nasa9,Be2C(L)#2
+11521,11528,products,Be3N2(a),tpis96,1,1,2,retained-condensed-nasa9,Be3N2(a)#1
+11529,11533,products,Be3N2(b),tpis96,2,1,1,retained-condensed-nasa9,Be3N2(b)#2
+11534,11538,products,Be3N2(L),tpis96,3,1,1,retained-condensed-nasa9,Be3N2(L)#3
+11539,11543,products,Br2(cr),g 8/01,1,1,1,retained-condensed-invalid-bounds,Br2(cr)#1
+11544,11551,products,Br2(L),g 8/01,2,1,2,retained-condensed-nasa9,Br2(L)#2
+11552,11559,products,Ca(a),srd 93,1,1,2,retained-condensed-invalid-bounds,Ca(a)#1
+11560,11564,products,Ca(b),srd 93,2,1,1,retained-condensed-nasa9,Ca(b)#2
+11565,11569,products,Ca(L),srd 93,3,1,1,retained-condensed-nasa9,Ca(L)#3
+11570,11574,products,CaBr2(cr),tpis96,1,1,1,retained-condensed-nasa9,CaBr2(cr)#1
+11575,11579,products,CaBr2(L),tpis96,2,1,1,retained-condensed-nasa9,CaBr2(L)#2
+11580,11587,products,CaCO3(cr),tpis96,1,1,2,retained-condensed-nasa9,CaCO3(cr)#1
+11588,11592,products,CaCO3(L),tpis96,3,1,1,retained-condensed-nasa9,CaCO3(L)#3
+11593,11600,products,CaCL2(cr),tpis96,1,1,2,retained-condensed-nasa9,CaCL2(cr)#1
+11601,11605,products,CaCL2(L),tpis96,2,1,1,retained-condensed-nasa9,CaCL2(L)#2
+11606,11616,products,CaF2(a),tpis96,1,1,3,retained-condensed-nasa9,CaF2(a)#1
+11617,11621,products,CaF2(b),tpis96,2,1,1,retained-condensed-nasa9,CaF2(b)#2
+11622,11626,products,CaF2(L),tpis96,3,1,1,retained-condensed-nasa9,CaF2(L)#3
+11627,11631,products,CaH2(a),tpis96,1,1,1,retained-condensed-nasa9,CaH2(a)#1
+11632,11636,products,CaH2(b),tpis96,2,1,1,retained-condensed-nasa9,CaH2(b)#2
+11637,11641,products,CaH2(L),tpis96,3,1,1,retained-condensed-nasa9,CaH2(L)#3
+11642,11649,products,CaI2(cr),tpis96,1,1,2,retained-condensed-nasa9,CaI2(cr)#1
+11650,11654,products,CaI2(L),tpis96,3,1,1,retained-condensed-nasa9,CaI2(L)#3
+11655,11662,products,CaO(cr),tpis96,1,1,2,retained-condensed-nasa9,CaO(cr)#1
+11663,11667,products,CaO(L),tpis96,3,1,1,retained-condensed-nasa9,CaO(L)#3
+11668,11675,products,Ca(OH)2(cr),tpis96,1,1,2,retained-condensed-nasa9,Ca(OH)2(cr)#1
+11676,11680,products,Ca(OH)2(L),tpis96,3,1,1,retained-condensed-nasa9,Ca(OH)2(L)#3
+11681,11688,products,CaS(cr),tpis96,1,1,2,retained-condensed-nasa9,CaS(cr)#1
+11689,11693,products,CaS(L),tpis96,3,1,1,retained-condensed-nasa9,CaS(L)#3
+11694,11701,products,CaSO4(II),tpis96,1,1,2,retained-condensed-nasa9,CaSO4(II)#1
+11702,11706,products,CaSO4(I),tpis96,3,1,1,retained-condensed-nasa9,CaSO4(I)#3
+11707,11711,products,CaSO4(L),tpis96,4,1,1,retained-condensed-nasa9,CaSO4(L)#4
+11712,11716,products,Cd(cr),coda89,1,1,1,retained-condensed-nasa9,Cd(cr)#1
+11717,11721,products,Cd(L),coda89,2,1,1,retained-condensed-nasa9,Cd(L)#2
+11722,11729,products,Co(a),j 9/67,1,1,2,retained-condensed-nasa9,Co(a)#1
+11730,11737,products,Co(b),j 9/67,2,2,2,retained-condensed-nasa9,Co(b)#2
+11738,11745,products,Co(b),j 9/67,3,2,2,retained-condensed-nasa9,Co(b)#3
+11746,11750,products,Co(L),j 9/67,4,1,1,retained-condensed-nasa9,Co(L)#4
+11751,11755,products,Cr(cr),j 6/73,1,2,1,retained-condensed-nasa9,Cr(cr)#1
+11756,11763,products,Cr(cr),j 6/73,2,2,2,retained-condensed-nasa9,Cr(cr)#2
+11764,11768,products,Cr(L),j 6/73,3,1,1,retained-condensed-nasa9,Cr(L)#3
+11769,11779,products,CrN(cr),j12/73,1,1,3,retained-condensed-invalid-bounds,CrN(cr)#1
+11780,11790,products,Cr2N(cr),j12/73,1,1,3,retained-condensed-nasa9,Cr2N(cr)#1
+11791,11795,products,Cr2O3(I'),tpis82,1,1,1,retained-condensed-nasa9,Cr2O3(I')#1
+11796,11800,products,Cr2O3(I),tpis82,2,3,1,retained-condensed-nasa9,Cr2O3(I)#2
+11801,11805,products,Cr2O3(I),tpis82,3,3,1,retained-condensed-nasa9,Cr2O3(I)#3
+11806,11810,products,Cr2O3(I),tpis82,4,3,1,retained-condensed-nasa9,Cr2O3(I)#4
+11811,11815,products,Cr2O3(L),tpis82,5,1,1,retained-condensed-nasa9,Cr2O3(L)#5
+11816,11820,products,Cs(cr),coda89,1,1,1,retained-condensed-nasa9,Cs(cr)#1
+11821,11828,products,Cs(L),coda89,2,1,2,retained-condensed-nasa9,Cs(L)#2
+11829,11836,products,CsBO2(cr),tpis82,1,1,2,retained-condensed-nasa9,CsBO2(cr)#1
+11837,11841,products,CsBO2(L),tpis82,2,1,1,retained-condensed-nasa9,CsBO2(L)#2
+11842,11849,products,CsBr(cr),tpis82,1,1,2,retained-condensed-nasa9,CsBr(cr)#1
+11850,11854,products,CsBr(L),tpis82,2,1,1,retained-condensed-nasa9,CsBr(L)#2
+11855,11862,products,CsCL(a),tpis82,1,1,2,retained-condensed-nasa9,CsCL(a)#1
+11863,11867,products,CsCL(b),tpis82,2,1,1,retained-condensed-nasa9,CsCL(b)#2
+11868,11872,products,CsCL(L),tpis82,3,1,1,retained-condensed-nasa9,CsCL(L)#3
+11873,11880,products,CsF(cr),tpis82,1,1,2,retained-condensed-nasa9,CsF(cr)#1
+11881,11885,products,CsF(L),tpis82,2,1,1,retained-condensed-nasa9,CsF(L)#2
+11886,11890,products,CsH(cr),tpis82,1,1,1,retained-condensed-nasa9,CsH(cr)#1
+11891,11895,products,CsH(L),tpis82,2,1,1,retained-condensed-nasa9,CsH(L)#2
+11896,11903,products,CsI(cr),tpis82,1,1,2,retained-condensed-nasa9,CsI(cr)#1
+11904,11908,products,CsI(L),tpis82,2,1,1,retained-condensed-nasa9,CsI(L)#2
+11909,11913,products,CsNO2(I),tpis82,1,1,1,retained-condensed-nasa9,CsNO2(I)#1
+11914,11918,products,CsNO2(L),tpis82,2,1,1,retained-condensed-nasa9,CsNO2(L)#2
+11919,11923,products,CsNO3(a),tpis82,1,1,1,retained-condensed-nasa9,CsNO3(a)#1
+11924,11928,products,CsNO3(b),tpis82,2,1,1,retained-condensed-nasa9,CsNO3(b)#2
+11929,11933,products,CsNO3(L),tpis82,3,1,1,retained-condensed-nasa9,CsNO3(L)#3
+11934,11941,products,CsOH(b),g 8/97,1,1,2,retained-condensed-nasa9,CsOH(b)#1
+11942,11946,products,CsOH(c),g 8/97,3,1,1,retained-condensed-nasa9,CsOH(c)#3
+11947,11951,products,CsOH(L),g 8/97,4,1,1,retained-condensed-nasa9,CsOH(L)#4
+11952,11956,products,CsO2(a),tpis82,1,1,1,retained-condensed-nasa9,CsO2(a)#1
+11957,11961,products,CsO2(c),tpis82,2,1,1,retained-condensed-nasa9,CsO2(c)#2
+11962,11966,products,CsO2(L),tpis82,3,1,1,retained-condensed-nasa9,CsO2(L)#3
+11967,11974,products,Cs2CO3(cr),tpis82,1,1,2,retained-condensed-nasa9,Cs2CO3(cr)#1
+11975,11979,products,Cs2CO3(L),tpis82,2,1,1,retained-condensed-nasa9,Cs2CO3(L)#2
+11980,11987,products,Cs2O(cr),tpis82,1,1,2,retained-condensed-nasa9,Cs2O(cr)#1
+11988,11992,products,Cs2O(L),tpis82,2,1,1,retained-condensed-nasa9,Cs2O(L)#2
+11993,11997,products,Cs2O2(cr),tpis82,1,1,1,retained-condensed-nasa9,Cs2O2(cr)#1
+11998,12002,products,Cs2O2(L),tpis82,2,1,1,retained-condensed-nasa9,Cs2O2(L)#2
+12003,12010,products,Cs2SO4(a),tpis82,1,1,2,retained-condensed-nasa9,Cs2SO4(a)#1
+12011,12015,products,Cs2SO4(b),tpis82,2,1,1,retained-condensed-nasa9,Cs2SO4(b)#2
+12016,12020,products,Cs2SO4(c),tpis82,3,1,1,retained-condensed-nasa9,Cs2SO4(c)#3
+12021,12025,products,Cs2SO4(L),tpis82,4,1,1,retained-condensed-nasa9,Cs2SO4(L)#4
+12026,12030,products,Cu(cr),coda89,1,1,1,retained-condensed-nasa9,Cu(cr)#1
+12031,12035,products,Cu(L),coda89,2,1,1,retained-condensed-nasa9,Cu(L)#2
+12036,12040,products,CuBr(a),g10/00,1,1,1,retained-condensed-nasa9,CuBr(a)#1
+12041,12045,products,CuBr(b),g10/00,2,1,1,retained-condensed-nasa9,CuBr(b)#2
+12046,12050,products,CuBr(c),g10/00,3,1,1,retained-condensed-nasa9,CuBr(c)#3
+12051,12055,products,CuBr(L),g10/00,4,1,1,retained-condensed-nasa9,CuBr(L)#4
+12056,12060,products,CuBr2(cr),g10/00,1,1,1,retained-condensed-nasa9,CuBr2(cr)#1
+12061,12065,products,CuCL(a),g10/00,1,1,1,retained-condensed-nasa9,CuCL(a)#1
+12066,12070,products,CuCL(b),g10/00,2,1,1,retained-condensed-nasa9,CuCL(b)#2
+12071,12075,products,CuCL(L),g10/00,3,1,1,retained-condensed-nasa9,CuCL(L)#3
+12076,12080,products,CuCL2(cr),g10/00,1,1,1,retained-condensed-nasa9,CuCL2(cr)#1
+12081,12085,products,CuCL2(L),g10/00,2,1,1,retained-condensed-nasa9,CuCL2(L)#2
+12086,12090,products,CuF(cr),g10/00,1,1,1,retained-condensed-nasa9,CuF(cr)#1
+12091,12095,products,CuF2(cr),g10/00,1,1,1,retained-condensed-nasa9,CuF2(cr)#1
+12096,12100,products,CuF2(L),g10/00,2,1,1,retained-condensed-nasa9,CuF2(L)#2
+12101,12105,products,CuI(a),g11/00,1,1,1,retained-condensed-nasa9,CuI(a)#1
+12106,12110,products,CuI(b),g11/00,2,1,1,retained-condensed-nasa9,CuI(b)#2
+12111,12115,products,CuI(c),g11/00,3,1,1,retained-condensed-nasa9,CuI(c)#3
+12116,12120,products,CuI(L),g11/00,4,1,1,retained-condensed-nasa9,CuI(L)#4
+12121,12128,products,CuO(cr),g11/00,1,1,2,retained-condensed-nasa9,CuO(cr)#1
+12129,12133,products,Cu(OH)2(cr),g10/00,1,1,1,retained-condensed-nasa9,Cu(OH)2(cr)#1
+12134,12138,products,CuS(cr),g10/00,1,1,1,retained-condensed-nasa9,CuS(cr)#1
+12139,12146,products,CuSO4(cr),g10/00,1,1,2,retained-condensed-nasa9,CuSO4(cr)#1
+12147,12154,products,Cu2O(cr),g10/00,1,1,2,retained-condensed-nasa9,Cu2O(cr)#1
+12155,12159,products,Cu2O(L),g10/00,2,1,1,retained-condensed-nasa9,Cu2O(L)#2
+12160,12164,products,Cu2S(a),g10/00,1,1,1,retained-condensed-nasa9,Cu2S(a)#1
+12165,12169,products,Cu2S(b),g10/00,2,1,1,retained-condensed-nasa9,Cu2S(b)#2
+12170,12174,products,Cu2S(c),g10/00,3,1,1,retained-condensed-nasa9,Cu2S(c)#3
+12175,12179,products,Cu2S(L),g10/00,4,1,1,retained-condensed-nasa9,Cu2S(L)#4
+12180,12190,products,Fe(a),j 3/78,1,2,3,retained-condensed-nasa9,Fe(a)#1
+12191,12195,products,Fe(a),j 3/78,2,2,1,retained-condensed-nasa9,Fe(a)#2
+12196,12200,products,Fe(c),j 3/78,3,1,1,retained-condensed-nasa9,Fe(c)#3
+12201,12205,products,Fe(d),j 3/78,4,1,1,retained-condensed-nasa9,Fe(d)#4
+12206,12210,products,Fe(L),j 3/78,5,1,1,retained-condensed-nasa9,Fe(L)#5
+12211,12215,products,Fe(CO)5(L),j 3/78,1,1,1,retained-condensed-nasa9,Fe(CO)5(L)#1
+12216,12220,products,FeCL2(cr),j12/70,1,1,1,retained-condensed-nasa9,FeCL2(cr)#1
+12221,12225,products,FeCL2(L),j12/70,2,1,1,retained-condensed-nasa9,FeCL2(L)#2
+12226,12233,products,FeCL3(cr),g12/00,1,1,2,retained-condensed-invalid-bounds,FeCL3(cr)#1
+12234,12238,products,FeCL3(L),g12/00,2,1,1,retained-condensed-nasa9,FeCL3(L)#2
+12239,12243,products,Fe.947O(cr),g11/00,1,1,1,retained-condensed-nasa9,Fe.947O(cr)#1
+12244,12248,products,Fe.947O(L),g11/00,2,1,1,retained-condensed-nasa9,Fe.947O(L)#2
+12249,12256,products,FeOCL(cr),g12/00,1,1,2,retained-condensed-invalid-bounds,FeOCL(cr)#1
+12257,12264,products,Fe(OH)2(cr),j 6/66,1,1,2,retained-condensed-nasa9,Fe(OH)2(cr)#1
+12265,12269,products,Fe(OH)3(cr),j 6/66,1,1,1,retained-condensed-nasa9,Fe(OH)3(cr)#1
+12270,12274,products,FeS(a),g11/00,1,1,1,retained-condensed-nasa9,FeS(a)#1
+12275,12279,products,FeS(b),g11/00,2,1,1,retained-condensed-nasa9,FeS(b)#2
+12280,12284,products,FeS(c),g11/00,3,1,1,retained-condensed-nasa9,FeS(c)#3
+12285,12289,products,FeS(L),g11/00,4,1,1,retained-condensed-nasa9,FeS(L)#4
+12290,12297,products,FeSO4(cr),j 6/66,1,1,2,retained-condensed-nasa9,FeSO4(cr)#1
+12298,12305,products,FeS2(cr),j 9/77,1,1,2,retained-condensed-nasa9,FeS2(cr)#1
+12306,12313,products,Fe2O3(cr),g 1/01,1,2,2,retained-condensed-nasa9,Fe2O3(cr)#1
+12314,12321,products,Fe2O3(cr),g 1/01,2,2,2,retained-condensed-nasa9,Fe2O3(cr)#2
+12322,12329,products,Fe2(SO4)3(cr),j 6/66,1,1,2,retained-condensed-nasa9,Fe2(SO4)3(cr)#1
+12330,12340,products,Fe3O4(cr),g 1/01,1,2,3,retained-condensed-invalid-bounds,Fe3O4(cr)#1
+12341,12345,products,Fe3O4(cr),g 1/01,2,2,1,retained-condensed-nasa9,Fe3O4(cr)#2
+12346,12350,products,Fe3O4(L),g 1/01,3,1,1,retained-condensed-nasa9,Fe3O4(L)#3
+12351,12355,products,Ga(cr),tpis96,1,1,1,retained-condensed-nasa9,Ga(cr)#1
+12356,12360,products,Ga(L),tpis96,2,1,1,retained-condensed-nasa9,Ga(L)#2
+12361,12365,products,GaBr3(cr),tpis96,1,1,1,retained-condensed-nasa9,GaBr3(cr)#1
+12366,12370,products,GaBr3(L),tpis96,2,1,1,retained-condensed-nasa9,GaBr3(L)#2
+12371,12375,products,GaCL3(cr),tpis96,1,1,1,retained-condensed-nasa9,GaCL3(cr)#1
+12376,12380,products,GaCL3(L),tpis96,2,1,1,retained-condensed-nasa9,GaCL3(L)#2
+12381,12385,products,GaF3(cr),tpis96,1,1,1,retained-condensed-nasa9,GaF3(cr)#1
+12386,12390,products,GaI3(cr),tpis96,1,1,1,retained-condensed-nasa9,GaI3(cr)#1
+12391,12395,products,GaI3(L),tpis96,2,1,1,retained-condensed-nasa9,GaI3(L)#2
+12396,12403,products,Ga2O3(cr),tpis96,1,1,2,retained-condensed-nasa9,Ga2O3(cr)#1
+12404,12408,products,Ga2O3(L),tpis96,3,1,1,retained-condensed-nasa9,Ga2O3(L)#3
+12409,12416,products,Ge(cr),tpis91,1,1,2,retained-condensed-nasa9,Ge(cr)#1
+12417,12421,products,Ge(L),tpis91,2,1,1,retained-condensed-nasa9,Ge(L)#2
+12422,12429,products,GeO2(II),tpis91,1,1,2,retained-condensed-nasa9,GeO2(II)#1
+12430,12434,products,GeO2(I),tpis91,3,1,1,retained-condensed-nasa9,GeO2(I)#3
+12435,12439,products,GeO2(L),tpis91,4,1,1,retained-condensed-nasa9,GeO2(L)#4
+12440,12447,products,GeS(cr),tpis91,1,1,2,retained-condensed-nasa9,GeS(cr)#1
+12448,12452,products,GeS(L),tpis91,3,1,1,retained-condensed-nasa9,GeS(L)#3
+12453,12460,products,GeS2(II),tpis91,1,1,2,retained-condensed-nasa9,GeS2(II)#1
+12461,12465,products,GeS2(L),tpis91,2,1,1,retained-condensed-nasa9,GeS2(L)#2
+12466,12470,products,HBO2(cr),tpis96,1,1,1,retained-condensed-nasa9,HBO2(cr)#1
+12471,12475,products,HBO2(L),tpis96,2,1,1,retained-condensed-nasa9,HBO2(L)#2
+12476,12480,products,H2O(cr),g11/99,1,1,1,retained-condensed-nasa9,H2O(cr)#1
+12481,12488,products,H2O(L),g 8/01,2,1,2,retained-condensed-nasa9,H2O(L)#2
+12489,12493,products,H2SO4(L),j 9/77,1,1,1,retained-condensed-nasa9,H2SO4(L)#1
+12494,12498,products,H3BO3(cr),tpis96,1,1,1,retained-condensed-nasa9,H3BO3(cr)#1
+12499,12503,products,H3BO3(L),tpis96,2,1,1,retained-condensed-nasa9,H3BO3(L)#2
+12504,12508,products,H3PO4(cr),j12/71,1,1,1,retained-condensed-nasa9,H3PO4(cr)#1
+12509,12513,products,H3PO4(L),j12/71,2,1,1,retained-condensed-nasa9,H3PO4(L)#2
+12514,12518,products,Hg(cr),j12/61,1,1,1,retained-condensed-nasa9,Hg(cr)#1
+12519,12526,products,Hg(L),j12/61,2,1,2,retained-condensed-nasa9,Hg(L)#2
+12527,12531,products,HgBr2(cr),g12/00,1,1,1,retained-condensed-nasa9,HgBr2(cr)#1
+12532,12536,products,HgBr2(L),g12/00,2,1,1,retained-condensed-nasa9,HgBr2(L)#2
+12537,12544,products,HgO(cr),j 6/62,1,1,2,retained-condensed-nasa9,HgO(cr)#1
+12545,12549,products,I2(cr),tpis89,1,1,1,retained-condensed-nasa9,I2(cr)#1
+12550,12554,products,I2(L),tpis89,2,1,1,retained-condensed-nasa9,I2(L)#2
+12555,12559,products,In(cr),tpis96,1,1,1,retained-condensed-nasa9,In(cr)#1
+12560,12564,products,In(L),tpis96,2,1,1,retained-condensed-nasa9,In(L)#2
+12565,12569,products,InBr(cr),tpis96,1,1,1,retained-condensed-nasa9,InBr(cr)#1
+12570,12574,products,InBr(L),tpis96,2,1,1,retained-condensed-nasa9,InBr(L)#2
+12575,12579,products,InBr3(cr),tpis96,1,1,1,retained-condensed-nasa9,InBr3(cr)#1
+12580,12584,products,InBr3(L),tpis96,2,1,1,retained-condensed-nasa9,InBr3(L)#2
+12585,12589,products,InCL(crII),tpis96,1,1,1,retained-condensed-nasa9,InCL(crII)#1
+12590,12594,products,InCL(crI),tpis96,2,1,1,retained-condensed-nasa9,InCL(crI)#2
+12595,12599,products,InCL(L),tpis96,3,1,1,retained-condensed-nasa9,InCL(L)#3
+12600,12604,products,InCL3(cr),tpis96,1,1,1,retained-condensed-nasa9,InCL3(cr)#1
+12605,12609,products,InCL3(L),tpis96,2,1,1,retained-condensed-nasa9,InCL3(L)#2
+12610,12614,products,InF3(cr),tpis96,1,1,1,retained-condensed-nasa9,InF3(cr)#1
+12615,12619,products,InF3(L),tpis96,2,1,1,retained-condensed-nasa9,InF3(L)#2
+12620,12624,products,InI(cr),tpis96,1,1,1,retained-condensed-nasa9,InI(cr)#1
+12625,12629,products,InI(L),tpis96,2,1,1,retained-condensed-nasa9,InI(L)#2
+12630,12634,products,InI2(crII),tpis96,1,1,1,retained-condensed-nasa9,InI2(crII)#1
+12635,12639,products,InI2(crI),tpis96,2,1,1,retained-condensed-nasa9,InI2(crI)#2
+12640,12644,products,InI2(L),tpis96,3,1,1,retained-condensed-nasa9,InI2(L)#3
+12645,12649,products,InI3(cr),tpis96,1,1,1,retained-condensed-nasa9,InI3(cr)#1
+12650,12654,products,InI3(L),tpis96,2,1,1,retained-condensed-nasa9,InI3(L)#2
+12655,12662,products,In2O3(cr),tpis96,1,1,2,retained-condensed-nasa9,In2O3(cr)#1
+12663,12667,products,In2O3(L),tpis96,2,1,1,retained-condensed-nasa9,In2O3(L)#2
+12668,12672,products,K(cr),coda89,1,1,1,retained-condensed-nasa9,K(cr)#1
+12673,12677,products,K(L),coda89,2,1,1,retained-condensed-nasa9,K(L)#2
+12678,12685,products,KALO2(II),tpis82,1,1,2,retained-condensed-nasa9,KALO2(II)#1
+12686,12690,products,KALO2(I),tpis82,2,1,1,retained-condensed-nasa9,KALO2(I)#2
+12691,12695,products,KALO2(L),tpis82,3,1,1,retained-condensed-nasa9,KALO2(L)#3
+12696,12703,products,KBO2(cr),tpis82,1,1,2,retained-condensed-nasa9,KBO2(cr)#1
+12704,12708,products,KBO2(L),tpis82,2,1,1,retained-condensed-nasa9,KBO2(L)#2
+12709,12716,products,KBr(cr),tpis82,1,1,2,retained-condensed-nasa9,KBr(cr)#1
+12717,12721,products,KBr(L),tpis82,2,1,1,retained-condensed-nasa9,KBr(L)#2
+12722,12729,products,KCN(II),j 3/66,1,1,2,retained-condensed-nasa9,KCN(II)#1
+12730,12734,products,KCN(L),j 3/66,2,1,1,retained-condensed-nasa9,KCN(L)#2
+12735,12742,products,KCL(cr),tpis82,1,1,2,retained-condensed-nasa9,KCL(cr)#1
+12743,12747,products,KCL(L),tpis82,2,1,1,retained-condensed-nasa9,KCL(L)#2
+12748,12755,products,KF(cr),tpis82,1,1,2,retained-condensed-nasa9,KF(cr)#1
+12756,12760,products,KF(L),tpis82,2,1,1,retained-condensed-nasa9,KF(L)#2
+12761,12765,products,KH(cr),tpis82,1,1,1,retained-condensed-nasa9,KH(cr)#1
+12766,12770,products,KH(L),tpis82,2,1,1,retained-condensed-nasa9,KH(L)#2
+12771,12775,products,K(HF2)(a),j 6/71,1,1,1,retained-condensed-nasa9,K(HF2)(a)#1
+12776,12780,products,K(HF2)(b),j 6/71,2,1,1,retained-condensed-nasa9,K(HF2)(b)#2
+12781,12785,products,K(HF2)(L),j 6/71,3,1,1,retained-condensed-nasa9,K(HF2)(L)#3
+12786,12793,products,KI(cr),tpis82,1,1,2,retained-condensed-nasa9,KI(cr)#1
+12794,12798,products,KI(L),tpis82,2,1,1,retained-condensed-nasa9,KI(L)#2
+12799,12803,products,KNO2(II),tpis82,1,1,1,retained-condensed-nasa9,KNO2(II)#1
+12804,12808,products,KNO2(I),tpis82,2,1,1,retained-condensed-nasa9,KNO2(I)#2
+12809,12813,products,KNO2(L),tpis82,3,1,1,retained-condensed-nasa9,KNO2(L)#3
+12814,12818,products,KNO3(a),tpis82,1,1,1,retained-condensed-nasa9,KNO3(a)#1
+12819,12823,products,KNO3(b),tpis82,2,1,1,retained-condensed-nasa9,KNO3(b)#2
+12824,12828,products,KNO3(L),tpis82,3,1,1,retained-condensed-nasa9,KNO3(L)#3
+12829,12833,products,KOH(a),g 8/97,1,1,1,retained-condensed-nasa9,KOH(a)#1
+12834,12838,products,KOH(b),g 8/97,2,1,1,retained-condensed-nasa9,KOH(b)#2
+12839,12843,products,KOH(c),g 8/97,3,1,1,retained-condensed-nasa9,KOH(c)#3
+12844,12848,products,KOH(L),g 8/97,4,1,1,retained-condensed-nasa9,KOH(L)#4
+12849,12853,products,KO2(b),tpis82,1,1,1,retained-condensed-nasa9,KO2(b)#1
+12854,12858,products,KO2(a),tpis82,2,1,1,retained-condensed-nasa9,KO2(a)#2
+12859,12863,products,KO2(L),tpis82,3,1,1,retained-condensed-nasa9,KO2(L)#3
+12864,12868,products,K2CO3(a),tpis82,1,1,1,retained-condensed-nasa9,K2CO3(a)#1
+12869,12873,products,K2CO3(b),tpis82,2,1,1,retained-condensed-nasa9,K2CO3(b)#2
+12874,12878,products,K2CO3(L),tpis82,3,1,1,retained-condensed-nasa9,K2CO3(L)#3
+12879,12883,products,K2O(c),tpis82,1,1,1,retained-condensed-nasa9,K2O(c)#1
+12884,12888,products,K2O(b),tpis82,2,1,1,retained-condensed-nasa9,K2O(b)#2
+12889,12893,products,K2O(a),tpis82,3,1,1,retained-condensed-nasa9,K2O(a)#3
+12894,12898,products,K2O(L),tpis82,4,1,1,retained-condensed-nasa9,K2O(L)#4
+12899,12903,products,K2O2(cr),tpis82,1,1,1,retained-condensed-nasa9,K2O2(cr)#1
+12904,12908,products,K2O2(L),tpis82,2,1,1,retained-condensed-nasa9,K2O2(L)#2
+12909,12916,products,K2S(cr),j 3/78,1,2,2,retained-condensed-nasa9,K2S(cr)#1
+12917,12924,products,K2S(cr),j 3/78,2,2,2,retained-condensed-nasa9,K2S(cr)#2
+12925,12929,products,K2S(L),j 3/78,3,1,1,retained-condensed-nasa9,K2S(L)#3
+12930,12937,products,K2SO4(II),tpis82,1,1,2,retained-condensed-nasa9,K2SO4(II)#1
+12938,12942,products,K2SO4(I),tpis82,2,1,1,retained-condensed-nasa9,K2SO4(I)#2
+12943,12947,products,K2SO4(L),tpis82,3,1,1,retained-condensed-nasa9,K2SO4(L)#3
+12948,12955,products,K2SiO3(cr),tpis82,1,1,2,retained-condensed-nasa9,K2SiO3(cr)#1
+12956,12960,products,K2SiO3(L),tpis82,2,1,1,retained-condensed-nasa9,K2SiO3(L)#2
+12961,12965,products,K2Si2O5(a),tpis82,1,1,1,retained-condensed-nasa9,K2Si2O5(a)#1
+12966,12970,products,K2Si2O5(b),tpis82,2,1,1,retained-condensed-nasa9,K2Si2O5(b)#2
+12971,12975,products,K2Si2O5(c),tpis82,3,1,1,retained-condensed-nasa9,K2Si2O5(c)#3
+12976,12980,products,K2Si2O5(L),tpis82,4,1,1,retained-condensed-nasa9,K2Si2O5(L)#4
+12981,12985,products,K3ALF6(II),tpis82,1,1,1,retained-condensed-nasa9,K3ALF6(II)#1
+12986,12990,products,K3ALF6(I),tpis82,2,1,1,retained-condensed-nasa9,K3ALF6(I)#2
+12991,12995,products,K3ALF6(L),tpis82,3,1,1,retained-condensed-nasa9,K3ALF6(L)#3
+12996,13003,products,Li(cr),tpis82,1,1,2,retained-condensed-invalid-bounds,Li(cr)#1
+13004,13008,products,Li(L),tpis82,2,1,1,retained-condensed-nasa9,Li(L)#2
+13009,13016,products,LiALO2(cr),j12/79,1,1,2,retained-condensed-nasa9,LiALO2(cr)#1
+13017,13021,products,LiALO2(L),j12/79,2,1,1,retained-condensed-nasa9,LiALO2(L)#2
+13022,13029,products,LiBO2(cr),tpis82,1,1,2,retained-condensed-nasa9,LiBO2(cr)#1
+13030,13034,products,LiBO2(L),tpis82,2,1,1,retained-condensed-nasa9,LiBO2(L)#2
+13035,13042,products,LiBr(cr),tpis82,1,1,2,retained-condensed-nasa9,LiBr(cr)#1
+13043,13047,products,LiBr(L),tpis82,2,1,1,retained-condensed-nasa9,LiBr(L)#2
+13048,13055,products,LiCL(cr),tpis82,1,1,2,retained-condensed-nasa9,LiCL(cr)#1
+13056,13060,products,LiCL(L),tpis82,2,1,1,retained-condensed-nasa9,LiCL(L)#2
+13061,13068,products,LiF(cr),tpis82,1,1,2,retained-condensed-nasa9,LiF(cr)#1
+13069,13073,products,LiF(L),tpis82,2,1,1,retained-condensed-nasa9,LiF(L)#2
+13074,13078,products,LiH(cr),tpis82,1,1,1,retained-condensed-nasa9,LiH(cr)#1
+13079,13083,products,LiH(L),tpis82,2,1,1,retained-condensed-nasa9,LiH(L)#2
+13084,13091,products,LiI(cr),tpis82,1,1,2,retained-condensed-nasa9,LiI(cr)#1
+13092,13096,products,LiI(L),tpis82,2,1,1,retained-condensed-nasa9,LiI(L)#2
+13097,13101,products,LiNO2(II),tpis82,1,1,1,retained-condensed-nasa9,LiNO2(II)#1
+13102,13106,products,LiNO2(I),tpis82,2,1,1,retained-condensed-nasa9,LiNO2(I)#2
+13107,13111,products,LiNO2(L),tpis82,3,1,1,retained-condensed-nasa9,LiNO2(L)#3
+13112,13116,products,LiNO3(cr),tpis82,1,1,1,retained-condensed-nasa9,LiNO3(cr)#1
+13117,13121,products,LiNO3(L),tpis82,2,1,1,retained-condensed-nasa9,LiNO3(L)#2
+13122,13126,products,LiOH(cr),g 9/99,1,1,1,retained-condensed-nasa9,LiOH(cr)#1
+13127,13131,products,LiOH(L),g 9/99,2,1,1,retained-condensed-nasa9,LiOH(L)#2
+13132,13139,products,Li2CO3(cr),tpis82,1,1,2,retained-condensed-nasa9,Li2CO3(cr)#1
+13140,13144,products,Li2CO3(L),tpis82,2,1,1,retained-condensed-nasa9,Li2CO3(L)#2
+13145,13152,products,Li2O(cr),tpis82,1,1,2,retained-condensed-nasa9,Li2O(cr)#1
+13153,13157,products,Li2O(L),tpis82,2,1,1,retained-condensed-nasa9,Li2O(L)#2
+13158,13162,products,Li2O2(cr),tpis82,1,1,1,retained-condensed-nasa9,Li2O2(cr)#1
+13163,13170,products,Li2SO4(a),tpis82,1,1,2,retained-condensed-nasa9,Li2SO4(a)#1
+13171,13175,products,Li2SO4(b),tpis82,2,1,1,retained-condensed-nasa9,Li2SO4(b)#2
+13176,13180,products,Li2SO4(L),tpis82,3,1,1,retained-condensed-nasa9,Li2SO4(L)#3
+13181,13188,products,Li3ALF6(IV),tpis82,1,1,2,retained-condensed-nasa9,Li3ALF6(IV)#1
+13189,13193,products,Li3ALF6(III),tpis82,2,1,1,retained-condensed-nasa9,Li3ALF6(III)#2
+13194,13198,products,Li3ALF6(II),tpis82,3,1,1,retained-condensed-nasa9,Li3ALF6(II)#3
+13199,13203,products,Li3ALF6(I),tpis82,4,1,1,retained-condensed-nasa9,Li3ALF6(I)#4
+13204,13208,products,Li3ALF6(L),tpis82,5,1,1,retained-condensed-nasa9,Li3ALF6(L)#5
+13209,13216,products,Li3N(cr),j 3/78,1,1,2,retained-condensed-nasa9,Li3N(cr)#1
+13217,13224,products,Mg(cr),srd 93,1,1,2,retained-condensed-nasa9,Mg(cr)#1
+13225,13229,products,Mg(L),srd 93,2,1,1,retained-condensed-nasa9,Mg(L)#2
+13230,13237,products,MgAL2O4(cr),j12/79,1,1,2,retained-condensed-nasa9,MgAL2O4(cr)#1
+13238,13242,products,MgAL2O4(L),j12/79,2,1,1,retained-condensed-nasa9,MgAL2O4(L)#2
+13243,13247,products,MgBr2(cr),tpis96,1,1,1,retained-condensed-nasa9,MgBr2(cr)#1
+13248,13252,products,MgBr2(L),tpis96,2,1,1,retained-condensed-nasa9,MgBr2(L)#2
+13253,13260,products,MgCO3(cr),tpis96,1,1,2,retained-condensed-nasa9,MgCO3(cr)#1
+13261,13265,products,MgCO3(L),tpis96,3,1,1,retained-condensed-nasa9,MgCO3(L)#3
+13266,13273,products,MgCL2(cr),tpis96,1,1,2,retained-condensed-nasa9,MgCL2(cr)#1
+13274,13278,products,MgCL2(L),tpis96,3,1,1,retained-condensed-nasa9,MgCL2(L)#3
+13279,13286,products,MgF2(cr),tpis96,1,1,2,retained-condensed-nasa9,MgF2(cr)#1
+13287,13291,products,MgF2(L),tpis96,3,1,1,retained-condensed-nasa9,MgF2(L)#3
+13292,13296,products,MgH2(b),tpis96,1,1,1,retained-condensed-nasa9,MgH2(b)#1
+13297,13301,products,MgH2(L),tpis96,2,1,1,retained-condensed-nasa9,MgH2(L)#2
+13302,13306,products,MgI2(cr),tpis96,1,1,1,retained-condensed-nasa9,MgI2(cr)#1
+13307,13311,products,MgI2(L),tpis96,2,1,1,retained-condensed-nasa9,MgI2(L)#2
+13312,13319,products,MgO(cr),tpis96,1,1,2,retained-condensed-nasa9,MgO(cr)#1
+13320,13324,products,MgO(L),tpis96,3,1,1,retained-condensed-nasa9,MgO(L)#3
+13325,13332,products,Mg(OH)2(cr),tpis96,1,1,2,retained-condensed-nasa9,Mg(OH)2(cr)#1
+13333,13337,products,Mg(OH)2(L),tpis96,2,1,1,retained-condensed-nasa9,Mg(OH)2(L)#2
+13338,13345,products,MgS(cr),tpis96,1,1,2,retained-condensed-nasa9,MgS(cr)#1
+13346,13350,products,MgS(L),tpis96,3,1,1,retained-condensed-nasa9,MgS(L)#3
+13351,13358,products,MgSO4(II),tpis96,1,1,2,retained-condensed-nasa9,MgSO4(II)#1
+13359,13363,products,MgSO4(I),tpis96,3,1,1,retained-condensed-nasa9,MgSO4(I)#3
+13364,13368,products,MgSO4(L),tpis96,4,1,1,retained-condensed-nasa9,MgSO4(L)#4
+13369,13373,products,MgSiO3(I),j12/67,1,1,1,retained-condensed-nasa9,MgSiO3(I)#1
+13374,13378,products,MgSiO3(II),j12/67,2,1,1,retained-condensed-nasa9,MgSiO3(II)#2
+13379,13383,products,MgSiO3(III),j12/67,3,1,1,retained-condensed-nasa9,MgSiO3(III)#3
+13384,13388,products,MgSiO3(L),j12/67,4,1,1,retained-condensed-nasa9,MgSiO3(L)#4
+13389,13396,products,MgTiO3(cr),j 6/67,1,1,2,retained-condensed-nasa9,MgTiO3(cr)#1
+13397,13401,products,MgTiO3(L),j 6/67,2,1,1,retained-condensed-nasa9,MgTiO3(L)#2
+13402,13409,products,MgTi2O5(cr),g11/00,1,1,2,retained-condensed-nasa9,MgTi2O5(cr)#1
+13410,13414,products,MgTi2O5(L),g11/00,2,1,1,retained-condensed-nasa9,MgTi2O5(L)#2
+13415,13422,products,Mg2SiO4(cr),g11/00,1,1,2,retained-condensed-nasa9,Mg2SiO4(cr)#1
+13423,13427,products,Mg2SiO4(L),g11/00,2,1,1,retained-condensed-nasa9,Mg2SiO4(L)#2
+13428,13435,products,Mg2TiO4(cr),g11/00,1,1,2,retained-condensed-nasa9,Mg2TiO4(cr)#1
+13436,13440,products,Mg2TiO4(L),g11/00,2,1,1,retained-condensed-nasa9,Mg2TiO4(L)#2
+13441,13445,products,Mg3N2(cr),tpis96,1,1,1,retained-condensed-nasa9,Mg3N2(cr)#1
+13446,13450,products,Mn(a),j 9/67,1,1,1,retained-condensed-nasa9,Mn(a)#1
+13451,13455,products,Mn(b),j 9/67,2,1,1,retained-condensed-nasa9,Mn(b)#2
+13456,13460,products,Mn(c),j 9/67,3,1,1,retained-condensed-nasa9,Mn(c)#3
+13461,13465,products,Mn(d),j 9/67,4,1,1,retained-condensed-nasa9,Mn(d)#4
+13466,13470,products,Mn(L),j 9/67,5,1,1,retained-condensed-nasa9,Mn(L)#5
+13471,13481,products,Mo(cr),j 3/78,1,1,3,retained-condensed-nasa9,Mo(cr)#1
+13482,13486,products,Mo(L),j 3/78,2,1,1,retained-condensed-nasa9,Mo(L)#2
+13487,13494,products,MoO2(cr),tpis82,1,1,2,retained-condensed-nasa9,MoO2(cr)#1
+13495,13502,products,MoO3(cr),tpis82,1,1,2,retained-condensed-nasa9,MoO3(cr)#1
+13503,13507,products,MoO3(L),tpis82,3,1,1,retained-condensed-nasa9,MoO3(L)#3
+13508,13512,products,NH4CL(II),j 9/65,1,1,1,retained-condensed-nasa9,NH4CL(II)#1
+13513,13520,products,NH4CL(III),j 9/65,2,1,2,retained-condensed-nasa9,NH4CL(III)#2
+13521,13528,products,NH4F(cr),tpis89,1,1,2,retained-condensed-invalid-bounds,NH4F(cr)#1
+13529,13533,products,NH4F(L),tpis89,2,1,1,retained-condensed-nasa9,NH4F(L)#2
+13534,13538,products,Na(cr),coda89,1,1,1,retained-condensed-nasa9,Na(cr)#1
+13539,13543,products,Na(L),coda89,2,1,1,retained-condensed-nasa9,Na(L)#2
+13544,13548,products,NaALO2(a),j 3/63,1,1,1,retained-condensed-nasa9,NaALO2(a)#1
+13549,13553,products,NaALO2(b),j 3/63,2,1,1,retained-condensed-nasa9,NaALO2(b)#2
+13554,13561,products,NaBO2(cr),tpis82,1,1,2,retained-condensed-nasa9,NaBO2(cr)#1
+13562,13566,products,NaBO2(L),tpis82,2,1,1,retained-condensed-nasa9,NaBO2(L)#2
+13567,13574,products,NaBr(cr),tpis82,1,1,2,retained-condensed-nasa9,NaBr(cr)#1
+13575,13579,products,NaBr(L),tpis82,2,1,1,retained-condensed-nasa9,NaBr(L)#2
+13580,13599,products,NaCN(II),g 8/01,1,1,6,retained-condensed-nasa9,NaCN(II)#1
+13600,13610,products,NaCN(III),g 8/01,2,1,3,retained-condensed-nasa9,NaCN(III)#2
+13611,13615,products,NaCN(L),g 8/01,3,1,1,retained-condensed-nasa9,NaCN(L)#3
+13616,13623,products,NaCL(cr),tpis82,1,1,2,retained-condensed-nasa9,NaCL(cr)#1
+13624,13628,products,NaCL(L),tpis82,2,1,1,retained-condensed-nasa9,NaCL(L)#2
+13629,13636,products,NaF(cr),tpis82,1,1,2,retained-condensed-nasa9,NaF(cr)#1
+13637,13641,products,NaF(L),tpis82,2,1,1,retained-condensed-nasa9,NaF(L)#2
+13642,13649,products,NaH(cr),tpis82,1,1,2,retained-condensed-nasa9,NaH(cr)#1
+13650,13654,products,NaH(L),tpis82,2,1,1,retained-condensed-nasa9,NaH(L)#2
+13655,13662,products,NaI(cr),tpis82,1,1,2,retained-condensed-nasa9,NaI(cr)#1
+13663,13667,products,NaI(L),tpis82,2,1,1,retained-condensed-nasa9,NaI(L)#2
+13668,13675,products,NaNO2(I),tpis82,1,1,2,retained-condensed-nasa9,NaNO2(I)#1
+13676,13680,products,NaNO2(I'),tpis82,2,1,1,retained-condensed-nasa9,NaNO2(I')#2
+13681,13685,products,NaNO2(L),tpis82,3,1,1,retained-condensed-nasa9,NaNO2(L)#3
+13686,13693,products,NaNO3(a),tpis82,1,1,2,retained-condensed-nasa9,NaNO3(a)#1
+13694,13698,products,NaNO3(b),tpis82,2,1,1,retained-condensed-nasa9,NaNO3(b)#2
+13699,13703,products,NaNO3(L),tpis82,3,1,1,retained-condensed-nasa9,NaNO3(L)#3
+13704,13711,products,NaOH(a),g 5/99,1,1,2,retained-condensed-nasa9,NaOH(a)#1
+13712,13716,products,NaOH(b),g 5/99,2,1,1,retained-condensed-nasa9,NaOH(b)#2
+13717,13721,products,NaOH(c),g 5/99,3,1,1,retained-condensed-nasa9,NaOH(c)#3
+13722,13729,products,NaOH(L),g 5/99,4,1,2,retained-condensed-nasa9,NaOH(L)#4
+13730,13734,products,NaO2(cr),g10/99,1,1,1,retained-condensed-nasa9,NaO2(cr)#1
+13735,13739,products,NaO2(L),g10/99,2,1,1,retained-condensed-nasa9,NaO2(L)#2
+13740,13744,products,Na2CO3(a),tpis82,1,1,1,retained-condensed-nasa9,Na2CO3(a)#1
+13745,13749,products,Na2CO3(b),tpis82,2,1,1,retained-condensed-nasa9,Na2CO3(b)#2
+13750,13754,products,Na2CO3(c),tpis82,3,1,1,retained-condensed-nasa9,Na2CO3(c)#3
+13755,13759,products,Na2CO3(L),tpis82,4,1,1,retained-condensed-nasa9,Na2CO3(L)#4
+13760,13767,products,Na2O(c),tpis82,1,1,2,retained-condensed-nasa9,Na2O(c)#1
+13768,13772,products,Na2O(b),tpis82,2,1,1,retained-condensed-nasa9,Na2O(b)#2
+13773,13777,products,Na2O(a),tpis82,3,1,1,retained-condensed-nasa9,Na2O(a)#3
+13778,13782,products,Na2O(L),tpis82,4,1,1,retained-condensed-nasa9,Na2O(L)#4
+13783,13790,products,Na2O2(b),tpis82,1,1,2,retained-condensed-nasa9,Na2O2(b)#1
+13791,13795,products,Na2O2(a),tpis82,2,1,1,retained-condensed-nasa9,Na2O2(a)#2
+13796,13800,products,Na2O2(L),tpis82,3,1,1,retained-condensed-nasa9,Na2O2(L)#3
+13801,13808,products,Na2S(cr),j 3/78,1,2,2,retained-condensed-nasa9,Na2S(cr)#1
+13809,13813,products,Na2S(cr),j 3/78,2,2,1,retained-condensed-nasa9,Na2S(cr)#2
+13814,13818,products,Na2S(L),j 3/78,3,1,1,retained-condensed-nasa9,Na2S(L)#3
+13819,13823,products,Na2SO3(cr),bar 89,1,1,1,retained-condensed-nasa9,Na2SO3(cr)#1
+13824,13828,products,Na2SO3(L),bar 89,2,1,1,retained-condensed-nasa9,Na2SO3(L)#2
+13829,13833,products,Na2SO4(V),tpis82,1,1,1,retained-condensed-nasa9,Na2SO4(V)#1
+13834,13838,products,Na2SO4(IV),tpis82,2,1,1,retained-condensed-nasa9,Na2SO4(IV)#2
+13839,13843,products,Na2SO4(I),tpis82,3,1,1,retained-condensed-nasa9,Na2SO4(I)#3
+13844,13848,products,Na2SO4(L),tpis82,4,1,1,retained-condensed-nasa9,Na2SO4(L)#4
+13849,13856,products,Na3ALF6(a),tpis82,1,1,2,retained-condensed-nasa9,Na3ALF6(a)#1
+13857,13861,products,Na3ALF6(b),tpis82,2,1,1,retained-condensed-nasa9,Na3ALF6(b)#2
+13862,13866,products,Na3ALF6(L),tpis82,3,1,1,retained-condensed-nasa9,Na3ALF6(L)#3
+13867,13874,products,Na5AL3F14(cr),tpis82,1,1,2,retained-condensed-nasa9,Na5AL3F14(cr)#1
+13875,13879,products,Na5AL3F14(L),tpis82,2,1,1,retained-condensed-nasa9,Na5AL3F14(L)#2
+13880,13890,products,Nb(cr),j12/73,1,1,3,retained-condensed-nasa9,Nb(cr)#1
+13891,13895,products,Nb(L),j12/73,2,1,1,retained-condensed-nasa9,Nb(L)#2
+13896,13900,products,NbO(cr),tpis82,1,1,1,retained-condensed-nasa9,NbO(cr)#1
+13901,13905,products,NbO(L),tpis82,2,1,1,retained-condensed-nasa9,NbO(L)#2
+13906,13910,products,NbOCL3(cr),bar 89,1,1,1,retained-condensed-nasa9,NbOCL3(cr)#1
+13911,13918,products,NbO2(II),tpis82,1,1,2,retained-condensed-nasa9,NbO2(II)#1
+13919,13923,products,NbO2(I),tpis82,2,1,1,retained-condensed-nasa9,NbO2(I)#2
+13924,13928,products,NbO2(L),tpis82,3,1,1,retained-condensed-nasa9,NbO2(L)#3
+13929,13936,products,Nb2O5(cr),tpis82,1,1,2,retained-condensed-nasa9,Nb2O5(cr)#1
+13937,13941,products,Nb2O5(L),tpis82,2,1,1,retained-condensed-nasa9,Nb2O5(L)#2
+13942,13949,products,Ni(cr),j12/76,1,2,2,retained-condensed-nasa9,Ni(cr)#1
+13950,13957,products,Ni(cr),j12/76,2,2,2,retained-condensed-nasa9,Ni(cr)#2
+13958,13962,products,Ni(L),j12/76,3,1,1,retained-condensed-nasa9,Ni(L)#3
+13963,13967,products,NiS(b),j12/76,1,1,1,retained-condensed-nasa9,NiS(b)#1
+13968,13972,products,NiS(a),j12/76,2,1,1,retained-condensed-nasa9,NiS(a)#2
+13973,13977,products,NiS(L),j12/76,3,1,1,retained-condensed-nasa9,NiS(L)#3
+13978,13982,products,NiS2(cr),j 3/77,1,1,1,retained-condensed-nasa9,NiS2(cr)#1
+13983,13987,products,NiS2(L),j 3/77,2,1,1,retained-condensed-nasa9,NiS2(L)#2
+13988,13992,products,Ni3S2(a),g12/00,1,1,1,retained-condensed-nasa9,Ni3S2(a)#1
+13993,13997,products,Ni3S2(b),g12/00,2,1,1,retained-condensed-nasa9,Ni3S2(b)#2
+13998,14002,products,Ni3S2(L),g12/00,3,1,1,retained-condensed-nasa9,Ni3S2(L)#3
+14003,14007,products,Ni3S4(cr),j 3/77,1,1,1,retained-condensed-nasa9,Ni3S4(cr)#1
+14008,14012,products,P(cr),tpis89,1,1,1,retained-condensed-nasa9,P(cr)#1
+14013,14017,products,P(L),tpis89,2,1,1,retained-condensed-nasa9,P(L)#2
+14018,14025,products,P4O10(cr),tpis89,1,1,2,retained-condensed-nasa9,P4O10(cr)#1
+14026,14030,products,P4O10(L),tpis89,3,1,1,retained-condensed-nasa9,P4O10(L)#3
+14031,14035,products,Pb(cr),tpis91,1,1,1,retained-condensed-nasa9,Pb(cr)#1
+14036,14040,products,Pb(L),tpis91,2,1,1,retained-condensed-nasa9,Pb(L)#2
+14041,14048,products,PbBr2(cr),tpis91,1,1,2,retained-condensed-nasa9,PbBr2(cr)#1
+14049,14053,products,PbBr2(L),tpis91,2,1,1,retained-condensed-nasa9,PbBr2(L)#2
+14054,14058,products,PbCL2(cr),tpis91,1,1,1,retained-condensed-nasa9,PbCL2(cr)#1
+14059,14063,products,PbCL2(L),tpis91,2,1,1,retained-condensed-nasa9,PbCL2(L)#2
+14064,14068,products,PbF2(II),tpis91,1,1,1,retained-condensed-nasa9,PbF2(II)#1
+14069,14076,products,PbF2(I),tpis91,2,1,2,retained-condensed-nasa9,PbF2(I)#2
+14077,14081,products,PbF2(L),tpis91,3,1,1,retained-condensed-nasa9,PbF2(L)#3
+14082,14089,products,PbI2(cr),tpis91,1,1,2,retained-condensed-nasa9,PbI2(cr)#1
+14090,14094,products,PbI2(L),tpis91,2,1,1,retained-condensed-nasa9,PbI2(L)#2
+14095,14102,products,PbO(II-r),tpis91,1,1,2,retained-condensed-nasa9,PbO(II-r)#1
+14103,14107,products,PbO(I-y),tpis91,2,1,1,retained-condensed-nasa9,PbO(I-y)#2
+14108,14112,products,PbO(L),tpis91,3,1,1,retained-condensed-nasa9,PbO(L)#3
+14113,14120,products,PbO2(cr),tpis91,1,1,2,retained-condensed-nasa9,PbO2(cr)#1
+14121,14128,products,PbS(cr),tpis91,1,1,2,retained-condensed-nasa9,PbS(cr)#1
+14129,14133,products,PbS(L),tpis91,2,1,1,retained-condensed-nasa9,PbS(L)#2
+14134,14141,products,Pb2O3(cr),tpis91,1,1,2,retained-condensed-nasa9,Pb2O3(cr)#1
+14142,14146,products,Pb3O4(cr),tpis91,1,1,1,retained-condensed-nasa9,Pb3O4(cr)#1
+14147,14151,products,Rb(cr),coda89,1,1,1,retained-condensed-nasa9,Rb(cr)#1
+14152,14159,products,Rb(L),coda89,2,1,2,retained-condensed-nasa9,Rb(L)#2
+14160,14167,products,RbBO2(b),tpis82,1,1,2,retained-condensed-nasa9,RbBO2(b)#1
+14168,14172,products,RbBO2(a),tpis82,2,1,1,retained-condensed-nasa9,RbBO2(a)#2
+14173,14177,products,RbBO2(L),tpis82,3,1,1,retained-condensed-nasa9,RbBO2(L)#3
+14178,14182,products,RbBr(cr),tpis82,1,1,1,retained-condensed-nasa9,RbBr(cr)#1
+14183,14187,products,RbBr(L),tpis82,2,1,1,retained-condensed-nasa9,RbBr(L)#2
+14188,14192,products,RbCL(cr),tpis82,1,1,1,retained-condensed-nasa9,RbCL(cr)#1
+14193,14197,products,RbCL(L),tpis82,2,1,1,retained-condensed-nasa9,RbCL(L)#2
+14198,14202,products,RbF(cr),tpis82,1,1,1,retained-condensed-nasa9,RbF(cr)#1
+14203,14207,products,RbF(L),tpis82,2,1,1,retained-condensed-nasa9,RbF(L)#2
+14208,14212,products,RbH(cr),tpis82,1,1,1,retained-condensed-nasa9,RbH(cr)#1
+14213,14217,products,RbH(L),tpis82,2,1,1,retained-condensed-nasa9,RbH(L)#2
+14218,14222,products,RbI(cr),tpis82,1,1,1,retained-condensed-nasa9,RbI(cr)#1
+14223,14227,products,RbI(L),tpis82,2,1,1,retained-condensed-nasa9,RbI(L)#2
+14228,14232,products,RbNO2(I),tpis82,1,1,1,retained-condensed-nasa9,RbNO2(I)#1
+14233,14237,products,RbNO2(L),tpis82,2,1,1,retained-condensed-nasa9,RbNO2(L)#2
+14238,14242,products,RbNO3(IV),tpis82,1,1,1,retained-condensed-nasa9,RbNO3(IV)#1
+14243,14247,products,RbNO3(III),tpis82,2,1,1,retained-condensed-nasa9,RbNO3(III)#2
+14248,14252,products,RbNO3(II),tpis82,3,1,1,retained-condensed-nasa9,RbNO3(II)#3
+14253,14257,products,RbNO3(I),tpis82,4,1,1,retained-condensed-nasa9,RbNO3(I)#4
+14258,14262,products,RbNO3(L),tpis82,5,1,1,retained-condensed-nasa9,RbNO3(L)#5
+14263,14267,products,RbOH(b),g 8/97,1,1,1,retained-condensed-nasa9,RbOH(b)#1
+14268,14272,products,RbOH(c),g 8/97,2,1,1,retained-condensed-nasa9,RbOH(c)#2
+14273,14277,products,RbOH(L),g 8/97,3,1,1,retained-condensed-nasa9,RbOH(L)#3
+14278,14282,products,RbO2(b),tpis82,1,1,1,retained-condensed-nasa9,RbO2(b)#1
+14283,14287,products,RbO2(a),tpis82,2,1,1,retained-condensed-nasa9,RbO2(a)#2
+14288,14292,products,RbO2(L),tpis82,3,1,1,retained-condensed-nasa9,RbO2(L)#3
+14293,14297,products,Rb2CO3(a),tpis82,1,1,1,retained-condensed-nasa9,Rb2CO3(a)#1
+14298,14302,products,Rb2CO3(b),tpis82,2,1,1,retained-condensed-nasa9,Rb2CO3(b)#2
+14303,14307,products,Rb2CO3(L),tpis82,3,1,1,retained-condensed-nasa9,Rb2CO3(L)#3
+14308,14312,products,Rb2O(c),tpis82,1,1,1,retained-condensed-nasa9,Rb2O(c)#1
+14313,14317,products,Rb2O(b),tpis82,2,1,1,retained-condensed-nasa9,Rb2O(b)#2
+14318,14322,products,Rb2O(a),tpis82,3,1,1,retained-condensed-nasa9,Rb2O(a)#3
+14323,14327,products,Rb2O(L),tpis82,4,1,1,retained-condensed-nasa9,Rb2O(L)#4
+14328,14332,products,Rb2O2(b),tpis82,1,1,1,retained-condensed-nasa9,Rb2O2(b)#1
+14333,14337,products,Rb2O2(a),tpis82,2,1,1,retained-condensed-nasa9,Rb2O2(a)#2
+14338,14342,products,Rb2O2(L),tpis82,3,1,1,retained-condensed-nasa9,Rb2O2(L)#3
+14343,14353,products,Rb2SO4(a),tpis82,1,1,3,retained-condensed-nasa9,Rb2SO4(a)#1
+14354,14358,products,Rb2SO4(b),tpis82,2,1,1,retained-condensed-nasa9,Rb2SO4(b)#2
+14359,14363,products,Rb2SO4(L),tpis82,3,1,1,retained-condensed-nasa9,Rb2SO4(L)#3
+14364,14368,products,S(a),tpis89,1,1,1,retained-condensed-nasa9,S(a)#1
+14369,14373,products,S(b),tpis89,2,1,1,retained-condensed-nasa9,S(b)#2
+14374,14390,products,S(L),tpis89,3,1,5,retained-condensed-nasa9,S(L)#3
+14391,14395,products,SCL2(L),j 6/78,1,1,1,retained-condensed-nasa9,SCL2(L)#1
+14396,14400,products,S2CL2(L),j 6/78,1,1,1,retained-condensed-nasa9,S2CL2(L)#1
+14401,14408,products,Sc(a),tpis82,1,1,2,retained-condensed-nasa9,Sc(a)#1
+14409,14413,products,Sc(b),tpis82,2,1,1,retained-condensed-nasa9,Sc(b)#2
+14414,14418,products,Sc(L),tpis82,3,1,1,retained-condensed-nasa9,Sc(L)#3
+14419,14426,products,Sc2O3(cr),tpis82,1,1,2,retained-condensed-nasa9,Sc2O3(cr)#1
+14427,14431,products,Sc2O3(L),tpis82,2,1,1,retained-condensed-nasa9,Sc2O3(L)#2
+14432,14439,products,Si(cr),tpis91,1,1,2,retained-condensed-invalid-bounds,Si(cr)#1
+14440,14444,products,Si(L),tpis91,2,1,1,retained-condensed-nasa9,Si(L)#2
+14445,14452,products,SiC(b),tpis91,1,1,2,retained-condensed-nasa9,SiC(b)#1
+14453,14457,products,SiC(L),tpis91,2,1,1,retained-condensed-nasa9,SiC(L)#2
+14458,14462,products,SiO2(a-qz),tpis91,1,1,1,retained-condensed-nasa9,SiO2(a-qz)#1
+14463,14467,products,SiO2(b-qz),tpis91,2,1,1,retained-condensed-nasa9,SiO2(b-qz)#2
+14468,14472,products,SiO2(b-crt),tpis91,3,1,1,retained-condensed-nasa9,SiO2(b-crt)#3
+14473,14477,products,SiO2(L),tpis91,4,1,1,retained-condensed-nasa9,SiO2(L)#4
+14478,14482,products,SiS(cr),tpis91,1,1,1,retained-condensed-nasa9,SiS(cr)#1
+14483,14487,products,SiS(L),tpis91,2,1,1,retained-condensed-nasa9,SiS(L)#2
+14488,14495,products,SiS2(cr),tpis91,1,1,2,retained-condensed-nasa9,SiS2(cr)#1
+14496,14500,products,SiS2(L),tpis91,2,1,1,retained-condensed-nasa9,SiS2(L)#2
+14501,14508,products,Si2N2O(cr),g 7/95,1,1,2,retained-condensed-nasa9,Si2N2O(cr)#1
+14509,14516,products,Si3N4(cr),tpis91,1,1,2,retained-condensed-nasa9,Si3N4(cr)#1
+14517,14521,products,Sn(cr),tpis91,1,1,1,retained-condensed-nasa9,Sn(cr)#1
+14522,14526,products,Sn(L),tpis91,2,1,1,retained-condensed-nasa9,Sn(L)#2
+14527,14534,products,SnBr2(cr),tpis91,1,1,2,retained-condensed-nasa9,SnBr2(cr)#1
+14535,14542,products,SnBr2(L),tpis91,2,1,2,retained-condensed-nasa9,SnBr2(L)#2
+14543,14547,products,SnBr4(cr),tpis91,1,1,1,retained-condensed-nasa9,SnBr4(cr)#1
+14548,14555,products,SnBr4(L),tpis91,2,1,2,retained-condensed-nasa9,SnBr4(L)#2
+14556,14560,products,SnCL2(cr),tpis91,1,1,1,retained-condensed-nasa9,SnCL2(cr)#1
+14561,14565,products,SnCL2(L),tpis91,2,1,1,retained-condensed-nasa9,SnCL2(L)#2
+14566,14573,products,SnCL4(L),tpis91,1,1,2,retained-condensed-nasa9,SnCL4(L)#1
+14574,14578,products,SnF2(cr),tpis91,1,1,1,retained-condensed-nasa9,SnF2(cr)#1
+14579,14583,products,SnF2(L),tpis91,2,1,1,retained-condensed-nasa9,SnF2(L)#2
+14584,14588,products,SnI2(cr),tpis91,1,1,1,retained-condensed-nasa9,SnI2(cr)#1
+14589,14596,products,SnI2(L),tpis91,2,1,2,retained-condensed-nasa9,SnI2(L)#2
+14597,14601,products,SnI4(cr),tpis91,1,1,1,retained-condensed-nasa9,SnI4(cr)#1
+14602,14609,products,SnI4(L),tpis91,2,1,2,retained-condensed-nasa9,SnI4(L)#2
+14610,14617,products,SnO(cr),tpis91,1,1,2,retained-condensed-nasa9,SnO(cr)#1
+14618,14622,products,SnO(L),tpis91,2,1,1,retained-condensed-nasa9,SnO(L)#2
+14623,14630,products,SnO2(cr),tpis91,1,1,2,retained-condensed-nasa9,SnO2(cr)#1
+14631,14635,products,SnO2(L),tpis91,2,1,1,retained-condensed-nasa9,SnO2(L)#2
+14636,14643,products,SnS(cr),tpis91,1,2,2,retained-condensed-nasa9,SnS(cr)#1
+14644,14648,products,SnS(cr),tpis91,2,2,1,retained-condensed-nasa9,SnS(cr)#2
+14649,14653,products,SnS(L),tpis91,3,1,1,retained-condensed-nasa9,SnS(L)#3
+14654,14661,products,SnS2(cr),tpis91,1,1,2,retained-condensed-nasa9,SnS2(cr)#1
+14662,14669,products,Sr(a),srd 93,1,1,2,retained-condensed-nasa9,Sr(a)#1
+14670,14674,products,Sr(b),srd 93,2,1,1,retained-condensed-nasa9,Sr(b)#2
+14675,14679,products,Sr(L),srd 93,3,1,1,retained-condensed-nasa9,Sr(L)#3
+14680,14684,products,SrBr2(a),tpis96,1,1,1,retained-condensed-nasa9,SrBr2(a)#1
+14685,14689,products,SrBr2(b),tpis96,2,1,1,retained-condensed-nasa9,SrBr2(b)#2
+14690,14694,products,SrBr2(L),tpis96,3,1,1,retained-condensed-nasa9,SrBr2(L)#3
+14695,14702,products,SrCO3(a),tpis96,1,1,2,retained-condensed-nasa9,SrCO3(a)#1
+14703,14707,products,SrCO3(b),tpis96,2,1,1,retained-condensed-nasa9,SrCO3(b)#2
+14708,14712,products,SrCO3(c),tpis96,3,1,1,retained-condensed-nasa9,SrCO3(c)#3
+14713,14717,products,SrCO3(L),tpis96,4,1,1,retained-condensed-nasa9,SrCO3(L)#4
+14718,14725,products,SrCL2(a),tpis96,1,1,2,retained-condensed-nasa9,SrCL2(a)#1
+14726,14730,products,SrCL2(b),tpis96,2,1,1,retained-condensed-nasa9,SrCL2(b)#2
+14731,14735,products,SrCL2(L),tpis96,3,1,1,retained-condensed-nasa9,SrCL2(L)#3
+14736,14743,products,SrF2(a),tpis96,1,1,2,retained-condensed-nasa9,SrF2(a)#1
+14744,14748,products,SrF2(b),tpis96,2,1,1,retained-condensed-nasa9,SrF2(b)#2
+14749,14753,products,SrF2(L),tpis96,3,1,1,retained-condensed-nasa9,SrF2(L)#3
+14754,14758,products,SrH2(a),tpis96,1,1,1,retained-condensed-nasa9,SrH2(a)#1
+14759,14763,products,SrH2(b),tpis96,2,1,1,retained-condensed-nasa9,SrH2(b)#2
+14764,14768,products,SrH2(L),tpis96,3,1,1,retained-condensed-nasa9,SrH2(L)#3
+14769,14773,products,SrI2(cr),tpis96,1,1,1,retained-condensed-nasa9,SrI2(cr)#1
+14774,14778,products,SrI2(L),tpis96,2,1,1,retained-condensed-nasa9,SrI2(L)#2
+14779,14789,products,SrO(cr),tpis96,1,1,3,retained-condensed-nasa9,SrO(cr)#1
+14790,14794,products,SrO(L),tpis96,2,1,1,retained-condensed-nasa9,SrO(L)#2
+14795,14799,products,Sr(OH)2(b),tpis96,1,1,1,retained-condensed-nasa9,Sr(OH)2(b)#1
+14800,14804,products,Sr(OH)2(a),tpis96,2,1,1,retained-condensed-nasa9,Sr(OH)2(a)#2
+14805,14809,products,Sr(OH)2(L),tpis96,3,1,1,retained-condensed-nasa9,Sr(OH)2(L)#3
+14810,14817,products,SrS(cr),tpis96,1,1,2,retained-condensed-nasa9,SrS(cr)#1
+14818,14822,products,SrS(L),tpis96,2,1,1,retained-condensed-nasa9,SrS(L)#2
+14823,14827,products,SrSO4(a),tpis96,1,1,1,retained-condensed-nasa9,SrSO4(a)#1
+14828,14832,products,SrSO4(b),tpis96,2,1,1,retained-condensed-nasa9,SrSO4(b)#2
+14833,14837,products,SrSO4(L),tpis96,3,1,1,retained-condensed-nasa9,SrSO4(L)#3
+14838,14848,products,Ta(cr),j12/72,1,1,3,retained-condensed-nasa9,Ta(cr)#1
+14849,14853,products,Ta(L),j12/72,2,1,1,retained-condensed-nasa9,Ta(L)#2
+14854,14861,products,TaC(cr),j12/73,1,1,2,retained-condensed-nasa9,TaC(cr)#1
+14862,14866,products,TaC(L),j12/73,2,1,1,retained-condensed-nasa9,TaC(L)#2
+14867,14874,products,Ta2O5(II),tpis82,1,1,2,retained-condensed-nasa9,Ta2O5(II)#1
+14875,14879,products,Ta2O5(I),tpis82,2,1,1,retained-condensed-nasa9,Ta2O5(I)#2
+14880,14884,products,Ta2O5(L),tpis82,3,1,1,retained-condensed-nasa9,Ta2O5(L)#3
+14885,14889,products,Th(a),coda89,1,1,1,retained-condensed-nasa9,Th(a)#1
+14890,14894,products,Th(b),coda89,2,1,1,retained-condensed-nasa9,Th(b)#2
+14895,14899,products,Th(L),coda89,3,1,1,retained-condensed-nasa9,Th(L)#3
+14900,14907,products,Ti(a),coda89,1,1,2,retained-condensed-nasa9,Ti(a)#1
+14908,14912,products,Ti(b),coda89,2,1,1,retained-condensed-nasa9,Ti(b)#2
+14913,14917,products,Ti(L),coda89,3,1,1,retained-condensed-nasa9,Ti(L)#3
+14918,14925,products,TiB(cr),j 6/65,1,1,2,retained-condensed-nasa9,TiB(cr)#1
+14926,14933,products,TiB2(cr),j 6/65,1,1,2,retained-condensed-nasa9,TiB2(cr)#1
+14934,14938,products,TiB2(L),j 6/65,2,1,1,retained-condensed-nasa9,TiB2(L)#2
+14939,14946,products,TiC(cr),j 6/68,1,1,2,retained-condensed-nasa9,TiC(cr)#1
+14947,14951,products,TiC(L),j 6/68,2,1,1,retained-condensed-nasa9,TiC(L)#2
+14952,14959,products,TiCL2(cr),j12/68,1,1,2,retained-condensed-nasa9,TiCL2(cr)#1
+14960,14964,products,TiCL3(cr),j12/68,1,1,1,retained-condensed-nasa9,TiCL3(cr)#1
+14965,14972,products,TiCL4(L),j12/67,1,1,2,retained-condensed-nasa9,TiCL4(L)#1
+14973,14980,products,TiN(cr),j 6/68,1,1,2,retained-condensed-nasa9,TiN(cr)#1
+14981,14985,products,TiN(L),j 6/68,2,1,1,retained-condensed-nasa9,TiN(L)#2
+14986,14993,products,TiO(a),tpis82,1,1,2,retained-condensed-nasa9,TiO(a)#1
+14994,14998,products,TiO(b),tpis82,2,1,1,retained-condensed-nasa9,TiO(b)#2
+14999,15003,products,TiO(c),tpis82,3,1,1,retained-condensed-nasa9,TiO(c)#3
+15004,15008,products,TiO(L),tpis82,4,1,1,retained-condensed-nasa9,TiO(L)#4
+15009,15016,products,TiO2(cr),tpis82,1,1,2,retained-condensed-nasa9,TiO2(cr)#1
+15017,15021,products,TiO2(L),tpis82,2,1,1,retained-condensed-nasa9,TiO2(L)#2
+15022,15029,products,Ti2O3(I),tpis82,1,1,2,retained-condensed-nasa9,Ti2O3(I)#1
+15030,15037,products,Ti2O3(I'),tpis82,2,1,2,retained-condensed-nasa9,Ti2O3(I')#2
+15038,15042,products,Ti2O3(L),tpis82,3,1,1,retained-condensed-nasa9,Ti2O3(L)#3
+15043,15050,products,Ti3O5(a),tpis82,1,1,2,retained-condensed-invalid-bounds,Ti3O5(a)#1
+15051,15055,products,Ti3O5(b),tpis82,2,1,1,retained-condensed-nasa9,Ti3O5(b)#2
+15056,15060,products,Ti3O5(L),tpis82,3,1,1,retained-condensed-nasa9,Ti3O5(L)#3
+15061,15068,products,Ti4O7(cr),tpis82,1,1,2,retained-condensed-nasa9,Ti4O7(cr)#1
+15069,15073,products,Ti4O7(L),tpis82,2,1,1,retained-condensed-nasa9,Ti4O7(L)#2
+15074,15078,products,U(a),coda89,1,1,1,retained-condensed-nasa9,U(a)#1
+15079,15083,products,U(b),coda89,2,1,1,retained-condensed-nasa9,U(b)#2
+15084,15088,products,U(c),coda89,3,1,1,retained-condensed-nasa9,U(c)#3
+15089,15093,products,U(L),coda89,4,1,1,retained-condensed-nasa9,U(L)#4
+15094,15098,products,UF3(cr),tpis82,1,1,1,retained-condensed-nasa9,UF3(cr)#1
+15099,15103,products,UF3(L),tpis82,2,1,1,retained-condensed-nasa9,UF3(L)#2
+15104,15111,products,UF4(cr),tpis82,1,1,2,retained-condensed-nasa9,UF4(cr)#1
+15112,15116,products,UF4(L),tpis82,2,1,1,retained-condensed-nasa9,UF4(L)#2
+15117,15121,products,UF5(b),tpis82,1,1,1,retained-condensed-nasa9,UF5(b)#1
+15122,15126,products,UF5(a),tpis82,2,1,1,retained-condensed-nasa9,UF5(a)#2
+15127,15131,products,UF5(L),tpis82,3,1,1,retained-condensed-nasa9,UF5(L)#3
+15132,15136,products,UF6(cr),tpis82,1,1,1,retained-condensed-nasa9,UF6(cr)#1
+15137,15141,products,UF6(L),tpis82,2,1,1,retained-condensed-nasa9,UF6(L)#2
+15142,15149,products,UO2(cr),tpis82,1,1,2,retained-condensed-nasa9,UO2(cr)#1
+15150,15154,products,UO2(L),tpis82,2,1,1,retained-condensed-nasa9,UO2(L)#2
+15155,15162,products,UO2F2(cr),tpis82,1,1,2,retained-condensed-nasa9,UO2F2(cr)#1
+15163,15170,products,UO3(c),tpis82,1,1,2,retained-condensed-nasa9,UO3(c)#1
+15171,15178,products,U3O8(II),tpis82,1,1,2,retained-condensed-invalid-bounds,U3O8(II)#1
+15179,15183,products,U3O8(I),tpis82,2,1,1,retained-condensed-nasa9,U3O8(I)#2
+15184,15188,products,U4O9(III),tpis82,1,1,1,retained-condensed-nasa9,U4O9(III)#1
+15189,15196,products,U4O9(II),tpis82,2,1,2,retained-condensed-nasa9,U4O9(II)#2
+15197,15201,products,U4O9(I),tpis82,3,1,1,retained-condensed-nasa9,U4O9(I)#3
+15202,15212,products,V(cr),j 6/73,1,1,3,retained-condensed-nasa9,V(cr)#1
+15213,15217,products,V(L),j 6/73,2,1,1,retained-condensed-nasa9,V(L)#2
+15218,15222,products,VCL2(cr),g10/00,1,1,1,retained-condensed-nasa9,VCL2(cr)#1
+15223,15227,products,VCL3(cr),g 8/00,1,1,1,retained-condensed-nasa9,VCL3(cr)#1
+15228,15235,products,VN(cr),j12/73,1,1,2,retained-condensed-nasa9,VN(cr)#1
+15236,15243,products,VO(cr),tpis82,1,1,2,retained-condensed-nasa9,VO(cr)#1
+15244,15248,products,VO(L),tpis82,2,1,1,retained-condensed-nasa9,VO(L)#2
+15249,15256,products,V2O3(cr),tpis82,1,1,2,retained-condensed-nasa9,V2O3(cr)#1
+15257,15261,products,V2O3(L),tpis82,2,1,1,retained-condensed-nasa9,V2O3(L)#2
+15262,15266,products,V2O4(II),tpis82,1,1,1,retained-condensed-nasa9,V2O4(II)#1
+15267,15271,products,V2O4(I),tpis82,2,1,1,retained-condensed-nasa9,V2O4(I)#2
+15272,15276,products,V2O4(L),tpis82,3,1,1,retained-condensed-nasa9,V2O4(L)#3
+15277,15284,products,V2O5(cr),tpis82,1,1,2,retained-condensed-nasa9,V2O5(cr)#1
+15285,15289,products,V2O5(L),tpis82,2,1,1,retained-condensed-nasa9,V2O5(L)#2
+15290,15303,products,W(cr),j 6/66,1,1,4,retained-condensed-nasa9,W(cr)#1
+15304,15308,products,W(L),j 6/66,2,1,1,retained-condensed-nasa9,W(L)#2
+15309,15313,products,WC(cr),bar 89,1,1,1,retained-condensed-nasa9,WC(cr)#1
+15314,15318,products,WCL6(I),j12/66,1,1,1,retained-condensed-nasa9,WCL6(I)#1
+15319,15323,products,WCL6(II),j12/66,2,1,1,retained-condensed-nasa9,WCL6(II)#2
+15324,15328,products,WCL6(III),j12/66,3,1,1,retained-condensed-nasa9,WCL6(III)#3
+15329,15333,products,WCL6(L),j12/66,4,1,1,retained-condensed-nasa9,WCL6(L)#4
+15334,15338,products,WOCL4(cr),j 3/67,1,1,1,retained-condensed-nasa9,WOCL4(cr)#1
+15339,15343,products,WOCL4(L),j 3/67,2,1,1,retained-condensed-nasa9,WOCL4(L)#2
+15344,15351,products,WO2(cr),tpis82,1,1,2,retained-condensed-nasa9,WO2(cr)#1
+15352,15356,products,WO2CL2(cr),j 3/67,1,1,1,retained-condensed-nasa9,WO2CL2(cr)#1
+15357,15361,products,WO3(III),tpis82,1,1,1,retained-condensed-nasa9,WO3(III)#1
+15362,15366,products,"WO3(III,II)",tpis82,2,1,1,retained-condensed-nasa9,"WO3(III,II)#2"
+15367,15371,products,WO3(I),tpis82,3,1,1,retained-condensed-nasa9,WO3(I)#3
+15372,15376,products,WO3(L),tpis82,4,1,1,retained-condensed-nasa9,WO3(L)#4
+15377,15381,products,Zn(cr),coda89,1,1,1,retained-condensed-nasa9,Zn(cr)#1
+15382,15386,products,Zn(L),coda89,2,1,1,retained-condensed-nasa9,Zn(L)#2
+15387,15391,products,ZnSO4(a),j 3/79,1,1,1,retained-condensed-nasa9,ZnSO4(a)#1
+15392,15396,products,ZnSO4(a'),j 3/79,2,1,1,retained-condensed-nasa9,ZnSO4(a')#2
+15397,15401,products,ZnSO4(b),j 3/79,3,1,1,retained-condensed-nasa9,ZnSO4(b)#3
+15402,15406,products,Zr(a),j 6/79,1,1,1,retained-condensed-nasa9,Zr(a)#1
+15407,15411,products,Zr(b),j 6/79,2,1,1,retained-condensed-nasa9,Zr(b)#2
+15412,15416,products,Zr(L),j 6/79,3,1,1,retained-condensed-nasa9,Zr(L)#3
+15417,15424,products,ZrC(cr),j12/64,1,1,2,retained-condensed-nasa9,ZrC(cr)#1
+15425,15429,products,ZrC(L),j12/64,2,1,1,retained-condensed-nasa9,ZrC(L)#2
+15430,15437,products,ZrN(cr),g11/00,1,1,2,retained-condensed-nasa9,ZrN(cr)#1
+15438,15442,products,ZrN(L),g11/00,2,1,1,retained-condensed-nasa9,ZrN(L)#2
+15443,15450,products,ZrO2(III),tpis82,1,1,2,retained-condensed-nasa9,ZrO2(III)#1
+15451,15455,products,ZrO2(II),tpis82,2,1,1,retained-condensed-nasa9,ZrO2(II)#2
+15456,15460,products,ZrO2(I),tpis82,3,1,1,retained-condensed-nasa9,ZrO2(I)#3
+15461,15465,products,ZrO2(L),tpis82,4,1,1,retained-condensed-nasa9,ZrO2(L)#4
+15466,15476,products,C(gr),n 4/83,1,1,3,retained-condensed-nasa9,C(gr)#1
+15494,15496,reactants-only,B2H6(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,B2H6(L)#1
+15497,15499,reactants-only,B5H9(L),j 3/65,1,1,0,retained-condensed-assigned-enthalpy,B5H9(L)#1
+15500,15502,reactants-only,(CH2)x(cr),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,(CH2)x(cr)#1
+15503,15505,reactants-only,CH3NO2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,CH3NO2(L)#1
+15506,15508,reactants-only,CH4(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,CH4(L)#1
+15509,15513,reactants-only,CH3OH(L),n12/84,1,1,1,retained-condensed-nasa9,CH3OH(L)#1
+15514,15516,reactants-only,CH6N2(L),n12/93,1,1,0,retained-condensed-assigned-enthalpy,CH6N2(L)#1
+15517,15519,reactants-only,"C2H2(L),acetyle",g 6/96,1,1,0,retained-condensed-assigned-enthalpy,"C2H2(L),acetyle#1"
+15520,15522,reactants-only,CH3CN(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,CH3CN(L)#1
+15523,15525,reactants-only,C2H4(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,C2H4(L)#1
+15526,15528,reactants-only,"C2H4O(L),ethyle",g 6/96,1,1,0,retained-condensed-assigned-enthalpy,"C2H4O(L),ethyle#1"
+15529,15531,reactants-only,C2H6(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,C2H6(L)#1
+15532,15536,reactants-only,C2H5OH(L),n12/84,1,1,1,retained-condensed-nasa9,C2H5OH(L)#1
+15537,15539,reactants-only,"C2H8N2(L),UDMH",g 6/96,1,1,0,retained-condensed-assigned-enthalpy,"C2H8N2(L),UDMH#1"
+15540,15542,reactants-only,C2N2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,C2N2(L)#1
+15543,15545,reactants-only,"C3H6(L),propyle",g 6/96,1,1,0,retained-condensed-assigned-enthalpy,"C3H6(L),propyle#1"
+15546,15548,reactants-only,C3H7NO3(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,C3H7NO3(L)#1
+15549,15551,reactants-only,C3H8(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,C3H8(L)#1
+15552,15554,reactants-only,"C4H8(L),1-buten",g 6/96,1,1,0,retained-condensed-assigned-enthalpy,"C4H8(L),1-buten#1"
+15555,15557,reactants-only,"C4H10(L),n-buta",g 6/96,1,1,0,retained-condensed-assigned-enthalpy,"C4H10(L),n-buta#1"
+15558,15560,reactants-only,"C4H10(L),isobut",g 6/96,1,1,0,retained-condensed-assigned-enthalpy,"C4H10(L),isobut#1"
+15561,15563,reactants-only,"C5H12(L),n-pent",g 6/96,1,1,0,retained-condensed-assigned-enthalpy,"C5H12(L),n-pent#1"
+15564,15568,reactants-only,C6H6(L),n10/86,1,1,1,retained-condensed-nasa9,C6H6(L)#1
+15569,15573,reactants-only,C6H5NH2(L),n12/88,1,1,1,retained-condensed-nasa9,C6H5NH2(L)#1
+15574,15578,reactants-only,"C6H14(L),n-hexa",n 4/85,1,1,1,retained-condensed-nasa9,"C6H14(L),n-hexa#1"
+15579,15583,reactants-only,C7H8(L),n10/86,1,1,1,retained-condensed-nasa9,C7H8(L)#1
+15584,15588,reactants-only,"C7H16(L),n-hept",n10/75,1,1,1,retained-condensed-nasa9,"C7H16(L),n-hept#1"
+15589,15593,reactants-only,"C8H18(L),n-octa",n10/84,1,1,1,retained-condensed-nasa9,"C8H18(L),n-octa#1"
+15594,15598,reactants-only,"C8H18(L),isooct",n10/82,1,1,1,retained-condensed-nasa9,"C8H18(L),isooct#1"
+15599,15601,reactants-only,CLF3(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,CLF3(L)#1
+15610,15612,reactants-only,CLO3F(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,CLO3F(L)#1
+15613,15615,reactants-only,CL2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,CL2(L)#1
+15616,15618,reactants-only,F2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,F2(L)#1
+15619,15621,reactants-only,F2O(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,F2O(L)#1
+15622,15624,reactants-only,HNO3(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,HNO3(L)#1
+15625,15627,reactants-only,H2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,H2(L)#1
+15628,15630,reactants-only,InertH2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,InertH2(L)#1
+15631,15635,reactants-only,H2O2(L),tpis89,1,1,1,retained-condensed-nasa9,H2O2(L)#1
+15636,15638,reactants-only,IRFNA,g 6/96,1,1,0,retained-condensed-assigned-enthalpy,IRFNA#1
+15639,15641,reactants-only,JP-4,g 6/96,1,1,0,retained-condensed-assigned-enthalpy,JP-4#1
+15642,15644,reactants-only,InertJP-4,g 6/96,1,1,0,retained-condensed-assigned-enthalpy,InertJP-4#1
+15645,15647,reactants-only,JP-5,g 6/96,1,1,0,retained-condensed-assigned-enthalpy,JP-5#1
+15648,15650,reactants-only,InertJP-5,g 6/96,1,1,0,retained-condensed-assigned-enthalpy,InertJP-5#1
+15651,15653,reactants-only,JP-7,g 5/95,1,1,0,retained-condensed-assigned-enthalpy,JP-7#1
+15654,15656,reactants-only,InertJP-7,g 5/95,1,1,0,retained-condensed-assigned-enthalpy,InertJP-7#1
+15657,15659,reactants-only,JP-10(L),g 6/01,1,1,0,retained-condensed-assigned-enthalpy,JP-10(L)#1
+15660,15662,reactants-only,InertJP-10(L),g 6/01,1,1,0,retained-condensed-assigned-enthalpy,InertJP-10(L)#1
+15679,15683,reactants-only,Jet-A(L),g 2/96,1,1,1,retained-condensed-nasa9,Jet-A(L)#1
+15684,15688,reactants-only,InertJet-A(L),g 2/96,1,1,1,retained-condensed-nasa9,InertJet-A(L)#1
+15705,15707,reactants-only,LiCLO4(cr),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,LiCLO4(cr)#1
+15708,15710,reactants-only,NF3(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,NF3(L)#1
+15711,15713,reactants-only,NH3(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,NH3(L)#1
+15714,15718,reactants-only,NH4CLO4(I),j12/62,1,1,1,retained-condensed-nasa9,NH4CLO4(I)#1
+15719,15726,reactants-only,NH4CLO4(II),j12/62,2,1,2,retained-condensed-nasa9,NH4CLO4(II)#2
+15727,15734,reactants-only,NH4NO3(IV),tpis89,1,1,2,retained-condensed-nasa9,NH4NO3(IV)#1
+15735,15739,reactants-only,NH4NO3(III),tpis89,2,1,1,retained-condensed-nasa9,NH4NO3(III)#2
+15740,15744,reactants-only,NH4NO3(II),tpis89,3,1,1,retained-condensed-nasa9,NH4NO3(II)#3
+15745,15749,reactants-only,NH4NO3(I),tpis89,4,1,1,retained-condensed-nasa9,NH4NO3(I)#4
+15750,15754,reactants-only,NH4NO3(L),tpis89,5,1,1,retained-condensed-nasa9,NH4NO3(L)#5
+15755,15757,reactants-only,N2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,N2(L)#1
+15758,15762,reactants-only,N2H4(L),g11/99,1,1,1,retained-condensed-nasa9,N2H4(L)#1
+15763,15765,reactants-only,N2O4(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,N2O4(L)#1
+15766,15768,reactants-only,O2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,O2(L)#1
+15769,15771,reactants-only,InertO2(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,InertO2(L)#1
+15772,15774,reactants-only,O3(L),g 6/96,1,1,0,retained-condensed-assigned-enthalpy,O3(L)#1
+15775,15777,reactants-only,RP-1,gll/00,1,1,0,retained-condensed-assigned-enthalpy,RP-1#1
+15778,15780,reactants-only,InertRP-1,gll/00,1,1,0,retained-condensed-assigned-enthalpy,InertRP-1#1
+15781,15783,reactants-only,Paraffin,z08/09,1,1,0,retained-condensed-assigned-enthalpy,Paraffin#1
+15784,15786,reactants-only,ADN,g 5/23,1,1,0,retained-condensed-assigned-enthalpy,ADN#1
+15787,15789,reactants-only,Biodiesel,g 5/23,1,1,0,retained-condensed-assigned-enthalpy,Biodiesel#1
+15790,15792,reactants-only,HAN,g 5/23,1,1,0,retained-condensed-assigned-enthalpy,HAN#1
+15793,15795,reactants-only,LMP-103S,g 5/23,1,1,0,retained-condensed-assigned-enthalpy,LMP-103S#1
+15799,15801,reactants-only,n-Butanol,g 5/23,1,2,0,retained-condensed-assigned-enthalpy,n-Butanol#1
