@@ -2044,7 +2044,9 @@ PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std:
     Vector u{Real(logs[liquid]), Real(logs[vapor])};
     auto sample = evaluate(u);
     for (;;) {
-        const auto& [rows, pressure, potential] = sample;
+        const auto& rows = std::get<0>(sample);
+        const Real pressure = std::get<1>(sample);
+        const Real potential = std::get<2>(sample);
         const auto lu = rows.jacobian.fullPivLu();
         if (lu.rank() != 2) throw std::domain_error("two-density Jacobian rank");
         const Vector delta = lu.solve(-rows.residual);
