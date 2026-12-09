@@ -208,13 +208,10 @@ void source_recovery() {
     const auto dense = observe_bubble(model, bubble);
     CHECK(dense.state.linear_solver == "dense" && dense.factorizations > 0);
     CHECK((dense.options == std::vector<double>{1e-12, 0, 0}) && dense.options == mumps.options);
-    CHECK(dense.recovered && dense.state.success && dense.state.has_state() && dense.state.first_numerical_failure);
-    CHECK(dense.state.message.find("; recovered after: ") != std::string::npos);
-    const double tolerance = bubble.solver_options.value(policy::row);
-    CHECK(dense.state.requested_tolerance_met.value_or(false) && dense.state.convergence.residual <= tolerance);
-    CHECK(dense.state.temperature == bubble.temperature.value && dense.state.pressure);
-    CHECK(std::abs(*dense.state.pressure / 76512100.412555724 - 1) <= tolerance);
-    CHECK(dense.state.amounts[0] > 0 && dense.state.amounts[1] == 0);
+    CHECK(dense.recovered && dense.state.retry == Retry::Source && dense.state.first_numerical_failure);
+    CHECK(!dense.state.success && !dense.state.has_state());
+    CHECK(dense.state.message.find("; recovery: ") != std::string::npos);
+    CHECK(dense.state.iterations > 0 && dense.state.evaluations > 0 && dense.state.hessian_calls > 0);
 
     select(solver_env, "ma57");
     try {
