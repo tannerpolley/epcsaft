@@ -612,11 +612,19 @@ and the local slope and curvature must also agree within the decision margin.
 Report the endpoint with the smaller measured pressure discrepancy and retain
 the signed witness. Uncertainty that could change the decision leaves it unresolved.
 
-Target-free State publication uses the same wider volume lane when the local
-binary64 assembly and association uncertainty reaches $\tau_p|P|$. Compute
-$Z=P/(\rho RT)$ from the published pressure and use that $Z$ for direct-density
-fugacity. Fixed-pressure fugacity retains its specified pressure basis. Inverse
-density actions require the achieved closure to meet both criteria.
+Fixed-pressure and direct-density State publication choose precision at the
+exported density using the same target-free check. Use the wider volume lane
+when binary64 assembly and association uncertainty plus half the local density
+step in pressure, $|P_\rho|\,\operatorname{ulp}(\rho)/2$, reaches
+$\min(\tau_d\rho RT,\tau_p|P|)$ at the binary64 sample. The step leaves room
+for rounding a root to the nearest public density. The fixed-pressure solve
+also checks closure against the prescribed pressure. Compute $Z=P/(\rho RT)$
+from the published pressure and use that $Z$ for direct-density fugacity.
+Fixed-pressure fugacity retains its specified pressure basis. The analytic
+ideal-gas branch checks the measured residual from $P=\rho RT$ without the
+residual-EOS assembly warning. Inverse density actions require the achieved
+closure to meet both criteria. A proved density floor retains available
+central observable values at the reported density.
 
 Unresolved helper work, cap exhaustion, adjacency before agreement or pressure
 closure, nonfinite evaluations, association interruptions, tangent pressure

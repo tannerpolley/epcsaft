@@ -290,6 +290,26 @@ void p2_cold_liquid_pressure() {
     check_low_pressure_branch("propylene", propylene, 87.48019017432647, {1}, 18276.58, 0.0007837213701088095, false);
     check_low_pressure_branch("toluene", toluene, 200.6339144215531, {1}, 10273.5, 1.1644664297394498, false);
     check_low_pressure_branch("ether", ether, 155.94294770206022, {1}, 11549.606, 0.4981536008213194, false);
+    {
+        const double t = 200.6339144215531, p = 2.0;
+        const auto state = toluene.state_at_pressure(t, p, {1}, DensityBranch::Liquid);
+        const auto replay = toluene.state(t, state.molar_density, {1});
+        CHECK(state.density_convergence && state.density_convergence->stop == core::Stop::converged);
+        CHECK(state.density_pressure_closure && state.density_pressure_closure->requested_tolerance_met);
+        CHECK(replay.pressure == state.pressure && replay.compressibility_factor == state.compressibility_factor);
+        CHECK(std::isnan(replay.requested_pressure) && !replay.density_convergence && !replay.density_pressure_closure);
+    }
+    {
+        const auto batch = propylene.pressure_actions(87.48019017432647, 0.0007837213701088095, {1},
+            DensityBranch::Liquid, {PropertyObservable::ResidualEnthalpy}, {{0.0, 1.0, {0.0}, {}}});
+        CHECK(batch.density_convergence && batch.density_convergence->stop == core::Stop::converged_to_floor);
+        CHECK(batch.density_pressure_closure && batch.density_pressure_closure->witness);
+        CHECK(batch.density_status == PropertyActionStatus::DensityUnavailable && batch.density_action.empty());
+        const auto& row = batch.results.at(0);
+        // Half a unit in the last digit of the retained review value, in J/mol.
+        CHECK(row.value && std::abs(*row.value - (-23975.40247)) <= 5e-6);
+        CHECK(row.status == PropertyActionStatus::DensityUnavailable && !row.action && batch.diagnostics.pressure_solves == 0);
+    }
     for (const auto& [model, t, p] : {
         std::tuple{&propylene, 87.48019017432647, 0.0007837213701088095},
         std::tuple{&toluene, 200.6339144215531, 1.1644664297394498},
@@ -338,6 +358,27 @@ void properties_p2() {
     p2_density_series();
     p2_cold_liquid_pressure();
     p2_decane_fallback();
+
+    {
+        using namespace epcsaft;
+        Parameters ideal_parameters;
+        ideal_parameters.ideal_gas = true;
+        ideal_parameters.molar_mass_kg_per_mol = {0.03007};
+        ideal_parameters.charge_number = {0};
+        policy::SolverOptions options;
+        options.set(policy::density, 1e-15);
+        const HelmholtzModel ideal(ideal_parameters, {}, {}, options);
+        const double t = 300.0, p = GAS_CONSTANT_J_PER_MOL_K * t;
+        const auto root = solve_density(ideal, t, p, {1}, DensityBranch::Vapor, {});
+        CHECK(root.convergence.stop == core::Stop::converged && root.pressure_residual == 0.0);
+        const auto batch = ideal.states({t}, {p}, {{1}}, true, DensityBranch::Vapor, false);
+        CHECK(batch.status.at(0) == StateStatus::Available);
+        const auto& state = batch.rows.at(0);
+        CHECK(state && state->molar_density == 1.0 && state->pressure == p);
+        CHECK(state && state->density_convergence && state->density_convergence->stop == core::Stop::converged);
+        CHECK(state && state->density_pressure_closure && state->density_pressure_closure->requested_tolerance_met &&
+            state->density_pressure_closure->signed_residual_pa == 0.0);
+    }
 
     const auto associating_parameters = properties_support::associating_binary();
     epcsaft::HelmholtzModel associating(associating_parameters);

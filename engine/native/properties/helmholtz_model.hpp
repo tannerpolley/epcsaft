@@ -389,6 +389,7 @@ struct PressurePoint final {
 double pressure_limit(double density, double rt, double target, double reduced_tolerance);
 double pressure_roundoff(double rt, double density, double phi_v);
 bool pressure_cancellation(double pressure, double uncertainty);
+bool pressure_publication_replay(const PressurePoint&, double rt, double reduced_tolerance);
 EPC_API PressurePoint wider_pressure(const HelmholtzModel&, double t, double rho, const std::vector<double>& x,
                                      const std::vector<double>* sites = nullptr);
 DensityPressureClosure pressure_closure(const PressurePoint&, double rt, double target, double reduced_tolerance);

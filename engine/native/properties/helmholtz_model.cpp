@@ -1537,7 +1537,8 @@ PropertyActionBatch HelmholtzModel::directional_actions(double t, double rho, co
     const bool fugacity = std::any_of(rows.begin(), rows.end(), [](const auto& row) { return row.component.has_value(); });
     const bool need_ideal = std::any_of(ideal.begin(), ideal.end(), [](bool v) { return v; });
     const bool need_residual = fugacity || std::any_of(residual.begin(), residual.end(), [](bool v) { return v; });
-    const bool close_density = root && (need_residual || ideal[2] || observables.empty());
+    const bool close_density = root && root->convergence.stop == core::Stop::converged &&
+        (need_residual || ideal[2] || observables.empty());
 
     IdealIntervals intervals;
     auto ideal_status = Status::MissingThermochemistry;
@@ -1981,7 +1982,15 @@ PropertyActionBatch HelmholtzModel::pressure_action(
         return unavailable(error);
     }
     if (root.convergence.stop != core::Stop::converged) {
-        auto batch = unavailable(core::ConvergenceFailure(root.convergence, root.first_numerical_failure));
+        const core::ConvergenceFailure failure(root.convergence, root.first_numerical_failure);
+        auto batch = root.convergence.stop == core::Stop::converged_to_floor && !observables.empty()
+            ? directional_actions(temperature, root.molar_density, mole_fractions, observables, {}, &root, {}, pressure, center)
+            : unavailable(failure);
+        batch.density_status = PropertyActionStatus::DensityUnavailable;
+        batch.density_message = failure.what();
+        for (auto& row : batch.results)
+            if (!directions.empty() && row.status == PropertyActionStatus::Available)
+                row.status = PropertyActionStatus::DensityUnavailable;
         batch.molar_density = root.molar_density;
         batch.density_convergence = root.convergence;
         batch.density_pressure_closure = root.pressure_closure;
@@ -2195,19 +2204,22 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     double p = pressure_value(t, rho, fv);
     double slope = pressure_density_slope(t, rho, fvv);
     const double site_error = rt * d.gradient_floor;
-    const double uncertainty = properties::pressure_roundoff(rt, rho, fv) + site_error;
-    if (pressure_sample) *pressure_sample = {rho, p, slope, 0, uncertainty, site_error, {}, {}};
-    if (root && root->pressure_replayed) {
-        p = root->pressure_closure.achieved_pressure_pa;
-        slope = root->pressure_density_derivative;
-    } else if (!root && !parameters_.ideal_gas && properties::pressure_cancellation(p, uncertainty)) {
-        try {
-            const auto endpoint = properties::wider_pressure(*this, t, rho, x, &d.site_fractions);
-            p = endpoint.pressure;
-            slope = endpoint.slope;
-            core::retain_first(d.first_numerical_failure, endpoint.first_numerical_failure);
-        } catch (const std::runtime_error& error) {
-            core::retain_failure(d.first_numerical_failure, error, "wider direct-density pressure");
+    const double uncertainty = parameters_.ideal_gas ? 0.0 : properties::pressure_roundoff(rt, rho, fv) + site_error;
+    const properties::PressurePoint sample{rho, p, slope, 0, uncertainty, site_error, {}, {}};
+    if (pressure_sample) *pressure_sample = sample;
+    if (!parameters_.ideal_gas && properties::pressure_publication_replay(sample, rt, solver_options_.value(policy::density))) {
+        if (root && root->pressure_replayed) {
+            p = root->pressure_closure.achieved_pressure_pa;
+            slope = root->pressure_density_derivative;
+        } else if (!root) {
+            try {
+                const auto endpoint = properties::wider_pressure(*this, t, rho, x);
+                p = endpoint.pressure;
+                slope = endpoint.slope;
+                core::retain_first(d.first_numerical_failure, endpoint.first_numerical_failure);
+            } catch (const std::runtime_error& error) {
+                core::retain_failure(d.first_numerical_failure, error, "wider direct-density pressure");
+            }
         }
     }
     const double z = p / (rho * rt);
@@ -2435,27 +2447,34 @@ State HelmholtzModel::state_at_pressure_cached(
     core::Scope scope("state_at_pressure");
     auto root = solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density, nullptr, scan);
     properties::PressurePoint sample;
-    auto result = state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters, &root, &sample);
-    if (!root.pressure_replayed) {
-        const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature;
-        auto closure = properties::pressure_closure(sample, rt, pressure, solver_options_.value(policy::density));
-        if (!parameters_.ideal_gas && (!closure.requested_tolerance_met ||
-            properties::pressure_cancellation(sample.pressure, sample.uncertainty))) {
-            core::Scope publication("density_publication_replay");
-            const auto evaluations = root.convergence.evaluations;
-            root = solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density, nullptr, scan, true);
-            root.convergence.evaluations += evaluations;
-            result = state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters, &root);
-        } else {
-            root.pressure_closure = closure;
-            root.convergence.residual = std::abs(closure.signed_residual_pa) / (root.molar_density * rt);
-            root.convergence.floor = sample.site_uncertainty / (root.molar_density * rt);
-            root.convergence.amplification = root.molar_density * rt / sample.slope;
-            root.convergence.stop = properties::classify_pressure(sample, closure, *root.convergence.criterion, rt);
-            if (!closure.requested_tolerance_met) {
-                root.convergence.cause = "published pressure does not meet the requested criteria";
-                core::retain_first(root.first_numerical_failure, std::optional{root.convergence});
-            }
+    const auto assemble = [&] {
+        return state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters, &root, &sample);
+    };
+    auto result = assemble();
+    const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature, tolerance = solver_options_.value(policy::density);
+    const auto publication_replay = [&] {
+        return !parameters_.ideal_gas && properties::pressure_publication_replay(sample, rt, tolerance);
+    };
+    auto closure = properties::pressure_closure(sample, rt, pressure, tolerance);
+    if (!parameters_.ideal_gas && !root.pressure_replayed && (publication_replay() || !closure.requested_tolerance_met)) {
+        core::Scope publication("density_publication_replay");
+        const auto evaluations = root.convergence.evaluations;
+        root = solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density, nullptr, scan, true);
+        root.convergence.evaluations += evaluations;
+        result = assemble();
+        closure = properties::pressure_closure(sample, rt, pressure, tolerance);
+    }
+    if (!root.pressure_replayed || !publication_replay()) {
+        root.pressure_closure = closure;
+        root.convergence.residual = std::abs(closure.signed_residual_pa) / (root.molar_density * rt);
+        root.convergence.floor = sample.site_uncertainty / (root.molar_density * rt);
+        root.convergence.amplification = root.molar_density * rt / sample.slope;
+        root.convergence.stop = properties::classify_pressure(sample, closure, *root.convergence.criterion, rt,
+            root.convergence.stop == core::Stop::budget_exhausted);
+        if (closure.requested_tolerance_met) root.convergence.cause.clear();
+        else {
+            if (root.convergence.cause.empty()) root.convergence.cause = "published pressure does not meet the requested criteria";
+            core::retain_first(root.first_numerical_failure, std::optional{root.convergence});
         }
     }
     if (result.log_fugacity_coefficient) {

@@ -836,17 +836,17 @@ struct Isotherm {
             bracket.low.rho == bracket.high.rho ? bracket : crossing(bracket.low, bracket.high, false, true, false);
         const auto &point = refined.sample;
         if (!(point.slope > 0)) throw DensityStructureError("pressure crossing has nonpositive slope", series.failure);
-        const double uncertainty = properties::pressure_roundoff(rt, point.rho, point.rho - point.pressure / rt)
-            + rt * point.floor;
+        const bool ideal = series.model.parameters().ideal_gas;
+        const double uncertainty = ideal ? 0.0
+            : properties::pressure_roundoff(rt, point.rho, point.rho - point.pressure / rt) + rt * point.floor;
         properties::PressurePoint endpoint{point.rho, point.pressure, point.slope, point.curvature, uncertainty,
             rt * point.floor, {}, {}};
         std::optional<DensityPressureWitness> witness;
         std::string cause;
         std::size_t steps = 0;
-        const bool replay = !series.model.parameters().ideal_gas &&
-            (replay_pressure || properties::pressure_cancellation(point.pressure, uncertainty) ||
-             std::abs(difference(point)) + uncertainty >= properties::pressure_limit(point.rho, rt, target, tolerance()));
-        if (replay) {
+        bool replayed = false;
+        if (!ideal && (replay_pressure || properties::pressure_publication_replay(endpoint, rt, tolerance()) ||
+            std::abs(difference(point)) + uncertainty >= properties::pressure_limit(point.rho, rt, target, tolerance()))) {
             // The sampled binary64 signs can straddle a shifted crossing. Re-establish
             // the local cell in wider arithmetic without crossing an observed unstable sample.
             const auto [domain_lower, domain_upper] = properties::density_search_domain(series.temperature, target, cap);
@@ -856,6 +856,7 @@ struct Isotherm {
             const auto [lower, upper] = anchor_window.value_or(std::pair{lo, hi});
             try {
                 endpoint = polish(point, lower, upper, steps, witness, cause);
+                replayed = true;
             } catch (const std::exception& error) {
                 retain_density_failure(series.failure, error, "wider density pressure");
                 cause = error.what();
@@ -865,7 +866,7 @@ struct Isotherm {
         auto closure = properties::pressure_closure(endpoint, rt, target, tolerance());
         closure.witness = witness;
         DensityRoot value{endpoint.density, closure.signed_residual_pa, endpoint.slope, {}, branch, {},
-            loop, series.failure, {}, closure, replay};
+            loop, series.failure, {}, closure, replayed};
         auto &record = value.convergence;
         core::stopping_criterion(record, series.model.solver_options(), policy::density);
         record.residual = std::abs(closure.signed_residual_pa) / (endpoint.density * rt);
@@ -1299,7 +1300,7 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
     if (model.parameters().ideal_gas) {
         if (!positive(ideal) || !positive(iso.rt)) throw std::domain_error("nonfinite ideal-gas density closure");
         if (branch == DensityBranch::Liquid) throw std::invalid_argument("ideal-gas has only a vapor density root");
-        const Sample point{ideal, p, iso.rt, 0, 0};
+        const Sample point{ideal, iso.rt * ideal, iso.rt, 0, 0};
         auto root = iso.root({point, point, point, 0}, DensityBranch::Vapor);
         root.stable_root_count = 1;
         if (sibling) *sibling = root;
@@ -1405,6 +1406,12 @@ double properties::pressure_roundoff(double rt, double density, double phi_v) {
 
 bool properties::pressure_cancellation(double pressure, double uncertainty) {
     return uncertainty >= policy::DENSITY_PRESSURE_RELATIVE_RESIDUAL.value * std::abs(pressure);
+}
+
+bool properties::pressure_publication_replay(const PressurePoint& point, double rt, double reduced_tolerance) {
+    // Leave room for the pressure displacement when a root rounds to the nearest public density.
+    const double half_step = (std::nextafter(point.density, INFINITY) - point.density) * std::abs(point.slope) / 2;
+    return point.uncertainty + half_step >= pressure_limit(point.density, rt, std::abs(point.pressure), reduced_tolerance);
 }
 
 properties::PressurePoint properties::wider_pressure(const HelmholtzModel& model, double t, double rho,
