@@ -790,7 +790,7 @@ ContinuationResult trace_path(const HelmholtzModel& model, const ContinuationReq
         auto chart = coordinates;
         auto problem = a;
         auto anchors = state.molar_densities;
-        Step trial{q, q + step};
+        Step trial{q, std::min(q + step, 1.0)};
         auto& [from, to] = trial;
         std::vector<double> next_heading;
         bool straddle = false;
@@ -840,8 +840,8 @@ ContinuationResult trace_path(const HelmholtzModel& model, const ContinuationReq
             problem.envelope->target = to;
             for (std::size_t i = 0; i < anchors.size(); ++i) anchors[i] = std::exp(chart[2 + i][0] + (to - from) * chart[2 + i][1]);
         } else {
-            // Leave no remainder smaller than the controller can resolve as a separate step.
-            if (1.0 - to < options.minimum_step) to = 1.0;
+            // Avoid an extra endpoint solve when accumulated step rounding lands within 64 ULPs of 1.
+            if (1.0 - to <= 64 * std::numeric_limits<double>::epsilon()) to = 1.0;
             problem = path->at(b, target_feed, to);
         }
         auto next_model = parameter_model(to);

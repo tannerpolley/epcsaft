@@ -262,26 +262,30 @@ def neutral_problems(a_rows, b_rows, comparisons):
     found += unmet('A neutral', a_rows, 'success', 'residual', lambda r: r['criterion'])
     operands = neutral_comparison_operands(a_rows, b_rows)
     if repair:
-        # Validate every restored candidate state and keep declaration + criterion comparisons against A.
-        def restored_state_problems(i, row):
-            p, rho, x = values(row.get('P')), values(row.get('rho')), values(row.get('x'))
+        # Validate every restored candidate state and require the base criterion without tolerance slack.
+        def restored_state_problems(i, left, right):
+            p, rho, x = values(right.get('P')), values(right.get('rho')), values(right.get('x'))
             bad = []
-            if not (isinstance(row.get('P'), list) and p is not None and len(p) == 1 and 0 < p[0] < math.inf):
-                bad.append(dict(corpus='B neutral', row=i, key='P', value=row.get('P'), reason='invalid restored state'))
-            if not (isinstance(row.get('rho'), list) and rho is not None and len(rho) == 2
-                    and all(0 < v < math.inf for v in rho) and rho[0] != rho[1]):
-                bad.append(dict(corpus='B neutral', row=i, key='rho', value=row.get('rho'), reason='invalid restored state'))
-            if not (isinstance(row.get('x'), list) and x is not None and len(x) == 4
-                    and all(0 <= v <= 1 and math.isfinite(v) for v in x)):
-                bad.append(dict(corpus='B neutral', row=i, key='x', value=row.get('x'), reason='invalid restored state'))
+            if right.get('criterion') != left.get('criterion') or not (0 <= float(right['residual']) <= float(left['criterion'])):
+                bad.append(dict(corpus='B neutral', row=i, key='criterion', a=left.get('criterion'), b=right.get('criterion'),
+                                reason='criterion changed on restored state'))
+            if not (isinstance(right.get('P'), list) and p is not None and len(p) == 1 and 0 < p[0] < math.inf):
+                bad.append(dict(corpus='B neutral', row=i, key='P', value=right.get('P'), reason='invalid restored state'))
+            if not (isinstance(right.get('rho'), list) and rho is not None and len(rho) == 2
+                    and all(0 < v < math.inf for v in rho) and rho[0] > rho[1]):
+                bad.append(dict(corpus='B neutral', row=i, key='rho', value=right.get('rho'), reason='invalid restored state'))
+            if not (isinstance(right.get('x'), list) and x is not None and len(x) == 4
+                    and all(0 <= v <= 1 and math.isfinite(v) for v in x)
+                    and abs(x[0] + x[1] - 1.0) <= 1e-10 and abs(x[2] + x[3] - 1.0) <= 1e-10):
+                bad.append(dict(corpus='B neutral', row=i, key='x', value=right.get('x'), reason='invalid restored state'))
             return bad
 
         kept = []
         for i, (left, right) in enumerate(zip(a_rows, b_rows)):
             if left['success'] is False and right['success'] is True:
-                found += restored_state_problems(i, right)
-                kept.append(({k: left.get(k) for k in ('T', 'P0', 'criterion')},
-                             {k: right.get(k) for k in ('T', 'P0', 'criterion')}))
+                found += restored_state_problems(i, left, right)
+                kept.append(({k: left.get(k) for k in ('T', 'P0')},
+                             {k: right.get(k) for k in ('T', 'P0')}))
             else:
                 kept.append((left, right))
         a_rows, b_rows = zip(*kept)
