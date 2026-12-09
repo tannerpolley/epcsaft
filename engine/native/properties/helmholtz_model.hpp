@@ -414,6 +414,7 @@ public:
 };
 
 // Fixed-composition pressure crossings, slope zeros and finite-evaluation brackets (ALG-DENSITY).
+enum class DensityBranchScreening { Unclassified, Eligible, ScreenedSecondary, MechanicallyUnstable, Unresolved };
 struct DensityDiagnosticPoint final {
     double molar_density = 0.0, lower = 0.0, upper = 0.0;
     double packing_fraction = std::numeric_limits<double>::quiet_NaN();
@@ -423,10 +424,32 @@ struct DensityDiagnosticPoint final {
     int mechanical_sign = 0;
     bool linked = false, declared = true;
     std::string cause, stop;
+    int slope_sign_below = 0, slope_sign_above = 0; // Signed spinodal bracket; zero denotes unavailable evidence.
+    double pressure_density_curvature = std::numeric_limits<double>::quiet_NaN();
+    DensityBranchScreening screening = DensityBranchScreening::Unclassified;
+    std::string screening_cause;
+    const char* physical_branch() const {
+        switch (screening) {
+        case DensityBranchScreening::Eligible: return "eligible";
+        case DensityBranchScreening::ScreenedSecondary: return "screened_secondary";
+        case DensityBranchScreening::MechanicallyUnstable: return "mechanically_unstable";
+        case DensityBranchScreening::Unresolved: return "unresolved";
+        case DensityBranchScreening::Unclassified: return "";
+        }
+        return "";
+    }
 };
 struct DensityDiagnosticBracket final {
     double lower = 0.0, upper = 0.0, lower_residual = 0.0, upper_residual = 0.0;
 };
+enum class DensityLoopKind { Primary, Secondary };
+struct DensityLoopPair final {
+    std::size_t downward_fold, upward_fold;
+    DensityLoopKind kind;
+    const char* kind_name() const { return kind == DensityLoopKind::Primary ? "primary" : "secondary"; }
+};
+enum class DensityDiagnosticCoverage { Incomplete, Complete };
+enum class DensitySpinodalSentinel { OutsideDeclaredGrid, NoSecondaryPairSampled, SecondaryPairResolved, Unresolved };
 struct DensityDiagnostics final {
     policy::SolverOptions solver_options;
     std::vector<DensityDiagnosticPoint> samples, pressure_roots, spinodals;
@@ -438,6 +461,20 @@ struct DensityDiagnostics final {
     std::size_t declared_crossings = 0, evaluations = 0;
     std::string stop;
     std::optional<core::Convergence> first_numerical_failure;
+    std::vector<std::size_t> high_density_spinodals;
+    std::vector<DensityLoopPair> loop_pairs;
+    DensityDiagnosticCoverage coverage = DensityDiagnosticCoverage::Incomplete;
+    DensitySpinodalSentinel sentinel = DensitySpinodalSentinel::OutsideDeclaredGrid;
+    std::string screening_cause;
+    const char* spinodal_sentinel() const {
+        switch (sentinel) {
+        case DensitySpinodalSentinel::OutsideDeclaredGrid: return "outside_declared_grid";
+        case DensitySpinodalSentinel::NoSecondaryPairSampled: return "no_secondary_pair_sampled";
+        case DensitySpinodalSentinel::SecondaryPairResolved: return "secondary_pair_resolved";
+        case DensitySpinodalSentinel::Unresolved: return "unresolved";
+        }
+        return "";
+    }
 };
 // One density_diagnostics request; every default is native. Empty `nodes` (increasing positive mol/m3 below
 // the geometric cap) selects the policy geometric grid. Bracket widths are
@@ -643,6 +680,7 @@ public:
     ) const;
     EPC_API DensityDiagnostics density_diagnostics(double temperature, double pressure,
         const std::vector<double>& composition, const DensityDiagnosticRequest& request = {}) const;
+    EPC_API std::vector<double> density_pathology_nodes(double temperature) const;
     // Physical-state admission (full-eos.md §12): |sum z_i x_i| <= COMPOSITION_SUM_TOLERANCE (absolute).
     // Public state requests and equilibrium feeds only; internal iterates use the unconstrained extension.
     EPC_API void validate_electroneutrality(const std::vector<double>& mole_fractions) const;

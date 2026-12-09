@@ -3,10 +3,10 @@ import math
 from typing import Any
 
 import pytest
-from epcsaft import Mixture, Parameters, Pure, _core, tolerances
+from epcsaft import DensityDiagnosticRequest, Mixture, Parameters, Pure, _core, tolerances
 from epcsaft.equilibrium import (Amounts, critical_point, CriticalDeclaration, EnvelopeCondition, EnvelopeCoordinate, Free, Phase, Pinned,
                                  Problem, compile_problem, solve_equilibrium)
-from tests.native_inputs import same
+from tests.native_inputs import parameters, same
 from tests.packets import parameters_json
 
 
@@ -26,6 +26,69 @@ def test_critical_candidate_matches_teqp() -> None:
     candidate = critical_point(model, T_guess=375.0, P_guess=1.0e6, rho_guess=5000.0)
     assert candidate.temperature == pytest.approx(result.temperature, rel=1e-8), candidate.message
     assert candidate.critical is not None and abs(candidate.critical.eigenvalues[0]) <= candidate.critical.zero_band
+
+
+def test_density_pathology_report_finds_and_distinguishes_eicosane_critical_candidates() -> None:
+    model = Pure(parameters(((282.553, 7.9849, 3.9869, 257.75),)))
+    temperatures, P = [170, 180, 183, 780, 790], 139e6
+    report = model.density_pathology_report(temperatures, P)
+    assert report.probe_pressure_pa == P and [c.temperature_k for c in report.isotherms] == temperatures
+    assert report.additional_dense_loop and report.multiple_critical_points and not report.partial
+    assert [pair.kind for pair in report.isotherms[0].loop_pairs] == ["primary", "secondary"]
+    assert [c.temperature_bracket_k for c in report.critical_candidates] == [[180.0, 183.0], [780.0, 790.0]]
+    for candidate, (t, p, rho) in zip(report.critical_candidates, [
+        (181.498966, 400834293, 4353.747834), (785.027938, 1466924.74, 770.456006),
+    ], strict=True):
+        r = candidate.result
+        assert candidate.confirmed and r is not None and r.requested_tolerance_met
+        assert max(map(abs, r.classified_residuals)) <= 1e-10
+        assert r.temperature == pytest.approx(t, rel=0, abs=5e-6)
+        assert r.pressure == pytest.approx(p, rel=0, abs=0.5)
+        assert r.molar_densities == pytest.approx([rho], rel=0, abs=0.0005)
+        assert r.critical is not None and abs(r.critical.eigenvalues[0]) <= r.critical.zero_band
+        estimate = r.numerical_estimates
+        assert estimate is not None and estimate.temperature.resolved and estimate.densities[0].resolved
+    first, second = (c.result for c in report.critical_candidates)
+    assert first is not None and second is not None
+    a, b = first.numerical_estimates, second.numerical_estimates
+    assert a is not None and b is not None and first.temperature is not None and second.temperature is not None
+    assert first.temperature + a.temperature.absolute < second.temperature - b.temperature.absolute
+    assert second.molar_densities[0] + b.densities[0].absolute < first.molar_densities[0] - a.densities[0].absolute
+
+    request = DensityDiagnosticRequest()
+    request.nodes = [s.molar_density for s in report.isotherms[0].diagnostics.samples if s.declared]
+    declared = model.density_pathology_report([170, 180], P, density_request=request)
+    for cut in declared.isotherms:
+        direct = model.density_diagnostics(cut.temperature_k, P, nodes=request.nodes)
+        assert cut.diagnostics.declared_crossings == direct.declared_crossings
+        for calculated, expected in ((cut.diagnostics.pressure_roots, direct.pressure_roots),
+                                     (cut.diagnostics.spinodals, direct.spinodals)):
+            assert [(r.mechanical_sign, r.lower, r.upper, r.residual, r.physical_branch) for r in calculated] == [
+                (r.mechanical_sign, r.lower, r.upper, r.residual, r.physical_branch) for r in expected]
+
+    retained = model.density_pathology_report(temperatures, P, critical_limits=_core.EquilibriumWorkLimits(attempts=1))
+    assert retained.partial and retained.additional_dense_loop and not retained.multiple_critical_points
+    assert retained.critical_candidates[0].confirmed and "budget exhausted" in retained.critical_candidates[1].cause
+    # The wide temperature bracket gives a negative mean fold pressure. Its
+    # positive fallback start makes the compiled rows numerically rank deficient.
+    failed = model.density_pathology_report([170, 790], 1e300)
+    refused, = failed.critical_candidates
+    assert failed.partial and failed.additional_dense_loop and not failed.multiple_critical_points
+    assert refused.result is not None and not refused.result.success and not refused.confirmed
+    assert "rank-deficient" in refused.cause
+    request.max_evaluations = 2
+    incomplete = model.density_pathology_report(temperatures, P, density_request=request)
+    assert incomplete.partial and not incomplete.critical_candidates
+    assert all(c.diagnostics.evaluations == 2 and "budget exhausted" in c.diagnostics.stop for c in incomplete.isotherms)
+
+
+def test_density_pathology_report_propane_only_has_one_critical_candidate() -> None:
+    model = Pure(Parameters.from_json(parameters_json("gross-2001-propane", 3), components=("propane",)))
+    report = model.density_pathology_report([370, 380], 1e6)
+    assert not report.additional_dense_loop and not report.multiple_critical_points and not report.partial
+    candidate, = report.critical_candidates
+    assert candidate.confirmed and candidate.result is not None
+    assert candidate.result.temperature == pytest.approx(375.14002748147936, rel=1e-8)
 
 
 def test_associating_critical_candidate_after_failed_declared_start() -> None:

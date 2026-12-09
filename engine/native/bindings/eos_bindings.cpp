@@ -240,15 +240,23 @@ void register_eos(nb::module_& module) {
             state.def_prop_ro(name.c_str(), get);
         batch.def_prop_ro(name.c_str(), [get](const StateBatch& value) { return state_column(value, get); });
     }
-    EPCSAFT_RESULT(module, DensityDiagnosticPoint, molar_density, packing_fraction, pressure,
-            pressure_density_derivative, lower, upper, residual, mechanical_sign, linked, declared, cause, stop);
+    EPCSAFT_CLASS(module, DensityDiagnosticPoint)
+        EPCSAFT_READONLY(DensityDiagnosticPoint, molar_density, packing_fraction, pressure,
+            pressure_density_derivative, lower, upper, residual, mechanical_sign, linked, declared, cause, stop,
+            slope_sign_below, slope_sign_above, pressure_density_curvature, screening_cause)
+        .def_prop_ro("physical_branch", &DensityDiagnosticPoint::physical_branch);
     EPCSAFT_RESULT(module, DensityDiagnosticBracket, lower, upper, lower_residual, upper_residual);
+    EPCSAFT_CLASS(module, DensityLoopPair)
+        EPCSAFT_READONLY(DensityLoopPair, downward_fold, upward_fold)
+        .def_prop_ro("kind", &DensityLoopPair::kind_name);
     EPCSAFT_RECORD(module, DensityDiagnosticRequest, nodes, density_tolerance, log_tolerance, finite_upper,
             max_evaluations, max_seconds, finite_anchor, refine, adaptive, evaluation_order);
     EPCSAFT_CLASS(module, DensityDiagnostics)
         EPCSAFT_SOLVER_OPTIONS(DensityDiagnostics, PROPERTY_SCOPE)
         EPCSAFT_READONLY(DensityDiagnostics, samples, pressure_roots, spinodals, declared_brackets, unresolved,
-            evaluation_order, finite_domain, geometric_cap, declared_crossings, evaluations, stop, first_numerical_failure);
+            evaluation_order, finite_domain, geometric_cap, declared_crossings, evaluations, stop, first_numerical_failure,
+            high_density_spinodals, loop_pairs, screening_cause)
+        .def_prop_ro("spinodal_sentinel", &DensityDiagnostics::spinodal_sentinel);
     EPCSAFT_RESULT(module, SweepCounters, forward, reverse, hessian_calls, recordings, directional_paths, maximum_energy_order);
     EPCSAFT_CLASS(module, HelmholtzModel)
         .def("__init__", [](HelmholtzModel* self, Parameters p, std::vector<ActiveParameter> a,

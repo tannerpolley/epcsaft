@@ -634,17 +634,16 @@ retains the original T/P/sample operands and rounding radii, contradiction
 interval, last attempted cell count, stable count, enumeration evaluations and
 remaining cause. Ordinary single-loop rows retain the sole-root polishing path.
 
-Cold Vapor and Liquid requests select the lowest and highest resolved stable
-roots; multiple stable roots make Unspecified ambiguous. A sole root retains
+Cold Vapor and Liquid requests select the lowest and highest admitted stable
+roots; multiple admitted roots make Unspecified ambiguous. A sole root retains
 count one and Unspecified. A requested actual sibling contains the opposite
-resolved root and its own convergence record. An anchor requires exactly one
-stable root in its whole original window and keeps its requested branch. Its
-root count applies to that window only.
+resolved root and its own convergence record. An anchor requires a unique
+stable root in its original window and retains its requested side subject to
+branch admission. Any local root count applies to that window only.
 
-This is finite-search numerical resolution. Two nested meshes can both miss an
-arbitrarily narrow pair of folds or crossings; exact point derivatives do not
-bound derivatives between samples. Root counts describe the mechanically stable
-crossings resolved within the admitted density window.
+Root counts describe the admitted mechanically stable crossings found by the
+finite search. Two nested meshes can both miss an arbitrarily narrow pair of
+folds or crossings because point derivatives do not bound the full interval.
 
 Required shared density closure, the first neutral-reference anchor, a
 parameter-observation column and a required boundary-phase vapor anchor retain
@@ -661,14 +660,56 @@ uses the inherited local scan. This is local uniqueness only; caller branch
 admission and corrected-density checks still apply. The existence count and an
 actually located sibling are separate: an existence-only result never invents
 another root density. Sole-root metadata and the scan's negative-slope witness
-retain their existing meanings. Finite sampling cannot certify arbitrary
-multi-loop completeness; resolved contradictions use the local subdivision above.
-The structured search samples one loop, so a sole root above that loop is
-labelled Liquid even if a denser loop went unsampled. Known case: the charged
-three-species test model at 140 K and 1 MPa, whose second loop lies at packing
-fraction 0.68–0.70 and 342–346 MPa. The returned density is correct. Finding such
-loops needs the whole-domain enumeration on every cold solve, about 50 times the
-pressure evaluations.
+retain their existing meanings.
+
+### Dense spinodal sentinel and physical branch admission
+
+The density search checks provisional roots or brackets at packing fraction
+$\eta\ge 0.48$ and relevant sampled slope or curvature reversals. A cold pure
+PC-SAFT search below its declared $\epsilon/k$ also checks for a remote loop
+after sampling the ordinary loop. For an anchor, the check uses the original
+anchor, candidate and bracket, or a relevant local reversal. It samples
+$\eta = 0.480, 0.505, 0.530, 0.555, 0.580, 0.605, 0.630, 0.655, 0.680,
+0.705, 0.730$ and the admitted upper endpoint, using the model's packing
+coefficient and geometric or ionic cap. It reuses existing samples, follows
+exact pressure-slope and curvature signs to check a hidden minimum inside a
+like-sign cell, then refines signed folds with the diagnostic density and log
+width limits. The check can add up to twelve fresh sentinel nodes before
+local refinement. Packing fraction determines where to inspect.
+
+A positive-to-negative fold followed by a negative-to-positive fold on
+connected cells beyond the ordinary loop establishes a secondary loop if an
+observed positive slope separates the two negative-slope intervals. The
+primary liquid branch extends from the first loop's upper fold to the
+secondary loop's lower fold. Increasing pressure roots beyond the secondary
+upper fold are screened before branch selection or sibling admission
+([Privat, Gani and Jaubert (2010)](https://doi.org/10.1016/j.fluid.2010.03.041),
+[Polishuk (2010)](https://doi.org/10.1016/j.fluid.2010.07.003)). A bounded
+ordinary search can recover a primary crossing without enumerating the
+screened density interval. If only a screened crossing is available, the
+pressure solve raises `DensityStructureError`. An anchored call with an
+anchor or a candidate on that secondary branch raises the same typed error
+without changing branches through a cold retry. A sole root between the two
+observed negative-slope intervals can remain Unspecified under the
+conservative outer-witness rule. For neutral primary crossings below the
+secondary pressure minimum, the remote loop does not change the ordinary
+side witness. Charged condensed admission retains both loop witnesses.
+
+`density_diagnostics` retains the raw roots, their mechanical signs and
+physical-branch status, signed spinodal brackets, detected loop pairs, and
+unresolved cells. `Pure.density_pathology_report` scans ordered declared
+temperatures at a positive probe pressure in Pa. It augments the default grid
+with the dense sentinels and preserves any supplied density grid. When a
+signed loop disappears in a connected slope-minimum neighborhood between
+complete cuts, the report seeds the existing compiled critical solver. It
+confirms candidates only inside that temperature bracket and packing
+neighborhood, using the critical solver's mode and row checks and resolved
+temperature and density estimates. At least two distinguishable confirmed
+candidates are required to flag multiple critical points. Partial scans
+and refused critical attempts retain their evidence. This fixed-composition
+test supplies no compositional-stability, global phase-equilibrium or
+critical-point uniqueness certificate. Direct-density evaluation remains
+available inside the EOS domain.
 
 At a repeated Newton step or the iteration limit, a sampled rising bracket
 can hand off to refinement or the local scan. Before accepting any anchored

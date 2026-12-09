@@ -42,6 +42,8 @@ ThermochemistryRecord = _core.ThermochemistryRecord
 ThermochemistryStatus = _core.ThermochemistryStatus
 DensityBranch = _core.DensityBranch
 DensityDiagnostics = _core.DensityDiagnostics
+DensityDiagnosticRequest = _core.DensityDiagnosticRequest
+DensityPathologyReport = _core.DensityPathologyReport
 DerivativeOrder = _core.DerivativeOrder
 ParameterFamily = _core.ParameterFamily
 ActiveParameter = _core.ActiveParameter
@@ -831,6 +833,23 @@ class Pure(Mixture):
         if len(parameters.component_ids) != 1:
             raise ParameterError("Pure requires exactly one component")
         super().__init__(parameters, thermochemistry=thermochemistry, active_parameters=active_parameters, solver_options=solver_options)
+
+    def density_pathology_report(
+        self, temperature_nodes: Sequence[float], P: float, *,
+        density_request: DensityDiagnosticRequest | None = None,
+        critical_limits: _core.EquilibriumWorkLimits | None = None,
+    ) -> DensityPathologyReport:
+        """Inspect isotherm loops and critical candidates for this parameter set.
+
+        Temperatures are strictly increasing in K. P is the positive pressure in
+        Pa used to report raw crossings at each temperature. The spinodals depend
+        only on temperature. Density work limits apply to each cut and critical
+        limits apply across the native critical attempts. The report retains
+        partial scans and refused candidates.
+        """
+        return _core.density_pathology_report(self._model, temperature_nodes, P,
+            density_request if density_request is not None else DensityDiagnosticRequest(),
+            critical_limits if critical_limits is not None else _core.EquilibriumWorkLimits())
 
     def saturation(self, T: float) -> Problem:
         """Declare isothermal liquid-vapor saturation without solving it.

@@ -367,6 +367,14 @@ void register_equilibrium(nb::module_& module) {
              std::optional<double>, std::optional<double>>(), nb::kw_only(), "attempts"_a = nb::none(), "iterations"_a = nb::none(),
             "attempt_iterations"_a = nb::none(), "seconds"_a = nb::none(), "attempt_seconds"_a = nb::none())
         EPCSAFT_READWRITE(EquilibriumWorkLimits, attempts, iterations, attempt_iterations, seconds, attempt_seconds);
+    EPCSAFT_CLASS(module, DensityPathologyIsotherm)
+        EPCSAFT_READONLY(DensityPathologyIsotherm, temperature_k, diagnostics)
+        .def_prop_ro("loop_pairs", &DensityPathologyIsotherm::loop_pairs);
+    EPCSAFT_RESULT(module, DensityPathologyCriticalCandidate, temperature_bracket_k, source_fold_indices, result, confirmed, cause);
+    EPCSAFT_RESULT(module, DensityPathologyReport, probe_pressure_pa, isotherms, critical_candidates,
+        additional_dense_loop, multiple_critical_points, partial, stop);
+    module.def("density_pathology_report", &density_pathology_report, "model"_a, "temperature_nodes"_a,
+        "pressure"_a, "density_request"_a, "critical_limits"_a);
     EPCSAFT_DOMAIN_CLASS(module, EquilibriumStartsResult)
         EPCSAFT_READONLY(EquilibriumStartsResult, selected, results, causes, attempt_seconds, iterations, seconds,
             overrun_seconds, budget_exhausted);

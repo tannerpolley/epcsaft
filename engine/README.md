@@ -49,6 +49,11 @@ the editable environment afterwards. A wheel supplies the Engine, not the
 repository's parameter packets or example data; record its origin with the
 calculation's inputs.
 
+For pure parameter screening, `Pure.density_pathology_report(temperature_nodes, P)`
+retains the fixed-composition spinodal pairs, raw pressure crossings and any
+critical-equation candidates. See [ALG-DENSITY](docs/science/algorithms.md#dense-spinodal-sentinel-and-physical-branch-admission)
+for the branch rule and diagnostic limits.
+
 ## Checks
 
 Each checkout or extracted source tree owns its `.venv`. For internal Engine work,

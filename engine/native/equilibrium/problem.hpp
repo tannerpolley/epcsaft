@@ -979,6 +979,29 @@ struct CriticalSearch final {
     std::optional<std::size_t> selected;
 };
 
+struct DensityPathologyIsotherm final {
+    double temperature_k;
+    DensityDiagnostics diagnostics;
+    const std::vector<DensityLoopPair>& loop_pairs() const { return diagnostics.loop_pairs; }
+};
+struct DensityPathologyCriticalCandidate final {
+    std::array<double, 2> temperature_bracket_k;
+    std::array<std::size_t, 2> source_fold_indices;
+    std::optional<EquilibriumResult> result;
+    bool confirmed = false;
+    std::string cause;
+};
+struct DensityPathologyReport final {
+    double probe_pressure_pa;
+    std::vector<DensityPathologyIsotherm> isotherms;
+    std::vector<DensityPathologyCriticalCandidate> critical_candidates;
+    bool additional_dense_loop = false, multiple_critical_points = false, partial = false;
+    std::string stop;
+};
+struct EquilibriumWorkLimits;
+EPC_API DensityPathologyReport density_pathology_report(const HelmholtzModel&, const std::vector<double>& temperature_nodes,
+    double pressure, const DensityDiagnosticRequest&, const EquilibriumWorkLimits&);
+
 // `counted`: the estimate's roots and energy evaluations count in the enclosing calculation work.
 EPC_API EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem&, const EquilibriumResult&, const PhasePoint* = nullptr, bool counted = false, bool plane_rows = false,
     const std::vector<double>& prescribed_errors = {}, bool replay = false);
