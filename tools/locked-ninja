@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# epcsaft-ninja-shim
 # Ninja, one at a time per checkout: imports of the editable install, native tests and
 # wheels share build/engine-meson/shared, and two ninjas in one tree corrupt its logs.
 set -eu

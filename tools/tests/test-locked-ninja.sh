@@ -42,9 +42,14 @@ for jobs in 99 0; do
     check_args stderr "$ninja" -j "$expected" target :: -j "$jobs" target
     check_args stderr "$ninja" "-j$expected" target :: "-j$jobs" target
 done
-if ((expected >= 2)); then
-    check_args stderr "$ninja" -j 1 target :: -j 1 target
-fi
+# Deterministic cap > 1 ensures smaller explicit -j preservation is always tested, even on constrained hosts.
+det="$root/det-checkout"
+mkdir -p "$det/tools"
+cp "$ninja" "$det/tools/locked-ninja"
+printf '#!/usr/bin/env bash\necho 3\n' > "$det/tools/build-jobs"
+chmod +x "$det/tools/build-jobs"
+check_args stderr "$det/tools/locked-ninja" -j 1 target :: -j 1 target
+check_args stderr "$det/tools/locked-ninja" -j 3 target :: -j 99 target
 check_args stderr "$ninja" -j "$expected" -C '-n' -f '-j99' -d list -k 1 -l 2 -w dupbuild=warn -- -j99 '-t deps' \
     :: -C '-n' -f '-j99' -d list -k 1 -l 2 -w dupbuild=warn -- -j99 '-t deps'
 check_args stderr "$ninja" "-vj$expected" "-j$expected" target :: -vj+099 -j-0 target
@@ -66,7 +71,13 @@ diff -u <(printf '%s\n' 'EPCSAFT_BUILD_JOBS must be a positive integer') "$root/
 shim="$root/.venv/bin/ninja"
 [[ -x "$shim" && "$(sed -n '2p' "$shim")" == '# epcsaft-ninja-shim' ]]
 ln -s "$ninja" "$root/symlinks/ninja"
-PATH="$root/.venv/bin:$root/symlinks:$PATH" check_args stderr ninja "-j$expected" target :: -j99 target
+# Two different checkouts' locked-ninja symlinks on PATH must never ping-pong.
+other="$root/other-checkout"
+mkdir -p "$other/tools" "$other/.venv/bin"
+cp "$ninja" "$other/tools/locked-ninja"
+ln -s "$other/tools/locked-ninja" "$other/.venv/bin/ninja"
+PATH="$root/.venv/bin:$other/.venv/bin:$root/symlinks:$PATH" check_args stderr ninja "-j$expected" target :: -j99 target
+PATH="$root/.venv/bin:$other/.venv/bin:$root/symlinks:$PATH" check_args stdout ninja --version :: --version
 echo 'Ninja argument, output, and shim checks passed'
 
 # Keep the lock and same-checkout re-entrancy checks against real Ninja.
