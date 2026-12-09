@@ -20,6 +20,13 @@ while [[ -n "$search_path" ]]; do
     break
 done
 
+is_readonly_tool() {
+    case "${1:-}" in
+        browse|commands|compdb|deps|graph|inputs|list|missingdeps|path|paths|query|rules|targets|wmsvc) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 args=("$@")
 query=false
 job_args=()
@@ -33,7 +40,16 @@ for ((i = 0; i < ${#args[@]}; i++)); do
             options="${args[i]:1}"
             for ((offset = 0; offset < ${#options}; offset++)); do
                 case "${options:offset:1}" in
-                    n|t|h) query=true; break 2 ;;
+                    n|h) query=true; break 2 ;;
+                    t)
+                        subtool="${options:offset+1}"
+                        if [[ -z "$subtool" ]]; then
+                            i=$((i + 1))
+                            subtool="${args[i]-}"
+                        fi
+                        if is_readonly_tool "$subtool"; then query=true; break 2; fi
+                        break
+                        ;;
                     j)
                         prefix="${args[i]:0:offset+2}"
                         if [[ "${args[i]}" == "$prefix" ]]; then
@@ -58,9 +74,10 @@ if [[ "$query" == false ]]; then
     exec >&2
     if [[ -n "${EPCSAFT_GLOBAL_NINJA_LOCK:-}" && "${AGENT_NINJA_HOST_LOCKED:-}" != 1 ]]; then
         # Take the host lock first so queued builds size their jobs with current RAM headroom.
+        # -o closes the lock FD before exec so background descendants cannot keep the lock held.
         mkdir -p -- "$(dirname -- "$EPCSAFT_GLOBAL_NINJA_LOCK")" 2>/dev/null || true
         export AGENT_NINJA_HOST_LOCKED=1
-        exec flock -- "$EPCSAFT_GLOBAL_NINJA_LOCK" "$self" "$@"
+        exec flock -o -- "$EPCSAFT_GLOBAL_NINJA_LOCK" "$self" "$@"
     fi
     max_jobs="$("$root/tools/build-jobs")"
     if ((${#job_args[@]} == 0)); then
@@ -96,4 +113,4 @@ export CCACHE_BASEDIR="$root"
 [[ "${EPCSAFT_NINJA_LOCKED:-}" == "$root" ]] && exec "$ninja" "${args[@]}"
 export EPCSAFT_NINJA_LOCKED="$root"
 mkdir -p "$root/build/engine-meson"
-exec flock "$root/build/engine-meson/ninja.lock" "$ninja" "${args[@]}"
+exec flock -o -- "$root/build/engine-meson/ninja.lock" "$ninja" "${args[@]}"

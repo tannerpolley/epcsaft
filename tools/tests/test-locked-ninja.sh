@@ -60,6 +60,8 @@ check_args stderr "$ninja" -j :: -j
 check_args stdout "$ninja" -n target :: -n target
 check_args stdout "$ninja" -t deps :: -t deps
 check_args stdout "$ninja" -tdeps -j99 :: -tdeps -j99
+check_args stderr "$ninja" -j "$expected" -t clean :: -t clean
+check_args stderr "$ninja" -j "$expected" -tclean :: -tclean
 for query in --version --help -h --dry-run; do
     check_args stdout "$ninja" "$query" :: "$query"
 done
@@ -99,8 +101,8 @@ exec 3<>"$root/events" 4<>"$root/release"
 cat > "$root/bin/flock" <<'STUB'
 #!/usr/bin/env bash
 set -eu
-if [[ "${LOCK_TEST_CONTENDER:-}" == 1 && "$1" == -- && "$2" == "$EPCSAFT_GLOBAL_NINJA_LOCK" ]]; then
-    if "$REAL_FLOCK" -n -E 42 -- "$2" true; then
+if [[ "${LOCK_TEST_CONTENDER:-}" == 1 && "$1" == -o && "$2" == -- && "$3" == "$EPCSAFT_GLOBAL_NINJA_LOCK" ]]; then
+    if "$REAL_FLOCK" -n -E 42 -- "$3" true; then
         exit 1
     else
         [[ $? == 42 ]]
