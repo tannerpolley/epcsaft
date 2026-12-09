@@ -1,9 +1,9 @@
 """Qualify the reviewed data and explicit native solves in an Engine installation."""
 
+import sys
 from dataclasses import replace
 from math import isclose, log
 from pathlib import Path
-import sys
 
 import epcsaft
 from epcsaft import equilibrium as eq
@@ -30,8 +30,8 @@ def check_pure(root):
     assert state.success and state.requested_tolerance_met, state.message
     liquid, vapor = state.molar_densities
     gap = fugacity_gap(pure, state)
-    print(f"Ethanol at 298.15 K: P={state.pressure:.14g} Pa, rho_L={liquid:.14g}, rho_V={vapor:.14g} mol/m³, "
-          f"max |Δln f|={gap:.3g}")
+    print(f"Ethanol at 298.15 K: P={state.pressure:.14g} Pa, rho_L={liquid:.14g}, rho_V={vapor:.14g} mol/m^3, "
+          f"max |d ln f|={gap:.3g}")
     assert liquid > vapor > 0 and gap <= 1e-10
     # Both gate rows in engine/tests/cases/competitor-cross-check/results/*-neutral-saturation-rows.csv.
     for expected in (
@@ -61,7 +61,7 @@ def check_binary(root):
     balance = [sum(n * x for n, x in zip(tp.amounts, fractions, strict=True)) for fractions in zip(*phases)]
     gap = fugacity_gap(model, tp)
     print(f"Benzene/toluene TP: H={enthalpy:.13g} J, S={entropy:.13g} J/K, amounts={tp.amounts} mol, "
-          f"compositions={phases}, max |Δn|={max(abs(x - 1.0) for x in balance):.3g} mol, max |Δln f|={gap:.3g}")
+          f"compositions={phases}, max |dn|={max(abs(x - 1.0) for x in balance):.3g} mol, max |d ln f|={gap:.3g}")
     assert all(0.0 < n < 2.0 for n in tp.amounts)
     assert all(isclose(n, 1.0, rel_tol=SOLVED) for n in balance) and gap <= 1e-10
     assert isclose(enthalpy, 133229.806, rel_tol=0.0, abs_tol=0.0005)

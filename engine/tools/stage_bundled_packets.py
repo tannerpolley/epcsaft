@@ -1,6 +1,7 @@
 """Materialize the reviewed packet selection for Meson and verify its inventory."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -24,8 +25,16 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def selection():
-    packets = read_json(ALLOWLIST)
+def allowlist():
+    document = read_json(ALLOWLIST)
+    if set(document) != {"metadata_sha256", "packets"}:
+        raise ValueError("Bundled allowlist must declare only metadata_sha256 and packets")
+    metadata = document["metadata_sha256"]
+    if set(metadata) != {"packet-index.json", "packet-locks.json"} or any(
+        not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in metadata.values()
+    ):
+        raise ValueError("Bundled allowlist has invalid metadata_sha256 digests")
+    packets = document["packets"]
     if not packets:
         raise ValueError("No bundled packets selected")
     for ref, entry in packets.items():
@@ -39,6 +48,11 @@ def selection():
             Path(notice).is_absolute() or ".." in Path(notice).parts for notice in entry["notices"]
         ):
             raise ValueError(f"No notices declared for {ref}")
+    return document, packets, metadata
+
+
+def selection():
+    _, packets, _ = allowlist()
     return packets
 
 
@@ -104,8 +118,8 @@ def validate_selected(data, packets):
             raise ValueError(f"Invalid bundled notice: {notice}")
 
 
-def verify_staged(data):
-    packets = selection()
+def verify_staged(data, *, archive_root=None):
+    document, packets, metadata_sha256 = allowlist()
     validate_selected(data, packets)
     expected = {"bundled-packets.json", "packet-index.json", "packet-locks.json", "packets"}
     if data.is_symlink() or {path.name for path in data.iterdir()} != expected:
@@ -115,12 +129,31 @@ def verify_staged(data):
     actual = {path.relative_to(root).as_posix() for path in root.glob("*/*")}
     if {path.name for path in root.iterdir()} != names or actual != packets.keys():
         raise ValueError(f"Unexpected staged packet inventory under {root}: {sorted(actual)}")
-    if (data / "bundled-packets.json").is_symlink() or read_json(data / "bundled-packets.json") != packets:
+    if (data / "bundled-packets.json").is_symlink() or read_json(data / "bundled-packets.json") != document:
         raise ValueError("Staged allowlist differs from the release allowlist")
+    has_repo_data = (DATA / "packet-index.json").is_file() and (DATA / "packet-locks.json").is_file()
     for filename, filtered in (("packet-index.json", selected_index), ("packet-locks.json", selected_locks)):
         path = data / filename
-        if path.is_symlink() or read_json(path) != filtered(data, packets):
-            raise ValueError(f"Unexpected staged metadata: {path}")
+        if path.is_symlink():
+            raise ValueError(f"Unexpected symlinked staged metadata: {path}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != metadata_sha256[filename]:
+            raise ValueError(
+                f"Staged metadata {path} digest {digest} differs from allowlist {metadata_sha256[filename]}"
+            )
+        if has_repo_data and read_json(path) != filtered(DATA, packets):
+            raise ValueError(f"Staged metadata {path} differs from repository Data source")
+    if archive_root is not None:
+        expected_manifests = {(root / ref / "packet.toml").resolve() for ref in packets}
+        found_manifests = {path.resolve() for path in archive_root.rglob("packet.toml")}
+        if found_manifests != expected_manifests:
+            stray = sorted(str(path.relative_to(archive_root.resolve())) for path in found_manifests - expected_manifests)
+            missing = sorted(
+                str(path.relative_to(archive_root.resolve())) for path in expected_manifests - found_manifests
+            )
+            raise ValueError(
+                f"Archive packet manifests mismatch under {archive_root}: unexpected={stray}, missing={missing}"
+            )
     for ref, entry in packets.items():
         print(f"bundled packet {ref} sha256:{entry['packet_fingerprint']} ({entry['license']})")
 
@@ -162,11 +195,21 @@ def main():
     verify = commands.add_parser("verify")
     verify.add_argument("data", type=Path)
     verify.add_argument("--licenses", type=Path)
+    verify.add_argument("--archive-root", type=Path)
     args = parser.parse_args()
     if args.mode == "dist":
         dist = Path(os.environ["MESON_PROJECT_DIST_ROOT"])
         stage(dist / "data" / "bundled")
         shutil.copyfile(VALIDATOR, dist / "tools" / VALIDATOR.name)
+        tests_root = dist / "tests"
+        if tests_root.is_dir():
+            for manifest in sorted(tests_root.rglob("packet.toml")):
+                shutil.rmtree(manifest.parent)
+                parent = manifest.parent.parent
+                while parent != tests_root and parent.is_dir() and not any(parent.iterdir()):
+                    parent.rmdir()
+                    parent = parent.parent
+        verify_staged(dist / "data" / "bundled", archive_root=dist)
     elif args.mode == "stage":
         source = stage(args.destination)
         if args.depfile:
@@ -182,7 +225,7 @@ def main():
             )
             args.stamp.write_text("Bundled packets verified\n", encoding="utf-8")
     else:
-        verify_staged(args.data)
+        verify_staged(args.data, archive_root=args.archive_root)
         if args.licenses:
             for notice in notice_paths(selection()):
                 destination = args.licenses / notice

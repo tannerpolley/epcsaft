@@ -117,7 +117,7 @@ jobs:
           PY
           scratch=$(mktemp -d "$RUNNER_TEMP/sdist.XXXXXX")
           tar -xzf dist/*.tar.gz --strip-components=1 -C "$scratch"
-          python3 -B engine/tools/stage_bundled_packets.py verify "$scratch/data/bundled"
+          python3 -B engine/tools/stage_bundled_packets.py verify "$scratch/data/bundled" --archive-root "$scratch"
           uv build --wheel --out-dir "$scratch/wheels" -C compile-args=-j2 "$scratch"
           uv venv --python 3.13 "$scratch/venv"
           uv pip install --offline --no-deps --python "$scratch/venv/bin/python" "$scratch"/wheels/*.whl

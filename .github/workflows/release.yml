@@ -52,7 +52,7 @@ jobs:
             -o -path 'source/analyses/reproduction/2025-figiel' \) -print)
           if [[ -n "$bad" ]]; then echo "$bad"; exit 1; fi
           if grep -ilE '^[[:space:]]*(license_or_use_basis|use_basis)[[:space:]]*=.*(CC[-[:space:]]+BY[-[:space:]]+NC|creativecommons.org/licenses/by-nc)' source/data/packets/*/*/packet.toml; then
-            echo "Noncommercial packet in release archive" >&2
+            echo "CC BY-NC packet in release archive" >&2
             exit 1
           fi
           python3 -B source/engine/tools/stage_bundled_packets.py stage "$RUNNER_TEMP/release-packets"
