@@ -262,11 +262,29 @@ def neutral_problems(a_rows, b_rows, comparisons):
     found += unmet('A neutral', a_rows, 'success', 'residual', lambda r: r['criterion'])
     operands = neutral_comparison_operands(a_rows, b_rows)
     if repair:
-        # Keep the declaration comparison and original row indices for each restored state.
-        a_rows, b_rows = zip(*(
-            (dict(T=left['T'], P0=left['P0']), dict(T=right['T'], P0=right['P0']))
-            if left['success'] is False and right['success'] is True else (left, right)
-            for left, right in zip(a_rows, b_rows)))
+        # Validate every restored candidate state and keep declaration + criterion comparisons against A.
+        def restored_state_problems(i, row):
+            p, rho, x = values(row.get('P')), values(row.get('rho')), values(row.get('x'))
+            bad = []
+            if not (isinstance(row.get('P'), list) and p is not None and len(p) == 1 and 0 < p[0] < math.inf):
+                bad.append(dict(corpus='B neutral', row=i, key='P', value=row.get('P'), reason='invalid restored state'))
+            if not (isinstance(row.get('rho'), list) and rho is not None and len(rho) == 2
+                    and all(0 < v < math.inf for v in rho) and rho[0] != rho[1]):
+                bad.append(dict(corpus='B neutral', row=i, key='rho', value=row.get('rho'), reason='invalid restored state'))
+            if not (isinstance(row.get('x'), list) and x is not None and len(x) == 4
+                    and all(0 <= v <= 1 and math.isfinite(v) for v in x)):
+                bad.append(dict(corpus='B neutral', row=i, key='x', value=row.get('x'), reason='invalid restored state'))
+            return bad
+
+        kept = []
+        for i, (left, right) in enumerate(zip(a_rows, b_rows)):
+            if left['success'] is False and right['success'] is True:
+                found += restored_state_problems(i, right)
+                kept.append(({k: left.get(k) for k in ('T', 'P0', 'criterion')},
+                             {k: right.get(k) for k in ('T', 'P0', 'criterion')}))
+            else:
+                kept.append((left, right))
+        a_rows, b_rows = zip(*kept)
     return found + differences(a_rows, b_rows, operands=operands, comparisons=comparisons)
 
 
