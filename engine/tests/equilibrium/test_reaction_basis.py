@@ -44,6 +44,13 @@ def test_dependent_primary_species_are_named() -> None:
         generate_reaction_basis(formulas, charges, ["H2", "H", "O2"])
 
 
+def test_zero_element_and_charge_species_are_rejected() -> None:
+    with pytest.raises(ValueError, match=r"'argon'"):
+        generate_reaction_basis({"H2": {"H": 2}, "argon": {}}, {"H2": 0, "argon": 0}, ["H2"])
+    with pytest.raises(ValueError, match=r"'argon'"):
+        generate_reaction_basis({"H2": {"H": 2}, "argon": {"Ar": 0}}, {"H2": 0, "argon": 0}, ["H2"])
+
+
 def test_mea_basis_matches_native_rank_and_preserves_reference_moieties() -> None:
     # Atom counts from the molecular formulas in the nine-species MEA declaration.
     formulas = dict(zip(MEA, (

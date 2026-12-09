@@ -41,6 +41,8 @@ def generate_reaction_basis(
         for element, count in counts.items():
             if type(count) is not int or count < 0:
                 raise ValueError(f"count of {element!r} in {species!r} must be a nonnegative integer")
+        if charges[species] == 0 and not any(counts.values()):
+            raise ValueError(f"species {species!r} must declare at least one nonzero element count or charge")
 
     primary = tuple(primary_species)
     if len(set(primary)) != len(primary):
