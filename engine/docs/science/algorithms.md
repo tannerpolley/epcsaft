@@ -1673,8 +1673,9 @@ on the runtime linker path), and the driver uses MA57 with AMD ordering
 (`ma57_pivot_order 2`) when that library provides it, and MUMPS otherwise. MA57
 runs with its own scaling (`ma57_automatic_scaling yes`, ICNTL(15)) because,
 unscaled, a trace moiety row reads as dependent; an options file can override
-it, while explicit `ma57_*` options on a non-MA57 backend are rejected before
-initialization. Opt-in `dense` runs the native thread-safe LAPACK Bunch–Kaufman
+it, while explicit `ma57_*` options on a non-MA57 backend are checked after
+Ipopt's `Initialize` reads the options file and rejected before optimization
+starts. Opt-in `dense` runs the native thread-safe LAPACK Bunch–Kaufman
 (`dsytrf`/`dsytrs`) symmetric dense solver (`DenseKktSolver`) with symmetric
 diagonal equilibration, exact-zero/non-finite 1×1 and 2×2 pivot-block
 singularity detection (plus a finite-solution guard returning
