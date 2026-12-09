@@ -305,6 +305,20 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "nasa-cea-condensed-thermochemistry",
+      "packet_version": "1",
+      "packet_path": "data/packets/nasa-cea-condensed-thermochemistry/1",
+      "packet_fingerprint": "e5035fc5890663e9c91ada6c078bb0522a19ce8bf2e9adb90c79420e9b559c50",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "nasa-glenn-2002-ideal-gas",
+      "packet_version": "2",
+      "packet_path": "data/packets/nasa-glenn-2002-ideal-gas/2",
+      "packet_fingerprint": "d3a0087133008570dfc670c9d079bb701b92b75c1826e28ebe70f3966b285919",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "sodium-acetate-butanol-reacting-lle",
       "packet_version": "1",
       "packet_path": "data/packets/sodium-acetate-butanol-reacting-lle/1",
