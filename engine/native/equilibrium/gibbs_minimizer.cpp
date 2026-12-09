@@ -8,6 +8,7 @@
 #include "core/physical_constants.hpp"
 #include "core/x87_precision.hpp"
 
+#include <IpIpoptData.hpp>
 #include <IpLibraryLoader.hpp>
 #include <IpLinearSolvers.h>
 
@@ -670,7 +671,15 @@ bool GibbsMinimizer::intermediate_callback(
     Ipopt::Number alpha_du, Ipopt::Number alpha_pr, Ipopt::Index ls_trials,
     const Ipopt::IpoptData* ip_data, Ipopt::IpoptCalculatedQuantities* ip_cq
 ) {
-    if (scope_) scope_->probe("ipopt_iteration", obj_value, iter);
+    if (scope_) {
+        scope_->probe("ipopt_iteration", obj_value, iter);
+        const auto& diagnostics = observations_.ipopt_diagnostics;
+        if (scope_->diagnostics_on() && (!diagnostics || !diagnostics->last || diagnostics->last->mode != int(mode))) {
+            const auto current = ip_data->curr();
+            const double dimension = current->x()->Dim() + current->s()->Dim() + current->y_c()->Dim() + current->y_d()->Dim();
+            scope_->probe("ipopt_augmented_dimension", dimension, iter);
+        }
+    }
     if (observations_.ipopt_diagnostics)
         observe_ipopt(*observations_.ipopt_diagnostics, nullptr, {int(mode), iter, ls_trials, obj_value, inf_pr, inf_du,
             mu, d_norm, regularization_size, alpha_du, alpha_pr});
@@ -845,27 +854,44 @@ std::vector<IpoptIterationRecord>*& ipopt_iteration_log() noexcept {
     return log;
 }
 
+bool linked_ma57() {
+    static const bool linked = IpoptGetAvailableLinearSolvers(1) & IPOPTLINEARSOLVER_MA57;
+    return linked;
+}
+
 const std::string& linear_solver() {
-    static const std::string chosen = [] {
-        const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
-        const std::string name = forced ? forced : "";
-        if (!name.empty() && name != "mumps" && name != "ma57")
-            throw std::invalid_argument("EPCSAFT_IPOPT_LINEAR_SOLVER must be mumps or ma57, not " + name);
-        if (name == "mumps") return name;
-        if (IpoptGetAvailableLinearSolvers(1) & IPOPTLINEARSOLVER_MA57) return std::string("ma57");
-        const char* path = std::getenv("EPCSAFT_HSL_LIBRARY");
+    static const std::string mumps = "mumps", ma57 = "ma57", dense = "dense";
+    const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
+    const std::string_view name = forced ? forced : "";
+    if (name == dense) return dense;
+    if (name == mumps) return mumps;
+    if (!name.empty() && name != ma57)
+        throw std::invalid_argument("EPCSAFT_IPOPT_LINEAR_SOLVER must be dense, mumps or ma57, not " + std::string(name));
+    if (linked_ma57()) return ma57;
+    const char* configured = std::getenv("EPCSAFT_HSL_LIBRARY");
+    const std::string_view path = configured && *configured ? configured : "libhsl.so";
+    // Cache only the HSL availability probe, keyed by the library used for this attempt.
+    const auto probe = [](std::string_view library) -> std::string {
         try {
             if (!(IpoptGetAvailableLinearSolvers(0) & IPOPTLINEARSOLVER_MA57))
                 throw Ipopt::DYNAMIC_LIBRARY_FAILURE("this Ipopt build has no HSL loader", __FILE__, __LINE__);
-            Ipopt::LibraryLoader loader(path && *path ? path : "libhsl.so");
+            Ipopt::LibraryLoader loader(library.data());
             loader.loadSymbol("ma57ad");
-            return std::string("ma57");
         } catch (const Ipopt::DYNAMIC_LIBRARY_FAILURE& error) {
-            if (name == "ma57") throw std::invalid_argument(error.Message());
-            return std::string("mumps");
+            return error.Message();
         }
-    }();
-    return chosen;
+        return {};
+    };
+    static const std::string initial_path(path), initial_error = probe(initial_path);
+    if (path != initial_path) {
+        const auto error = probe(path);
+        if (error.empty()) return ma57;
+        if (name == ma57) throw std::invalid_argument(error);
+    } else {
+        if (initial_error.empty()) return ma57;
+        if (name == ma57) throw std::invalid_argument(initial_error);
+    }
+    return mumps;
 }
 
 // ALG-TERMINATION: the leading sentence of a topology rejection states what check_topology observed, at the
