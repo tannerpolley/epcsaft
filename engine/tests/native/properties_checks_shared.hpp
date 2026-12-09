@@ -28,6 +28,9 @@
 
 namespace properties_checks {
 
+void check_low_pressure_branch(const char* name, const epcsaft::HelmholtzModel&, double t,
+    const std::vector<double>& x, double center, double pressure, bool association);
+
 using properties_support::p3_forms;
 using properties_support::p3_record;
 using properties_support::p3_binary_record;

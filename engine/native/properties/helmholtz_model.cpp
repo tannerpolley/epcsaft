@@ -1980,8 +1980,19 @@ PropertyActionBatch HelmholtzModel::pressure_action(
     } catch (const std::runtime_error& error) {
         return unavailable(error);
     }
-    return directional_actions(temperature, root.molar_density, mole_fractions,
+    if (root.convergence.stop != core::Stop::converged) {
+        auto batch = unavailable(core::ConvergenceFailure(root.convergence, root.first_numerical_failure));
+        batch.molar_density = root.molar_density;
+        batch.density_convergence = root.convergence;
+        batch.density_pressure_closure = root.pressure_closure;
+        batch.diagnostics.pressure_residual = root.pressure_residual;
+        batch.diagnostics.pressure_density_derivative = root.pressure_density_derivative;
+        return batch;
+    }
+    auto batch = directional_actions(temperature, root.molar_density, mole_fractions,
         observables, validation, &root, pressure_directions, pressure, center);
+    batch.density_pressure_closure = root.pressure_closure;
+    return batch;
 }
 
 NeutralPropertyDerivatives HelmholtzModel::neutral_property(
@@ -2072,6 +2083,15 @@ StateBatch HelmholtzModel::states(const std::vector<double>& temperature, const 
             result.rows[k] = at_pressure ? state_at_pressure_cached(temperature[k], value, x, branch, {}, derived,
                 false, scan_cache)
                 : state(temperature[k], value, x, derived, true);
+            const auto& row = *result.rows[k];
+            if (row.density_convergence && row.density_convergence->stop != core::Stop::converged) {
+                const auto& record = *row.density_convergence;
+                result.status[k] = record.stop == core::Stop::converged_to_floor
+                    ? StateStatus::PressurePrecisionLimited : StateStatus::ConvergenceError;
+                result.cause[k] = record.cause;
+                result.failure_record[k] = record;
+                result.failure_first[k] = row.first_numerical_failure;
+            }
         } catch (const core::DeclarationError& e) { fail(StateStatus::DeclarationError, e, e.record);
         } catch (const core::ConvergenceFailure& e) { fail(StateStatus::ConvergenceError, e, e.record, e.first_numerical_failure);
         } catch (const DensityStructureError& e) { fail(StateStatus::DensityStructureError, e, e.first_numerical_failure, e.first_numerical_failure);
@@ -2149,11 +2169,18 @@ HelmholtzDerivatives HelmholtzModel::state_derivatives(double t, double v, const
 }
 
 std::optional<double> HelmholtzModel::state_pressure(double t, double rho, const std::vector<double>& x) const try {
-    return pressure_value(t, rho, evaluate(t, 1.0 / rho, x, DerivativeOrder::FixedParameterGradient).gradient[1]);
+    const auto d = evaluate(t, 1.0 / rho, x, DerivativeOrder::FixedParameterGradient);
+    const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    const double p = pressure_value(t, rho, d.gradient[1]);
+    if (!parameters_.ideal_gas && properties::pressure_cancellation(p,
+            properties::pressure_roundoff(rt, rho, d.gradient[1]) + rt * d.gradient_floor))
+        return properties::wider_pressure(*this, t, rho, x, &d.site_fractions).pressure;
+    return p;
 } catch (const std::runtime_error&) { return std::nullopt; }
 catch (const std::invalid_argument&) { return std::nullopt; }
 
-State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, bool derived, bool admitted, bool fixed) const try {
+State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, bool derived, bool admitted,
+    bool fixed, const DensityRoot* root, properties::PressurePoint* pressure_sample) const try {
     using Status = PropertyActionStatus;
     core::Scope scope("state");
     core::AssociationObservations observations(true);
@@ -2164,9 +2191,27 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     auto d = state_derivatives(t, v, x, fixed, &terms);
     const auto width = d.gradient.size(), nc = x.size(), columns = fixed ? 0 : active_.size();
     const auto h = [&](std::size_t a, std::size_t b) { return d.hessian[a * width + b]; };
-    const double fv = d.gradient[1], fvv = h(1, 1), z = 1.0 - v * fv;
-    const double pt = pressure_temperature(t, 1.0 / v, fv, h(0, 1)), pv = pressure_volume(t, rho, fvv);
-    const double slope = pressure_density_slope(t, rho, fvv);
+    const double fv = d.gradient[1], fvv = h(1, 1), rt = r * t;
+    double p = pressure_value(t, rho, fv);
+    double slope = pressure_density_slope(t, rho, fvv);
+    const double site_error = rt * d.gradient_floor;
+    const double uncertainty = properties::pressure_roundoff(rt, rho, fv) + site_error;
+    if (pressure_sample) *pressure_sample = {rho, p, slope, 0, uncertainty, site_error, {}, {}};
+    if (root && root->pressure_replayed) {
+        p = root->pressure_closure.achieved_pressure_pa;
+        slope = root->pressure_density_derivative;
+    } else if (!root && !parameters_.ideal_gas && properties::pressure_cancellation(p, uncertainty)) {
+        try {
+            const auto endpoint = properties::wider_pressure(*this, t, rho, x, &d.site_fractions);
+            p = endpoint.pressure;
+            slope = endpoint.slope;
+            core::retain_first(d.first_numerical_failure, endpoint.first_numerical_failure);
+        } catch (const std::runtime_error& error) {
+            core::retain_failure(d.first_numerical_failure, error, "wider direct-density pressure");
+        }
+    }
+    const double z = p / (rho * rt);
+    const double pt = pressure_temperature(t, rho, fv, h(0, 1)), pv = pressure_volume(t, rho, fvv);
     const bool stable = std::isfinite(slope) && slope > 0.0;
     const auto thermal = residual_calorics(t, v, [&](std::size_t nt, std::size_t nv) {
         if (nt + nv == 2) return h(nv == 2, nv != 0);
@@ -2182,7 +2227,7 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         out.cation_mixing, out.bulk_relative_permittivity) = std::apply([](auto... x) { return std::make_tuple(x...); }, terms.values);
     out.residual_helmholtz = d.value;
     out.compressibility_factor = z;
-    out.pressure = pressure_value(t, 1.0 / v, fv);
+    out.pressure = p;
     out.pressure_density_derivative = slope;
     out.molar_density = rho;
     out.site_fractions = std::move(d.site_fractions);
@@ -2388,10 +2433,31 @@ State HelmholtzModel::state_at_pressure_cached(
     bool derived_properties, bool fixed_parameters, DensityScanCache* scan
 ) const {
     core::Scope scope("state_at_pressure");
-    const auto root = solve_density(
-        *this, temperature, pressure, mole_fractions, branch, anchor_density, nullptr, scan
-    );
-    State result = state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters);
+    auto root = solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density, nullptr, scan);
+    properties::PressurePoint sample;
+    auto result = state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters, &root, &sample);
+    if (!root.pressure_replayed) {
+        const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature;
+        auto closure = properties::pressure_closure(sample, rt, pressure, solver_options_.value(policy::density));
+        if (!parameters_.ideal_gas && (!closure.requested_tolerance_met ||
+            properties::pressure_cancellation(sample.pressure, sample.uncertainty))) {
+            core::Scope publication("density_publication_replay");
+            const auto evaluations = root.convergence.evaluations;
+            root = solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density, nullptr, scan, true);
+            root.convergence.evaluations += evaluations;
+            result = state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters, &root);
+        } else {
+            root.pressure_closure = closure;
+            root.convergence.residual = std::abs(closure.signed_residual_pa) / (root.molar_density * rt);
+            root.convergence.floor = sample.site_uncertainty / (root.molar_density * rt);
+            root.convergence.amplification = root.molar_density * rt / sample.slope;
+            root.convergence.stop = properties::classify_pressure(sample, closure, *root.convergence.criterion, rt);
+            if (!closure.requested_tolerance_met) {
+                root.convergence.cause = "published pressure does not meet the requested criteria";
+                core::retain_first(root.first_numerical_failure, std::optional{root.convergence});
+            }
+        }
+    }
     if (result.log_fugacity_coefficient) {
         // Fixed-pressure fugacity uses the prescribed P; EOS pressure retains the root residual.
         const double log_z = log_pressure_compressibility(pressure, temperature, root.molar_density);
@@ -2400,6 +2466,7 @@ State HelmholtzModel::state_at_pressure_cached(
     }
     result.requested_pressure = pressure;
     result.density_convergence = root.convergence;
+    result.density_pressure_closure = root.pressure_closure;
     for (const auto& rank : root.rank_records) core::retain_rank(result.rank_records, rank);
     core::retain_first(result.first_numerical_failure, root.first_numerical_failure, true);
     result.density_branch = root.branch;

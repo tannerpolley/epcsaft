@@ -440,3 +440,117 @@ def test_declared_liquid_less_densely_packed_than_the_vapor_is_refused() -> None
                                               phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))]))
     assert not result.success
     assert result.message.startswith("declared liquid L (packing fraction 0.152977") and "declared vapor V (0.160234" in result.message
+
+
+# Gross cold liquid rows and explicit packing starts retained in the #471 defect evidence.
+_GROSS_PRESSURE_ROWS = [
+    pytest.param((42.081, 1.9597, 3.5356, 207.19), 87.48019017432647, 0.0007837213701088095,
+                 0.4989937427312438, 2.941832550675558e-11, id="propylene"),
+    pytest.param((92.141, 2.8149, 3.7169, 285.69), 200.6339144215531, 1.1644664297394498,
+                 0.46589679048775573, 3.1656329657607076e-08, id="toluene"),
+    pytest.param((74.123, 2.9686, 3.5147, 220.09), 155.94294770206022, 0.4981536008213194,
+                 0.46694442113347223, 1.553323096371583e-08, id="diethyl-ether"),
+]
+
+
+def _check_pressure_replay(
+    model: Pure, T: float, density: float, closure: _core.DensityPressureClosure,
+) -> None:
+    replay = model.state(T, rho=density)
+    assert replay.requested_pressure is None
+    assert replay.density_convergence is None
+    assert replay.density_pressure_closure is None
+    assert replay.pressure == pytest.approx(closure.achieved_pressure_pa, rel=0, abs=4 * math.ulp(replay.pressure))
+    assert replay.compressibility_factor == pytest.approx(replay.pressure / (density * R * T), rel=1e-15)
+
+
+@pytest.mark.parametrize("species,T,P,eta_liquid,eta_vapor", _GROSS_PRESSURE_ROWS)
+def test_gross_pressure_closure_and_replay(
+    species: tuple[float, float, float, float], T: float, P: float, eta_liquid: float, eta_vapor: float,
+) -> None:
+    for reduced in (1e-8, 1e-14):
+        model = Pure(parameters((species,)), solver_options={"DENSITY_ROOT_RESIDUAL": reduced})
+        batch = model.states([T], P=P, phase="liquid")
+        state = batch.rows[0]
+        assert state is not None and state.pressure_density_derivative > 0
+        assert state.density_pressure_closure is not None
+        for endpoint in (state, model.state(T, P=P, phase="liquid", anchor=state)):
+            closure = endpoint.density_pressure_closure
+            convergence = endpoint.density_convergence
+            assert closure is not None and convergence is not None
+            assert endpoint.pressure == closure.achieved_pressure_pa
+            assert endpoint.compressibility_factor == pytest.approx(endpoint.pressure / (endpoint.molar_density * R * T), rel=1e-15)
+            assert closure.signed_residual_pa == endpoint.pressure - P
+            _check_pressure_replay(model, T, endpoint.molar_density, closure)
+            if closure.requested_tolerance_met:
+                assert convergence.stop == _core.Stop.converged
+                assert abs(closure.signed_residual_pa) <= min(reduced * endpoint.molar_density * R * T, 1e-7 * P)
+            else:
+                assert convergence.stop == _core.Stop.converged_to_floor
+                witness = closure.witness
+                assert witness is not None
+                assert math.nextafter(witness.lower_density, math.inf) == witness.upper_density
+                for density, gap in ((witness.lower_density, -witness.lower_residual_pa),
+                                     (witness.upper_density, witness.upper_residual_pa)):
+                    assert gap - witness.pressure_uncertainty_pa > min(reduced * density * R * T, 1e-7 * P)
+        expected = _core.StateStatus.Available if state.density_pressure_closure.requested_tolerance_met else (
+            _core.StateStatus.PressurePrecisionLimited)
+        assert batch.status == [expected]
+        action = model.pressure_actions(T, P, phase="liquid", observables=[],
+                                        directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])])
+        assert action.density_pressure_closure is not None
+        assert action.density_pressure_closure.achieved_pressure_pa == state.pressure
+        assert (action.density_status == _core.PropertyActionStatus.Available) == (expected == _core.StateStatus.Available)
+
+    model = Pure(parameters((species,)))
+    problem = model.saturation(T)
+    problem.row_tolerance = 1e-8
+    sat: _core.EquilibriumResult | None
+    for factor in (None, 1.0, 0.8):
+        if factor is None:
+            sat = equilibrium.solve_equilibrium(model, problem)
+        else:
+            start = _core.EquilibriumStart(pressure=factor * P, packing_fractions=[eta_liquid, factor * eta_vapor])
+            sat = equilibrium.solve_equilibrium_starts(
+                model, problem, [start], _core.EquilibriumWorkLimits(attempts=1),
+            ).results[0]
+        assert sat is not None and sat.success and sat.requested_tolerance_met
+        assert len(sat.phase_pressures) == len(sat.phase_pressure_closures) == 2
+        for density, pressure, closure in zip(sat.molar_densities, sat.phase_pressures, sat.phase_pressure_closures):
+            assert closure.target_pressure_pa == sat.pressure
+            assert pressure == closure.achieved_pressure_pa
+            _check_pressure_replay(model, T, density, closure)
+            if not closure.requested_tolerance_met:
+                assert "pressure closure" in sat.message
+                assert closure.witness is not None
+                witness = closure.witness
+                assert witness.lower_log_packing is not None and witness.upper_log_packing is not None
+                assert math.nextafter(witness.lower_log_packing, math.inf) == witness.upper_log_packing
+
+
+def test_low_pressure_closure_respects_tighter_caller_tolerance() -> None:
+    T, density = 200.6339144215531, 10273.500914941198
+    species = parameters(((92.141, 2.8149, 3.7169, 285.69),))
+    reference = Pure(species)
+    lo = reference.state(T, rho=density).pressure
+    hi = reference.state(T, rho=math.nextafter(density, math.inf)).pressure
+    target = lo + (hi - lo) / 4
+    for tolerance in (1e-15, 1e-14):
+        model = Pure(species, solver_options={"DENSITY_ROOT_RESIDUAL": tolerance})
+        batch = model.states([T], P=target, phase="liquid")
+        state = batch.rows[0]
+        assert state is not None and state.molar_density == density
+        closure = state.density_pressure_closure
+        convergence = state.density_convergence
+        assert closure is not None and convergence is not None
+        assert closure.relative_residual <= 1e-7
+        assert abs(closure.signed_residual_pa) > 1e-15 * density * R * T
+        if tolerance == 1e-15:
+            assert not closure.requested_tolerance_met
+            assert convergence.stop == _core.Stop.converged_to_floor
+            assert closure.witness is not None
+            assert batch.status == [_core.StateStatus.PressurePrecisionLimited]
+        else:
+            assert closure.requested_tolerance_met
+            assert convergence.stop == _core.Stop.converged
+            assert batch.status == [_core.StateStatus.Available]

@@ -199,6 +199,23 @@ inline void retain_density_failure(std::optional<core::Convergence>& first, cons
         core::retain_first(first, structure->first_numerical_failure);
     core::retain_failure(first, error, operation);
 }
+struct DensityPressureWitness final {
+    int precision_bits = std::numeric_limits<WiderScalar>::digits;
+    double lower_density = 0, upper_density = 0;
+    double lower_residual_pa = 0, upper_residual_pa = 0;
+    double pressure_uncertainty_pa = 0;
+    // Present for a bracket on the equilibrium packing chart.
+    std::optional<double> lower_log_packing, upper_log_packing;
+};
+
+struct DensityPressureClosure final {
+    double target_pressure_pa = 0, achieved_pressure_pa = 0, signed_residual_pa = 0;
+    double relative_residual = 0;
+    double relative_tolerance = policy::DENSITY_PRESSURE_RELATIVE_RESIDUAL.value;
+    bool requested_tolerance_met = false;
+    std::optional<DensityPressureWitness> witness;
+};
+
 struct PropertyActionDiagnostics final {
     std::size_t site_rank = 0, site_factorizations = 0, site_solves = 0;
     double site_pivot_ratio = 0.0, association_residual = 0.0;
@@ -225,6 +242,7 @@ struct PropertyActionBatch final {
     std::string density_message;
     bool density_structure_refused = false;
     std::optional<core::Convergence> density_convergence;
+    std::optional<DensityPressureClosure> density_pressure_closure;
 };
 struct ResidualEnergyAction final {
     std::optional<double> action; PropertyActionStatus status = PropertyActionStatus::Nonfinite; PropertyActionDiagnostics diagnostics;
@@ -313,6 +331,7 @@ struct State final {
     std::vector<double> site_fractions;
     std::optional<double> pathway_weight;  // w of a declared pathway weight at this phase's T and x
     std::optional<core::Convergence> density_convergence;
+    std::optional<DensityPressureClosure> density_pressure_closure;
     DensityBranch density_branch = DensityBranch::Unspecified;
     DensityBranch requested_density_branch = DensityBranch::Unspecified;
     EPC_API DensityBranch returned_density_branch() const;
@@ -335,7 +354,7 @@ struct LogFugacityTerms final {
     double log_compressibility_factor = 0.0;
 };
 
-enum class StateStatus { Available, ParameterError, DeclarationError, ConvergenceError, DensityStructureError, EosError, DomainError };
+enum class StateStatus { Available, ParameterError, DeclarationError, ConvergenceError, DensityStructureError, EosError, DomainError, PressurePrecisionLimited };
 struct StateBatch final {
     std::vector<std::optional<State>> rows;
     std::vector<StateStatus> status;
@@ -356,7 +375,29 @@ struct DensityRoot final {
     properties::DensitySide density_side() const { return density_loop.density_side(branch, molar_density); }
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
+    DensityPressureClosure pressure_closure;
+    bool pressure_replayed = false;
 };
+
+namespace properties {
+struct PressurePoint final {
+    double density = 0, pressure = 0, slope = 0, curvature = 0;
+    double uncertainty = 0, site_uncertainty = 0;
+    std::optional<core::Convergence> association_refinement, first_numerical_failure;
+};
+
+double pressure_limit(double density, double rt, double target, double reduced_tolerance);
+double pressure_roundoff(double rt, double density, double phi_v);
+bool pressure_cancellation(double pressure, double uncertainty);
+EPC_API PressurePoint wider_pressure(const HelmholtzModel&, double t, double rho, const std::vector<double>& x,
+                                     const std::vector<double>* sites = nullptr);
+DensityPressureClosure pressure_closure(const PressurePoint&, double rt, double target, double reduced_tolerance);
+core::Stop classify_pressure(const PressurePoint&, const DensityPressureClosure&, const policy::Tolerance&,
+    double rt, bool budget_hit = false);
+std::optional<DensityPressureWitness> pressure_witness(const PressurePoint& lower, const PressurePoint& upper,
+    double rt, double target, double reduced_tolerance,
+    std::optional<std::pair<double, double>> log_packing = {});
+}
 
 // Optional root retained across pressure-action requests. Only the model can populate its key and value.
 class PressureRootSlot final {
@@ -638,7 +679,8 @@ private:
     ) const;
     // `composition_admitted`: the caller has already validated this composition.
     State state(double temperature, double molar_density, const std::vector<double>& mole_fractions,
-        bool derived_properties, bool composition_admitted, bool fixed_parameters = false) const;
+        bool derived_properties, bool composition_admitted, bool fixed_parameters = false,
+        const DensityRoot* root = nullptr, properties::PressurePoint* pressure_sample = nullptr) const;
     // Packing coefficient for an already validated temperature and composition.
     double admitted_packing_coefficient(double temperature, const std::vector<double>& mole_fractions) const;
     void validate_point(
@@ -699,7 +741,8 @@ DensityRoot solve_density(
     DensityBranch branch,
     std::optional<double> start,
     DensityRoot* sibling_root = nullptr,  // unanchored only: the opposite extreme stable root
-    DensityScanCache* scan = nullptr
+    DensityScanCache* scan = nullptr,
+    bool replay_pressure = false
 );
 
 double reaction_reference_log_scale(

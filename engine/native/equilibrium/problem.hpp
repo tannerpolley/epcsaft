@@ -885,6 +885,7 @@ struct EquilibriumResult final {
     std::shared_ptr<const EquilibriumResult> rejected_reduction;
     std::optional<core::Convergence> terminal_numerical_failure, last_full_evaluation, limit_record;
     std::vector<double> phase_pressures;
+    std::vector<DensityPressureClosure> phase_pressure_closures;
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
     std::optional<IpoptDiagnostics> ipopt_diagnostics, recovered_ipopt_diagnostics;
