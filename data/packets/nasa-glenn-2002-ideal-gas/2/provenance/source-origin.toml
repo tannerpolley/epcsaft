@@ -1,0 +1,40 @@
+provenance_kind = "source-record-provenance-v1"
+schema_version = 1
+transformations = ["Verify the pinned input SHA-256 hashes and walk both CEA sections using Appendix C fixed-width fields.", "Use all source interval bounds and raw NASA9 coefficients. The Appendix D lower-bound substitutions are specific to gas version 1.", "Use the CEA phase index, not the display name, to classify records. Keep reactant-only gas rows in the ledger only.", "Keep all condensed rows, including repeated names, assigned-enthalpy rows, and rows with unusable source bounds.", "The two ledgers cover 2030 product records and 81 reactant-only records. The 80 reactant-only names include gas and condensed n-Butanol."]
+recipe = "python3 data/tools/import_nasa9.py --catalog <pinned input directory>/thermo.inp <packet root>"
+
+[[records]]
+retained_path = "parameters/nasa9-records.json"
+sha256 = "21a82b20140c81a10a3603f35d7a1490ccdfdf87d5fe89ca980ab9fa1982eaec"
+origin_repository = "nasa/cea"
+origin_commit = "985fd33368b2334c4162a586c499e0ab41d12bd3"
+origin_tree = "774f713b8b3289abab18e4e46b3e9c2464d5f5cd"
+origin_path = "data/thermo.inp"
+origin_sha256 = "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"
+
+[[records]]
+retained_path = "sources/row-disposition.csv"
+sha256 = "052ce6a42816276214dee6f1d3a3e074dd1fa59ae187917994e5a2d151cdb505"
+origin_repository = "nasa/cea"
+origin_commit = "985fd33368b2334c4162a586c499e0ab41d12bd3"
+origin_tree = "774f713b8b3289abab18e4e46b3e9c2464d5f5cd"
+origin_path = "data/thermo.inp"
+origin_sha256 = "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"
+
+[[records]]
+retained_path = "sources/LICENSE.txt"
+sha256 = "a60026be9384468d074c19425e552f1bb4a6f507f805e55a96fad586716168ed"
+origin_repository = "nasa/cea"
+origin_commit = "985fd33368b2334c4162a586c499e0ab41d12bd3"
+origin_tree = "774f713b8b3289abab18e4e46b3e9c2464d5f5cd"
+origin_path = "LICENSE.txt"
+origin_sha256 = "a60026be9384468d074c19425e552f1bb4a6f507f805e55a96fad586716168ed"
+
+[[records]]
+retained_path = "sources/NOTICE.txt"
+sha256 = "03b64364559d540d97615c31675a69e8eb1965e30de8859a2f8c5c9a38ecb55e"
+origin_repository = "nasa/cea"
+origin_commit = "985fd33368b2334c4162a586c499e0ab41d12bd3"
+origin_tree = "774f713b8b3289abab18e4e46b3e9c2464d5f5cd"
+origin_path = "NOTICE.txt"
+origin_sha256 = "03b64364559d540d97615c31675a69e8eb1965e30de8859a2f8c5c9a38ecb55e"

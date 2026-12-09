@@ -19,6 +19,7 @@ if build_mode == 'native'
   py = import('python').find_installation(pure: false)
 else
   py = import('python').find_installation('python3', pure: false)
+  meson.add_dist_script(py, '-B', files('tools/stage_bundled_packets.py'), 'dist')
 endif
 cpp = meson.get_compiler('cpp')
 windows = host_machine.system() == 'windows'

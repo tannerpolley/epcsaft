@@ -1,0 +1,49 @@
+{
+  "phreeqc-pitzer": {
+    "url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat",
+    "revision": "5c2475cadd37ec1e1b7124a86bc33366597b9b6e",
+    "sha256": "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba",
+    "retrieved_on": "2026-12-09",
+    "section": "PHASES",
+    "phase_reference": "pitzer.dat reference 3, Appelo (2015). The Calcite row also credits Ellis (1959) and Plummer and Busenberg (1982). Plummer and Busenberg: https://doi.org/10.1016/0016-7037(82)90056-4.",
+    "activity_basis": "Unit activity for the pure solid, ions on the infinite-dilution molality scale (standard molality 1 mol/kg water), and solvent water relative to pure liquid water at the same temperature and pressure.",
+    "reference_pressure_Pa": 101325.0,
+    "source_expression": "log10(K) = A1 + A2*T + A3/T + A4*log10(T) + A5/T^2 + A6*T^2 with numerical T in kelvin. Omitted trailing coefficients are zero. The analytical expression takes precedence over log_k and delta_h.",
+    "coefficient_mapping": "At T_ref = 298.15 K, (a, b, c, d, e, f) = (ln(10)*A1 + A4*ln(T_ref/1 K), ln(10)*A3, A4, ln(10)*A2, ln(10)*A5, ln(10)*A6).",
+    "volume_mapping": "Multiply PHREEQC Vm in cm³/mol by 1e-6 to obtain m³/mol of solid formula units.",
+    "phases": {
+      "calcite": {
+        "phase_name": "Calcite",
+        "phase_line": 261,
+        "reaction_line": 262,
+        "formula_unit": "CaCO3",
+        "aqueous_products": [
+          {
+            "source_species": "CO3-2",
+            "component_id": "carbonate-anion",
+            "coefficient": 1
+          },
+          {
+            "source_species": "Ca+2",
+            "component_id": "calcium-cation",
+            "coefficient": 1
+          }
+        ],
+        "analytical_expression_line": 264,
+        "log10_K_coefficients_A1_through_A6": [
+          "-67.278",
+          "-5.0767e-2",
+          "0",
+          "29.8956"
+        ],
+        "molar_volume_line": 265,
+        "molar_volume_cm3_per_mol": "36.9"
+      }
+    },
+    "pressure_convention": "The analytical temperature law is referenced to 1 atm (101325 Pa). Pure-solid volume is retained separately for the Engine pressure term.",
+    "notice_file": "sources/NOTICE.txt",
+    "notice_url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT",
+    "notice_sha256": "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34",
+    "modification_notice": "Modified extract of USGS PHREEQC Version 3 database/pitzer.dat (recipients do not have the original distribution). Modified by epcsaft maintainers on 2026-12-09: selected PHASES rows extracted, base-10 log10(K) analytical coefficients converted to natural-log ln K at T_ref = 298.15 K, and molar volumes Vm converted from cm^3/mol to m^3/mol."
+  }
+}

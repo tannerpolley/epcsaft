@@ -1,0 +1,32 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "sylvite",
+      "formula": {
+        "potassium-cation": 1,
+        "chloride-anion": 1
+      },
+      "molar_volume_m3_per_mol": 3.75e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          273.15,
+          373.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": -116.4440307378019,
+          "b": 30244.455196476792,
+          "c": 0.0,
+          "d": 0.22752994596420664,
+          "e": -3166975.536904011,
+          "f": -0.00017023011592504983
+        }
+      }
+    }
+  ]
+}

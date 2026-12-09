@@ -21,16 +21,24 @@ nanobind_dep = declare_dependency(
   include_directories: include_directories(nanobind_paths[0], is_system: true),
 )
 
-# Python ships alone: the native tree lives outside src/, so there is nothing
-# to exclude but caches.
+# Bundled data is installed exclusively from the validated build staging tree.
 install_subdir(
   meson.project_source_root() / 'src/epcsaft',
   exclude_directories: [
     '__pycache__',
     'equilibrium/__pycache__',
+    'data',
   ],
   install_dir: py.get_install_dir(),
 )
+packet_data = meson.current_build_dir() / 'data'
+configure_file(
+  input: '../tools/stage_bundled_packets.py',
+  output: 'bundled-packets.stamp',
+  depfile: 'bundled-packets.d',
+  command: [py, '-B', '@INPUT@', 'stage', packet_data, '--depfile', '@DEPFILE@', '--stamp', '@OUTPUT@'],
+)
+install_subdir(packet_data, install_dir: py.get_install_dir() / 'epcsaft')
 
 # Inputs for the experimental lithium bicarbonate flash in this development wheel.
 install_data(

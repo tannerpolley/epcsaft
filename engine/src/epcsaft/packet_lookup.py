@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 import tomllib as tomllib  # compatibility import
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from difflib import get_close_matches
+from importlib import import_module, resources
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -84,7 +85,15 @@ class PacketMatches(tuple[PacketMatch, ...]):
 
 
 def installed_packet_root() -> Path:
-    """Return the package's packet directory, which may be absent on source installs."""
+    """Return the filesystem path to the bundled packet directory."""
+    data = resources.files("epcsaft").joinpath("data")
+    packets = data.joinpath("packets")
+    if isinstance(packets, Path):
+        return packets
+    # Meson editable installs expose virtual directories but real file paths.
+    index = data.joinpath("packet-index.json")
+    if isinstance(index, Path):
+        return index.parent / "packets"
     return Path(__file__).resolve().parent / "data" / "packets"
 
 
@@ -106,17 +115,48 @@ def _source_ids(value: Any) -> Iterator[str]:
     return (record["source_id"] for record in _walk_mappings(value) if isinstance(record.get("source_id"), str))
 
 
-def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
+def _structure_parser() -> Callable[[str], str | None]:
+    try:
+        chem = import_module("rdkit.Chem")
+        logger = import_module("rdkit.rdBase")
+    except ImportError as error:
+        raise ImportError("Structure lookup requires RDKit. Install epcsaft[structure].") from error
+    options = chem.SmilesParserParams()
+    options.parseName = False
+    options.allowCXSMILES = False
+
+    def canonical(smiles: str) -> str | None:
+        # RDKit accepts names, line terminators and empty molecules in some modes.
+        smiles = smiles.strip()
+        if not smiles or any(char.isspace() or not char.isprintable() for char in smiles):
+            return None
+        try:
+            with logger.BlockLogs():
+                mol = chem.MolFromSmiles(smiles, options)
+                if mol is not None:
+                    return str(chem.MolToSmiles(mol, canonical=True, isomericSmiles=True))
+        except (OverflowError, RuntimeError, ValueError):
+            return None
+        return None
+
+    return canonical
+
+
+def find_packets(query: str, root: str | Path | None = None, *, structure: bool | None = None) -> PacketMatches:
     """Find matching parameter documents and trial their single-component selections.
 
     Parameters
     ----------
     query : str
         Exact name, synonym, formula, CAS number, InChIKey, InChI string or
-        component identifier. Whitespace is ignored. Formula keys retain case
-        and charge. Names and whole InChIKeys are case-insensitive.
+        component identifier, or case-sensitive SMILES. Whitespace is ignored
+        in other identifiers and trimmed at the ends of SMILES. Formula keys
+        retain case and charge. Names and whole InChIKeys are case-insensitive.
     root : str or pathlib.Path, optional
         Packet root. Defaults to the directory returned by installed_packet_root.
+    structure : bool, optional
+        Interpret the query as SMILES and match canonical isomeric structures.
+        Requires the optional RDKit dependency.
 
     Returns
     -------
@@ -129,10 +169,21 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
     ------
     FileNotFoundError
         The packet root does not exist or is not a directory.
+    ImportError
+        Structure lookup was requested without RDKit.
+    ValueError
+        The query is invalid SMILES in structure mode.
     """
     directory = installed_packet_root() if root is None else Path(root)
     if not directory.is_dir():
         raise FileNotFoundError(f"No packet directory at {directory}. Pass root= with the path to a packet directory.")
+    canonical = _structure_parser() if structure else None
+    smiles_query = query.strip()
+    if canonical is not None:
+        parsed = canonical(smiles_query)
+        if parsed is None:
+            raise ValueError(f"Invalid SMILES: {query!r}")
+        smiles_query = parsed
     try:
         index = json.loads((directory.parent / "packet-index.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -175,7 +226,11 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
                 formula_charge = charge if row else packet_charge
                 keys = {_key(label, formula_charge) for label in labels if label}
                 known.update(keys)
-                if not query_key or query_key not in keys:
+                smiles = identifier.get("smiles")
+                smiles_key = None
+                if isinstance(smiles, str) and smiles.strip():
+                    smiles_key = canonical(smiles) if canonical is not None else smiles.strip()
+                if smiles_key != smiles_query and (structure or not query_key or query_key not in keys):
                     continue
                 description = (_packet_manifest(version) or {}).get("description")
                 records = [record, *(item for group in related for item in group if component in _named(item))]
@@ -192,7 +247,7 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
                     refusal = str(error)
                 matches.append(PacketMatch(
                     packet, path.relative_to(directory), component, name, synonyms, row.get("cas", cas),
-                    inchikey, formula, iupac_name, identifier.get("smiles"), charge, packet_charge,
+                    inchikey, formula, iupac_name, smiles, charge, packet_charge,
                     intended_uses.get(version.parent.name), description, sources, refusal is None, refusal,
                 ))
     if matches:
@@ -200,9 +255,12 @@ def find_packets(query: str, root: str | Path | None = None) -> PacketMatches:
         message = f"{len(matches)} components in {version_count} packet versions match {query!r}; none is selected."
     else:
         message = f"No packet under {directory} holds a component identified as {query!r}."
-        if close := get_close_matches(query_key, sorted(known), n=5):
+        if not structure and (close := get_close_matches(query_key, sorted(known), n=5)):
             message += f" Closest identifiers: {', '.join(close)}."
-        message += " Matching is exact on name, synonym, formula, CAS number or InChIKey; electrolytes are stored as their ions."
+        if structure:
+            message += " Matching uses canonical isomeric SMILES."
+        else:
+            message += " Matching is exact on identifiers including SMILES; electrolytes are stored as their ions."
         if has_extended_catalog:
             message += " Species found only in the Esper or Rehner packets are searchable by name, CAS number or InChI string."
     if index is None:

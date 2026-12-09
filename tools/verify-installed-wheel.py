@@ -11,6 +11,8 @@ import csv
 import hashlib
 import json
 import re
+import sys
+from email.parser import BytesParser
 from importlib import import_module, metadata
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -44,6 +46,19 @@ def verify(wheel: Path, *, public: bool = True) -> None:
         if public:
             from wheel_compliance import verify_licenses
             verify_licenses(archive)
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine" / "tools"))
+            from stage_bundled_packets import notice_paths, selection
+
+            (info,) = [name.removesuffix("/METADATA") for name in archive.namelist()
+                       if name.endswith(".dist-info/METADATA")]
+            headers = BytesParser().parsebytes(archive.read(f"{info}/METADATA")).get_all("License-File", [])
+            for notice in notice_paths(selection()):
+                relative = notice.as_posix()
+                license_file = f"third-party/bundled-packets/{relative}"
+                if license_file not in headers or (
+                    archive.read(f"{info}/licenses/{license_file}") != archive.read(f"epcsaft/data/packets/{relative}")
+                ):
+                    raise SystemExit(f"Missing or changed wheel license: {license_file}")
         members = archive.namelist()
         matches = [
             member
@@ -128,6 +143,8 @@ def verify(wheel: Path, *, public: bool = True) -> None:
 
     print(f"epcsaft {distribution.version} installed from {wheel}; {len(record)} RECORD hashes match")
     print("module origins: " + ", ".join(origins))
+    if public:
+        import_module("check-installed-packets").check_installed()
 
 
 def main() -> None:
