@@ -2694,16 +2694,16 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 StabilityReport parent;
                 const auto plane = parent_plane(current, best, parent);
                 const double uncertainty = plane.at.amount.front() * energy_estimate(parent.present_phases.front());
-                result = solve(c, std::move(coordinates), "k-seed");
-                if (result.success) record->work["k_seed_gibbs_gain_over_rt_mol"] = best.objective - result.objective;
-                if (lower_gibbs_addition(result, uncertainty)) {
-                    best = std::move(result);
+                auto candidate = solve(c, std::move(coordinates), "k-seed");
+                if (candidate.success) record->work["k_seed_gibbs_gain_over_rt_mol"] = best.objective - candidate.objective;
+                if (lower_gibbs_addition(candidate, uncertainty)) {
+                    best = std::move(candidate);
                     current = std::move(c);
                     seeded = true;
-                } else if (result.success) {
-                    result.message = "k-seed Gibbs decrease does not exceed the admission margin";
-                    refuse(result);
-                    record->declarations.back() = result;
+                } else if (candidate.success) {
+                    candidate.message = "k-seed Gibbs decrease does not exceed the admission margin";
+                    refuse(candidate);
+                    record->declarations.back() = std::move(candidate);
                 }
             }
         } catch (const std::exception& error) {
