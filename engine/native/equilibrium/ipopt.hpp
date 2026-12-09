@@ -69,7 +69,7 @@ inline std::string application_return_name(Ipopt::ApplicationReturnStatus code) 
 }
 
 // Configured backend, before any attempt-local diagnostic options.
-EPC_API const std::string& linear_solver();
+EPC_API std::string linear_solver();
 bool linked_ma57();
 inline bool uses_scaled_pivoting(std::string_view backend) {
     return backend == "ma57" || backend == "dense";

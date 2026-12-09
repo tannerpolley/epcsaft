@@ -178,32 +178,37 @@ void source_recovery() {
 #include "fixtures/mdea-411-bubble.inc"
     bubble.temperature = FreeValue::fixed(333.15);
     bubble.feed.values = {1.368, 8.615384615384617, 0, 0, 0, 0, 1, 0};
-    for (auto& reaction : bubble.reactions) reaction.correlation->temperature_min = 330.0;
+    // This cold pressure seed needs a temperature source inside the original correlation ranges.
+    bubble.pressure = FreeValue::variable(1e6);
     select(file_env, nullptr);
     select(solver_env, "mumps");
     const auto mumps = observe_bubble(model, bubble);
     CHECK(mumps.state.linear_solver == "mumps" && !mumps.recovered);
+    CHECK(!mumps.state.has_state() && mumps.state.retry == Retry::Source && mumps.state.first_numerical_failure);
 
     select(solver_env, "dense");
     const auto dense = observe_bubble(model, bubble);
     CHECK(dense.state.linear_solver == "dense" && dense.factorizations > 0);
-    CHECK((dense.options == std::vector<double>{1e-12, 0, 0}));
+    CHECK((dense.options == std::vector<double>{1e-12, 0, 0}) && dense.options == mumps.options);
+    CHECK(dense.recovered && dense.state.success && dense.state.has_state() && dense.state.first_numerical_failure);
+    CHECK(dense.state.message.find("; recovered after: ") != std::string::npos);
+    const double tolerance = bubble.solver_options.value(policy::row);
+    CHECK(dense.state.requested_tolerance_met.value_or(false) && dense.state.convergence.residual <= tolerance);
+    CHECK(dense.state.temperature == bubble.temperature.value && dense.state.pressure);
+    CHECK(std::abs(*dense.state.pressure / 76512100.412555724 - 1) <= tolerance);
+    CHECK(dense.state.amounts[0] > 0 && dense.state.amounts[1] == 0);
 
     select(solver_env, "ma57");
     try {
         (void)linear_solver();
     } catch (const std::invalid_argument& error) {
         std::printf("MA57 unavailable: %s\n", error.what());
-        CHECK(dense.state.retry == Retry::Source && dense.recovered);
-        CHECK(!dense.state.success && !dense.state.has_state() && dense.state.first_numerical_failure);
         return;
     }
     const auto ma57 = observe_bubble(model, bubble);
     CHECK(ma57.state.linear_solver == "ma57" && ma57.factorizations == 0);
     CHECK(ma57.state.retry == Retry::Source && ma57.recovered && ma57.options == dense.options);
     CHECK(!ma57.state.success && !ma57.state.has_state() && ma57.state.first_numerical_failure);
-    CHECK(dense.state.retry == Retry::Source && dense.recovered);
-    CHECK(!dense.state.success && !dense.state.has_state() && dense.state.first_numerical_failure);
 }
 }
 

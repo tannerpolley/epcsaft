@@ -859,15 +859,13 @@ bool linked_ma57() {
     return linked;
 }
 
-const std::string& linear_solver() {
-    static const std::string mumps = "mumps", ma57 = "ma57", dense = "dense";
+std::string linear_solver() {
     const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
     const std::string_view name = forced ? forced : "";
-    if (name == dense) return dense;
-    if (name == mumps) return mumps;
-    if (!name.empty() && name != ma57)
+    if (name == "dense" || name == "mumps") return std::string(name);
+    if (!name.empty() && name != "ma57")
         throw std::invalid_argument("EPCSAFT_IPOPT_LINEAR_SOLVER must be dense, mumps or ma57, not " + std::string(name));
-    if (linked_ma57()) return ma57;
+    if (linked_ma57()) return "ma57";
     const char* configured = std::getenv("EPCSAFT_HSL_LIBRARY");
     const std::string_view path = configured && *configured ? configured : "libhsl.so";
     // Cache only the HSL availability probe, keyed by the library used for this attempt.
@@ -882,16 +880,11 @@ const std::string& linear_solver() {
         }
         return {};
     };
-    static const std::string initial_path(path), initial_error = probe(initial_path);
-    if (path != initial_path) {
-        const auto error = probe(path);
-        if (error.empty()) return ma57;
-        if (name == ma57) throw std::invalid_argument(error);
-    } else {
-        if (initial_error.empty()) return ma57;
-        if (name == ma57) throw std::invalid_argument(initial_error);
-    }
-    return mumps;
+    static const std::pair<std::string, std::string> initial_probe{path, probe(path)};
+    const auto error = path == initial_probe.first ? initial_probe.second : probe(path);
+    if (error.empty()) return "ma57";
+    if (name == "ma57") throw std::invalid_argument(error);
+    return "mumps";
 }
 
 // ALG-TERMINATION: the leading sentence of a topology rejection states what check_topology observed, at the
