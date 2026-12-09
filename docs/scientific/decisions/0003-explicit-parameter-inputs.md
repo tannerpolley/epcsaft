@@ -5,9 +5,11 @@ Kind: computational-architecture
 Status: accepted; current interfaces and ownership reconciled 2026-09-06.
 
 The Engine consumes explicitly supplied physical parameters and model choices.
-Reusable packets and provenance belong to `data/`; applications explicitly
-materialize their selected inputs. The runtime does not discover sibling
-repositories or ship a paper-specific parameter catalog.
+Reusable packets and provenance belong to `data/`. An Engine distribution
+may include redistribution-cleared packet versions, selected at build time
+by exact version and fingerprint. Applications select the packet version,
+ordered species, model, reference state and any overrides explicitly.
+The runtime uses installed packet resources or a caller-supplied local root.
 
 One native admission owner resolves units, ordered components, pairs, sites,
 physical choices and applicability. Python maps those inputs. Missing required

@@ -1,0 +1,77 @@
+schema_version = 2
+packet_id = "nasa-glenn-2002-ideal-gas"
+packet_version = "2"
+title = "NASA CEA product ideal-gas thermochemistry"
+description = "NASA9 records for CEA gas products, with source boundaries and formation-reference constants at 1 bar. IDs use the CEA display names and preserve the 17 historical gas identifiers. The ledger also covers gas reactant-only rows."
+license_or_use_basis = "Apache-2.0 from the pinned NASA CEA distribution. Upstream LICENSE and NOTICE are retained."
+tolerance_rationale = "Table B.1 and PAC99 joins check the overlapping historical records within 0.001 J/(mol K) for Cp and S and 1 J/mol for H. These are numerical checks, not an uncertainty claim for the source catalog."
+
+[[sources]]
+source_id = "nasa-cea-thermo-inp"
+citation = "NASA Glenn CEA thermodynamic database data/thermo.inp (header dated 9/8/2021), github.com/nasa/cea commit 985fd33368b2334c4162a586c499e0ab41d12bd3."
+url = "https://raw.githubusercontent.com/nasa/cea/985fd33368b2334c4162a586c499e0ab41d12bd3/data/thermo.inp"
+retrieved_on = "2026-09-25"
+file_sha256 = "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"
+license_url = "https://raw.githubusercontent.com/nasa/cea/985fd33368b2334c4162a586c499e0ab41d12bd3/LICENSE.txt"
+license_sha256 = "a60026be9384468d074c19425e552f1bb4a6f507f805e55a96fad586716168ed"
+notice_url = "https://raw.githubusercontent.com/nasa/cea/985fd33368b2334c4162a586c499e0ab41d12bd3/NOTICE.txt"
+notice_sha256 = "03b64364559d540d97615c31675a69e8eb1965e30de8859a2f8c5c9a38ecb55e"
+use_basis = "The 2021 CEA data file supplies all catalog rows, original interval bounds and reference metadata."
+
+[[sources]]
+source_id = "mcbride-zehe-gordon-2002"
+citation = "McBride, B. J.; Zehe, M. J.; Gordon, S. NASA Glenn Coefficients for Calculating Thermodynamic Properties of Individual Species. NASA/TP-2002-211556, NASA Glenn Research Center, September 2002."
+url = "https://ntrs.nasa.gov/api/citations/20020085330/downloads/20020085330.pdf"
+retrieved_on = "2026-09-25"
+file_sha256 = "0ab4154b0fdeac29581f8d047a4cb6836c138c0b41da8f28990ef7d3e2756765"
+use_basis = "Appendix C defines the NASA9 field layout and equations. Table B.1 and Appendix D are historical references. The source uses R = 8.314510 J/(mol K) and defines standard pressures of 1 bar for gases and 1 atm for crystalline and liquid phases (printed p. 2)."
+
+[[domains]]
+domain_id = "cea-product-gas"
+kind = "source-interval"
+description = "Record-specific temperature bounds (K) and assigned temperatures where applicable, at the source pressure of 1 bar."
+
+[[files]]
+path = "parameters/nasa9-records.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "21a82b20140c81a10a3603f35d7a1490ccdfdf87d5fe89ca980ab9fa1982eaec"
+source_refs = ["nasa-cea-thermo-inp", "mcbride-zehe-gordon-2002"]
+domain_refs = ["cea-product-gas"]
+units_basis = "Temperatures in K, pressure in Pa, molar mass in g/mol, and enthalpies in J/mol. NASA9 coefficients are in the source Kelvin convention for Cp/R, H/(RT), and S/R. Composition uses CEA atom counts per source formula unit, including signed electron count as E. Charge is in elementary charges. A printed zero enthalpy increment denotes unavailable source metadata."
+
+[[files]]
+path = "sources/row-disposition.csv"
+role = "source"
+media_type = "text/csv"
+sha256 = "052ce6a42816276214dee6f1d3a3e074dd1fa59ae187917994e5a2d151cdb505"
+source_refs = ["nasa-cea-thermo-inp"]
+domain_refs = ["cea-product-gas"]
+units_basis = "Source line numbers are 1-based and inclusive. Interval, phase and name counts are dimensionless."
+
+[[files]]
+path = "sources/LICENSE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "a60026be9384468d074c19425e552f1bb4a6f507f805e55a96fad586716168ed"
+source_refs = ["nasa-cea-thermo-inp"]
+domain_refs = ["cea-product-gas"]
+units_basis = "Verbatim license or attribution text."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "03b64364559d540d97615c31675a69e8eb1965e30de8859a2f8c5c9a38ecb55e"
+source_refs = ["nasa-cea-thermo-inp"]
+domain_refs = ["cea-product-gas"]
+units_basis = "Verbatim license or attribution text."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "99fb980f274618d3fdefd4a507d1877ef3754308f4761699e26c54ef26bda8d0"
+source_refs = ["nasa-cea-thermo-inp"]
+domain_refs = ["cea-product-gas"]
+units_basis = "Source identity, hashes and transformation recipe."

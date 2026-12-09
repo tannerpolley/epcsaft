@@ -1,0 +1,1278 @@
+source_start_line,source_end_line,source_section,source_name,source_date_code,cea_phase_index,source_name_count,cp_interval_count,disposition,packet_record_id
+65,75,products,e-,g12/98,0,1,3,imported-ideal-gas,e-
+76,86,products,Ag,g10/97,0,1,3,imported-ideal-gas,Ag
+87,97,products,Ag+,g10/97,0,1,3,imported-ideal-gas,Ag+
+98,108,products,Ag-,g10/97,0,1,3,imported-ideal-gas,Ag-
+109,119,products,AL,g12/97,0,1,3,imported-ideal-gas,AL
+120,130,products,AL+,g 1/98,0,1,3,imported-ideal-gas,AL+
+131,141,products,AL-,g 3/97,0,1,3,imported-ideal-gas,AL-
+142,149,products,ALBr,tpis96,0,1,2,imported-ideal-gas,ALBr
+150,157,products,ALBr2,tpis96,0,1,2,imported-ideal-gas,ALBr2
+158,165,products,ALBr3,tpis96,0,1,2,imported-ideal-gas,ALBr3
+166,173,products,ALC,tpis96,0,1,2,imported-ideal-gas,ALC
+174,181,products,ALC2,tpis96,0,1,2,imported-ideal-gas,ALC2
+182,189,products,ALCL,tpis96,0,1,2,imported-ideal-gas,ALCL
+190,197,products,ALCL+,j 6/76,0,1,2,imported-ideal-gas,ALCL+
+198,205,products,ALCL2,tpis96,0,1,2,imported-ideal-gas,ALCL2
+206,213,products,ALCL3,tpis96,0,1,2,imported-ideal-gas,ALCL3
+214,221,products,ALF,tpis96,0,1,2,imported-ideal-gas,ALF
+222,229,products,ALF+,j 6/76,0,1,2,imported-ideal-gas,ALF+
+230,237,products,ALFCL,tpis96,0,1,2,imported-ideal-gas,ALFCL
+238,245,products,ALFCL2,tpis96,0,1,2,imported-ideal-gas,ALFCL2
+246,253,products,ALF2,tpis96,0,1,2,imported-ideal-gas,ALF2
+254,261,products,ALF2-,tpis96,0,1,2,imported-ideal-gas,ALF2-
+262,269,products,ALF2CL,tpis96,0,1,2,imported-ideal-gas,ALF2CL
+270,277,products,ALF3,tpis96,0,1,2,imported-ideal-gas,ALF3
+278,285,products,ALF4-,tpis96,0,1,2,imported-ideal-gas,ALF4-
+286,293,products,ALH,tpis96,0,1,2,imported-ideal-gas,ALH
+294,301,products,ALHCL,tpis96,0,1,2,imported-ideal-gas,ALHCL
+302,309,products,ALHCL2,tpis96,0,1,2,imported-ideal-gas,ALHCL2
+310,317,products,ALHF,tpis96,0,1,2,imported-ideal-gas,ALHF
+318,325,products,ALHFCL,tpis96,0,1,2,imported-ideal-gas,ALHFCL
+326,333,products,ALHF2,tpis96,0,1,2,imported-ideal-gas,ALHF2
+334,341,products,ALH2,tpis96,0,1,2,imported-ideal-gas,ALH2
+342,349,products,ALH2CL,tpis96,0,1,2,imported-ideal-gas,ALH2CL
+350,357,products,ALH2F,tpis96,0,1,2,imported-ideal-gas,ALH2F
+358,365,products,ALH3,tpis96,0,1,2,imported-ideal-gas,ALH3
+366,373,products,ALI,tpis96,0,1,2,imported-ideal-gas,ALI
+374,381,products,ALI2,tpis96,0,1,2,imported-ideal-gas,ALI2
+382,389,products,ALI3,tpis96,0,1,2,imported-ideal-gas,ALI3
+390,397,products,ALN,tpis96,0,1,2,imported-ideal-gas,ALN
+398,408,products,ALO,tpis96,0,1,3,imported-ideal-gas,ALO
+409,416,products,ALO+,j12/79,0,1,2,imported-ideal-gas,ALO+
+417,424,products,ALO-,g11/97,0,1,2,imported-ideal-gas,ALO-
+425,432,products,ALOCL,tpis96,0,1,2,imported-ideal-gas,ALOCL
+433,440,products,ALOCL2,tpis96,0,1,2,imported-ideal-gas,ALOCL2
+441,448,products,ALOF,tpis96,0,1,2,imported-ideal-gas,ALOF
+449,456,products,ALOF2,tpis96,0,1,2,imported-ideal-gas,ALOF2
+457,464,products,ALOF2-,g 2/01,0,1,2,imported-ideal-gas,ALOF2-
+465,472,products,ALOH,tpis96,0,1,2,imported-ideal-gas,ALOH
+473,480,products,ALOHCL,tpis96,0,1,2,imported-ideal-gas,ALOHCL
+481,488,products,ALOHCL2,tpis96,0,1,2,imported-ideal-gas,ALOHCL2
+489,496,products,ALOHF,tpis96,0,1,2,imported-ideal-gas,ALOHF
+497,504,products,ALOHF2,tpis96,0,1,2,imported-ideal-gas,ALOHF2
+505,512,products,ALO2,tpis96,0,1,2,imported-ideal-gas,ALO2
+513,520,products,ALO2-,tpis96,0,1,2,imported-ideal-gas,ALO2-
+521,528,products,AL(OH)2,tpis96,0,1,2,imported-ideal-gas,AL(OH)2
+529,536,products,AL(OH)2CL,tpis96,0,1,2,imported-ideal-gas,AL(OH)2CL
+537,544,products,AL(OH)2F,tpis96,0,1,2,imported-ideal-gas,AL(OH)2F
+545,552,products,AL(OH)3,tpis96,0,1,2,imported-ideal-gas,AL(OH)3
+553,560,products,ALS,tpis96,0,1,2,imported-ideal-gas,ALS
+561,568,products,ALS2,tpis96,0,1,2,imported-ideal-gas,ALS2
+569,576,products,AL2,tpis96,0,1,2,imported-ideal-gas,AL2
+577,584,products,AL2Br6,tpis96,0,1,2,imported-ideal-gas,AL2Br6
+585,592,products,AL2C2,tpis96,0,1,2,imported-ideal-gas,AL2C2
+593,600,products,AL2CL6,tpis96,0,1,2,imported-ideal-gas,AL2CL6
+601,608,products,AL2F6,tpis96,0,1,2,imported-ideal-gas,AL2F6
+609,616,products,AL2I6,tpis96,0,1,2,imported-ideal-gas,AL2I6
+617,624,products,AL2O,tpis96,0,1,2,imported-ideal-gas,AL2O
+625,632,products,AL2O+,g 1/01,0,1,2,imported-ideal-gas,AL2O+
+633,640,products,AL2O2,tpis96,0,1,2,imported-ideal-gas,AL2O2
+641,648,products,AL2O2+,g 2/01,0,1,2,imported-ideal-gas,AL2O2+
+649,656,products,AL2O3,tpis96,0,1,2,imported-ideal-gas,AL2O3
+657,664,products,AL2S,tpis96,0,1,2,imported-ideal-gas,AL2S
+665,672,products,AL2S2,tpis96,0,1,2,imported-ideal-gas,AL2S2
+673,683,products,Ar,g 3/98,0,1,3,imported-ideal-gas,Ar
+684,694,products,Ar+,g 1/99,0,1,3,imported-ideal-gas,Ar+
+695,705,products,B,g 9/98,0,1,3,imported-ideal-gas,B
+706,716,products,B+,g 9/98,0,1,3,imported-ideal-gas,B+
+717,727,products,B-,g 9/98,0,1,3,imported-ideal-gas,B-
+728,735,products,BBr,g 9/98,0,1,2,imported-ideal-gas,BBr
+736,743,products,BBr2,g 9/98,0,1,2,imported-ideal-gas,BBr2
+744,751,products,BBr3,tpis96,0,1,2,imported-ideal-gas,BBr3
+752,759,products,BC,g 9/98,0,1,2,imported-ideal-gas,BC
+760,767,products,BC2,g 9/98,0,1,2,imported-ideal-gas,BC2
+768,775,products,BCL,g 9/98,0,1,2,imported-ideal-gas,BCL
+776,783,products,BCL+,j 6/68,0,1,2,imported-ideal-gas,BCL+
+784,791,products,BCLOH,g 9/98,0,1,2,imported-ideal-gas,BCLOH
+792,799,products,BCL(OH)2,tpis96,0,1,2,imported-ideal-gas,BCL(OH)2
+800,807,products,BCL2,tpis96,0,1,2,imported-ideal-gas,BCL2
+808,815,products,BCL2+,g 1/01,0,1,2,imported-ideal-gas,BCL2+
+816,823,products,BCL2OH,tpis96,0,1,2,imported-ideal-gas,BCL2OH
+824,831,products,BCL3,tpis96,0,1,2,imported-ideal-gas,BCL3
+832,839,products,BF,g10/97,0,1,2,imported-ideal-gas,BF
+840,847,products,BFCL,tpis96,0,1,2,imported-ideal-gas,BFCL
+848,855,products,BFCL2,tpis96,0,1,2,imported-ideal-gas,BFCL2
+856,863,products,BFOH,g 9/98,0,1,2,imported-ideal-gas,BFOH
+864,871,products,BF(OH)2,tpis96,0,1,2,imported-ideal-gas,BF(OH)2
+872,879,products,BF2,tpis96,0,1,2,imported-ideal-gas,BF2
+880,887,products,BF2+,j12/70,0,1,2,imported-ideal-gas,BF2+
+888,895,products,BF2-,tpis96,0,1,2,imported-ideal-gas,BF2-
+896,903,products,BF2CL,tpis96,0,1,2,imported-ideal-gas,BF2CL
+904,911,products,BF2OH,tpis96,0,1,2,imported-ideal-gas,BF2OH
+912,919,products,BF3,tpis96,0,1,2,imported-ideal-gas,BF3
+920,927,products,BF4-,tpis96,0,1,2,imported-ideal-gas,BF4-
+928,935,products,BH,g12/99,0,1,2,imported-ideal-gas,BH
+936,943,products,BHCL,g 9/98,0,1,2,imported-ideal-gas,BHCL
+944,951,products,BHCL2,tpis96,0,1,2,imported-ideal-gas,BHCL2
+952,959,products,BHF,g 9/98,0,1,2,imported-ideal-gas,BHF
+960,967,products,BHFCL,tpis96,0,1,2,imported-ideal-gas,BHFCL
+968,975,products,BHF2,tpis96,0,1,2,imported-ideal-gas,BHF2
+976,983,products,BH2,g 2/00,0,1,2,imported-ideal-gas,BH2
+984,991,products,BH2CL,tpis96,0,1,2,imported-ideal-gas,BH2CL
+992,999,products,BH2F,tpis96,0,1,2,imported-ideal-gas,BH2F
+1000,1007,products,BH3,g 1/00,0,1,2,imported-ideal-gas,BH3
+1008,1015,products,BH4,g 5/00,0,1,2,imported-ideal-gas,BH4
+1016,1023,products,BH5,g 8/00,0,1,2,imported-ideal-gas,BH5
+1024,1031,products,BH3NH3,tpis96,0,1,2,imported-ideal-gas,BH3NH3
+1032,1039,products,BI,g 9/98,0,1,2,imported-ideal-gas,BI
+1040,1047,products,BI2,g 9/98,0,1,2,imported-ideal-gas,BI2
+1048,1055,products,BI3,tpis96,0,1,2,imported-ideal-gas,BI3
+1056,1063,products,BN,g 9/98,0,1,2,imported-ideal-gas,BN
+1064,1074,products,BO,g 9/98,0,1,3,imported-ideal-gas,BO
+1075,1082,products,BO-,g 9/98,0,1,2,imported-ideal-gas,BO-
+1083,1090,products,BOCL,tpis96,0,1,2,imported-ideal-gas,BOCL
+1091,1098,products,BOCL2,tpis96,0,1,2,imported-ideal-gas,BOCL2
+1099,1106,products,BOF,tpis96,0,1,2,imported-ideal-gas,BOF
+1107,1114,products,BOF2,tpis96,0,1,2,imported-ideal-gas,BOF2
+1115,1122,products,BOH,tpis96,0,1,2,imported-ideal-gas,BOH
+1123,1130,products,BO2,g10/97,0,1,2,imported-ideal-gas,BO2
+1131,1138,products,BO2-,tpis96,0,1,2,imported-ideal-gas,BO2-
+1139,1146,products,B(OH)2,g 9/98,0,1,2,imported-ideal-gas,B(OH)2
+1147,1154,products,BS,g10/98,0,1,2,imported-ideal-gas,BS
+1155,1162,products,BS2,g 9/98,0,1,2,imported-ideal-gas,BS2
+1163,1170,products,B2,g 9/98,0,1,2,imported-ideal-gas,B2
+1171,1178,products,B2C,g 9/98,0,1,2,imported-ideal-gas,B2C
+1179,1186,products,B2CL4,g10/97,0,1,2,imported-ideal-gas,B2CL4
+1187,1194,products,B2F4,g10/97,0,1,2,imported-ideal-gas,B2F4
+1195,1202,products,B2H,g 7/00,0,1,2,imported-ideal-gas,B2H
+1203,1210,products,B2H2,g 7/00,0,1,2,imported-ideal-gas,B2H2
+1211,1218,products,B2H3,g 6/00,0,1,2,imported-ideal-gas,B2H3
+1219,1226,products,"B2H3,db",g 7/00,0,1,2,imported-ideal-gas,"B2H3,db"
+1227,1234,products,B2H4,g 8/00,0,1,2,imported-ideal-gas,B2H4
+1235,1242,products,"B2H4,db",g 7/00,0,1,2,imported-ideal-gas,"B2H4,db"
+1243,1250,products,B2H5,g 5/00,0,1,2,imported-ideal-gas,B2H5
+1251,1258,products,"B2H5,db",g 5/00,0,1,2,imported-ideal-gas,"B2H5,db"
+1259,1266,products,B2H6,g 5/00,0,1,2,imported-ideal-gas,B2H6
+1267,1274,products,B2O,g 9/98,0,1,2,imported-ideal-gas,B2O
+1275,1282,products,B2O2,tpis96,0,1,2,imported-ideal-gas,B2O2
+1283,1290,products,B2O3,tpis96,0,1,2,imported-ideal-gas,B2O3
+1291,1298,products,B2(OH)4,g 9/98,0,1,2,imported-ideal-gas,B2(OH)4
+1299,1306,products,B2S,g 9/98,0,1,2,imported-ideal-gas,B2S
+1307,1314,products,B2S2,tpis96,0,1,2,imported-ideal-gas,B2S2
+1315,1322,products,B2S3,tpis96,0,1,2,imported-ideal-gas,B2S3
+1323,1330,products,"B3H7,C2v",g 8/00,0,1,2,imported-ideal-gas,"B3H7,C2v"
+1331,1338,products,"B3H7,Cs",g 8/00,0,1,2,imported-ideal-gas,"B3H7,Cs"
+1339,1346,products,B3H9,g 7/00,0,1,2,imported-ideal-gas,B3H9
+1347,1354,products,B3N3H6,tpis96,0,1,2,imported-ideal-gas,B3N3H6
+1355,1362,products,B3O3CL3,tpis96,0,1,2,imported-ideal-gas,B3O3CL3
+1363,1370,products,B3O3FCL2,tpis96,0,1,2,imported-ideal-gas,B3O3FCL2
+1371,1378,products,B3O3F2CL,tpis96,0,1,2,imported-ideal-gas,B3O3F2CL
+1379,1386,products,B3O3F3,tpis96,0,1,2,imported-ideal-gas,B3O3F3
+1387,1394,products,B4H4,g 8/00,0,1,2,imported-ideal-gas,B4H4
+1395,1402,products,B4H10,g 5/00,0,1,2,imported-ideal-gas,B4H10
+1403,1410,products,B4H12,g 5/00,0,1,2,imported-ideal-gas,B4H12
+1411,1418,products,B5H9,g 6/00,0,1,2,imported-ideal-gas,B5H9
+1419,1429,products,Ba,g10/97,0,1,3,imported-ideal-gas,Ba
+1430,1440,products,Ba+,g10/97,0,1,3,imported-ideal-gas,Ba+
+1441,1448,products,BaBr,tpis96,0,1,2,imported-ideal-gas,BaBr
+1449,1456,products,BaBr2,tpis96,0,1,2,imported-ideal-gas,BaBr2
+1457,1464,products,BaCL,tpis96,0,1,2,imported-ideal-gas,BaCL
+1465,1472,products,BaCL+,g12/97,0,1,2,imported-ideal-gas,BaCL+
+1473,1480,products,BaCL2,tpis96,0,1,2,imported-ideal-gas,BaCL2
+1481,1488,products,BaF,tpis96,0,1,2,imported-ideal-gas,BaF
+1489,1496,products,BaF+,g12/97,0,1,2,imported-ideal-gas,BaF+
+1497,1504,products,BaF2,tpis96,0,1,2,imported-ideal-gas,BaF2
+1505,1512,products,BaH,tpis96,0,1,2,imported-ideal-gas,BaH
+1513,1520,products,BaI,tpis96,0,1,2,imported-ideal-gas,BaI
+1521,1528,products,BaI2,tpis96,0,1,2,imported-ideal-gas,BaI2
+1529,1539,products,BaO,tpis96,0,1,3,imported-ideal-gas,BaO
+1540,1550,products,BaO+,g11/98,0,1,3,imported-ideal-gas,BaO+
+1551,1558,products,BaOH,tpis96,0,1,2,imported-ideal-gas,BaOH
+1559,1566,products,BaOH+,tpis96,0,1,2,imported-ideal-gas,BaOH+
+1567,1574,products,Ba(OH)2,tpis96,0,1,2,imported-ideal-gas,Ba(OH)2
+1575,1582,products,BaS,tpis96,0,1,2,imported-ideal-gas,BaS
+1583,1590,products,Ba2,tpis96,0,1,2,imported-ideal-gas,Ba2
+1591,1601,products,Be,g11/97,0,1,3,imported-ideal-gas,Be
+1602,1612,products,Be+,g 1/98,0,1,3,imported-ideal-gas,Be+
+1613,1623,products,Be++,g 3/97,0,1,3,imported-ideal-gas,Be++
+1624,1631,products,BeBr,tpis96,0,1,2,imported-ideal-gas,BeBr
+1632,1639,products,BeBr2,tpis96,0,1,2,imported-ideal-gas,BeBr2
+1640,1647,products,BeCL,tpis96,0,1,2,imported-ideal-gas,BeCL
+1648,1655,products,BeCL2,tpis96,0,1,2,imported-ideal-gas,BeCL2
+1656,1663,products,BeF,tpis96,0,1,2,imported-ideal-gas,BeF
+1664,1671,products,BeF2,tpis96,0,1,2,imported-ideal-gas,BeF2
+1672,1679,products,BeH,tpis96,0,1,2,imported-ideal-gas,BeH
+1680,1690,products,BeH+,g 1/01,0,1,3,imported-ideal-gas,BeH+
+1691,1698,products,BeH2,g 4/01,0,1,2,imported-ideal-gas,BeH2
+1699,1706,products,BeI,tpis96,0,1,2,imported-ideal-gas,BeI
+1707,1714,products,BeI2,tpis96,0,1,2,imported-ideal-gas,BeI2
+1715,1722,products,BeN,j 6/63,0,1,2,imported-ideal-gas,BeN
+1723,1733,products,BeO,tpis96,0,1,3,imported-ideal-gas,BeO
+1734,1741,products,BeOH,tpis96,0,1,2,imported-ideal-gas,BeOH
+1742,1752,products,BeOH+,j12/75,0,1,3,imported-ideal-gas,BeOH+
+1753,1760,products,Be(OH)2,tpis96,0,1,2,imported-ideal-gas,Be(OH)2
+1761,1768,products,BeS,tpis96,0,1,2,imported-ideal-gas,BeS
+1769,1776,products,Be2,tpis96,0,1,2,imported-ideal-gas,Be2
+1777,1784,products,Be2CL4,tpis96,0,1,2,imported-ideal-gas,Be2CL4
+1785,1792,products,Be2F4,tpis96,0,1,2,imported-ideal-gas,Be2F4
+1793,1800,products,Be2O,tpis96,0,1,2,imported-ideal-gas,Be2O
+1801,1808,products,Be2OF2,j 6/66,0,1,2,imported-ideal-gas,Be2OF2
+1809,1816,products,Be2O2,tpis96,0,1,2,imported-ideal-gas,Be2O2
+1817,1824,products,Be3O3,tpis96,0,1,2,imported-ideal-gas,Be3O3
+1825,1832,products,Be4O4,tpis96,0,1,2,imported-ideal-gas,Be4O4
+1833,1843,products,Br,g 3/97,0,1,3,imported-ideal-gas,Br
+1844,1854,products,Br+,g10/97,0,1,3,imported-ideal-gas,Br+
+1855,1865,products,Br-,g10/97,0,1,3,imported-ideal-gas,Br-
+1866,1873,products,BrCL,tpis89,0,1,2,imported-ideal-gas,BrCL
+1874,1881,products,BrF,tpis89,0,1,2,imported-ideal-gas,BrF
+1882,1889,products,BrF3,tpis89,0,1,2,imported-ideal-gas,BrF3
+1890,1897,products,BrF5,tpis89,0,1,2,imported-ideal-gas,BrF5
+1898,1905,products,BrO,j 3/96,0,1,2,imported-ideal-gas,BrO
+1906,1913,products,OBrO,j 3/96,0,1,2,imported-ideal-gas,OBrO
+1914,1921,products,BrOO,j 3/96,0,1,2,imported-ideal-gas,BrOO
+1922,1929,products,BrO3,j 3/96,0,1,2,imported-ideal-gas,BrO3
+1930,1937,products,Br2,tpis89,0,1,2,imported-ideal-gas,Br2
+1938,1945,products,BrBrO,j 3/96,0,1,2,imported-ideal-gas,BrBrO
+1946,1953,products,BrOBr,j 3/96,0,1,2,imported-ideal-gas,BrOBr
+1954,1964,products,C,g 7/97,0,1,3,imported-ideal-gas,C
+1965,1975,products,C+,g 6/98,0,1,3,imported-ideal-gas,C+
+1976,1986,products,C-,g 3/98,0,1,3,imported-ideal-gas,C-
+1987,1994,products,CBr,tpis91,0,1,2,imported-ideal-gas,CBr
+1995,2002,products,CBr2,tpis91,0,1,2,imported-ideal-gas,CBr2
+2003,2010,products,CBr3,tpis91,0,1,2,imported-ideal-gas,CBr3
+2011,2018,products,CBr4,g 8/99,0,1,2,imported-ideal-gas,CBr4
+2019,2026,products,CCL,g 8/99,0,1,2,imported-ideal-gas,CCL
+2027,2034,products,CCLBr3,tpis91,0,1,2,imported-ideal-gas,CCLBr3
+2035,2042,products,CCL2,g 8/99,0,1,2,imported-ideal-gas,CCL2
+2043,2050,products,CCL2Br2,tpis91,0,1,2,imported-ideal-gas,CCL2Br2
+2051,2058,products,CCL3,n12/93,0,1,2,imported-ideal-gas,CCL3
+2059,2066,products,CCL3Br,tpis91,0,1,2,imported-ideal-gas,CCL3Br
+2067,2074,products,CCL4,tpis91,0,1,2,imported-ideal-gas,CCL4
+2075,2082,products,CF,tpis91,0,1,2,imported-ideal-gas,CF
+2083,2090,products,CF+,g12/99,0,1,2,imported-ideal-gas,CF+
+2091,2098,products,CFBr3,tpis91,0,1,2,imported-ideal-gas,CFBr3
+2099,2106,products,CFCL,g 9/99,0,1,2,imported-ideal-gas,CFCL
+2107,2114,products,CFCLBr2,tpis91,0,1,2,imported-ideal-gas,CFCLBr2
+2115,2122,products,CFCL2,tpis91,0,1,2,imported-ideal-gas,CFCL2
+2123,2130,products,CFCL2Br,tpis91,0,1,2,imported-ideal-gas,CFCL2Br
+2131,2138,products,CFCL3,g 7/99,0,1,2,imported-ideal-gas,CFCL3
+2139,2146,products,CF2,g 9/99,0,1,2,imported-ideal-gas,CF2
+2147,2154,products,CF2+,g 9/99,0,1,2,imported-ideal-gas,CF2+
+2155,2162,products,CF2Br2,tpis91,0,1,2,imported-ideal-gas,CF2Br2
+2163,2170,products,CF2CL,tpis91,0,1,2,imported-ideal-gas,CF2CL
+2171,2178,products,CF2CLBr,tpis91,0,1,2,imported-ideal-gas,CF2CLBr
+2179,2186,products,CF2CL2,g 7/99,0,1,2,imported-ideal-gas,CF2CL2
+2187,2194,products,CF3,g 8/99,0,1,2,imported-ideal-gas,CF3
+2195,2202,products,CF3+,g 9/99,0,1,2,imported-ideal-gas,CF3+
+2203,2210,products,CF3Br,tpis91,0,1,2,imported-ideal-gas,CF3Br
+2211,2218,products,CF3CL,g 7/99,0,1,2,imported-ideal-gas,CF3CL
+2219,2226,products,CF4,g 7/99,0,1,2,imported-ideal-gas,CF4
+2227,2237,products,CH,tpis79,0,1,3,imported-ideal-gas,CH
+2238,2248,products,CH+,tpis91,0,1,3,imported-ideal-gas,CH+
+2249,2256,products,CHBr3,g 8/99,0,1,2,imported-ideal-gas,CHBr3
+2257,2264,products,CHCL,g 9/99,0,1,2,imported-ideal-gas,CHCL
+2265,2272,products,CHCLBr2,tpis91,0,1,2,imported-ideal-gas,CHCLBr2
+2273,2280,products,CHCL2,n12/93,0,1,2,imported-ideal-gas,CHCL2
+2281,2288,products,CHCL2Br,tpis91,0,1,2,imported-ideal-gas,CHCL2Br
+2289,2296,products,CHCL3,g 7/99,0,1,2,imported-ideal-gas,CHCL3
+2297,2304,products,CHF,g 8/99,0,1,2,imported-ideal-gas,CHF
+2305,2312,products,CHFBr2,tpis91,0,1,2,imported-ideal-gas,CHFBr2
+2313,2320,products,CHFCL,tpis91,0,1,2,imported-ideal-gas,CHFCL
+2321,2328,products,CHFCLBr,tpis91,0,1,2,imported-ideal-gas,CHFCLBr
+2329,2336,products,CHFCL2,g 7/99,0,1,2,imported-ideal-gas,CHFCL2
+2337,2344,products,CHF2,n 6/88,0,1,2,imported-ideal-gas,CHF2
+2345,2352,products,CHF2Br,tpis91,0,1,2,imported-ideal-gas,CHF2Br
+2353,2360,products,CHF2CL,g 7/99,0,1,2,imported-ideal-gas,CHF2CL
+2361,2368,products,CHF3,g 8/99,0,1,2,imported-ideal-gas,CHF3
+2369,2376,products,CHI3,g 8/99,0,1,2,imported-ideal-gas,CHI3
+2377,2384,products,CH2,g 4/02,0,1,2,imported-ideal-gas,CH2
+2385,2392,products,CH2Br2,g 8/99,0,1,2,imported-ideal-gas,CH2Br2
+2393,2400,products,CH2CL,g12/99,0,1,2,imported-ideal-gas,CH2CL
+2401,2408,products,CH2CLBr,tpis91,0,1,2,imported-ideal-gas,CH2CLBr
+2409,2416,products,CH2CL2,tpis91,0,1,2,imported-ideal-gas,CH2CL2
+2417,2424,products,CH2F,n 6/88,0,1,2,imported-ideal-gas,CH2F
+2425,2432,products,CH2FBr,tpis91,0,1,2,imported-ideal-gas,CH2FBr
+2433,2440,products,CH2FCL,g 7/99,0,1,2,imported-ideal-gas,CH2FCL
+2441,2448,products,CH2F2,g 8/99,0,1,2,imported-ideal-gas,CH2F2
+2449,2456,products,CH2I2,g 8/99,0,1,2,imported-ideal-gas,CH2I2
+2457,2464,products,CH3,g 4/02,0,1,2,imported-ideal-gas,CH3
+2465,2472,products,CH3Br,g 8/99,0,1,2,imported-ideal-gas,CH3Br
+2473,2480,products,CH3CL,tpis91,0,1,2,imported-ideal-gas,CH3CL
+2481,2488,products,CH3F,g 8/99,0,1,2,imported-ideal-gas,CH3F
+2489,2496,products,CH3I,g 8/99,0,1,2,imported-ideal-gas,CH3I
+2497,2504,products,CH2OH,g11/00,0,1,2,imported-ideal-gas,CH2OH
+2505,2512,products,CH2OH+,g11/00,0,1,2,imported-ideal-gas,CH2OH+
+2513,2520,products,CH3O,g 7/00,0,1,2,imported-ideal-gas,CH3O
+2521,2528,products,CH4,g 8/99,0,1,2,imported-ideal-gas,methane
+2529,2536,products,InertCH4,g 8/99,0,1,2,imported-ideal-gas,InertCH4
+2537,2544,products,CH3OH,g 7/00,0,1,2,imported-ideal-gas,methanol
+2545,2552,products,CH3OOH,srd 01,0,1,2,imported-ideal-gas,CH3OOH
+2553,2560,products,CI,tpis91,0,1,2,imported-ideal-gas,CI
+2561,2568,products,CI2,tpis91,0,1,2,imported-ideal-gas,CI2
+2569,2576,products,CI3,g 9/99,0,1,2,imported-ideal-gas,CI3
+2577,2584,products,CI4,g 8/99,0,1,2,imported-ideal-gas,CI4
+2585,2595,products,CN,g 8/99,0,1,3,imported-ideal-gas,CN
+2596,2606,products,CN+,tpis91,0,1,3,imported-ideal-gas,CN+
+2607,2614,products,CN-,tpis91,0,1,2,imported-ideal-gas,CN-
+2615,2622,products,CNN,g12/99,0,1,2,imported-ideal-gas,CNN
+2623,2633,products,CO,tpis79,0,1,3,imported-ideal-gas,CO
+2634,2644,products,CO+,tpis91,0,1,3,imported-ideal-gas,CO+
+2645,2652,products,COCL,tpis91,0,1,2,imported-ideal-gas,COCL
+2653,2660,products,COCL2,tpis91,0,1,2,imported-ideal-gas,COCL2
+2661,2668,products,COFCL,tpis91,0,1,2,imported-ideal-gas,COFCL
+2669,2676,products,COF2,tpis91,0,1,2,imported-ideal-gas,COF2
+2677,2684,products,COHCL,tpis91,0,1,2,imported-ideal-gas,COHCL
+2685,2692,products,COHF,tpis91,0,1,2,imported-ideal-gas,COHF
+2693,2700,products,COS,g 5/01,0,1,2,imported-ideal-gas,COS
+2701,2711,products,CO2,g 9/99,0,1,3,imported-ideal-gas,carbon-dioxide
+2712,2722,products,CO2+,g 9/99,0,1,3,imported-ideal-gas,CO2+
+2723,2730,products,COOH,tpis91,0,1,2,imported-ideal-gas,COOH
+2731,2738,products,CP,tpis91,0,1,2,imported-ideal-gas,CP
+2739,2746,products,CS,g11/01,0,1,2,imported-ideal-gas,CS
+2747,2754,products,CS2,g 6/95,0,1,2,imported-ideal-gas,CS2
+2755,2765,products,C2,tpis91,0,1,3,imported-ideal-gas,C2
+2766,2776,products,C2+,tpis91,0,1,3,imported-ideal-gas,C2+
+2777,2784,products,C2-,tpis91,0,1,2,imported-ideal-gas,C2-
+2785,2792,products,C2CL,tpis91,0,1,2,imported-ideal-gas,C2CL
+2793,2800,products,C2CL2,g 5/02,0,1,2,imported-ideal-gas,C2CL2
+2801,2808,products,C2CL3,tpis91,0,1,2,imported-ideal-gas,C2CL3
+2809,2816,products,C2CL4,g 5/02,0,1,2,imported-ideal-gas,C2CL4
+2817,2824,products,C2CL6,g 5/02,0,1,2,imported-ideal-gas,C2CL6
+2825,2832,products,C2F,tpis91,0,1,2,imported-ideal-gas,C2F
+2833,2840,products,C2FCL,tpis91,0,1,2,imported-ideal-gas,C2FCL
+2841,2848,products,C2FCL3,tpis91,0,1,2,imported-ideal-gas,C2FCL3
+2849,2856,products,C2F2,tpis91,0,1,2,imported-ideal-gas,C2F2
+2857,2864,products,C2F2CL2,tpis91,0,1,2,imported-ideal-gas,C2F2CL2
+2865,2872,products,C2F3,tpis91,0,1,2,imported-ideal-gas,C2F3
+2873,2880,products,C2F3CL,tpis91,0,1,2,imported-ideal-gas,C2F3CL
+2881,2888,products,C2F4,tpis91,0,1,2,imported-ideal-gas,C2F4
+2889,2896,products,C2F6,g12/99,0,1,2,imported-ideal-gas,C2F6
+2897,2904,products,C2H,g 6/01,0,1,2,imported-ideal-gas,C2H
+2905,2912,products,C2HCL,g 5/02,0,1,2,imported-ideal-gas,C2HCL
+2913,2920,products,C2HCL3,g 5/02,0,1,2,imported-ideal-gas,C2HCL3
+2921,2928,products,C2HF,tpis91,0,1,2,imported-ideal-gas,C2HF
+2929,2936,products,C2HFCL2,tpis91,0,1,2,imported-ideal-gas,C2HFCL2
+2937,2944,products,C2HF2CL,tpis91,0,1,2,imported-ideal-gas,C2HF2CL
+2945,2952,products,C2HF3,tpis91,0,1,2,imported-ideal-gas,C2HF3
+2953,2960,products,"C2H2,acetylene",g 1/91,0,1,2,imported-ideal-gas,"C2H2,acetylene"
+2961,2968,products,"C2H2,vinylidene",g 5/01,0,1,2,imported-ideal-gas,"C2H2,vinylidene"
+2969,2976,products,C2H2CL2,tpis91,0,1,2,imported-ideal-gas,C2H2CL2
+2977,2984,products,C2H2FCL,tpis91,0,1,2,imported-ideal-gas,C2H2FCL
+2985,2992,products,C2H2F2,tpis91,0,1,2,imported-ideal-gas,C2H2F2
+2993,3000,products,"CH2CO,ketene",g 4/02,0,1,2,imported-ideal-gas,"CH2CO,ketene"
+3001,3008,products,O(CH)2O,g 3/02,0,1,2,imported-ideal-gas,O(CH)2O
+3009,3016,products,HO(CO)2OH,srd 01,0,1,2,imported-ideal-gas,HO(CO)2OH
+3017,3024,products,"C2H3,vinyl",g 7/01,0,1,2,imported-ideal-gas,"C2H3,vinyl"
+3025,3032,products,CH2Br-COOH,srd 01,0,1,2,imported-ideal-gas,CH2Br-COOH
+3033,3040,products,C2H3CL,g 5/02,0,1,2,imported-ideal-gas,C2H3CL
+3041,3048,products,CH2CL-COOH,srd 01,0,1,2,imported-ideal-gas,CH2CL-COOH
+3049,3056,products,C2H3F,tpis91,0,1,2,imported-ideal-gas,C2H3F
+3057,3064,products,CH3CN,g 9/00,0,1,2,imported-ideal-gas,CH3CN
+3065,3072,products,"CH3CO,acetyl",g 6/96,0,1,2,imported-ideal-gas,"CH3CO,acetyl"
+3073,3080,products,C2H4,g 1/00,0,1,2,imported-ideal-gas,C2H4
+3081,3088,products,InertC2H4,g 1/00,0,1,2,imported-ideal-gas,InertC2H4
+3089,3096,products,"C2H4O,ethylen-o",g 8/88,0,1,2,imported-ideal-gas,"C2H4O,ethylen-o"
+3097,3104,products,"CH3CHO,ethanal",g 8/88,0,1,2,imported-ideal-gas,"CH3CHO,ethanal"
+3105,3112,products,CH3COOH,g 6/00,0,1,2,imported-ideal-gas,CH3COOH
+3113,3120,products,OHCH2COOH,srd 01,0,1,2,imported-ideal-gas,OHCH2COOH
+3121,3128,products,C2H5,g 7/00,0,1,2,imported-ideal-gas,C2H5
+3129,3136,products,C2H5Br,n 6/79,0,1,2,imported-ideal-gas,C2H5Br
+3137,3144,products,C2H6,g 7/00,0,1,2,imported-ideal-gas,ethane
+3145,3152,products,CH3N2CH3,g 8/88,0,1,2,imported-ideal-gas,CH3N2CH3
+3153,3160,products,C2H5OH,g 8/88,0,1,2,imported-ideal-gas,ethanol
+3161,3168,products,CH3OCH3,g 7/00,0,1,2,imported-ideal-gas,CH3OCH3
+3169,3176,products,CH3O2CH3,srd 01,0,1,2,imported-ideal-gas,CH3O2CH3
+3177,3184,products,CCN,g 7/00,0,1,2,imported-ideal-gas,CCN
+3185,3192,products,CNC,tpis91,0,1,2,imported-ideal-gas,CNC
+3193,3200,products,OCCN,srd 01,0,1,2,imported-ideal-gas,OCCN
+3201,3208,products,C2N2,tpis79,0,1,2,imported-ideal-gas,C2N2
+3209,3216,products,C2O,g 8/00,0,1,2,imported-ideal-gas,C2O
+3217,3224,products,C2S2,n 6/01,0,1,2,imported-ideal-gas,C2S2
+3225,3235,products,C3,tpis79,0,1,3,imported-ideal-gas,C3
+3236,3243,products,"C3H3,1-propynl",n 4/98,0,1,2,imported-ideal-gas,"C3H3,1-propynl"
+3244,3251,products,"C3H3,2-propynl",n 4/98,0,1,2,imported-ideal-gas,"C3H3,2-propynl"
+3252,3259,products,"C3H4,allene",g 2/00,0,1,2,imported-ideal-gas,"C3H4,allene"
+3260,3267,products,"C3H4,propyne",g 1/00,0,1,2,imported-ideal-gas,"C3H4,propyne"
+3268,3275,products,"C3H4,cyclo-",g 5/90,0,1,2,imported-ideal-gas,"C3H4,cyclo-"
+3276,3283,products,"C3H5,allyl",g 3/01,0,1,2,imported-ideal-gas,"C3H5,allyl"
+3284,3291,products,"C3H6,propylene",g 2/00,0,1,2,imported-ideal-gas,"C3H6,propylene"
+3292,3299,products,"C3H6,cyclo-",g 1/00,0,1,2,imported-ideal-gas,"C3H6,cyclo-"
+3300,3307,products,"C3H6O,propylox",g 6/01,0,1,2,imported-ideal-gas,"C3H6O,propylox"
+3308,3315,products,"C3H6O,acetone",g 6/97,0,1,2,imported-ideal-gas,"C3H6O,acetone"
+3316,3323,products,"C3H6O,propanal",g 1/02,0,1,2,imported-ideal-gas,"C3H6O,propanal"
+3324,3331,products,"C3H7,n-propyl",g 7/01,0,1,2,imported-ideal-gas,"C3H7,n-propyl"
+3332,3339,products,"C3H7,i-propyl",g 9/85,0,1,2,imported-ideal-gas,"C3H7,i-propyl"
+3340,3347,products,C3H8,g 2/00,0,1,2,imported-ideal-gas,propane
+3348,3355,products,"C3H8O,1propanol",g 2/00,0,1,2,imported-ideal-gas,"C3H8O,1propanol"
+3356,3363,products,"C3H8O,2propanol",g 2/00,0,1,2,imported-ideal-gas,"C3H8O,2propanol"
+3364,3371,products,CNCOCN,srd 01,0,1,2,imported-ideal-gas,CNCOCN
+3372,3379,products,C3OS,n 6/01,0,1,2,imported-ideal-gas,C3OS
+3380,3387,products,C3O2,g 7/88,0,1,2,imported-ideal-gas,C3O2
+3388,3395,products,C3S2,n 6/01,0,1,2,imported-ideal-gas,C3S2
+3396,3406,products,C4,g tpis,0,1,3,imported-ideal-gas,C4
+3407,3414,products,"C4H2,butadiyne",g 7/01,0,1,2,imported-ideal-gas,"C4H2,butadiyne"
+3415,3422,products,"C4H4,1,3-cyclo-",g 8/00,0,1,2,imported-ideal-gas,"C4H4,1,3-cyclo-"
+3423,3430,products,"C4H6,butadiene",n10/92,0,1,2,imported-ideal-gas,"C4H6,butadiene"
+3431,3438,products,"C4H6,1butyne",n10/93,0,1,2,imported-ideal-gas,"C4H6,1butyne"
+3439,3446,products,"C4H6,2butyne",n10/93,0,1,2,imported-ideal-gas,"C4H6,2butyne"
+3447,3454,products,"C4H6,cyclo-",g 8/00,0,1,2,imported-ideal-gas,"C4H6,cyclo-"
+3455,3462,products,"C4H8,1-butene",n 4/88,0,1,2,imported-ideal-gas,"C4H8,1-butene"
+3463,3470,products,"C4H8,cis2-buten",n 4/88,0,1,2,imported-ideal-gas,"C4H8,cis2-buten"
+3471,3478,products,"C4H8,tr2-butene",n 4/88,0,1,2,imported-ideal-gas,"C4H8,tr2-butene"
+3479,3486,products,"C4H8,isobutene",n 4/88,0,1,2,imported-ideal-gas,"C4H8,isobutene"
+3487,3494,products,"C4H8,cyclo-",g 8/00,0,1,2,imported-ideal-gas,"C4H8,cyclo-"
+3495,3502,products,(CH3COOH)2,g10/00,0,1,2,imported-ideal-gas,(CH3COOH)2
+3503,3510,products,"C4H9,n-butyl",n10/84,0,1,2,imported-ideal-gas,"C4H9,n-butyl"
+3511,3518,products,"C4H9,i-butyl",n10/84,0,1,2,imported-ideal-gas,"C4H9,i-butyl"
+3519,3526,products,"C4H9,s-butyl",g 1/93,0,1,2,imported-ideal-gas,"C4H9,s-butyl"
+3527,3534,products,"C4H9,t-butyl",g 1/93,0,1,2,imported-ideal-gas,"C4H9,t-butyl"
+3535,3542,products,"C4H10,n-butane",g12/00,0,1,2,imported-ideal-gas,butane
+3543,3550,products,"C4H10,isobutane",g 8/00,0,1,2,imported-ideal-gas,isobutane
+3551,3558,products,C4N2,g 6/01,0,1,2,imported-ideal-gas,C4N2
+3559,3569,products,C5,g 8/00,0,1,3,imported-ideal-gas,C5
+3570,3577,products,"C5H6,1,3cyclo-",g 5/90,0,1,2,imported-ideal-gas,"C5H6,1,3cyclo-"
+3578,3585,products,"C5H8,cyclo-",g 1/93,0,1,2,imported-ideal-gas,"C5H8,cyclo-"
+3586,3593,products,"C5H10,1-pentene",n 4/87,0,1,2,imported-ideal-gas,"C5H10,1-pentene"
+3594,3601,products,"C5H10,cyclo-",g 2/01,0,1,2,imported-ideal-gas,"C5H10,cyclo-"
+3602,3609,products,"C5H11,pentyl",n10/84,0,1,2,imported-ideal-gas,"C5H11,pentyl"
+3610,3617,products,"C5H11,t-pentyl",g 1/93,0,1,2,imported-ideal-gas,"C5H11,t-pentyl"
+3618,3625,products,"C5H12,n-pentane",n10/85,0,1,2,imported-ideal-gas,pentane
+3626,3633,products,"C5H12,i-pentane",n10/85,0,1,2,imported-ideal-gas,"C5H12,i-pentane"
+3634,3641,products,CH3C(CH3)2CH3,n10/85,0,1,2,imported-ideal-gas,CH3C(CH3)2CH3
+3642,3649,products,"C6D5,phenyl",g 1/01,0,1,2,imported-ideal-gas,"C6D5,phenyl"
+3650,3657,products,C6D6,g 1/01,0,1,2,imported-ideal-gas,C6D6
+3658,3665,products,C6H2,g 2/93,0,1,2,imported-ideal-gas,C6H2
+3666,3673,products,"C6H5,phenyl",g11/00,0,1,2,imported-ideal-gas,"C6H5,phenyl"
+3674,3681,products,"C6H5O,phenoxy",g 8/00,0,1,2,imported-ideal-gas,"C6H5O,phenoxy"
+3682,3689,products,C6H6,g 8/00,0,1,2,imported-ideal-gas,benzene
+3690,3697,products,"C6H5OH,phenol",g 8/00,0,1,2,imported-ideal-gas,"C6H5OH,phenol"
+3698,3705,products,"C6H10,cyclo-",g 1/93,0,1,2,imported-ideal-gas,"C6H10,cyclo-"
+3706,3713,products,"C6H12,1-hexene",n 4/87,0,1,2,imported-ideal-gas,"C6H12,1-hexene"
+3714,3721,products,"C6H12,cyclo-",g 6/90,0,1,2,imported-ideal-gas,"C6H12,cyclo-"
+3722,3729,products,"C6H13,n-hexyl",n10/83,0,1,2,imported-ideal-gas,"C6H13,n-hexyl"
+3730,3737,products,"C6H14,n-hexane",g 6/01,0,1,2,imported-ideal-gas,hexane
+3738,3745,products,"C7H7,benzyl",g 7/01,0,1,2,imported-ideal-gas,"C7H7,benzyl"
+3746,3753,products,C7H8,g 1/93,0,1,2,imported-ideal-gas,toluene
+3754,3761,products,"C7H8O,cresol-mx",g12/00,0,1,2,imported-ideal-gas,"C7H8O,cresol-mx"
+3762,3769,products,"C7H14,1-heptene",n 4/87,0,1,2,imported-ideal-gas,"C7H14,1-heptene"
+3770,3777,products,"C7H15,n-heptyl",n10/83,0,1,2,imported-ideal-gas,"C7H15,n-heptyl"
+3778,3785,products,"C7H16,n-heptane",n10/85,0,1,2,imported-ideal-gas,"C7H16,n-heptane"
+3786,3793,products,"C7H16,2-methylh",n10/85,0,1,2,imported-ideal-gas,"C7H16,2-methylh"
+3794,3801,products,"C8H8,styrene",n 4/89,0,1,2,imported-ideal-gas,"C8H8,styrene"
+3802,3809,products,"C8H10,ethylbenz",n10/86,0,1,2,imported-ideal-gas,"C8H10,ethylbenz"
+3810,3817,products,"C8H16,1-octene",n 4/87,0,1,2,imported-ideal-gas,"C8H16,1-octene"
+3818,3825,products,"C8H17,n-octyl",n10/83,0,1,2,imported-ideal-gas,"C8H17,n-octyl"
+3826,3833,products,"C8H18,n-octane",n 4/85,0,1,2,imported-ideal-gas,"C8H18,n-octane"
+3834,3841,products,"C8H18,isooctane",n 4/85,0,1,2,imported-ideal-gas,"C8H18,isooctane"
+3842,3849,products,"C9H19,n-nonyl",n10/83,0,1,2,imported-ideal-gas,"C9H19,n-nonyl"
+3850,3857,products,"C10H8,naphthale",g 3/01,0,1,2,imported-ideal-gas,"C10H8,naphthale"
+3858,3865,products,"InertC10H8,naph",g 3/01,0,1,2,imported-ideal-gas,"InertC10H8,naph"
+3866,3873,products,"C10H21,n-decyl",n10/83,0,1,2,imported-ideal-gas,"C10H21,n-decyl"
+3874,3881,products,"C12H9,o-bipheny",g 8/00,0,1,2,imported-ideal-gas,"C12H9,o-bipheny"
+3882,3889,products,"C12H10,biphenyl",g 8/00,0,1,2,imported-ideal-gas,"C12H10,biphenyl"
+3890,3900,products,Ca,g 8/97,0,1,3,imported-ideal-gas,Ca
+3901,3911,products,Ca+,g 1/98,0,1,3,imported-ideal-gas,Ca+
+3912,3919,products,CaBr,tpis96,0,1,2,imported-ideal-gas,CaBr
+3920,3927,products,CaBr2,tpis96,0,1,2,imported-ideal-gas,CaBr2
+3928,3935,products,CaCL,tpis96,0,1,2,imported-ideal-gas,CaCL
+3936,3943,products,CaCL+,tpis96,0,1,2,imported-ideal-gas,CaCL+
+3944,3951,products,CaCL2,tpis96,0,1,2,imported-ideal-gas,CaCL2
+3952,3959,products,CaF,tpis96,0,1,2,imported-ideal-gas,CaF
+3960,3967,products,CaF+,tpis96,0,1,2,imported-ideal-gas,CaF+
+3968,3975,products,CaF2,tpis96,0,1,2,imported-ideal-gas,CaF2
+3976,3983,products,CaH,tpis96,0,1,2,imported-ideal-gas,CaH
+3984,3991,products,CaI,tpis96,0,1,2,imported-ideal-gas,CaI
+3992,3999,products,CaI2,tpis96,0,1,2,imported-ideal-gas,CaI2
+4000,4010,products,CaO,tpis96,0,1,3,imported-ideal-gas,CaO
+4011,4021,products,CaO+,tpis96,0,1,3,imported-ideal-gas,CaO+
+4022,4029,products,CaOH,tpis96,0,1,2,imported-ideal-gas,CaOH
+4030,4037,products,CaOH+,tpis96,0,1,2,imported-ideal-gas,CaOH+
+4038,4045,products,Ca(OH)2,tpis96,0,1,2,imported-ideal-gas,Ca(OH)2
+4046,4053,products,CaS,tpis96,0,1,2,imported-ideal-gas,CaS
+4054,4061,products,Ca2,tpis96,0,1,2,imported-ideal-gas,Ca2
+4062,4072,products,Cd,g 7/97,0,1,3,imported-ideal-gas,Cd
+4073,4083,products,Cd+,g 7/97,0,1,3,imported-ideal-gas,Cd+
+4084,4094,products,CL,g 7/97,0,1,3,imported-ideal-gas,CL
+4095,4105,products,CL+,g 1/98,0,1,3,imported-ideal-gas,CL+
+4106,4116,products,CL-,g 4/97,0,1,3,imported-ideal-gas,CL-
+4117,4124,products,CLCN,g 6/95,0,1,2,imported-ideal-gas,CLCN
+4125,4132,products,CLF,tpis89,0,1,2,imported-ideal-gas,CLF
+4133,4140,products,CLF3,tpis89,0,1,2,imported-ideal-gas,CLF3
+4141,4148,products,CLF5,tpis89,0,1,2,imported-ideal-gas,CLF5
+4149,4156,products,CLO,tpis89,0,1,2,imported-ideal-gas,CLO
+4157,4164,products,CLO2,g 7/93,0,1,2,imported-ideal-gas,CLO2
+4165,4172,products,CL2,tpis89,0,1,2,imported-ideal-gas,CL2
+4173,4180,products,CL2O,tpis89,0,1,2,imported-ideal-gas,CL2O
+4181,4191,products,Co,g 7/97,0,1,3,imported-ideal-gas,Co
+4192,4202,products,Co+,g 7/97,0,1,3,imported-ideal-gas,Co+
+4203,4213,products,Co-,g 9/97,0,1,3,imported-ideal-gas,Co-
+4214,4224,products,Cr,g 7/97,0,1,3,imported-ideal-gas,Cr
+4225,4235,products,Cr+,g 7/97,0,1,3,imported-ideal-gas,Cr+
+4236,4246,products,Cr-,g10/97,0,1,3,imported-ideal-gas,Cr-
+4247,4254,products,CrN,j12/73,0,1,2,imported-ideal-gas,CrN
+4255,4265,products,CrO,tpis82,0,1,3,imported-ideal-gas,CrO
+4266,4273,products,CrO2,tpis82,0,1,2,imported-ideal-gas,CrO2
+4274,4281,products,CrO3,tpis82,0,1,2,imported-ideal-gas,CrO3
+4282,4289,products,CrO3-,tpis82,0,1,2,imported-ideal-gas,CrO3-
+4290,4300,products,Cs,g 7/97,0,1,3,imported-ideal-gas,Cs
+4301,4311,products,Cs+,g 1/98,0,1,3,imported-ideal-gas,Cs+
+4312,4322,products,Cs-,g10/97,0,1,3,imported-ideal-gas,Cs-
+4323,4330,products,CsBO2,tpis82,0,1,2,imported-ideal-gas,CsBO2
+4331,4338,products,CsBr,tpis82,0,1,2,imported-ideal-gas,CsBr
+4339,4346,products,CsCL,tpis82,0,1,2,imported-ideal-gas,CsCL
+4347,4354,products,CsF,tpis82,0,1,2,imported-ideal-gas,CsF
+4355,4362,products,CsH,tpis82,0,1,2,imported-ideal-gas,CsH
+4363,4370,products,CsI,tpis82,0,1,2,imported-ideal-gas,CsI
+4371,4378,products,CsLi,tpis82,0,1,2,imported-ideal-gas,CsLi
+4379,4386,products,CsNO2,tpis82,0,1,2,imported-ideal-gas,CsNO2
+4387,4394,products,CsNO3,tpis82,0,1,2,imported-ideal-gas,CsNO3
+4395,4402,products,CsNa,tpis82,0,1,2,imported-ideal-gas,CsNa
+4403,4410,products,CsO,tpis82,0,1,2,imported-ideal-gas,CsO
+4411,4418,products,CsOH,g 9/97,0,1,2,imported-ideal-gas,CsOH
+4419,4426,products,CsRb,tpis82,0,1,2,imported-ideal-gas,CsRb
+4427,4434,products,Cs2,tpis82,0,1,2,imported-ideal-gas,Cs2
+4435,4442,products,Cs2Br2,tpis82,0,1,2,imported-ideal-gas,Cs2Br2
+4443,4450,products,Cs2CO3,tpis82,0,1,2,imported-ideal-gas,Cs2CO3
+4451,4458,products,Cs2CL2,tpis82,0,1,2,imported-ideal-gas,Cs2CL2
+4459,4466,products,Cs2F2,tpis82,0,1,2,imported-ideal-gas,Cs2F2
+4467,4474,products,Cs2I2,tpis82,0,1,2,imported-ideal-gas,Cs2I2
+4475,4482,products,Cs2O,tpis82,0,1,2,imported-ideal-gas,Cs2O
+4483,4490,products,Cs2O+,tpis82,0,1,2,imported-ideal-gas,Cs2O+
+4491,4498,products,Cs2O2,tpis82,0,1,2,imported-ideal-gas,Cs2O2
+4499,4506,products,Cs2O2H2,g 9/97,0,1,2,imported-ideal-gas,Cs2O2H2
+4507,4514,products,Cs2SO4,g10/99,0,1,2,imported-ideal-gas,Cs2SO4
+4515,4525,products,Cu,g12/97,0,1,3,imported-ideal-gas,Cu
+4526,4536,products,Cu+,g 3/98,0,1,3,imported-ideal-gas,Cu+
+4537,4547,products,Cu-,g10/97,0,1,3,imported-ideal-gas,Cu-
+4548,4555,products,CuCL,j 3/66,0,1,2,imported-ideal-gas,CuCL
+4556,4563,products,CuF,j12/77,0,1,2,imported-ideal-gas,CuF
+4564,4571,products,CuF2,j12/77,0,1,2,imported-ideal-gas,CuF2
+4572,4579,products,CuO,j12/77,0,1,2,imported-ideal-gas,CuO
+4580,4587,products,CuOH,g 8/04,0,1,2,imported-ideal-gas,CuOH
+4588,4595,products,Cu2,j 9/66,0,1,2,imported-ideal-gas,Cu2
+4596,4603,products,Cu3CL3,j 3/66,0,1,2,imported-ideal-gas,Cu3CL3
+4604,4614,products,D,g 6/97,0,1,3,imported-ideal-gas,D
+4615,4625,products,D+,g 9/96,0,1,3,imported-ideal-gas,D+
+4626,4636,products,D-,g 8/96,0,1,3,imported-ideal-gas,D-
+4637,4644,products,DBr,tpis89,0,1,2,imported-ideal-gas,DBr
+4645,4652,products,DCL,tpis89,0,1,2,imported-ideal-gas,DCL
+4653,4663,products,DF,tpis89,0,1,3,imported-ideal-gas,DF
+4664,4671,products,DOCL,g 1/01,0,1,2,imported-ideal-gas,DOCL
+4672,4679,products,DO2,tpis89,0,1,2,imported-ideal-gas,DO2
+4680,4687,products,DO2-,tpis89,0,1,2,imported-ideal-gas,DO2-
+4688,4698,products,D2,tpis89,0,1,3,imported-ideal-gas,D2
+4699,4706,products,D2+,j 9/77,0,1,2,imported-ideal-gas,D2+
+4707,4714,products,D2-,j 9/77,0,1,2,imported-ideal-gas,D2-
+4715,4722,products,D2O,g 6/99,0,1,2,imported-ideal-gas,D2O
+4723,4730,products,D2O2,g 6/99,0,1,2,imported-ideal-gas,D2O2
+4731,4738,products,D2S,g 6/01,0,1,2,imported-ideal-gas,D2S
+4739,4749,products,F,g 5/97,0,1,3,imported-ideal-gas,F
+4750,4760,products,F+,g 3/97,0,1,3,imported-ideal-gas,F+
+4761,4771,products,F-,g 1/98,0,1,3,imported-ideal-gas,F-
+4772,4779,products,FCN,g 5/99,0,1,2,imported-ideal-gas,FCN
+4780,4787,products,FCO,g12/99,0,1,2,imported-ideal-gas,FCO
+4788,4795,products,FO,j 9/95,0,1,2,imported-ideal-gas,FO
+4796,4803,products,"FO2,FOO",j 9/95,0,1,2,imported-ideal-gas,"FO2,FOO"
+4804,4811,products,"FO2,OFO",j 9/95,0,1,2,imported-ideal-gas,"FO2,OFO"
+4812,4819,products,F2,tpis89,0,1,2,imported-ideal-gas,F2
+4820,4827,products,F2O,g 4/99,0,1,2,imported-ideal-gas,F2O
+4828,4835,products,F2O2,j 9/95,0,1,2,imported-ideal-gas,F2O2
+4836,4843,products,FS2F,j 6/76,0,1,2,imported-ideal-gas,FS2F
+4844,4854,products,Fe,g 5/97,0,1,3,imported-ideal-gas,Fe
+4855,4865,products,Fe+,g 3/98,0,1,3,imported-ideal-gas,Fe+
+4866,4876,products,Fe-,g 9/97,0,1,3,imported-ideal-gas,Fe-
+4877,4884,products,Fe(CO)5,j 3/78,0,1,2,imported-ideal-gas,Fe(CO)5
+4885,4892,products,FeCL,j 6/65,0,1,2,imported-ideal-gas,FeCL
+4893,4900,products,FeCL2,j12/70,0,1,2,imported-ideal-gas,FeCL2
+4901,4908,products,FeCL3,h10/19,0,1,2,imported-ideal-gas,FeCL3
+4909,4916,products,FeO,j 9/66,0,1,2,imported-ideal-gas,FeO
+4917,4924,products,Fe(OH)2,j12/66,0,1,2,imported-ideal-gas,Fe(OH)2
+4925,4932,products,Fe2CL4,j12/70,0,1,2,imported-ideal-gas,Fe2CL4
+4933,4940,products,Fe2CL6,j 6/65,0,1,2,imported-ideal-gas,Fe2CL6
+4941,4951,products,Ga,g12/98,0,1,3,imported-ideal-gas,Ga
+4952,4962,products,Ga+,g12/98,0,1,3,imported-ideal-gas,Ga+
+4963,4970,products,GaBr,tpis96,0,1,2,imported-ideal-gas,GaBr
+4971,4978,products,GaBr2,tpis96,0,1,2,imported-ideal-gas,GaBr2
+4979,4986,products,GaBr3,tpis96,0,1,2,imported-ideal-gas,GaBr3
+4987,4994,products,GaCL,tpis96,0,1,2,imported-ideal-gas,GaCL
+4995,5002,products,GaCL2,tpis96,0,1,2,imported-ideal-gas,GaCL2
+5003,5010,products,GaCL3,tpis96,0,1,2,imported-ideal-gas,GaCL3
+5011,5018,products,GaF,tpis96,0,1,2,imported-ideal-gas,GaF
+5019,5026,products,GaF2,tpis96,0,1,2,imported-ideal-gas,GaF2
+5027,5034,products,GaF3,tpis96,0,1,2,imported-ideal-gas,GaF3
+5035,5042,products,GaH,tpis96,0,1,2,imported-ideal-gas,GaH
+5043,5050,products,GaI,tpis96,0,1,2,imported-ideal-gas,GaI
+5051,5058,products,GaI2,tpis96,0,1,2,imported-ideal-gas,GaI2
+5059,5066,products,GaI3,tpis96,0,1,2,imported-ideal-gas,GaI3
+5067,5074,products,GaO,tpis96,0,1,2,imported-ideal-gas,GaO
+5075,5082,products,GaOH,tpis96,0,1,2,imported-ideal-gas,GaOH
+5083,5090,products,Ga2Br2,tpis96,0,1,2,imported-ideal-gas,Ga2Br2
+5091,5098,products,Ga2Br4,tpis96,0,1,2,imported-ideal-gas,Ga2Br4
+5099,5106,products,Ga2Br6,tpis96,0,1,2,imported-ideal-gas,Ga2Br6
+5107,5114,products,Ga2CL2,tpis96,0,1,2,imported-ideal-gas,Ga2CL2
+5115,5122,products,Ga2CL4,tpis96,0,1,2,imported-ideal-gas,Ga2CL4
+5123,5130,products,Ga2CL6,tpis96,0,1,2,imported-ideal-gas,Ga2CL6
+5131,5138,products,Ga2F2,tpis96,0,1,2,imported-ideal-gas,Ga2F2
+5139,5146,products,Ga2F4,tpis96,0,1,2,imported-ideal-gas,Ga2F4
+5147,5154,products,Ga2F6,tpis96,0,1,2,imported-ideal-gas,Ga2F6
+5155,5162,products,Ga2I2,tpis96,0,1,2,imported-ideal-gas,Ga2I2
+5163,5170,products,Ga2I4,tpis96,0,1,2,imported-ideal-gas,Ga2I4
+5171,5178,products,Ga2I6,tpis96,0,1,2,imported-ideal-gas,Ga2I6
+5179,5186,products,Ga2O,tpis96,0,1,2,imported-ideal-gas,Ga2O
+5187,5197,products,Ge,g 3/99,0,1,3,imported-ideal-gas,Ge
+5198,5208,products,Ge+,g 3/99,0,1,3,imported-ideal-gas,Ge+
+5209,5219,products,Ge-,g 3/99,0,1,3,imported-ideal-gas,Ge-
+5220,5227,products,GeBr,tpis91,0,1,2,imported-ideal-gas,GeBr
+5228,5235,products,GeBr2,tpis91,0,1,2,imported-ideal-gas,GeBr2
+5236,5243,products,GeBr3,tpis91,0,1,2,imported-ideal-gas,GeBr3
+5244,5251,products,GeBr4,tpis91,0,1,2,imported-ideal-gas,GeBr4
+5252,5259,products,GeCL,tpis91,0,1,2,imported-ideal-gas,GeCL
+5260,5267,products,GeCL2,tpis91,0,1,2,imported-ideal-gas,GeCL2
+5268,5275,products,GeCL3,g 6/01,0,1,2,imported-ideal-gas,GeCL3
+5276,5283,products,GeCL4,tpis91,0,1,2,imported-ideal-gas,GeCL4
+5284,5291,products,GeF,tpis91,0,1,2,imported-ideal-gas,GeF
+5292,5299,products,GeF2,tpis91,0,1,2,imported-ideal-gas,GeF2
+5300,5307,products,GeF3,g 6/01,0,1,2,imported-ideal-gas,GeF3
+5308,5315,products,GeF4,tpis91,0,1,2,imported-ideal-gas,GeF4
+5316,5323,products,GeH4,bar89,0,1,2,imported-ideal-gas,GeH4
+5324,5331,products,GeI,tpis91,0,1,2,imported-ideal-gas,GeI
+5332,5339,products,GeO,tpis91,0,1,2,imported-ideal-gas,GeO
+5340,5347,products,GeO2,tpis91,0,1,2,imported-ideal-gas,GeO2
+5348,5355,products,GeS,tpis91,0,1,2,imported-ideal-gas,GeS
+5356,5363,products,GeS2,tpis91,0,1,2,imported-ideal-gas,GeS2
+5364,5371,products,Ge2,tpis91,0,1,2,imported-ideal-gas,Ge2
+5372,5382,products,H,g 6/97,0,1,3,imported-ideal-gas,H
+5383,5393,products,InertH,g 6/97,0,1,3,imported-ideal-gas,InertH
+5394,5404,products,H+,g10/00,0,1,3,imported-ideal-gas,H+
+5405,5415,products,H-,g 9/96,0,1,3,imported-ideal-gas,H-
+5416,5423,products,HALO,tpis96,0,1,2,imported-ideal-gas,HALO
+5424,5431,products,HALO2,tpis96,0,1,2,imported-ideal-gas,HALO2
+5432,5439,products,HBO,tpis96,0,1,2,imported-ideal-gas,HBO
+5440,5450,products,HBO+,g 1/01,0,1,3,imported-ideal-gas,HBO+
+5451,5458,products,HBO2,tpis96,0,1,2,imported-ideal-gas,HBO2
+5459,5466,products,HBS,g 2/01,0,1,2,imported-ideal-gas,HBS
+5467,5477,products,HBS+,g 1/01,0,1,3,imported-ideal-gas,HBS+
+5478,5485,products,HBr,tpis89,0,1,2,imported-ideal-gas,HBr
+5486,5493,products,HCN,g 6/01,0,1,2,imported-ideal-gas,HCN
+5494,5501,products,HCO,g 1/01,0,1,2,imported-ideal-gas,HCO
+5502,5512,products,HCO+,g 1/01,0,1,3,imported-ideal-gas,HCO+
+5513,5520,products,HCCN,tpis89,0,1,2,imported-ideal-gas,HCCN
+5521,5528,products,HCCO,g 6/01,0,1,2,imported-ideal-gas,HCCO
+5529,5536,products,HCL,tpis89,0,1,2,imported-ideal-gas,HCL
+5537,5547,products,HD,tpis89,0,1,3,imported-ideal-gas,HD
+5548,5558,products,HD+,j 9/77,0,1,3,imported-ideal-gas,HD+
+5559,5566,products,HDO,g 5/99,0,1,2,imported-ideal-gas,HDO
+5567,5574,products,HDO2,g 5/99,0,1,2,imported-ideal-gas,HDO2
+5575,5585,products,HF,tpis89,0,1,3,imported-ideal-gas,HF
+5586,5593,products,HI,j 9/61,0,1,2,imported-ideal-gas,HI
+5594,5601,products,HNC,g 6/01,0,1,2,imported-ideal-gas,HNC
+5602,5609,products,HNCO,g 7/00,0,1,2,imported-ideal-gas,HNCO
+5610,5617,products,HNO,g10/01,0,1,2,imported-ideal-gas,HNO
+5618,5625,products,HNO2,tpis89,0,1,2,imported-ideal-gas,HNO2
+5626,5633,products,HNO3,g 5/99,0,1,2,imported-ideal-gas,HNO3
+5634,5641,products,HOCL,g 1/01,0,1,2,imported-ideal-gas,HOCL
+5642,5649,products,HOF,tpis89,0,1,2,imported-ideal-gas,HOF
+5650,5657,products,HO2,g 4/02,0,1,2,imported-ideal-gas,HO2
+5658,5665,products,HO2-,g 5/02,0,1,2,imported-ideal-gas,HO2-
+5666,5673,products,HPO,tpis89,0,1,2,imported-ideal-gas,HPO
+5674,5681,products,HSO3F,j 6/72,0,1,2,imported-ideal-gas,HSO3F
+5682,5692,products,H2,tpis78,0,1,3,imported-ideal-gas,hydrogen
+5693,5703,products,InertH2,tpis78,0,1,3,imported-ideal-gas,InertH2
+5704,5714,products,H2+,tpis78,0,1,3,imported-ideal-gas,H2+
+5715,5722,products,H2-,j 9/77,0,1,2,imported-ideal-gas,H2-
+5723,5730,products,HBOH,g 9/98,0,1,2,imported-ideal-gas,HBOH
+5731,5738,products,"HCHO,formaldehy",g 5/01,0,1,2,imported-ideal-gas,"HCHO,formaldehy"
+5739,5746,products,HCOOH,g 6/01,0,1,2,imported-ideal-gas,HCOOH
+5747,5754,products,H2F2,tpis89,0,1,2,imported-ideal-gas,H2F2
+5755,5762,products,H2O,g 8/89,0,1,2,imported-ideal-gas,water
+5763,5773,products,H2O+,tpis89,0,1,3,imported-ideal-gas,H2O+
+5774,5781,products,H2O2,g 6/99,0,1,2,imported-ideal-gas,H2O2
+5782,5789,products,H2S,g 4/01,0,1,2,imported-ideal-gas,H2S
+5790,5797,products,H2SO4,tpis89,0,1,2,imported-ideal-gas,H2SO4
+5798,5805,products,H2BOH,tpis96,0,1,2,imported-ideal-gas,H2BOH
+5806,5813,products,HB(OH)2,tpis96,0,1,2,imported-ideal-gas,HB(OH)2
+5814,5821,products,H3BO3,tpis96,0,1,2,imported-ideal-gas,H3BO3
+5822,5829,products,H3B3O3,tpis96,0,1,2,imported-ideal-gas,H3B3O3
+5830,5837,products,H3B3O6,tpis96,0,1,2,imported-ideal-gas,H3B3O6
+5838,5845,products,H3F3,tpis89,0,1,2,imported-ideal-gas,H3F3
+5846,5856,products,H3O+,tpis89,0,1,3,imported-ideal-gas,H3O+
+5857,5864,products,(HCOOH)2,g 6/01,0,1,2,imported-ideal-gas,(HCOOH)2
+5865,5872,products,H4F4,tpis89,0,1,2,imported-ideal-gas,H4F4
+5873,5880,products,H5F5,tpis89,0,1,2,imported-ideal-gas,H5F5
+5881,5888,products,H6F6,tpis89,0,1,2,imported-ideal-gas,H6F6
+5889,5896,products,H7F7,tpis89,0,1,2,imported-ideal-gas,H7F7
+5897,5907,products,He,g 5/97,0,1,3,imported-ideal-gas,He
+5908,5918,products,He+,g 3/97,0,1,3,imported-ideal-gas,He+
+5919,5929,products,Hg,g 1/98,0,1,3,imported-ideal-gas,Hg
+5930,5940,products,Hg+,g 7/97,0,1,3,imported-ideal-gas,Hg+
+5941,5948,products,HgBr2,g12/00,0,1,2,imported-ideal-gas,HgBr2
+5949,5959,products,I,g 3/97,0,1,3,imported-ideal-gas,I
+5960,5970,products,I+,g10/97,0,1,3,imported-ideal-gas,I+
+5971,5981,products,I-,g10/97,0,1,3,imported-ideal-gas,I-
+5982,5989,products,IF5,tpis89,0,1,2,imported-ideal-gas,IF5
+5990,5997,products,IF7,tpis89,0,1,2,imported-ideal-gas,IF7
+5998,6005,products,I2,tpis89,0,1,2,imported-ideal-gas,I2
+6006,6016,products,In,g 1/99,0,1,3,imported-ideal-gas,In
+6017,6027,products,In+,g 4/99,0,1,3,imported-ideal-gas,In+
+6028,6035,products,InBr,tpis96,0,1,2,imported-ideal-gas,InBr
+6036,6043,products,InBr2,tpis96,0,1,2,imported-ideal-gas,InBr2
+6044,6051,products,InBr3,tpis96,0,1,2,imported-ideal-gas,InBr3
+6052,6059,products,InCL,tpis96,0,1,2,imported-ideal-gas,InCL
+6060,6067,products,InCL2,tpis96,0,1,2,imported-ideal-gas,InCL2
+6068,6075,products,InCL3,tpis96,0,1,2,imported-ideal-gas,InCL3
+6076,6083,products,InF,tpis96,0,1,2,imported-ideal-gas,InF
+6084,6091,products,InF2,tpis96,0,1,2,imported-ideal-gas,InF2
+6092,6099,products,InF3,tpis96,0,1,2,imported-ideal-gas,InF3
+6100,6107,products,InH,tpis96,0,1,2,imported-ideal-gas,InH
+6108,6115,products,InI,tpis96,0,1,2,imported-ideal-gas,InI
+6116,6123,products,InI2,tpis96,0,1,2,imported-ideal-gas,InI2
+6124,6131,products,InI3,tpis96,0,1,2,imported-ideal-gas,InI3
+6132,6139,products,InO,tpis96,0,1,2,imported-ideal-gas,InO
+6140,6147,products,InOH,tpis96,0,1,2,imported-ideal-gas,InOH
+6148,6155,products,In2Br2,tpis96,0,1,2,imported-ideal-gas,In2Br2
+6156,6163,products,In2Br4,tpis96,0,1,2,imported-ideal-gas,In2Br4
+6164,6171,products,In2Br6,tpis96,0,1,2,imported-ideal-gas,In2Br6
+6172,6179,products,In2CL2,tpis96,0,1,2,imported-ideal-gas,In2CL2
+6180,6187,products,In2CL4,tpis96,0,1,2,imported-ideal-gas,In2CL4
+6188,6195,products,In2CL6,tpis96,0,1,2,imported-ideal-gas,In2CL6
+6196,6203,products,In2F2,tpis96,0,1,2,imported-ideal-gas,In2F2
+6204,6211,products,In2F4,tpis96,0,1,2,imported-ideal-gas,In2F4
+6212,6219,products,In2F6,tpis96,0,1,2,imported-ideal-gas,In2F6
+6220,6227,products,In2I2,tpis96,0,1,2,imported-ideal-gas,In2I2
+6228,6235,products,In2I4,tpis96,0,1,2,imported-ideal-gas,In2I4
+6236,6243,products,In2I6,tpis96,0,1,2,imported-ideal-gas,In2I6
+6244,6251,products,In2O,tpis96,0,1,2,imported-ideal-gas,In2O
+6252,6262,products,K,g 7/97,0,1,3,imported-ideal-gas,K
+6263,6273,products,K+,g 6/97,0,1,3,imported-ideal-gas,K+
+6274,6284,products,K-,g 9/97,0,1,3,imported-ideal-gas,K-
+6285,6292,products,KALF4,tpis82,0,1,2,imported-ideal-gas,KALF4
+6293,6300,products,KBO2,tpis82,0,1,2,imported-ideal-gas,KBO2
+6301,6308,products,KBr,tpis82,0,1,2,imported-ideal-gas,KBr
+6309,6316,products,KCN,j 3/66,0,1,2,imported-ideal-gas,KCN
+6317,6324,products,KCL,tpis82,0,1,2,imported-ideal-gas,KCL
+6325,6332,products,KF,tpis82,0,1,2,imported-ideal-gas,KF
+6333,6340,products,KH,tpis82,0,1,2,imported-ideal-gas,KH
+6341,6348,products,KI,tpis82,0,1,2,imported-ideal-gas,KI
+6349,6356,products,KLi,tpis82,0,1,2,imported-ideal-gas,KLi
+6357,6364,products,KNO2,tpis82,0,1,2,imported-ideal-gas,KNO2
+6365,6372,products,KNO3,tpis82,0,1,2,imported-ideal-gas,KNO3
+6373,6380,products,KNa,tpis82,0,1,2,imported-ideal-gas,KNa
+6381,6388,products,KO,tpis82,0,1,2,imported-ideal-gas,KO
+6389,6396,products,KOH,g 9/97,0,1,2,imported-ideal-gas,KOH
+6397,6404,products,K2,tpis82,0,1,2,imported-ideal-gas,K2
+6405,6412,products,K2+,tpis82,0,1,2,imported-ideal-gas,K2+
+6413,6420,products,K2Br2,tpis82,0,1,2,imported-ideal-gas,K2Br2
+6421,6428,products,K2CO3,tpis82,0,1,2,imported-ideal-gas,K2CO3
+6429,6436,products,K2C2N2,j 3/66,0,1,2,imported-ideal-gas,K2C2N2
+6437,6444,products,K2CL2,tpis82,0,1,2,imported-ideal-gas,K2CL2
+6445,6452,products,K2F2,tpis82,0,1,2,imported-ideal-gas,K2F2
+6453,6460,products,K2I2,tpis82,0,1,2,imported-ideal-gas,K2I2
+6461,6468,products,K2O,tpis82,0,1,2,imported-ideal-gas,K2O
+6469,6476,products,K2O+,tpis82,0,1,2,imported-ideal-gas,K2O+
+6477,6484,products,K2O2,tpis82,0,1,2,imported-ideal-gas,K2O2
+6485,6492,products,K2O2H2,g 9/97,0,1,2,imported-ideal-gas,K2O2H2
+6493,6500,products,K2SO4,g10/99,0,1,2,imported-ideal-gas,K2SO4
+6501,6511,products,Kr,g 8/97,0,1,3,imported-ideal-gas,Kr
+6512,6522,products,Kr+,g 7/97,0,1,3,imported-ideal-gas,Kr+
+6523,6533,products,Li,g 7/97,0,1,3,imported-ideal-gas,Li
+6534,6544,products,Li+,g 3/97,0,1,3,imported-ideal-gas,Li+
+6545,6555,products,Li-,g 1/98,0,1,3,imported-ideal-gas,Li-
+6556,6563,products,LiALF4,tpis82,0,1,2,imported-ideal-gas,LiALF4
+6564,6571,products,LiBO2,tpis82,0,1,2,imported-ideal-gas,LiBO2
+6572,6579,products,LiBr,tpis82,0,1,2,imported-ideal-gas,LiBr
+6580,6587,products,LiCL,tpis82,0,1,2,imported-ideal-gas,LiCL
+6588,6595,products,LiF,tpis89,0,1,2,imported-ideal-gas,LiF
+6596,6603,products,LiH,tpis82,0,1,2,imported-ideal-gas,LiH
+6604,6611,products,LiI,tpis82,0,1,2,imported-ideal-gas,LiI
+6612,6619,products,LiN,j12/66,0,1,2,imported-ideal-gas,LiN
+6620,6627,products,LiNO2,tpis82,0,1,2,imported-ideal-gas,LiNO2
+6628,6635,products,LiNO3,tpis82,0,1,2,imported-ideal-gas,LiNO3
+6636,6643,products,LiO,tpis82,0,1,2,imported-ideal-gas,LiO
+6644,6651,products,LiOF,j 9/65,0,1,2,imported-ideal-gas,LiOF
+6652,6659,products,LiOH,g12/96,0,1,2,imported-ideal-gas,LiOH
+6660,6667,products,LiON,j 9/66,0,1,2,imported-ideal-gas,LiON
+6668,6675,products,Li2,j12/83,0,1,2,imported-ideal-gas,Li2
+6676,6683,products,Li2+,tpis82,0,1,2,imported-ideal-gas,Li2+
+6684,6691,products,Li2Br2,tpis82,0,1,2,imported-ideal-gas,Li2Br2
+6692,6699,products,Li2CL2,tpis82,0,1,2,imported-ideal-gas,Li2CL2
+6700,6707,products,Li2F2,tpis82,0,1,2,imported-ideal-gas,Li2F2
+6708,6715,products,Li2I2,tpis82,0,1,2,imported-ideal-gas,Li2I2
+6716,6723,products,Li2O,tpis82,0,1,2,imported-ideal-gas,Li2O
+6724,6731,products,Li2O+,tpis82,0,1,2,imported-ideal-gas,Li2O+
+6732,6739,products,Li2O2,tpis82,0,1,2,imported-ideal-gas,Li2O2
+6740,6747,products,Li2O2H2,g12/96,0,1,2,imported-ideal-gas,Li2O2H2
+6748,6755,products,Li2SO4,j12/78,0,1,2,imported-ideal-gas,Li2SO4
+6756,6763,products,Li3+,tpis82,0,1,2,imported-ideal-gas,Li3+
+6764,6771,products,Li3Br3,tpis82,0,1,2,imported-ideal-gas,Li3Br3
+6772,6779,products,Li3CL3,tpis82,0,1,2,imported-ideal-gas,Li3CL3
+6780,6787,products,Li3F3,tpis82,0,1,2,imported-ideal-gas,Li3F3
+6788,6795,products,Li3I3,tpis82,0,1,2,imported-ideal-gas,Li3I3
+6796,6806,products,Mg,g 6/97,0,1,3,imported-ideal-gas,Mg
+6807,6817,products,Mg+,g 6/97,0,1,3,imported-ideal-gas,Mg+
+6818,6825,products,MgBr,tpis96,0,1,2,imported-ideal-gas,MgBr
+6826,6833,products,MgBr2,tpis96,0,1,2,imported-ideal-gas,MgBr2
+6834,6841,products,MgCL,tpis96,0,1,2,imported-ideal-gas,MgCL
+6842,6852,products,MgCL+,g 1/01,0,1,3,imported-ideal-gas,MgCL+
+6853,6860,products,MgCL2,tpis96,0,1,2,imported-ideal-gas,MgCL2
+6861,6868,products,MgF,tpis96,0,1,2,imported-ideal-gas,MgF
+6869,6879,products,MgF+,g 2/01,0,1,3,imported-ideal-gas,MgF+
+6880,6887,products,MgF2,tpis96,0,1,2,imported-ideal-gas,MgF2
+6888,6898,products,MgF2+,g 2/01,0,1,3,imported-ideal-gas,MgF2+
+6899,6906,products,MgH,tpis96,0,1,2,imported-ideal-gas,MgH
+6907,6914,products,MgI,tpis96,0,1,2,imported-ideal-gas,MgI
+6915,6922,products,MgI2,tpis96,0,1,2,imported-ideal-gas,MgI2
+6923,6930,products,MgN,j 3/64,0,1,2,imported-ideal-gas,MgN
+6931,6941,products,MgO,tpis96,0,1,3,imported-ideal-gas,MgO
+6942,6949,products,MgOH,tpis96,0,1,2,imported-ideal-gas,MgOH
+6950,6960,products,MgOH+,g 1/01,0,1,3,imported-ideal-gas,MgOH+
+6961,6968,products,Mg(OH)2,tpis96,0,1,2,imported-ideal-gas,Mg(OH)2
+6969,6976,products,MgS,tpis96,0,1,2,imported-ideal-gas,MgS
+6977,6984,products,Mg2,tpis96,0,1,2,imported-ideal-gas,Mg2
+6985,6992,products,Mg2F4,j12/75,0,1,2,imported-ideal-gas,Mg2F4
+6993,7003,products,Mn,g 7/97,0,1,3,imported-ideal-gas,Mn
+7004,7014,products,Mn+,g 6/97,0,1,3,imported-ideal-gas,Mn+
+7015,7025,products,Mo,g 7/97,0,1,3,imported-ideal-gas,Mo
+7026,7036,products,Mo+,g 7/97,0,1,3,imported-ideal-gas,Mo+
+7037,7047,products,Mo-,g10/97,0,1,3,imported-ideal-gas,Mo-
+7048,7058,products,MoO,tpis89,0,1,3,imported-ideal-gas,MoO
+7059,7066,products,MoO2,tpis82,0,1,2,imported-ideal-gas,MoO2
+7067,7074,products,MoO3,tpis82,0,1,2,imported-ideal-gas,MoO3
+7075,7082,products,MoO3-,tpis82,0,1,2,imported-ideal-gas,MoO3-
+7083,7090,products,Mo2O6,tpis82,0,1,2,imported-ideal-gas,Mo2O6
+7091,7098,products,Mo3O9,tpis82,0,1,2,imported-ideal-gas,Mo3O9
+7099,7106,products,Mo4O12,tpis82,0,1,2,imported-ideal-gas,Mo4O12
+7107,7114,products,Mo5O15,tpis82,0,1,2,imported-ideal-gas,Mo5O15
+7115,7125,products,N,g 5/97,0,1,3,imported-ideal-gas,N
+7126,7136,products,N+,g 6/97,0,1,3,imported-ideal-gas,N+
+7137,7147,products,N-,j12/82,0,1,3,imported-ideal-gas,N-
+7148,7155,products,NCO,g 6/01,0,1,2,imported-ideal-gas,NCO
+7156,7163,products,ND,g 4/01,0,1,2,imported-ideal-gas,ND
+7164,7171,products,ND2,g 4/01,0,1,2,imported-ideal-gas,ND2
+7172,7179,products,ND3,g 4/01,0,1,2,imported-ideal-gas,ND3
+7180,7187,products,NF,tpis89,0,1,2,imported-ideal-gas,NF
+7188,7195,products,NF2,g 4/99,0,1,2,imported-ideal-gas,NF2
+7196,7203,products,NF3,g 4/99,0,1,2,imported-ideal-gas,NF3
+7204,7214,products,NH,g 4/99,0,1,3,imported-ideal-gas,NH
+7215,7225,products,NH+,g 5/99,0,1,3,imported-ideal-gas,NH+
+7226,7233,products,NHF,tpis89,0,1,2,imported-ideal-gas,NHF
+7234,7241,products,NHF2,tpis89,0,1,2,imported-ideal-gas,NHF2
+7242,7249,products,NH2,g 3/01,0,1,2,imported-ideal-gas,NH2
+7250,7257,products,NH2F,tpis89,0,1,2,imported-ideal-gas,NH2F
+7258,7265,products,NH3,tpis89,0,1,2,imported-ideal-gas,ammonia
+7266,7273,products,NH2OH,tpis89,0,1,2,imported-ideal-gas,NH2OH
+7274,7281,products,NH4+,tpis89,0,1,2,imported-ideal-gas,NH4+
+7282,7292,products,NO,tpis89,0,1,3,imported-ideal-gas,NO
+7293,7303,products,NO+,g 5/99,0,1,3,imported-ideal-gas,NO+
+7304,7311,products,NOCL,g 4/99,0,1,2,imported-ideal-gas,NOCL
+7312,7319,products,NOF,g 4/99,0,1,2,imported-ideal-gas,NOF
+7320,7327,products,NOF3,tpis89,0,1,2,imported-ideal-gas,NOF3
+7328,7335,products,NO2,g 4/99,0,1,2,imported-ideal-gas,NO2
+7336,7343,products,NO2-,tpis89,0,1,2,imported-ideal-gas,NO2-
+7344,7351,products,NO2CL,g 4/99,0,1,2,imported-ideal-gas,NO2CL
+7352,7359,products,NO2F,g 4/99,0,1,2,imported-ideal-gas,NO2F
+7360,7367,products,NO3,j12/64,0,1,2,imported-ideal-gas,NO3
+7368,7375,products,NO3-,tpis89,0,1,2,imported-ideal-gas,NO3-
+7376,7383,products,NO3F,tpis89,0,1,2,imported-ideal-gas,NO3F
+7384,7394,products,N2,tpis78,0,1,3,imported-ideal-gas,nitrogen
+7395,7405,products,N2+,tpis89,0,1,3,imported-ideal-gas,N2+
+7406,7416,products,N2-,j 9/77,0,1,3,imported-ideal-gas,N2-
+7417,7424,products,NCN,g 6/01,0,1,2,imported-ideal-gas,NCN
+7425,7432,products,"N2D2,cis",g 6/01,0,1,2,imported-ideal-gas,"N2D2,cis"
+7433,7440,products,N2F2,tpis89,0,1,2,imported-ideal-gas,N2F2
+7441,7448,products,N2F4,tpis89,0,1,2,imported-ideal-gas,N2F4
+7449,7456,products,N2H2,g 5/99,0,1,2,imported-ideal-gas,N2H2
+7457,7464,products,NH2NO2,tpis89,0,1,2,imported-ideal-gas,NH2NO2
+7465,7472,products,N2H4,g 4/99,0,1,2,imported-ideal-gas,N2H4
+7473,7480,products,N2O,g 4/99,0,1,2,imported-ideal-gas,N2O
+7481,7488,products,N2O+,j12/70,0,1,2,imported-ideal-gas,N2O+
+7489,7496,products,N2O3,g 4/99,0,1,2,imported-ideal-gas,N2O3
+7497,7504,products,N2O4,tpis89,0,1,2,imported-ideal-gas,N2O4
+7505,7512,products,N2O5,g 4/99,0,1,2,imported-ideal-gas,N2O5
+7513,7520,products,N3,tpis89,0,1,2,imported-ideal-gas,N3
+7521,7528,products,N3H,g 4/99,0,1,2,imported-ideal-gas,N3H
+7529,7539,products,Na,g 8/97,0,1,3,imported-ideal-gas,Na
+7540,7550,products,Na+,g 1/98,0,1,3,imported-ideal-gas,Na+
+7551,7561,products,Na-,g 4/97,0,1,3,imported-ideal-gas,Na-
+7562,7569,products,NaALF4,tpis82,0,1,2,imported-ideal-gas,NaALF4
+7570,7577,products,NaBO2,tpis82,0,1,2,imported-ideal-gas,NaBO2
+7578,7585,products,NaBr,tpis82,0,1,2,imported-ideal-gas,NaBr
+7586,7593,products,NaCN,j 3/66,0,1,2,imported-ideal-gas,NaCN
+7594,7601,products,NaCL,tpis82,0,1,2,imported-ideal-gas,NaCL
+7602,7609,products,NaF,tpis82,0,1,2,imported-ideal-gas,NaF
+7610,7617,products,NaH,tpis82,0,1,2,imported-ideal-gas,NaH
+7618,7625,products,NaI,tpis82,0,1,2,imported-ideal-gas,NaI
+7626,7633,products,NaLi,tpis82,0,1,2,imported-ideal-gas,NaLi
+7634,7641,products,NaNO2,g10/99,0,1,2,imported-ideal-gas,NaNO2
+7642,7649,products,NaNO3,tpis82,0,1,2,imported-ideal-gas,NaNO3
+7650,7657,products,NaO,tpis82,0,1,2,imported-ideal-gas,NaO
+7658,7665,products,NaOH,g12/96,0,1,2,imported-ideal-gas,NaOH
+7666,7676,products,NaOH+,g 2/01,0,1,3,imported-ideal-gas,NaOH+
+7677,7684,products,Na2,tpis82,0,1,2,imported-ideal-gas,Na2
+7685,7692,products,Na2Br2,tpis82,0,1,2,imported-ideal-gas,Na2Br2
+7693,7700,products,Na2CL2,tpis82,0,1,2,imported-ideal-gas,Na2CL2
+7701,7708,products,Na2F2,tpis82,0,1,2,imported-ideal-gas,Na2F2
+7709,7716,products,Na2I2,tpis82,0,1,2,imported-ideal-gas,Na2I2
+7717,7724,products,Na2O,tpis82,0,1,2,imported-ideal-gas,Na2O
+7725,7732,products,Na2O+,tpis82,0,1,2,imported-ideal-gas,Na2O+
+7733,7740,products,Na2O2,tpis82,0,1,2,imported-ideal-gas,Na2O2
+7741,7748,products,Na2O2H2,g 8/01,0,1,2,imported-ideal-gas,Na2O2H2
+7749,7756,products,Na2SO4,tpis82,0,1,2,imported-ideal-gas,Na2SO4
+7757,7764,products,Na3CL3,tpis82,0,1,2,imported-ideal-gas,Na3CL3
+7765,7772,products,Na3F3,tpis82,0,1,2,imported-ideal-gas,Na3F3
+7773,7783,products,Nb,g 3/98,0,1,3,imported-ideal-gas,Nb
+7784,7794,products,Nb+,g 7/97,0,1,3,imported-ideal-gas,Nb+
+7795,7805,products,Nb-,g 9/97,0,1,3,imported-ideal-gas,Nb-
+7806,7813,products,NbCL5,j12/74,0,1,2,imported-ideal-gas,NbCL5
+7814,7824,products,NbO,tpis82,0,1,3,imported-ideal-gas,NbO
+7825,7832,products,NbOCL3,bar 89,0,1,2,imported-ideal-gas,NbOCL3
+7833,7840,products,NbO2,tpis82,0,1,2,imported-ideal-gas,NbO2
+7841,7851,products,Ne,g 5/97,0,1,3,imported-ideal-gas,Ne
+7852,7862,products,Ne+,g 3/97,0,1,3,imported-ideal-gas,Ne+
+7863,7873,products,Ni,g 8/97,0,1,3,imported-ideal-gas,Ni
+7874,7884,products,Ni+,g 8/97,0,1,3,imported-ideal-gas,Ni+
+7885,7895,products,Ni-,g 9/97,0,1,3,imported-ideal-gas,Ni-
+7896,7903,products,NiCL,j 9/77,0,1,2,imported-ideal-gas,NiCL
+7904,7911,products,NiCL2,j 9/77,0,1,2,imported-ideal-gas,NiCL2
+7912,7919,products,NiO,g12/00,0,1,2,imported-ideal-gas,NiO
+7920,7927,products,NiS,j12/76,0,1,2,imported-ideal-gas,NiS
+7928,7938,products,O,g 5/97,0,1,3,imported-ideal-gas,O
+7939,7949,products,InertO,g 5/97,0,1,3,imported-ideal-gas,InertO
+7950,7960,products,O+,g 8/97,0,1,3,imported-ideal-gas,O+
+7961,7971,products,O-,g 1/97,0,1,3,imported-ideal-gas,O-
+7972,7979,products,OD,g 4/02,0,1,2,imported-ideal-gas,OD
+7980,7987,products,OD-,g 4/02,0,1,2,imported-ideal-gas,OD-
+7988,7998,products,OH,g 4/02,0,1,3,imported-ideal-gas,OH
+7999,8009,products,OH+,g 4/02,0,1,3,imported-ideal-gas,OH+
+8010,8017,products,OH-,g 4/02,0,1,2,imported-ideal-gas,OH-
+8018,8028,products,O2,tpis89,0,1,3,imported-ideal-gas,oxygen
+8029,8039,products,InertO2,tpis89,0,1,3,imported-ideal-gas,InertO2
+8040,8050,products,O2+,tpis89,0,1,3,imported-ideal-gas,O2+
+8051,8058,products,O2-,g11/99,0,1,2,imported-ideal-gas,O2-
+8059,8066,products,O3,g 8/01,0,1,2,imported-ideal-gas,O3
+8067,8077,products,P,g 5/97,0,1,3,imported-ideal-gas,P
+8078,8088,products,P+,g 4/97,0,1,3,imported-ideal-gas,P+
+8089,8099,products,P-,g 4/97,0,1,3,imported-ideal-gas,P-
+8100,8107,products,PCL,tpis89,0,1,2,imported-ideal-gas,PCL
+8108,8115,products,PCL2,tpis89,0,1,2,imported-ideal-gas,PCL2
+8116,8123,products,PCL2-,tpis89,0,1,2,imported-ideal-gas,PCL2-
+8124,8131,products,PCL3,tpis89,0,1,2,imported-ideal-gas,PCL3
+8132,8139,products,PCL5,tpis89,0,1,2,imported-ideal-gas,PCL5
+8140,8147,products,PF,tpis89,0,1,2,imported-ideal-gas,PF
+8148,8158,products,PF+,j 6/77,0,1,3,imported-ideal-gas,PF+
+8159,8169,products,PF-,j 6/77,0,1,3,imported-ideal-gas,PF-
+8170,8177,products,PFCL,tpis89,0,1,2,imported-ideal-gas,PFCL
+8178,8185,products,PFCL-,tpis89,0,1,2,imported-ideal-gas,PFCL-
+8186,8193,products,PFCL2,tpis89,0,1,2,imported-ideal-gas,PFCL2
+8194,8201,products,PFCL4,tpis89,0,1,2,imported-ideal-gas,PFCL4
+8202,8209,products,PF2,tpis89,0,1,2,imported-ideal-gas,PF2
+8210,8217,products,PF2-,tpis89,0,1,2,imported-ideal-gas,PF2-
+8218,8225,products,PF2CL,tpis89,0,1,2,imported-ideal-gas,PF2CL
+8226,8233,products,PF2CL3,tpis89,0,1,2,imported-ideal-gas,PF2CL3
+8234,8241,products,PF3,tpis89,0,1,2,imported-ideal-gas,PF3
+8242,8249,products,PF3CL2,tpis89,0,1,2,imported-ideal-gas,PF3CL2
+8250,8257,products,PF4CL,tpis89,0,1,2,imported-ideal-gas,PF4CL
+8258,8265,products,PF5,tpis89,0,1,2,imported-ideal-gas,PF5
+8266,8273,products,PH,tpis89,0,1,2,imported-ideal-gas,PH
+8274,8281,products,PH2,tpis89,0,1,2,imported-ideal-gas,PH2
+8282,8289,products,PH2-,tpis89,0,1,2,imported-ideal-gas,PH2-
+8290,8297,products,PH3,j 6/62,0,1,2,imported-ideal-gas,PH3
+8298,8305,products,PN,tpis89,0,1,2,imported-ideal-gas,PN
+8306,8313,products,PO,tpis89,0,1,2,imported-ideal-gas,PO
+8314,8321,products,PO-,tpis89,0,1,2,imported-ideal-gas,PO-
+8322,8329,products,POCL3,tpis89,0,1,2,imported-ideal-gas,POCL3
+8330,8337,products,POFCL2,tpis89,0,1,2,imported-ideal-gas,POFCL2
+8338,8345,products,POF2CL,tpis89,0,1,2,imported-ideal-gas,POF2CL
+8346,8353,products,POF3,tpis89,0,1,2,imported-ideal-gas,POF3
+8354,8361,products,PO2,tpis89,0,1,2,imported-ideal-gas,PO2
+8362,8369,products,PO2-,tpis89,0,1,2,imported-ideal-gas,PO2-
+8370,8377,products,PS,tpis89,0,1,2,imported-ideal-gas,PS
+8378,8385,products,P2,tpis89,0,1,2,imported-ideal-gas,P2
+8386,8393,products,P2O3,tpis89,0,1,2,imported-ideal-gas,P2O3
+8394,8401,products,P2O4,tpis89,0,1,2,imported-ideal-gas,P2O4
+8402,8409,products,P2O5,tpis89,0,1,2,imported-ideal-gas,P2O5
+8410,8417,products,P3,tpis89,0,1,2,imported-ideal-gas,P3
+8418,8425,products,P3O6,tpis89,0,1,2,imported-ideal-gas,P3O6
+8426,8433,products,P4,tpis89,0,1,2,imported-ideal-gas,P4
+8434,8441,products,P4O6,tpis89,0,1,2,imported-ideal-gas,P4O6
+8442,8449,products,P4O7,tpis89,0,1,2,imported-ideal-gas,P4O7
+8450,8457,products,P4O8,tpis89,0,1,2,imported-ideal-gas,P4O8
+8458,8465,products,P4O9,tpis89,0,1,2,imported-ideal-gas,P4O9
+8466,8473,products,P4O10,tpis89,0,1,2,imported-ideal-gas,P4O10
+8474,8484,products,Pb,g 8/97,0,1,3,imported-ideal-gas,Pb
+8485,8495,products,Pb+,g10/97,0,1,3,imported-ideal-gas,Pb+
+8496,8506,products,Pb-,g 9/97,0,1,3,imported-ideal-gas,Pb-
+8507,8514,products,PbBr,tpis91,0,1,2,imported-ideal-gas,PbBr
+8515,8522,products,PbBr2,tpis91,0,1,2,imported-ideal-gas,PbBr2
+8523,8530,products,PbBr3,tpis91,0,1,2,imported-ideal-gas,PbBr3
+8531,8538,products,PbBr4,tpis91,0,1,2,imported-ideal-gas,PbBr4
+8539,8546,products,PbCL,tpis91,0,1,2,imported-ideal-gas,PbCL
+8547,8554,products,PbCL2,tpis91,0,1,2,imported-ideal-gas,PbCL2
+8555,8562,products,PbCL3,tpis91,0,1,2,imported-ideal-gas,PbCL3
+8563,8570,products,PbCL4,tpis91,0,1,2,imported-ideal-gas,PbCL4
+8571,8578,products,PbF,tpis91,0,1,2,imported-ideal-gas,PbF
+8579,8586,products,PbF2,tpis91,0,1,2,imported-ideal-gas,PbF2
+8587,8594,products,PbF3,tpis91,0,1,2,imported-ideal-gas,PbF3
+8595,8602,products,PbF4,tpis91,0,1,2,imported-ideal-gas,PbF4
+8603,8610,products,PbI,tpis91,0,1,2,imported-ideal-gas,PbI
+8611,8618,products,PbI2,tpis91,0,1,2,imported-ideal-gas,PbI2
+8619,8626,products,PbI3,tpis91,0,1,2,imported-ideal-gas,PbI3
+8627,8634,products,PbI4,tpis91,0,1,2,imported-ideal-gas,PbI4
+8635,8642,products,PbO,tpis91,0,1,2,imported-ideal-gas,PbO
+8643,8650,products,PbO2,tpis91,0,1,2,imported-ideal-gas,PbO2
+8651,8658,products,PbS,tpis91,0,1,2,imported-ideal-gas,PbS
+8659,8666,products,PbS2,tpis91,0,1,2,imported-ideal-gas,PbS2
+8667,8677,products,Rb,g 1/98,0,1,3,imported-ideal-gas,Rb
+8678,8688,products,Rb+,g 1/98,0,1,3,imported-ideal-gas,Rb+
+8689,8699,products,Rb-,g 9/97,0,1,3,imported-ideal-gas,Rb-
+8700,8707,products,RbBO2,tpis82,0,1,2,imported-ideal-gas,RbBO2
+8708,8715,products,RbBr,tpis82,0,1,2,imported-ideal-gas,RbBr
+8716,8723,products,RbCL,tpis82,0,1,2,imported-ideal-gas,RbCL
+8724,8731,products,RbF,tpis82,0,1,2,imported-ideal-gas,RbF
+8732,8739,products,RbH,tpis82,0,1,2,imported-ideal-gas,RbH
+8740,8747,products,RbI,tpis82,0,1,2,imported-ideal-gas,RbI
+8748,8755,products,RbK,tpis82,0,1,2,imported-ideal-gas,RbK
+8756,8763,products,RbLi,tpis82,0,1,2,imported-ideal-gas,RbLi
+8764,8771,products,RbNO2,tpis82,0,1,2,imported-ideal-gas,RbNO2
+8772,8779,products,RbNO3,tpis82,0,1,2,imported-ideal-gas,RbNO3
+8780,8787,products,RbNa,tpis82,0,1,2,imported-ideal-gas,RbNa
+8788,8795,products,RbO,tpis82,0,1,2,imported-ideal-gas,RbO
+8796,8803,products,RbOH,g 9/97,0,1,2,imported-ideal-gas,RbOH
+8804,8811,products,Rb2Br2,tpis82,0,1,2,imported-ideal-gas,Rb2Br2
+8812,8819,products,Rb2CL2,tpis82,0,1,2,imported-ideal-gas,Rb2CL2
+8820,8827,products,Rb2F2,tpis82,0,1,2,imported-ideal-gas,Rb2F2
+8828,8835,products,Rb2I2,tpis82,0,1,2,imported-ideal-gas,Rb2I2
+8836,8843,products,Rb2O,tpis82,0,1,2,imported-ideal-gas,Rb2O
+8844,8851,products,Rb2O2,tpis82,0,1,2,imported-ideal-gas,Rb2O2
+8852,8859,products,Rb2O2H2,g 9/97,0,1,2,imported-ideal-gas,Rb2O2H2
+8860,8867,products,Rb2SO4,g10/99,0,1,2,imported-ideal-gas,Rb2SO4
+8868,8878,products,Rn,g 5/97,0,1,3,imported-ideal-gas,Rn
+8879,8889,products,Rn+,g 1/97,0,1,3,imported-ideal-gas,Rn+
+8890,8900,products,S,g 5/97,0,1,3,imported-ideal-gas,S
+8901,8911,products,S+,g 1/98,0,1,3,imported-ideal-gas,S+
+8912,8922,products,S-,g 4/97,0,1,3,imported-ideal-gas,S-
+8923,8930,products,SCL,j 6/78,0,1,2,imported-ideal-gas,SCL
+8931,8938,products,SCL2,j 6/78,0,1,2,imported-ideal-gas,SCL2
+8939,8949,products,SCL2+,j 6/78,0,1,3,imported-ideal-gas,SCL2+
+8950,8957,products,SD,j 6/77,0,1,2,imported-ideal-gas,SD
+8958,8965,products,SF,tpis89,0,1,2,imported-ideal-gas,SF
+8966,8976,products,SF+,g 1/01,0,1,3,imported-ideal-gas,SF+
+8977,8984,products,SF-,tpis89,0,1,2,imported-ideal-gas,SF-
+8985,8992,products,SF2,tpis89,0,1,2,imported-ideal-gas,SF2
+8993,9003,products,SF2+,g 1/01,0,1,3,imported-ideal-gas,SF2+
+9004,9014,products,SF2-,g 1/01,0,1,3,imported-ideal-gas,SF2-
+9015,9022,products,SF3,tpis89,0,1,2,imported-ideal-gas,SF3
+9023,9033,products,SF3+,j12/76,0,1,3,imported-ideal-gas,SF3+
+9034,9041,products,SF3-,tpis89,0,1,2,imported-ideal-gas,SF3-
+9042,9049,products,SF4,tpis89,0,1,2,imported-ideal-gas,SF4
+9050,9060,products,SF4+,j12/76,0,1,3,imported-ideal-gas,SF4+
+9061,9071,products,SF4-,j12/76,0,1,3,imported-ideal-gas,SF4-
+9072,9079,products,SF5,tpis89,0,1,2,imported-ideal-gas,SF5
+9080,9090,products,SF5+,j12/77,0,1,3,imported-ideal-gas,SF5+
+9091,9098,products,SF5-,tpis89,0,1,2,imported-ideal-gas,SF5-
+9099,9106,products,SF6,tpis89,0,1,2,imported-ideal-gas,SF6
+9107,9117,products,SF6-,j 6/77,0,1,3,imported-ideal-gas,SF6-
+9118,9125,products,SH,g10/01,0,1,2,imported-ideal-gas,SH
+9126,9133,products,SH-,g10/01,0,1,2,imported-ideal-gas,SH-
+9134,9141,products,SN,tpis89,0,1,2,imported-ideal-gas,SN
+9142,9149,products,SO,tpis89,0,1,2,imported-ideal-gas,SO
+9150,9157,products,SO-,tpis89,0,1,2,imported-ideal-gas,SO-
+9158,9165,products,SOF2,tpis89,0,1,2,imported-ideal-gas,SOF2
+9166,9173,products,SO2,tpis89,0,1,2,imported-ideal-gas,SO2
+9174,9181,products,SO2-,tpis89,0,1,2,imported-ideal-gas,SO2-
+9182,9189,products,SO2CL2,j 6/71,0,1,2,imported-ideal-gas,SO2CL2
+9190,9197,products,SO2FCL,j 6/71,0,1,2,imported-ideal-gas,SO2FCL
+9198,9205,products,SO2F2,tpis89,0,1,2,imported-ideal-gas,SO2F2
+9206,9213,products,SO3,tpis89,0,1,2,imported-ideal-gas,SO3
+9214,9221,products,S2,tpis89,0,1,2,imported-ideal-gas,S2
+9222,9229,products,S2-,tpis89,0,1,2,imported-ideal-gas,S2-
+9230,9237,products,S2CL2,g12/00,0,1,2,imported-ideal-gas,S2CL2
+9238,9245,products,S2F2,j 6/76,0,1,2,imported-ideal-gas,S2F2
+9246,9253,products,S2O,tpis89,0,1,2,imported-ideal-gas,S2O
+9254,9261,products,S3,tpis89,0,1,2,imported-ideal-gas,S3
+9262,9269,products,S4,tpis89,0,1,2,imported-ideal-gas,S4
+9270,9277,products,S5,tpis89,0,1,2,imported-ideal-gas,S5
+9278,9285,products,S6,tpis89,0,1,2,imported-ideal-gas,S6
+9286,9293,products,S7,tpis89,0,1,2,imported-ideal-gas,S7
+9294,9301,products,S8,tpis89,0,1,2,imported-ideal-gas,S8
+9302,9312,products,Sc,g 1/99,0,1,3,imported-ideal-gas,Sc
+9313,9323,products,Sc+,g 7/97,0,1,3,imported-ideal-gas,Sc+
+9324,9334,products,Sc-,g 9/97,0,1,3,imported-ideal-gas,Sc-
+9335,9345,products,ScO,tpis89,0,1,3,imported-ideal-gas,ScO
+9346,9356,products,ScO+,g10/99,0,1,3,imported-ideal-gas,ScO+
+9357,9364,products,ScO2,tpis82,0,1,2,imported-ideal-gas,ScO2
+9365,9372,products,Sc2O,tpis82,0,1,2,imported-ideal-gas,Sc2O
+9373,9380,products,Sc2O2,tpis82,0,1,2,imported-ideal-gas,Sc2O2
+9381,9391,products,Si,g 8/97,0,1,3,imported-ideal-gas,Si
+9392,9402,products,Si+,g 4/97,0,1,3,imported-ideal-gas,Si+
+9403,9413,products,Si-,g 4/97,0,1,3,imported-ideal-gas,Si-
+9414,9421,products,SiBr,tpis91,0,1,2,imported-ideal-gas,SiBr
+9422,9429,products,SiBr2,tpis91,0,1,2,imported-ideal-gas,SiBr2
+9430,9437,products,SiBr3,tpis91,0,1,2,imported-ideal-gas,SiBr3
+9438,9445,products,SiBr4,tpis91,0,1,2,imported-ideal-gas,SiBr4
+9446,9453,products,SiC,tpis91,0,1,2,imported-ideal-gas,SiC
+9454,9461,products,SiC2,tpis91,0,1,2,imported-ideal-gas,SiC2
+9462,9469,products,SiCL,tpis91,0,1,2,imported-ideal-gas,SiCL
+9470,9477,products,SiCL2,tpis91,0,1,2,imported-ideal-gas,SiCL2
+9478,9485,products,SiCL3,tpis91,0,1,2,imported-ideal-gas,SiCL3
+9486,9493,products,SiCL4,tpis91,0,1,2,imported-ideal-gas,SiCL4
+9494,9501,products,SiF,tpis91,0,1,2,imported-ideal-gas,SiF
+9502,9509,products,SiFCL,tpis91,0,1,2,imported-ideal-gas,SiFCL
+9510,9517,products,SiF2,tpis91,0,1,2,imported-ideal-gas,SiF2
+9518,9525,products,SiF3,tpis91,0,1,2,imported-ideal-gas,SiF3
+9526,9533,products,SiF4,g 6/01,0,1,2,imported-ideal-gas,SiF4
+9534,9541,products,SiH,tpis91,0,1,2,imported-ideal-gas,SiH
+9542,9549,products,SiH+,j12/71,0,1,2,imported-ideal-gas,SiH+
+9550,9557,products,SiHBr3,j12/76,0,1,2,imported-ideal-gas,SiHBr3
+9558,9565,products,SiHCL,tpis91,0,1,2,imported-ideal-gas,SiHCL
+9566,9573,products,SiHCL3,j12/76,0,1,2,imported-ideal-gas,SiHCL3
+9574,9581,products,SiHF,tpis91,0,1,2,imported-ideal-gas,SiHF
+9582,9589,products,SiHF3,j 6/76,0,1,2,imported-ideal-gas,SiHF3
+9590,9597,products,SiHI3,j12/76,0,1,2,imported-ideal-gas,SiHI3
+9598,9605,products,SiH2,g 3/01,0,1,2,imported-ideal-gas,SiH2
+9606,9613,products,SiH2Br2,j12/76,0,1,2,imported-ideal-gas,SiH2Br2
+9614,9621,products,SiH2CL2,j12/76,0,1,2,imported-ideal-gas,SiH2CL2
+9622,9629,products,SiH2F2,j 6/76,0,1,2,imported-ideal-gas,SiH2F2
+9630,9637,products,SiH2I2,j12/76,0,1,2,imported-ideal-gas,SiH2I2
+9638,9645,products,SiH3,g 3/99,0,1,2,imported-ideal-gas,SiH3
+9646,9653,products,SiH3Br,j12/76,0,1,2,imported-ideal-gas,SiH3Br
+9654,9661,products,SiH3CL,j12/76,0,1,2,imported-ideal-gas,SiH3CL
+9662,9669,products,SiH3F,j 6/76,0,1,2,imported-ideal-gas,SiH3F
+9670,9677,products,SiH3I,j12/76,0,1,2,imported-ideal-gas,SiH3I
+9678,9685,products,SiH4,tpis91,0,1,2,imported-ideal-gas,SiH4
+9686,9693,products,SiI,tpis91,0,1,2,imported-ideal-gas,SiI
+9694,9701,products,SiI2,j12/76,0,1,2,imported-ideal-gas,SiI2
+9702,9709,products,SiN,g 5/99,0,1,2,imported-ideal-gas,SiN
+9710,9717,products,SiO,tpis91,0,1,2,imported-ideal-gas,SiO
+9718,9725,products,SiO2,tpis91,0,1,2,imported-ideal-gas,SiO2
+9726,9733,products,SiS,tpis91,0,1,2,imported-ideal-gas,SiS
+9734,9741,products,SiS2,tpis91,0,1,2,imported-ideal-gas,SiS2
+9742,9749,products,Si2,tpis91,0,1,2,imported-ideal-gas,Si2
+9750,9757,products,Si2C,tpis91,0,1,2,imported-ideal-gas,Si2C
+9758,9765,products,Si2F6,g 6/01,0,1,2,imported-ideal-gas,Si2F6
+9766,9773,products,Si2N,j 3/67,0,1,2,imported-ideal-gas,Si2N
+9774,9781,products,Si3,g 7/95,0,1,2,imported-ideal-gas,Si3
+9782,9792,products,Sn,g 7/97,0,1,3,imported-ideal-gas,Sn
+9793,9803,products,Sn+,g 7/97,0,1,3,imported-ideal-gas,Sn+
+9804,9814,products,Sn-,g 9/97,0,1,3,imported-ideal-gas,Sn-
+9815,9822,products,SnBr,tpis91,0,1,2,imported-ideal-gas,SnBr
+9823,9830,products,SnBr2,tpis91,0,1,2,imported-ideal-gas,SnBr2
+9831,9838,products,SnBr3,tpis91,0,1,2,imported-ideal-gas,SnBr3
+9839,9846,products,SnBr4,tpis91,0,1,2,imported-ideal-gas,SnBr4
+9847,9854,products,SnCL,tpis91,0,1,2,imported-ideal-gas,SnCL
+9855,9862,products,SnCL2,tpis91,0,1,2,imported-ideal-gas,SnCL2
+9863,9870,products,SnCL3,tpis91,0,1,2,imported-ideal-gas,SnCL3
+9871,9878,products,SnCL4,tpis91,0,1,2,imported-ideal-gas,SnCL4
+9879,9886,products,SnF,tpis91,0,1,2,imported-ideal-gas,SnF
+9887,9894,products,SnF2,tpis91,0,1,2,imported-ideal-gas,SnF2
+9895,9902,products,SnF3,tpis91,0,1,2,imported-ideal-gas,SnF3
+9903,9910,products,SnF4,tpis91,0,1,2,imported-ideal-gas,SnF4
+9911,9918,products,SnI,tpis91,0,1,2,imported-ideal-gas,SnI
+9919,9926,products,SnI2,tpis91,0,1,2,imported-ideal-gas,SnI2
+9927,9934,products,SnI3,tpis91,0,1,2,imported-ideal-gas,SnI3
+9935,9942,products,SnI4,tpis91,0,1,2,imported-ideal-gas,SnI4
+9943,9950,products,SnO,tpis91,0,1,2,imported-ideal-gas,SnO
+9951,9958,products,SnO2,tpis91,0,1,2,imported-ideal-gas,SnO2
+9959,9966,products,SnS,tpis91,0,1,2,imported-ideal-gas,SnS
+9967,9974,products,SnS2,tpis91,0,1,2,imported-ideal-gas,SnS2
+9975,9982,products,Sn2,tpis91,0,1,2,imported-ideal-gas,Sn2
+9983,9993,products,Sr,g 1/98,0,1,3,imported-ideal-gas,Sr
+9994,10004,products,Sr+,g 1/98,0,1,3,imported-ideal-gas,Sr+
+10005,10015,products,SrBr,tpis96,0,1,3,imported-ideal-gas,SrBr
+10016,10023,products,SrBr2,tpis96,0,1,2,imported-ideal-gas,SrBr2
+10024,10034,products,SrCL,tpis96,0,1,3,imported-ideal-gas,SrCL
+10035,10045,products,SrCL+,g 8/98,0,1,3,imported-ideal-gas,SrCL+
+10046,10053,products,SrCL2,tpis96,0,1,2,imported-ideal-gas,SrCL2
+10054,10064,products,SrF,tpis96,0,1,3,imported-ideal-gas,SrF
+10065,10075,products,SrF+,g 8/98,0,1,3,imported-ideal-gas,SrF+
+10076,10083,products,SrF2,tpis96,0,1,2,imported-ideal-gas,SrF2
+10084,10091,products,SrH,tpis96,0,1,2,imported-ideal-gas,SrH
+10092,10102,products,SrI,tpis96,0,1,3,imported-ideal-gas,SrI
+10103,10110,products,SrI2,tpis96,0,1,2,imported-ideal-gas,SrI2
+10111,10121,products,SrO,tpis96,0,1,3,imported-ideal-gas,SrO
+10122,10132,products,SrO+,g 8/98,0,1,3,imported-ideal-gas,SrO+
+10133,10140,products,SrOH,tpis96,0,1,2,imported-ideal-gas,SrOH
+10141,10148,products,SrOH+,tpis96,0,1,2,imported-ideal-gas,SrOH+
+10149,10156,products,Sr(OH)2,tpis96,0,1,2,imported-ideal-gas,Sr(OH)2
+10157,10164,products,SrS,tpis96,0,1,2,imported-ideal-gas,SrS
+10165,10172,products,Sr2,tpis96,0,1,2,imported-ideal-gas,Sr2
+10173,10183,products,Ta,g 7/97,0,1,3,imported-ideal-gas,Ta
+10184,10194,products,Ta+,g 7/97,0,1,3,imported-ideal-gas,Ta+
+10195,10205,products,Ta-,g 9/97,0,1,3,imported-ideal-gas,Ta-
+10206,10213,products,TaCL5,j12/74,0,1,2,imported-ideal-gas,TaCL5
+10214,10224,products,TaO,tpis89,0,1,3,imported-ideal-gas,TaO
+10225,10232,products,TaO2,tpis82,0,1,2,imported-ideal-gas,TaO2
+10233,10243,products,Ti,g 7/97,0,1,3,imported-ideal-gas,Ti
+10244,10254,products,Ti+,g 7/97,0,1,3,imported-ideal-gas,Ti+
+10255,10265,products,Ti-,g 9/97,0,1,3,imported-ideal-gas,Ti-
+10266,10273,products,TiCL,j12/68,0,1,2,imported-ideal-gas,TiCL
+10274,10281,products,TiCL2,j12/68,0,1,2,imported-ideal-gas,TiCL2
+10282,10289,products,TiCL3,j12/68,0,1,2,imported-ideal-gas,TiCL3
+10290,10297,products,TiCL4,j12/67,0,1,2,imported-ideal-gas,TiCL4
+10298,10308,products,TiO,tpis89,0,1,3,imported-ideal-gas,TiO
+10309,10319,products,TiO+,tpis82,0,1,3,imported-ideal-gas,TiO+
+10320,10327,products,TiOCL,j 9/63,0,1,2,imported-ideal-gas,TiOCL
+10328,10335,products,TiOCL2,j 9/63,0,1,2,imported-ideal-gas,TiOCL2
+10336,10343,products,TiO2,g10/99,0,1,2,imported-ideal-gas,TiO2
+10344,10354,products,U,g 7/00,0,1,3,imported-ideal-gas,U
+10355,10365,products,UF,tpis82,0,1,3,imported-ideal-gas,UF
+10366,10376,products,UF+,tpis82,0,1,3,imported-ideal-gas,UF+
+10377,10387,products,UF-,g12/99,0,1,3,imported-ideal-gas,UF-
+10388,10398,products,UF2,tpis82,0,1,3,imported-ideal-gas,UF2
+10399,10409,products,UF2+,tpis82,0,1,3,imported-ideal-gas,UF2+
+10410,10420,products,UF2-,tpis82,0,1,3,imported-ideal-gas,UF2-
+10421,10431,products,UF3,tpis82,0,1,3,imported-ideal-gas,UF3
+10432,10442,products,UF3+,tpis82,0,1,3,imported-ideal-gas,UF3+
+10443,10453,products,UF3-,tpis82,0,1,3,imported-ideal-gas,UF3-
+10454,10464,products,UF4,tpis82,0,1,3,imported-ideal-gas,UF4
+10465,10475,products,UF4+,tpis82,0,1,3,imported-ideal-gas,UF4+
+10476,10486,products,UF4-,tpis82,0,1,3,imported-ideal-gas,UF4-
+10487,10497,products,UF5,tpis82,0,1,3,imported-ideal-gas,UF5
+10498,10508,products,UF5+,tpis82,0,1,3,imported-ideal-gas,UF5+
+10509,10519,products,UF5-,tpis82,0,1,3,imported-ideal-gas,UF5-
+10520,10530,products,UF6,tpis82,0,1,3,imported-ideal-gas,UF6
+10531,10541,products,UF6-,tpis82,0,1,3,imported-ideal-gas,UF6-
+10542,10552,products,UO,tpis82,0,1,3,imported-ideal-gas,UO
+10553,10563,products,UO+,tpis82,0,1,3,imported-ideal-gas,UO+
+10564,10571,products,UOF,tpis82,0,1,2,imported-ideal-gas,UOF
+10572,10579,products,UOF2,tpis82,0,1,2,imported-ideal-gas,UOF2
+10580,10587,products,UOF3,tpis82,0,1,2,imported-ideal-gas,UOF3
+10588,10595,products,UOF4,tpis82,0,1,2,imported-ideal-gas,UOF4
+10596,10606,products,UO2,tpis82,0,1,3,imported-ideal-gas,UO2
+10607,10617,products,UO2+,tpis82,0,1,3,imported-ideal-gas,UO2+
+10618,10628,products,UO2-,tpis82,0,1,3,imported-ideal-gas,UO2-
+10629,10636,products,UO2F,tpis82,0,1,2,imported-ideal-gas,UO2F
+10637,10644,products,UO2F2,tpis82,0,1,2,imported-ideal-gas,UO2F2
+10645,10655,products,UO3,tpis82,0,1,3,imported-ideal-gas,UO3
+10656,10666,products,UO3-,tpis82,0,1,3,imported-ideal-gas,UO3-
+10667,10677,products,V,g 7/97,0,1,3,imported-ideal-gas,V
+10678,10688,products,V+,g 7/97,0,1,3,imported-ideal-gas,V+
+10689,10699,products,V-,g 9/97,0,1,3,imported-ideal-gas,V-
+10700,10707,products,VCL4,g10/00,0,1,2,imported-ideal-gas,VCL4
+10708,10715,products,VN,j12/73,0,1,2,imported-ideal-gas,VN
+10716,10726,products,VO,tpis89,0,1,3,imported-ideal-gas,VO
+10727,10734,products,VO2,tpis82,0,1,2,imported-ideal-gas,VO2
+10735,10742,products,V4O10,g10/99,0,1,2,imported-ideal-gas,V4O10
+10743,10753,products,W,g 4/98,0,1,3,imported-ideal-gas,W
+10754,10764,products,W+,g 7/97,0,1,3,imported-ideal-gas,W+
+10765,10775,products,W-,g 1/99,0,1,3,imported-ideal-gas,W-
+10776,10783,products,WCL6,j12/66,0,1,2,imported-ideal-gas,WCL6
+10784,10794,products,WO,tpis82,0,1,3,imported-ideal-gas,WO
+10795,10802,products,WOCL4,j 3/67,0,1,2,imported-ideal-gas,WOCL4
+10803,10810,products,WO2,tpis82,0,1,2,imported-ideal-gas,WO2
+10811,10818,products,WO2CL2,j 3/67,0,1,2,imported-ideal-gas,WO2CL2
+10819,10826,products,WO3,tpis82,0,1,2,imported-ideal-gas,WO3
+10827,10834,products,WO3-,tpis82,0,1,2,imported-ideal-gas,WO3-
+10835,10842,products,(WO3)2,tpis82,0,1,2,imported-ideal-gas,(WO3)2
+10843,10850,products,(WO3)3,tpis82,0,1,2,imported-ideal-gas,(WO3)3
+10851,10858,products,(WO3)4,tpis82,0,1,2,imported-ideal-gas,(WO3)4
+10859,10866,products,(WO3)5,tpis82,0,1,2,imported-ideal-gas,(WO3)5
+10867,10877,products,Xe,g 1/99,0,1,3,imported-ideal-gas,Xe
+10878,10888,products,Xe+,g 3/97,0,1,3,imported-ideal-gas,Xe+
+10889,10899,products,Zn,g 6/97,0,1,3,imported-ideal-gas,Zn
+10900,10910,products,Zn+,g 6/97,0,1,3,imported-ideal-gas,Zn+
+10911,10921,products,Zr,g 1/98,0,1,3,imported-ideal-gas,Zr
+10922,10932,products,Zr+,g 1/98,0,1,3,imported-ideal-gas,Zr+
+10933,10943,products,Zr-,g 2/98,0,1,3,imported-ideal-gas,Zr-
+10944,10951,products,ZrN,j 6/63,0,1,2,imported-ideal-gas,ZrN
+10952,10962,products,ZrO,tpis82,0,1,3,imported-ideal-gas,ZrO
+10963,10973,products,ZrO+,tpis82,0,1,3,imported-ideal-gas,ZrO+
+10974,10981,products,ZrO2,g10/99,0,1,2,imported-ideal-gas,ZrO2
+15478,15485,reactants-only,Air,g 9/95,0,1,2,excluded-reactant-only,
+15486,15493,reactants-only,InertAir,g 9/95,0,1,2,excluded-reactant-only,
+15602,15609,reactants-only,CLO3F,g 5/95,0,1,2,excluded-reactant-only,
+15663,15670,reactants-only,JP-10(g),g 6/01,0,1,2,excluded-reactant-only,
+15671,15678,reactants-only,InertJP-10(g),g 6/01,0,1,2,excluded-reactant-only,
+15689,15696,reactants-only,Jet-A(g),g 8/01,0,1,2,excluded-reactant-only,
+15697,15704,reactants-only,InertJet-A(g),g 8/01,0,1,2,excluded-reactant-only,
+15796,15798,reactants-only,n-Butanol,g 5/23,0,2,0,excluded-reactant-only-no-cp-fit,

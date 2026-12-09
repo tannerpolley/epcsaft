@@ -38,11 +38,17 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `khudaida-2026-figure-2-electrolyte-lle` | 7 | 5, 6, 7 | Khudaida 2026 Figure 2: water/ethanol/isobutanol/NaCl electrolyte LLE. |
 | `mea-co2-h2o-nine-species-estimation` | 5 | 2, 3, 4, 5 | CO2-MEA-water nine-species model under development; carries only reactions R4 and R5 and Born constants 0 (see engine/README.md, reaction sets). |
 | `mixed-chloride-water-observations` | 1 | 1 | Source observations and reference conversions for NaCl-MgCl2 and NaCl-CaCl2 water properties at 298.15 K; no model qualification or pointwise weights. |
+| `nasa-cea-condensed-thermochemistry` | 1 | 1 | NASA CEA condensed thermochemistry at 1 atm, with NASA9 fits or assigned reactant enthalpies. |
 | `nasa-glenn-2002-hda-species` | 1 | 1 | NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar. Superseded by `nasa-glenn-2002-ideal-gas/1`. |
-| `nasa-glenn-2002-ideal-gas` | 1 | 1 | NASA Glenn NASA9 ideal-gas records for 17 gases at 1 bar. |
+| `nasa-glenn-2002-ideal-gas` | 2 | 1, 2 | NASA9 product gas records at 1 bar from the pinned 2021 CEA catalog. Version 1 uses Appendix D bounds for 17 gases. |
 | `nasrifar-2010-mdea` | 1 | 1 | Nasrifar and Tafazzol 2010 molecular PC-SAFT: MDEA 3B and water 2B with neutral gases; no reactive or electrolyte calculation. |
 | `nist-janaf-1998-halite` | 2 | 1, 2 | Crystalline halite calorics at 1 bar, Clarke–Glew dissolution properties and the PHREEQC molar volume for NaCl precipitation energy balances. |
 | `pahlavanzadeh-2013-mdea` | 1 | 1 | Pahlavanzadeh 2013 raw molecular MDEA/water association alternatives; Engine sigma-cubed differs from printed d-cubed; Figure 4 k_ij=0; no ideal chemistry. |
+| `phreeqc-bischofite` | 1 | 1 | Bischofite MgCl₂·6H₂O dissolution on the common molality standard, with six solvent waters; pair with separately selected liquid parameters. |
+| `phreeqc-calcite` | 1 | 1 | Calcite CaCO₃ dissolution on the common molality standard using the pinned PHREEQC polynomial; carbonate speciation and liquid parameters are separate. |
+| `phreeqc-calcium-sulfates` | 1 | 1 | Anhydrite CaSO₄ and gypsum CaSO₄·2H₂O dissolution on the common molality standard, with solvent-water activity for gypsum. |
+| `phreeqc-sodium-sulfates` | 1 | 1 | Mirabilite Na₂SO₄·10H₂O and thenardite Na₂SO₄ dissolution on the common molality standard, with solvent-water activity for mirabilite. |
+| `phreeqc-sylvite` | 1 | 1 | Sylvite KCl dissolution on the common molality standard; pair with separately selected liquid parameters for single-salt or halite/sylvite SLE. |
 | `robinson-covington-1968-kcl-cacl2-observations` | 1 | 1 | Robinson and Covington 1968 Table 1 KCl-CaCl2 isopiestic observations; starred measurements and pure-salt endpoints retained. |
 | `saad-padova-marcus-1980-nacl-kcl-cacl2-observations` | 1 | 1 | Observations, not parameters: isopiestic NaCl-KCl-CaCl2 osmotic coefficients at 298.15 K (Saad, Padova and Marcus 1980). |
 | `schick-2023-co2-thf` | 1 | 1 | Schick 2023 dry CO2-THF binary: published pure records and k_ij for full binary VLE replay of Table S10 (no water, salts or reactions). |
@@ -251,25 +257,1277 @@ Pass the packet's thermal JSON file to `ThermochemistryPacket`. A dash in the fo
 
 | species | packet | form | T (K) | p° (Pa) | ΔfH° at 298.15 K (kJ/mol) | source |
 |---|---|---|---|---|---|---|
-| `ammonia` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -45.940 | NASA/TP-2002-211556 Appendix D, NH3 gas record; tpis89; Gurvich,1989 pt1 p354 pt2 p219. Haar,1968. |
+| `(CH3COOH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -929.015 | data/thermo.inp lines 3495-3502; g10/00; Acetic acid dimer. Chao,1978. |
+| `(HCOOH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -820.943 | data/thermo.inp lines 5857-5864; g 6/01; Formic acid dimer. Chao,1978. |
+| `(WO3)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1210.443 | data/thermo.inp lines 10835-10842; tpis82; Gurvich,1982 pt1 p52 pt2 p54. |
+| `(WO3)3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2013.291 | data/thermo.inp lines 10843-10850; tpis82; Gurvich,1982 pt1 p53 pt2 p55. |
+| `(WO3)4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2817.434 | data/thermo.inp lines 10851-10858; tpis82; Gurvich,1982 pt1 p54 pt2 p56. |
+| `(WO3)5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -3551.492 | data/thermo.inp lines 10859-10866; tpis82; Gurvich,1982 pt1 p56 pt2 p57. |
+| `AL(OH)2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -859.057 | data/thermo.inp lines 529-536; tpis96; Gurvich,1996a pt1 p181 pt2 p142. |
+| `AL(OH)2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1069.629 | data/thermo.inp lines 537-544; tpis96; Gurvich,1996a pt1 p167 pt2 p129. |
+| `AL(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -507.661 | data/thermo.inp lines 521-528; tpis96; Gurvich,1996a pt1 p149 pt2 p113. |
+| `AL(OH)3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1012.668 | data/thermo.inp lines 545-552; tpis96; Gurvich,1996a pt1 p150 pt2 p115. |
+| `AL+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 913.015 | data/thermo.inp lines 120-130; g 1/98; Kaufman,1991b. Moore,1971. Gordon,1999. |
+| `AL-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 281.090 | data/thermo.inp lines 131-141; g 3/97; Chase,1998 p65 6/83. EA:Hotop,1985. Gordon,1999. |
+| `AL2Br6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -942.423 | data/thermo.inp lines 577-584; tpis96; Gurvich,1996a pt1 p190 pt2 p152. |
+| `AL2C2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 544.978 | data/thermo.inp lines 585-592; tpis96; Gurvich,1996a pt1 p206 pt2 p167. |
+| `AL2CL6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1296.876 | data/thermo.inp lines 593-600; tpis96; Gurvich,1996a pt1 p175 pt2 p135. |
+| `AL2F6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2632.491 | data/thermo.inp lines 601-608; tpis96; Gurvich,1996a pt1 p160 pt2 p122. |
+| `AL2I6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -487.747 | data/thermo.inp lines 609-616; tpis96; Gurvich,1996a pt1 p196 pt2 p157. |
+| `AL2O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 648.970 | data/thermo.inp lines 625-632; g 1/01; Chase,1998 p151 12/79. |
+| `AL2O2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 557.439 | data/thermo.inp lines 641-648; g 2/01; Chase,1998 p153 12/79. |
+| `AL2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -403.096 | data/thermo.inp lines 633-640; tpis96; Gurvich,1996a pt1 p131 pt2 p102. |
+| `AL2O3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -546.891 | data/thermo.inp lines 649-656; tpis96; Gurvich,1996a pt1 p137 pt2 p105. |
+| `AL2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -148.611 | data/thermo.inp lines 617-624; tpis96; Gurvich,1996a pt1 p129 pt2 p101. |
+| `AL2S2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 135.287 | data/thermo.inp lines 665-672; tpis96; Gurvich,1996a pt1 p200 pt2 p161. |
+| `AL2S` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 220.679 | data/thermo.inp lines 657-664; tpis96; Gurvich,1996a pt1 p199 pt2 p160. |
+| `AL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 501.302 | data/thermo.inp lines 569-576; tpis96; Gurvich,1996a pt1 p118 pt2 p95. |
+| `ALBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -140.662 | data/thermo.inp lines 150-157; tpis96; Gurvich,1996a pt1 p186 pt2 p149. |
+| `ALBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -410.477 | data/thermo.inp lines 158-165; tpis96; Gurvich,1996a pt1 p188 pt2 p151. |
+| `ALBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 14.325 | data/thermo.inp lines 142-149; tpis96; Gurvich,1996a pt1 p184 pt2 p148. |
+| `ALC2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 675.616 | data/thermo.inp lines 174-181; tpis96; Gurvich,1996a pt1 p206 pt2 p166. |
+| `ALCL+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 861.849 | data/thermo.inp lines 190-197; j 6/76; Chase,1998 p73. |
+| `ALCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -240.874 | data/thermo.inp lines 198-205; tpis96; Gurvich,1996a pt1 p171 pt2 p132. |
+| `ALCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -584.679 | data/thermo.inp lines 206-213; tpis96; Gurvich,1996a pt1 p173 pt2 p134. |
+| `ALCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -51.007 | data/thermo.inp lines 182-189; tpis96; Gurvich,1996a pt1 p168 pt2 p131. |
+| `ALC` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 682.284 | data/thermo.inp lines 166-173; tpis96; Gurvich,1996a pt1 p205 pt2 p165. |
+| `ALF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 692.234 | data/thermo.inp lines 222-229; j 6/76; Chase,1998 p92. |
+| `ALF2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -853.231 | data/thermo.inp lines 254-261; tpis96; Gurvich,1996a pt1 p154 pt2 p118. |
+| `ALF2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -999.128 | data/thermo.inp lines 262-269; tpis96; Gurvich,1996a pt1 p182 pt2 p145. |
+| `ALF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -631.764 | data/thermo.inp lines 246-253; tpis96; Gurvich,1996a pt1 p153 pt2 p117. |
+| `ALF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1209.277 | data/thermo.inp lines 270-277; tpis96; Gurvich,1996a pt1 p157 pt2 p120. |
+| `ALF4-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -1951.601 | data/thermo.inp lines 278-285; tpis96; Gurvich,1996a pt1 p159 pt2 p121. |
+| `ALFCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -791.395 | data/thermo.inp lines 238-245; tpis96; Gurvich,1996a pt1 p183 pt2 p146. |
+| `ALFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -436.410 | data/thermo.inp lines 230-237; tpis96; Gurvich,1996a pt1 p182 pt2 p144. |
+| `ALF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -264.060 | data/thermo.inp lines 214-221; tpis96; Gurvich,1996a pt1 p151 pt2 p116. |
+| `ALH2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -106.345 | data/thermo.inp lines 342-349; tpis96; Gurvich,1996a pt1 p179 pt2 p139. |
+| `ALH2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -316.656 | data/thermo.inp lines 350-357; tpis96; Gurvich,1996a pt1 p165 pt2 p126. |
+| `ALH2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 276.775 | data/thermo.inp lines 334-341; tpis96; Gurvich,1996a pt1 p142 pt2 p107. |
+| `ALH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 128.896 | data/thermo.inp lines 358-365; tpis96; Gurvich,1996a pt1 p145 pt2 p109. |
+| `ALHCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -351.279 | data/thermo.inp lines 302-309; tpis96; Gurvich,1996a pt1 p179 pt2 p140. |
+| `ALHCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 10.522 | data/thermo.inp lines 294-301; tpis96; Gurvich,1996a pt1 p178 pt2 p138. |
+| `ALHF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -765.299 | data/thermo.inp lines 326-333; tpis96; Gurvich,1996a pt1 p166 pt2 p127. |
+| `ALHFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -555.245 | data/thermo.inp lines 318-325; tpis96; Gurvich,1996a pt1 p184 pt2 p147. |
+| `ALHF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -182.614 | data/thermo.inp lines 310-317; tpis96; Gurvich,1996a pt1 p164 pt2 p125. |
+| `ALH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 249.251 | data/thermo.inp lines 286-293; tpis96; Gurvich,1996a pt1 p139 pt2 p106. |
+| `ALI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -33.813 | data/thermo.inp lines 374-381; tpis96; Gurvich,1996a pt1 p193 pt2 p154. |
+| `ALI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -191.330 | data/thermo.inp lines 382-389; tpis96; Gurvich,1996a pt1 p195 pt2 p156. |
+| `ALI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 67.395 | data/thermo.inp lines 366-373; tpis96; Gurvich,1996a pt1 p191 pt2 p153. |
+| `ALN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 438.829 | data/thermo.inp lines 390-397; tpis96; Gurvich,1996a pt1 p204 pt2 p164. |
+| `ALO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 992.993 | data/thermo.inp lines 409-416; j12/79; Chase,1998 p133. |
+| `ALO-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -272.922 | data/thermo.inp lines 417-424; g11/97; Gurvich,1996a pt1 p125 pt2 p98. |
+| `ALO2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -452.572 | data/thermo.inp lines 513-520; tpis96; Gurvich,1996a pt1 p128 pt2 p100. |
+| `ALO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -38.658 | data/thermo.inp lines 505-512; tpis96; Gurvich,1996a pt1 p126 pt2 p99. |
+| `ALOCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -402.309 | data/thermo.inp lines 433-440; tpis96; Gurvich,1996a pt1 p178 pt2 p137. |
+| `ALOCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -301.565 | data/thermo.inp lines 425-432; tpis96; Gurvich,1996a pt1 p176 pt2 p136. |
+| `ALOF2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -972.290 | data/thermo.inp lines 457-464; g 2/01; Chase,1998 p98 6/76. |
+| `ALOF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -773.650 | data/thermo.inp lines 449-456; tpis96; Gurvich,1996a pt1 p164 pt2 p124. |
+| `ALOF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -572.290 | data/thermo.inp lines 441-448; tpis96; Gurvich,1996a pt1 p163 pt2 p123. |
+| `ALOHCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -725.145 | data/thermo.inp lines 481-488; tpis96; Gurvich,1996a pt1 p181 pt2 p143. |
+| `ALOHCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -373.786 | data/thermo.inp lines 473-480; tpis96; Gurvich,1996a pt1 p180 pt2 p141. |
+| `ALOHF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1141.511 | data/thermo.inp lines 497-504; tpis96; Gurvich,1996a pt1 p168 pt2 p130. |
+| `ALOHF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -574.212 | data/thermo.inp lines 489-496; tpis96; Gurvich,1996a pt1 p166 pt2 p128. |
+| `ALOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -192.762 | data/thermo.inp lines 465-472; tpis96; Gurvich,1996a pt1 p146 pt2 p110. |
+| `ALO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 67.319 | data/thermo.inp lines 398-408; tpis96; Gurvich,1996a pt1 p122 pt2 p96. |
+| `ALS2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 248.535 | data/thermo.inp lines 561-568; tpis96; Gurvich,1996a pt1 p198 pt2 p159. |
+| `ALS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 232.682 | data/thermo.inp lines 553-560; tpis96; Gurvich,1996a pt1 p197 pt2 p158. |
+| `AL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 330.000 | data/thermo.inp lines 109-119; g12/97; Hf:Cox,1989. Kaufman,1991b. Gordon,1999. |
+| `Ag+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1022.094 | data/thermo.inp lines 87-97; g10/97; Moore,1971. Gordon,1999. |
+| `Ag-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 153.079 | data/thermo.inp lines 98-108; g10/97; Hotop,1985. Gordon,1999. |
+| `Ag` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 284.900 | data/thermo.inp lines 76-86; g10/97; Hf:Cox,1989. Moore,1971. Gordon,1999. |
+| `Ar+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1526.778 | data/thermo.inp lines 684-694; g 1/99; Moore,1971. IP:Moore,1970a. Gordon,1999. |
+| `Ar` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 0.000 | data/thermo.inp lines 673-683; g 3/98; Ref-Elm. Moore,1971. Gordon,1999. |
+| `B(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -425.244 | data/thermo.inp lines 1139-1146; g 9/98; Gurvich,1996a pt1 p46 pt2 p28. |
+| `B+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1382.316 | data/thermo.inp lines 706-716; g 9/98; Moore,1971. IP:Moore,1970a. Gordon,1999. |
+| `B-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 542.631 | data/thermo.inp lines 717-727; g 9/98; Hotop,1985. Gordon,1999. |
+| `B2(OH)4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1254.988 | data/thermo.inp lines 1291-1298; g 9/98; Gurvich,1996a pt1 p52 pt2 p33. |
+| `B2CL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -490.000 | data/thermo.inp lines 1179-1186; g10/97; Gurvich,1996a pt1 p77 pt2 p54. |
+| `B2C` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 800.433 | data/thermo.inp lines 1171-1178; g 9/98; Gurvich,1996a pt1 p110 pt2 p88. |
+| `B2F4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1438.000 | data/thermo.inp lines 1187-1194; g10/97; Gurvich,1996a pt1 p64 pt2 p41. |
+| `B2H2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 454.678 | data/thermo.inp lines 1203-1210; g 7/00; Curtiss,1989a. Yu,1998. |
+| `B2H3,db` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 353.408 | data/thermo.inp lines 1219-1226; g 7/00; 2-Bridges. Adams,1989. Yu,1998. |
+| `B2H3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 351.073 | data/thermo.inp lines 1211-1218; g 6/00; Adams,1989. Yu,1998. |
+| `B2H4,db` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 209.932 | data/thermo.inp lines 1235-1242; g 7/00; 2-Bridges.Ruscic,1989b. Curtiss,1989b. |
+| `B2H4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 211.162 | data/thermo.inp lines 1227-1234; g 8/00; 1-Bridge. Ruscic,1989b. Curtiss,1989b. |
+| `B2H5,db` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 275.151 | data/thermo.inp lines 1251-1258; g 5/00; 2-Bridges. Ruscic,1989a. Trachtman,1990. |
+| `B2H5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 254.784 | data/thermo.inp lines 1243-1250; g 5/00; 1-Bridge. Ruscic,1989a. Trachtman,1990. |
+| `B2H6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 36.600 | data/thermo.inp lines 1259-1266; g 5/00; Hf:Gurvich,1996a pt1 p37. Yu,1998. Duncan,1985. |
+| `B2H` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 796.262 | data/thermo.inp lines 1195-1202; g 7/00; Adams,1989. Yu,1998. |
+| `B2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -457.711 | data/thermo.inp lines 1275-1282; tpis96; Gurvich,1996a pt1 p19 pt2 p15. |
+| `B2O3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -835.382 | data/thermo.inp lines 1283-1290; tpis96; Gurvich,1996a pt1 p25 pt2 p18. |
+| `B2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 192.798 | data/thermo.inp lines 1267-1274; g 9/98; Gurvich,1996a pt1 p19 pt2 p14. |
+| `B2S2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 138.317 | data/thermo.inp lines 1307-1314; tpis96; Gurvich,1996a pt1 p100 pt2 p79. |
+| `B2S3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 17.754 | data/thermo.inp lines 1315-1322; tpis96; Gurvich,1996a pt1 p102 pt2 p81. |
+| `B2S` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 622.261 | data/thermo.inp lines 1299-1306; g 9/98; Gurvich,1996a pt1 p100, pt2 p78. |
+| `B2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 857.371 | data/thermo.inp lines 1163-1170; g 9/98; Gurvich,1996a pt1 p8 pt2 p7. |
+| `B3H7,C2v` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 176.019 | data/thermo.inp lines 1323-1330; g 8/00; C2v symmetry. Stanton,1989b. |
+| `B3H7,Cs` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 159.318 | data/thermo.inp lines 1331-1338; g 8/00; Cs symmetry. Stanton,1989b. |
+| `B3H9` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 138.909 | data/thermo.inp lines 1339-1346; g 7/00; Hf:McKee,1990. Stanton,1989a. |
+| `B3N3H6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -512.000 | data/thermo.inp lines 1347-1354; tpis96; Borazole.  Gurvich,1996a pt1 p107 pt2 p85. |
+| `B3O3CL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1635.982 | data/thermo.inp lines 1355-1362; tpis96; Gurvich,1996a pt1 p80 pt2 p57. |
+| `B3O3F2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2132.817 | data/thermo.inp lines 1371-1378; tpis96; Gurvich,1996a pt1 p89 pt2 p67. |
+| `B3O3F3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2382.699 | data/thermo.inp lines 1379-1386; tpis96; Gurvich,1996a pt1 p67 pt2 p44. |
+| `B3O3FCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1883.808 | data/thermo.inp lines 1363-1370; tpis96; Gurvich,1996a pt1 p89 pt2 p68. |
+| `B4H10` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 66.100 | data/thermo.inp lines 1395-1402; g 5/00; Wagman,1982 p123. McKee,1990. Dain,1981. |
+| `B4H12` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 188.236 | data/thermo.inp lines 1403-1410; g 5/00; Shen,1993. Yu,1998. |
+| `B4H4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 326.190 | data/thermo.inp lines 1387-1394; g 8/00; Yu,1998. Mach,1994. |
+| `B5H9` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 73.220 | data/thermo.inp lines 1411-1418; g 6/00; Hf:Chase,1998 p303 3/65.McKee,1990.Beaudet,1988.Yu,1998. |
+| `BBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 97.829 | data/thermo.inp lines 736-743; g 9/98; Gurvich,1996a pt1 p92 pt2 p71. |
+| `BBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -205.300 | data/thermo.inp lines 744-751; tpis96; Gurvich,1996a pt1 p93 pt2 p72. |
+| `BBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 240.952 | data/thermo.inp lines 728-735; g 9/98; Gurvich,1996a pt1 p91 pt2 p70. |
+| `BC2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 801.259 | data/thermo.inp lines 760-767; g 9/98; Gurvich,1996a pt1 p109 pt2 p87. |
+| `BCL(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -805.388 | data/thermo.inp lines 792-799; tpis96; Gurvich,1996a pt1 p85 pt2 p62. |
+| `BCL+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 1234.280 | data/thermo.inp lines 776-783; j 6/68; Chase,1998 p198. |
+| `BCL2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 672.315 | data/thermo.inp lines 808-815; g 1/01; Chase,1998 p203 12/79. |
+| `BCL2OH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -604.917 | data/thermo.inp lines 816-823; tpis96; Gurvich,1996a pt1 p86 pt2 p63. |
+| `BCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -60.881 | data/thermo.inp lines 800-807; tpis96; Gurvich,1996a pt1 p74 pt2 p52. |
+| `BCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -404.500 | data/thermo.inp lines 824-831; tpis96; Gurvich,1996a pt1 p76 pt2 p53. |
+| `BCLOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -234.005 | data/thermo.inp lines 784-791; g 9/98; Gurvich,1996a pt1 p83 pt2 p61. |
+| `BCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 183.173 | data/thermo.inp lines 768-775; g 9/98; Gurvich,1996a pt1 p73 pt2 p51. |
+| `BC` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 838.162 | data/thermo.inp lines 752-759; g 9/98; Gurvich,1996a pt1 p108 pt2 p86. |
+| `BF(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1049.890 | data/thermo.inp lines 864-871; tpis96; Gurvich,1996a pt1 p71 pt2 p49. |
+| `BF2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 322.586 | data/thermo.inp lines 880-887; j12/70; Chase,1998 p211. |
+| `BF2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -733.803 | data/thermo.inp lines 888-895; tpis96; Gurvich,1996a pt1 p60 pt2 p38. |
+| `BF2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -888.000 | data/thermo.inp lines 896-903; tpis96; Gurvich,1996a pt1 p87 pt2 p65. |
+| `BF2OH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1092.217 | data/thermo.inp lines 904-911; tpis96; Gurvich,1996a pt1 p72 pt2 p50. |
+| `BF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -499.427 | data/thermo.inp lines 872-879; tpis96; Gurvich,1996a pt1 p58 pt2 p37. |
+| `BF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1136.000 | data/thermo.inp lines 912-919; tpis96; Gurvich,1996a pt1 p62 pt2 p39. |
+| `BF4-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -1761.266 | data/thermo.inp lines 920-927; tpis96; Gurvich,1996a pt1 p63 pt2 p40. |
+| `BFCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -643.000 | data/thermo.inp lines 848-855; tpis96; Gurvich,1996a pt1 p88 pt2 p66. |
+| `BFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -279.184 | data/thermo.inp lines 840-847; tpis96; Gurvich,1996a pt1 p86 pt2 p64. |
+| `BFOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -451.632 | data/thermo.inp lines 856-863; g 9/98; Gurvich,1996a pt1 p71 pt2 p48. |
+| `BF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -106.932 | data/thermo.inp lines 832-839; g10/97; Gurvich,1996a pt1 p56 pt2 p36. |
+| `BH2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -80.846 | data/thermo.inp lines 984-991; tpis96; Gurvich,1996a pt1 p82 pt2 p59. |
+| `BH2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -323.957 | data/thermo.inp lines 992-999; tpis96; Gurvich,1996a pt1 p69 pt2 p46. |
+| `BH2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 328.909 | data/thermo.inp lines 976-983; g 2/00; Jacox,1994.  Kolbuszewski,1996. Gurvich,1996a p32. |
+| `BH3NH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -115.000 | data/thermo.inp lines 1024-1031; tpis96; Gurvich,1996a pt1 p106 pt2 p84. |
+| `BH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 104.747 | data/thermo.inp lines 1000-1007; g 1/00; Allendorf,1997. Jacox,1998 p212. Martin,J.M.L.,1992. |
+| `BH4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 255.210 | data/thermo.inp lines 1008-1015; g 5/00; Radical. Saxon,1993. Yu,1998. |
+| `BH5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 92.934 | data/thermo.inp lines 1016-1023; g 8/00; Schreiner,1994. |
+| `BHCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -251.884 | data/thermo.inp lines 944-951; tpis96; Gurvich,1996a pt1 p82 pt2 p60. |
+| `BHCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 141.418 | data/thermo.inp lines 936-943; g 9/98; Gurvich,1996a pt1 p81 pt2 p58. |
+| `BHF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -739.614 | data/thermo.inp lines 968-975; tpis96; Gurvich,1996a pt1 p69 pt2 p47. |
+| `BHFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -483.037 | data/thermo.inp lines 960-967; tpis96; Gurvich,1996a pt1 p90 pt2 p69. |
+| `BHF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -76.012 | data/thermo.inp lines 952-959; g 9/98; Gurvich,1996a pt1 p68 pt2 p45. |
+| `BH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 448.727 | data/thermo.inp lines 928-935; g12/99; Bauschlicher,1990. Gurvich,1996a pt1 p28 pt2 p19. |
+| `BI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 238.096 | data/thermo.inp lines 1040-1047; g 9/98; Gurvich,1996a pt1 p95 pt2 p74. |
+| `BI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 21.400 | data/thermo.inp lines 1048-1055; tpis96; Gurvich,1996a pt1 p96 pt2 p75. |
+| `BI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 325.988 | data/thermo.inp lines 1032-1039; g 9/98; Gurvich,1996a pt1 p94 pt2 p73. |
+| `BN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 574.726 | data/thermo.inp lines 1056-1063; g 9/98; Gurvich,1996a pt1 p104 pt2 p83. |
+| `BO-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -277.791 | data/thermo.inp lines 1075-1082; g 9/98; Gurvich,1996a pt1 p13 pt2 p10. |
+| `BO2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -714.494 | data/thermo.inp lines 1131-1138; tpis96; Gurvich,1996a pt1 p16 pt2 p13. |
+| `BO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -309.122 | data/thermo.inp lines 1123-1130; g10/97; Gurvich,1996a pt1 p14 pt2 p11. |
+| `BOCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -361.566 | data/thermo.inp lines 1091-1098; tpis96; Gurvich,1996a pt1 p79 pt2 p56. |
+| `BOCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -318.537 | data/thermo.inp lines 1083-1090; tpis96; Gurvich,1996a pt1 p79 pt2 p55. |
+| `BOF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -832.768 | data/thermo.inp lines 1107-1114; tpis96; Gurvich,1996a pt1 p66 pt2 p43. |
+| `BOF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -592.978 | data/thermo.inp lines 1099-1106; tpis96; Gurvich,1996a pt1 p65 pt2 p42. |
+| `BOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -6.757 | data/thermo.inp lines 1115-1122; tpis96; Gurvich,1996a pt1 p41 pt2 p24. |
+| `BO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 20.406 | data/thermo.inp lines 1064-1074; g 9/98; Gurvich,1996a pt1 p10 pt2 p8. |
+| `BS2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 63.867 | data/thermo.inp lines 1155-1162; g 9/98; Gurvich,1996a pt1 p99 pt2 p77. |
+| `BS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 273.519 | data/thermo.inp lines 1147-1154; g10/98; Gurvich,1996a pt1 p97 pt2 p76. |
+| `B` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 575.599 | data/thermo.inp lines 695-705; g 9/98; Martin,J.M.L.,1998. Odintzova,1979. Gordon,1999. |
+| `Ba(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -606.666 | data/thermo.inp lines 1567-1574; tpis96; Gurvich,1996a pt1 p561 pt2 p428. |
+| `Ba+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 694.050 | data/thermo.inp lines 1430-1440; g10/97; Moore,1971. Gordon,1999. |
+| `Ba2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 355.964 | data/thermo.inp lines 1583-1590; tpis96; Gurvich,1996a pt1 p545 pt2 p417. |
+| `BaBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -412.515 | data/thermo.inp lines 1449-1456; tpis96; Gurvich,1996a pt1 p579 pt2 p439. |
+| `BaBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -75.325 | data/thermo.inp lines 1441-1448; tpis96; Gurvich,1996a pt1 p576 pt2 p437. |
+| `BaCL+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 348.698 | data/thermo.inp lines 1465-1472; g12/97; Gurvich,1996a pt1 p572 pt2 p434. |
+| `BaCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -499.301 | data/thermo.inp lines 1473-1480; tpis96; Gurvich,1996a pt1 p575 pt2 p436. |
+| `BaCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -136.291 | data/thermo.inp lines 1457-1464; tpis96; Gurvich,1996a pt1 p570 pt2 p433. |
+| `BaF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 134.063 | data/thermo.inp lines 1489-1496; g12/97; Gurvich,1996a pt1 p566 pt2 p430. |
+| `BaF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -812.003 | data/thermo.inp lines 1497-1504; tpis96; Gurvich,1996a pt1 p569 pt2 p432. |
+| `BaF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -318.994 | data/thermo.inp lines 1481-1488; tpis96; Gurvich,1996a pt1 p562 pt2 p429. |
+| `BaH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 209.535 | data/thermo.inp lines 1505-1512; tpis96; Gurvich,1996a pt1 p554 pt2 p423. |
+| `BaI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -288.440 | data/thermo.inp lines 1521-1528; tpis96; Gurvich,1996a pt1 p584 pt2 p442. |
+| `BaI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -10.238 | data/thermo.inp lines 1513-1520; tpis96; Gurvich,1996a pt1 p581 pt2 p440. |
+| `BaO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 511.705 | data/thermo.inp lines 1540-1550; g11/98; Gurvich,1996a pt1 p552 pt2 p421. |
+| `BaOH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 202.019 | data/thermo.inp lines 1559-1566; tpis96; Gurvich,1996a pt1 p558 pt2 p426. |
+| `BaOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -224.257 | data/thermo.inp lines 1551-1558; tpis96; Gurvich,1996a pt1 p557 pt2 p425. |
+| `BaO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -117.948 | data/thermo.inp lines 1529-1539; tpis96; Gurvich,1996a pt1 p550 pt2 p419. |
+| `BaS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 38.871 | data/thermo.inp lines 1575-1582; tpis96; Gurvich,1996a pt1 p585 pt2 p444. |
+| `Ba` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 185.000 | data/thermo.inp lines 1419-1429; g10/97; Gurvich,1996a. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Be(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -638.864 | data/thermo.inp lines 1753-1760; tpis96; Gurvich,1996a pt1 p360 pt2 p290. |
+| `Be++` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 2993.002 | data/thermo.inp lines 1613-1623; g 3/97; Moore,1970a. Gordon,1999. |
+| `Be+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1229.701 | data/thermo.inp lines 1602-1612; g 1/98; Moore,1971. Moore,1970a. Gordon,1999. |
+| `Be2CL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -819.605 | data/thermo.inp lines 1777-1784; tpis96; Gurvich,1996a pt1 p374 pt2 p299. |
+| `Be2F4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1731.700 | data/thermo.inp lines 1785-1792; tpis96; Gurvich,1996a pt1 p368 pt2 p294. |
+| `Be2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -411.635 | data/thermo.inp lines 1809-1816; tpis96; Gurvich,1996a pt1 p354 pt2 p283. |
+| `Be2OF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1204.574 | data/thermo.inp lines 1801-1808; j 6/66; Chase,1998 p417. |
+| `Be2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -37.034 | data/thermo.inp lines 1793-1800; tpis96; Gurvich,1996a pt1 p353 pt2 p282. |
+| `Be2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 637.543 | data/thermo.inp lines 1769-1776; tpis96; Gurvich,1996a pt1 p346 pt2 p277. |
+| `Be3O3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1023.721 | data/thermo.inp lines 1817-1824; tpis96; Gurvich,1996a pt1 p355 pt2 p284. |
+| `Be4O4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1649.295 | data/thermo.inp lines 1825-1832; tpis96; Gurvich,1996a pt1 p356 pt2 p285. |
+| `BeBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -234.062 | data/thermo.inp lines 1632-1639; tpis96; Gurvich,1996a pt1 p377 pt2 p302. |
+| `BeBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 132.446 | data/thermo.inp lines 1624-1631; tpis96; Gurvich,1996a pt1 p374 pt2 p300. |
+| `BeCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -361.539 | data/thermo.inp lines 1648-1655; tpis96; Gurvich,1996a pt1 p373 pt2 p298. |
+| `BeCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 56.693 | data/thermo.inp lines 1640-1647; tpis96; Gurvich,1996a pt1 p369, pt2 p295. |
+| `BeF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -796.588 | data/thermo.inp lines 1664-1671; tpis96; Gurvich,1996a pt1 p366 pt2 p293. |
+| `BeF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -170.625 | data/thermo.inp lines 1656-1663; tpis96; Gurvich,1996a pt1 p363, pt2 p291. |
+| `BeH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1178.219 | data/thermo.inp lines 1680-1690; g 1/01; Chase,1998 p391 9/66. |
+| `BeH2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 161.099 | data/thermo.inp lines 1691-1698; g 4/01; Martin,J.M.L.,1992. Martin,J.M.L.,1997. |
+| `BeH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 342.252 | data/thermo.inp lines 1672-1679; tpis96; Gurvich,1996a pt1 p356, pt2 p286. |
+| `BeI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -64.759 | data/thermo.inp lines 1707-1714; tpis96; Gurvich,1996a pt1 p380 pt2 p305. |
+| `BeI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 207.454 | data/thermo.inp lines 1699-1706; tpis96; Gurvich,1996a pt1 p378, pt2 p303. |
+| `BeN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 427.000 | data/thermo.inp lines 1715-1722; j 6/63; Chase,1998 p403. |
+| `BeOH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 759.984 | data/thermo.inp lines 1742-1752; j12/75; Chase,1998 p393. |
+| `BeOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -99.718 | data/thermo.inp lines 1734-1741; tpis96; Gurvich,1996a pt1 p358 pt2 p288. |
+| `BeO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 128.940 | data/thermo.inp lines 1723-1733; tpis96; Gurvich,1996a pt1 p351, pt2 p280. |
+| `BeS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 247.095 | data/thermo.inp lines 1761-1768; tpis96; Gurvich,1996a pt1 p381 pt2 p307. |
+| `Be` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 324.000 | data/thermo.inp lines 1591-1601; g11/97; Hf:Cox,1989. Kramida,1997. Gordon,1999. |
+| `Br+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1257.927 | data/thermo.inp lines 1844-1854; g10/97; Moore,1971. Moore,1970a. Gordon,1999. |
+| `Br-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -219.000 | data/thermo.inp lines 1855-1865; g10/97; Hotop,1985. Gordon,1999. |
+| `Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 30.910 | data/thermo.inp lines 1930-1937; tpis89; Gurvich,1989 pt1 p200 pt2 p104. |
+| `BrBrO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 168.000 | data/thermo.inp lines 1938-1945; j 3/96; Chase,1996a. |
+| `BrCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 14.789 | data/thermo.inp lines 1866-1873; tpis89; Gurvich,1989 pt1 p213 pt2 p112. |
+| `BrF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -255.600 | data/thermo.inp lines 1882-1889; tpis89; Gurvich,1989 pt1 p211 pt2 p110. |
+| `BrF5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -428.800 | data/thermo.inp lines 1890-1897; tpis89; Gurvich,1989 pt1 p212 pt2 p111. |
+| `BrF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -58.851 | data/thermo.inp lines 1874-1881; tpis89; Gurvich,1989 pt1 p208 pt2 p109. |
+| `BrO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 220.821 | data/thermo.inp lines 1922-1929; j 3/96; Chase,1996a. |
+| `BrOBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 107.639 | data/thermo.inp lines 1946-1953; j 3/96; Chase,1996a. |
+| `BrOO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 108.000 | data/thermo.inp lines 1914-1921; j 3/96; Chase,1996a. |
+| `BrO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 125.800 | data/thermo.inp lines 1898-1905; j 3/96; Chase,1996a. |
+| `Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 111.870 | data/thermo.inp lines 1833-1843; g 3/97; Hf:Cox,1989. Moore,1971. Moore,1970a. Gordon,1999. |
+| `C+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1809.444 | data/thermo.inp lines 1965-1975; g 6/98; Moore,1970b. Gordon,1999. |
+| `C-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 588.314 | data/thermo.inp lines 1976-1986; g 3/98; Hotop,1985. Gordon,1999. |
+| `C10H21,n-decyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -57.740 | data/thermo.inp lines 3866-3873; n10/83; TRC(10/83) tuvw1930. |
+| `C10H8,naphthale` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | 150.580 | data/thermo.inp lines 3850-3857; g 3/01; Naphthalene. Chen,1979. |
+| `C12H10,biphenyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 182.130 | data/thermo.inp lines 3882-3889; g 8/00; Burcat,1985. |
+| `C12H9,o-bipheny` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 427.730 | data/thermo.inp lines 3874-3881; g 8/00; o-Biphenyl radical. Burcat,1985. |
+| `C2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 2004.776 | data/thermo.inp lines 2766-2776; tpis91; Gurvich,1991 pt1 p14 pt2 p10. |
+| `C2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 480.767 | data/thermo.inp lines 2777-2784; tpis91; Gurvich,1991 pt1 p15 pt2 p12. |
+| `C2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 226.600 | data/thermo.inp lines 2793-2800; g 5/02; Hf:Manion,2002. Gurvich,1991 pt1 p114 pt2 p86. |
+| `C2CL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 190.272 | data/thermo.inp lines 2801-2808; tpis91; Gurvich,1991 pt1 p114 pt2 p87. |
+| `C2CL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -24.200 | data/thermo.inp lines 2809-2816; g 5/02; Hf:Manion,2002. Gurvich,1991 pt1 p115 pt2 p88. |
+| `C2CL6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -148.200 | data/thermo.inp lines 2817-2824; g 5/02; Hf:Manion,2002. Gurvich,1991 pt1 p117 pt2 p90. |
+| `C2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 534.083 | data/thermo.inp lines 2785-2792; tpis91; Gurvich,1991 pt1 p112 pt2 p85. |
+| `C2F2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -337.837 | data/thermo.inp lines 2857-2864; tpis91; Gurvich,1991 pt1 p143 pt2 p115. Eql mixture of isomers. |
+| `C2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -144.666 | data/thermo.inp lines 2849-2856; tpis91; Gurvich,1991 pt1 p82 pt2 p60. |
+| `C2F3CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -515.200 | data/thermo.inp lines 2873-2880; tpis91; Gurvich,1991 pt1 p142 pt2 p114. |
+| `C2F3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -228.181 | data/thermo.inp lines 2865-2872; tpis91; Gurvich,1991 pt1 p83 pt2 p61. |
+| `C2F4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -659.500 | data/thermo.inp lines 2881-2888; tpis91; Gurvich,1991 pt1 p84 pt2 p62. |
+| `C2F6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1344.000 | data/thermo.inp lines 2889-2896; g12/99; Gurvich,1991 pt1 p86 pt2 p64. |
+| `C2FCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -166.000 | data/thermo.inp lines 2841-2848; tpis91; Gurvich,1991 pt1 p145 pt2 p119. |
+| `C2FCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 33.766 | data/thermo.inp lines 2833-2840; tpis91; Gurvich,1991 pt1 p141 pt2 p113. |
+| `C2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 353.847 | data/thermo.inp lines 2825-2832; tpis91; Gurvich,1991 pt1 p81 pt2 p59. |
+| `C2H2,acetylene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 228.200 | data/thermo.inp lines 2953-2960; g 1/91; Hf:TRC(10/93) w-3040. Gurvich,1991 pt1 p47 pt2 p39. |
+| `C2H2,vinylidene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 414.788 | data/thermo.inp lines 2961-2968; g 5/01; Chen,1989. Osamura,1981. |
+| `C2H2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 3.410 | data/thermo.inp lines 2969-2976; tpis91; Gurvich,1991 pt1 p130 pt2 p101. 1,1 cis & trans in equil. |
+| `C2H2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -336.400 | data/thermo.inp lines 2985-2992; tpis91; Gurvich,1991 pt1 p101 pt2 p75. 1,1 cis & trans in equil. |
+| `C2H2FCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -165.082 | data/thermo.inp lines 2977-2984; tpis91; Gurvich,1991 pt1 p150 pt2 p125. 1,1 cis & trans in equil. |
+| `C2H3,vinyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 299.687 | data/thermo.inp lines 3017-3024; g 7/01; Radical. Ervin,1990. |
+| `C2H3CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 22.000 | data/thermo.inp lines 3033-3040; g 5/02; Hf:Manion,2002. Gurvich,1991 pt1 p129 pt2 p100. |
+| `C2H3F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -140.100 | data/thermo.inp lines 3049-3056; tpis91; Gurvich,1991 pt1 p100 pt2 p74. |
+| `C2H4O,ethylen-o` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -52.635 | data/thermo.inp lines 3089-3096; g 8/88; Ethylene Oxide. Shimanouchi,1972. Chase,1998 9/65. |
+| `C2H4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | 52.500 | data/thermo.inp lines 3073-3080; g 1/00; TRC(4/88) w2600. Chao,1975. Knippers,1985. |
+| `C2H5Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -63.600 | data/thermo.inp lines 3129-3136; n 6/79; Bromoethane. TRC(6/79) tuvw7650. |
+| `C2H5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 118.658 | data/thermo.inp lines 3121-3128; g 7/00; Chen,1990. |
+| `C2HCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -17.500 | data/thermo.inp lines 2913-2920; g 5/02; Hf:Manion,2002. Gurvich,1991 pt1 p134 pt2 p105. |
+| `C2HCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 226.400 | data/thermo.inp lines 2905-2912; g 5/02; Hf:Manion,2002. Gurvich,1991 pt1 p129 pt2 p99. |
+| `C2HF2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -333.654 | data/thermo.inp lines 2937-2944; tpis91; Gurvich,1991 pt1 p153 pt2 p129. 1,1 cis & trans in equil. |
+| `C2HF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -491.000 | data/thermo.inp lines 2945-2952; tpis91; Gurvich,1991 pt1 p105 pt2 p79. |
+| `C2HFCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -168.648 | data/thermo.inp lines 2929-2936; tpis91; Gurvich,1991 pt1 p155 pt2 p133. Eql mixture of isomers. |
+| `C2HF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 41.692 | data/thermo.inp lines 2921-2928; tpis91; Gurvich,1991 pt1 p99 pt2 p73. |
+| `C2H` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 566.200 | data/thermo.inp lines 2897-2904; g 6/01; Ervin, 1990. Jacox,1998. Peric,1990. Kanamori,1988. |
+| `C2N2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 309.100 | data/thermo.inp lines 3201-3208; tpis79; Gurvich,1979 pt1 p195 pt2 p220. |
+| `C2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 291.039 | data/thermo.inp lines 3209-3216; g 8/00; Hf:Gurvich,1991 pt1 p31. Jacox,1998. |
+| `C2S2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 376.660 | data/thermo.inp lines 3217-3224; n 6/01; TRC(6/01) p8150, tuvw-8150. |
+| `C2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 830.457 | data/thermo.inp lines 2755-2765; tpis91; Gurvich,1991 pt1 p9 pt2 p8. |
+| `C3H3,1-propynl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 450.000 | data/thermo.inp lines 3236-3243; n 4/98; TRC(4/98) tuvw3140. |
+| `C3H3,2-propynl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 331.800 | data/thermo.inp lines 3244-3251; n 4/98; TRC(4/98) tuvw3140. |
+| `C3H4,allene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 190.920 | data/thermo.inp lines 3252-3259; g 2/00; TRC(4/84) w2750. Shimanouchi,1972 p115. Butcher,1973a. |
+| `C3H4,cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 277.100 | data/thermo.inp lines 3268-3275; g 5/90; Dorofeeva,1986. |
+| `C3H4,propyne` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 184.900 | data/thermo.inp lines 3260-3267; g 1/00; Hf:TRC(10/93) w3040. Trambarulo,1950. Shimanouchi,1972. |
+| `C3H5,allyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 163.594 | data/thermo.inp lines 3276-3283; g 3/01; Radical. Burcat,2001 p58. |
+| `C3H6,cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 53.300 | data/thermo.inp lines 3292-3299; g 1/00; Dorofeeva,1986. Butcher,1973b. |
+| `C3H6,propylene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 20.000 | data/thermo.inp lines 3284-3291; g 2/00; Hf:TRC(4/88) w2600. Chao,1975. |
+| `C3H6O,acetone` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -217.150 | data/thermo.inp lines 3308-3315; g 6/97; Chao,1986. Chao,1976. |
+| `C3H6O,propanal` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -186.000 | data/thermo.inp lines 3316-3323; g 1/02; Hf:TRC(6/78) w5300. Chao,1986. Frankiss,1974. |
+| `C3H6O,propylox` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -93.720 | data/thermo.inp lines 3300-3307; g 6/01; TRC(6/84) w6150. Swalen,1957. Oetting,1964. Villarreal,1975. |
+| `C3H7,i-propyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 93.300 | data/thermo.inp lines 3332-3339; g 9/85; Radical. Tsang,1985. |
+| `C3H7,n-propyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 100.500 | data/thermo.inp lines 3324-3331; g 7/01; Radical. Tsang,1985. |
+| `C3H8O,1propanol` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -255.200 | data/thermo.inp lines 3348-3355; g 2/00; Hf:TRC(6/87) w5030.  Chao,1986. |
+| `C3H8O,2propanol` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -272.700 | data/thermo.inp lines 3356-3363; g 2/00; Hf:TRC(6/87) w5030.  Chao,1986. |
+| `C3O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -93.638 | data/thermo.inp lines 3380-3387; g 7/88; Hf:Chase,1998 p690 6/68. Shimanouchi,1977 p1083. |
+| `C3OS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 157.330 | data/thermo.inp lines 3372-3379; n 6/01; TRC(6/01) p8150, tuvw-8150. |
+| `C3S2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 412.500 | data/thermo.inp lines 3388-3395; n 6/01; TRC(6/01) p8150, tuvw-8150. |
+| `C3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 839.949 | data/thermo.inp lines 3225-3235; tpis79; Gurvich,1979 pt2 p23. |
+| `C4H2,butadiyne` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 450.000 | data/thermo.inp lines 3407-3414; g 7/01; 1,3-Butadiyne. Dorofeeva,1991. |
+| `C4H4,1,3-cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 385.000 | data/thermo.inp lines 3415-3422; g 8/00; 1,3-Cyclobutadiene. Dorofeeva,1986. |
+| `C4H6,1butyne` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 165.200 | data/thermo.inp lines 3431-3438; n10/93; TRC(10/93) tuvw3040. |
+| `C4H6,2butyne` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 145.700 | data/thermo.inp lines 3439-3446; n10/93; TRC(10/93) tuvw3040. |
+| `C4H6,butadiene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 110.000 | data/thermo.inp lines 3423-3430; n10/92; 1,3-butadiene. TRC(10/92) tuvw2820. |
+| `C4H6,cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 156.700 | data/thermo.inp lines 3447-3454; g 8/00; Cyclobutene. Dorofeeva,1986. |
+| `C4H8,1-butene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -0.540 | data/thermo.inp lines 3455-3462; n 4/88; TRC(4/88) tuvw2600. |
+| `C4H8,cis2-buten` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -7.400 | data/thermo.inp lines 3463-3470; n 4/88; Cis2-butene TRC(4/88) tuvw2600. |
+| `C4H8,cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 28.400 | data/thermo.inp lines 3487-3494; g 8/00; Cyclobutane. Dorofeeva,1986. |
+| `C4H8,isobutene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -17.100 | data/thermo.inp lines 3479-3486; n 4/88; TRC(4/88) tuvw2600. |
+| `C4H8,tr2-butene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -11.000 | data/thermo.inp lines 3471-3478; n 4/88; TRC(4/88) tuvw-2600. |
+| `C4H9,i-butyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 57.320 | data/thermo.inp lines 3511-3518; n10/84; 2-methylpropyl. TRC(10/84) tuvw1940. |
+| `C4H9,n-butyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 66.530 | data/thermo.inp lines 3503-3510; n10/84; TRC(10/84) tuvw1940. |
+| `C4H9,s-butyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 71.000 | data/thermo.inp lines 3519-3526; g 1/93; 1-methylpropyl radical. Tsang,1985. |
+| `C4H9,t-butyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 51.700 | data/thermo.inp lines 3527-3534; g 1/93; 1,1dimethylethyl radical. Tsang,1985. |
+| `C4N2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 529.200 | data/thermo.inp lines 3551-3558; g 6/01; Hf:TRC(12/93) w8992. Khanna,1987. Brown,1989. |
+| `C4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 1033.904 | data/thermo.inp lines 3396-3406; g tpis; Gurvich,1991 pt1 p18 pt2 p16. |
+| `C5H10,1-pentene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -21.280 | data/thermo.inp lines 3586-3593; n 4/87; TRC(4/87) tuvw2500. |
+| `C5H10,cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -77.100 | data/thermo.inp lines 3594-3601; g 2/01; Cyclopentane. Dorofeeva,1986. |
+| `C5H11,pentyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 45.810 | data/thermo.inp lines 3602-3609; n10/84; Radical. TRC(10/84) tuvw1941. |
+| `C5H11,t-pentyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 32.600 | data/thermo.inp lines 3610-3617; g 1/93; 1,1-dimethylpropyl radical. Tsang,1985. |
+| `C5H12,i-pentane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -153.700 | data/thermo.inp lines 3626-3633; n10/85; 2-Methylbutane. TRC(10/85) tuvw1350. |
+| `C5H6,1,3cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 134.300 | data/thermo.inp lines 3570-3577; g 5/90; 1,3-Cyclopentadiene. Pedley,1986 p90. Dorofeeva,1986. |
+| `C5H8,cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 33.900 | data/thermo.inp lines 3578-3585; g 1/93; Cyclopentene. Hf:TRC(10/92) w2840. Dorofeeva,1986. |
+| `C5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 1050.924 | data/thermo.inp lines 3559-3569; g 8/00; Gurvich,1991 pt1 p20 pt2 p18. |
+| `C6D5,phenyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 315.740 | data/thermo.inp lines 3642-3649; g 1/01; Radical-d5. Burcat,1985. |
+| `C6D6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 58.157 | data/thermo.inp lines 3650-3657; g 1/01; Benzene-d6. Burcat,1985. |
+| `C6H10,cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -4.600 | data/thermo.inp lines 3698-3705; g 1/93; Cyclohexene. Dorofeeva,1986. |
+| `C6H12,1-hexene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -41.950 | data/thermo.inp lines 3706-3713; n 4/87; TRC(4/87) tuvw2500. |
+| `C6H12,cyclo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -123.300 | data/thermo.inp lines 3714-3721; g 6/90; Cyclohexane. Dorofeeva,1986. |
+| `C6H13,n-hexyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 25.100 | data/thermo.inp lines 3722-3729; n10/83; TRC(10/83) tuvw1930. |
+| `C6H2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 670.000 | data/thermo.inp lines 3658-3665; g 2/93; Dorofeeva,1991. |
+| `C6H5,phenyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 337.200 | data/thermo.inp lines 3666-3673; g11/00; Radical.Hf:TRC(10/89) w4270. Jacox,1998. NASA ab initio. |
+| `C6H5O,phenoxy` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 47.700 | data/thermo.inp lines 3674-3681; g 8/00; Phenoxy radical. Burcat,1985. |
+| `C6H5OH,phenol` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -96.399 | data/thermo.inp lines 3690-3697; g 8/00; Burcat,1985. |
+| `C7H14,1-heptene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -62.760 | data/thermo.inp lines 3762-3769; n 4/87; TRC(4/87) tuvw2500. |
+| `C7H15,n-heptyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 4.390 | data/thermo.inp lines 3770-3777; n10/83; TRC(10/83) tuvw1930. |
+| `C7H16,2-methylh` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -194.600 | data/thermo.inp lines 3786-3793; n10/85; 2-methylhexane. TRC(10/85) tuvw1460. |
+| `C7H16,n-heptane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -187.780 | data/thermo.inp lines 3778-3785; n10/85; TRC(10/85) tuv1460. TRC(10/84) ptuv1010. |
+| `C7H7,benzyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 210.500 | data/thermo.inp lines 3738-3745; g 7/01; Radical. Brouwer,1988. Hippler,1990. |
+| `C7H8O,cresol-mx` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -132.298 | data/thermo.inp lines 3754-3761; g12/00; Eql. mixture of isomers. Kudchadker,1978. |
+| `C8H10,ethylbenz` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 29.920 | data/thermo.inp lines 3802-3809; n10/86; Ethylbenzene. TRC(10/86) tuvw3200. |
+| `C8H16,1-octene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -83.590 | data/thermo.inp lines 3810-3817; n 4/87; TRC(4/87) tuvw2500. |
+| `C8H17,n-octyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -16.320 | data/thermo.inp lines 3818-3825; n10/83; TRC(10/83) tuvw1930. |
+| `C8H18,isooctane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -224.010 | data/thermo.inp lines 3834-3841; n 4/85; 2,2,4-Trimethylpentane. TRC(4/85) tuvw1490. |
+| `C8H18,n-octane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -208.750 | data/thermo.inp lines 3826-3833; n 4/85; TRC(4/85) tuvw1490. |
+| `C8H8,styrene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 148.300 | data/thermo.inp lines 3794-3801; n 4/89; Ethenylbenzene. TRC(4/89) tuvw4490. |
+| `C9H19,n-nonyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -37.030 | data/thermo.inp lines 3842-3849; n10/83; TRC (10/83) tuvw1930. |
+| `CBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 336.623 | data/thermo.inp lines 1995-2002; tpis91; Gurvich,1991 pt1 p159 pt2 p138. |
+| `CBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 235.000 | data/thermo.inp lines 2003-2010; tpis91; Gurvich,1991 pt1 p160 pt2 p139. |
+| `CBr4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 79.500 | data/thermo.inp lines 2011-2018; g 8/99; Kudchadker,1975. |
+| `CBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 490.432 | data/thermo.inp lines 1987-1994; tpis91; Gurvich,1991 pt1 p157 pt2 p137. |
+| `CCL2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 10.000 | data/thermo.inp lines 2043-2050; tpis91; Gurvich,1991 pt1 p170 pt2 p151. |
+| `CCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 222.940 | data/thermo.inp lines 2035-2042; g 8/99; Hf:Kumaran,1997. Jacox,1994. Shin,1990. |
+| `CCL3Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -43.000 | data/thermo.inp lines 2059-2066; tpis91; Gurvich,1991 pt1 p169 pt2 p150. |
+| `CCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 71.128 | data/thermo.inp lines 2051-2058; n12/93; Hf:Hudgens,1991. TRC(12/93) tuv7270. |
+| `CCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -95.600 | data/thermo.inp lines 2067-2074; tpis91; Gurvich,1991 pt1 p111 pt2 p84. |
+| `CCLBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 65.000 | data/thermo.inp lines 2027-2034; tpis91; Gurvich,1991 pt1 p171 pt2 p152. |
+| `CCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 432.611 | data/thermo.inp lines 2019-2026; g 8/99; Hf:Kumaran,1997. Gurvich,1991 pt1 p106 pt2 p81. |
+| `CCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 804.596 | data/thermo.inp lines 3177-3184; g 7/00; Hf:Gurvich,1991 pt1 p222. Jacox,1998 p173. |
+| `CF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 1145.564 | data/thermo.inp lines 2083-2090; g12/99; Chase,1998 p579 12/70. |
+| `CF2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 949.341 | data/thermo.inp lines 2147-2154; g 9/99; Chase,1998 p583 12/70. Jacox,1994. |
+| `CF2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -380.000 | data/thermo.inp lines 2155-2162; tpis91; Gurvich,1991 pt1 p166 pt2 p145. |
+| `CF2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -490.800 | data/thermo.inp lines 2179-2186; g 7/99; Hf:TRC(6/89) w7350.Gurvich,1991 pt1 p139 pt2 p111. |
+| `CF2CLBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -435.000 | data/thermo.inp lines 2171-2178; tpis91; Gurvich,1991 pt1 p173 pt2 p156. |
+| `CF2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -275.000 | data/thermo.inp lines 2163-2170; tpis91; Gurvich,1991 pt1 p136 pt2 p108. |
+| `CF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -186.600 | data/thermo.inp lines 2139-2146; g 9/99; Hf:TRC(6/88) w6950. Jacox,1998. |
+| `CF3+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 423.617 | data/thermo.inp lines 2195-2202; g 9/99; Chase,1998 p583 12/71. Jacox,1998. |
+| `CF3Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -648.800 | data/thermo.inp lines 2203-2210; tpis91; Gurvich,1991 pt1 p165 pt2 p144. |
+| `CF3CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -704.200 | data/thermo.inp lines 2211-2218; g 7/99; Hf:TRC(6/89) w7350. Gurvich,1991 pt1 p137 pt2 p109. |
+| `CF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -467.400 | data/thermo.inp lines 2187-2194; g 8/99; Hf:TRC(6/88) w6950. Jacox,1998. |
+| `CF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -933.120 | data/thermo.inp lines 2219-2226; g 7/99; Hf:TRC(12/94) w6520. Gurvich,1991 pt1 p79 pt2 p58. |
+| `CFBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -120.000 | data/thermo.inp lines 2091-2098; tpis91; Gurvich,1991 pt1 p166 pt2 p146. |
+| `CFCL2Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -235.000 | data/thermo.inp lines 2123-2130; tpis91; Gurvich,1991 pt1 p175 pt2 p157. |
+| `CFCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -105.000 | data/thermo.inp lines 2115-2122; tpis91; Gurvich,1991 pt1 p138 pt2 p110. |
+| `CFCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -283.700 | data/thermo.inp lines 2131-2138; g 7/99; Hf:TRC(6/89) w7350. Gurvich,1991 pt1 p140 pt2 p112. |
+| `CFCLBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -175.000 | data/thermo.inp lines 2107-2114; tpis91; Gurvich,1991 pt1 p175 pt2 p158. |
+| `CFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 25.846 | data/thermo.inp lines 2099-2106; g 9/99; Hf:Gurvich,1991 pt1 p135 pt2 p107. Jacox,1994. |
+| `CF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 242.300 | data/thermo.inp lines 2075-2082; tpis91; Hf:TRC(6/88) w6950. Gurvich,1991 pt1 p74 pt2 p55. |
+| `CH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1630.571 | data/thermo.inp lines 2238-2248; tpis91; Gurvich,1991 pt1 p38 pt2 p32. |
+| `CH2Br-COOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -383.500 | data/thermo.inp lines 3025-3032; srd 01; Bromoacetic Acid. Dorofeeva,2001. |
+| `CH2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -14.770 | data/thermo.inp lines 2385-2392; g 8/99; Kudchadker, 1975. |
+| `CH2CL-COOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -427.600 | data/thermo.inp lines 3041-3048; srd 01; Chloroacetic Acid. Dorofeeva,2001. |
+| `CH2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -95.000 | data/thermo.inp lines 2409-2416; tpis91; Gurvich,1991 pt1 p125 pt2 p97. |
+| `CH2CLBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -45.000 | data/thermo.inp lines 2401-2408; tpis91; Gurvich,1991 pt1 p171 pt2 p153. |
+| `CH2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 119.200 | data/thermo.inp lines 2393-2400; g12/99; Hf:TRC(12/93) w7270. Gurvich,1991 pt1 p122. Jacox,1998. |
+| `CH2CO,ketene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -49.576 | data/thermo.inp lines 2993-3000; g 4/02; D0(H2C=CO): Ruscic,1999. Duncan,1987. |
+| `CH2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -452.300 | data/thermo.inp lines 2441-2448; g 8/99; Hf:TRC(12/89) w6880. Gurvich,1991 pt1 p96 pt2 p71. |
+| `CH2FBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -215.000 | data/thermo.inp lines 2425-2432; tpis91; Gurvich,1991 pt1 p167 pt2 p147. |
+| `CH2FCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -265.700 | data/thermo.inp lines 2433-2440; g 7/99; Hf:TRC(6/89) w7350. Gurvich,1991 pt1 p147 pt2 p122. |
+| `CH2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -31.800 | data/thermo.inp lines 2417-2424; n 6/88; TRC(6/88) tuvw6950. |
+| `CH2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 117.570 | data/thermo.inp lines 2449-2456; g 8/99; Kudchadker,1975. Kudchadker,1976. |
+| `CH2OH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 716.400 | data/thermo.inp lines 2505-2512; g11/00; Hydroxymethyl Cation. Johnson,1996. |
+| `CH2OH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -17.800 | data/thermo.inp lines 2497-2504; g11/00; Hydroxymethyl Radical. Johnson,1996. |
+| `CH2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 390.365 | data/thermo.inp lines 2377-2384; g 4/02; D0(H2C-H): Ruscic,1999. Bunker,1983. Jacox,1998. |
+| `CH3Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -37.740 | data/thermo.inp lines 2465-2472; g 8/99; Kudchadker,1975. |
+| `CH3C(CH3)2CH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -167.920 | data/thermo.inp lines 3634-3641; n10/85; 2,2-Dimethylpropane (neopentane). TRC(10/85) tuvw1350. |
+| `CH3CHO,ethanal` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -166.190 | data/thermo.inp lines 3097-3104; g 8/88; Hf:TRC (6/78) w5300. Chao,1986. |
+| `CH3CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -81.870 | data/thermo.inp lines 2473-2480; tpis91; Gurvich,1991 pt1 p122 pt2 p95. |
+| `CH3CN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 66.430 | data/thermo.inp lines 3057-3064; g 9/00; Acetonitrile. TRC(6/93) w9270. Koga,1984. Pavone,1990. |
+| `CH3CO,acetyl` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -10.000 | data/thermo.inp lines 3065-3072; g 6/96; Radical. Hf:Niiranen,1992. Nimlos,1989. |
+| `CH3COOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -432.249 | data/thermo.inp lines 3105-3112; g 6/00; Acetic Acid. Chao,1978. |
+| `CH3F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -237.700 | data/thermo.inp lines 2481-2488; g 8/99; Hf:TRC(12/89) w6880. Gurvich,1991 pt1 p93 pt2 p69. |
+| `CH3I` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 13.765 | data/thermo.inp lines 2489-2496; g 8/99; Kudchadker,1975. |
+| `CH3N2CH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 148.699 | data/thermo.inp lines 3145-3152; g 8/88; Azomethane. Pamidumukkala,1982. |
+| `CH3O2CH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -125.500 | data/thermo.inp lines 3169-3176; srd 01; Dimethyl peroxide, CH3-O-O-CH3. Dorofeeva,2001. |
+| `CH3OCH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -184.110 | data/thermo.inp lines 3161-3168; g 7/00; Dimethyl ether. Hf:TRC(6/91) w6040. Chao,1986. |
+| `CH3OOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -139.000 | data/thermo.inp lines 2545-2552; srd 01; Methyl Hydroperoxide, CH3-O-O-H. Dorofeeva,2001. |
+| `CH3O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 13.000 | data/thermo.inp lines 2513-2520; g 7/00; Hf:Gurvich,1991 pt1 p67. Jacox,1998 p271. |
+| `CH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | 146.658 | data/thermo.inp lines 2457-2464; g 4/02; D0(H3C-H): Ruscic,1999. Jacox,1998. |
+| `CHBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 16.740 | data/thermo.inp lines 2249-2256; g 8/99; Kudchadker,1975. |
+| `CHCL2Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -45.000 | data/thermo.inp lines 2281-2288; tpis91; Gurvich,1991 pt1 p172 pt2 p154. |
+| `CHCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 95.800 | data/thermo.inp lines 2273-2280; n12/93; TRC(12/93) tuvw7270. |
+| `CHCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -102.700 | data/thermo.inp lines 2289-2296; g 7/99; Gurvich,1991 pt1 p127 pt2 p98. |
+| `CHCLBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 10.000 | data/thermo.inp lines 2265-2272; tpis91; Gurvich,1991 pt1 p173 pt2 p155. |
+| `CHCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 297.100 | data/thermo.inp lines 2257-2264; g 9/99; Hf:TRC(12/93) w7270.Gurvich,1991. Jacox,1998. |
+| `CHF2Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -422.000 | data/thermo.inp lines 2345-2352; tpis91; Gurvich,1991 pt1 p168 pt2 p148. |
+| `CHF2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -482.800 | data/thermo.inp lines 2353-2360; g 7/99; Hf:TRC(6/89) w7350. Gurvich,1991 pt1 p148 pt2 p123. |
+| `CHF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -238.900 | data/thermo.inp lines 2337-2344; n 6/88; TRC(6/88) tuvw6950. |
+| `CHF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -693.300 | data/thermo.inp lines 2361-2368; g 8/99; Hf:TRC(12/89) w6880. Gurvich,1991 pt1 p97 pt2 p72. |
+| `CHFBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -175.000 | data/thermo.inp lines 2305-2312; tpis91; Gurvich,1991 pt1 p168 pt2 p149. |
+| `CHFCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -284.900 | data/thermo.inp lines 2329-2336; g 7/99; Hf:TRC(6/89) w7350. Gurvich,1991 pt1 p149 pt2 p124. |
+| `CHFCLBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -230.000 | data/thermo.inp lines 2321-2328; tpis91; Gurvich,1991 pt1 p176 pt2 p159. |
+| `CHFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -83.145 | data/thermo.inp lines 2313-2320; tpis91; Gurvich,1991 pt1 p147 pt2 p121. |
+| `CHF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 108.800 | data/thermo.inp lines 2297-2304; g 8/99; Hf:TRC(6/88) w695. Jacox,1998. |
+| `CHI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 210.874 | data/thermo.inp lines 2369-2376; g 8/99; Kudchadker,1975. |
+| `CH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 597.371 | data/thermo.inp lines 2227-2237; tpis79; Gurvich,1979 pt1 p37 pt2 p39. |
+| `CI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 468.394 | data/thermo.inp lines 2561-2568; tpis91; Gurvich,1991 pt1 p178 pt2 p161. |
+| `CI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 405.984 | data/thermo.inp lines 2569-2576; g 9/99; Gurvich,1991 pt1 p178 pt2 p162. |
+| `CI4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 267.943 | data/thermo.inp lines 2577-2584; g 8/99; Kudchadker,1975. Kudchadker,1976. |
+| `CI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 570.201 | data/thermo.inp lines 2553-2560; tpis91; Gurvich,1991 pt1 p176 pt2 p160. |
+| `CL+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1378.800 | data/thermo.inp lines 4095-4105; g 1/98; Moore,1971. Moore,1970a. Gordon,1999. |
+| `CL-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -233.958 | data/thermo.inp lines 4106-4116; g 4/97; Hotop,1985. Gordon,1999. |
+| `CL2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 79.000 | data/thermo.inp lines 4173-4180; tpis89; Gurvich,1989 pt1 p184 pt2 p92. |
+| `CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 0.000 | data/thermo.inp lines 4165-4172; tpis89; Ref-Elm. Gurvich,1989 pt1 p177 pt2 p88. |
+| `CLCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 134.200 | data/thermo.inp lines 4117-4124; g 6/95; Gurvich,1991 pt1 p230 pt2 p218 |
+| `CLF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -164.600 | data/thermo.inp lines 4133-4140; tpis89; Gurvich,1989 pt1 p193 pt2 p98. |
+| `CLF5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -238.000 | data/thermo.inp lines 4141-4148; tpis89; Gurvich,1989 pt1 p194 pt2 p99. |
+| `CLF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -55.701 | data/thermo.inp lines 4125-4132; tpis89; Gurvich,1989 pt1 p190 pt2 p97. |
+| `CLO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 105.000 | data/thermo.inp lines 4157-4164; g 7/93; Gurvich,1989 pt1 p182 pt2 p91. |
+| `CLO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 101.621 | data/thermo.inp lines 4149-4156; tpis89; Gurvich,1989 pt1 p180 pt2 p90. |
+| `CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 121.301 | data/thermo.inp lines 4084-4094; g 7/97; Hf:Cox,1989. Moore,1971. Moore,1970a. Gordon,1999. |
+| `CN+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1798.891 | data/thermo.inp lines 2596-2606; tpis91; Gurvich,1991 pt1 p215 pt2 p203. |
+| `CN-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 63.885 | data/thermo.inp lines 2607-2614; tpis91; Gurvich,1991 pt1 p218 pt2 p205. |
+| `CNCOCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 247.500 | data/thermo.inp lines 3364-3371; srd 01; Oxopropanedinitrile, NC-CO-CN. Dorofeeva,2001. |
+| `CNC` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 684.915 | data/thermo.inp lines 3185-3192; tpis91; CNC radical. Gurvich,1991 pt1 p221 pt2 p209. |
+| `CNN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 633.484 | data/thermo.inp lines 2615-2622; g12/99; Gurvich,1991 pt1 p220 pt2 p208. Jacox,1994. |
+| `CN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 438.684 | data/thermo.inp lines 2585-2595; g 8/99; Hf: Huang,1992. Gurvich,1979 pt1 p212 pt2 p210. |
+| `CO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1247.789 | data/thermo.inp lines 2634-2644; tpis91; Gurvich,1991 pt1 p26 pt2 p22. |
+| `CO2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 944.688 | data/thermo.inp lines 2712-2722; g 9/99; Gurvich,1991 pt1 p30 pt2 p26. |
+| `COCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -219.500 | data/thermo.inp lines 2653-2660; tpis91; Gurvich,1991 pt1 p119 pt2 p92. |
+| `COCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -16.000 | data/thermo.inp lines 2645-2652; tpis91; Gurvich,1991 pt1 p118 pt2 p91. |
+| `COF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -640.000 | data/thermo.inp lines 2669-2676; tpis91; Gurvich,1991 pt1 p89 pt2 p66. |
+| `COFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -429.493 | data/thermo.inp lines 2661-2668; tpis91; Gurvich,1991 pt1 p146 pt2 p120. |
+| `COHCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -164.212 | data/thermo.inp lines 2677-2684; tpis91; Gurvich,1991 pt1 p134 pt2 p106. |
+| `COHF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -374.590 | data/thermo.inp lines 2685-2692; tpis91; Gurvich,1991 pt1 p106 pt2 p80. |
+| `COOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -213.000 | data/thermo.inp lines 2723-2730; tpis91; Gurvich,1991 pt1 p60 pt2 p46. |
+| `COS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -141.700 | data/thermo.inp lines 2693-2700; g 5/01; Gurvich,1991 pt1 p211 pt2 p200. |
+| `CO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | -110.535 | data/thermo.inp lines 2623-2633; tpis79; Gurvich,1979 pt1 p25 pt2 p29. |
+| `CP` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 520.162 | data/thermo.inp lines 2731-2738; tpis91; Gurvich,1991 pt1 p231 pt2 p219. |
+| `CS2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 116.700 | data/thermo.inp lines 2747-2754; g 6/95; Gurvich,1991 pt1 p209 pt2 p199. |
+| `CS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 278.550 | data/thermo.inp lines 2739-2746; g11/01; Hf:Prinslow,1991. Gurvich,1991 pt1 p206 pt2 p198. |
+| `C` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 716.680 | data/thermo.inp lines 1954-1964; g 7/97; Hf:Douglas,1955. Moore,1970b. Gordon,1999. |
+| `Ca(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -598.339 | data/thermo.inp lines 4038-4045; tpis96; Gurvich,1996a pt1 p455 pt2 p358. |
+| `Ca+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 773.828 | data/thermo.inp lines 3901-3911; g 1/98; Sugar,1985. Gordon,1999. |
+| `Ca2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 341.765 | data/thermo.inp lines 4054-4061; tpis96; Gurvich,1996a pt1 p439 pt2 p347. |
+| `CaBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -387.197 | data/thermo.inp lines 3920-3927; tpis96; Gurvich,1996a pt1 p474 pt2 p369. |
+| `CaBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -24.869 | data/thermo.inp lines 3912-3919; tpis96; Gurvich,1996a pt1 p471 pt2 p367. |
+| `CaCL+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 467.191 | data/thermo.inp lines 3936-3943; tpis96; Gurvich,1996a pt1 p466 pt2 p364. |
+| `CaCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -485.243 | data/thermo.inp lines 3944-3951; tpis96; Gurvich,1996a pt1 p470 pt2 p366. |
+| `CaCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -103.773 | data/thermo.inp lines 3928-3935; tpis96; Gurvich,1996a pt1 p464 pt2 p363. |
+| `CaF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 260.665 | data/thermo.inp lines 3960-3967; tpis96; Gurvich,1996a pt1 p460 pt2 p360. |
+| `CaF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -790.828 | data/thermo.inp lines 3968-3975; tpis96; Gurvich,1996a pt1 p462 pt2 p362. |
+| `CaF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -276.404 | data/thermo.inp lines 3952-3959; tpis96; Gurvich,1996a pt1 p456 pt2 p359. |
+| `CaH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 229.409 | data/thermo.inp lines 3976-3983; tpis96; Gurvich,1996a pt1 p447 pt2 p353. |
+| `CaI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -259.320 | data/thermo.inp lines 3992-3999; tpis96; Gurvich,1996a pt1 p477 pt2 p372. |
+| `CaI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 12.183 | data/thermo.inp lines 3984-3991; tpis96; Gurvich,1996a pt1 p474 pt2 p370. |
+| `CaO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 710.238 | data/thermo.inp lines 4011-4021; tpis96; Gurvich,1996a pt1 p445 pt2 p351. |
+| `CaOH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 372.938 | data/thermo.inp lines 4030-4037; tpis96; Gurvich,1996a pt1 p452 pt2 p356. |
+| `CaOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -173.307 | data/thermo.inp lines 4022-4029; tpis96; Gurvich,1996a pt1 p451 pt2 p355. |
+| `CaO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 38.005 | data/thermo.inp lines 4000-4010; tpis96; Gurvich,1996a pt1 p443 pt2 p349. |
+| `CaS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 121.475 | data/thermo.inp lines 4046-4053; tpis96; Gurvich,1996a pt1 p480 pt2 p374. |
+| `Ca` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 177.800 | data/thermo.inp lines 3890-3900; g 8/97; Hf:Cox,1989. Sugar,1985. Gordon,1999. |
+| `Cd+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 985.754 | data/thermo.inp lines 4073-4083; g 7/97; Moore,1971. Gordon,1999. |
+| `Cd` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 111.800 | data/thermo.inp lines 4062-4072; g 7/97; Hf:Cox,1989. Moore,1971. Gordon,1999. |
+| `Co+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1193.003 | data/thermo.inp lines 4192-4202; g 7/97; Sugar,1985. Gordon,1999. |
+| `Co-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 358.414 | data/thermo.inp lines 4203-4213; g 9/97; Hotop,1985. Gordon,1999. |
+| `Co` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 428.442 | data/thermo.inp lines 4181-4191; g 7/97; Hf:Hultgren,1973. Sugar,1985. Gordon,1999. |
+| `Cr+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1056.547 | data/thermo.inp lines 4225-4235; g 7/97; Sugar,1985. Gordon,1999. |
+| `Cr-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 327.023 | data/thermo.inp lines 4236-4246; g10/97; Hotop,1985. Gordon,1999. |
+| `CrN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 505.009 | data/thermo.inp lines 4247-4254; j12/73; Chase,1998 p967. |
+| `CrO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -108.043 | data/thermo.inp lines 4266-4273; tpis82; Gurvich,1982 pt1 p16 pt2 p19. |
+| `CrO3-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -632.851 | data/thermo.inp lines 4282-4289; tpis82; Gurvich,1982 pt1 p18 pt2 p21. |
+| `CrO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -322.037 | data/thermo.inp lines 4274-4281; tpis82; Gurvich,1982 pt1 p17 pt2 p20. |
+| `CrO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 186.581 | data/thermo.inp lines 4255-4265; tpis82; Gurvich,1982 pt1 p13 pt2 p17. |
+| `Cr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 397.480 | data/thermo.inp lines 4214-4224; g 7/97; Hf:Chase,1998 p963 6/79. Sugar,1985. Gordon,1999. |
+| `Cs+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 458.402 | data/thermo.inp lines 4301-4311; g 1/98; Moore,1971. Gordon,1999. |
+| `Cs-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 24.797 | data/thermo.inp lines 4312-4322; g10/97; Hotop,1985. Gordon,1999. |
+| `Cs2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -565.829 | data/thermo.inp lines 4435-4442; tpis82; Gurvich,1982 pt1 p491 pt2 p513. |
+| `Cs2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -644.658 | data/thermo.inp lines 4451-4458; tpis82; Gurvich,1982 pt1 p487 pt2 p510. |
+| `Cs2CO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -806.448 | data/thermo.inp lines 4443-4450; tpis82; Gurvich,1982 pt1 p503 pt2 p524. |
+| `Cs2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -891.859 | data/thermo.inp lines 4459-4466; tpis82; Gurvich,1982 pt1 p484 pt2 p507. |
+| `Cs2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -454.033 | data/thermo.inp lines 4467-4474; tpis82; Gurvich,1982 pt1 p495 pt2 p516. |
+| `Cs2O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 283.700 | data/thermo.inp lines 4483-4490; tpis82; Gurvich,1982 pt1 p474 pt2 p497. |
+| `Cs2O2H2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -653.000 | data/thermo.inp lines 4499-4506; g 9/97; Gurvich,1997. |
+| `Cs2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -247.069 | data/thermo.inp lines 4491-4498; tpis82; Gurvich,1982 pt1 p476 pt2 p499. |
+| `Cs2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -142.855 | data/thermo.inp lines 4475-4482; tpis82; Gurvich,1982 pt1 p473 pt2 p496. |
+| `Cs2SO4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1117.652 | data/thermo.inp lines 4507-4514; g10/99; Gurvich,1982 pt1 p497 pt2 p518. |
+| `Cs2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 109.404 | data/thermo.inp lines 4427-4434; tpis82; Gurvich,1982 pt1 p467 pt2 p492. |
+| `CsBO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -686.902 | data/thermo.inp lines 4323-4330; tpis82; Gurvich,1982 pt1 p505 pt2 p526. |
+| `CsBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -206.829 | data/thermo.inp lines 4331-4338; tpis82; Gurvich,1982 pt1 p490 pt2 p512. |
+| `CsCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -242.229 | data/thermo.inp lines 4339-4346; tpis82; Gurvich,1982 pt1 p487 pt2 p509. |
+| `CsF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -364.215 | data/thermo.inp lines 4347-4354; tpis82; Gurvich,1982 pt1 p483 pt2 p506. |
+| `CsH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 115.950 | data/thermo.inp lines 4355-4362; tpis82; Gurvich,1982 pt1 p477 pt2 p501. |
+| `CsI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -152.320 | data/thermo.inp lines 4363-4370; tpis82; Gurvich,1982 pt1 p494 pt2 p515. |
+| `CsLi` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 162.146 | data/thermo.inp lines 4371-4378; tpis82; Gurvich,1982 pt1 p505 pt2 p527. |
+| `CsNO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -210.340 | data/thermo.inp lines 4379-4386; tpis82; Gurvich,1982 pt1 p499 pt2 p520. |
+| `CsNO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -318.486 | data/thermo.inp lines 4387-4394; tpis82; Gurvich,1982 pt1 p501 pt2 p522. |
+| `CsNa` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 125.907 | data/thermo.inp lines 4395-4402; tpis82; Gurvich,1982 pt1 p506 pt2 p528. |
+| `CsOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -256.000 | data/thermo.inp lines 4411-4418; g 9/97; Gurvich,1997. |
+| `CsO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 37.587 | data/thermo.inp lines 4403-4410; tpis82; Gurvich,1982 pt1 p471 pt2 p493. |
+| `CsRb` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 111.477 | data/thermo.inp lines 4419-4426; tpis82; Gurvich,1982 pt1 p508 pt2 p530. |
+| `Cs` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 76.500 | data/thermo.inp lines 4290-4300; g 7/97; Hf:Cox,1989. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Cu+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1089.080 | data/thermo.inp lines 4526-4536; g 3/98; Sugar,1990. Gordon,1999. |
+| `Cu-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 212.719 | data/thermo.inp lines 4537-4547; g10/97; Hotop,1985. Gordon,1999. |
+| `Cu2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 485.340 | data/thermo.inp lines 4588-4595; j 9/66; Chase,1998 p1022. |
+| `Cu3CL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -258.570 | data/thermo.inp lines 4596-4603; j 3/66; Chase,1998 p874. |
+| `CuCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 91.090 | data/thermo.inp lines 4548-4555; j 3/66; Chase,1998 p748. |
+| `CuF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -266.940 | data/thermo.inp lines 4564-4571; j12/77; Chase,1998 p1017. |
+| `CuF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -12.550 | data/thermo.inp lines 4556-4563; j12/77; Chase,1998 p1013. |
+| `CuOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 110.818 | data/thermo.inp lines 4580-4587; g 8/04; Jacox,1994. Nu1:Whitham,2000. Hf:V.N.Belyaev,1978. |
+| `CuO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 306.270 | data/thermo.inp lines 4572-4579; j12/77; Chase,1998 p1020. |
+| `Cu` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 337.400 | data/thermo.inp lines 4515-4525; g12/97; Hf:Cox,1989. Sugar,1990. Gordon,1999. |
+| `D+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1540.324 | data/thermo.inp lines 4615-4625; g 9/96; Moore,1972. Gordon,1999. |
+| `D-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 142.753 | data/thermo.inp lines 4626-4636; g 8/96; Hotop,1985. Gordon,1999. |
+| `D2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 1498.568 | data/thermo.inp lines 4699-4706; j 9/77; Chase,1998 p1041. |
+| `D2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 235.161 | data/thermo.inp lines 4707-4714; j 9/77; Chase,1998 p1042. |
+| `D2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -144.300 | data/thermo.inp lines 4723-4730; g 6/99; Gurvich,1989 pt1 p142 pt2 p52. |
+| `D2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -249.210 | data/thermo.inp lines 4715-4722; g 6/99; Gurvich,1989 pt1 p142 pt2 p51. |
+| `D2S` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -24.007 | data/thermo.inp lines 4731-4738; g 6/01; Miller,1967. H2S data. |
+| `D2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 0.000 | data/thermo.inp lines 4688-4698; tpis89; Ref-Species. Gurvich,1989 pt1 p134 pt2 p45. |
+| `DBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -37.036 | data/thermo.inp lines 4637-4644; tpis89; Gurvich,1989 pt1 p206 pt2 p107. |
+| `DCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -93.547 | data/thermo.inp lines 4645-4652; tpis89; Gurvich,1989 pt1 p188 pt2 p95. |
+| `DF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -276.228 | data/thermo.inp lines 4653-4663; tpis89; Gurvich,1989 pt1 p172 pt2 p80. |
+| `DO2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -104.796 | data/thermo.inp lines 4680-4687; tpis89; Gurvich,1989 pt1 p139 pt2 p50. |
+| `DO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 6.487 | data/thermo.inp lines 4672-4679; tpis89; Gurvich,1989 pt1 p138 pt2 p49. |
+| `DOCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -79.539 | data/thermo.inp lines 4664-4671; g 1/01; D0 estimated from HOCL. Jacox,1998 p155. |
+| `D` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 221.720 | data/thermo.inp lines 4604-4614; g 6/97; D0(D2): Herzberg,1970. Moore,1972. Gordon,1999. |
+| `F+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1766.816 | data/thermo.inp lines 4750-4760; g 3/97; Moore,1971. Moore,1970a. Gordon,1999. |
+| `F-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -255.092 | data/thermo.inp lines 4761-4771; g 1/98; Hotop,1985. Gordon,1999. |
+| `F2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 19.200 | data/thermo.inp lines 4828-4835; j 9/95; FOOF. Chase,1996b p585. |
+| `F2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 24.500 | data/thermo.inp lines 4820-4827; g 4/99; Gurvich,1989 pt1 p161 pt2 p76. |
+| `F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 0.000 | data/thermo.inp lines 4812-4819; tpis89; Ref-Elm. Gurvich,1989. pt1 p157 pt2 p73. |
+| `FCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 34.328 | data/thermo.inp lines 4772-4779; g 5/99; Gurvich,1991 pt1 p229 pt2 p217. |
+| `FCO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -179.418 | data/thermo.inp lines 4780-4787; g12/99; Hf:Gurvich,1991 pt1 p87. Jacox,1998 p193. |
+| `FO2,FOO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 25.400 | data/thermo.inp lines 4796-4803; j 9/95; Chase,1996b p582. |
+| `FO2,OFO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 378.600 | data/thermo.inp lines 4804-4811; j 9/95; Chase,1996b p583. |
+| `FO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 109.012 | data/thermo.inp lines 4788-4795; j 9/95; Chase,1996b p582. |
+| `FS2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -336.435 | data/thermo.inp lines 4836-4843; j 6/76; Difluorodisulfane. Chase,1998 p1146. |
+| `F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 79.380 | data/thermo.inp lines 4739-4749; g 5/97; Hf:Cox,1989.  Moore,1971. Moore,1970a. Gordon,1999. |
+| `Fe(CO)5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -727.850 | data/thermo.inp lines 4877-4884; j 3/78; Chase,1998 p698. |
+| `Fe(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -330.536 | data/thermo.inp lines 4917-4924; j12/66; Chase,1998 p1230. |
+| `Fe+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1184.218 | data/thermo.inp lines 4855-4865; g 3/98; Sugar,1985. Gordon,1999. |
+| `Fe-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 393.338 | data/thermo.inp lines 4866-4876; g 9/97; Hotop,1985. Gordon,1999. |
+| `Fe2CL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -431.370 | data/thermo.inp lines 4925-4932; j12/70; Chase,1998 p891. |
+| `Fe2CL6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -654.378 | data/thermo.inp lines 4933-4940; j 6/65; Chase,1998 p928. |
+| `FeCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -141.001 | data/thermo.inp lines 4893-4900; j12/70; Chase,1998 p822. |
+| `FeCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -253.130 | data/thermo.inp lines 4901-4908; h10/19; Hwang & Rabinowitz 2019 |
+| `FeCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 251.040 | data/thermo.inp lines 4885-4892; j 6/65; Chase,1998 p761. |
+| `FeO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 251.040 | data/thermo.inp lines 4909-4916; j 9/66; Chase,1998 p1239. |
+| `Fe` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 415.471 | data/thermo.inp lines 4844-4854; g 5/97; Hf:Hultgren,1973. Sugar,1985. Gordon,1999. |
+| `Ga+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 856.688 | data/thermo.inp lines 4952-4962; g12/98; IP:Johansson,1967. Moore,1971. Gordon,1999. |
+| `Ga2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -136.964 | data/thermo.inp lines 5083-5090; tpis96; Gurvich,1996a pt1 p244 pt2 p197. |
+| `Ga2Br4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -415.820 | data/thermo.inp lines 5091-5098; tpis96; Gurvich,1996a pt1 p245 pt2 p198. |
+| `Ga2Br6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -673.689 | data/thermo.inp lines 5099-5106; tpis96; Gurvich,1996a pt1 p246 pt2 p199. |
+| `Ga2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -220.973 | data/thermo.inp lines 5107-5114; tpis96; Gurvich,1996a pt1 p237 pt2 p190. |
+| `Ga2CL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -602.327 | data/thermo.inp lines 5115-5122; tpis96; Gurvich,1996a pt1 p237 pt2 p191. |
+| `Ga2CL6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -962.464 | data/thermo.inp lines 5123-5130; tpis96; Gurvich,1996a pt1 p238 pt2 p192. |
+| `Ga2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -606.231 | data/thermo.inp lines 5131-5138; tpis96; Gurvich,1996a pt1 p228 pt2 p183. |
+| `Ga2F4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1325.003 | data/thermo.inp lines 5139-5146; tpis96; Gurvich,1996a pt1 p228 pt2 p184. |
+| `Ga2F6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2017.624 | data/thermo.inp lines 5147-5154; tpis96; Gurvich,1996a pt1 p230 pt2 p185. |
+| `Ga2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 13.521 | data/thermo.inp lines 5155-5162; tpis96; Gurvich,1996a pt1 p252 pt2 p204. |
+| `Ga2I4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -159.268 | data/thermo.inp lines 5163-5170; tpis96; Gurvich,1996a pt1 p253 pt2 p205. |
+| `Ga2I6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -317.295 | data/thermo.inp lines 5171-5178; tpis96; Gurvich,1996a pt1 p253 pt2 p206. |
+| `Ga2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -99.457 | data/thermo.inp lines 5179-5186; tpis96; Gurvich,1996a pt1 p216 pt2 p175. |
+| `GaBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -149.181 | data/thermo.inp lines 4971-4978; tpis96; Gurvich,1996a pt1 p241 pt2 p194. |
+| `GaBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -292.963 | data/thermo.inp lines 4979-4986; tpis96; Gurvich,1996a pt1 p243 pt2 p196. |
+| `GaBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -17.968 | data/thermo.inp lines 4963-4970; tpis96; Gurvich,1996a pt1 p239 pt2 p193 |
+| `GaCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -220.979 | data/thermo.inp lines 4995-5002; tpis96; Gurvich,1996a pt1 p232 pt2 p187. |
+| `GaCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -432.625 | data/thermo.inp lines 5003-5010; tpis96; Gurvich,1996a pt1 p235 pt2 p189. |
+| `GaCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -69.621 | data/thermo.inp lines 4987-4994; tpis96; Gurvich,1996a pt1 p231 pt2 p186 |
+| `GaF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -516.712 | data/thermo.inp lines 5019-5026; tpis96; Gurvich,1996a pt1 p225 pt2 p180. |
+| `GaF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -921.477 | data/thermo.inp lines 5027-5034; tpis96; Gurvich,1996a pt1 p226 pt2 p182. |
+| `GaF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -232.608 | data/thermo.inp lines 5011-5018; tpis96; Gurvich,1996a pt1 p224 pt2 p179 |
+| `GaH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 214.323 | data/thermo.inp lines 5035-5042; tpis96; Gurvich,1996a pt1 p220 pt2 p177 |
+| `GaI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -28.955 | data/thermo.inp lines 5051-5058; tpis96; Gurvich,1996a pt1 p249 pt2 p201. |
+| `GaI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -115.877 | data/thermo.inp lines 5059-5066; tpis96; Gurvich,1996a pt1 p250 pt2 p203. |
+| `GaI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 44.871 | data/thermo.inp lines 5043-5050; tpis96; Gurvich,1996a pt1 p247 pt2 p200 |
+| `GaOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -143.630 | data/thermo.inp lines 5075-5082; tpis96; Gurvich,1996a pt1 p222 pt2 p178. |
+| `GaO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 146.824 | data/thermo.inp lines 5067-5074; tpis96; Gurvich,1996a pt1 p214 pt2 p174 |
+| `Ga` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 272.000 | data/thermo.inp lines 4941-4951; g12/98; Hf:Gurvich,1996a. Moore,1971. Johansson,1967. Gordon,1999. |
+| `Ge+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1134.984 | data/thermo.inp lines 5198-5208; g 3/99; Sugar,1993. Gordon,1999. |
+| `Ge-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 245.403 | data/thermo.inp lines 5209-5219; g 3/99; Hotop,1985. Gordon,1999. |
+| `Ge2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 471.499 | data/thermo.inp lines 5364-5371; tpis91; Gurvich,1991 pt1 p313 pt2 p273. |
+| `GeBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -60.963 | data/thermo.inp lines 5228-5235; tpis91; Gurvich,1991 pt1 p334 pt2 p288. |
+| `GeBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -119.031 | data/thermo.inp lines 5236-5243; tpis91; Gurvich,1991 pt1 p335 pt2 p289. |
+| `GeBr4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -291.000 | data/thermo.inp lines 5244-5251; tpis91; Gurvich,1991 pt1 p336 pt2 p290. |
+| `GeBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 137.438 | data/thermo.inp lines 5220-5227; tpis91; Gurvich,1991 pt1 p333 pt2 p287. |
+| `GeCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -171.000 | data/thermo.inp lines 5260-5267; tpis91; Gurvich,1991 pt1 p330 pt2 p284. |
+| `GeCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -266.951 | data/thermo.inp lines 5268-5275; g 6/01; Hf:Gurvich,1991 pt1 p331. Gurvich,1979 pt2 p287. |
+| `GeCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -500.000 | data/thermo.inp lines 5276-5283; tpis91; Gurvich,1991 pt1 p332 pt2 p286. |
+| `GeCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 69.030 | data/thermo.inp lines 5252-5259; tpis91; Gurvich,1991 pt1 p328 pt2 p283. |
+| `GeF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -574.000 | data/thermo.inp lines 5292-5299; tpis91; Gurvich,1991 pt1 p326 pt2 p280. |
+| `GeF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -806.333 | data/thermo.inp lines 5300-5307; g 6/01; Hf:Gurvich,1991 pt1 p327. Gurvich,1979 v2 pt2 p283. |
+| `GeF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1190.150 | data/thermo.inp lines 5308-5315; tpis91; Gurvich,1991 pt1 p328 pt2 p282. |
+| `GeF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -70.593 | data/thermo.inp lines 5284-5291; tpis91; Gurvich,1991 pt1 p324 pt2 p279. |
+| `GeH4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 90.793 | data/thermo.inp lines 5316-5323; bar89; Barin,1989 pt1 p628. |
+| `GeI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 210.969 | data/thermo.inp lines 5324-5331; tpis91; Gurvich,1991 pt1 p337 pt2 p291. |
+| `GeO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -106.172 | data/thermo.inp lines 5340-5347; tpis91; Gurvich,1991 pt1 p323 pt2 p278. |
+| `GeO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -37.694 | data/thermo.inp lines 5332-5339; tpis91; Gurvich,1991 pt1 p315 pt2 p274. |
+| `GeS2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 118.818 | data/thermo.inp lines 5356-5363; tpis91; Gurvich,1991 pt1 p347 pt2 p299. |
+| `GeS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 92.525 | data/thermo.inp lines 5348-5355; tpis91; Gurvich,1991 pt1 p344 pt2 p297. |
+| `Ge` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 367.800 | data/thermo.inp lines 5187-5197; g 3/99; Hf:Gurvich,1991 pt1 p311. Sugar,1993. Gordon,1999. |
+| `H+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1536.246 | data/thermo.inp lines 5394-5404; g10/00; IP(H): Moore,1972. Gordon,1999. |
+| `H-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 139.031 | data/thermo.inp lines 5405-5415; g 9/96; Hotop,1985. Gordon,1999. |
+| `H2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1494.672 | data/thermo.inp lines 5704-5714; tpis78; Gurvich,1978 pt1 p107 pt2 p33. |
+| `H2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 235.168 | data/thermo.inp lines 5715-5722; j 9/77; Chase,1998 p1312. |
+| `H2BOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -289.634 | data/thermo.inp lines 5798-5805; tpis96; Gurvich,1996a pt1 p46 pt2 p29. |
+| `H2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -569.924 | data/thermo.inp lines 5747-5754; tpis89; Gurvich,1989  v1 pt1 p164 pt2 p308. |
+| `H2O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 981.602 | data/thermo.inp lines 5763-5773; tpis89; Gurvich,1989 pt1 p125 pt2 p38. |
+| `H2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -135.880 | data/thermo.inp lines 5774-5781; g 6/99; Hf:Gurvich,1989 pt1 p127. Gurvich,1978 pt1 p121. |
+| `H2SO4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -732.732 | data/thermo.inp lines 5790-5797; tpis89; Gurvich,1989 pt1 p300 pt2 p182. |
+| `H2S` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -20.600 | data/thermo.inp lines 5782-5789; g 4/01; Gurvich,1989 pt1 p298 pt2 p181. |
+| `H3B3O3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1203.761 | data/thermo.inp lines 5822-5829; tpis96; Gurvich,1996a pt1 p53 pt2 p34. |
+| `H3B3O6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2263.688 | data/thermo.inp lines 5830-5837; tpis96; Gurvich,1996a pt1 p55 pt2 p35. |
+| `H3BO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1004.360 | data/thermo.inp lines 5814-5821; tpis96; Gurvich,1996a pt1 p50 pt2 p32. |
+| `H3F3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -883.677 | data/thermo.inp lines 5838-5845; tpis89; Gurvich,1989 pt1 p166 pt2 p309. |
+| `H3O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 598.000 | data/thermo.inp lines 5846-5856; tpis89; Gurvich,1989 pt1 p130 pt2 p41. |
+| `H4F4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1186.932 | data/thermo.inp lines 5865-5872; tpis89; Gurvich,1989 pt1 p167 pt2 p310. |
+| `H5F5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1490.188 | data/thermo.inp lines 5873-5880; tpis89; Gurvich,1989 pt1 p168 pt2 p311. |
+| `H6F6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1805.545 | data/thermo.inp lines 5881-5888; tpis89; Gurvich,1989 pt1 p169 pt2 p312. |
+| `H7F7` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2099.699 | data/thermo.inp lines 5889-5896; tpis89; Gurvich,1989 pt1 p170 pt2 p313. |
+| `HALO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -355.474 | data/thermo.inp lines 5424-5431; tpis96; Gurvich,1996a pt1 p148 pt2 p112. |
+| `HALO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 1.821 | data/thermo.inp lines 5416-5423; tpis96; Gurvich,1996a pt1 p147 pt2 p111. |
+| `HB(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -644.439 | data/thermo.inp lines 5806-5813; tpis96; Gurvich,1996a pt1 p47 pt2 p30. |
+| `HBO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1175.220 | data/thermo.inp lines 5440-5450; g 1/01; Chase,1998 p223 12/75. |
+| `HBO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -560.210 | data/thermo.inp lines 5451-5458; tpis96; Gurvich,1996a pt1 p42 pt2 p26. |
+| `HBOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -48.724 | data/thermo.inp lines 5723-5730; g 9/98; Gurvich,1996a pt1 p44 pt2 p27. |
+| `HBO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -210.621 | data/thermo.inp lines 5432-5439; tpis96; Boron oxide-hydride Gurvich,1996a  pt1 p39,pt2 p23. |
+| `HBS+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1129.459 | data/thermo.inp lines 5467-5477; g 1/01; Chase,1998 p228 12/75. Jacox,1998 p141. |
+| `HBS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 50.208 | data/thermo.inp lines 5459-5466; g 2/01; Chase,1998 p227 12/75. Jacox,1994. |
+| `HBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -36.290 | data/thermo.inp lines 5478-5485; tpis89; Gurvich,1989 pt1 p205 pt2 p106. |
+| `HCCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 610.431 | data/thermo.inp lines 5513-5520; tpis89; Gurvich,1989 pt1 p228 pt2 p216. |
+| `HCCO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 176.568 | data/thermo.inp lines 5521-5528; g 6/01; Ketenyl rad. Osborn,1997. Szalay,1996. Jacox,1998 p156. |
+| `HCHO,formaldehy` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -108.580 | data/thermo.inp lines 5731-5738; g 5/01; Hf:TRC(6/78) w-5300. Gurvich,1991 pt1 p62 pt2 p47. |
+| `HCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -92.310 | data/thermo.inp lines 5529-5536; tpis89; Gurvich,1989 pt1 p186 pt2 p93. |
+| `HCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 133.082 | data/thermo.inp lines 5486-5493; g 6/01; Hf: East,1993. Gurvich,1991 pt1 p226. |
+| `HCO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 833.034 | data/thermo.inp lines 5502-5512; g 1/01; Formyl ion. Hf:Chase,1998 p603 12/70. Jacox,1998 p145. |
+| `HCOOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -378.570 | data/thermo.inp lines 5739-5746; g 6/01; Formic acid. Chao,1978. |
+| `HCO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 42.398 | data/thermo.inp lines 5494-5501; g 1/01; Hf:Terentis,1996. Jacox,1998 p146. |
+| `HD+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1496.793 | data/thermo.inp lines 5548-5558; j 9/77; Chase,1998 p1034. |
+| `HDO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -140.242 | data/thermo.inp lines 5567-5574; g 5/99; Gurvich,1989 pt1 p146 pt2 p56. |
+| `HDO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -245.280 | data/thermo.inp lines 5559-5566; g 5/99; Gurvich,1989 pt1 p145 pt2 p55. |
+| `HD` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 0.323 | data/thermo.inp lines 5537-5547; tpis89; Gurvich,1989 pt1 p144 pt2 p53. |
+| `HF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -273.300 | data/thermo.inp lines 5575-5585; tpis89; Gurvich,1989 pt1 p162 pt2 p77. |
+| `HI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 26.359 | data/thermo.inp lines 5586-5593; j 9/61; Chase,1998 p1265. |
+| `HNCO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -118.057 | data/thermo.inp lines 5602-5609; g 7/00; Hf:East,1993. Jacox,1998 p236. |
+| `HNC` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 194.378 | data/thermo.inp lines 5594-5601; g 6/01; Hf:Gurvich,1991 pt1 p227. Jacox,1998 p145. |
+| `HNO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -78.452 | data/thermo.inp lines 5618-5625; tpis89; Cis-trans. Gurvich,1989 pt1 p363 pt2 p228. |
+| `HNO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -133.913 | data/thermo.inp lines 5626-5633; g 5/99; Gurvich,1989 pt1 p367 pt2 p231. |
+| `HNO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 102.033 | data/thermo.inp lines 5610-5617; g10/01; Gurvich,1989 pt1 p362 pt2 p227. Jacox,1998 p151. |
+| `HO(CO)2OH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -731.800 | data/thermo.inp lines 3009-3016; srd 01; Oxalic Acid, HO-CO-CO-OH. Dorofeeva,2001. |
+| `HO2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -97.923 | data/thermo.inp lines 5658-5665; g 5/02; B3LYP.  EA: Oakes, 1985. |
+| `HO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 12.020 | data/thermo.inp lines 5650-5657; g 4/02; Hf:Hills,1984 & NASA data. Jacox,1998 p153. |
+| `HOCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -75.740 | data/thermo.inp lines 5634-5641; g 1/01; Hf:Gurvich,1989 pt1 p187. Jacox,1998 p155. |
+| `HOF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -96.898 | data/thermo.inp lines 5642-5649; tpis89; Gurvich,1989 pt1 p171 pt2 p79. |
+| `HPO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -56.869 | data/thermo.inp lines 5666-5673; tpis89; Hf:Gurvich,1989 pt1 p424. Jacox,1994 p46. |
+| `HSO3F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -753.120 | data/thermo.inp lines 5674-5681; j 6/72; Chase,1998 p1057. |
+| `H` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 217.999 | data/thermo.inp lines 5372-5382; g 6/97; D0(H2):Herzberg,1970. Moore,1972. Gordon,1999. |
+| `He+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 2378.521 | data/thermo.inp lines 5908-5918; g 3/97; Moore,1971; Moore,1970a. Gordon,1999. |
+| `He` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 0.000 | data/thermo.inp lines 5897-5907; g 5/97; Ref-Elm. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Hg+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1074.643 | data/thermo.inp lines 5930-5940; g 7/97; Moore,1971. Gordon,1999. |
+| `HgBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -91.312 | data/thermo.inp lines 5941-5948; g12/00; Hf: Pankratz,1984. Chase,1998 p485 3/62. |
+| `Hg` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 61.380 | data/thermo.inp lines 5919-5929; g 1/98; Hf:Cox,1989. Moore,1971. Gordon,1999. |
+| `I+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1121.351 | data/thermo.inp lines 5960-5970; g10/97; Moore,1971. Moore,1970a. Gordon,1999. |
+| `I-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -194.596 | data/thermo.inp lines 5971-5981; g10/97; Hotop,1985. Gordon,1999. |
+| `I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 62.420 | data/thermo.inp lines 5998-6005; tpis89; Gurvich,1989 pt1 p220 pt2 p117. |
+| `IF5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -841.000 | data/thermo.inp lines 5982-5989; tpis89; Gurvich,1989 pt1 p232 pt2 p123. |
+| `IF7` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -961.500 | data/thermo.inp lines 5990-5997; tpis89; Gurvich,1989 pt1 p234 pt2 p124. |
+| `I` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 106.760 | data/thermo.inp lines 5949-5959; g 3/97; Hf:Cox,1989. Moore,1971. Moore,1970a. Gordon,1999. |
+| `In+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 6.996 | data/thermo.inp lines 6017-6027; g 4/99; IP:Johansson,1967. Moore,1971. Gordon,1999. |
+| `In2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -196.305 | data/thermo.inp lines 6148-6155; tpis96; Gurvich,1996a pt1 p294 pt2 p237. |
+| `In2Br4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -436.509 | data/thermo.inp lines 6156-6163; tpis96; Gurvich,1996a pt1 p295 pt2 p238. |
+| `In2Br6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -628.683 | data/thermo.inp lines 6164-6171; tpis96; Gurvich,1996a pt1 p296 pt2 p239. |
+| `In2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -232.177 | data/thermo.inp lines 6172-6179; tpis96; Gurvich,1996a pt1 p287 pt2 p229. |
+| `In2CL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -579.126 | data/thermo.inp lines 6180-6187; tpis96; Gurvich,1996a pt1 p287 pt2 p230. |
+| `In2CL6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -882.340 | data/thermo.inp lines 6188-6195; tpis96; Gurvich,1996a pt1 p288 pt2 p231. |
+| `In2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -532.234 | data/thermo.inp lines 6196-6203; tpis96; Gurvich,1996a pt1 p276 pt2 p221. |
+| `In2F4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1284.788 | data/thermo.inp lines 6204-6211; tpis96; Gurvich,1996a pt1 p277 pt2 p222. |
+| `In2F6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1960.000 | data/thermo.inp lines 6212-6219; tpis96; Gurvich,1996a pt1 p279 pt2 p223. |
+| `In2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -27.814 | data/thermo.inp lines 6220-6227; tpis96; Gurvich,1996a pt1 p303 pt2 p246. |
+| `In2I4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -199.143 | data/thermo.inp lines 6228-6235; tpis96; Gurvich,1996a pt1 p304 pt2 p247. |
+| `In2I6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -319.720 | data/thermo.inp lines 6236-6243; tpis96; Gurvich,1996a pt1 p305 pt2 p248. |
+| `In2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -34.764 | data/thermo.inp lines 6244-6251; tpis96; Gurvich,1996a pt1 p264 pt2 p213. |
+| `InBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -149.729 | data/thermo.inp lines 6036-6043; tpis96; Gurvich,1996a pt1 p292 pt2 p234. |
+| `InBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -256.587 | data/thermo.inp lines 6044-6051; tpis96; Gurvich,1996a pt1 p292 pt2 p236. |
+| `InBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -54.116 | data/thermo.inp lines 6028-6035; tpis96; Gurvich,1996a pt1 p291 pt2 p233 |
+| `InCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -201.483 | data/thermo.inp lines 6060-6067; tpis96; Gurvich,1996a pt1 p283 pt2 p226. |
+| `InCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -369.693 | data/thermo.inp lines 6068-6075; tpis96; Gurvich,1996a pt1 p286 pt2 p228. |
+| `InCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -72.148 | data/thermo.inp lines 6052-6059; tpis96; Gurvich,1996a pt1 p281 pt2 p225 |
+| `InF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -457.187 | data/thermo.inp lines 6084-6091; tpis96; Gurvich,1996a pt1 p274 pt2 p218. |
+| `InF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -863.080 | data/thermo.inp lines 6092-6099; tpis96; Gurvich,1996a pt1 p276 pt2 p220. |
+| `InF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -193.420 | data/thermo.inp lines 6076-6083; tpis96; Gurvich,1996a pt1 p272 pt2 p217. |
+| `InH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 215.017 | data/thermo.inp lines 6100-6107; tpis96; Gurvich,1996a pt1 p269 pt2 p215 |
+| `InI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -39.461 | data/thermo.inp lines 6116-6123; tpis96; Gurvich,1996a pt1 p300 pt2 p243. |
+| `InI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -105.436 | data/thermo.inp lines 6124-6131; tpis96; Gurvich,1996a pt1 p301 pt2 p245. |
+| `InI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 26.417 | data/thermo.inp lines 6108-6115; tpis96; Gurvich,1996a pt1 p298 pt2 p241. |
+| `InOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -124.447 | data/thermo.inp lines 6140-6147; tpis96; Gurvich,1996a pt1 p271 pt2 p216. |
+| `InO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 145.993 | data/thermo.inp lines 6132-6139; tpis96; Gurvich,1996a pt1 p261 pt2 p212 |
+| `In` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 240.700 | data/thermo.inp lines 6006-6016; g 1/99; Hf:Gurvich,1996a. Johansson,1967. Moore,1971. Gordon,1999. |
+| `InertC10H8,naph` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | 150.580 | data/thermo.inp lines 3858-3865; g 3/01; Naphthalene. Chen,1979. (Just copied C10H8,nathalene) |
+| `InertC2H4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | 52.500 | data/thermo.inp lines 3081-3088; g 1/00; TRC(4/88) w2600. Chao,1975. Knippers,1985. (copied C2H4) |
+| `InertCH4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | -74.600 | data/thermo.inp lines 2529-2536; g 8/99; Gurvich,1991 pt1 p44 pt2 p36.   (Just copied CH4) |
+| `InertH2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 0.000 | data/thermo.inp lines 5693-5703; tpis78; Ref-Elm. Gurvich,1978 pt1 p103 pt2 p31.  (Just copied H2) |
+| `InertH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 217.999 | data/thermo.inp lines 5383-5393; g 6/97; D0(H2):Herzberg,1970. Moore,1972. Gordon,1999. (Just copied H) |
+| `InertO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 0.000 | data/thermo.inp lines 8029-8039; tpis89; Ref-Elm. Gurvich,1989 pt1 p94 pt2 p9. (Just copied O2) |
+| `InertO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 249.175 | data/thermo.inp lines 7939-7949; g 5/97; D0(O2):Brix,1954. Moore,1976. Gordon,1999. (Just copied O) |
+| `K+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 514.008 | data/thermo.inp lines 6263-6273; g 6/97; Sugar,1985. Gordon 1999. |
+| `K-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 34.418 | data/thermo.inp lines 6274-6284; g 9/97; Hotop,1985. Gordon 1999. |
+| `K2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 3000] | 100000 | 524.661 | data/thermo.inp lines 6405-6412; tpis82; Gurvich,1982 pt1 p374 pt2 p403. |
+| `K2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -538.744 | data/thermo.inp lines 6413-6420; tpis82; Gurvich,1982 pt1 p397 pt2 p424. |
+| `K2C2N2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -8.368 | data/thermo.inp lines 6429-6436; j 3/66; Chase,1998 p678. |
+| `K2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -615.394 | data/thermo.inp lines 6437-6444; tpis82; Gurvich,1982 pt1 p393 pt2 p421. |
+| `K2CO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -811.649 | data/thermo.inp lines 6421-6428; tpis82; Gurvich,1982 pt1 p411 pt2 p435. |
+| `K2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -859.875 | data/thermo.inp lines 6445-6452; tpis82; Gurvich,1982 pt1 p389 pt2 p418. |
+| `K2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -418.915 | data/thermo.inp lines 6453-6460; tpis82; Gurvich,1982 pt1 p401 pt2 p427. |
+| `K2O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 368.390 | data/thermo.inp lines 6469-6476; tpis82; Gurvich,1982 pt1 p379 pt2 p408. |
+| `K2O2H2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -641.000 | data/thermo.inp lines 6485-6492; g 9/97; Gurvich,1997. |
+| `K2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -191.566 | data/thermo.inp lines 6477-6484; tpis82; Gurvich,1982 pt1 p381 pt2 p410. |
+| `K2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -74.087 | data/thermo.inp lines 6461-6468; tpis82; Gurvich,1982 pt1 p377 pt2 p407. |
+| `K2SO4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1095.851 | data/thermo.inp lines 6493-6500; g10/99; Gurvich,1982 pt1 p404 pt2 p429. |
+| `K2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 126.546 | data/thermo.inp lines 6397-6404; tpis82; Gurvich,1982 pt1 p370 pt2 p402. |
+| `KALF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1907.857 | data/thermo.inp lines 6285-6292; tpis82; Gurvich,1982 pt1 p417 pt2 p441. |
+| `KBO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -668.023 | data/thermo.inp lines 6293-6300; tpis82; Gurvich,1982 pt1 p415 pt2 p439. |
+| `KBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -179.251 | data/thermo.inp lines 6301-6308; tpis82; Gurvich,1982 pt1 p396 pt2 p423. |
+| `KCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -214.575 | data/thermo.inp lines 6317-6324; tpis82; Gurvich,1982 pt1 p393 pt2 p420. |
+| `KCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 79.496 | data/thermo.inp lines 6309-6316; j 3/66; Chase,1998 p620. |
+| `KF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -328.445 | data/thermo.inp lines 6325-6332; tpis82; Gurvich,1982 pt1 p389 pt2 p417. |
+| `KH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 125.399 | data/thermo.inp lines 6333-6340; tpis82; Gurvich,1982 pt1 p383 pt2 p412. |
+| `KI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -128.456 | data/thermo.inp lines 6341-6348; tpis82; Gurvich,1982 pt1 p400 pt2 p426. |
+| `KLi` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 170.702 | data/thermo.inp lines 6349-6356; tpis82; Gurvich,1982 pt1 p419 pt2 p444. |
+| `KNO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -192.497 | data/thermo.inp lines 6357-6364; tpis82; Gurvich,1982 pt1 p406 pt2 p431. |
+| `KNO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -315.833 | data/thermo.inp lines 6365-6372; tpis82; Gurvich,1982 pt1 p409 pt2 p433. |
+| `KNa` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 132.404 | data/thermo.inp lines 6373-6380; tpis82; Gurvich,1982 pt1 p420 pt2 p445. |
+| `KOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -232.000 | data/thermo.inp lines 6389-6396; g 9/97; Gurvich,1997. |
+| `KO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 64.733 | data/thermo.inp lines 6381-6388; tpis82; Gurvich,1982 pt1 p375 pt2 p404. |
+| `K` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 89.000 | data/thermo.inp lines 6252-6262; g 7/97; Hf:Cox,1989. Sugar,1985. Gordon 1999. |
+| `Kr+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1356.954 | data/thermo.inp lines 6512-6522; g 7/97; Sugar,1991. Gordon,1999. |
+| `Kr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 0.000 | data/thermo.inp lines 6501-6511; g 8/97; Ref-Elm. Sugar,1991. |
+| `Li+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 685.719 | data/thermo.inp lines 6534-6544; g 3/97; Moore,1971. Gordon,1999. |
+| `Li-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 93.475 | data/thermo.inp lines 6545-6555; g 1/98; Hotop,1985. Gordon,1999. |
+| `Li2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 721.611 | data/thermo.inp lines 6676-6683; tpis82; Gurvich,1982 pt1 p249 pt2 p292. |
+| `Li2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -495.834 | data/thermo.inp lines 6684-6691; tpis82; Gurvich,1982 pt1 p286 pt2 p319. |
+| `Li2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -597.539 | data/thermo.inp lines 6692-6699; tpis82; Gurvich,1982 pt1 p282 pt2 p315. |
+| `Li2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -935.323 | data/thermo.inp lines 6700-6707; tpis82; Gurvich,1982 pt1 p276 pt2 p311. |
+| `Li2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -362.801 | data/thermo.inp lines 6708-6715; tpis82; Gurvich,1982 pt1 p290 pt2 p323. |
+| `Li2O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 439.095 | data/thermo.inp lines 6724-6731; tpis82; Gurvich,1982 pt1 p260 pt2 p297. |
+| `Li2O2H2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -737.000 | data/thermo.inp lines 6740-6747; g12/96; Gurvich,1996b. |
+| `Li2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -279.398 | data/thermo.inp lines 6732-6739; tpis82; Gurvich,1982 pt1 p262 pt2 p299. |
+| `Li2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -167.339 | data/thermo.inp lines 6716-6723; tpis82; Gurvich,1982 pt1 p259 pt2 p296. |
+| `Li2SO4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1041.816 | data/thermo.inp lines 6748-6755; j12/78; Chase,1998 p1522. |
+| `Li2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 215.900 | data/thermo.inp lines 6668-6675; j12/83; Chase,1998 p1505. |
+| `Li3+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 756.591 | data/thermo.inp lines 6756-6763; tpis82; Gurvich,1982 pt1 p251 pt2 p293. |
+| `Li3Br3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -824.639 | data/thermo.inp lines 6764-6771; tpis82; Gurvich,1982 pt1 p287 pt2 p320. |
+| `Li3CL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -976.107 | data/thermo.inp lines 6772-6779; tpis82; Gurvich,1982 pt1 p283 pt2 p316. |
+| `Li3F3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1524.597 | data/thermo.inp lines 6780-6787; tpis82; Gurvich,1982 pt1 p278 pt2 p312. |
+| `Li3I3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -612.457 | data/thermo.inp lines 6788-6795; tpis82; Gurvich,1982 pt1 p290 pt2 p324. |
+| `LiALF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1857.288 | data/thermo.inp lines 6556-6563; tpis82; Gurvich,1982 pt1 p300 pt2 p333. |
+| `LiBO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -652.352 | data/thermo.inp lines 6564-6571; tpis82; Gurvich,1982 pt1 p299 pt2 p332. |
+| `LiBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -151.163 | data/thermo.inp lines 6572-6579; tpis82; Gurvich,1982 pt1 p285 pt2 p318. |
+| `LiCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -193.780 | data/thermo.inp lines 6580-6587; tpis82; Gurvich,1982 pt1 p281 pt2 p314. |
+| `LiF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -340.945 | data/thermo.inp lines 6588-6595; tpis89; Gurvich,1982 pt1 p275 pt2 p310. |
+| `LiH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 139.264 | data/thermo.inp lines 6596-6603; tpis82; Gurvich,1982 pt1 p265 pt2 p301. |
+| `LiI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -85.270 | data/thermo.inp lines 6604-6611; tpis82; Gurvich,1982 pt1 p289 pt2 p322. |
+| `LiNO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -202.031 | data/thermo.inp lines 6620-6627; tpis82; Gurvich,1982 pt1 p294 pt2 p327. |
+| `LiNO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -311.585 | data/thermo.inp lines 6628-6635; tpis82; Gurvich,1982 pt1 p296 pt2 p329. |
+| `LiN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 334.720 | data/thermo.inp lines 6612-6619; j12/66; Chase,1998 p1500. |
+| `LiOF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -92.048 | data/thermo.inp lines 6644-6651; j 9/65; Chase,1998 p1069. |
+| `LiOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -229.000 | data/thermo.inp lines 6652-6659; g12/96; Gurvich,1996b. |
+| `LiON` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 179.912 | data/thermo.inp lines 6660-6667; j 9/66; Chase,1998 p1501. |
+| `LiO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 72.914 | data/thermo.inp lines 6636-6643; tpis82; Gurvich,1982 pt1 p256 pt2 p294. |
+| `Li` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 159.300 | data/thermo.inp lines 6523-6533; g 7/97; Hf:Cox,1989. Moore,1971. Gordon,1999. |
+| `Mg(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -551.996 | data/thermo.inp lines 6961-6968; tpis96; Gurvich,1996a pt1 p407 pt2 p324. |
+| `Mg+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 891.047 | data/thermo.inp lines 6807-6817; g 6/97; Kaufman,1991a. Gordon,1999. |
+| `Mg2F4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1718.369 | data/thermo.inp lines 6985-6992; j12/75; Chase,1998 p1178. |
+| `Mg2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 286.513 | data/thermo.inp lines 6977-6984; tpis96; Gurvich,1996a pt1 p393 pt2 p316. |
+| `MgBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -306.743 | data/thermo.inp lines 6826-6833; tpis96; Gurvich,1996a pt1 p420 pt2 p333. |
+| `MgBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 6.163 | data/thermo.inp lines 6818-6825; tpis96; Gurvich,1996a pt1 p417 pt2 p331. |
+| `MgCL+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 646.339 | data/thermo.inp lines 6842-6852; g 1/01; Chase,1998 p786 6/68. |
+| `MgCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -399.170 | data/thermo.inp lines 6853-6860; tpis96; Gurvich,1996a pt1 p416 pt2 p330. |
+| `MgCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -54.705 | data/thermo.inp lines 6834-6841; tpis96; Gurvich,1996a pt1 p412 pt2 p328. |
+| `MgF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 516.868 | data/thermo.inp lines 6869-6879; g 2/01; Chase,1998 p1071 12/75. |
+| `MgF2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 582.692 | data/thermo.inp lines 6888-6898; g 2/01; Chase,1998 p1122 12/75. |
+| `MgF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -735.498 | data/thermo.inp lines 6880-6887; tpis96; Gurvich,1996a pt1 p411 pt2 p327. |
+| `MgF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -232.267 | data/thermo.inp lines 6861-6868; tpis96; Gurvich,1996a pt1 p408 pt2 p325. |
+| `MgH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 229.786 | data/thermo.inp lines 6899-6906; tpis96; Gurvich,1996a pt1 p401 pt2 p320. |
+| `MgI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -171.706 | data/thermo.inp lines 6915-6922; tpis96; Gurvich,1996a pt1 p423 pt2 p336. |
+| `MgI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 61.206 | data/thermo.inp lines 6907-6914; tpis96; Gurvich,1996a pt1 p420 pt2 p334. |
+| `MgN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 288.696 | data/thermo.inp lines 6923-6930; j 3/64; Chase,1998 p1535. |
+| `MgOH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 615.769 | data/thermo.inp lines 6950-6960; g 1/01; Chase,1998 p1285 12/75. |
+| `MgOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -132.429 | data/thermo.inp lines 6942-6949; tpis96; Gurvich,1996a pt1 p404 pt2 p322. |
+| `MgO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 32.261 | data/thermo.inp lines 6931-6941; tpis96; Gurvich,1996a pt1 p398 pt2 p318. |
+| `MgS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 120.649 | data/thermo.inp lines 6969-6976; tpis96; Gurvich,1996a pt1 p425 pt2 p338. |
+| `Mg` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 147.100 | data/thermo.inp lines 6796-6806; g 6/97; Hf:Cox,1989. Kaufman,1991a. Gordon,1999. |
+| `Mn+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1005.871 | data/thermo.inp lines 7004-7014; g 6/97; Sugar,1985. Gordon,1999. |
+| `Mn` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 282.400 | data/thermo.inp lines 6993-7003; g 7/97; Hf:Desai,1987. Sugar,1985. Gordon,1999. |
+| `Mo+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1349.013 | data/thermo.inp lines 7026-7036; g 7/97; Sugar,1988. Gordon,1999. |
+| `Mo-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 580.325 | data/thermo.inp lines 7037-7047; g10/97; Hotop,1985. Gordon,1999. |
+| `Mo2O6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1149.447 | data/thermo.inp lines 7083-7090; tpis82; Gurvich,1982 pt1 p33 pt2 p37. |
+| `Mo3O9` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1902.031 | data/thermo.inp lines 7091-7098; tpis82; Gurvich,1982 pt1 p34 pt2 p38. |
+| `Mo4O12` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2625.527 | data/thermo.inp lines 7099-7106; tpis82; Gurvich,1982 pt1 p36 pt2 p39. |
+| `Mo5O15` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -3329.108 | data/thermo.inp lines 7107-7114; tpis82; Gurvich,1982 pt1 p38 pt2 p40. |
+| `MoO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -15.558 | data/thermo.inp lines 7059-7066; tpis82; Gurvich,1982 pt1 p28 pt2 p33. |
+| `MoO3-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -655.243 | data/thermo.inp lines 7075-7082; tpis82; Gurvich,1982 pt1 p32 pt2 p36. |
+| `MoO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -364.412 | data/thermo.inp lines 7067-7074; tpis82; Gurvich,1982 pt1 p31 pt2 p35. |
+| `MoO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 358.005 | data/thermo.inp lines 7048-7058; tpis89; Gurvich,1982 pt1 p25 pt2 p30. |
+| `Mo` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 658.500 | data/thermo.inp lines 7015-7025; g 7/97; Hf:Desai,1987. Sugar,1988. Gordon,1999. |
+| `N+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1882.128 | data/thermo.inp lines 7126-7136; g 6/97; Moore,1975. Gordon,1999. |
+| `N-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 473.538 | data/thermo.inp lines 7137-7147; j12/82; Hotop,1985. Chase,1998 p1602. Gordon,1999. |
+| `N2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1509.508 | data/thermo.inp lines 7395-7405; tpis89; Gurvich,1989 pt1 p323 pt2 p200. |
+| `N2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 148.183 | data/thermo.inp lines 7406-7416; j 9/77; Chase,1998 p1623. |
+| `N2D2,cis` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 202.857 | data/thermo.inp lines 7425-7432; g 6/01; Hf:Use NASA data for N2H2,H,&D. Chase,1998 p1044 6/77. |
+| `N2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 62.374 | data/thermo.inp lines 7433-7440; tpis89; Gurvich,1989 pt1 p377 pt2 p237. |
+| `N2F4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -22.000 | data/thermo.inp lines 7441-7448; tpis89; Gurvich,1989 pt1 p380 pt2 p240. |
+| `N2H2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 211.859 | data/thermo.inp lines 7449-7456; g 5/99; Gurvich,1989 pt1 p356.Trans,cis,& 1,1 in equilibrium. |
+| `N2H4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 95.180 | data/thermo.inp lines 7465-7472; g 4/99; Gurvich,1989 pt1 p360 pt2 p225. |
+| `N2O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 1332.957 | data/thermo.inp lines 7481-7488; j12/70; Chase,1998 p1625. |
+| `N2O3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 86.631 | data/thermo.inp lines 7489-7496; g 4/99; Gurvich,1989 pt1 p338 pt2 p211. |
+| `N2O4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 11.111 | data/thermo.inp lines 7497-7504; tpis89; Gurvich,1989 pt1 p342 pt2 p212. |
+| `N2O5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 13.300 | data/thermo.inp lines 7505-7512; g 4/99; Gurvich,1989 pt1 p343 pt2 p213. |
+| `N2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 81.600 | data/thermo.inp lines 7473-7480; g 4/99; Gurvich,1989 pt1 p337 pt2 p210. |
+| `N3H` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 294.000 | data/thermo.inp lines 7521-7528; g 4/99; Gurvich,1989 pt1 p362 pt2 p226. |
+| `N3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 436.000 | data/thermo.inp lines 7513-7520; tpis89; Gurvich,1989 pt1 p325 pt2 p202. |
+| `NCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 500.457 | data/thermo.inp lines 7417-7424; g 6/01; Hf:Gurvich,1991 pt1 p219. Jacox,1998 p180. |
+| `NCO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 131.847 | data/thermo.inp lines 7148-7155; g 6/01; Hf:East,1993. Jacox,1998 p184. |
+| `ND2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 184.837 | data/thermo.inp lines 7164-7171; g 4/01; Hf:est. from NH2,H,&D data. Jacox,1998 p133. |
+| `ND3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -54.752 | data/thermo.inp lines 7172-7179; g 4/01; Hf:est. from NH3,H,&D data. Chase,1998 p1047 6/77. |
+| `ND` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 355.739 | data/thermo.inp lines 7156-7163; g 4/01; Hf:est. from NH,H&D data. Chase,1998 p1037 6/77. |
+| `NF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 34.421 | data/thermo.inp lines 7188-7195; g 4/99; Gurvich,1989 pt1 p373. McBride,1992 METHOD NRRAO1. |
+| `NF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -131.700 | data/thermo.inp lines 7196-7203; g 4/99; Gurvich,1989 pt1 p375. McBride,1992 METHOD NRRAO2. |
+| `NF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 232.990 | data/thermo.inp lines 7180-7187; tpis89; Gurvich,1989 pt1 p372 pt2 p234. Gurvich,1978 pt2 p243. |
+| `NH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1665.788 | data/thermo.inp lines 7215-7225; g 5/99; Hf:Gibson,1985. Gurvich,1989 pt2 p216. |
+| `NH2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -75.000 | data/thermo.inp lines 7250-7257; tpis89; Gurvich,1989 pt1 p387 pt2 p248. |
+| `NH2NO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -26.000 | data/thermo.inp lines 7457-7464; tpis89; Aminyl Nitrite. Gurvich,1989 pt1 p370 pt2 p233. |
+| `NH2OH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -50.000 | data/thermo.inp lines 7266-7273; tpis89; Hydroxylamine. Gurvich,1989 pt1 p368 pt2 p232. |
+| `NH2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 189.135 | data/thermo.inp lines 7242-7249; g 3/01; Hf:Anderson,1989. Gurvich,1989 pt1 p349.Jacox,1998 p133. |
+| `NH4+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 644.905 | data/thermo.inp lines 7274-7281; tpis89; Gurvich,1989 pt1 p355 pt2 p220. |
+| `NHF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -103.000 | data/thermo.inp lines 7234-7241; tpis89; Gurvich,1989 pt1 p388 pt2 p249. |
+| `NHF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 112.000 | data/thermo.inp lines 7226-7233; tpis89; Gurvich,1989 pt1 p386 pt2 p247. |
+| `NH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 357.032 | data/thermo.inp lines 7204-7214; g 4/99; Hf:Anderson,1989. Gurvich,1978 pt2 p223. |
+| `NO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 990.810 | data/thermo.inp lines 7293-7303; g 5/99; Cp,S,IP(NO): Gurvich,1989 pt1 p330 pt2 p205. |
+| `NO2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -200.036 | data/thermo.inp lines 7336-7343; tpis89; Gurvich,1989 pt1 p334 pt2 p208. |
+| `NO2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 12.500 | data/thermo.inp lines 7344-7351; g 4/99; Gurvich,1989 pt1 p391. McBride,1992 METHOD NRRAO1. |
+| `NO2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -109.000 | data/thermo.inp lines 7352-7359; g 4/99; Gurvich,1989 pt1 p349. McBride,1992 METHOD NRRAO1. |
+| `NO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 34.193 | data/thermo.inp lines 7328-7335; g 4/99; Gurvich,1989 pt1 p332 pt2 p207. |
+| `NO3-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -310.780 | data/thermo.inp lines 7368-7375; tpis89; Gurvich,1989 pt1 p335 pt2 p209. |
+| `NO3F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 15.000 | data/thermo.inp lines 7376-7383; tpis89; Gurvich,1989 pt1 p384 pt2 p245. |
+| `NO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 71.128 | data/thermo.inp lines 7360-7367; j12/64; Chase,1998 p1607. |
+| `NOCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 52.699 | data/thermo.inp lines 7304-7311; g 4/99; Gurvich,1989 pt1 p389. McBride,1992 METHOD PANDK. |
+| `NOF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -187.000 | data/thermo.inp lines 7320-7327; tpis89; Gurvich,1989 pt1 p385 pt2 p246. |
+| `NOF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -65.000 | data/thermo.inp lines 7312-7319; g 4/99; Gurvich,1989 pt1 p382. McBride,1992 METHOD NRRAO2. |
+| `NO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 91.271 | data/thermo.inp lines 7282-7292; tpis89; Gurvich,1978,1989 pt1 p326 pt2 p203. |
+| `N` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 472.680 | data/thermo.inp lines 7115-7125; g 5/97; Hf:Cox,1989. Moore,1975. Gordon,1999. |
+| `Na+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 609.543 | data/thermo.inp lines 7540-7550; g 1/98; Martin,W.C.,1981. Gordon,1999. |
+| `Na-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 48.453 | data/thermo.inp lines 7551-7561; g 4/97; Hotop,1985. Gordon,1999. |
+| `Na2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -480.848 | data/thermo.inp lines 7685-7692; tpis82; Gurvich,1982 pt1 p342 pt2 p380. |
+| `Na2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -564.402 | data/thermo.inp lines 7693-7700; tpis82; Gurvich,1982 pt1 p338 pt2 p376. |
+| `Na2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -834.063 | data/thermo.inp lines 7701-7708; tpis82; Gurvich,1982 pt1 p333 pt2 p372. |
+| `Na2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -356.870 | data/thermo.inp lines 7709-7716; tpis82; Gurvich,1982 pt1 p346 pt2 p383. |
+| `Na2O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 520.834 | data/thermo.inp lines 7725-7732; tpis82; Gurvich,1982 pt1 p322 pt2 p362. |
+| `Na2O2H2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -624.000 | data/thermo.inp lines 7741-7748; g 8/01; Gurvich,1996b. |
+| `Na2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -123.930 | data/thermo.inp lines 7733-7740; tpis82; Gurvich,1982 pt1 p324 pt2 p364. |
+| `Na2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -16.560 | data/thermo.inp lines 7717-7724; tpis82; Gurvich,1982 pt1 p321 pt2 p361. |
+| `Na2SO4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1040.132 | data/thermo.inp lines 7749-7756; tpis82; Gurvich,1982 pt1 p349 pt2 p385. |
+| `Na2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 142.339 | data/thermo.inp lines 7677-7684; tpis82; Gurvich,1982 pt1 p314 pt2 p357. |
+| `Na3CL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -912.675 | data/thermo.inp lines 7757-7764; tpis82; Gurvich,1982 pt1 p339 pt2 p377. |
+| `Na3F3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1348.015 | data/thermo.inp lines 7765-7772; tpis82; Gurvich,1982 pt1 p334 pt2 p373. |
+| `NaALF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1857.842 | data/thermo.inp lines 7562-7569; tpis82; Gurvich,1982 pt1 p359 pt2 p393. |
+| `NaBO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -633.449 | data/thermo.inp lines 7570-7577; tpis82; Gurvich,1982 pt1 p358 pt2 p392. |
+| `NaBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -145.929 | data/thermo.inp lines 7578-7585; tpis82; Gurvich,1982 pt1 p342 pt2 p379. |
+| `NaCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -181.545 | data/thermo.inp lines 7594-7601; tpis82; Gurvich,1982 pt1 p337 pt2 p375. |
+| `NaCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 94.266 | data/thermo.inp lines 7586-7593; j 3/66; Chase,1998 p634. |
+| `NaF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -295.157 | data/thermo.inp lines 7602-7609; tpis82; Gurvich,1982 pt1 p332 pt2 p371. |
+| `NaH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 140.835 | data/thermo.inp lines 7610-7617; tpis82; Gurvich,1982 pt1 p326 pt2 p366. |
+| `NaI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -90.638 | data/thermo.inp lines 7618-7625; tpis82; Gurvich,1982 pt1 p345 pt2 p382. |
+| `NaLi` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 178.598 | data/thermo.inp lines 7626-7633; tpis82; Gurvich,1982 pt1 p363 pt2 p396. |
+| `NaNO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -166.293 | data/thermo.inp lines 7634-7641; g10/99; Gurvich,1982 pt1 p352 pt2 p387. |
+| `NaNO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -285.529 | data/thermo.inp lines 7642-7649; tpis82; Gurvich,1982 pt1 p355 pt2 p389. |
+| `NaOH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 683.862 | data/thermo.inp lines 7666-7676; g 2/01; Chase,1998 p1297 12/71. Jacox,1994. |
+| `NaOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -191.000 | data/thermo.inp lines 7658-7665; g12/96; Gurvich,1996b. |
+| `NaO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 106.505 | data/thermo.inp lines 7650-7657; tpis82; Gurvich,1982 pt1 p318 pt2 p358. |
+| `Na` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 107.500 | data/thermo.inp lines 7529-7539; g 8/97; Hf:Cox,1989. Martin,W.C.,1981. Gordon,1999. |
+| `Nb+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1393.605 | data/thermo.inp lines 7784-7794; g 7/97; Moore,1971. Moore,1970a. Gordon,1999. |
+| `Nb-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 631.054 | data/thermo.inp lines 7795-7805; g 9/97; Hotop,1985. Gordon,1999. |
+| `NbCL5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -703.330 | data/thermo.inp lines 7806-7813; j12/74; Chase,1998 p918. |
+| `NbO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -201.267 | data/thermo.inp lines 7833-7840; tpis82; Gurvich,1982 pt1 p80 pt2 p81. |
+| `NbOCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -752.300 | data/thermo.inp lines 7825-7832; bar 89; Barin,1989. Wagman,1982. |
+| `NbO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 210.989 | data/thermo.inp lines 7814-7824; tpis82; Gurvich,1982 pt1 p76 pt2 p78. |
+| `Nb` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 723.113 | data/thermo.inp lines 7773-7783; g 3/98; Hf:Gurvich,1982. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Ne+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 2086.966 | data/thermo.inp lines 7852-7862; g 3/97; Moore,1971. Moore,1970a. Gordon,1999. |
+| `Ne` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 0.000 | data/thermo.inp lines 7841-7851; g 5/97; Ref-Elm. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Ni+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1172.595 | data/thermo.inp lines 7874-7884; g 8/97; Sugar,1985. Gordon,1999. |
+| `Ni-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 311.764 | data/thermo.inp lines 7885-7895; g 9/97; Hotop,1985. Gordon,1999. |
+| `NiCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -73.931 | data/thermo.inp lines 7904-7911; j 9/77; Chase,1998 p840. |
+| `NiCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 182.004 | data/thermo.inp lines 7896-7903; j 9/77; Chase,1998 p794. |
+| `NiO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 297.064 | data/thermo.inp lines 7912-7919; g12/00; Pedley,1983 p1012 p1019. |
+| `NiS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 357.419 | data/thermo.inp lines 7920-7927; j12/76; Chase,1998 p1707. |
+| `Ni` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 430.117 | data/thermo.inp lines 7863-7873; g 8/97; Hf:Hultgren,1973. Litzen,1993. Gordon,1999. |
+| `O(CH)2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -212.000 | data/thermo.inp lines 3001-3008; g 3/02; Glyoxal. Dorofeeva,2001. Hubner,1997. Zeleznik,2002. |
+| `O+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1568.787 | data/thermo.inp lines 7950-7960; g 8/97; Martin,W.C.,1993. Gordon,1999. |
+| `O-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 101.846 | data/thermo.inp lines 7961-7971; g 1/97; Gurvich,1989 pt1 p93. Hotop,1985. Gordon,1999. |
+| `O2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1171.828 | data/thermo.inp lines 8040-8050; tpis89; Gurvich,1989 pt1 p98 pt2 p11. |
+| `O2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -48.028 | data/thermo.inp lines 8051-8058; g11/99; Gurvich,1989 pt1 p100 pt2 p13. |
+| `O3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 141.800 | data/thermo.inp lines 8059-8066; g 8/01; Gurvich,1989 pt1 p101 pt2 p15. |
+| `OBrO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 151.955 | data/thermo.inp lines 1906-1913; j 3/96; Chase,1996a. |
+| `OCCN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 210.000 | data/thermo.inp lines 3193-3200; srd 01; Cyanooxomethyl radical. Dorofeeva,2001. |
+| `OD-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -147.558 | data/thermo.inp lines 7980-7987; g 4/02; Gurvich,1989 pt1 p137 pt2 p48. |
+| `OD` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 35.172 | data/thermo.inp lines 7972-7979; g 4/02; D0(OH)with ZPEadj. Gurvich,1989 pt1 p135 pt2 p47. |
+| `OH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1299.213 | data/thermo.inp lines 7999-8009; g 4/02; IP: Wiedmann,1992. Gurvich,1978 v1 pt2 p39. |
+| `OH-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -145.256 | data/thermo.inp lines 8010-8017; g 4/02; Gurvich,1989 pt1 p118 pt2 p32. |
+| `OHCH2COOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -583.000 | data/thermo.inp lines 3113-3120; srd 01; Glycolic Acid. Dorofeeva,2001. |
+| `OH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 37.278 | data/thermo.inp lines 7988-7998; g 4/02; D0(H-OH): Ruscic,2002. Gurvich,1978 pt1 p110 pt2 p37. |
+| `O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 249.175 | data/thermo.inp lines 7928-7938; g 5/97; D0(O2):Brix,1954. Moore,1976. Gordon,1999. |
+| `P+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1336.453 | data/thermo.inp lines 8078-8088; g 4/97; Martin,W.C.,1985. Gordon,1999. |
+| `P-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 238.827 | data/thermo.inp lines 8089-8099; g 4/97; Hotop,1985. Gordon,1999. |
+| `P2O3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -684.645 | data/thermo.inp lines 8386-8393; tpis89; Gurvich,1989 pt1 p410 pt2 p262. |
+| `P2O4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -933.755 | data/thermo.inp lines 8394-8401; tpis89; Gurvich,1989 pt1 p411 pt2 p263. |
+| `P2O5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1124.370 | data/thermo.inp lines 8402-8409; tpis89; Gurvich,1989 pt1 p411 pt2 p264. |
+| `P2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 144.000 | data/thermo.inp lines 8378-8385; tpis89; Gurvich,1989 pt1 p398 pt2 p255. |
+| `P3O6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1575.681 | data/thermo.inp lines 8418-8425; tpis89; Gurvich,1989 pt1 p412 pt2 p265. |
+| `P3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 210.000 | data/thermo.inp lines 8410-8417; tpis89; Gurvich,1989 pt1 p402 pt2 p256. |
+| `P4O10` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2906.223 | data/thermo.inp lines 8466-8473; tpis89; Gurvich,1989 pt1 p419 pt2 p271. |
+| `P4O6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1606.000 | data/thermo.inp lines 8434-8441; tpis89; Gurvich,1989 pt1 p413 pt2 p266. |
+| `P4O7` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1984.448 | data/thermo.inp lines 8442-8449; tpis89; Gurvich,1989 pt1 p414 pt2 p267. |
+| `P4O8` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2302.214 | data/thermo.inp lines 8450-8457; tpis89; Gurvich,1989 pt1 p415 pt2 p268. |
+| `P4O9` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2613.979 | data/thermo.inp lines 8458-8465; tpis89; Gurvich,1989 pt1 p416 pt2 p269. |
+| `P4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 58.900 | data/thermo.inp lines 8426-8433; tpis89; Gurvich,1989 pt1 p402 pt2 p257. |
+| `PCL2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -356.285 | data/thermo.inp lines 8116-8123; tpis89; Gurvich,1989 pt1 p433 pt2 p284. |
+| `PCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -54.292 | data/thermo.inp lines 8108-8115; tpis89; Gurvich,1989 pt1 p432 pt2 p283. |
+| `PCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -289.500 | data/thermo.inp lines 8124-8131; tpis89; Gurvich,1989 pt1 p433 pt2 p285. |
+| `PCL5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -376.000 | data/thermo.inp lines 8132-8139; tpis89; Gurvich,1989 pt1 p435 pt2 p286. |
+| `PCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 134.615 | data/thermo.inp lines 8100-8107; tpis89; Gurvich,1989 pt1 p431 pt2 p282. |
+| `PF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 901.518 | data/thermo.inp lines 8148-8158; j 6/77; Chase,1998 p1086. |
+| `PF-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -164.046 | data/thermo.inp lines 8159-8169; j 6/77; Chase,1998 p1087. |
+| `PF2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -709.338 | data/thermo.inp lines 8210-8217; tpis89; Gurvich,1989 pt1 p426 pt2 p278. |
+| `PF2CL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -878.745 | data/thermo.inp lines 8226-8233; tpis89; Gurvich,1989 pt1 p442 pt2 p294. |
+| `PF2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -735.077 | data/thermo.inp lines 8218-8225; tpis89; Gurvich,1989 pt1 p439 pt2 p290. |
+| `PF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -513.104 | data/thermo.inp lines 8202-8209; tpis89; Gurvich,1989 pt1 p426 pt2 p277. |
+| `PF3CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1122.023 | data/thermo.inp lines 8242-8249; tpis89; Gurvich,1989 pt1 p441 pt2 p293. |
+| `PF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -957.400 | data/thermo.inp lines 8234-8241; tpis89; Gurvich,1989 pt1 p427 pt2 p279. |
+| `PF4CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1364.909 | data/thermo.inp lines 8250-8257; tpis89; Gurvich,1989 pt1 p439 pt2 p291. |
+| `PF5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1593.300 | data/thermo.inp lines 8258-8265; tpis89; Gurvich,1989 pt1 p429 pt2 p280. |
+| `PFCL-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -529.269 | data/thermo.inp lines 8178-8185; tpis89; Gurvich,1989 pt1 p438 pt2 p289. |
+| `PFCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -511.925 | data/thermo.inp lines 8186-8193; tpis89; Gurvich,1989 pt1 p440 pt2 p292. |
+| `PFCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -635.016 | data/thermo.inp lines 8194-8201; tpis89; Gurvich,1989 pt1 p442 pt2 p295. |
+| `PFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -283.184 | data/thermo.inp lines 8170-8177; tpis89; Gurvich,1989 pt1 p437 pt2 p288. |
+| `PF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -47.945 | data/thermo.inp lines 8140-8147; tpis89; Gurvich,1989 pt1 p425 pt2 p276. |
+| `PH2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -9.265 | data/thermo.inp lines 8282-8289; tpis89; Gurvich,1989 pt1 p423 pt2 p274. |
+| `PH2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 119.553 | data/thermo.inp lines 8274-8281; tpis89; Gurvich,1989 pt1 p422 pt2 p273. |
+| `PH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 5.439 | data/thermo.inp lines 8290-8297; j 6/62; Chase,1998 p1348. |
+| `PH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 230.752 | data/thermo.inp lines 8266-8273; tpis89; Gurvich,1989 pt1 p420 pt2 p272. |
+| `PN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 171.487 | data/thermo.inp lines 8298-8305; tpis89; Gurvich,1989 pt1 p446 pt2 p299. |
+| `PO-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -140.067 | data/thermo.inp lines 8314-8321; tpis89; Gurvich,1989 pt1 p407 pt2 p259. |
+| `PO2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -597.624 | data/thermo.inp lines 8362-8369; tpis89; Gurvich,1989 pt1 p409 pt2 p261. |
+| `PO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -281.527 | data/thermo.inp lines 8354-8361; tpis89; Gurvich,1989 pt1 p408 pt2 p260. |
+| `POCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -568.400 | data/thermo.inp lines 8322-8329; tpis89; Gurvich,1989 pt1 p436 pt2 p287. |
+| `POF2CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1022.607 | data/thermo.inp lines 8338-8345; tpis89; Gurvich,1989 pt1 p443 pt2 p296. |
+| `POF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1252.000 | data/thermo.inp lines 8346-8353; tpis89; Gurvich,1989 pt1 p430 pt2 p281. |
+| `POFCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -793.889 | data/thermo.inp lines 8330-8337; tpis89; Gurvich,1989 pt1 p444 pt2 p297. |
+| `PO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -27.858 | data/thermo.inp lines 8306-8313; tpis89; Gurvich,1989 pt1 p404 pt2 p258. |
+| `PS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 150.431 | data/thermo.inp lines 8370-8377; tpis89; Gurvich,1989 pt1 p444 pt2 p298. |
+| `P` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 316.500 | data/thermo.inp lines 8067-8077; g 5/97; Hf:Cox,1989. Martin,W.C.,1985. Gordon,1999. |
+| `Pb+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 916.997 | data/thermo.inp lines 8485-8495; g10/97; Moore1971. Moore,1970a. Gordon,1999. |
+| `Pb-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 153.882 | data/thermo.inp lines 8496-8506; g 9/97; Hotop,1985. Gordon,1999. |
+| `PbBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -103.908 | data/thermo.inp lines 8515-8522; tpis91; Gurvich,1991 pt1 p437 pt2 p362. |
+| `PbBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -104.011 | data/thermo.inp lines 8523-8530; tpis91; Gurvich,1991 pt1 p438 pt2 p363. |
+| `PbBr4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -182.436 | data/thermo.inp lines 8531-8538; tpis91; Gurvich,1991 pt1 p439 pt2 p364. |
+| `PbBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 64.821 | data/thermo.inp lines 8507-8514; tpis91; Gurvich,1991 pt1 p434 pt2 p360. |
+| `PbCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -175.547 | data/thermo.inp lines 8547-8554; tpis91; Gurvich,1991 pt1 p430 pt2 p357. |
+| `PbCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -177.654 | data/thermo.inp lines 8555-8562; tpis91; Gurvich,1991 pt1 p432 pt2 p358. |
+| `PbCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -327.430 | data/thermo.inp lines 8563-8570; tpis91; Gurvich,1991 pt1 p433 pt2 p359. |
+| `PbCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 8.819 | data/thermo.inp lines 8539-8546; tpis91; Gurvich,1991 pt1 p427 pt2 p355. |
+| `PbF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -443.427 | data/thermo.inp lines 8579-8586; tpis91; Gurvich,1991 pt1 p424 pt2 p352. |
+| `PbF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -489.573 | data/thermo.inp lines 8587-8594; tpis91; Gurvich,1991 pt1 p425 pt2 p353. |
+| `PbF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -799.925 | data/thermo.inp lines 8595-8602; tpis91; Gurvich,1991 pt1 p426 pt2 p354. |
+| `PbF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -98.868 | data/thermo.inp lines 8571-8578; tpis91; Gurvich,1991 pt1 p419 pt2 p350. |
+| `PbI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -10.253 | data/thermo.inp lines 8611-8618; tpis91; Gurvich,1991 pt1 p443 pt2 p367. |
+| `PbI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 21.755 | data/thermo.inp lines 8619-8626; tpis91; Gurvich,1991 pt1 p444 pt2 p368. |
+| `PbI4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -41.226 | data/thermo.inp lines 8627-8634; tpis91; Gurvich,1991 pt1 p445 pt2 p369. |
+| `PbI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 108.904 | data/thermo.inp lines 8603-8610; tpis91; Gurvich,1991 pt1 p440 pt2 p365. |
+| `PbO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 136.153 | data/thermo.inp lines 8643-8650; tpis91; Gurvich,1991 pt1 p416 pt2 p347. |
+| `PbO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 68.137 | data/thermo.inp lines 8635-8642; tpis91; Gurvich,1991 pt1 p413 pt2 p345. |
+| `PbS2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 244.049 | data/thermo.inp lines 8659-8666; tpis91; Gurvich,1991 pt1 p450 pt2 p372. |
+| `PbS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 127.945 | data/thermo.inp lines 8651-8658; tpis91; Gurvich,1991 pt1 p448 pt2 p371. |
+| `Pb` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 195.200 | data/thermo.inp lines 8474-8484; g 8/97; Hf:Gurvich,1991. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Rb+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 490.129 | data/thermo.inp lines 8678-8688; g 1/98; Moore,1971. IP:Moore,1970a. Gordon,1999. |
+| `Rb-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 27.819 | data/thermo.inp lines 8689-8699; g 9/97; Hotop,1985. Gordon,1999. |
+| `Rb2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -551.801 | data/thermo.inp lines 8804-8811; tpis82; Gurvich,1982 pt1 p447 pt2 p471. |
+| `Rb2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -618.374 | data/thermo.inp lines 8812-8819; tpis82; Gurvich,1982 pt1 p444 pt2 p468. |
+| `Rb2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -854.913 | data/thermo.inp lines 8820-8827; tpis82; Gurvich,1982 pt1 p441 pt2 p465. |
+| `Rb2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -432.956 | data/thermo.inp lines 8828-8835; tpis82; Gurvich,1982 pt1 p450 pt2 p474. |
+| `Rb2O2H2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -639.000 | data/thermo.inp lines 8852-8859; g 9/97; Gurvich,1997.  . |
+| `Rb2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -215.848 | data/thermo.inp lines 8844-8851; tpis82; Gurvich,1982 pt1 p434 pt2 p457. |
+| `Rb2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -108.929 | data/thermo.inp lines 8836-8843; tpis82; Gurvich,1982 pt1 p431 pt2 p455. |
+| `Rb2SO4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1096.592 | data/thermo.inp lines 8860-8867; g10/99; Gurvich,1982 pt1 p452 pt2 p476. |
+| `RbBO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -678.977 | data/thermo.inp lines 8700-8707; tpis82; Gurvich,1982 pt1 p459 pt2 p483. |
+| `RbBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -191.511 | data/thermo.inp lines 8708-8715; tpis82; Gurvich,1982 pt1 p446 pt2 p470. |
+| `RbCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -223.323 | data/thermo.inp lines 8716-8723; tpis82; Gurvich,1982 pt1 p443 pt2 p467. |
+| `RbF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -333.512 | data/thermo.inp lines 8724-8731; tpis82; Gurvich,1982 pt1 p440 pt2 p464. |
+| `RbH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 119.324 | data/thermo.inp lines 8732-8739; tpis82; Gurvich,1982 pt1 p435 pt2 p459. |
+| `RbI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -138.481 | data/thermo.inp lines 8740-8747; tpis82; Gurvich,1982 pt1 p449 pt2 p473. |
+| `RbK` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 120.013 | data/thermo.inp lines 8748-8755; tpis82; Gurvich,1982 pt1 p462 pt2 p486. |
+| `RbLi` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 164.181 | data/thermo.inp lines 8756-8763; tpis82; Gurvich,1982 pt1 p460 pt2 p484. |
+| `RbNO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -187.630 | data/thermo.inp lines 8764-8771; tpis82; Gurvich,1982 pt1 p454 pt2 p478. |
+| `RbNO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -314.972 | data/thermo.inp lines 8772-8779; tpis82; Gurvich,1982 pt1 p456 pt2 p480. |
+| `RbNa` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 131.470 | data/thermo.inp lines 8780-8787; tpis82; Gurvich,1982 pt1 p461 pt2 p485. |
+| `RbOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -238.000 | data/thermo.inp lines 8796-8803; g 9/97; Gurvich,1997. |
+| `RbO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 52.489 | data/thermo.inp lines 8788-8795; tpis82; Gurvich,1982 pt1 p429 pt2 p452. |
+| `Rb` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 80.900 | data/thermo.inp lines 8667-8677; g 1/98; Hf:Cox,1989. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Rn+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1043.270 | data/thermo.inp lines 8879-8889; g 1/97; Moore,1971. Gordon,1999. |
+| `Rn` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 0.000 | data/thermo.inp lines 8868-8878; g 5/97; Ref-Elm. Moore,1971. Gordon,1999. |
+| `S+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1282.496 | data/thermo.inp lines 8901-8911; g 1/98; Martin,W.C.,1990. Gordon,1999. |
+| `S-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 70.369 | data/thermo.inp lines 8912-8922; g 4/97; Hotop,1985. Gordon,1999. |
+| `S2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -37.132 | data/thermo.inp lines 9222-9229; tpis89; Gurvich,1989 pt1 p274 pt2 p166. |
+| `S2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -16.736 | data/thermo.inp lines 9230-9237; g12/00; Chase,1998 p859 6/78. |
+| `S2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -401.413 | data/thermo.inp lines 9238-9245; j 6/76; Thiothionyl fluoride. Chase,1998 p1147. |
+| `S2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -56.035 | data/thermo.inp lines 9246-9253; tpis89; Gurvich,1989 pt1 p293 pt2 p178. |
+| `S2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 128.600 | data/thermo.inp lines 9214-9221; tpis89; Gurvich,1989 pt1 p270 pt2 p165. |
+| `S3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 144.738 | data/thermo.inp lines 9254-9261; tpis89; Gurvich,1989 pt1 p275 pt2 p167. |
+| `S4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 135.632 | data/thermo.inp lines 9262-9269; tpis89; Gurvich,1989 pt1 p280 pt2 p168. |
+| `S5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 132.993 | data/thermo.inp lines 9270-9277; tpis89; Gurvich,1989 pt1 p281 pt2 p169. |
+| `S6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 101.315 | data/thermo.inp lines 9278-9285; tpis89; Gurvich,1989 pt1 p282 pt2 p170. |
+| `S7` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 111.890 | data/thermo.inp lines 9286-9293; tpis89; Gurvich,1989 pt1 p283 pt2 p171. |
+| `S8` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 101.277 | data/thermo.inp lines 9294-9301; tpis89; Gurvich,1989 pt1 p284 pt2 p172. |
+| `SCL2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 901.383 | data/thermo.inp lines 8939-8949; j 6/78; Chase,1998 p857. |
+| `SCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -17.573 | data/thermo.inp lines 8931-8938; j 6/78; Chase,1998 p856. |
+| `SCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 156.465 | data/thermo.inp lines 8923-8930; j 6/78; Chase,1998 p803. |
+| `SD` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 138.491 | data/thermo.inp lines 8950-8957; j 6/77; Chase,1998 p1039. |
+| `SF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 994.570 | data/thermo.inp lines 8966-8976; g 1/01; Chase,1998 p1091 6/76. |
+| `SF-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -231.347 | data/thermo.inp lines 8977-8984; tpis89; Gurvich,1989 pt1 p304 pt2 p184. |
+| `SF2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 706.016 | data/thermo.inp lines 8993-9003; g 1/01; Chase,1998 p1144 12/76. |
+| `SF2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -394.795 | data/thermo.inp lines 9004-9014; g 1/01; Chase,1998 p1145 12/76. |
+| `SF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -293.189 | data/thermo.inp lines 8985-8992; tpis89; Gurvich,1989 pt1 p305 pt2 p185. |
+| `SF3+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 393.583 | data/thermo.inp lines 9023-9033; j12/76; Chase,1998 p1170. |
+| `SF3-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -790.124 | data/thermo.inp lines 9034-9041; tpis89; Gurvich,1989 pt1 p307 pt2 p187. |
+| `SF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -504.101 | data/thermo.inp lines 9015-9022; tpis89; Gurvich,1989 pt1 p306 pt2 p186. |
+| `SF4+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 416.112 | data/thermo.inp lines 9050-9060; j12/76; Chase,1998 p1188. |
+| `SF4-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -887.464 | data/thermo.inp lines 9061-9071; j12/76; Chase,1998 p1189. |
+| `SF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -760.000 | data/thermo.inp lines 9042-9049; tpis89; Gurvich,1989 pt1 p307 pt2 p188. |
+| `SF5+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 172.644 | data/thermo.inp lines 9080-9090; j12/77; Chase,1998 p1200. |
+| `SF5-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -1204.622 | data/thermo.inp lines 9091-9098; tpis89; Gurvich,1989 pt1 p309 pt2 p190. |
+| `SF5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -902.663 | data/thermo.inp lines 9072-9079; tpis89; Gurvich,1989 pt1 p308 pt2 p189. |
+| `SF6-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -1341.876 | data/thermo.inp lines 9107-9117; j 6/77; Chase,1998 p1206. |
+| `SF6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1219.400 | data/thermo.inp lines 9099-9106; tpis89; Gurvich,1989 pt1 p311 pt2 p191. |
+| `SF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 15.446 | data/thermo.inp lines 8958-8965; tpis89; Gurvich,1989 pt1 p302 pt2 p183. |
+| `SH-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -86.574 | data/thermo.inp lines 9126-9133; g10/01; Gurvich,1989 pt1 p297 pt2 p180. |
+| `SH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 142.135 | data/thermo.inp lines 9118-9125; g10/01; D0:Continetti,1991. Gurvich,1989 pt1 p296 pt2 p179. |
+| `SN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 267.388 | data/thermo.inp lines 9134-9141; tpis89; Gurvich,1989 pt1 p392 pt2 p252. |
+| `SO-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -105.968 | data/thermo.inp lines 9150-9157; tpis89; Gurvich,1989 pt1 p288 pt2 p174. |
+| `SO2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -408.606 | data/thermo.inp lines 9174-9181; tpis89; Gurvich,1989 pt1 p290 pt2 p176. |
+| `SO2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -354.803 | data/thermo.inp lines 9182-9189; j 6/71; Chase,1998 p847. |
+| `SO2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -760.000 | data/thermo.inp lines 9198-9205; tpis89; Gurvich,1989 pt1 p313 pt2 p193. |
+| `SO2FCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -556.472 | data/thermo.inp lines 9190-9197; j 6/71; Chase,1998 p754. |
+| `SO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -296.810 | data/thermo.inp lines 9166-9173; tpis89; Gurvich,1989 pt1 p288 pt2 p175. |
+| `SO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -395.900 | data/thermo.inp lines 9206-9213; tpis89; Gurvich,1989 pt1 p292 pt2 p177. |
+| `SOF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -584.952 | data/thermo.inp lines 9158-9165; tpis89; Gurvich,1989 pt1 p312 pt2 p192. |
+| `SO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 4.760 | data/thermo.inp lines 9142-9149; tpis89; Gurvich,1989 pt1 p286 pt2 p173. |
+| `S` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 277.170 | data/thermo.inp lines 8890-8900; g 5/97; Hf: Cox,1989 p22. Martin,W.C.,1990. Gordon,1999. |
+| `Sc+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1017.145 | data/thermo.inp lines 9313-9323; g 7/97; Sugar,1985. Gordon,1999. |
+| `Sc-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 352.559 | data/thermo.inp lines 9324-9334; g 9/97; Hotop,1985. Used J from isoelectronic Ti. Gordon,1999. |
+| `Sc2O2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -490.571 | data/thermo.inp lines 9373-9380; tpis82; Gurvich,1982 pt1 p145 pt2 p149. |
+| `Sc2O` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -23.044 | data/thermo.inp lines 9365-9372; tpis82; Gurvich,1982 pt1 p144 pt2 p148. |
+| `ScO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 561.210 | data/thermo.inp lines 9346-9356; g10/99; D0,Estim.cons:Gurvich,1982 pt1 p142 pt2 p145. |
+| `ScO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -413.651 | data/thermo.inp lines 9357-9364; tpis82; Gurvich,1982 pt1 p143 pt2 p147. |
+| `ScO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -55.065 | data/thermo.inp lines 9335-9345; tpis89; D0,Props(extrap):Gurvich,1982 pt1 p140 pt2 p143. |
+| `Sc` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 377.700 | data/thermo.inp lines 9302-9312; g 1/99; Hf:Gurvich,1982. Sugar,1985. Gordon,1999. |
+| `Si+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1242.508 | data/thermo.inp lines 9392-9402; g 4/97; Martin,W.C.,1983. Gordon,1999. |
+| `Si-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 308.818 | data/thermo.inp lines 9403-9413; g 4/97; Chase,1998 p1887 3/83. EA:Hotop,1985. Gordon,1999. |
+| `Si2C` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 554.094 | data/thermo.inp lines 9750-9757; tpis91; Gurvich,1991 pt1 p304 pt2 p267. |
+| `Si2F6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2383.290 | data/thermo.inp lines 9758-9765; g 6/01; Lyman,2001. |
+| `Si2N` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 397.480 | data/thermo.inp lines 9766-9773; j 3/67; Chase,1998 p1611. |
+| `Si2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 580.196 | data/thermo.inp lines 9742-9749; tpis91; Gurvich,1991 pt1 p240 pt2 p225. |
+| `Si3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 627.867 | data/thermo.inp lines 9774-9781; g 7/95; Gurvich,1991 pt1 p246 pt2 p226. |
+| `SiBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -51.000 | data/thermo.inp lines 9422-9429; tpis91; Gurvich,1991 pt1 p281 pt2 p250. |
+| `SiBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -157.000 | data/thermo.inp lines 9430-9437; tpis91; Gurvich,1991 pt1 p282 pt2 p251. |
+| `SiBr4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -415.800 | data/thermo.inp lines 9438-9445; tpis91; Gurvich,1991 pt1 p283 pt2 p252. |
+| `SiBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 175.157 | data/thermo.inp lines 9414-9421; tpis91; Gurvich,1991 pt1 p280 pt2 p249. |
+| `SiC2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 631.361 | data/thermo.inp lines 9454-9461; tpis91; Gurvich,1991 pt1 p302 pt2 p266. |
+| `SiCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -163.069 | data/thermo.inp lines 9470-9477; tpis91; Gurvich,1991 pt1 p273 pt2 p244. |
+| `SiCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -336.272 | data/thermo.inp lines 9478-9485; tpis91; Gurvich,1991 pt1 p275 pt2 p245. |
+| `SiCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -662.200 | data/thermo.inp lines 9486-9493; tpis91; Gurvich,1991 pt1 p276 pt2 p246. |
+| `SiCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 142.363 | data/thermo.inp lines 9462-9469; tpis91; Gurvich,1991 pt1 p271 pt2 p243. |
+| `SiC` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 734.946 | data/thermo.inp lines 9446-9453; tpis91; Gurvich,1991 pt1 p301 pt2 p265. |
+| `SiF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -592.838 | data/thermo.inp lines 9510-9517; tpis91; Gurvich,1991 pt1 p266 pt2 p239. |
+| `SiF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -996.437 | data/thermo.inp lines 9518-9525; tpis91; Gurvich,1991 pt1 p268 pt2 p240 |
+| `SiF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1615.780 | data/thermo.inp lines 9526-9533; g 6/01; Johnson,1986. McDowell,1982. Chase,1998 p1190 (6/76). |
+| `SiFCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -377.827 | data/thermo.inp lines 9502-9509; tpis91; Gurvich,1991 pt1 p279 pt2 p248. |
+| `SiF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -25.233 | data/thermo.inp lines 9494-9501; tpis91; Gurvich,1991 pt1 p264 pt2 p238. |
+| `SiH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 1147.671 | data/thermo.inp lines 9542-9549; j12/71; Chase,1998 p1308. |
+| `SiH2Br2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -190.372 | data/thermo.inp lines 9606-9613; j12/76; Chase,1998 p481. |
+| `SiH2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -320.494 | data/thermo.inp lines 9614-9621; j12/76; Chase,1998 p823. |
+| `SiH2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -790.776 | data/thermo.inp lines 9622-9629; j 6/76; Chase,1998 p1108. |
+| `SiH2I2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -38.074 | data/thermo.inp lines 9630-9637; j12/76; Chase,1998 p1313. |
+| `SiH2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 273.333 | data/thermo.inp lines 9598-9605; g 3/01; Gurvich,1991 pt1 p260. Fredin,1985. Dubois,1968. |
+| `SiH3Br` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -78.241 | data/thermo.inp lines 9646-9653; j12/76; Chase,1998 p439. |
+| `SiH3CL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -141.838 | data/thermo.inp lines 9654-9661; j12/76; Chase,1998 p764. |
+| `SiH3F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -376.560 | data/thermo.inp lines 9662-9669; j 6/76; Chase,1998 p1058. |
+| `SiH3I` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2.092 | data/thermo.inp lines 9670-9677; j12/76; Chase,1998 p1342. |
+| `SiH3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 204.357 | data/thermo.inp lines 9638-9645; g 3/99; Gurvich,1991 pt1 p261 pt2 p236. |
+| `SiH4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 34.700 | data/thermo.inp lines 9678-9685; tpis91; Silane. Gurvich,1991 pt1 p263 pt 2 p237. |
+| `SiHBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -302.922 | data/thermo.inp lines 9550-9557; j12/76; Chase,1998 p514. |
+| `SiHCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -496.222 | data/thermo.inp lines 9566-9573; j12/76; Chase,1998 880. |
+| `SiHCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 54.946 | data/thermo.inp lines 9558-9565; tpis91; Gurvich,1991 pt1 p277 pt2 p247. |
+| `SiHF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1200.808 | data/thermo.inp lines 9582-9589; j 6/76; Chase,1998 p1160. |
+| `SiHF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -162.657 | data/thermo.inp lines 9574-9581; tpis91; Gurvich,1991 pt1 p270 pt2 p242. |
+| `SiHI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -74.475 | data/thermo.inp lines 9590-9597; j12/76; Chase,1998 p1266. |
+| `SiH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 368.636 | data/thermo.inp lines 9534-9541; tpis91; Gurvich,1991 pt1 p257 pt2 p234. |
+| `SiI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 92.466 | data/thermo.inp lines 9694-9701; j12/76; Chase,1998 p1432. |
+| `SiI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 262.953 | data/thermo.inp lines 9686-9693; tpis91; Gurvich,1991 pt1 p284 pt2 p253. |
+| `SiN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 403.668 | data/thermo.inp lines 9702-9709; g 5/99; Gurvich,1991 pt1 p295 pt2 p261. |
+| `SiO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -322.073 | data/thermo.inp lines 9718-9725; tpis91; Gurvich,1991 pt1 p256 pt2 p233. |
+| `SiO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -98.842 | data/thermo.inp lines 9710-9717; tpis91; Gurvich,1991 pt1 p247 pt2 p227 |
+| `SiS2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 7.023 | data/thermo.inp lines 9734-9741; tpis91; Gurvich,1991 pt1 p294 pt2 p260. |
+| `SiS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 108.194 | data/thermo.inp lines 9726-9733; tpis91; Gurvich,1991 pt1 p290 pt2 p258. |
+| `Si` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 450.000 | data/thermo.inp lines 9381-9391; g 8/97; Hf:Cox,1989. NIST data version1.1 [Online]1997. Gordon,1999. |
+| `Sn+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1015.950 | data/thermo.inp lines 9793-9803; g 7/97; Moore,1971. Gordon,1999. |
+| `Sn-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 179.496 | data/thermo.inp lines 9804-9814; g 9/97; Hotop,1985. Gordon,1999. |
+| `Sn2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 421.344 | data/thermo.inp lines 9975-9982; tpis91; Gurvich,1991 pt1 p354 pt2 p305. |
+| `SnBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -118.975 | data/thermo.inp lines 9823-9830; tpis91; Gurvich,1991 pt1 p380 pt2 p323. |
+| `SnBr3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -158.716 | data/thermo.inp lines 9831-9838; tpis91; Gurvich,1991 pt1 p381 pt2 p324. |
+| `SnBr4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -324.217 | data/thermo.inp lines 9839-9846; tpis91; Gurvich,1991 pt1 p384 pt2 p326. |
+| `SnBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 75.644 | data/thermo.inp lines 9815-9822; tpis91; Gurvich,1991 pt1 p378 pt2 p321. |
+| `SnCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -202.648 | data/thermo.inp lines 9855-9862; tpis91; Gurvich,1991 pt1 p373 pt2 p317. |
+| `SnCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -292.372 | data/thermo.inp lines 9863-9870; tpis91; Gurvich,1991 pt1 p374 pt2 p318. |
+| `SnCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -478.466 | data/thermo.inp lines 9871-9878; tpis91; Gurvich,1991 pt1 p376 pt2 p320. |
+| `SnCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 34.659 | data/thermo.inp lines 9847-9854; tpis91; Gurvich,1991 pt1 p370 pt2 p315. |
+| `SnF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -510.957 | data/thermo.inp lines 9887-9894; tpis91; Gurvich,1991 pt1 p368 pt2 p312. |
+| `SnF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -646.630 | data/thermo.inp lines 9895-9902; tpis91; Gurvich,1991 pt1 p369 pt2 p313. |
+| `SnF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1024.767 | data/thermo.inp lines 9903-9910; tpis91; Gurvich,1991 pt1 p369 pt2 p314. |
+| `SnF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -95.017 | data/thermo.inp lines 9879-9886; tpis91; Gurvich,1991 pt1 p365 pt2 p310. |
+| `SnI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -8.067 | data/thermo.inp lines 9919-9926; tpis91; Gurvich,1991 pt1 p387 pt2 p329. |
+| `SnI3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -8.018 | data/thermo.inp lines 9927-9934; tpis91; Gurvich,1991 pt1 p388 pt2 p330. |
+| `SnI4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -118.854 | data/thermo.inp lines 9935-9942; tpis91; Gurvich,1991 pt1 p391 pt2 p332. |
+| `SnI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 172.725 | data/thermo.inp lines 9911-9918; tpis91; Gurvich,1991 pt1 p384 pt2 p327. |
+| `SnO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 11.680 | data/thermo.inp lines 9951-9958; tpis91; Gurvich,1991 pt1 p364 pt2 p309. |
+| `SnO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 21.911 | data/thermo.inp lines 9943-9950; tpis91; Gurvich,1991 pt1 p359 pt2 p307. |
+| `SnS2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 149.646 | data/thermo.inp lines 9967-9974; tpis91; Gurvich,1991 pt1 p397 pt2 p336. |
+| `SnS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 111.099 | data/thermo.inp lines 9959-9966; tpis91; Gurvich,1991 pt1 p394 pt2 p334. |
+| `Sn` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 301.200 | data/thermo.inp lines 9782-9792; g 7/97; Hf:Cox,1989. Moore,1971. Gordon,1999. |
+| `Sr(OH)2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -596.695 | data/thermo.inp lines 10149-10156; tpis96; Gurvich,1996a pt1 p506 pt2 p393. |
+| `Sr+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 716.166 | data/thermo.inp lines 9994-10004; g 1/98; Moore,1971. Gordon,1999. |
+| `Sr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 307.570 | data/thermo.inp lines 10165-10172; tpis96; Gurvich,1996a pt1 p491 pt2 p382. |
+| `SrBr2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -406.726 | data/thermo.inp lines 10016-10023; tpis96; Gurvich,1996a pt1 p524 pt2 p404. |
+| `SrBr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -63.918 | data/thermo.inp lines 10005-10015; tpis96; Gurvich,1996a pt1 p522 pt2 p402. |
+| `SrCL+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 408.112 | data/thermo.inp lines 10035-10045; g 8/98; Gurvich,1996a pt1 p516 pt2 p399. |
+| `SrCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -484.814 | data/thermo.inp lines 10046-10053; tpis96; Gurvich,1996a pt1 p520 pt2 p401. |
+| `SrCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -127.868 | data/thermo.inp lines 10024-10034; tpis96; Gurvich,1996a pt1 p515 pt2 p398. |
+| `SrF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 209.468 | data/thermo.inp lines 10065-10075; g 8/98; Gurvich,1996a pt1 p511 pt2 p395. |
+| `SrF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -784.794 | data/thermo.inp lines 10076-10083; tpis96; Gurvich,1996a pt1 p514 pt2 p397. |
+| `SrF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -303.553 | data/thermo.inp lines 10054-10064; tpis96; Gurvich,1996a pt1 p507 pt2 p394. |
+| `SrH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 219.227 | data/thermo.inp lines 10084-10091; tpis96; Gurvich,1996a pt1 p499 pt2 p388. |
+| `SrI2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -278.219 | data/thermo.inp lines 10103-10110; tpis96; Gurvich,1996a pt1 p528 pt2 p407. |
+| `SrI` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -7.852 | data/thermo.inp lines 10092-10102; tpis96; Gurvich,1996a pt1 p526 pt2 p405. |
+| `SrO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 630.054 | data/thermo.inp lines 10122-10132; g 8/98; Gurvich,1996a pt1 p497 pt2 p386. Partridge,1986. |
+| `SrOH+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | 310.170 | data/thermo.inp lines 10141-10148; tpis96; Gurvich,1996a pt1 p503 pt2 p391. |
+| `SrOH` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -194.086 | data/thermo.inp lines 10133-10140; tpis96; Gurvich,1996a pt1 p502 pt2 p390. |
+| `SrO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -14.208 | data/thermo.inp lines 10111-10121; tpis96; Gurvich,1996a pt1 p495 pt2 p384. |
+| `SrS` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 104.351 | data/thermo.inp lines 10157-10164; tpis96; Gurvich,1996a pt1 p529 pt2 p409. |
+| `Sr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 160.500 | data/thermo.inp lines 9983-9993; g 1/98; Hf:Gurvich,1996a. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Ta+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1549.679 | data/thermo.inp lines 10184-10194; g 7/97; Moore,1971. Gordon,1999. |
+| `Ta-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 745.469 | data/thermo.inp lines 10195-10205; g 9/97; Hotop,1985. Gordon,1999. |
+| `TaCL5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -764.835 | data/thermo.inp lines 10206-10213; j12/74; Chase,1998 p923. |
+| `TaO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -173.662 | data/thermo.inp lines 10225-10232; tpis82; Gurvich,1982 pt1 p89 pt2 p91. |
+| `TaO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 242.535 | data/thermo.inp lines 10214-10224; tpis89; Gurvich,1982 pt1 p86 pt2 p89. |
+| `Ta` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 782.519 | data/thermo.inp lines 10173-10183; g 7/97; Hf:Gurvich,1982 p85. Moore,1971. Gordon,1999. |
+| `Ti+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1137.624 | data/thermo.inp lines 10244-10254; g 7/97; Sugar,1985. Gordon,1999. |
+| `Ti-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 459.204 | data/thermo.inp lines 10255-10265; g 9/97; Hotop,1985. Gordon,1999. |
+| `TiCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -237.230 | data/thermo.inp lines 10274-10281; j12/68; Chase,1998 p866. |
+| `TiCL3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -539.320 | data/thermo.inp lines 10282-10289; j12/68; Chase,1998 p887. |
+| `TiCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -763.160 | data/thermo.inp lines 10290-10297; j12/67; Chase,1998 p906. |
+| `TiCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 150.851 | data/thermo.inp lines 10266-10273; j12/68; Chase,1998 p808. |
+| `TiO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 685.321 | data/thermo.inp lines 10309-10319; tpis82; Gurvich,1982 pt1 p104 pt2 p103. |
+| `TiO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -305.430 | data/thermo.inp lines 10336-10343; g10/99; Chase,1998 p1762 12/73. Jacox,1998. |
+| `TiOCL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -545.552 | data/thermo.inp lines 10328-10335; j 9/63; Chase,1998 p843. |
+| `TiOCL` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -244.262 | data/thermo.inp lines 10320-10327; j 9/63; Chase,1998 p796. |
+| `TiO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 49.504 | data/thermo.inp lines 10298-10308; tpis89; Gurvich,1982 pt1 p99 pt2 p101. |
+| `Ti` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 473.000 | data/thermo.inp lines 10233-10243; g 7/97; Hf:Cox,1989. Sugar,1985. Gordon,1999. |
+| `UF+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 557.059 | data/thermo.inp lines 10366-10376; tpis82; Gurvich,1982 pt1 p203 pt2 p226. |
+| `UF-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -155.679 | data/thermo.inp lines 10377-10387; g12/99; Gurvich,1982 pt1 p204 pt2 p228. |
+| `UF2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 70.446 | data/thermo.inp lines 10399-10409; tpis82; Gurvich,1982 pt1 p207 pt2 p232. |
+| `UF2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -678.233 | data/thermo.inp lines 10410-10420; tpis82; Gurvich,1982 pt1 p208 pt2 p234. |
+| `UF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -535.037 | data/thermo.inp lines 10388-10398; tpis82; Gurvich,1982 pt1 p205 pt2 p230. |
+| `UF3+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -284.745 | data/thermo.inp lines 10432-10442; tpis82; Gurvich,1982 pt1 p211 pt2 p239. |
+| `UF3-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -1186.441 | data/thermo.inp lines 10443-10453; tpis82; Gurvich,1982 pt1 p212 pt2 p241. |
+| `UF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -1060.959 | data/thermo.inp lines 10421-10431; tpis82; Gurvich,1982 pt1 p210 pt2 p237. |
+| `UF4+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -641.539 | data/thermo.inp lines 10465-10475; tpis82; Gurvich,1982 pt1 p216 pt2 p246. |
+| `UF4-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -1728.335 | data/thermo.inp lines 10476-10486; tpis82; Gurvich,1982 pt1 p217 pt2 p248. |
+| `UF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -1606.157 | data/thermo.inp lines 10454-10464; tpis82; Gurvich,1982 pt1 p215 pt2 p244. |
+| `UF5+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -853.617 | data/thermo.inp lines 10498-10508; tpis82; Gurvich,1982 pt1 p220 pt2 p253. |
+| `UF5-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -2289.431 | data/thermo.inp lines 10509-10519; tpis82; Gurvich,1982 pt1 p221 pt2 p255. |
+| `UF5` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -1949.824 | data/thermo.inp lines 10487-10497; tpis82; Gurvich,1982 pt1 p219 pt2 p251. |
+| `UF6-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -2691.306 | data/thermo.inp lines 10531-10541; tpis82; Gurvich,1982 pt1 p224 pt2 p258. |
+| `UF6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -2148.642 | data/thermo.inp lines 10520-10530; tpis82; Gurvich,1982 pt1 p223 pt2 p257. |
+| `UF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -49.251 | data/thermo.inp lines 10355-10365; tpis82; Gurvich,1982 pt1 p202 pt2 p224. |
+| `UO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 580.972 | data/thermo.inp lines 10553-10563; tpis82; Gurvich,1982 pt1 p189 pt2 p207. |
+| `UO2+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 51.494 | data/thermo.inp lines 10607-10617; tpis82; Gurvich,1982 pt1 p194 pt2 p213. |
+| `UO2-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -573.700 | data/thermo.inp lines 10618-10628; tpis82; Gurvich,1982 pt1 p195 pt2 p215. |
+| `UO2F2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1354.232 | data/thermo.inp lines 10637-10644; tpis82; Gurvich,1982 pt1 p228 pt2 p263. |
+| `UO2F` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -997.935 | data/thermo.inp lines 10629-10636; tpis82; Gurvich,1982 pt1 p226 pt2 p260. |
+| `UO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -477.820 | data/thermo.inp lines 10596-10606; tpis82; Gurvich,1982 pt1 p193 pt2 p211. |
+| `UO3-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | -1305.155 | data/thermo.inp lines 10656-10666; tpis82; Gurvich,1982 pt1 p198 pt2 p220. |
+| `UO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | -799.239 | data/thermo.inp lines 10645-10655; tpis82; Gurvich,1982 pt1 p197 pt2 p218. |
+| `UOF2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1115.510 | data/thermo.inp lines 10572-10579; tpis82; Gurvich,1982 pt1 p226 pt2 p261. |
+| `UOF3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1510.638 | data/thermo.inp lines 10580-10587; tpis82; Gurvich,1982 pt1 p229 pt2 p264. |
+| `UOF4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -1785.612 | data/thermo.inp lines 10588-10595; tpis82; Gurvich,1982 pt1 p230 pt2 p265. |
+| `UOF` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -542.183 | data/thermo.inp lines 10564-10571; tpis82; Gurvich,1982 pt1 p225 pt2 p259. |
+| `UO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 30.489 | data/thermo.inp lines 10542-10552; tpis82; Gurvich,1982 pt1 p186 pt2 p205. |
+| `U` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 535.000 | data/thermo.inp lines 10344-10354; g 7/00; Gurvich,1982 pt1 p184 pt2 p201. Blaise,1976. |
+| `V+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1173.745 | data/thermo.inp lines 10678-10688; g 7/97; Sugar,1985. Gordon,1999. |
+| `V-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 460.386 | data/thermo.inp lines 10689-10699; g 9/97; Hotop,1985. Gordon,1999. |
+| `V4O10` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -2825.164 | data/thermo.inp lines 10735-10742; g10/99; Gurvich,1982 pt1 p69 pt2 p70. |
+| `VCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -527.058 | data/thermo.inp lines 10700-10707; g10/00; Nagarajan,1963. Creighton,1966. Blankenship,1962. |
+| `VN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 523.000 | data/thermo.inp lines 10708-10715; j12/73; Chase,1998 p1616. |
+| `VO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -232.698 | data/thermo.inp lines 10727-10734; tpis82; Gurvich,1982 pt1 p64 pt2 p66. |
+| `VO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 148.583 | data/thermo.inp lines 10716-10726; tpis89; Gurvich,1982 pt1 p62 pt2 p64. |
+| `V` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 517.267 | data/thermo.inp lines 10667-10677; g 7/97; Hf:Gurvich,1982 p59. Sugar,1985. Gordon,1999. |
+| `W+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1627.841 | data/thermo.inp lines 10754-10764; g 7/97; Moore,1971. Gordon,1999. |
+| `W-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 766.392 | data/thermo.inp lines 10765-10775; g 1/99; Hotop,1985. Gordon,1999. |
+| `WCL6` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -493.712 | data/thermo.inp lines 10776-10783; j12/66; Chase,1998 p935. |
+| `WO2CL2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -671.532 | data/thermo.inp lines 10811-10818; j 3/67; Chase,1998 p849. |
+| `WO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 29.062 | data/thermo.inp lines 10803-10810; tpis82; Gurvich,1982 pt1 p47 pt2 p50. |
+| `WO3-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 6000] | 100000 | -650.476 | data/thermo.inp lines 10827-10834; tpis82; Gurvich,1982 pt1 p51 pt2 p53. |
+| `WO3` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -319.725 | data/thermo.inp lines 10819-10826; tpis82; Gurvich,1982 pt1 p50 pt2 p52. |
+| `WOCL4` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -573.493 | data/thermo.inp lines 10795-10802; j 3/67; Chase,1998 p900. |
+| `WO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 401.736 | data/thermo.inp lines 10784-10794; tpis82; Gurvich,1982 pt1 p43 pt2 p47. |
+| `W` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 851.244 | data/thermo.inp lines 10743-10753; g 4/98; Hf:Gurvich,1982 p42. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Xe+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1176.552 | data/thermo.inp lines 10878-10888; g 3/97; Moore,1971. Moore,1970a. Gordon,1999. |
+| `Xe` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 0.000 | data/thermo.inp lines 10867-10877; g 1/99; Ref-Elm. Moore,1971. Moore,1970a. Gordon,1999. |
+| `Zn+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1043.000 | data/thermo.inp lines 10900-10910; g 6/97; Sugar,1995. Gordon,1999. |
+| `Zn` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 130.400 | data/thermo.inp lines 10889-10899; g 6/97; Hf:Cox,1989. Sugar,1995. Gordon,1999. |
+| `Zr+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 1246.246 | data/thermo.inp lines 10922-10932; g 1/98; Moore,1971. Moore,1970a. Gordon,1999. |
+| `Zr-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 552.952 | data/thermo.inp lines 10933-10943; g 2/98; Hotop,1985. Gordon,1999. |
+| `ZrN` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 713.372 | data/thermo.inp lines 10944-10951; j 6/63; Chase,1998 p1620. |
+| `ZrO+` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 720.614 | data/thermo.inp lines 10963-10973; tpis82; Gurvich,1982 pt1 p122 pt2 p120. |
+| `ZrO2` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -317.043 | data/thermo.inp lines 10974-10981; g10/99; Gurvich,1982 pt1 p125. Chase,1998 p1772 12/65. |
+| `ZrO` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 83.923 | data/thermo.inp lines 10952-10962; tpis82; Gurvich,1982 pt1 p118 pt2 p118. |
+| `Zr` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 20000] | 100000 | 599.319 | data/thermo.inp lines 10911-10921; g 1/98; Hf:Gurvich,1982. Moore,1971. Hackett,1986. Gordon,1999. |
+| `ammonia` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | -45.940 | data/thermo.inp lines 7258-7265; tpis89; Gurvich,1989 pt1 p354 pt2 p219. Haar,1968. |
 | `benzene` | `nasa-glenn-2002-hda-species/1` | NASA9 | [200, 6000] | 100000 | 82.880 | NASA/TP-2002-211556 Appendix D, printed p. 100 (PDF p. 108), C6H6 gas record; g 8/00; TRC(10/86)w3200. Pliva,1982,1983,1984. Shimanouchi,1972. |
-| `benzene` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | 82.880 | NASA/TP-2002-211556 Appendix D, printed p. 100 (PDF p. 108), C6H6 gas record; g 8/00; TRC(10/86)w3200. Pliva,1982,1983,1984. Shimanouchi,1972. |
-| `butane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -125.790 | NASA/TP-2002-211556 Appendix D, C4H10,n-butane gas record; g12/00; Hf:TRC(10/85) w1350. Chen,1975. |
-| `carbon-dioxide` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 20000] | 100000 | -393.510 | NASA/TP-2002-211556 Appendix D, CO2 gas record; g 9/99; Gurvich,1991 pt1 p27 pt2 p24. |
-| `ethane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -83.852 | NASA/TP-2002-211556 Appendix D, C2H6 gas record; g 7/00; Ethane. Pamidimukkala,1982. |
-| `ethanol` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -234.950 | NASA/TP-2002-211556 Appendix D, C2H5OH gas record; g 8/88; Hf:TRC(6/87) w5030. Chao,1986. |
-| `hexane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -166.920 | NASA/TP-2002-211556 Appendix D, C6H14,n-hexane gas record; g 6/01; TRC(4/85) tuvw1440. |
+| `benzene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 82.880 | data/thermo.inp lines 3682-3689; g 8/00; TRC(10/86)w3200. Pliva,1982,1983,1984. Shimanouchi,1972. |
+| `butane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -125.790 | data/thermo.inp lines 3535-3542; g12/00; Hf:TRC(10/85) w1350. Chen,1975. |
+| `carbon-dioxide` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | -393.510 | data/thermo.inp lines 2701-2711; g 9/99; Gurvich,1991 pt1 p27 pt2 p24. |
+| `e-` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [298.15, 20000] | 100000 | 0.000 | data/thermo.inp lines 65-75; g12/98; Ref-Species. Chase,1998 3/82. |
+| `ethane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -83.852 | data/thermo.inp lines 3137-3144; g 7/00; Ethane. Pamidimukkala,1982. |
+| `ethanol` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -234.950 | data/thermo.inp lines 3153-3160; g 8/88; Hf:TRC(6/87) w5030. Chao,1986. |
+| `hexane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -166.920 | data/thermo.inp lines 3730-3737; g 6/01; TRC(4/85) tuvw1440. |
 | `hydrogen` | `nasa-glenn-2002-hda-species/1` | NASA9 | [200, 20000] | 100000 | 0.000 | NASA/TP-2002-211556 Appendix D, printed p. 130 (PDF p. 138), H2 gas record; tpis78; Ref-Elm. Gurvich,1978 pt1 p103 pt2 p31. |
-| `hydrogen` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 20000] | 100000 | 0.000 | NASA/TP-2002-211556 Appendix D, printed p. 130 (PDF p. 138), H2 gas record; tpis78; Ref-Elm. Gurvich,1978 pt1 p103 pt2 p31. |
-| `isobutane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -134.990 | NASA/TP-2002-211556 Appendix D, C4H10,isobutane gas record; g 8/00; TRC(10/85) w1350. Chen,1975. |
+| `hydrogen` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 0.000 | data/thermo.inp lines 5682-5692; tpis78; Ref-Elm. Gurvich,1978 pt1 p103 pt2 p31. |
+| `isobutane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -134.990 | data/thermo.inp lines 3543-3550; g 8/00; TRC(10/85) w1350. Chen,1975. |
 | `methane` | `nasa-glenn-2002-hda-species/1` | NASA9 | [200, 6000] | 100000 | -74.600 | NASA/TP-2002-211556 Appendix D, printed p. 83 (PDF p. 91), CH4 gas record; g 8/99; Gurvich,1991 pt1 p44 pt2 p36. |
-| `methane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -74.600 | NASA/TP-2002-211556 Appendix D, printed p. 83 (PDF p. 91), CH4 gas record; g 8/99; Gurvich,1991 pt1 p44 pt2 p36. |
-| `methanol` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -200.940 | NASA/TP-2002-211556 Appendix D, CH3OH gas record; g 7/00; Hf:TRC(6/87) w5030. Chen,1977. |
+| `methane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | -74.600 | data/thermo.inp lines 2521-2528; g 8/99; Gurvich,1991 pt1 p44 pt2 p36. |
+| `methanol` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | -200.940 | data/thermo.inp lines 2537-2544; g 7/00; Hf:TRC(6/87) w5030. Chen,1977. |
 | `monoethanolamine` | `zhang-2011-mea-ideal-gas-cp/1` | Polynomial | (283, 1000) | 100000 | — | Zhang, Que and Chen (2011), Table 3 (Aspen Databank) |
-| `nitrogen` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 20000] | 100000 | 0.000 | NASA/TP-2002-211556 Appendix D, N2 gas record; tpis78; Ref-Elm. Gurvich,1978 pt1 p280 pt2 p207. |
-| `oxygen` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 20000] | 100000 | 0.000 | NASA/TP-2002-211556 Appendix D, O2 gas record; tpis89; Ref-Elm. Gurvich,1989 pt1 p94 pt2 p9. |
-| `pentane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -146.760 | NASA/TP-2002-211556 Appendix D, C5H12,n-pentane gas record; n10/85; TRC(10/85) tuvw1350. |
-| `propane` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -104.680 | NASA/TP-2002-211556 Appendix D, C3H8 gas record; g 2/00; Hf:TRC(10/85) w1350. Chao,1973. |
+| `nitrogen` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 0.000 | data/thermo.inp lines 7384-7394; tpis78; Ref-Elm. Gurvich,1978 pt1 p280 pt2 p207. |
+| `oxygen` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 20000] | 100000 | 0.000 | data/thermo.inp lines 8018-8028; tpis89; Ref-Elm. Gurvich,1989 pt1 p94 pt2 p9. |
+| `pentane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -146.760 | data/thermo.inp lines 3618-3625; n10/85; TRC(10/85) tuvw1350. |
+| `propane` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | -104.680 | data/thermo.inp lines 3340-3347; g 2/00; Hf:TRC(10/85) w1350. Chao,1973. |
 | `toluene` | `nasa-glenn-2002-hda-species/1` | NASA9 | [200, 6000] | 100000 | 50.170 | NASA/TP-2002-211556 Appendix D, printed p. 101 (PDF p. 109), C7H8 gas record; g 1/93; Hf:TRC(4/98) w3510. Hitchcock,1975. Rudolph,1967. |
-| `toluene` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | 50.170 | NASA/TP-2002-211556 Appendix D, printed p. 101 (PDF p. 109), C7H8 gas record; g 1/93; Hf:TRC(4/98) w3510. Hitchcock,1975. Rudolph,1967. |
-| `water` | `nasa-glenn-2002-ideal-gas/1` | NASA9 | [200, 6000] | 100000 | -241.826 | NASA/TP-2002-211556 Appendix D, H2O gas record; g 8/89; Hf:Cox,1989. Woolley,1987. TRC(10/88) tuv25. |
+| `toluene` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [300, 6000] | 100000 | 50.170 | data/thermo.inp lines 3746-3753; g 1/93; Hf:TRC(4/98) w3510. Hitchcock,1975. Rudolph,1967. |
+| `water` | `nasa-glenn-2002-ideal-gas/2` | NASA9 | [200, 6000] | 100000 | -241.826 | data/thermo.inp lines 5755-5762; g 8/89; Hf:Cox,1989. Woolley,1987. TRC(10/88) tuv25. |

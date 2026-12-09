@@ -7,7 +7,7 @@ wheel="$(realpath "$1")"
 # The suite's locked test environment (pytest, pyomo, ...), installed by the host's uv.
 requirements="$(mktemp)"
 trap 'rm -f "$requirements"' EXIT
-uv export --locked --no-emit-workspace --no-hashes --all-packages --quiet >"$requirements"
+uv export --locked --no-emit-workspace --no-hashes --all-packages --extra structure --quiet >"$requirements"
 case "${wheel##*/}" in
     *-cp312-cp312-*) image=python:3.12-slim-trixie ;;
     *-cp313-cp313-*) image=python:3.13-slim@sha256:70729b46c69b4f1e97c4822c1af3df53a1476cf5ddc6c087c0c10bc3a5678c2f ;;
