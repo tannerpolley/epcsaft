@@ -68,14 +68,14 @@ Ipopt::ESymSolverStatus DenseKktSolver::InitializeStructure(Ipopt::Index dim, Ip
     return Ipopt::SYMSOLVER_SUCCESS;
 }
 
-Ipopt::ESymSolverStatus DenseKktSolver::check_pivot_blocks(double floor) {
+Ipopt::ESymSolverStatus DenseKktSolver::check_pivot_blocks() {
     const auto width = static_cast<std::size_t>(dim_);
     negatives_ = 0;
     for (std::size_t i = 0; i < width;) {
         const double a = factors_[i * width + i];
         if (pivots_[i] > 0) {
-            if (!std::isfinite(a)) return Ipopt::SYMSOLVER_FATAL_ERROR;
-            if (std::abs(a) <= floor) return Ipopt::SYMSOLVER_SINGULAR;
+            // Barrier terms can leave valid pivots below a matrix-wide roundoff floor.
+            if (a == 0.0 || !std::isfinite(a)) return Ipopt::SYMSOLVER_SINGULAR;
             negatives_ += a < 0.0;
             ++i;
             continue;
@@ -85,14 +85,11 @@ Ipopt::ESymSolverStatus DenseKktSolver::check_pivot_blocks(double floor) {
 
         const double b = factors_[i * width + i + 1];
         const double c = factors_[(i + 1) * (width + 1)];
-        if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c)) return Ipopt::SYMSOLVER_FATAL_ERROR;
+        if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c)) return Ipopt::SYMSOLVER_SINGULAR;
         const double magnitude = std::max({std::abs(a), std::abs(b), std::abs(c)});
-        if (magnitude <= floor) return Ipopt::SYMSOLVER_SINGULAR;
+        if (magnitude == 0.0) return Ipopt::SYMSOLVER_SINGULAR;
         const double u = a / magnitude, v = b / magnitude, w = c / magnitude;
-        // The smaller |eigenvalue| is |det(D)| / ||D||_2. Avoid subtracting the two spectral scales.
-        const double norm = std::abs((u + w) / 2) + std::hypot((u - w) / 2, v);
-        const double least = std::abs(std::fma(u, w, -v * v)) / norm;
-        if (least <= floor / magnitude) return Ipopt::SYMSOLVER_SINGULAR;
+        if (u * w == v * v) return Ipopt::SYMSOLVER_SINGULAR;
         ++negatives_;  // A Bunch–Kaufman 2x2 pivot has one negative eigenvalue.
         i += 2;
     }
@@ -116,11 +113,9 @@ Ipopt::ESymSolverStatus DenseKktSolver::factor(const Ipopt::Index* rows, const I
         if (s == 0.0) return Ipopt::SYMSOLVER_SINGULAR;
         s = 1.0 / std::sqrt(s);
     }
-    double maximum = 0.0;
     for (std::size_t j = 0; j < width; ++j) for (std::size_t i = j; i < width; ++i) {
         auto& entry = factors_[j * width + i];
         entry = (entry * scale_[i]) * scale_[j];
-        maximum = std::max(maximum, std::abs(entry));
     }
 
     const auto length = static_cast<lapack::Int>(workspace_.size());
@@ -130,7 +125,7 @@ Ipopt::ESymSolverStatus DenseKktSolver::factor(const Ipopt::Index* rows, const I
     lapack::dsytrf_(&lower, &dim_, factors_.data(), &dim_, pivots_.data(), workspace_.data(), &length, &info, 1);
     if (info > 0) return Ipopt::SYMSOLVER_SINGULAR;
     if (info < 0) return Ipopt::SYMSOLVER_FATAL_ERROR;
-    return check_pivot_blocks(dim_ * std::numeric_limits<double>::epsilon() * maximum);
+    return check_pivot_blocks();
 }
 
 Ipopt::ESymSolverStatus DenseKktSolver::MultiSolve(bool new_matrix, const Ipopt::Index* rows,
@@ -156,6 +151,8 @@ Ipopt::ESymSolverStatus DenseKktSolver::MultiSolve(bool new_matrix, const Ipopt:
     lapack::dsytrs_(&lower, &dim_, &count, factors_.data(), &dim_, pivots_.data(), rhs, &dim_, &info, 1);
     if (info != 0) return Ipopt::SYMSOLVER_FATAL_ERROR;
     scale_rhs();
-    return Ipopt::SYMSOLVER_SUCCESS;
+    const auto size = static_cast<std::size_t>(nrhs) * scale_.size();
+    return std::all_of(rhs, rhs + size, [](double value) { return std::isfinite(value); })
+        ? Ipopt::SYMSOLVER_SUCCESS : Ipopt::SYMSOLVER_SINGULAR;
 }
 }  // namespace epcsaft::equilibrium

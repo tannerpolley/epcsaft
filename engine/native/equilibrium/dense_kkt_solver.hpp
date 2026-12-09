@@ -38,7 +38,7 @@ public:
 
 private:
     Ipopt::ESymSolverStatus factor(const Ipopt::Index* rows, const Ipopt::Index* cols);
-    Ipopt::ESymSolverStatus check_pivot_blocks(double floor);
+    Ipopt::ESymSolverStatus check_pivot_blocks();
 
     DenseKktWork work_;
     lapack::Int dim_ = 0;

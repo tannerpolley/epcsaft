@@ -72,6 +72,24 @@ void trace_row_contract() {
     CHECK(worst <= 8 * std::numeric_limits<double>::epsilon());
 }
 
+void small_pivot_contract() {
+    DenseKktSolver solver;
+    const Index rows[] = {1, 2, 2, 3, 3}, cols[] = {1, 1, 2, 2, 3};
+    CHECK(solver.InitializeStructure(3, 5, rows, cols) == Ipopt::SYMSOLVER_SUCCESS);
+    // Unit row maxima preserve the negative Schur pivot -coupling^2 after scaling.
+    constexpr double coupling = 1e-9;
+    const double triplets[] = {1, 1, 1, coupling, 1};
+    std::copy(std::begin(triplets), std::end(triplets), solver.GetValuesArrayPtr());
+    double x[] = {0, 0, -coupling};
+    CHECK(solver.MultiSolve(true, rows, cols, 1, x, true, 1) == Ipopt::SYMSOLVER_SUCCESS);
+    CHECK(solver.NumberOfNegEVals() == 1);
+    constexpr double roundoff = 8 * std::numeric_limits<double>::epsilon();
+    const double first_row = x[0] + x[1];
+    CHECK(std::abs(first_row) <= roundoff);
+    CHECK(std::abs(first_row + coupling * x[2]) <= roundoff);
+    CHECK(std::abs(coupling * x[1] + x[2] + coupling) <= roundoff * coupling);
+}
+
 void select(const char* name, const char* value) {
 #ifdef _WIN32
     CHECK(_putenv_s(name, value ? value : "") == 0);
@@ -218,6 +236,7 @@ int main(int argc, char** argv) {
         if (selected.empty() || selected == "algebra") {
             factorization_contract();
             trace_row_contract();
+            small_pivot_contract();
         }
         if (selected.empty() || selected == "dispatch") bubble_dispatch(argc > 2 ? argv[2] : "build");
         if (selected.empty() || selected == "source-recovery") source_recovery();
