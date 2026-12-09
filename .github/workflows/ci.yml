@@ -102,6 +102,11 @@ jobs:
         run: bash tools/setup.sh
       - name: Import
         run: .venv/bin/python -c 'import epcsaft; print(epcsaft.provenance())'
+      - name: Provision external IDAES tools
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' }}
+        uses: ./.github/actions/idaes-tools
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Python suite and affected C++ tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'pull_request' }}
         run: EPCSAFT_REGISTRY_CHECKED=1 bash tools/check-affected.sh --python "${BASE:-HEAD}"

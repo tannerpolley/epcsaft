@@ -269,7 +269,7 @@ EquilibriumResult run_driver(
     std::shared_ptr<const OptimizerState> warm = {}, bool predicted = false, bool refine_trial = false, Retry runs = Retry::PhysicalAmounts,
     EquilibriumAttemptReporting reporting = {}
 );
-EPC_API Retry retry_after(Attempt, bool reaction, bool non_error, bool fatal, Ipopt::SolverReturn, TopologyEvent, core::Stop, Candidate);
+EPC_API Retry retry_after(Attempt, const CompiledSystem&, bool non_error, bool fatal, Ipopt::SolverReturn, TopologyEvent, core::Stop, Candidate);
 // One physical-mol attempt; null restart rebuilds the original declaration, otherwise coordinates are immutable.
 EquilibriumResult recover_physical_amounts(
     const CompiledSystem& compiled, EquilibriumResult result, bool eligible, core::Scope& scope,

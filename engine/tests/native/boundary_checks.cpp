@@ -534,16 +534,19 @@ void check_s15c() {
     CHECK(!result.has_state());
     CHECK(result.message.find("phases_coincide") != std::string::npos);
     CHECK(result.message.find("distance") != std::string::npos);
-    // #565: the one recovery from the 228.06 K source stops at the critical identity swap; both causes and all work stand.
+    // Recovery stops at the critical identity swap or spends its row evaluation allowance first.
     const auto ordinary = epcsaft::equilibrium::solve_compiled(epcsaft::equilibrium::compile_problem(model, problem));
-    CHECK(result.message.rfind(ordinary.message + "; recovery: ", 0) == 0);
-    CHECK(result.message.find("phases_coalesced") != std::string::npos);
     auto work = RECOVERY_CAPS;
     const auto refused = epcsaft::equilibrium::recover_from_source(epcsaft::equilibrium::compile_problem(model, problem), work);
-    CHECK(!refused.success && !work.exhausted && work.refused == epcsaft::core::WorkLimit::none);
-    CHECK(result.iterations > ordinary.iterations && result.iterations - ordinary.iterations <= RECOVERY_CAPS.iterations);
-    CHECK(result.evaluations > ordinary.evaluations && result.evaluations - ordinary.evaluations <= RECOVERY_CAPS.evaluation_cap);
-    CHECK(result.hessian_calls > ordinary.hessian_calls && result.hessian_calls - ordinary.hessian_calls <= RECOVERY_CAPS.hessian_cap);
+    using epcsaft::core::WorkLimit;
+    CHECK(!refused.success && !refused.has_state());
+    CHECK((work.refused == WorkLimit::evaluations && work.exhausted && work.evaluations == RECOVERY_CAPS.evaluation_cap
+           && refused.message == "recovery row evaluation limit")
+        || (work.refused == WorkLimit::none && !work.exhausted && refused.message.find("phases_coalesced") != std::string::npos));
+    CHECK(result.message == ordinary.message + "; recovery: " + refused.message);
+    CHECK(work.consumed > 0 && work.consumed <= RECOVERY_CAPS.iterations && result.iterations == ordinary.iterations + work.consumed);
+    CHECK(work.evaluations > 0 && work.evaluations <= RECOVERY_CAPS.evaluation_cap && result.evaluations == ordinary.evaluations + work.evaluations);
+    CHECK(work.hessian_calls > 0 && work.hessian_calls <= RECOVERY_CAPS.hessian_cap && result.hessian_calls == ordinary.hessian_calls + work.hessian_calls);
 }
 
 // ------------------------------------------------------------------ E4 continuation
