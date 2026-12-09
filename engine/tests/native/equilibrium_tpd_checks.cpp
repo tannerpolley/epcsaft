@@ -2818,9 +2818,30 @@ void check_mdea_bubble_recovery() {
         bubble.feed.values = {point.co2, point.water, 0, 0, 0, 0, 1, 0};
         for (auto& reaction : bubble.reactions) reaction.correlation->temperature_max = point.temperature_max;
         const auto compiled = compile_problem(model, bubble);
+        if (point.temperature == 313.15) {
+            const HelmholtzModel trial_model(model.parameters());
+            core::Capture capture(false);
+            const auto refused = try_solve_compiled(compile_problem(trial_model, bubble));
+            const auto& spans = capture.trace().spans;
+            CHECK(std::any_of(spans.begin(), spans.end(), [&](const auto& span) {
+                if (!span.convergence || span.convergence->stop != core::Stop::converged_to_floor
+                    || std::string_view(span.name) != "state_at_pressure") return false;
+                bool reference = false;
+                for (auto parent = span.parent; parent; parent = spans[*parent].parent) {
+                    const std::string_view name = spans[*parent].name;
+                    if (name == "neutral_reference_trace") reference = true;
+                    if (name == "ipopt_eval_g") return reference;
+                }
+                return false;
+            }));
+            CHECK(refused.reference_pressure_floor && refused.source_recovery_requested());
+            CHECK(!refused.success && !refused.has_state() && !refused.pressure);
+            CHECK(refused.convergence.residual > bubble.solver_options.value(policy::row));
+        }
         const auto check = [&](const EquilibriumResult& state) {
             const double tolerance = bubble.solver_options.value(policy::row);
             CHECK(state.has_state() && state.pressure && state.requested_tolerance_met.value_or(false));
+            CHECK(state.convergence.stop == core::Stop::converged);
             CHECK(state.convergence.residual <= tolerance);
             CHECK(compiled.classified_residual_norm(state.coordinates) <= tolerance);
             CHECK(std::abs(*state.pressure / point.pressure - 1.0) <= tolerance);

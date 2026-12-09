@@ -2691,7 +2691,7 @@ EquilibriumResult try_solve_compiled(const CompiledSystem& compiled, const std::
             return failed;
         }
     }();
-    if (pure_recovery || (automatic_recovery && compiled.has_reaction && result.retry == Retry::Source)) {
+    if (pure_recovery || (automatic_recovery && compiled.has_reaction && result.source_recovery_requested())) {
         if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
             core::retain_failure(result.first_numerical_failure, error, "saturation initialization");
             if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) result.terminal_numerical_failure = failure->record;

@@ -1622,8 +1622,13 @@ MA57 free-pressure feasibility solves use adaptive barrier updates, with the
 existing monotone policy for warm starts. Coalesced phases on a singular cold
 step enter source recovery. An eligible declared neutral fixed-temperature bubble
 can also enter source recovery after a stalled step computation with no topology
-event. A stalled nonfatal restoration on a reacting primary attempt can enter the
-existing physical-mol retry. At 265.95 K five methane/ethane starts
+event. An eligible reacting fixed-temperature bubble can enter the same source
+recovery when a strict reference evaluation during an optimizer trial refuses a
+proved binary64 pressure floor. The trial remains refused, and admission of the
+recovered reacting endpoint requires the requested equilibrium row tolerance and
+the existing reference and branch checks. A stalled nonfatal restoration on a
+reacting primary attempt can enter the existing physical-mol retry. At 265.95 K
+five methane/ethane starts
 needed 523 recovery evaluations apiece with unrelaxed bounds on MA57. With
 relaxed bounds each exhausted its 2,048-evaluation allowance.
 

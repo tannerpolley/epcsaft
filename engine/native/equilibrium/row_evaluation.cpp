@@ -202,7 +202,8 @@ std::vector<ReactionSpec> central_reference_reactions(const HelmholtzModel& mode
         diagnostics.push_back(std::move(reference));
         const auto& ref = diagnostics.back();
         if (ref.status != NeutralReferenceStatus::Available || !ref.partial())
-            throw ReferenceUnavailable(label + (ref.message.empty() ? "" : " " + ref.message));
+            throw ReferenceUnavailable(label + (ref.message.empty() ? "" : " " + ref.message),
+                ref.density_convergence && ref.density_convergence->stop == core::Stop::converged_to_floor);
         double log_k;
         try {
             log_k = center.log_k(law) + center.log_scale(law);

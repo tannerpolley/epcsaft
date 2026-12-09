@@ -1738,8 +1738,11 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, const Driver
             last = std::move(traced.states.back());
             retain();
             if (admit(target, last, {}, true, scope, &limits)) {
-                last.declaration = std::make_shared<const EquilibriumProblem>(target.problem);
-                return last;
+                if (!target.has_reaction || last.convergence.stop == core::Stop::converged) {
+                    last.declaration = std::make_shared<const EquilibriumProblem>(target.problem);
+                    return last;
+                }
+                last.message = "recovery endpoint: " + core::describe(last.convergence);
             }
         } else {
             last.message = traced.message;
@@ -1765,7 +1768,7 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, EquilibriumR
     if (failed.success || std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE")) return failed;
     if (target.has_reaction) {
         const auto& p = target.problem;
-        if (failed.linear_solver != "ma57" || failed.retry != Retry::Source || failed.topology_event != TopologyEvent::None || !supports_work_limit(p)
+        if (failed.linear_solver != "ma57" || !failed.source_recovery_requested() || failed.topology_event != TopologyEvent::None || !supports_work_limit(p)
             || !p.topology_declared || p.prescribed_liquid_composition || p.solver_options.nested_solve
             || core::CalculationWork::active_limit()) return failed;
     } else if (!one_component_two_density_eligible(target)) return failed;

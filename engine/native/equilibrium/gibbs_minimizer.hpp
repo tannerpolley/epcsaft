@@ -39,11 +39,14 @@ struct StageWork final {  // the work of the sub-solves that seed a solve, faile
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
     std::optional<IpoptDiagnostics> ipopt_diagnostics, recovered_ipopt_diagnostics;
+    bool reference_pressure_floor = false;
     template<class R> void observe(const R& r) {
         core::retain_first(first_numerical_failure, r.first_numerical_failure);
         for (const auto& rank : r.rank_records) core::retain_rank(rank_records, rank, {}, stage);
-        if constexpr (std::is_same_v<R, EquilibriumResult>)
+        if constexpr (std::is_same_v<R, EquilibriumResult>) {
+            reference_pressure_floor |= r.reference_pressure_floor;
             if (r.last_rank) core::retain_rank(rank_records, *r.last_rank, {}, stage);
+        }
         ++stage;
         if (!recovered_ipopt_diagnostics && ipopt_diagnostics && ipopt_diagnostics->first_restoration_iteration && r.ipopt_diagnostics)
             recovered_ipopt_diagnostics = ipopt_diagnostics;
@@ -55,6 +58,7 @@ struct StageWork final {  // the work of the sub-solves that seed a solve, faile
         r.rank_records = std::move(rank_records);
         r.ipopt_diagnostics = std::move(ipopt_diagnostics);
         r.recovered_ipopt_diagnostics = std::move(recovered_ipopt_diagnostics);
+        r.reference_pressure_floor |= reference_pressure_floor;
     }
     static void publish_observations(const EquilibriumResult& source, EquilibriumResult& destination) {
         StageWork observations; observations.observe(source); std::move(observations).publish_observations(destination);
@@ -487,6 +491,8 @@ private:
     void retain_callback_failure(const std::exception& error, const char* operation) {
         if (dynamic_cast<const BudgetExhausted*>(&error)) return;
         if (!callback_defect_ && driver_defect(error)) callback_defect_ = std::current_exception();
+        if (const auto* reference = dynamic_cast<const ReferenceUnavailable*>(&error); reference && reference->pressure_floor)
+            observations_.reference_pressure_floor = true;
         core::retain_failure(observations_.first_numerical_failure, error, operation);
     }
     template <typename Evaluate> bool evaluate_callback(const Ipopt::Number* x, const char* operation, const Evaluate&);

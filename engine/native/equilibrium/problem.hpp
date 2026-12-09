@@ -880,6 +880,8 @@ struct SolvedStateActionResult;
 struct EquilibriumResult final {
     Attempt attempt = Attempt::Cold;
     Retry retry = Retry::None;
+    bool reference_pressure_floor = false;
+    bool source_recovery_requested() const { return retry == Retry::Source || (reference_pressure_floor && !failure); }
     Candidate candidate = Candidate::Absent;
     std::shared_ptr<const CriticalSearch> critical_search;
     std::shared_ptr<const EquilibriumResult> rejected_reduction;
@@ -1269,7 +1271,9 @@ enum class SolvedStateActionStatus {
 // A source or solid reference, or a reference column a motion reads, is unavailable; the one producer of the label.
 struct EPC_EXCEPTION ReferenceUnavailable final : std::invalid_argument {
     static std::string label(const std::string& cause) { return "reference_unavailable: " + cause; }
-    explicit ReferenceUnavailable(const std::string& cause) : std::invalid_argument(label(cause)) {}
+    explicit ReferenceUnavailable(const std::string& cause, bool pressure_floor = false)
+        : std::invalid_argument(label(cause)), pressure_floor(pressure_floor) {}
+    bool pressure_floor;
 };
 
 // Per-species ideal-gas h (J/mol) and, on request, cp (J/(mol K)) at the standard pressure
