@@ -271,16 +271,18 @@ void check_action_scaled_jacobian_overflow() {
 void check_budget_retry() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
+    CompiledSystem reacting;
+    reacting.has_reaction = true;
     for (auto topology : {TopologyEvent::None, TopologyEvent::PhaseDisappeared})
-        CHECK(retry_after(Attempt::Cold, true, true, false, Ipopt::MAXITER_EXCEEDED,
+        CHECK(retry_after(Attempt::Cold, reacting, true, false, Ipopt::MAXITER_EXCEEDED,
             topology, core::Stop::budget_exhausted, Candidate::Refused) == Retry::PhysicalAmounts);
-    CHECK(retry_after(Attempt::Cold, true, false, false, static_cast<Ipopt::SolverReturn>(-1),
+    CHECK(retry_after(Attempt::Cold, reacting, false, false, static_cast<Ipopt::SolverReturn>(-1),
         TopologyEvent::None, core::Stop::infeasible, Candidate::Refused) == Retry::None);
-    CHECK(retry_after(Attempt::Cold, true, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
+    CHECK(retry_after(Attempt::Cold, reacting, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
         TopologyEvent::PhaseDisappeared, core::Stop::stalled, Candidate::Refused) == Retry::PhysicalAmounts);
-    CHECK(retry_after(Attempt::Cold, true, false, true, Ipopt::ERROR_IN_STEP_COMPUTATION,
+    CHECK(retry_after(Attempt::Cold, reacting, false, true, Ipopt::ERROR_IN_STEP_COMPUTATION,
         TopologyEvent::PhaseDisappeared, core::Stop::stalled, Candidate::Refused) == Retry::None);
-    CHECK(retry_after(Attempt::Cold, true, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
+    CHECK(retry_after(Attempt::Cold, reacting, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
         TopologyEvent::None, core::Stop::stalled, Candidate::Refused) == Retry::None);
 }
 

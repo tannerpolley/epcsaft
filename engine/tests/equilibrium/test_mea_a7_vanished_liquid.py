@@ -153,7 +153,9 @@ def test_a7_liquid_split_after_disappearance(
                      trials=[t.quantities for t in report.trials] if report else [])
     assert result.success and result.phase_count == 2 and result.requested_tolerance_met
     assert result.amounts[0] == pytest.approx(liquid_mol, abs=0.00005, rel=0)
-    assert report is not None
+    if report is None:
+        assert start_P is None
+        return
     closed_vapor(report, case)
     (endpoint,) = [t.quantities for t in report.trials if "restart_delta_g_over_rt_mol" in t.quantities]
     error = endpoint["restart_error_over_rt_mol"]

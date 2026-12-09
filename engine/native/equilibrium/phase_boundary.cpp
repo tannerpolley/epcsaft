@@ -839,7 +839,11 @@ ContinuationResult trace_path(const HelmholtzModel& model, const ContinuationReq
             problem.envelope = condition;
             problem.envelope->target = to;
             for (std::size_t i = 0; i < anchors.size(); ++i) anchors[i] = std::exp(chart[2 + i][0] + (to - from) * chart[2 + i][1]);
-        } else problem = path->at(b, target_feed, to);
+        } else {
+            // Avoid an extra endpoint solve when accumulated step rounding lands within 64 ULPs of 1.
+            if (1.0 - to <= 64 * std::numeric_limits<double>::epsilon()) to = 1.0;
+            problem = path->at(b, target_feed, to);
+        }
         auto next_model = parameter_model(to);
         auto next = compile_problem(next_model ? *next_model : model, problem);
         if (const auto difference = layout_difference(current, next); !difference.empty())
@@ -1750,7 +1754,8 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, const Driver
         refuse(last);
     }
     retain();
-    if (limits.expired()) last.message = "elapsed work budget exhausted";
+    if (limits.refused == core::WorkLimit::evaluations) last.message = "recovery row evaluation limit";
+    else if (limits.expired()) last.message = "elapsed work budget exhausted";
     if (last.message.empty()) last.message = "no admitted temperature source";
     return last;
 }

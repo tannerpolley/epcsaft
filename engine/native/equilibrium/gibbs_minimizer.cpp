@@ -539,6 +539,7 @@ bool GibbsMinimizer::evaluate_callback(const Ipopt::Number* x, const char* opera
 }
 
 const PhasePoint& GibbsMinimizer::prepared(Ipopt::Index n, const Ipopt::Number* x, bool hessian) {
+    if (!x) throw std::invalid_argument("Ipopt callback requires a point");
     if (!prepared_.has_value() || !std::equal(x, x + n, prepared_->point.begin(), prepared_->point.end(),
         [&, i = std::size_t{0}](double value, double stored) mutable { return core::bitwise_equal(value * chart_[i++], stored); })) {
         callback_point_.resize(n);
@@ -1162,15 +1163,21 @@ EquilibriumResult refine_selected_endpoint(const CompiledSystem&, EquilibriumRes
     return result;
 }
 
-Retry retry_after(Attempt kind, bool reaction, bool non_error, bool fatal, Ipopt::SolverReturn status,
+Retry retry_after(Attempt kind, const CompiledSystem& c, bool non_error, bool fatal, Ipopt::SolverReturn status,
     TopologyEvent topology, core::Stop stop, Candidate candidate) {
     if (kind == Attempt::Newton || kind == Attempt::PhysicalAmounts) return Retry::None;
     const bool step = !fatal && status == Ipopt::ERROR_IN_STEP_COMPUTATION;
-    if (reaction && !fatal && status == Ipopt::LOCAL_INFEASIBILITY && topology == TopologyEvent::None) return Retry::Source;
-    if (reaction) return (non_error && ((status == Ipopt::RESTORATION_FAILURE && stop == core::Stop::stalled) || stop == core::Stop::budget_exhausted))
+    if (c.has_reaction && !fatal && status == Ipopt::LOCAL_INFEASIBILITY && topology == TopologyEvent::None) return Retry::Source;
+    if (c.has_reaction) return (non_error && ((status == Ipopt::RESTORATION_FAILURE && stop == core::Stop::stalled) || stop == core::Stop::budget_exhausted))
         || ((non_error || step) && topology == TopologyEvent::PhaseDisappeared) ? Retry::PhysicalAmounts : Retry::None;
+    const auto& p = c.problem;
+    const bool stalled_with_pinned_vapor = step && stop == core::Stop::stalled && topology == TopologyEvent::None
+        && p.topology_declared && p.phase_calculation == PhaseCalculation::Declared && !p.temperature.free && p.pressure.free
+        && std::any_of(p.phases.begin(), p.phases.end(), [](const auto& phase) {
+            return phase.kind == PhaseKind::Vapor && phase.is_zero_pinned();
+        });
     return !fatal && topology != TopologyEvent::PhaseDisappeared && (status == Ipopt::LOCAL_INFEASIBILITY || status == Ipopt::MAXITER_EXCEEDED
-        || (step && topology == TopologyEvent::PhasesCoalesced)
+        || (step && topology == TopologyEvent::PhasesCoalesced) || stalled_with_pinned_vapor
         || ((status == Ipopt::SUCCESS || status == Ipopt::STOP_AT_ACCEPTABLE_POINT || status == Ipopt::FEASIBLE_POINT_FOUND)
             && (topology == TopologyEvent::PhasesCoalesced || candidate == Candidate::Unstable))) ? Retry::Source : Retry::None;
 }
@@ -1591,7 +1598,7 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
             if (time_limit) record.limit = core::WorkLimit::deadline;
             if (!handoff_iterations && status == Ipopt::MAXITER_EXCEEDED && result.solver_settings.at("max_iter") == static_cast<double>(std::min(remaining, cap)))
                 record.limit = limits && remaining <= cap ? core::WorkLimit::iterations : core::WorkLimit::attempt_iterations;
-            result.retry = retry_after(result.attempt, declared.has_reaction, correct, fatal, status,
+            result.retry = retry_after(result.attempt, declared, correct, fatal, status,
                 result.topology_event, record.stop, result.candidate);
         } else if (!newton && !unheld && *result.requested_tolerance_met) {
             result.optimizer_state = nlp->optimizer_state();

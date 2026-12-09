@@ -802,7 +802,6 @@ constexpr int property_kind = 3;
 double dispatch(arglist* arguments, int kind, EquilibriumOrder maximum) {
     const bool property = kind == property_kind;
     const bool value_only = maximum == EquilibriumOrder::Value;
-    const auto prefix = property ? "epcsaft_property" : "epcsaft_equilibrium";
     auto& records = prepared_records;
     std::lock_guard<std::mutex> lock(property ? records.property.mutex : records.equilibrium.mutex);
     if (arguments) arguments->Errmsg = nullptr;
@@ -827,6 +826,7 @@ double dispatch(arglist* arguments, int kind, EquilibriumOrder maximum) {
         if (property) throw;
         else callback_error = "epcsaft_equilibrium:untyped:" + observable;
     }
+    const auto prefix = property ? "epcsaft_property" : "epcsaft_equilibrium";
     return report_failure(arguments, prefix, value_only);
 }
 

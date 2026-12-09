@@ -1561,7 +1561,7 @@ void check_pressure_basis_quotient() {
         CHECK(row.log_pressure_quotient_actions.size() == 5);
         for (std::size_t k = 0; k < 5; ++k) {
             const double action = row.log_pressure_quotient_actions[k].value();
-            const double base = k == 0 ? 0.05 : k == 1 ? 2.5e2 : 1e-3 * x[k - 2];
+            const double base = k == 0 ? 0.05 : k == 1 ? 2.5e2 : (k == 2 ? 2e-3 : 1e-3) * x[k - 2];
             double previous = INFINITY;
             for (const double h : {base, base / 2, base / 4}) {
                 auto yp = x, ym = x;

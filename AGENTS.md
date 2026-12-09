@@ -43,6 +43,12 @@ This section is maintained by PSE Setup from the confirmed scientific context.
 Revise its inputs through Setup rather than maintaining a separate copy here.
 <!-- PSE:END PROTOCOL -->
 
+## Deliverables and manuscript routing
+
+- `epcsaft` owns the public equation-of-state engine code.
+- `epcsaft-validation` owns Chapter 2 numerical verification, retained research data, and display generators.
+- `Publications/papers/epcsaft` owns the Chapter 2 manuscript, supplement, editorial style (`STYLE.md`), and presentation deliverables.
+
 Build a general fluid thermodynamics platform. The three official applications
 are its first acceptance uses; application names never select physics.
 Mathematics, thermodynamics and numerical evidence come first, software
