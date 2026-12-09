@@ -76,8 +76,12 @@ def test_superancillary_reports_packet_domain_violations() -> None:
     assert max(interpolate.observed_errors.combined) <= 1e-12
     violations = interpolate.domain_violations
     assert violations is not None and len(violations) > 0
-    variables = {item.variable for item in violations}
-    assert {"temperature", "pressure"} <= variables
+    for row_index, expected_t in ((0, 550.0), (1, 575.0)):
+        row_items = [item for item in violations if item.row == row_index]
+        temp_bounds = {(item.value, item.bound) for item in row_items if item.variable == "temperature"}
+        press_bounds = {item.bound for item in row_items if item.variable == "pressure"}
+        assert (expected_t, 393.15) in temp_bounds
+        assert 300000.0 in press_bounds
 
     in_domain = Pure(Parameters.from_json(
         parameters_json("feos-gross-sadowski-2002", 1),
