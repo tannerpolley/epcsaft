@@ -51,6 +51,7 @@ def ice(amount: Free | Pinned) -> Solid:
     assert source["form"] == "reaction_constant_ln_polynomial"
     assert source["source_basis"] == "pure-liquid-mole-fraction"
     lower, upper = source["valid_K"]
+    pressure_min, pressure_max = source["valid_Pa"]
     law = ReactionLogPolynomial(
         **source["coefficients"], reference_temperature=source["T_ref_K"], temperature_min=lower,
         temperature_max=upper, standard_state_id=source["source_basis"],
@@ -59,6 +60,7 @@ def ice(amount: Free | Pinned) -> Solid:
         record["solid_id"], formula=record["formula"], correlation=law, amount=amount,
         reference=ReactionReference(ReferenceSourceBasis.RawMoleFractionInfiniteDilution, source["reference_pressure_Pa"]),
         molar_volume_m3_per_mol=record["molar_volume_m3_per_mol"],
+        pressure_min_pa=pressure_min, pressure_max_pa=pressure_max,
     )
 
 
@@ -121,8 +123,9 @@ def log_phi_water(state: State) -> float:
     return coefficients[0]
 
 
-def test_ice_pressure_reference(evidence: Any) -> None:
-    model, pressure = pure_water(), 100000.0
+@pytest.mark.parametrize("pressure", [100000.0, 101325.0])
+def test_ice_pressure_reference(evidence: Any, pressure: float) -> None:
+    model = pure_water()
     result = solve_equilibrium(model, pure_request(T_MELT, pressure))
     assert result.success, result.message
     ln_fugacity_ratio = (
@@ -130,9 +133,32 @@ def test_ice_pressure_reference(evidence: Any) -> None:
         - log_phi_water(model.state(T_MELT, P=P0, phase="liquid")) + math.log(pressure / P0)
     )
     pressure_term = ICE_M3_PER_MOL * (pressure - P0) / (R * T_MELT)
-    same(evidence, "ice-ih/pressure-affinity", LN10 * result.solid_affinity_decades[0],
+    same(evidence, f"ice-ih/pressure-affinity/{pressure}", LN10 * result.solid_affinity_decades[0],
          ln_fugacity_ratio - pressure_term, atol=1e-10, rtol=0.0)
-    assert result.solid_affinity_decades[0] > 0.0
+    if pressure < P0:
+        assert result.solid_affinity_decades[0] > 0.0
+
+
+@pytest.mark.parametrize("pressure", [99999.0, 101326.0, 200000.0])
+def test_ice_refuses_pressure_outside_fusion_law(pressure: float) -> None:
+    with pytest.raises(ParameterError, match="solid ice-ih: pressure outside reaction correlation"):
+        solve_equilibrium(pure_water(), pure_request(T_MELT, pressure))
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper", "message"),
+    [
+        (0.0, None, "pressure bounds must be positive and finite"),
+        (None, math.inf, "pressure bounds must be positive and finite"),
+        (P0, 100000.0, "pressure_min_pa must not exceed pressure_max_pa"),
+    ],
+)
+def test_ice_refuses_invalid_pressure_bounds(lower: float | None, upper: float | None, message: str) -> None:
+    request = pure_request(T_MELT)
+    request.solids[0].pressure_min_pa = lower
+    request.solids[0].pressure_max_pa = upper
+    with pytest.raises(ParameterError, match=message):
+        compile_problem(pure_water(), request)
 
 
 @pytest.mark.parametrize(("molality", "freezes"), [(0.0003, True), (0.002, False)])

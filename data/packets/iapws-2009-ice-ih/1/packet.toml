@@ -44,7 +44,7 @@ description = "Adopted local interval near normal melting, including the metasta
 path = "parameters/parameters.json"
 role = "parameters"
 media_type = "application/json"
-sha256 = "c5b9d62bc2b058382ab34139a8a0a79dc68b8f727cae01e03402886f44128beb"
+sha256 = "2615ef360597f5634666eca3b92e96c6d45a43973a4459131b7796c4bb7fecdf"
 source_refs = ["iapws-r10-06-2009", "harvey-2019", "nasa-cea-thermo-inp"]
 domain_refs = ["ice-ih-fusion-near-normal-pressure"]
 units_basis = "Dimensionless natural log K. Coefficients a = ΔH_fus/(R T_m) and b = −ΔH_fus/R in 1 and K. Convert enthalpy and specific volume with the molar mass. Temperature in K, pressure in Pa, volume in m³/mol of Ice Ih."

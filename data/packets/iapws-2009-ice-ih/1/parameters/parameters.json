@@ -16,6 +16,10 @@
           272.15,
           273.16
         ],
+        "valid_Pa": [
+          100000.0,
+          101325.0
+        ],
         "form": "reaction_constant_ln_polynomial",
         "coefficients": {
           "a": 2.644643986588549,

@@ -483,7 +483,7 @@
       "packet_id": "iapws-2009-ice-ih",
       "packet_version": "1",
       "packet_path": "data/packets/iapws-2009-ice-ih/1",
-      "packet_fingerprint": "3af002fa7b40a7c65e2982779ec262c1447e66748a9ae4d9a2d5539051b262c6",
+      "packet_fingerprint": "92233edce15e1767a2d3d593dc034a711fc040f0f1750f1120450620d1daf088",
       "materialization": "byte-for-byte"
     },
     {
