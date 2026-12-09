@@ -86,6 +86,7 @@ def test_cold_density_can_close_at_either_bracket_endpoint() -> None:
         convergence = state.density_convergence
         assert convergence is not None and convergence.criterion is not None
         assert convergence.residual <= convergence.criterion.value
+        assert model.state(150.0, rho=state.molar_density).pressure == state.pressure
 
 
 def test_exact_scan_node_and_adjacent_pressure_bracket_share_one_crossing() -> None:

@@ -1411,7 +1411,8 @@ bool properties::pressure_cancellation(double pressure, double uncertainty) {
 bool properties::pressure_publication_replay(const PressurePoint& point, double rt, double reduced_tolerance) {
     // Leave room for the pressure displacement when a root rounds to the nearest public density.
     const double half_step = (std::nextafter(point.density, INFINITY) - point.density) * std::abs(point.slope) / 2;
-    return point.uncertainty + half_step >= pressure_limit(point.density, rt, std::abs(point.pressure), reduced_tolerance);
+    // Density search and State publication assemble binary64 pressure independently.
+    return 2 * point.uncertainty + half_step >= pressure_limit(point.density, rt, std::abs(point.pressure), reduced_tolerance);
 }
 
 properties::PressurePoint properties::wider_pressure(const HelmholtzModel& model, double t, double rho,

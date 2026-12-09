@@ -614,7 +614,8 @@ the signed witness. Uncertainty that could change the decision leaves it unresol
 
 Fixed-pressure and direct-density State publication choose precision at the
 exported density using the same target-free check. Use the wider volume lane
-when binary64 assembly and association uncertainty plus half the local density
+when the binary64 assembly and association warning for each of the two
+independent pressure evaluations, search and State, plus half the local density
 step in pressure, $|P_\rho|\,\operatorname{ulp}(\rho)/2$, reaches
 $\min(\tau_d\rho RT,\tau_p|P|)$ at the binary64 sample. The step leaves room
 for rounding a root to the nearest public density. The fixed-pressure solve
