@@ -377,6 +377,7 @@ class ParameterDocument:
     base_choice: str
     """Declared base Helmholtz model identifier."""
     association_choice: str
+    association_volume_scale: str | None
     """Declared association model identifier."""
     electrolyte_choice: str
     """Declared electrolyte contribution identifier."""

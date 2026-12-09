@@ -521,6 +521,16 @@ void validate_parameter_coordinate(
     }
     const auto size = association ? parameters.site_count() : parameters.component_count();
     const auto first = indices.front(), row = first / size, column = first % size;
+    if (active && family == ParameterFamily::Lij &&
+        parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed) {
+        const auto sites = parameters.site_count();
+        for (std::size_t a = 0; a < sites; ++a)
+            for (std::size_t b = 0; b < sites; ++b)
+                require(!parameters.association_active[a * sites + b] ||
+                    parameters.site_component[a] != static_cast<int>(row) ||
+                    parameters.site_component[b] != static_cast<int>(column),
+                    "association_volume_scale diameter-cubed requires constant zero l_ij on active site pairs");
+    }
     if (row == column) {
         require(indices.size() == 1 && (association || !active), "diagonal parameter coordinate");
     } else {

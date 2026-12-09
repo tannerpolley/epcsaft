@@ -212,6 +212,17 @@ def _field(record: Mapping[str, object], group: str) -> str:
     return fields[family] or family
 
 
+def _association_volume_scale(record: Mapping[str, Any], choice: str) -> str | None:
+    if "association_volume_scale" not in record:
+        return None
+    scale = record["association_volume_scale"]
+    if not isinstance(scale, str) or scale not in ("sigma-cubed", "diameter-cubed"):
+        raise ParameterError(f"unknown association_volume_scale {scale}")
+    if choice == "none":
+        raise ParameterError("association_volume_scale requires general-site association")
+    return scale
+
+
 def _model_families(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
                     component_records: Mapping[str, object]) -> dict[str, str]:
     records = {}
@@ -229,6 +240,8 @@ def _model_families(document: Mapping[str, Any], entries: _Entries, positions: M
         if not isinstance(choice, str):
             raise ParameterError(f"unknown {kind} model choice {choice}")
         choices[f"{kind}_choice"] = choice
+        if kind == "association" and (scale := _association_volume_scale(record, choice)) is not None:
+            choices["association_volume_scale"] = scale
         entries.cite(_own(record))
     electrolyte = records["electrolyte"]
     choices["ionic_dispersion_choice"] = str(electrolyte.get("ionic_dispersion", ""))
@@ -414,6 +427,10 @@ def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
     key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in ("choice", *fields) if k in record}
     if kind == "permittivity" and choice == "solvent-volume-weighting":
         key.setdefault("normalization", "solvent-normalized")
+    if kind == "association" and isinstance(choice, str):
+        scale = _association_volume_scale(record, choice)
+        if choice == "general-site":
+            key["association_volume_scale"] = scale or "sigma-cubed"
     return key
 
 

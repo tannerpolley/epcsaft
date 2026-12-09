@@ -2,6 +2,10 @@
 
 ## Language
 
+**Association volume scale**:
+Model-wide choice of the cubed length multiplying the dimensionless bonding volume in each site-pair strength. The default uses segment size. The Chapman kernel uses the effective hard-sphere diameter at the state temperature.
+Source: [association strength](engine/docs/equations.md#association_strength), Chapman et al. (1990), Eq. (18).
+
 **Solvent activity**:
 Dimensionless solvent fugacity divided by its pure-liquid value at the same temperature and pressure, with the same physical parameters and permittivity model. The practical osmotic coefficient is its negative logarithm divided by solvent molar mass times total solute-species molality.
 Source: [practical osmotic coefficient](engine/docs/equations.md#practical_osmotic_coefficient), extensive Helmholtz Euler identity and Hamer and Wu (1972).

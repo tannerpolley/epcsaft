@@ -1,5 +1,4 @@
-"""#608: parameter documents built from several packets equal the hand-edited documents they replace.
-Input assembly only; no physical-validation claim."""
+"""Parameter document assembly, admission and declared model choices."""
 import json
 import math
 import subprocess
@@ -14,7 +13,7 @@ import pytest
 
 from epcsaft import DomainWarning, Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import equilibrium as eq
-from epcsaft.parameters import parameter_document
+from epcsaft.parameters import document_mapping, parameter_document
 from tests.equilibrium import test_cross_association_declarations as cross_association
 from tests.eos import test_pathway_weight as pathway_weight
 from tests.native_inputs import mea_mapping
@@ -58,8 +57,67 @@ def native(parameters: Parameters) -> tuple[Any, ...]:
     """Everything build_parameters reads: components, sites, choices and every entry in order."""
     d: Any = parameters._document
     return (tuple(d.component_ids), tuple(d.site_component), tuple(d.site_multiplicity), d.base_choice,
-            d.association_choice, d.electrolyte_choice, d.ionic_dispersion_choice, d.permittivity_choice,
+            d.association_choice, d.association_volume_scale, d.electrolyte_choice, d.ionic_dispersion_choice, d.permittivity_choice,
             d.polar_choice, tuple((e.identity, e.field, tuple(e.index), e.magnitude, e.unit) for e in d.entries))
+
+
+@pytest.mark.parametrize("scale", ["", "diameter_cubed", 1, None])
+def test_association_volume_scale_is_closed(scale: object) -> None:
+    doc = cross_association.document(rule=True)
+    doc["model_families"][1]["association_volume_scale"] = scale
+    with pytest.raises(ParameterError, match="unknown association_volume_scale"):
+        Parameters.from_mapping(doc)
+
+
+def test_association_volume_scale_refuses_unsupported_combinations() -> None:
+    doc = cross_association.document(rule=True)
+    family = doc["model_families"][1]
+    family["association_volume_scale"] = "diameter-cubed"
+    with pytest.raises(ParameterError, match="incompatible with wolbach-sandler"):
+        Parameters.from_mapping(doc)
+    for edge in doc["topology"]["edges"]:
+        if edge["source"]["kind"] == "combining-rule":
+            edge["source"]["rule_id"] = "arithmetic-energy-geometric-volume"
+    doc["pairs"][0]["coefficients"].append({
+        "identity": "nonzero-l", "family": "l_ij", "value": cross_association.value(0.02, "dimensionless"),
+    })
+    with pytest.raises(ParameterError, match="constant zero l_ij"):
+        Parameters.from_mapping(doc)
+    family.update(choice="none", association_volume_scale="sigma-cubed")
+    doc["topology"] = {}
+    with pytest.raises(ParameterError, match="requires general-site association"):
+        Parameters.from_mapping(doc)
+
+
+def test_association_volume_scale_default_and_pressure_closure() -> None:
+    doc = cross_association.document(rule=True)
+    parameters = Parameters.from_mapping(doc, components=["water"])
+    doc["model_families"][1]["association_volume_scale"] = "sigma-cubed"
+    explicit = Parameters.from_mapping(doc, components=["water"])
+    legacy, sigma = (Pure(p).state(298.15, rho=100.0) for p in (parameters, explicit))
+
+    def values(state: _core.State) -> list[float]:
+        assert state.log_fugacity_coefficient is not None
+        log_phi = state.log_fugacity_coefficient[0]
+        assert log_phi is not None
+        return [*state.site_fractions, state.association, state.pressure, log_phi]
+
+    assert [v.hex() for v in values(legacy)] == [v.hex() for v in values(sigma)]
+    doc["model_families"][1]["association_volume_scale"] = "diameter-cubed"
+    parameters = Parameters.from_mapping(doc, components=["water"])
+    reloaded = Parameters.from_mapping(document_mapping(parameters), components=parameters.component_ids)
+    assert native(parameters) == native(reloaded)
+    model = Pure(reloaded)
+    direct = model.state(298.15, rho=100.0)
+    assert direct.association != pytest.approx(legacy.association, rel=1e-12)
+    # Clapeyron 0.6.28 PCSAFT(["water"]), V=0.01 m³, T=298.15 K, n=1 mol.
+    # Scale bondvol by (Clapeyron.d(model, V, T, z)[1] / sigma)^3 = 0.9910176842920706.
+    # X, a_assoc, pressure and log(VT_fugacity_coefficient), in that order.
+    reference = [0.8296917354380332, 0.8296917354380332, -0.20309383596885056, 201753.17987597865, -0.1987367357684466]
+    assert values(direct) == pytest.approx(reference, rel=1e-12, abs=1e-12)
+    closed = model.state(298.15, P=direct.pressure, phase="vapor")
+    assert closed.molar_density == pytest.approx(direct.molar_density, rel=1e-12)
+    assert values(closed) == pytest.approx(values(direct), rel=1e-12, abs=1e-12)
 
 
 def packet(name: str) -> dict[str, Any]:
@@ -73,6 +131,20 @@ def write_packet(root: Path, name: str, document: dict[str, Any], manifest: str 
     path.write_text(json.dumps(document))
     if manifest:
         (root / name / "packet.toml").write_text(manifest)
+
+
+def test_association_volume_scale_is_model_wide_across_packets(tmp_path: Path) -> None:
+    legacy = cross_association.document([cross_association.NONE])
+    write_packet(tmp_path, "legacy/1", legacy)
+    marked = deepcopy(legacy)
+    marked["model_families"][1]["association_volume_scale"] = "sigma-cubed"
+    write_packet(tmp_path, "sigma/1", marked)
+    marked["model_families"][1]["association_volume_scale"] = "diameter-cubed"
+    write_packet(tmp_path, "diameter/1", marked)
+    merged = parameter_document(tmp_path, [("legacy/1", ["ethanol"]), ("sigma/1", ["water"])])
+    assert merged["model_families"] == legacy["model_families"]
+    with pytest.raises(ParameterError, match="association model.*conflicts"):
+        parameter_document(tmp_path, [("legacy/1", ["ethanol"]), ("diameter/1", ["water"])])
 
 
 def outside(parameters: Parameters, T: float, P: float | None = None) -> list[tuple[str, str, str, float]]:
