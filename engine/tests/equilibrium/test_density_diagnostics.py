@@ -422,8 +422,11 @@ def test_near_critical_methane_ethane_bubble(T: float, P0: float, admitted: bool
 def test_straight_path_continuation_preserves_step_bound() -> None:
     """#479: rounding snap near q = 1 must not jump past initial_step when 1 - q < minimum_step."""
     model = Mixture(parameters(((16.043, 1.0, 3.7039, 150.03), ETHANE), [("k_ij", (0, 1), 0.0)]))
-    make = lambda T: Problem(T=T, P=Free(2.0e6), feed=Amounts({"s0": 0.5, "s1": 0.5}),
-                             phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))])
+
+    def make(temperature: float) -> Problem:
+        return Problem(T=temperature, P=Free(2.0e6), feed=Amounts({"s0": 0.5, "s1": 0.5}),
+                       phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))])
+
     options = equilibrium.Continuation(initial_step=0.27, minimum_step=0.25, max_steps=16, max_retries_per_step=4)
     trace = equilibrium.continue_equilibrium(model, make(180.0), make(181.0), options)
     assert trace.stop == equilibrium.ContinuationStop.reached_target, trace.message
