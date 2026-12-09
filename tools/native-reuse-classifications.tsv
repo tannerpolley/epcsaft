@@ -749,6 +749,7 @@ member	epcsaft::equilibrium::StageWork	ipopt_diagnostics: std::optional<epcsaft:
 member	epcsaft::equilibrium::StageWork	iterations: unsigned long	1	false positive	Records the outcome, numerical evidence or work of the producing calculation.
 member	epcsaft::equilibrium::StageWork	rank_records: std::vector<epcsaft::core::NumericalRank>	1	false positive	Records the outcome, numerical evidence or work of the producing calculation.
 member	epcsaft::equilibrium::StageWork	recovered_ipopt_diagnostics: std::optional<epcsaft::equilibrium::IpoptDiagnostics>	1	false positive	Records the outcome, numerical evidence or work of the producing calculation.
+member	epcsaft::equilibrium::StageWork	reference_pressure_floor: bool	1	false positive	Records a proved reference pressure-floor refusal observed during the producing calculation.
 member	epcsaft::equilibrium::StageWork	stage: unsigned long	1	false positive	Records the outcome, numerical evidence or work of the producing calculation.
 member	epcsaft::policy::SolverOptions	nested_solve: bool	1	false positive	A declared numerical control selects the criterion used for this calculation.
 member	epcsaft::policy::SolverOptions	owners: std::array<std::shared_ptr<const epcsaft::policy::Tolerance>, 6>	1	false positive	A declared numerical control selects the criterion used for this calculation.

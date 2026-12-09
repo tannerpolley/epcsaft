@@ -1771,6 +1771,12 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, EquilibriumR
         if (failed.linear_solver != "ma57" || !failed.source_recovery_requested() || failed.topology_event != TopologyEvent::None || !supports_work_limit(p)
             || !p.topology_declared || p.prescribed_liquid_composition || p.solver_options.nested_solve
             || core::CalculationWork::active_limit()) return failed;
+        if (allowance && failed.retry != Retry::Source) {
+            // A trial refusal does not supersede a caller's exhausted work limit.
+            const auto limit = solve_refusal(failed).limit;
+            if (limit != core::WorkLimit::none && (limit != core::WorkLimit::attempt_iterations
+                || allowance->attempt_iterations != policy::EQUILIBRIUM_MAX_ITERATIONS.value)) return failed;
+        }
     } else if (!one_component_two_density_eligible(target)) return failed;
     auto own = DriverLimits::recovery_allowance(std::chrono::steady_clock::time_point::max(), policy::EQUILIBRIUM_RECOVERY_WORK.value);
     const auto& work = allowance ? *allowance : own;
