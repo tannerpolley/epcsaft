@@ -39,6 +39,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "feos-gross-sadowski-2002-binary",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-gross-sadowski-2002-binary/1",
+      "packet_fingerprint": "d5ee7ece7d3ae6111c88f3bd99bb43d08e7a9f64d72acddcc6f203ef50c2d742",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "figiel-2025-aqueous-iodides",
       "packet_version": "2",
       "packet_path": "data/packets/figiel-2025-aqueous-iodides/2",

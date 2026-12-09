@@ -13,6 +13,7 @@
     "feos-esper-2023": "Esper 2023 PCP-SAFT pure parameters for 1842 substances (FeOs); non-commercial use (CC BY-NC 4.0); no mixture parameters.",
     "feos-gross-sadowski-2001": "Gross and Sadowski 2001 Table 2 nonassociating pure fluids as distributed by FeOs; values equal gross-sadowski-2001.",
     "feos-gross-sadowski-2002": "Gross and Sadowski 2002 Table 1 associating pure fluids (FeOs) with explicit Wolbach-Sandler rules; supply k_ij for a mixture.",
+    "feos-gross-sadowski-2002-binary": "Nine FeOs Gross–Sadowski 2002 constant binary dispersion interactions paired with the exact FeOs 2001/1 and 2002/1 pure records.",
     "feos-rehner-2023": "Rehner 2023 binary k_ij and induced-association parameters with their Esper 2023 pure records (FeOs); non-commercial use (CC BY-NC 4.0).",
     "figiel-2025-aqueous-iodides": "Figiel 2025 aqueous NaI and KI at 298.15 K and 1 bar.",
     "figiel-2025-chloride-mixture-refit": "Aqueous chloride brines at 298.15 K: /2 adds the issue-658 Li calibration and opt-in Li-Mg term under owner-amended limits; Yao is calibration, covariance is withheld at the Born bound. The unchanged /1 Na/Mg/Ca basis retains its r1408 exception. See each packet's domain and claim limits.",
