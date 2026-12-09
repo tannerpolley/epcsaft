@@ -100,15 +100,17 @@ def test_cold_ethane_liquid_continues_through_the_vapor_fold() -> None:
 
 def test_only_screened_crossing_keeps_raw_closure_evidence() -> None:
     model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
-    T, P = 150.0, 232472345.87134045
-    d = model.density_diagnostics(T, P, nodes=_dense_nodes(model, T, [1.0], 0.00025))
-    root, = d.pressure_roots
-    assert root.molar_density == pytest.approx(1331.3319494963323, abs=0.0005)
-    assert root.physical_branch == "screened_secondary"
-    assert model.state(T, rho=root.molar_density).pressure == pytest.approx(P, rel=1e-12)
-    for phase in ("vapor", "liquid"):
-        with pytest.raises(_core.DensityStructureError, match="no admitted stable density root"):
-            model.state(T, P=P, phase=phase)
+    T = 150.0
+    nodes = _dense_nodes(model, T, [1.0], 0.00025)
+    for P, density in ((232472345.87134045, 1331.3319494963323), (243.5e6, 1336.179), (247e6, 1337.546)):
+        d = model.density_diagnostics(T, P, nodes=nodes)
+        root, = d.pressure_roots
+        assert root.molar_density == pytest.approx(density, rel=0, abs=0.0005)
+        assert root.physical_branch == "screened_secondary"
+        assert model.state(T, rho=root.molar_density).pressure == pytest.approx(P, rel=1e-12)
+        for phase in ("vapor", "liquid"):
+            with pytest.raises(_core.DensityStructureError, match="no admitted stable density root"):
+                model.state(T, P=P, phase=phase)
 
 
 def test_exact_scan_node_and_adjacent_pressure_bracket_share_one_crossing() -> None:
