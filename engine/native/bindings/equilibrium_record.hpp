@@ -1,4 +1,5 @@
 #pragma once
+#include "equilibrium/continuation.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "surface/parameter_builder.hpp"
 #include <algorithm>

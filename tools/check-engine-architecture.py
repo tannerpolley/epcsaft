@@ -243,7 +243,7 @@ CASE_TOKENS = re.compile(
     r"(?![A-Za-z0-9])", re.IGNORECASE)
 SOLVER_FILES = {
     "equilibrium/gibbs_minimizer.hpp", "equilibrium/gibbs_minimizer.cpp",
-    "equilibrium/phase_boundary.cpp", "equilibrium/implicit_sensitivity.cpp",
+    "equilibrium/phase_boundary.cpp", "equilibrium/continuation.hpp", "equilibrium/continuation.cpp", "equilibrium/implicit_sensitivity.cpp",
     "equilibrium/request_compile.cpp", "equilibrium/row_evaluation.cpp", "equilibrium/reaction_activities.cpp",
     "equilibrium/phase_stability.cpp",
 }
@@ -571,7 +571,8 @@ def handler_rethrows(body: str) -> bool:
 
 
 def rule_driver_defects_propagate() -> list[str]:
-    files = ("gibbs_minimizer.cpp", "one_component_two_density.cpp", "phase_boundary.cpp", "phase_stability.cpp")
+    files = ("gibbs_minimizer.cpp", "one_component_two_density.cpp", "phase_boundary.cpp",
+             "continuation.cpp", "phase_stability.cpp")
     findings = []
     for file in files:
         path = NATIVE / "equilibrium" / file

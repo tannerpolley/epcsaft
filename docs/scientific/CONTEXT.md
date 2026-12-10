@@ -139,7 +139,8 @@ symbol that evaluates them.
 | Specification compilation | `equilibrium/request_compile.cpp` | `compile_problem` |
 | Row values, Jacobians and Hessians | `equilibrium/row_evaluation.cpp` | `CompiledSystem::prepare`, `CompiledSystem::jacobian`, `CompiledSystem::hessian` |
 | The one equilibrium driver | `equilibrium/gibbs_minimizer.cpp` | `solve_equilibrium`, `try_solve_compiled`, `run_driver` |
-| Recovery, continuation and branch admission | `equilibrium/phase_boundary.cpp` | `recover_from_source`, `continue_equilibrium`, `check_density_branches` |
+| Recovery and branch admission | `equilibrium/phase_boundary.cpp` | `recover_from_source`, `check_density_branches` |
+| Equilibrium continuation | `equilibrium/continuation.cpp`, `equilibrium/continuation.hpp` | `continue_equilibrium` |
 | Stability testing and phase discovery | `equilibrium/phase_stability.cpp` | `stability_test`, `discover_phases` |
 | Solved-state actions | `equilibrium/implicit_sensitivity.cpp` | `sensitivity` |
 | Reaction activities of a returned state | `equilibrium/reaction_activities.cpp` | `reaction_activities` |

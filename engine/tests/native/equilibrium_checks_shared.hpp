@@ -1,5 +1,6 @@
 #pragma once
 // Includes and helpers shared by the equilibrium_checks translation units.
+#include "equilibrium/continuation.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium/stoichiometry.hpp"
 #include "properties/thermochemistry.hpp"
