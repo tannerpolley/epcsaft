@@ -4,10 +4,12 @@ cases there, and remove the tree again; results/ and the pass record stay."""
 import argparse
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engine_identity import ONE_THREAD
 
 NATIVE_UNITS = r'engine/(native|tests/native)/.*\.cpp$'
-# Any of these changing since the base lints every unit.
+# Any of these changing since the base selects every unit for a cache lookup.
 SWEEP_INPUTS = (r'(^|/)\.clang-tidy$|^engine/((.*/)?meson(\.build|\.options|_options\.txt)|build/subprojects/.*)$'
                 r'|^((engine/)?pyproject\.toml|uv\.lock|\.codex/environments/.*)$')
 SANITIZER_TESTS = ('tests/eos/test_activity.py', 'tests/eos/test_diagnostics.py',
@@ -61,46 +63,132 @@ def head_tree(root, repo):
             remove_tree(root, repo)
 
 
-def lint(log, build, source, results, base, full, jobs, units, dependencies, identity, external, env):
-    """clang-tidy on the units changed since base or including a changed file, read from the build's dependency
-    records; every unit when full, after a sweep-input change, or while no full sweep has passed with this toolchain."""
+def dependency_records(build, dependencies):
+    """Accept only complete, current Ninja records (including the source)."""
+    records = {}
+    for block in dependencies.split('\n\n'):
+        if not block:
+            continue
+        header, *lines = block.splitlines()
+        match = re.fullmatch(r'(.+): #deps (\d+), deps mtime \d+ \(VALID\)', header)
+        if match and len(lines) == int(match[2]) and all(line.startswith('    ') and line[4:] for line in lines):
+            records[match[1]] = tuple(Path(os.path.normpath(build / line[4:])) for line in lines)
+    return records
+
+
+def compile_source(entry):
+    # Match the filename run-clang-tidy uses to select compilation database entries.
+    path = Path(entry['file'])
+    return path if path.is_absolute() else Path(os.path.normpath(Path(entry['directory']) / path))
+
+
+def lint_key(unit, entries, records, root, toolchain, fingerprint):
+    def normalize_path(value):
+        prefix = str(root) + '/'
+        return ['gate-root', value[len(prefix):]] if value.startswith(prefix) else value
+
+    def normalize_argument(argument):
+        # Relocate actual path arguments, preserving relative paths and literal macro values.
+        for option in ('-I', '-isystem', '-iquote', '-idirafter', '-include', '-MF', '-MQ', '-o'):
+            if argument.startswith(option + str(root) + '/'):
+                return [option, normalize_path(argument[len(option):])]
+        return normalize_path(argument)
+
+    def file_input(path):
+        return normalize_path(str(path)), fingerprint(path)
+
+    try:
+        configurations = []
+        for parent in unit.parents:
+            config = parent / '.clang-tidy'
+            if config.exists() or config.is_symlink():
+                configurations.append(file_input(config))
+        inputs = []
+        for entry in entries:
+            headers = records.get(entry.get('output'))
+            if not headers or unit not in headers:
+                return None
+            command = entry['arguments'] if 'arguments' in entry else shlex.split(entry['command'])
+            # -MMD omits system headers, and response files can hide other compiler inputs.
+            if '-MD' not in command or '-MMD' in command or any(arg.startswith('@') for arg in command):
+                return None
+            inputs.append((normalize_path(entry['directory']), [normalize_argument(arg) for arg in command],
+                           [file_input(path) for path in headers]))
+        key = ('clang-tidy-v1', toolchain, file_input(unit), configurations, inputs)
+        return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+    except (OSError, ValueError):
+        return None
+
+
+def lint(log, build, source, results, base, force_full, jobs, units, commands, dependencies, identity, external, env):
+    """Select units using the native dependency graph and reuse only complete, identical inputs."""
     (results / 'lint-objects.txt').write_text(''.join(f'{unit}\n' for unit in units))
     changed = set(output('git', 'diff', '--name-only', base, '--', ':/', cwd=source).splitlines()) | set(
         output('git', 'ls-files', '--full-name', '--others', '--exclude-standard', '--', ':/', cwd=source).splitlines())
-    # The sweep identity excludes the head, tracked inputs and the generated HiGHS header embedding the Git revision.
+    cache_home = Path(env.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'epcsaft'
+    cache = Path(env.get('EPCSAFT_CLANG_TIDY_CACHE') or cache_home / 'clang-tidy-cache')
+    toolchain = {
+        'tools': identity['tools'],
+        'versions': [output(name, '--version', env=env) for name in ('clang-18', 'clang++-18', 'clang-tidy-18')],
+        'environment': {key: env.get(key, '') for key in
+                        ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'GCC_EXEC_PREFIX', 'COMPILER_PATH',
+                         'CCC_OVERRIDE_OPTIONS', 'SOURCE_DATE_EPOCH', 'CLANG_NO_DEFAULT_CONFIG')},
+    }
+    # Tracked inputs are handled by path selection and the per-unit content key.
     tracked = {(source / path).resolve() for path in output('git', 'ls-files', cwd=source).splitlines()}
-    revision_header = build / 'build/subprojects/HiGHS-1.15.1/highs/HConfig.h'
-    toolchain = dict(identity, external=digest(path for path in map(Path, external)
-                                                if path not in tracked and path != revision_header))
-    del toolchain['head']
-    toolchain = hashlib.sha256(json.dumps(toolchain, sort_keys=True).encode()).hexdigest()
-    swept = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'epcsaft/clang-tidy-swept' / toolchain
-    files = [NATIVE_UNITS]
+    sweep_identity = dict(identity, lint=toolchain, external=digest(path for path in map(Path, external) if path not in tracked))
+    del sweep_identity['head']
+    sweep_key = hashlib.sha256(json.dumps(sweep_identity, sort_keys=True).encode()).hexdigest()
+    swept = cache_home / 'clang-tidy-swept' / sweep_key
+    full = force_full
     if not full and any(re.search(SWEEP_INPUTS, path) for path in changed):
         print(f'lint configuration, build or environment files changed since {base}: full sweep', file=log, flush=True)
         full = True
     elif not full and not swept.exists():
-        print(f'no full sweep has passed with toolchain {toolchain}: full sweep', file=log, flush=True)
+        print(f'no full sweep has passed with toolchain {sweep_key}: full sweep', file=log, flush=True)
         full = True
-    elif not full:
-        selected, unit = set(), None
-        for line in dependencies.splitlines():
-            if not line.startswith('    '):
-                unit = units.get(line.split(': #deps ', 1)[0])
-            elif unit is not None:
-                path = (build / line.strip()).resolve()
-                if path.is_relative_to(source) and path.relative_to(source).as_posix() in changed:
-                    selected.add(str(unit))
-        files = ['^' + re.escape(path) + '$' for path in sorted(selected)]
-        print(f'linting {len(files)} native units changed or including a changed file' if files else
-              f'no native unit is or includes a file changed since {base}', file=log, flush=True)
-    (results / 'lint-selection.txt').write_text(''.join(f'{file}\n' for file in files))
-    if files and not any(re.search('|'.join(files), os.path.normpath(os.path.join(entry['directory'], entry['file'])))
-                         for entry in json.loads((build / 'compile_commands.json').read_text())):
-        raise RuntimeError('lint selection matches no compile entry in compile_commands.json')
-    if files:
+
+    records = dependency_records(build, dependencies)
+    changed_paths = {source / path for path in changed}
+    by_source = {unit: [] for unit in units.values()}
+    for entry in commands:
+        unit = compile_source(entry)
+        if unit in by_source:
+            by_source[unit].append(entry)
+
+    @functools.cache
+    def fingerprint(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    selected, hits, misses = [], [], {}
+    for unit, entries in sorted(by_source.items()):
+        if not entries:
+            raise RuntimeError(f'no compile entry for {unit}')
+        key = lint_key(unit, entries, records, build.parent, toolchain, fingerprint)
+        cached = not force_full and key is not None and (cache / key).is_file()
+        selected_by_diff = unit in changed_paths or (key is not None and any(
+            changed_paths.intersection(records[entry['output']]) for entry in entries)
+        )
+        if cached and not full and not selected_by_diff:
+            continue
+        selected.append(unit)
+        if cached:
+            hits.append(unit)
+        else:
+            misses[unit] = key
+    for name, paths in [('selection', selected), ('cached', hits), ('run', misses)]:
+        (results / f'lint-{name}.txt').write_text(''.join(f'{path}\n' for path in paths))
+    summary = f'clang-tidy cache: {len(hits)} hits, {len(misses)} misses (running {len(misses)} units)'
+    print(summary, flush=True)
+    print(summary, file=log, flush=True)
+    if misses:
+        files = ['^' + re.escape(str(path)) + '$' for path in misses]
         run('run-clang-tidy-18', '-clang-tidy-binary', 'clang-tidy-18', '-p', str(build), '-j', str(jobs), '-quiet',
             *files, cwd=source / 'engine', env=env, stdout=log, stderr=subprocess.STDOUT)
+        cache.mkdir(parents=True, exist_ok=True)
+        for key in misses.values():
+            if key:
+                (cache / key).touch()
     if full:
         swept.parent.mkdir(parents=True, exist_ok=True)
         swept.touch()
@@ -139,7 +227,7 @@ def main():
     parser.add_argument('--head', required=True)
     parser.add_argument('--base', required=True)
     parser.add_argument('--checks', choices=['lint', 'sanitizers', 'lint,sanitizers'], default='lint,sanitizers')
-    parser.add_argument('--full', action='store_true', help='request a full clang-tidy sweep')
+    parser.add_argument('--full', action='store_true', help='run clang-tidy on every native unit without cache reuse')
     args = parser.parse_args()
     repo = Path(__file__).resolve().parent.parent
     head, base = [output('git', 'rev-parse', '--verify', value + '^{commit}', cwd=repo) for value in (args.head, args.base)]
@@ -163,15 +251,13 @@ def main():
         run('meson', 'setup', str(build), str(source / 'engine'), '--prefix', str(venv), *flags, env=env)
         print(f'preparing checks in {root} with {jobs} compile jobs', flush=True)
         commands = json.loads((build / 'compile_commands.json').read_text())
-        units = {entry['output']: (Path(entry['directory']) / entry['file']).resolve()
+        units = {entry['output']: compile_source(entry)
                  for entry in commands if re.search(NATIVE_UNITS, entry['file'])}
         if not units:
             raise RuntimeError('no native unit in compile_commands.json')
         suffix = output(str(python), '-c', 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
         run('ninja', '-C', str(build), '-j', str(jobs), *units, '_core' + suffix,
             'libepcsaft_asl.so', 'equilibrium_checks', 'regression_checks', env=env)
-        if len(re.findall(r' \(VALID\)$', output('ninja', '-C', str(build), '-t', 'deps', *units, env=env), re.MULTILINE)) != len(units):
-            raise RuntimeError('not every native/test object has a current dependency record')
         dependencies = output('ninja', '-C', str(build), '-t', 'deps', env=env)
         binaries = [Path(shutil.which(name, path=env['PATH'])).resolve() for name in
                     ('clang-18', 'clang++-18', 'clang-tidy-18', 'run-clang-tidy-18', 'gcc', 'ld', 'ninja', 'cmake', 'ccache')]
@@ -208,7 +294,7 @@ def main():
             print(f'{check}: {results / check}.log', flush=True)
             with (results / f'{check}.log').open('w') as log:
                 if check == 'lint':
-                    lint(log, build, source, results, base, args.full, jobs, units, dependencies, identity, external, env)
+                    lint(log, build, source, results, base, args.full, jobs, units, commands, dependencies, identity, external, env)
                 else:
                     sanitizers(log, build, source, venv, results, env)
         pass_file.write_text(json.dumps(dict(checks, build_sha256=built), indent=2))
