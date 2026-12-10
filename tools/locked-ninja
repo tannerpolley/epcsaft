@@ -81,6 +81,14 @@ elif [[ "$has_query_flag" == true ]]; then
     query=true
 fi
 
+# Ensure fd 0 is open before flock -F so the lock FD is never opened on fd 0 (which Ninja replaces with /dev/null).
+_stdin_fd=""
+if ! { exec {_stdin_fd}<&0; } 2>/dev/null; then
+    exec </dev/null
+else
+    exec {_stdin_fd}<&-
+fi
+
 # Build output goes to stderr, so an import-time rebuild cannot write into a script's stdout.
 if [[ "$query" == false ]]; then
     exec >&2

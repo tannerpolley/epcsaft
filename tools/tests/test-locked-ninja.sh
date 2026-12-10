@@ -233,10 +233,33 @@ set -e
 [[ "$sig_rc" == 130 ]]
 "$REAL_FLOCK" -n -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true
 
-# 4) Exact exit status 127 and closed stdin are preserved.
+# 4) Exact exit status 127 and closed-stdin lock retention (fd 0 must never receive the lock FD).
 set +e
 "$det/tools/locked-ninja" exit-127 <&- 2>/dev/null
 rc127=$?
 set -e
 [[ "$rc127" == 127 ]]
-echo 'Ninja cancellation serialization, SIGINT forwarding, and exit-status checks passed'
+# With stdin closed, redirect fd 0 to /dev/null inside Ninja (mirroring real Ninja job spawning)
+# and confirm the host lock stays held.
+cat > "$root/bin/ninja" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+exec </dev/null
+trap '' TERM
+printf 'ready\n' >&5
+read -r -t 10 -u 6 _
+STUB
+"$det/tools/locked-ninja" hold-closed-stdin <&- 2>/dev/null &
+sig_pid=$!
+read -r -t 5 -u 5 state
+[[ "$state" == ready ]]
+if "$REAL_FLOCK" -n -E 42 -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true; then
+    echo "Host lock was opened on fd 0 and lost when Ninja replaced stdin with /dev/null" >&2
+    exit 1
+else
+    [[ $? == 42 ]]
+fi
+printf 'go\n' >&6
+wait "$sig_pid"
+"$REAL_FLOCK" -n -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true
+echo 'Ninja cancellation serialization, SIGINT forwarding, closed-stdin, and exit-status checks passed'
