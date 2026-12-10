@@ -38,7 +38,7 @@ FIELDS(core::ConditioningObservation, operation, basis, norm, method, cause, poi
     precision_bits, attempt, stage, iteration, threshold, condition, matrix_norm, error, criterion_value, coordinates,
     row_scale, column_scale, controls, phase, component, export_displacement, available)
 FIELDS(core::NumericalRank, basis, dimension, rank, threshold, observation, first_conditioning_warning)
-FIELDS(FixedParameters, ideal_gas, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, born_solvation_membership, v, w, x, y, z, A, B, solvent_molar_volume, C, D, E, F, G, H, I, J, K, L, M, N)
+FIELDS(FixedParameters, ideal_gas, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, born_solvation_membership, v, w, x, y, z, A, B, solvent_molar_volume, C, D, E, F, G, H, I, J, K, L, M, N, association_volume_scale)
 FIELDS(IdealPolynomial, a, b, c, d)
 FIELDS(IdealCorrelation, a, b)
 FIELDS(IdealInterval, a, b, c, d, e)
@@ -73,14 +73,17 @@ FIELDS(MeasurementUncertainty, a, b, c, d)
 FIELDS(InputColumn, group, input, kind, affine, lower, upper, feed)
 FIELDS(MeasurementChart, membership, rows, columns, factor, feeds)
 FIELDS(CoordinateSet, coordinates)
-FIELDS(FitControls, options, iterations, seconds, workers)
+FIELDS(FitLoss, kind, scale)
+FIELDS(GaussianPrior, coordinates, mean, covariance, contrasts)
+FIELDS(FitControls, options, iterations, seconds, workers, loss)
 FIELDS(CheckGroup, name, rows, metric, maximum, mean, baseline, report_only)
 FIELDS(FitRequest, parameters, thermochemistry, coordinates, observations, weights, controls, holds, checks, baseline,
-    singular_vectors, minimax, uncertainty, start, groups)
+    singular_vectors, minimax, uncertainty, start, groups, priors, multiplicities)
 FIELDS(MinimaxRequest, targets, scales, q, tolerance, distance, margin)
 FIELDS(TrialFailure, trial, observation, optimizer, status, message, jacobian, actions, first, value, convergence)
 FIELDS(RefitStart, status, termination, message, usable, cost, seconds, projected_gradient, rank, iterations,
-    residual_evaluations, jacobian_evaluations, optimizer, physical, lower, upper, failure, stability)
+    residual_evaluations, jacobian_evaluations, optimizer, physical, lower, upper, failure, stability,
+    covariance_outcome, information_margin, negative_curvature)
 FIELDS(PredictionUncertainty, outcome, message, value, variance, status, sandwich_variance)
 FIELDS(BootstrapRecord, index, process, outcome, message, multiplicities, starts, selected, predictions)
 // Admission refuses discovery and spinodal conditions before this transport.

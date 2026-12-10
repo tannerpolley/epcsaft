@@ -1,6 +1,7 @@
 #include "equilibrium/problem.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium/stoichiometry.hpp"
+#include "equilibrium/superancillary.hpp"
 #include "equilibrium_record.hpp"
 
 #include "domain_reports.hpp"
@@ -77,6 +78,49 @@ static auto traced(const char* name, R (C::*method)(Args...) const) {
 }
 
 void register_equilibrium(nb::module_& module) {
+    EPCSAFT_ENUM(module, SuperancillaryStop, RequestedLimit, CriticalLimit, DriverRefusal, UnresolvedReference, UnresolvedInterval);
+    EPCSAFT_ENUM(module, SuperancillaryQueryCause, Available, OutsideCertifiedDomain);
+    EPCSAFT_RESULT(module, SaturationValues, rho_L, rho_V, P_sat);
+    EPCSAFT_RESULT_AS(module, SuperancillaryQuery<SaturationValues>, "SuperancillaryTemperatureQuery", value, cause);
+    EPCSAFT_RESULT_AS(module, SuperancillaryQuery<double>, "SuperancillaryPressureQuery", value, cause);
+    EPCSAFT_RESULT(module, SuperancillaryErrors, discrepancy, reference_uncertainty, combined);
+    EPCSAFT_RESULT(module, SuperancillaryStats, driver_solves, intervals, validation_points, minimum_precision_bits,
+        maximum_precision_bits, build_seconds);
+    EPCSAFT_RESULT(module, SuperancillaryDomain, T_min, T_max, P_min, P_max, T_critical, P_critical, rho_critical);
+    EPCSAFT_DOMAIN_CLASS(module, Superancillary)
+        .def_prop_ro("domain", &Superancillary::domain)
+        .def_prop_ro("observed_errors", &Superancillary::observed_errors, nb::rv_policy::reference_internal)
+        .def_prop_ro("build_stats", &Superancillary::build_stats, nb::rv_policy::reference_internal)
+        .def_prop_ro("stop", &Superancillary::stop)
+        .def_prop_ro("stop_reason", &Superancillary::stop_reason)
+        .def("at_temperature", traced("superancillary.at_temperature", &Superancillary::at_temperature), "T"_a)
+        .def("temperature_at_pressure", traced("superancillary.temperature_at_pressure", &Superancillary::temperature_at_pressure), "P"_a)
+        .def("rho_L", [](const Superancillary& s, double t) -> std::optional<double> {
+            const auto result = s.at_temperature(t);
+            return result.value ? std::optional(result.value->rho_L) : std::nullopt;
+        }, "T"_a)
+        .def("rho_V", [](const Superancillary& s, double t) -> std::optional<double> {
+            const auto result = s.at_temperature(t);
+            return result.value ? std::optional(result.value->rho_V) : std::nullopt;
+        }, "T"_a)
+        .def("P_sat", [](const Superancillary& s, double t) -> std::optional<double> {
+            const auto result = s.at_temperature(t);
+            return result.value ? std::optional(result.value->P_sat) : std::nullopt;
+        }, "T"_a)
+        .def("T_sat", [](const Superancillary& s, double p) { return s.temperature_at_pressure(p).value; }, "P"_a);
+    module.def("build_superancillary", [](const HelmholtzModel& model, double t_min, std::optional<double> t_max,
+        std::optional<double> tolerance) {
+        return bindings::domain_result(build_superancillary(model, t_min, t_max, tolerance), &model,
+            [&](auto& rows, const Superancillary& result) {
+                if (const auto& d = result.domain()) {
+                    const std::vector<double> pure{1.0};
+                    outside_domains(rows, model.parameters(), model.domains.get(), pure, d->T_min, d->P_min, 0);
+                    if (d->T_max != d->T_min || d->P_max != d->P_min)
+                        outside_domains(rows, model.parameters(), model.domains.get(), pure, d->T_max, d->P_max, 1);
+                }
+            });
+    }, "model"_a, "T_min"_a, "T_max"_a.none() = nb::none(), "tolerance"_a.none() = nb::none());
+
     EPCSAFT_RESULT_AS(module, core::ConditioningObservation, "ConditioningObservation", operation, basis, norm, method, cause, point_kind, criterion,
             dimension, rank, precision_bits, attempt, stage, iteration, threshold, condition, matrix_norm, error,
             criterion_value, coordinates, row_scale, column_scale, controls, phase, component, export_displacement, available)
@@ -280,6 +324,7 @@ void register_equilibrium(nb::module_& module) {
         .def_ro("branch_end", &EquilibriumResult::branch_end)
         .def_ro("electric_potential_difference_v", &EquilibriumResult::electric_potential_difference_v)
         .def_ro("held_species", &EquilibriumResult::held_species)
+        .def_ro("phase_pressure_closures", &EquilibriumResult::phase_pressure_closures)
         EPCSAFT_READONLY(EquilibriumResult, terminal_numerical_failure, last_full_evaluation, phase_pressures, discovery, success, message, solver_status, temperature, pressure, amounts,
             mole_fractions, molar_densities, packing_fractions,
             // Dimensionless reduced-energy balance/charge stationarity coordinates of the solution.
@@ -367,6 +412,14 @@ void register_equilibrium(nb::module_& module) {
              std::optional<double>, std::optional<double>>(), nb::kw_only(), "attempts"_a = nb::none(), "iterations"_a = nb::none(),
             "attempt_iterations"_a = nb::none(), "seconds"_a = nb::none(), "attempt_seconds"_a = nb::none())
         EPCSAFT_READWRITE(EquilibriumWorkLimits, attempts, iterations, attempt_iterations, seconds, attempt_seconds);
+    EPCSAFT_CLASS(module, DensityPathologyIsotherm)
+        EPCSAFT_READONLY(DensityPathologyIsotherm, temperature_k, diagnostics)
+        .def_prop_ro("loop_pairs", &DensityPathologyIsotherm::loop_pairs);
+    EPCSAFT_RESULT(module, DensityPathologyCriticalCandidate, temperature_bracket_k, source_fold_indices, result, confirmed, cause);
+    EPCSAFT_RESULT(module, DensityPathologyReport, probe_pressure_pa, isotherms, critical_candidates,
+        additional_dense_loop, multiple_critical_points, partial, stop);
+    module.def("density_pathology_report", &density_pathology_report, "model"_a, "temperature_nodes"_a,
+        "pressure"_a, "density_request"_a, "critical_limits"_a);
     EPCSAFT_DOMAIN_CLASS(module, EquilibriumStartsResult)
         EPCSAFT_READONLY(EquilibriumStartsResult, selected, results, causes, attempt_seconds, iterations, seconds,
             overrun_seconds, budget_exhausted);

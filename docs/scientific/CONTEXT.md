@@ -133,13 +133,14 @@ symbol that evaluates them.
 | Which parameter values are admitted for a model? | `properties/helmholtz_model.cpp` | `HelmholtzModel` constructor |
 | Segment sigma and diameter, including their temperature dependence | `contributions/helmholtz.hpp` | `segment_sigma`, `segment_diameter` |
 | Residual and ideal Helmholtz terms | `contributions/` | `helmholtz.hpp`, `association.hpp`, `electrolyte.hpp`, `born.hpp`, `ideal.hpp` |
-| State properties and their derivative tapes | `properties/helmholtz_model.cpp`, `properties/helmholtz_tape.hpp` | `HelmholtzModel::state`, `admitted_segment_geometry` |
-| Packing coefficient read by compiled rows | `properties/helmholtz_tape.hpp`, `properties/helmholtz_model.hpp` | `packing_terms`, `PackingTermsValues` |
+| State properties and their derivative tapes | `properties/helmholtz_model.cpp`, `properties/helmholtz_tape.hpp`, `properties/helmholtz_kernels.hpp` | `HelmholtzModel::state`, `HelmholtzTape`, `admitted_segment_geometry` |
+| Packing coefficient read by compiled rows | `properties/helmholtz_kernels.hpp`, `properties/helmholtz_model.hpp` | `packing_terms`, `PackingTermsValues` |
 | Density closure at T, P, x | `properties/density.cpp` | `solve_density` |
 | Specification compilation | `equilibrium/request_compile.cpp` | `compile_problem` |
 | Row values, Jacobians and Hessians | `equilibrium/row_evaluation.cpp` | `CompiledSystem::prepare`, `CompiledSystem::jacobian`, `CompiledSystem::hessian` |
 | The one equilibrium driver | `equilibrium/gibbs_minimizer.cpp` | `solve_equilibrium`, `try_solve_compiled`, `run_driver` |
-| Recovery, continuation and branch admission | `equilibrium/phase_boundary.cpp` | `recover_from_source`, `continue_equilibrium`, `check_density_branches` |
+| Recovery and branch admission | `equilibrium/phase_boundary.cpp` | `recover_from_source`, `check_density_branches` |
+| Equilibrium continuation | `equilibrium/continuation.cpp`, `equilibrium/continuation.hpp` | `continue_equilibrium` |
 | Stability testing and phase discovery | `equilibrium/phase_stability.cpp` | `stability_test`, `discover_phases` |
 | Solved-state actions | `equilibrium/implicit_sensitivity.cpp` | `sensitivity` |
 | Reaction activities of a returned state | `equilibrium/reaction_activities.cpp` | `reaction_activities` |

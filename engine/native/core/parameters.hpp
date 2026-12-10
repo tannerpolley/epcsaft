@@ -66,6 +66,8 @@ enum class IonicDispersion {
     ExcludeSameSign = 2,  // pairs with z_i z_j > 0, the diagonal included, take 0 unless both are charged molecules
 };
 
+enum class AssociationVolumeScale { SigmaCubed, DiameterCubed };
+
 // Quantities a temperature law may own (equation pair_parameter_temperature_law).
 enum class TemperatureLaw {
     KijComplement = 0,          // component pair, the complement pathway's k_ij (pathway_weighted_cross_dispersion)
@@ -138,6 +140,7 @@ struct FixedParameters {
     std::vector<double> dipole_count;
     std::vector<double> quadrupole_moment_debye_angstrom;
     std::vector<double> quadrupole_count;
+    AssociationVolumeScale association_volume_scale = AssociationVolumeScale::SigmaCubed;
 
     std::vector<int> form_identity() const {
         const auto selector = [](const auto& form) { return form.declared() ? static_cast<int>(form.require("form")) : 0; };
@@ -152,6 +155,8 @@ struct FixedParameters {
             result.push_back(-1);
             result.insert(result.end(), born_solvation_membership.begin(), born_solvation_membership.end());
         }
+        // A distinct tag for diameter-cubed preserves existing optimizer identities.
+        if (association_volume_scale == AssociationVolumeScale::DiameterCubed) result.push_back(-2);
         return result;
     }
 

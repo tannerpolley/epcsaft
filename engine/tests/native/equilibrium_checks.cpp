@@ -18,6 +18,7 @@ void check_mixed_reference_work();
 void check_trace_reaction_balance();
 void check_s6();
 void check_saturation_x87_precision();
+void check_superancillary();
 void check_s7();
 void check_c1_multiplier_scale();
 void check_c1_ideal_caller_chart();
@@ -104,6 +105,7 @@ namespace critical_envelope_checks {
 void pure_critical();
 void binary_critical();
 void spinodal();
+void spinodal_grid();
 void curvature();
 void mixture();
 void pure();
@@ -140,6 +142,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.caloric-reactions", "caloric-reactions", "Automatic_fast"}, caloric_specification_checks::reactions, "caloric-specification"},
         {{"native.equilibrium.caloric-apparent-heat-capacity", "caloric-apparent-heat-capacity", "Automatic_fast"}, caloric_specification_checks::apparent_heat_capacity, "caloric-specification"},
         {{"native.equilibrium.diffusive-spinodal", "diffusive-spinodal", "Automatic_fast"}, critical_envelope_checks::spinodal, "critical-envelope"},
+        {{"native.equilibrium.diffusive-spinodal-grid", "diffusive-spinodal-grid", "Explicit"}, critical_envelope_checks::spinodal_grid, "critical-envelope"},
         {{"native.equilibrium.critical-pure", "critical-pure", "Automatic_fast"}, critical_envelope_checks::pure_critical, "critical-envelope"},
         {{"native.equilibrium.critical-binary", "critical-binary", "Automatic_fast"}, critical_envelope_checks::binary_critical, "critical-envelope"},
         {{"native.equilibrium.critical-curvature", "critical-curvature", "Automatic_fast"}, critical_envelope_checks::curvature, "critical-envelope"},
@@ -163,13 +166,13 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.reaction-relaxed-split", "reaction-relaxed-split", "Automatic_fast"}, check_reaction_relaxed_split},
         {{"native.equilibrium.mdea-full-stability", "mdea-full-stability", "Automatic_fast"}, check_mdea_full_stability},
         {{"native.equilibrium.piperazine-a12s-bubble-stability", "piperazine-a12s-bubble-stability", "Automatic_fast"}, check_piperazine_a12s_bubble_stability},
-        {{"native.equilibrium.mdea-bubble-work-limit", "mdea-bubble-work-limit", "Automatic_fast"}, check_mdea_bubble_work_limit},
-        {{"native.equilibrium.mdea-bubble-recovery", "mdea-bubble-recovery", "Automatic_fast"}, check_mdea_bubble_recovery},
-        {{"native.equilibrium.mdea-trace-loading-bubble", "mdea-trace-loading-bubble", "Automatic_fast"}, check_mdea_trace_loading_bubble},
-        {{"native.equilibrium.mdea-bubble-refusal-work", "mdea-bubble-refusal-work", "Automatic_fast"}, check_mdea_bubble_refusal_work},
+        {{"native.equilibrium.mdea-bubble-work-limit", "mdea-bubble-work-limit", "Application"}, check_mdea_bubble_work_limit},
+        {{"native.equilibrium.mdea-bubble-recovery", "mdea-bubble-recovery", "Application"}, check_mdea_bubble_recovery},
+        {{"native.equilibrium.mdea-trace-loading-bubble", "mdea-trace-loading-bubble", "Application"}, check_mdea_trace_loading_bubble},
+        {{"native.equilibrium.mdea-bubble-refusal-work", "mdea-bubble-refusal-work", "Application"}, check_mdea_bubble_refusal_work},
         {{"native.equilibrium.bubble-branch-end", "bubble-branch-end", "Automatic_fast"}, check_bubble_branch_end},
         {{"native.equilibrium.reaction-relaxed-search", "reaction-relaxed-search", "Automatic_fast"}, check_reaction_relaxed_search},
-        {{"native.equilibrium.reaction-relaxed-pz-row", "reaction-relaxed-pz-row", "Automatic_fast"}, check_reaction_relaxed_pz_row},
+        {{"native.equilibrium.reaction-relaxed-pz-row", "reaction-relaxed-pz-row", "Application"}, check_reaction_relaxed_pz_row},
         {{"native.equilibrium.mea-census-state-3", "mea-census-state-3", "Automatic_fast"}, check_mea_census_state_3},
         {{"native.equilibrium.mea-trace-ion-discovery", "mea-trace-ion-discovery", "Automatic_fast"}, check_mea_trace_ion_discovery},
         {{"native.equilibrium.phase-addition-omitted-species", "phase-addition-omitted-species", "Automatic_fast"}, check_phase_addition_omitted_species},
@@ -224,6 +227,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.mixed-reference-work", "mixed-reference-work", "Automatic_fast"}, check_mixed_reference_work},
         {{"native.equilibrium.trace-reaction-balance", "trace-reaction-balance", "Automatic_fast"}, check_trace_reaction_balance},
         {{"native.equilibrium.s6", "S6", "Automatic_fast"}, check_s6},
+        {{"native.equilibrium.superancillary", "superancillary", "Automatic_fast"}, check_superancillary},
         {{"native.equilibrium.saturation-x87-precision", "saturation-x87-precision", "Automatic_fast"}, check_saturation_x87_precision},
         {{"native.equilibrium.s7", "S7", "Automatic_fast"}, check_s7},
         {{"native.equilibrium.c1-multipliers", "C1", "Automatic_fast"}, check_c1_multiplier_scale},

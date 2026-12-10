@@ -25,7 +25,10 @@ if TYPE_CHECKING:
 
 State = _core.State
 StateBatch = _core.StateBatch
+Superancillary = _core.Superancillary
 StateStatus = _core.StateStatus
+DensityPressureClosure = _core.DensityPressureClosure
+DensityPressureWitness = _core.DensityPressureWitness
 VirialCoefficients = _core.VirialCoefficients
 LogFugacityTerms = _core.LogFugacityTerms
 VirialCoefficientActions = _core.VirialCoefficientActions
@@ -40,6 +43,8 @@ ThermochemistryRecord = _core.ThermochemistryRecord
 ThermochemistryStatus = _core.ThermochemistryStatus
 DensityBranch = _core.DensityBranch
 DensityDiagnostics = _core.DensityDiagnostics
+DensityDiagnosticRequest = _core.DensityDiagnosticRequest
+DensityPathologyReport = _core.DensityPathologyReport
 DerivativeOrder = _core.DerivativeOrder
 ParameterFamily = _core.ParameterFamily
 ActiveParameter = _core.ActiveParameter
@@ -316,7 +321,8 @@ class Mixture:
         StateBatch
             Ordered stored States, property list columns in scalar SI units,
             and per-row exception categories, causes and numerical records.
-            Failed rows have None values; optional outputs retain scalar availability.
+            PressurePrecisionLimited retains a finite State and its signed density
+            bracket. An unresolved pressure check can also retain a finite row.
 
         Raises
         ------
@@ -829,6 +835,23 @@ class Pure(Mixture):
             raise ParameterError("Pure requires exactly one component")
         super().__init__(parameters, thermochemistry=thermochemistry, active_parameters=active_parameters, solver_options=solver_options)
 
+    def density_pathology_report(
+        self, temperature_nodes: Sequence[float], P: float, *,
+        density_request: DensityDiagnosticRequest | None = None,
+        critical_limits: _core.EquilibriumWorkLimits | None = None,
+    ) -> DensityPathologyReport:
+        """Inspect isotherm loops and critical candidates for this parameter set.
+
+        Temperatures are strictly increasing in K. P is the positive pressure in
+        Pa used to report raw crossings at each temperature. The spinodals depend
+        only on temperature. Density work limits apply to each cut and critical
+        limits apply across the native critical attempts. The report retains
+        partial scans and refused candidates.
+        """
+        return _core.density_pathology_report(self._model, temperature_nodes, P,
+            density_request if density_request is not None else DensityDiagnosticRequest(),
+            critical_limits if critical_limits is not None else _core.EquilibriumWorkLimits())
+
     def saturation(self, T: float) -> Problem:
         """Declare isothermal liquid-vapor saturation without solving it.
 
@@ -851,3 +874,19 @@ class Pure(Mixture):
         from .equilibrium import Amounts, Phase, bubble_point
 
         return bubble_point(liquid=Phase("L", kind="liquid"), T=T, feed=Amounts({self.component_ids[0]: 1.0}))
+
+
+    def build_superancillary(
+        self, T_min: float, T_max: float | None = None, tolerance: float | None = None,
+    ) -> Superancillary:
+        """Build a caller-owned saturation interpolant from native equilibrium solves.
+
+        Temperatures are in K. The relative error budget defaults to 1e-12
+        and includes estimated reference uncertainty. With no upper temperature
+        the build targets 0.999 times the model's solved critical temperature.
+        The result reports its certified domain, sampled discrepancies, and
+        stop reason. Its domain is absent if no interval passed. Queries
+        beyond the certified domain return None, with a cause available from
+        at_temperature and temperature_at_pressure.
+        """
+        return _core.build_superancillary(self._model, T_min, T_max, tolerance)

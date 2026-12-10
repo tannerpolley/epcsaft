@@ -242,14 +242,17 @@ The association strength is
 Defining relation: [EqID: `association_strength`](../equations.md#association_strength).
 
 The mass-action equation follows Chapman1990 Eqs. (15) and (22), with explicit
-site multiplicities. `g_ij^hs` is the
-Gross2001 hard-sphere contact function. Chapman1990 Eq. 18 carries `d^3`; the
-strength here carries `sigma_ij^3`, the PC-SAFT convention written explicitly by
-Nasrifar and Tafazzol 2010 (DOI `10.1021/ie901181n`, Eq. 34). A parameter set
-fitted with `d_ij^3` is a different model: its volume must be converted in the
-packet, and no constant conversion is exact because `(d/sigma)^3` depends on
-temperature. See [association source conversions](#association-source-conversions)
-for packet-specific evidence. Every admitted site pair is an explicit
+site multiplicities and the Gross2001 hard-sphere contact function. The
+`general-site` model family accepts a single `association_volume_scale` for
+all edges. `sigma-cubed` (the default when absent) uses the PC-SAFT size
+convention of Nasrifar and Tafazzol 2010 (DOI `10.1021/ie901181n`, Eq. 34).
+`diameter-cubed` uses the Chapman1990 Eq. (18) kernel with the arithmetic
+mean of the two state-evaluated effective hard-sphere diameters. It requires
+constant zero `l_ij` on active site pairs and excludes `wolbach-sandler` edges.
+The ratio of the volume factors depends on temperature, so a constant
+rescaling matches at its reference temperature. See
+[association source conversions](#association-source-conversions) for examples.
+Every admitted site pair is an explicit
 topology edge whose source is either a direct coefficient record or one of two
 named closed-registry rules. For unlike components `i` and `j`, both rules
 resolve

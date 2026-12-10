@@ -54,6 +54,24 @@ Keep a caller override labelled as an assumption or a fitted value.
 See the [ammonia parameter combination](../examples/index.md#ammonia-parameter-combination)
 for an explicit combined declaration.
 
+Use `epcsaft.association_schemes.scheme` to construct explicit topology
+for one component from the bonding types in Table VII.
+[Huang and Radosz (1990)](https://doi.org/10.1021/ie00107a014)
+
+| Scheme | Site types and multiplicities | Self-association edge |
+| --- | --- | --- |
+| `1A` | One self-bonding site | Site to itself |
+| `2B` | One donor, one acceptor | Donor to acceptor |
+| `3B` | One site of the specified minority role, two of the other | Donor to acceptor |
+| `4C` | Two donors, two acceptors | Donor to acceptor |
+
+Pass the component ID, scheme name, association energy over Boltzmann's
+constant (K), dimensionless association volume, a coefficient identity prefix,
+and source provenance. For `3B`, specify `minority="donor"` or
+`minority="acceptor"`. Extend the document's `topology.sites` and
+`topology.edges` lists with the returned lists and select `general-site` as
+the association model family. Declare cross-component edges separately.
+
 ## Construct and reuse the model
 
 Use `Pure(parameters)` for exactly one component and `Mixture(parameters)` for

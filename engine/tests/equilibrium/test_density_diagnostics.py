@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, ParameterError, Pure, _core, equilibrium, tolerances
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, ParameterError, Pure, _core, equilibrium, tolerances, trace
 from epcsaft.equilibrium import (
     Amounts,
     Free,
@@ -22,37 +22,59 @@ from epcsaft.equilibrium import (
 from tests.native_inputs import ETHANE, parameters
 
 
-def test_density_crossings_near_close_packing() -> None:
-    model = Pure(parameters(((16.0, 8.0, 3.8, 200.0),)))
-    T, P = 130.0, 59104285.11875906
-    # #408: a descending crossing at 5345.210 mol/m³ separates the two increasing crossings.
-    for phase, density in (("liquid", 5355.899650), ("vapor", 3903.763511)):
-        state = model.state(T, P=P, phase=phase)
-        assert abs(state.molar_density - density) <= 0.0005
-        assert state.stable_root_count == 2
-        assert state.pressure_density_derivative > 0
-        convergence = state.density_convergence
-        assert convergence is not None and convergence.criterion is not None
-        assert convergence.residual <= convergence.criterion.value
+def _dense_nodes(model: Mixture, T: float, x: list[float], step: float) -> list[float]:
+    coefficient = model._model.packing_fraction_coefficient(T, x)
+    return [1e-3, *(i * step / coefficient for i in range(1, round(0.7395 / step) + 1))]
 
 
-def test_cold_liquid_survives_a_separate_marginal_fold() -> None:
+@pytest.mark.parametrize(("species", "T", "P", "roots", "upward_fold"), [
+    ((282.553, 7.9849, 3.9869, 257.75), 170.0, 139e6, [3551.555489, 4587.172793, 4640.601193], 0.7335566),
+    ((16.0, 64.0, 3.8, 200.0), 150.0, 160e6, [543.177660, 625.388462, 667.105900], 0.7159859),
+    ((16.0, 8.0, 3.8, 200.0), 130.0, 59104285.11875906, [3903.763511, 5345.210029, 5355.899650], 0.7379780),
+])
+def test_screened_pure_crossings(
+    species: tuple[float, float, float, float], T: float, P: float, roots: list[float], upward_fold: float,
+) -> None:
+    model = Pure(parameters((species,)))
+    for step in (0.0005, 0.00025):
+        d = model.density_diagnostics(T, P, nodes=_dense_nodes(model, T, [1.0], step))
+        assert d.spinodal_sentinel == "secondary_pair_resolved"
+        assert [r.molar_density for r in d.pressure_roots] == pytest.approx(roots, rel=0, abs=0.0005)
+        assert [r.mechanical_sign for r in d.pressure_roots] == [1, -1, 1]
+        assert [r.physical_branch for r in d.pressure_roots] == ["eligible", "mechanically_unstable", "screened_secondary"]
+        assert d.spinodals[d.loop_pairs[-1].upward_fold].packing_fraction == pytest.approx(upward_fold, rel=0, abs=5e-8)
+    with trace(diagnostics=True) as retained:
+        state = model.state(T, P=P, phase="liquid")
+    assert state.molar_density == pytest.approx(roots[0], rel=0, abs=0.0005)
+    closure = state.density_pressure_closure
+    assert state.stable_root_count == 1 and closure is not None and closure.requested_tolerance_met
+    assert "density_secondary_folds" in [e.name for e in retained.events]
+    assert "density_full_enumeration" not in [e.name for e in retained.events]
+
+
+def test_only_outer_liquid_root_is_refused_when_the_primary_fold_is_marginal() -> None:
     model = Pure(parameters(((142.0, 4.6627, 3.8384, 243.87),)))
-    state = model.state(157.0, P=496087561.1180396, phase="liquid")
-    assert state.molar_density == pytest.approx(8737.549, abs=0.0005)
-    assert state.pressure_density_derivative > 77000.0
+    T, P = 157.0, 496087561.1180396
+    d = model.density_diagnostics(T, P, nodes=_dense_nodes(model, T, [1.0], 0.00025))
+    root, = d.pressure_roots
+    assert root.molar_density == pytest.approx(8737.549, abs=0.0005)
+    assert root.pressure_density_derivative > 77000.0
+    assert root.physical_branch == "screened_secondary"
+    with pytest.raises(_core.DensityStructureError, match="no admitted stable density root"):
+        model.state(T, P=P, phase="liquid")
 
 
-def test_cold_density_resolves_two_crossings_outside_fold_tolerance() -> None:
+def test_cold_density_keeps_primary_crossing_near_secondary_fold() -> None:
     model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
     T, P = 150.0, 198915522.25954986
-    for phase, density in (("vapor", 1107.211), ("liquid", 1291.620303)):
+    d = model.density_diagnostics(T, P, nodes=_dense_nodes(model, T, [1.0], 0.00025))
+    assert d.pressure_roots[-1].molar_density == pytest.approx(1291.620303, abs=0.0005)
+    assert d.pressure_roots[-1].physical_branch == "screened_secondary"
+    for phase in ("vapor", "liquid", None):
         state = model.state(T, P=P, phase=phase)
-        assert state.molar_density == pytest.approx(density, abs=0.0005)
-        assert state.stable_root_count == 2
+        assert state.molar_density == pytest.approx(1107.211, abs=0.0005)
+        assert state.stable_root_count == 1
         assert state.pressure_density_derivative > 0.0
-    with pytest.raises(_core.EosError, match="ambiguous"):
-        model.state(T, P=P)
 
 
 @pytest.mark.parametrize("phase", [None, "vapor", "liquid"])
@@ -76,16 +98,19 @@ def test_cold_ethane_liquid_continues_through_the_vapor_fold() -> None:
     assert fallback.returned_density_branch == _core.DensityBranch.Liquid
 
 
-def test_cold_density_can_close_at_either_bracket_endpoint() -> None:
+def test_only_screened_crossing_keeps_raw_closure_evidence() -> None:
     model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
-    for phase in ("vapor", "liquid"):
-        state = model.state(150.0, P=232472345.87134045, phase=phase)
-        assert abs(state.molar_density - 1331.3319494963323) <= 0.0005
-        assert state.stable_root_count == 1
-        assert state.pressure_density_derivative > 0
-        convergence = state.density_convergence
-        assert convergence is not None and convergence.criterion is not None
-        assert convergence.residual <= convergence.criterion.value
+    T = 150.0
+    nodes = _dense_nodes(model, T, [1.0], 0.00025)
+    for P, density in ((232472345.87134045, 1331.3319494963323), (243.5e6, 1336.179), (247e6, 1337.546)):
+        d = model.density_diagnostics(T, P, nodes=nodes)
+        root, = d.pressure_roots
+        assert root.molar_density == pytest.approx(density, rel=0, abs=0.0005)
+        assert root.physical_branch == "screened_secondary"
+        assert model.state(T, rho=root.molar_density).pressure == pytest.approx(P, rel=1e-12)
+        for phase in ("vapor", "liquid"):
+            with pytest.raises(_core.DensityStructureError, match="no admitted stable density root"):
+                model.state(T, P=P, phase=phase)
 
 
 def test_exact_scan_node_and_adjacent_pressure_bracket_share_one_crossing() -> None:
@@ -209,9 +234,61 @@ def _check_charged_density_side(T: float, P: float, route: str) -> None:
     assert trial.evidence == "unresolved" and "tpd_over_rt" not in trial.quantities
 
 
+def test_charged_dense_loop_preserves_raw_crossings_and_refuses_secondary_anchor() -> None:
+    model, T, x = _charged_density_model(), 140.0, [0.998, 0.001, 0.001]
+    for P, expected in ((1e6, [3639.040248]), (344e6, [4855.719877, 5024.899812, 5187.112786])):
+        d = model.density_diagnostics(T, P, x=x, nodes=_dense_nodes(model, T, x, 0.00025))
+        assert [r.molar_density for r in d.pressure_roots] == pytest.approx(expected, rel=0, abs=0.0005)
+        assert [r.mechanical_sign for r in d.pressure_roots] == ([1] if P == 1e6 else [1, -1, 1])
+        assert [pair.kind for pair in d.loop_pairs] == ["primary", "secondary"]
+        down, up = (d.spinodals[i] for i in d.high_density_spinodals)
+        for f, eta, pressure, signs in (
+            (down, 0.6779660, 345528109, (1, -1)), (up, 0.7042113, 342086238, (-1, 1)),
+        ):
+            assert f.packing_fraction == pytest.approx(eta, rel=0, abs=5e-8)
+            assert f.pressure == pytest.approx(pressure, rel=0, abs=0.5)
+            assert abs(f.residual) <= 1e-10
+            assert f.upper - f.lower <= 1e-9 and math.log(f.upper / f.lower) <= 1e-14
+            assert (f.slope_sign_below, f.slope_sign_above) == signs
+        with trace(diagnostics=True) as retained:
+            cold = model.state(T, P=P, x=x, phase="liquid")
+        assert cold.molar_density == pytest.approx(expected[0], rel=0, abs=0.0005)
+        assert cold.stable_root_count == 1 and cold.returned_density_branch == _core.DensityBranch.Unspecified
+        closure = cold.density_pressure_closure
+        assert closure is not None and closure.requested_tolerance_met
+        assert "density_secondary_folds" in [e.name for e in retained.events]
+        assert "density_full_enumeration" not in [e.name for e in retained.events]
+
+    anchor = model.state(T, rho=5187.112786, x=x)
+    with trace(diagnostics=True) as retained:
+        with pytest.raises(_core.DensityStructureError, match="density anchor on screened secondary liquid branch"):
+            model.state(T, P=344e6, x=x, phase="liquid", anchor=anchor)
+    assert sum(s.name == "solve_density" for s in retained.spans) == 1
+    declaration = Problem(T=T, P=1e6, feed=Amounts(dict(zip(model.component_ids, x))), phases=[Phase("L", kind="liquid")])
+    strict = solve_equilibrium(model, declaration)
+    assert not strict.success and "liquid branch not admitted" in strict.message
+
+
+def test_dense_positive_slope_crossing_is_eligible_cold_and_anchored() -> None:
+    model, T = Pure(parameters(((16.0, 1.0, 3.8, 200.0),))), 600.0
+    anchor = model.state(T, rho=0.6 / model._model.packing_fraction_coefficient(T, [1.0]))
+    assert anchor.molar_density == pytest.approx(39707.780593, rel=0, abs=0.0005)
+    assert anchor.pressure_density_derivative == pytest.approx(821148.269, rel=0, abs=0.001)
+    d = model.density_diagnostics(T, anchor.pressure, nodes=_dense_nodes(model, T, [1.0], 0.0005))
+    assert len(d.pressure_roots) == 1 and not d.spinodals
+    for start in (None, anchor):
+        with trace(diagnostics=True) as retained:
+            solved = model.state(T, P=anchor.pressure, phase="liquid", anchor=start)
+        sentinel, = (e for e in retained.events if e.name == "density_spinodal_sentinel")
+        assert 0 < sentinel.values[2] <= 12
+        assert solved.molar_density == pytest.approx(anchor.molar_density, rel=0, abs=0.0005)
+        closure = solved.density_pressure_closure
+        assert solved.pressure_density_derivative > 0 and closure is not None and closure.requested_tolerance_met
+
+
 def test_density_closes_in_a_neighbouring_floating_point_bracket() -> None:
     model = Pure(parameters(((16.0, 32.0, 3.8, 200.0),)))
-    for pressure, density in ((243.5e6, 1336.179), (247e6, 1337.546)):
+    for pressure, density in ((215e6, 1129.897831), (222e6, 1142.838985)):
         for phase in ("vapor", "liquid"):
             state = model.state(150.0, P=pressure, phase=phase)
             assert state.stable_root_count == 1
@@ -234,16 +311,20 @@ def test_density_closes_in_a_neighbouring_floating_point_bracket() -> None:
 def test_cold_density_closes_a_signed_adjacent_bracket_at_roundoff() -> None:
     model = Pure(parameters(((16.0, 48.0, 3.8, 200.0),)))
     T, P = 150.0, 208541290.3646041
-    for phase, density in (("vapor", 782.594), ("liquid", 895.399543)):
+    d = model.density_diagnostics(T, P, nodes=_dense_nodes(model, T, [1.0], 0.00025))
+    assert d.pressure_roots[-1].molar_density == pytest.approx(895.399543, abs=0.0005)
+    assert d.pressure_roots[-1].physical_branch == "screened_secondary"
+    for phase in ("vapor", "liquid"):
         state = model.state(T, P=P, phase=phase)
-        assert state.molar_density == pytest.approx(density, abs=0.0005)
-        assert state.stable_root_count == 2
+        assert state.molar_density == pytest.approx(782.594, abs=0.0005)
+        assert state.stable_root_count == 1
         assert state.pressure_density_derivative > 0.0
         convergence = state.density_convergence
         assert convergence is not None and convergence.stop == _core.Stop.converged
 
     reference = _core.solvent_reference(model._model, T, P, [1.0])
-    assert reference.solvent_status == _core.PropertyActionStatus.Available
+    assert reference.solvent_status == _core.PropertyActionStatus.DensityUnavailable
+    assert "liquid branch not admitted" in reference.solvent_cause
 
 
 def test_density_handoff_refuses_an_ethane_root_across_the_liquid_fold() -> None:
@@ -440,3 +521,117 @@ def test_declared_liquid_less_densely_packed_than_the_vapor_is_refused() -> None
                                               phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))]))
     assert not result.success
     assert result.message.startswith("declared liquid L (packing fraction 0.152977") and "declared vapor V (0.160234" in result.message
+
+
+# Gross cold liquid rows and explicit packing starts retained in the #471 defect evidence.
+_GROSS_PRESSURE_ROWS = [
+    pytest.param((42.081, 1.9597, 3.5356, 207.19), 87.48019017432647, 0.0007837213701088095,
+                 0.4989937427312438, 2.941832550675558e-11, id="propylene"),
+    pytest.param((92.141, 2.8149, 3.7169, 285.69), 200.6339144215531, 1.1644664297394498,
+                 0.46589679048775573, 3.1656329657607076e-08, id="toluene"),
+    pytest.param((74.123, 2.9686, 3.5147, 220.09), 155.94294770206022, 0.4981536008213194,
+                 0.46694442113347223, 1.553323096371583e-08, id="diethyl-ether"),
+]
+
+
+def _check_pressure_replay(
+    model: Pure, T: float, density: float, closure: _core.DensityPressureClosure,
+) -> None:
+    replay = model.state(T, rho=density)
+    assert replay.requested_pressure is None
+    assert replay.density_convergence is None
+    assert replay.density_pressure_closure is None
+    assert replay.pressure == pytest.approx(closure.achieved_pressure_pa, rel=0, abs=4 * math.ulp(replay.pressure))
+    assert replay.compressibility_factor == pytest.approx(replay.pressure / (density * R * T), rel=1e-15)
+
+
+@pytest.mark.parametrize("species,T,P,eta_liquid,eta_vapor", _GROSS_PRESSURE_ROWS)
+def test_gross_pressure_closure_and_replay(
+    species: tuple[float, float, float, float], T: float, P: float, eta_liquid: float, eta_vapor: float,
+) -> None:
+    for reduced in (1e-8, 1e-14):
+        model = Pure(parameters((species,)), solver_options={"DENSITY_ROOT_RESIDUAL": reduced})
+        batch = model.states([T], P=P, phase="liquid")
+        state = batch.rows[0]
+        assert state is not None and state.pressure_density_derivative > 0
+        assert state.density_pressure_closure is not None
+        for endpoint in (state, model.state(T, P=P, phase="liquid", anchor=state)):
+            closure = endpoint.density_pressure_closure
+            convergence = endpoint.density_convergence
+            assert closure is not None and convergence is not None
+            assert endpoint.pressure == closure.achieved_pressure_pa
+            assert endpoint.compressibility_factor == pytest.approx(endpoint.pressure / (endpoint.molar_density * R * T), rel=1e-15)
+            assert closure.signed_residual_pa == endpoint.pressure - P
+            _check_pressure_replay(model, T, endpoint.molar_density, closure)
+            if closure.requested_tolerance_met:
+                assert convergence.stop == _core.Stop.converged
+                assert abs(closure.signed_residual_pa) <= min(reduced * endpoint.molar_density * R * T, 1e-7 * P)
+            else:
+                assert convergence.stop == _core.Stop.converged_to_floor
+                witness = closure.witness
+                assert witness is not None
+                assert math.nextafter(witness.lower_density, math.inf) == witness.upper_density
+                for density, gap in ((witness.lower_density, -witness.lower_residual_pa),
+                                     (witness.upper_density, witness.upper_residual_pa)):
+                    assert gap - witness.pressure_uncertainty_pa > min(reduced * density * R * T, 1e-7 * P)
+        expected = _core.StateStatus.Available if state.density_pressure_closure.requested_tolerance_met else (
+            _core.StateStatus.PressurePrecisionLimited)
+        assert batch.status == [expected]
+        action = model.pressure_actions(T, P, phase="liquid", observables=[],
+                                        directions=[_core.PressureActionDirection(0.0, 1.0, [0.0])])
+        assert action.density_pressure_closure is not None
+        assert action.density_pressure_closure.achieved_pressure_pa == state.pressure
+        assert (action.density_status == _core.PropertyActionStatus.Available) == (expected == _core.StateStatus.Available)
+
+    model = Pure(parameters((species,)))
+    problem = model.saturation(T)
+    problem.row_tolerance = 1e-8
+    sat: _core.EquilibriumResult | None
+    for factor in (None, 1.0, 0.8):
+        if factor is None:
+            sat = equilibrium.solve_equilibrium(model, problem)
+        else:
+            start = _core.EquilibriumStart(pressure=factor * P, packing_fractions=[eta_liquid, factor * eta_vapor])
+            sat = equilibrium.solve_equilibrium_starts(
+                model, problem, [start], _core.EquilibriumWorkLimits(attempts=1),
+            ).results[0]
+        assert sat is not None and sat.success and sat.requested_tolerance_met
+        assert len(sat.phase_pressures) == len(sat.phase_pressure_closures) == 2
+        for density, pressure, closure in zip(sat.molar_densities, sat.phase_pressures, sat.phase_pressure_closures):
+            assert closure.target_pressure_pa == sat.pressure
+            assert pressure == closure.achieved_pressure_pa
+            _check_pressure_replay(model, T, density, closure)
+            if not closure.requested_tolerance_met:
+                assert "pressure closure" in sat.message
+                assert closure.witness is not None
+                witness = closure.witness
+                assert witness.lower_log_packing is not None and witness.upper_log_packing is not None
+                assert math.nextafter(witness.lower_log_packing, math.inf) == witness.upper_log_packing
+
+
+def test_low_pressure_closure_respects_tighter_caller_tolerance() -> None:
+    T, density = 200.6339144215531, 10273.500914941198
+    species = parameters(((92.141, 2.8149, 3.7169, 285.69),))
+    reference = Pure(species)
+    lo = reference.state(T, rho=density).pressure
+    hi = reference.state(T, rho=math.nextafter(density, math.inf)).pressure
+    target = lo + (hi - lo) / 4
+    for tolerance in (1e-15, 1e-14):
+        model = Pure(species, solver_options={"DENSITY_ROOT_RESIDUAL": tolerance})
+        batch = model.states([T], P=target, phase="liquid")
+        state = batch.rows[0]
+        assert state is not None and state.molar_density == density
+        closure = state.density_pressure_closure
+        convergence = state.density_convergence
+        assert closure is not None and convergence is not None
+        assert closure.relative_residual <= 1e-7
+        assert abs(closure.signed_residual_pa) > 1e-15 * density * R * T
+        if tolerance == 1e-15:
+            assert not closure.requested_tolerance_met
+            assert convergence.stop == _core.Stop.converged_to_floor
+            assert closure.witness is not None
+            assert batch.status == [_core.StateStatus.PressurePrecisionLimited]
+        else:
+            assert closure.requested_tolerance_met
+            assert convergence.stop == _core.Stop.converged
+            assert batch.status == [_core.StateStatus.Available]

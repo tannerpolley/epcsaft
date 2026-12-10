@@ -394,7 +394,6 @@ def test_failed_result_and_declaration_refusal(aromatics: Mixture) -> None:
     point.update(temperature=450.0, pressure=3e6, phase="Liquid")
     assert point.success and point.result is None and point._compiled is None and point.property_results == {}
     assert point.density == saved_density
-    assert point.success and point.density == saved_density
 
 
 @pytest.mark.parametrize("case", ("C1", "C2", "C4", "ethanol", "water"))

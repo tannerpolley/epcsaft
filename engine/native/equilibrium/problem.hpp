@@ -18,6 +18,7 @@
 #include <numeric>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -870,6 +871,17 @@ struct LinearSolveDiagnostics final {
     std::string point_kind = "last_linearization";
 };
 
+struct IpoptOptionsFileError final : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
+// Configured backend, before any attempt-local diagnostic options.
+EPC_API std::string linear_solver();
+
+inline bool uses_scaled_pivoting(std::string_view backend) {
+    return backend == "ma57" || backend == "dense";
+}
+
 struct IpoptIteration final {
     int mode = 0, iteration = 0, line_search_trials = 0;
     double objective = 0, inf_pr = 0, inf_du = 0, mu = 0, step_norm = 0, regularization = 0, alpha_du = 0, alpha_pr = 0;
@@ -900,11 +912,14 @@ struct SolvedStateActionResult;
 struct EquilibriumResult final {
     Attempt attempt = Attempt::Cold;
     Retry retry = Retry::None;
+    bool reference_pressure_floor = false;
+    bool source_recovery_requested() const { return retry == Retry::Source || (reference_pressure_floor && !failure); }
     Candidate candidate = Candidate::Absent;
     std::shared_ptr<const CriticalSearch> critical_search;
     std::shared_ptr<const EquilibriumResult> rejected_reduction;
     std::optional<core::Convergence> terminal_numerical_failure, last_full_evaluation, limit_record;
     std::vector<double> phase_pressures;
+    std::vector<DensityPressureClosure> phase_pressure_closures;
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
     std::optional<IpoptDiagnostics> ipopt_diagnostics, recovered_ipopt_diagnostics;
@@ -995,6 +1010,29 @@ struct CriticalSearch final {
     bool budget_exhausted = false;
     std::optional<std::size_t> selected;
 };
+
+struct DensityPathologyIsotherm final {
+    double temperature_k;
+    DensityDiagnostics diagnostics;
+    const std::vector<DensityLoopPair>& loop_pairs() const { return diagnostics.loop_pairs; }
+};
+struct DensityPathologyCriticalCandidate final {
+    std::array<double, 2> temperature_bracket_k;
+    std::array<std::size_t, 2> source_fold_indices;
+    std::optional<EquilibriumResult> result;
+    bool confirmed = false;
+    std::string cause;
+};
+struct DensityPathologyReport final {
+    double probe_pressure_pa;
+    std::vector<DensityPathologyIsotherm> isotherms;
+    std::vector<DensityPathologyCriticalCandidate> critical_candidates;
+    bool additional_dense_loop = false, multiple_critical_points = false, partial = false;
+    std::string stop;
+};
+struct EquilibriumWorkLimits;
+EPC_API DensityPathologyReport density_pathology_report(const HelmholtzModel&, const std::vector<double>& temperature_nodes,
+    double pressure, const DensityDiagnosticRequest&, const EquilibriumWorkLimits&);
 
 // `counted`: the estimate's roots and energy evaluations count in the enclosing calculation work.
 EPC_API EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem&, const EquilibriumResult&, const PhasePoint* = nullptr, bool counted = false, bool plane_rows = false,
@@ -1130,6 +1168,7 @@ struct EquilibriumAttemptReporting final {
     const std::vector<std::string>* composition_bound_species = nullptr;
     bool positive_liquid_restart = false;
     std::optional<std::pair<std::size_t, double>> log_packing_lower_bound;
+    bool refine_two_density = false;
 };
 EPC_API EquilibriumResult solve_equilibrium(
     const HelmholtzModel& model,
@@ -1157,6 +1196,7 @@ EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::opti
                                  std::shared_ptr<const OptimizerState> warm = {}, bool recover = false, bool select_endpoint = false, EquilibriumAttemptReporting reporting = {});
 
 EPC_API EquilibriumResult solve_saturation(const CompiledSystem&);
+EquilibriumResult solve_saturation(const CompiledSystem&, const std::optional<EquilibriumResult>& start, bool refine);
 bool one_component_two_density_eligible(const CompiledSystem&);
 struct SensitivityInfo final {
     std::size_t rank = 0;
@@ -1288,7 +1328,9 @@ enum class SolvedStateActionStatus {
 // A source or solid reference, or a reference column a motion reads, is unavailable; the one producer of the label.
 struct EPC_EXCEPTION ReferenceUnavailable final : std::invalid_argument {
     static std::string label(const std::string& cause) { return "reference_unavailable: " + cause; }
-    explicit ReferenceUnavailable(const std::string& cause) : std::invalid_argument(label(cause)) {}
+    explicit ReferenceUnavailable(const std::string& cause, bool pressure_floor = false)
+        : std::invalid_argument(label(cause)), pressure_floor(pressure_floor) {}
+    bool pressure_floor;
 };
 
 // Per-species ideal-gas h (J/mol) and, on request, cp (J/(mol K)) at the standard pressure

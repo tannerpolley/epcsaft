@@ -1,4 +1,5 @@
 #include "core/convergence.hpp"
+#include "equilibrium/gibbs_minimizer_nlp.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/physical_constants.hpp"
 #include "properties/helmholtz_model.hpp"
@@ -160,14 +161,17 @@ void check_density_record(
 void density_records() {
     using namespace epcsaft;
     const HelmholtzModel reference_model(properties_support::ethane());
-    const auto reference = reference_model.state_at_pressure(180.0, 1e5, {1.0}, DensityBranch::Liquid);
+    // Both caller tolerances close relative pressure at this point.
+    constexpr double temperature = 260.0, pressure = 3.75e6;
+    const auto reference = reference_model.state_at_pressure(temperature, pressure, {1.0}, DensityBranch::Liquid);
     std::size_t default_work = 0;
     for (const double tolerance : {policy::DENSITY_ROOT_RESIDUAL.value, 1e-5}) {
         policy::SolverOptions options; options.set(policy::density, tolerance);
         const HelmholtzModel model(properties_support::ethane(), {}, {}, options);
-        const auto state = model.state_at_pressure(180.0, 1e5, {1.0}, DensityBranch::Liquid);
+        const auto state = model.state_at_pressure(temperature, pressure, {1.0}, DensityBranch::Liquid);
         const auto& c = *state.density_convergence;
-        const double r = std::abs(state.pressure - 1e5) / (state.molar_density * GAS_CONSTANT_J_PER_MOL_K * 180.0);
+        const double r = std::abs(state.pressure - pressure) /
+            (state.molar_density * GAS_CONSTANT_J_PER_MOL_K * temperature);
         const double error = std::abs(state.molar_density / reference.molar_density - 1.0);
         const bool strict = tolerance == policy::DENSITY_ROOT_RESIDUAL.value;
         if (strict) default_work = c.evaluations;
@@ -176,7 +180,8 @@ void density_records() {
             recording_support::fields({recording_support::field("criterion", c.criterion->value),
                 recording_support::field("rho", state.molar_density), recording_support::field("residual", r),
                 recording_support::field("evaluations", c.evaluations), recording_support::field("iterations", c.iterations)}));
-        CHECK(r <= tolerance && (strict || c.evaluations < default_work));
+        CHECK(state.density_pressure_closure->requested_tolerance_met && r <= tolerance
+            && (strict || c.evaluations < default_work));
     }
 
     epcsaft::HelmholtzModel ethane(properties_support::ethane());

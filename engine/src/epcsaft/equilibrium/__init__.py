@@ -54,6 +54,7 @@ from .problem import (
     solved_state_actions,
     solved_state_difference,
 )
+from .reaction_basis import generate_reaction_basis
 
 EquilibriumStart = _core.EquilibriumStart
 EquilibriumWorkLimits = _core.EquilibriumWorkLimits
@@ -203,6 +204,7 @@ __all__ = (
     "Phase",
     "Problem",
     "Reaction",
+    "generate_reaction_basis",
     "ReactionLogPolynomial",
     "ReactionReference",
     "ReferenceSourceBasis",

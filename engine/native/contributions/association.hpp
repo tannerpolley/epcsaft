@@ -11,7 +11,7 @@
 #include "contributions/association_plan.hpp"
 #include "contributions/helmholtz.hpp"
 
-#include <Eigen/Dense>
+#include <Eigen/LU>
 
 #include <algorithm>
 #include <cmath>
@@ -84,7 +84,9 @@ void association_edges(const Fixed& temperature, const ParameterSet& parameters,
             const auto j = static_cast<std::size_t>(parameters.site_component[b]);
             // Wolbach--Sandler pairs (active == 2): the Gross2002 Eq. 3 size
             // factor times sigma_ij^3 is the geometric-mean diameter cubed.
-            const Fixed size_ij = (parameters.association_active[pair] == 2
+            const Fixed size_ij = parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed
+                ? Fixed(0.5) * (diameter[i] + diameter[j])
+                : (parameters.association_active[pair] == 2
                     ? scalar_sqrt(sigma[i] * sigma[j]) : Fixed(0.5) * (sigma[i] + sigma[j]))
                 * (Fixed(1.0) - pair_correction(temperature, parameters, laws, TemperatureLaw::Lij, i, j));
             // EqID: association_strength

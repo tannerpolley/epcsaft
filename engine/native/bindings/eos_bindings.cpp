@@ -120,7 +120,8 @@ void register_eos(nb::module_& module) {
         "temperature"_a = std::nullopt, "pressure"_a = std::nullopt);
     EPCSAFT_RECORD(module, ParameterEntry, identity, field, index, magnitude, unit);
     EPCSAFT_RECORD(module, ParameterDocument, component_ids, site_ids, site_component, site_multiplicity, base_choice,
-            association_choice, electrolyte_choice, ionic_dispersion_choice, permittivity_choice, polar_choice)
+            association_choice, electrolyte_choice, ionic_dispersion_choice, permittivity_choice, polar_choice,
+            association_volume_scale)
         EPCSAFT_COPIED(ParameterDocument, entries);
     module.def("build_parameters", &build_parameters, "document"_a);
     module.def("prepare_thermochemistry", &prepare_thermochemistry, "record"_a, "source_gas_constant"_a);
@@ -167,11 +168,15 @@ void register_eos(nb::module_& module) {
             association_residual, pressure_density_derivative, pressure_residual, stability_determinant,
             pressure_factorizations, pressure_solves, thermal_evaluations, recordings, directional_paths,
             forward_sweeps, branch, returned_branch, stable_root_count, first_numerical_failure);
+    EPCSAFT_RESULT(module, DensityPressureWitness, precision_bits, lower_density, upper_density, lower_residual_pa,
+        upper_residual_pa, pressure_uncertainty_pa, lower_log_packing, upper_log_packing);
+    EPCSAFT_RESULT(module, DensityPressureClosure, target_pressure_pa, achieved_pressure_pa, signed_residual_pa,
+        relative_residual, relative_tolerance, requested_tolerance_met, witness);
     EPCSAFT_RESULT(module, ResidualEnergyAction, action, status, diagnostics);
     EPCSAFT_DOMAIN_CLASS(module, PropertyActionBatch)
         EPCSAFT_SOLVER_OPTIONS(PropertyActionBatch, PROPERTY_SCOPE)
         EPCSAFT_READONLY(PropertyActionBatch, results, maximum_energy_order, diagnostics, molar_density,
-            density_action, density_mixed_action, density_message, density_convergence, density_status);
+            density_action, density_mixed_action, density_message, density_convergence, density_pressure_closure, density_status);
     EPCSAFT_ENUM(module, ThermochemistryStatus, MissingRecord, Available, OutsideInterval, Nonfinite);
     EPCSAFT_RESULT(module, ReactionThermochemistry, gibbs, enthalpy, heat_capacity, pressure_gibbs, ln_k_pressure, ln_k_density,
             k_pressure, k_density, gibbs_derivatives, status, cause);
@@ -184,7 +189,7 @@ void register_eos(nb::module_& module) {
             cation_mixing, log_compressibility_factor);
     EPCSAFT_DOMAIN_CLASS(module, VirialCoefficientActions)
         EPCSAFT_READONLY(VirialCoefficientActions, second, third, second_action, third_action);
-    EPCSAFT_ENUM(module, StateStatus, Available, ParameterError, DeclarationError, ConvergenceError, DensityStructureError, EosError, DomainError);
+    EPCSAFT_ENUM(module, StateStatus, Available, ParameterError, DeclarationError, ConvergenceError, DensityStructureError, EosError, DomainError, PressurePrecisionLimited);
     nb::class_<StateBatch> batch(module, "StateBatch", nb::dynamic_attr());
     batch EPCSAFT_DOMAIN_VIOLATIONS EPCSAFT_READONLY(StateBatch, rows, status, cause, failure_record)
         .def_prop_ro("first_numerical_failure", [](const StateBatch& value) {
@@ -200,6 +205,12 @@ void register_eos(nb::module_& module) {
         EPCSAFT_SOLVER_OPTIONS(State, PROPERTY_SCOPE)
         EPCSAFT_REPR(State, "pressure", "molar_density", "compressibility_factor", "density_branch", "residual_helmholtz");
     state_field(state, batch, "requested_density_branch", &State::requested_density_branch);
+    const auto pressure_target = [](const State& row) -> std::optional<double> {
+        if (row.density_pressure_closure) return row.requested_pressure;
+        return std::nullopt;
+    };
+    state.def_prop_ro("requested_pressure", pressure_target);
+    batch.def_prop_ro("requested_pressure", [pressure_target](const StateBatch& v) { return state_column(v, pressure_target); });
     batch.def_prop_ro("returned_density_branch", [](const StateBatch& v) {
         return state_column(v, [](const State& r) { return r.returned_density_branch(); });
     }).def_prop_ro("density_branch_mismatch", [](const StateBatch& v) {
@@ -214,7 +225,7 @@ void register_eos(nb::module_& module) {
             // None for a charged component on an ion-free support; see component_property_status (IonicInsertion).
             residual_chemical_potential_over_rt, component_property_status,
             log_fugacity_coefficient, log_fugacity_parameter_derivative, molar_density, pressure_density_derivative, site_fractions, pathway_weight,
-            density_convergence, thermochemistry_status,
+            density_convergence, density_pressure_closure, thermochemistry_status,
             // Unspecified and absent in the T-rho chart: no pressure-root search was performed.
             density_branch, stable_root_count)
         EPCSAFT_EACH(STATE_FIELD, State, unavailable_properties, rank_records, isothermal_compressibility, isobaric_expansivity, heat_capacity_ratio,
@@ -230,15 +241,23 @@ void register_eos(nb::module_& module) {
             state.def_prop_ro(name.c_str(), get);
         batch.def_prop_ro(name.c_str(), [get](const StateBatch& value) { return state_column(value, get); });
     }
-    EPCSAFT_RESULT(module, DensityDiagnosticPoint, molar_density, packing_fraction, pressure,
-            pressure_density_derivative, lower, upper, residual, mechanical_sign, linked, declared, cause, stop);
+    EPCSAFT_CLASS(module, DensityDiagnosticPoint)
+        EPCSAFT_READONLY(DensityDiagnosticPoint, molar_density, packing_fraction, pressure,
+            pressure_density_derivative, lower, upper, residual, mechanical_sign, linked, declared, cause, stop,
+            slope_sign_below, slope_sign_above, pressure_density_curvature, screening_cause)
+        .def_prop_ro("physical_branch", &DensityDiagnosticPoint::physical_branch);
     EPCSAFT_RESULT(module, DensityDiagnosticBracket, lower, upper, lower_residual, upper_residual);
+    EPCSAFT_CLASS(module, DensityLoopPair)
+        EPCSAFT_READONLY(DensityLoopPair, downward_fold, upward_fold)
+        .def_prop_ro("kind", &DensityLoopPair::kind_name);
     EPCSAFT_RECORD(module, DensityDiagnosticRequest, nodes, density_tolerance, log_tolerance, finite_upper,
             max_evaluations, max_seconds, finite_anchor, refine, adaptive, evaluation_order);
     EPCSAFT_CLASS(module, DensityDiagnostics)
         EPCSAFT_SOLVER_OPTIONS(DensityDiagnostics, PROPERTY_SCOPE)
         EPCSAFT_READONLY(DensityDiagnostics, samples, pressure_roots, spinodals, declared_brackets, unresolved,
-            evaluation_order, finite_domain, geometric_cap, declared_crossings, evaluations, stop, first_numerical_failure);
+            evaluation_order, finite_domain, geometric_cap, declared_crossings, evaluations, stop, first_numerical_failure,
+            high_density_spinodals, loop_pairs, screening_cause)
+        .def_prop_ro("spinodal_sentinel", &DensityDiagnostics::spinodal_sentinel);
     EPCSAFT_RESULT(module, SweepCounters, forward, reverse, hessian_calls, recordings, directional_paths, maximum_energy_order);
     EPCSAFT_CLASS(module, HelmholtzModel)
         .def("__init__", [](HelmholtzModel* self, Parameters p, std::vector<ActiveParameter> a,

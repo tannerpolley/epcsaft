@@ -51,6 +51,7 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
     D(DENSITY_ROOT_RESIDUAL, ASSOCIATION_RESIDUAL, 5.0, "bracketed Newton on the reduced pressure residual; the tolerance is on " \
         "the reduced residual; publish the bracket endpoint with smaller |P_calc-P_target|; " \
         "relative pressure error is |r|/Z_target, with Z_target=P_target/(rho R T)") \
+    A(DENSITY_PRESSURE_RELATIVE_RESIDUAL, 1e-7, "#471 Gross cold-liquid pressure closure") \
     A(DENSITY_MAX_ITERATIONS, 60.0, "budget for each root refinement, spinodal bisection and slope-minimum search") \
     A(DENSITY_DIAGNOSTIC_ABSOLUTE_WIDTH, 1e-9, "default bracket width in mol/m3; refinement continues until this and the log width are met") \
     A(DENSITY_DIAGNOSTIC_LOG_WIDTH, 1e-14, "default log-density bracket width; refinement continues until this and the absolute width are met") \
@@ -92,6 +93,10 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
     A(EQUILIBRIUM_INNER_TOLERANCE_FACTOR, 0.1, "provisional decade below the caller row criterion for the Ipopt tol, acceptable_tol, " "constr_viol_tol and the objective-normalized dual stop; the caller criterion classifies rows") \
     A(COUNTERCURRENT_LINK_TOLERANCE, 0.0, "caller supplies the maximum admitted inlet and outlet discrepancy in mol; no default") \
     A(EQUILIBRIUM_POLISH_STEPS, 3.0, "raw-contracting Newton steps at positive compositions, more while raw rows exceed the caller " "criterion; return the last iterate meeting the criterion, or the lowest classified residual if none does") \
+    A(SUPERANCILLARY_RELATIVE_ERROR, 1e-12, "#477 approved reference-inclusive relative error budget") \
+    A(SUPERANCILLARY_CRITICAL_RATIO, 0.999, "#477 default upper limit as T/Tc; an explicit limit can request a closer approach") \
+    A(SUPERANCILLARY_SEED_STEP, 0.02, "#477 second saturation node for critical seeding, relative to the first temperature") \
+    A(SUPERANCILLARY_MAX_SPLITS, 16.0, "#477 maximum consecutive dyadic halvings before refusing an unresolved interval") \
     A(TWO_DENSITY_FORWARD_ERROR, 1e-10, "#854 owner-approved log-density error target; exceeding it engages wider evaluation") \
     A(MIXTURE_FORWARD_ERROR, 1e-7, "#864 physical relative pressure/log-density, absolute mole-fraction and feed-scaled amount error target; exceeding it engages wider evaluation") \
     A(EQUILIBRIUM_POLISH_CORRECTION, 1.0e-12, "#272 scaled undamped Newton correction and forward-error estimate; local termination, not a state-error certificate") \

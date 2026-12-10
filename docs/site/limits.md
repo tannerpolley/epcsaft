@@ -26,11 +26,26 @@ calibrates parameters against observations; calibration is not validation.
 
 ## Low-pressure saturation closure
 
-At saturation pressures of order 1 Pa or lower, cold liquid-density calculations
-can return a finite density and report convergence while failing relative
-pressure closure. Retained propylene, diethyl ether and toluene examples require
-checking the achieved pressure discrepancy as well as the solve result before
-using the density in an accuracy comparison.
+At low pressures, the spacing between representable liquid densities can
+limit pressure closure. Fixed-pressure states expose the achieved EOS pressure,
+signed residual, both-criteria decision and any adjacent-density witness in
+`density_pressure_closure`. Batch rows with a proved density floor retain
+their finite state and report `PressurePrecisionLimited`.
+
+Pure saturation reports `phase_pressure_closures` alongside `phase_pressures`.
+An equilibrium result can satisfy the equilibrium rows and still miss pressure
+closure at its exported density. Inspect each phase's closure before using the
+endpoint in an accuracy comparison.
+
+## High-packing-fraction loops
+
+When a fixed-composition PC-SAFT isotherm has a resolved secondary mechanical
+loop, a pressure-density solve screens the increasing branch beyond that loop.
+Raw crossings remain available in `density_diagnostics` and in direct-density
+evaluations. Use `Pure.density_pathology_report` to inspect a pure parameter
+set across temperatures for additional loops and critical-point candidates.
+A finite diagnostic grid can miss narrower loops. For mixtures, the observed
+mechanical signs do not establish compositional stability.
 
 ## Equilibrium specifications and calorics
 

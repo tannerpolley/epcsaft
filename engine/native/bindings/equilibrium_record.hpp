@@ -1,4 +1,5 @@
 #pragma once
+#include "equilibrium/continuation.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "surface/parameter_builder.hpp"
 #include <algorithm>
@@ -155,6 +156,10 @@ template <class A> void document(A& a, ParameterDocument& d) {
          {"electrolyte_choice", &d.electrolyte_choice}, {"ionic_dispersion_choice", &d.ionic_dispersion_choice},
          {"permittivity_choice", &d.permittivity_choice}, {"polar_choice", &d.polar_choice}})
         field(a, name, *choice);
+    if (a.present("association_volume_scale", d.association_volume_scale.has_value())) {
+        auto& scale = d.association_volume_scale ? *d.association_volume_scale : d.association_volume_scale.emplace();
+        a.text(scale);
+    }
     // Bound parameter-list allocation and parsing work for serialized records.
     if (d.entries.size() > 4096) throw std::invalid_argument("ASL record exceeds 4096 parameters");
     field_list(a, "parameter_entries", d.entries, [&a](ParameterEntry& e) {

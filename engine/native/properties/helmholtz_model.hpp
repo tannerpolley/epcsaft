@@ -13,7 +13,7 @@
 #include "properties/parameter_families.hpp"
 #include "properties/thermochemistry.hpp"
 
-#include <Eigen/Dense>
+#include <Eigen/Core>
 
 #include <algorithm>
 #include <array>
@@ -199,6 +199,23 @@ inline void retain_density_failure(std::optional<core::Convergence>& first, cons
         core::retain_first(first, structure->first_numerical_failure);
     core::retain_failure(first, error, operation);
 }
+struct DensityPressureWitness final {
+    int precision_bits = std::numeric_limits<WiderScalar>::digits;
+    double lower_density = 0, upper_density = 0;
+    double lower_residual_pa = 0, upper_residual_pa = 0;
+    double pressure_uncertainty_pa = 0;
+    // Present for a bracket on the equilibrium packing chart.
+    std::optional<double> lower_log_packing, upper_log_packing;
+};
+
+struct DensityPressureClosure final {
+    double target_pressure_pa = 0, achieved_pressure_pa = 0, signed_residual_pa = 0;
+    double relative_residual = 0;
+    double relative_tolerance = policy::DENSITY_PRESSURE_RELATIVE_RESIDUAL.value;
+    bool requested_tolerance_met = false;
+    std::optional<DensityPressureWitness> witness;
+};
+
 struct PropertyActionDiagnostics final {
     std::size_t site_rank = 0, site_factorizations = 0, site_solves = 0;
     double site_pivot_ratio = 0.0, association_residual = 0.0;
@@ -225,6 +242,7 @@ struct PropertyActionBatch final {
     std::string density_message;
     bool density_structure_refused = false;
     std::optional<core::Convergence> density_convergence;
+    std::optional<DensityPressureClosure> density_pressure_closure;
 };
 struct ResidualEnergyAction final {
     std::optional<double> action; PropertyActionStatus status = PropertyActionStatus::Nonfinite; PropertyActionDiagnostics diagnostics;
@@ -313,6 +331,7 @@ struct State final {
     std::vector<double> site_fractions;
     std::optional<double> pathway_weight;  // w of a declared pathway weight at this phase's T and x
     std::optional<core::Convergence> density_convergence;
+    std::optional<DensityPressureClosure> density_pressure_closure;
     DensityBranch density_branch = DensityBranch::Unspecified;
     DensityBranch requested_density_branch = DensityBranch::Unspecified;
     EPC_API DensityBranch returned_density_branch() const;
@@ -335,7 +354,7 @@ struct LogFugacityTerms final {
     double log_compressibility_factor = 0.0;
 };
 
-enum class StateStatus { Available, ParameterError, DeclarationError, ConvergenceError, DensityStructureError, EosError, DomainError };
+enum class StateStatus { Available, ParameterError, DeclarationError, ConvergenceError, DensityStructureError, EosError, DomainError, PressurePrecisionLimited };
 struct StateBatch final {
     std::vector<std::optional<State>> rows;
     std::vector<StateStatus> status;
@@ -356,7 +375,30 @@ struct DensityRoot final {
     properties::DensitySide density_side() const { return density_loop.density_side(branch, molar_density); }
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
+    DensityPressureClosure pressure_closure;
+    bool pressure_replayed = false;
 };
+
+namespace properties {
+struct PressurePoint final {
+    double density = 0, pressure = 0, slope = 0, curvature = 0;
+    double uncertainty = 0, site_uncertainty = 0;
+    std::optional<core::Convergence> association_refinement, first_numerical_failure;
+};
+
+double pressure_limit(double density, double rt, double target, double reduced_tolerance);
+double pressure_roundoff(double rt, double density, double phi_v);
+bool pressure_cancellation(double pressure, double uncertainty);
+bool pressure_publication_replay(const PressurePoint&, double rt, double reduced_tolerance);
+EPC_API PressurePoint wider_pressure(const HelmholtzModel&, double t, double rho, const std::vector<double>& x,
+                                     const std::vector<double>* sites = nullptr);
+DensityPressureClosure pressure_closure(const PressurePoint&, double rt, double target, double reduced_tolerance);
+core::Stop classify_pressure(const PressurePoint&, const DensityPressureClosure&, const policy::Tolerance&,
+    double rt, bool budget_hit = false);
+std::optional<DensityPressureWitness> pressure_witness(const PressurePoint& lower, const PressurePoint& upper,
+    double rt, double target, double reduced_tolerance,
+    std::optional<std::pair<double, double>> log_packing = {});
+}
 
 // Optional root retained across pressure-action requests. Only the model can populate its key and value.
 class PressureRootSlot final {
@@ -372,6 +414,7 @@ public:
 };
 
 // Fixed-composition pressure crossings, slope zeros and finite-evaluation brackets (ALG-DENSITY).
+enum class DensityBranchScreening { Unclassified, Eligible, ScreenedSecondary, MechanicallyUnstable, Unresolved };
 struct DensityDiagnosticPoint final {
     double molar_density = 0.0, lower = 0.0, upper = 0.0;
     double packing_fraction = std::numeric_limits<double>::quiet_NaN();
@@ -381,10 +424,32 @@ struct DensityDiagnosticPoint final {
     int mechanical_sign = 0;
     bool linked = false, declared = true;
     std::string cause, stop;
+    int slope_sign_below = 0, slope_sign_above = 0; // Signed spinodal bracket; zero denotes unavailable evidence.
+    double pressure_density_curvature = std::numeric_limits<double>::quiet_NaN();
+    DensityBranchScreening screening = DensityBranchScreening::Unclassified;
+    std::string screening_cause;
+    const char* physical_branch() const {
+        switch (screening) {
+        case DensityBranchScreening::Eligible: return "eligible";
+        case DensityBranchScreening::ScreenedSecondary: return "screened_secondary";
+        case DensityBranchScreening::MechanicallyUnstable: return "mechanically_unstable";
+        case DensityBranchScreening::Unresolved: return "unresolved";
+        case DensityBranchScreening::Unclassified: return "";
+        }
+        return "";
+    }
 };
 struct DensityDiagnosticBracket final {
     double lower = 0.0, upper = 0.0, lower_residual = 0.0, upper_residual = 0.0;
 };
+enum class DensityLoopKind { Primary, Secondary };
+struct DensityLoopPair final {
+    std::size_t downward_fold, upward_fold;
+    DensityLoopKind kind;
+    const char* kind_name() const { return kind == DensityLoopKind::Primary ? "primary" : "secondary"; }
+};
+enum class DensityDiagnosticCoverage { Incomplete, Complete };
+enum class DensitySpinodalSentinel { OutsideDeclaredGrid, NoSecondaryPairSampled, SecondaryPairResolved, Unresolved };
 struct DensityDiagnostics final {
     policy::SolverOptions solver_options;
     std::vector<DensityDiagnosticPoint> samples, pressure_roots, spinodals;
@@ -396,6 +461,20 @@ struct DensityDiagnostics final {
     std::size_t declared_crossings = 0, evaluations = 0;
     std::string stop;
     std::optional<core::Convergence> first_numerical_failure;
+    std::vector<std::size_t> high_density_spinodals;
+    std::vector<DensityLoopPair> loop_pairs;
+    DensityDiagnosticCoverage coverage = DensityDiagnosticCoverage::Incomplete;
+    DensitySpinodalSentinel sentinel = DensitySpinodalSentinel::OutsideDeclaredGrid;
+    std::string screening_cause;
+    const char* spinodal_sentinel() const {
+        switch (sentinel) {
+        case DensitySpinodalSentinel::OutsideDeclaredGrid: return "outside_declared_grid";
+        case DensitySpinodalSentinel::NoSecondaryPairSampled: return "no_secondary_pair_sampled";
+        case DensitySpinodalSentinel::SecondaryPairResolved: return "secondary_pair_resolved";
+        case DensitySpinodalSentinel::Unresolved: return "unresolved";
+        }
+        return "";
+    }
 };
 // One density_diagnostics request; every default is native. Empty `nodes` (increasing positive mol/m3 below
 // the geometric cap) selects the policy geometric grid. Bracket widths are
@@ -601,6 +680,7 @@ public:
     ) const;
     EPC_API DensityDiagnostics density_diagnostics(double temperature, double pressure,
         const std::vector<double>& composition, const DensityDiagnosticRequest& request = {}) const;
+    EPC_API std::vector<double> density_pathology_nodes(double temperature) const;
     // Physical-state admission (full-eos.md §12): |sum z_i x_i| <= COMPOSITION_SUM_TOLERANCE (absolute).
     // Public state requests and equilibrium feeds only; internal iterates use the unconstrained extension.
     EPC_API void validate_electroneutrality(const std::vector<double>& mole_fractions) const;
@@ -638,7 +718,8 @@ private:
     ) const;
     // `composition_admitted`: the caller has already validated this composition.
     State state(double temperature, double molar_density, const std::vector<double>& mole_fractions,
-        bool derived_properties, bool composition_admitted, bool fixed_parameters = false) const;
+        bool derived_properties, bool composition_admitted, bool fixed_parameters = false,
+        const DensityRoot* root = nullptr, properties::PressurePoint* pressure_sample = nullptr) const;
     // Packing coefficient for an already validated temperature and composition.
     double admitted_packing_coefficient(double temperature, const std::vector<double>& mole_fractions) const;
     void validate_point(
@@ -699,7 +780,8 @@ DensityRoot solve_density(
     DensityBranch branch,
     std::optional<double> start,
     DensityRoot* sibling_root = nullptr,  // unanchored only: the opposite extreme stable root
-    DensityScanCache* scan = nullptr
+    DensityScanCache* scan = nullptr,
+    bool replay_pressure = false
 );
 
 double reaction_reference_log_scale(

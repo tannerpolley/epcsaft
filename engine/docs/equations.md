@@ -275,14 +275,21 @@ $$
 
 - Section: Contribution intermediates / Association
 - Status: Source equation
-- Source: [Gross2002], cross-association rule; [Chapman1990], association strength
-- Description: Site-pair association strength using explicit source-resolved cross records. It carries `sigma_ij^3` where Chapman1990 Eq. 18 carries `d^3` (the PC-SAFT parameter convention); volumes fitted using `d^3` are converted in their packets. For a `wolbach-sandler` rule edge, the Gross2002 Eq. 3 size factor makes `sigma_ij` the geometric mean `sqrt(sigma_i sigma_j)(1-l_ij)`.
+- Source: [Gross2002], cross-association rule; [Chapman1990], Eq.~(18)
+- Description: Site-pair association strength using explicit source-resolved cross records. Under `sigma-cubed` (default), the scale is the arithmetic mean segment size with its unlike correction, or the geometric mean with the same correction for a `wolbach-sandler` rule edge (Gross2002 Eq. 3). Under `diameter-cubed`, the scale is the arithmetic mean of the effective hard-sphere diameters at the state temperature, for edges with zero unlike correction and without the Wolbach–Sandler size factor.
 - Change note: Keeps association energy and volume distinct from k_ij and l_ij.
 
 $$
 \Delta_{AB}^{ij}=g_{ij}^{hs}
 \left[\exp\left(\frac{\epsilon_{AB}^{ij}/k_B}{T}\right)-1\right]
-\sigma_{ij}^3\kappa_{AB}^{ij}.
+s_{ij}^3\kappa_{AB}^{ij},
+\qquad
+s_{ij} =
+\begin{cases}
+\tfrac{1}{2}(\sigma_i(T)+\sigma_j(T))(1-l_{ij}), & \text{sigma-cubed, ordinary edge},\\
+\sqrt{\sigma_i(T)\sigma_j(T)}(1-l_{ij}), & \text{sigma-cubed, Wolbach--Sandler edge},\\
+\tfrac{1}{2}(d_i(T)+d_j(T)), & \text{diameter-cubed}.
+\end{cases}
 $$
 
 ## `association_volume_correction`
@@ -3157,12 +3164,43 @@ $$
 =-\frac{s_j\left(H_{\sigma_i}+0.88H_{d_{\mathrm{packing},i}}+0.88H_{d_{\mathrm{DH},i}}\right)}{H_{d_{\mathrm{Born},i}}}.
 $$
 
+## `robust_fit_objective`
+
+- Section: Parameter regression / Robust estimation and priors
+- Status: Implementation convention
+- Source: [Ceres 2.2 loss functions](https://github.com/ceres-solver/ceres-solver/blob/2.2.0/include/ceres/loss_function.h) and the [approved #475 design](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903).
+- Description: For data $D$ and stability requirements $S$, $z_i=\sqrt{w_i}r_i$ and $s_i=z_i^2$. A Gaussian block is on declared base values $q_k=o_k+d_k v_k$ in physical units. $F_{\rm input}$ is the measured-input term.
+- Change note: $m_i$ is a bootstrap replication count. It multiplies the loss value while keeping its argument at the original measurement weight.
+
+$$
+F(v)=\tfrac12\sum_{i\in D}m_i\rho(s_i)+\tfrac12\sum_{i\in S}s_i+F_{\rm input}
+     +\tfrac12\sum_b r_b^\mathsf{T}r_b,\qquad
+r_b=L_b^{-1}(q_b-\mu_b),\qquad L_b L_b^\mathsf{T}=\Sigma_b .
+$$
+
+## `robust_fit_information`
+
+- Section: Parameter regression / Robust estimation and priors
+- Status: Implementation convention
+- Source: [#475 design addendum](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7568062908), with the [retained-subspace amendment](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7568176932).
+- Description: $j_i$ is the optimizer gradient of $z_i$, $P$ is the stacked prior Jacobian, and $I$ is the input Jacobian. The stability requirement withholds statistical covariance. The group sandwich uses the unreplicated sampling groups and excludes priors from the scores.
+- Change note: The linearization omits residual second derivatives. With a proper residual likelihood and an absolute uncertainty model, its inverse is local information covariance or a local Laplace approximation with a prior. For a robust score the inverse is objective curvature and the sandwich supplies the local statistical estimate.
+
+$$
+\begin{aligned}
+\psi_i&=z_i\rho'(s_i), & \psi'_i&=\rho'(s_i)+2s_i\rho''(s_i),\\
+A&=\sum_{i\in D} m_i\psi'_i j_i j_i^\mathsf{T}+P^\mathsf{T}P+I^\mathsf{T}I,
+&u_g&=\sum_{i\in g}\psi_i j_i,\\
+C&=A^{-1},& C_R&=A^{-1}\left(\sum_g u_g u_g^\mathsf{T}\right)A^{-1}.
+\end{aligned}
+$$
+
 ## `group_bootstrap_weighted_objective`
 
 - Section: Parameter regression / Group resampling
 - Status: Exact derivation
 - Source: Efron and Tibshirani 1993, §9.5, [An Introduction to the Bootstrap](https://doi.org/10.1201/9780429246593).
-- Description: The dimensionless group multiplicity scales the existing row weight. Each stability penalty keeps its base weight and every zero-weight row remains zero.
+- Description: With ordinary least squares, the dimensionless group multiplicity scales the existing row weight. Each stability penalty keeps its base weight and every zero-weight row remains zero. A robust refit uses EqID: `robust_fit_objective`.
 - Change note: Coordinates, holds and solver controls are inherited from the base fit.
 
 $$

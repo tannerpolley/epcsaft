@@ -48,6 +48,7 @@ struct ParameterDocument final {
     std::vector<int> site_component, site_multiplicity;
     std::string base_choice, association_choice, electrolyte_choice, ionic_dispersion_choice, permittivity_choice,
         polar_choice;
+    std::optional<std::string> association_volume_scale;
     std::vector<ParameterEntry> entries;
 };
 

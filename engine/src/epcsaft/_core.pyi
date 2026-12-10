@@ -377,6 +377,7 @@ class ParameterDocument:
     base_choice: str
     """Declared base Helmholtz model identifier."""
     association_choice: str
+    association_volume_scale: str | None
     """Declared association model identifier."""
     electrolyte_choice: str
     """Declared electrolyte contribution identifier."""
@@ -1338,6 +1339,7 @@ class PropertyActionBatch:
     density_message: str
     """Native density refusal explanation, possibly empty."""
     density_convergence: Optional[Convergence]
+    density_pressure_closure: DensityPressureClosure | None
     """Density-closure failure record when a ConvergenceFailure was caught. None
     for successful pressure closure and for failures without that record."""
 
@@ -1406,6 +1408,7 @@ class State:
     """Residual molar Helmholtz energy divided by RT, dimensionless."""
     compressibility_factor: float
     """Compressibility factor P/(rho RT), dimensionless."""
+    requested_pressure: float | None
     pressure: float
     """Calculated EOS pressure in Pa; a pressure-closed state retains its closure residual."""
     residual_chemical_potential_over_rt: list[Optional[float]]
@@ -1488,6 +1491,7 @@ class State:
     pathway_weight: Optional[float]
     """Pathway weight w at this phase's temperature and composition, or None when no weight is declared."""
     density_convergence: Optional[Convergence]
+    density_pressure_closure: DensityPressureClosure | None
     """Pressure-root convergence evidence, or None for a direct density state."""
     thermochemistry_status: ThermochemistryStatus
     """Availability of the ideal-gas thermochemistry used by ideal and total quantities."""
@@ -1585,6 +1589,15 @@ class DensityDiagnosticPoint:
     """Native failure or refinement explanation, possibly empty."""
     stop: str
     """Native diagnostic termination name."""
+    slope_sign_below: int
+    slope_sign_above: int
+    """Signed slopes bracketing a spinodal, or zero when the sign was unavailable."""
+    pressure_density_curvature: float
+    """d²P/dρ² at fixed T and composition, in Pa m⁶/mol²."""
+    physical_branch: str
+    """Crossing classification: eligible, screened_secondary, mechanically_unstable, or unresolved."""
+    screening_cause: str
+    """Reason for screening or leaving the physical branch unresolved."""
 
 class DensityDiagnosticBracket:
     """A declared pressure-crossing density bracket."""
@@ -1596,6 +1609,15 @@ class DensityDiagnosticBracket:
     """Pressure minus target pressure at lower, Pa."""
     upper_residual: float
     """Pressure minus target pressure at upper, Pa."""
+
+class DensityLoopPair:
+    """Signed fold pair in order of increasing molar density."""
+    downward_fold: int
+    """Index in the isotherm's spinodals of the positive-to-negative fold."""
+    upward_fold: int
+    """Index in the isotherm's spinodals of the negative-to-positive fold."""
+    kind: str
+    """Primary or secondary, for this fixed-composition isotherm."""
 
 class DensityDiagnosticRequest:
     """One density_diagnostics request; every unset field keeps its native default."""
@@ -1662,6 +1684,14 @@ class DensityDiagnostics:
 
     first_numerical_failure: Optional[Convergence]
     """Earliest observed site or density refusal during this search."""
+    high_density_spinodals: list[int]
+    """Indices of folds at packing fraction 0.48 or above."""
+    loop_pairs: list[DensityLoopPair]
+    """Connected signed pairs supported by the scanned cells."""
+    spinodal_sentinel: str
+    """Coverage and outcome of the declared high-packing-fraction scan."""
+    screening_cause: str
+    """Reason for screening or retaining unresolved topology."""
 
 class SweepCounters:
     directional_paths: int
@@ -1676,6 +1706,25 @@ class SweepCounters:
     recordings: int
     """Number of automatic-differentiation recordings."""
 
+class DensityPressureWitness:
+    precision_bits: int
+    lower_density: float
+    upper_density: float
+    lower_residual_pa: float
+    upper_residual_pa: float
+    pressure_uncertainty_pa: float
+    lower_log_packing: float | None
+    upper_log_packing: float | None
+
+class DensityPressureClosure:
+    target_pressure_pa: float
+    achieved_pressure_pa: float
+    signed_residual_pa: float
+    relative_residual: float
+    relative_tolerance: float
+    requested_tolerance_met: bool
+    witness: DensityPressureWitness | None
+
 class StateStatus:
     """Availability or scalar exception category for a declared state row."""
     Available: StateStatus
@@ -1685,6 +1734,7 @@ class StateStatus:
     DensityStructureError: StateStatus
     EosError: StateStatus
     DomainError: StateStatus
+    PressurePrecisionLimited: StateStatus
 
 class StateBatch:
     domain_violations: list[OutsideDomain] | None
@@ -1707,6 +1757,7 @@ class StateBatch:
     bulk_relative_permittivity: list[Optional[float]]
     residual_helmholtz: list[Optional[float]]
     compressibility_factor: list[Optional[float]]
+    requested_pressure: list[float | None]
     pressure: list[Optional[float]]
     residual_chemical_potential_over_rt: list[Optional[list[Optional[float]]]]
     log_fugacity_coefficient: list[Optional[Optional[list[Optional[float]]]]]
@@ -1732,6 +1783,7 @@ class StateBatch:
     site_fractions: list[Optional[list[float]]]
     pathway_weight: list[Optional[Optional[float]]]
     density_convergence: list[Optional[Optional[Convergence]]]
+    density_pressure_closure: list[DensityPressureClosure | None]
     thermochemistry_status: list[Optional[ThermochemistryStatus]]
     density_branch: list[Optional[DensityBranch]]
     requested_density_branch: list[Optional[DensityBranch]]
@@ -3168,6 +3220,103 @@ class IdealMoleFraction:
     def __init__(self, component_ids: Sequence[str], charge_number: Sequence[int], solver_options: Mapping[str, float] | None = ..., activity_basis: str | None = ..., solution_volume_m3: float | None = ..., unit_activity_solvent: str | None = ...) -> None: ...
 
 
+class SuperancillaryStop:
+    """The construction limit or refusal that ended the certified interval."""
+    RequestedLimit: SuperancillaryStop
+    CriticalLimit: SuperancillaryStop
+    DriverRefusal: SuperancillaryStop
+    UnresolvedReference: SuperancillaryStop
+    UnresolvedInterval: SuperancillaryStop
+
+class SuperancillaryQueryCause:
+    Available: SuperancillaryQueryCause
+    OutsideCertifiedDomain: SuperancillaryQueryCause
+
+class SaturationValues:
+    """Pure-fluid coexistence densities (mol/m³) and pressure (Pa)."""
+    @property
+    def rho_L(self) -> float: ...
+    @property
+    def rho_V(self) -> float: ...
+    @property
+    def P_sat(self) -> float: ...
+
+class SuperancillaryTemperatureQuery:
+    @property
+    def value(self) -> SaturationValues | None: ...
+    @property
+    def cause(self) -> SuperancillaryQueryCause: ...
+
+class SuperancillaryPressureQuery:
+    @property
+    def value(self) -> float | None: ...
+    @property
+    def cause(self) -> SuperancillaryQueryCause: ...
+
+class SuperancillaryErrors:
+    """Sample maxima in liquid density, vapor density, pressure and inverse temperature order."""
+    @property
+    def discrepancy(self) -> list[float]: ...
+    @property
+    def reference_uncertainty(self) -> list[float]: ...
+    @property
+    def combined(self) -> list[float]: ...
+
+class SuperancillaryStats:
+    @property
+    def driver_solves(self) -> int: ...
+    @property
+    def intervals(self) -> int: ...
+    @property
+    def validation_points(self) -> int: ...
+    @property
+    def minimum_precision_bits(self) -> int: ...
+    @property
+    def maximum_precision_bits(self) -> int: ...
+    @property
+    def build_seconds(self) -> float: ...
+
+class SuperancillaryDomain:
+    """Closed certified interval in K and Pa, with the critical candidate."""
+    @property
+    def T_min(self) -> float: ...
+    @property
+    def T_max(self) -> float: ...
+    @property
+    def P_min(self) -> float: ...
+    @property
+    def P_max(self) -> float: ...
+    @property
+    def T_critical(self) -> float: ...
+    @property
+    def P_critical(self) -> float: ...
+    @property
+    def rho_critical(self) -> float: ...
+
+class Superancillary:
+    """Immutable interpolant of pure saturation from the equilibrium driver."""
+    @property
+    def domain_violations(self) -> list[OutsideDomain] | None: ...
+    @property
+    def domain(self) -> SuperancillaryDomain | None: ...
+    @property
+    def observed_errors(self) -> SuperancillaryErrors: ...
+    @property
+    def build_stats(self) -> SuperancillaryStats: ...
+    @property
+    def stop(self) -> SuperancillaryStop: ...
+    @property
+    def stop_reason(self) -> str: ...
+    def at_temperature(self, T: float) -> SuperancillaryTemperatureQuery: ...
+    def temperature_at_pressure(self, P: float) -> SuperancillaryPressureQuery: ...
+    def rho_L(self, T: float) -> float | None: ...
+    def rho_V(self, T: float) -> float | None: ...
+    def P_sat(self, T: float) -> float | None: ...
+    def T_sat(self, P: float) -> float | None: ...
+
+def build_superancillary(model: HelmholtzModel, T_min: float, T_max: float | None = None,
+                         tolerance: float | None = None) -> Superancillary: ...
+
 class CompiledSystem:
     """Admitted equilibrium chart and exact defining-equation readers.
 
@@ -3523,6 +3672,7 @@ class EquilibriumResult:
     terminal_numerical_failure: Convergence | None
     last_full_evaluation: Convergence | None
     phase_pressures: list[float]
+    phase_pressure_closures: list[DensityPressureClosure]
 
     """Solved phases and numerical evidence on the declared feed basis.
 
@@ -5052,6 +5202,37 @@ class CoordinateSet:
         """
         ...
 
+class LossKind:
+    None_: LossKind
+    Huber: LossKind
+    SoftLOne: LossKind
+    Cauchy: LossKind
+    Arctan: LossKind
+
+class FitLoss:
+    """One loss on each positive-weight data row."""
+    kind: LossKind
+    scale: float
+    """Positive scale in standardized-residual units, squared for Arctan."""
+    @overload
+    def __init__(self) -> None: ...
+    @overload
+    def __init__(self, kind: LossKind, scale: float) -> None: ...
+
+class GaussianPrior:
+    """A Gaussian block in the base-value units of its declared coordinates."""
+    coordinates: list[int]
+    mean: list[float]
+    covariance: list[float]
+    """Symmetric positive-definite row-major covariance."""
+    contrasts: list[list[float]]
+    """Optional contrast vectors in block coordinate order."""
+    @overload
+    def __init__(self) -> None: ...
+    @overload
+    def __init__(self, coordinates: Sequence[int], mean: Sequence[float], covariance: Sequence[float],
+                 contrasts: Sequence[Sequence[float]] = ...) -> None: ...
+
 class FitControls:
     """Native estimator tolerances, budgets and state-group workers.
 
@@ -5078,8 +5259,11 @@ class FitControls:
     concurrency, bounded by eligible groups. Minimax/point readers and active trace capture use
     one process.
     """
+    loss: FitLoss
+    """Optional per-observation robust loss. The default is ordinary least squares."""
     def __init__(self, *, maximum_iterations: int, maximum_elapsed_time_seconds: float, function_tolerance: float = 0.0,
-                 gradient_tolerance: float = 0.0, parameter_tolerance: float = 0.0, workers: int = 0, solver_options: Mapping[str, float] | None = None) -> None:
+                 gradient_tolerance: float = 0.0, parameter_tolerance: float = 0.0, workers: int = 0,
+                 solver_options: Mapping[str, float] | None = None, loss: FitLoss = ...) -> None:
         """Initialize FitControls from the declared inputs.
 
         Parameters
@@ -5133,11 +5317,12 @@ class TrialFailure:
     """First cause in this trial's serial row prefix."""
 
 class FitCovariance:
-    """Local least-squares covariance and rank evidence.
+    """Local inverse information, sandwich covariance and rank evidence.
 
     Notes
     -----
-    The unscaled matrix is the inverse local weighted normal matrix; apply variance_factor only under the stated unknown-common-variance assumption. No covariance is claimed for unfinished, rank-deficient, active-bound or minimax estimates. Model discrepancy and physical validation are outside this local estimate.
+    Inverse information is linearized. For a robust score it represents inverse
+    objective curvature. The sandwich is the corresponding statistical estimate.
     """
     left_vectors: list[float]
     """Optional flattened row-major thin left singular vectors (M, min(M,U)) of the complete
@@ -5152,10 +5337,30 @@ class FitCovariance:
     """Maximum absolute projected objective-gradient component in native normalized optimizer
     coordinates; may be nonfinite when unavailable.
     """
-    status: str
-    """Covariance availability: available, not_converged, rank_deficient, active_bound, unavailable
-    or minimax_unavailable.
-    """
+    @property
+    def status(self) -> str:
+        """Covariance availability, including singular or indefinite information."""
+        ...
+    @property
+    def data_rank(self) -> int:
+        """Rank of data and input rows before adding priors."""
+        ...
+    @property
+    def information_singular_values(self) -> list[float]:
+        """Singular values of the positive-curvature rows."""
+        ...
+    @property
+    def information_margin(self) -> float | None:
+        """One minus the squared norm of the scaled negative rows on the retained subspace."""
+        ...
+    @property
+    def prior_variance_ratio(self) -> list[list[float]]:
+        """Base-value variance divided by prior variance, in block and coordinate order."""
+        ...
+    @property
+    def prior_contrast_variance_ratio(self) -> list[list[float]]:
+        """Fitted to prior variance ratio for each declared contrast, in block order."""
+        ...
     assumption: str
     """Explicit local linearization/error assumptions; these limit interpretation of any returned
     covariance.
@@ -5167,8 +5372,8 @@ class FitCovariance:
     normalized residual/optimizer units.
     """
     objective_rows: list[int]
-    """Positive-weight observation row indices followed by observation_count+input_column labels
-    for measurement penalties.
+    """Positive-weight observation row indices followed by consecutive input and prior row labels,
+    starting at the observation count.
     """
     active_bounds: list[int]
     """Indices of complete optimizer coordinates lying within the native bound-activity distance."""
@@ -5183,10 +5388,10 @@ class FitCovariance:
     """
     variance_factor: Optional[float]
     """Optional sum(weight*r^2)/(objective_row_count-rank) for an unknown common residual variance;
-    absent with known measurement sigmas/covariance or insufficient degrees of freedom.
+    absent with a robust loss, a prior, known measurement uncertainty or insufficient degrees of freedom.
     """
     sandwich_optimizer: list[float]
-    """Flattened optimizer covariance from the Gauss–Newton group sandwich."""
+    """Flattened optimizer covariance from the linearized group sandwich."""
     sandwich_physical: list[float]
     """Flattened group sandwich covariance in the physical chart."""
     sandwich_se_ratio: list[float | None]
@@ -5504,6 +5709,22 @@ class FitResult:
     stability_predictions: list[Optional[Prediction]]
     data_cost: float
     stability_cost: float
+    @property
+    def prior_cost(self) -> float:
+        """Half the sum of squared whitened Gaussian prior residuals."""
+        ...
+    @property
+    def target_kind(self) -> str:
+        """Likelihood, posterior, robust score or generalized posterior for data and priors."""
+        ...
+    @property
+    def robust_weights(self) -> list[float]:
+        """Loss influence weights rho'(z²) in observation order. Excluded rows have zero weight."""
+        ...
+    @property
+    def objective_gradient(self) -> list[float]:
+        """Complete gradient in optimizer order, including any input coordinates."""
+        ...
 
     saturation_predictions: list[Optional[Prediction]]
 
@@ -5586,11 +5807,10 @@ class FitResult:
     iteration_seconds: list[float]
     """Per-Ceres-iteration elapsed timing in seconds; entry zero is the starting iteration."""
     iteration_costs: list[float]
-    """Per-Ceres-iteration dimensionless half squared weighted residual norm; entry zero is the
-    start.
+    """Per-Ceres-iteration objective cost. Entry zero is the start.
     """
     initial_cost: float
-    """Least-squares starting cost 0.5*sum(weight*r^2), extended for measurement errors; NaN for
+    """Starting cost including loss, prior, stability and measurement terms where declared. NaN for
     minimax. Failed evaluations may leave zero, which is meaningful only with status/usable.
     """
     final_cost: float
@@ -5664,6 +5884,9 @@ class RefitStart:
     active_upper: list[int]
     first_failure: TrialFailure | None
     stability_weighted_residuals: list[tuple[int, float]]
+    covariance_status: str
+    information_margin: float | None
+    negative_curvature: bool
 
 class BootstrapRecord:
     """Retained multiplicities, starts and predictions for a draw."""
@@ -5719,7 +5942,8 @@ def fit(parameters: Parameters, thermochemistry: Optional[ThermochemistryRecord]
         seconds: Optional[float] = None, minimax: MinimaxRequest | None = ...,
         uncertainty: MeasurementUncertainty | None = ...,
         prediction_rows: Sequence[Observation] = ..., groups: Sequence[int] = ...,
-        bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None
+        bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None,
+        priors: Sequence[GaussianPrior] = ...
         ) -> FitResult | list[FitResult] | BootstrapResult:
     """Estimate bounded parameters with native least squares or explicitly requested minimax.
 
@@ -6277,6 +6501,36 @@ class EquilibriumWorkLimits:
             None.
         """
         ...
+
+class DensityPathologyIsotherm:
+    """One declared temperature and its fixed-composition density evidence."""
+    temperature_k: float
+    diagnostics: DensityDiagnostics
+    loop_pairs: list[DensityLoopPair]
+
+class DensityPathologyCriticalCandidate:
+    """One critical start derived from a disappearing signed loop."""
+    temperature_bracket_k: list[float]
+    """The adjacent lower and upper declared isotherm temperatures in K."""
+    source_fold_indices: list[int]
+    """Downward and upward fold indices in the lower isotherm's diagnostics."""
+    result: Optional[EquilibriumResult]
+    """Native attempted result, or None if the shared budget refused the attempt."""
+    confirmed: bool
+    cause: str
+
+class DensityPathologyReport:
+    """Finite isotherm and critical-candidate evidence for one parameter set."""
+    probe_pressure_pa: float
+    isotherms: list[DensityPathologyIsotherm]
+    critical_candidates: list[DensityPathologyCriticalCandidate]
+    additional_dense_loop: bool
+    multiple_critical_points: bool
+    partial: bool
+    stop: str
+
+def density_pathology_report(model: HelmholtzModel, temperature_nodes: Sequence[float], pressure: float,
+    density_request: DensityDiagnosticRequest, critical_limits: EquilibriumWorkLimits) -> DensityPathologyReport: ...
 
 class EquilibriumStartsResult:
     """Ordered start outcomes and actual budget use."""

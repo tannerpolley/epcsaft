@@ -2,6 +2,13 @@
 
 // The case registry. Each case function is defined in one regression_*_checks.cpp unit.
 namespace regression_checks {
+void check_robust_location();
+void check_robust_leverage();
+void check_signed_information();
+void check_gaussian_prior();
+void check_robust_replication();
+void check_robust_gradient_and_hold();
+void check_robust_prior_refusals();
 void check_bootstrap_location();
 void check_bootstrap_weighted_fit();
 void check_bootstrap_starts();
@@ -74,6 +81,13 @@ int main(int argc, char** argv) {
     using namespace regression_checks;
     initialize_bootstrap_worker(argc, argv);
     return recording_support::run(argc, argv, {
+        {{"native.regression.robust-location", "robust-location"}, check_robust_location, "loss-prior"},
+        {{"native.regression.robust-leverage", "robust-leverage"}, check_robust_leverage, "loss-prior"},
+        {{"native.regression.signed-information", "signed-information"}, check_signed_information, "loss-prior"},
+        {{"native.regression.gaussian-prior", "gaussian-prior"}, check_gaussian_prior, "loss-prior"},
+        {{"native.regression.robust-replication", "robust-replication"}, check_robust_replication, "loss-prior"},
+        {{"native.regression.robust-gradient-and-hold", "robust-gradient-and-hold"}, check_robust_gradient_and_hold, "loss-prior"},
+        {{"native.regression.robust-prior-refusals", "robust-prior-refusals"}, check_robust_prior_refusals, "loss-prior"},
         {{"native.regression.bootstrap-location", "bootstrap-location"}, check_bootstrap_location, "R2"},
         {{"native.regression.bootstrap-weighted-fit", "bootstrap-weighted-fit"}, check_bootstrap_weighted_fit, "R2"},
         {{"native.regression.bootstrap-starts", "bootstrap-starts"}, check_bootstrap_starts, "R2"},
@@ -117,7 +131,7 @@ int main(int argc, char** argv) {
         {{"native.regression.pressure-prediction-origin", "pressure-prediction-origin"}, check_pressure_prediction_origin, "R1"},
         {{"native.regression.addition-enthalpy", "addition-enthalpy"}, check_addition_enthalpy, "R2"},
         {{"native.regression.phase-bulk-relative-permittivity", "phase-bulk-relative-permittivity"}, check_phase_bulk_relative_permittivity, "R2"},
-        {{"native.regression.merkley-saturation-loading", "merkley-saturation-loading"}, check_merkley_saturation_loading, "R1"},
+        {{"native.regression.merkley-saturation-loading", "merkley-saturation-loading"}, check_merkley_saturation_loading, "merkley-saturation-loading"},
         {{"native.regression.saturation-capped-addition", "saturation-capped-addition"}, check_saturation_capped_addition, "R1"},
         {{"native.regression.addition-loading-cap-origin", "addition-loading-cap-origin"}, check_addition_loading_cap_origin, "R1"},
         {{"native.regression.ln-k", "ln-k"}, check_log_constant, "R2"},

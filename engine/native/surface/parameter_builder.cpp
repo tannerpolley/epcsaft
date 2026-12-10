@@ -98,6 +98,8 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
         const auto &x = e.index;
         const bool wolbach = e.identity == "wolbach-sandler";
         if (!wolbach && e.identity != "arithmetic-energy-geometric-volume") reject("unknown association rule " + id(e));
+        if (wolbach && p.association_volume_scale == AssociationVolumeScale::DiameterCubed)
+            reject("association_volume_scale diameter-cubed is incompatible with wolbach-sandler");
         const auto edge = [&](int a, int b) {
             return int(x[a] * s + x[b]);
         };
@@ -120,6 +122,17 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
     if ((!p.pathway_weight.empty() || !p.site_pathway.empty() || !owners[int(Law::KijComplement)].empty()) &&
         (p.site_pathway.empty() || rows["pathway_weight"].size() != 3 || p.pathway_loading[0] < 0))
         reject("incomplete or unconsumed pathway_weight declaration");
+    const auto &lij_laws = owners[int(Law::Lij)];
+    const auto nonzero_lij = [&](std::size_t i, std::size_t j) {
+        const auto n = names.size();
+        if (p.l_ij[i * n + j] != 0.0) return true;
+        const auto law = lij_laws.find(std::min(i, j) * n + std::max(i, j));
+        if (law == lij_laws.end()) return false;
+        for (std::size_t term = 0; term < p.temperature_law_coefficient.size(); ++term)
+            if (p.temperature_law_term_law[term] == law->second && p.temperature_law_coefficient[term] != 0.0)
+                return true;
+        return false;
+    };
     std::map<Index, bool> cross;
     for (std::size_t a = 0; a < s; ++a)
         for (std::size_t b = 0; b < s; ++b) {
@@ -127,6 +140,8 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
             if (active && !p.site_pathway.empty() && p.site_pathway[a] != p.site_pathway[b])
                 reject("association edge crosses pathway blocks: sites " + std::to_string(a) + "/" + std::to_string(b));
             auto i = std::size_t(p.site_component[a]), j = std::size_t(p.site_component[b]);
+            if (active && p.association_volume_scale == AssociationVolumeScale::DiameterCubed && nonzero_lij(i, j))
+                reject("association_volume_scale diameter-cubed requires identically zero l_ij on active site pairs");
             if (i < j) cross[{i, j}] |= active;
         }
     for (const auto &[ix, active] : cross)
@@ -146,6 +161,13 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         reject("site structural lists have different sizes");
     if (d.association_choice != "general-site" && (d.association_choice != "none" || s))
         reject("invalid association choice or topology: " + d.association_choice);
+    if (d.association_volume_scale) {
+        const auto &scale = *d.association_volume_scale;
+        if (scale == "diameter-cubed") p.association_volume_scale = AssociationVolumeScale::DiameterCubed;
+        else if (scale != "sigma-cubed") reject("unknown association_volume_scale " + scale);
+        if (d.association_choice == "none" || p.ideal_gas)
+            reject("association_volume_scale requires general-site association");
+    }
     for (int i : d.site_component)
         if (i < 0 || std::size_t(i) >= n) reject("site component out of range");
     using E = ElectrolyteForm;

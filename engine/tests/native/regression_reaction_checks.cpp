@@ -1,5 +1,6 @@
 // Reaction constants, ln K, addition enthalpies and the reactive Cp fit.
 #include "regression_checks_shared.hpp"
+#include "binary128_support.hpp"
 #include <cstring>
 
 namespace regression_checks {

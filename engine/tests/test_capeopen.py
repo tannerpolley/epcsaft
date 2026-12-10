@@ -19,16 +19,39 @@ from tests.equilibrium.test_molar_targets import benzene as benzene
 from tests.native_inputs import MEA, decode, halite_in_water, held, mea_cp, mea_mapping
 from tests.packets import PACKETS, parameters_json
 
+GROSS_SADOWSKI_PACKET = "feos-gross-sadowski-2001/1"
+
+
+@pytest.fixture(scope="module")
+def gross_sadowski_packet_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    # Fresh packages still resolve compound metadata. Limit each lookup to the supplying packet.
+    data = tmp_path_factory.mktemp("capeopen-data")
+    root = data / "packets"
+    version = root / GROSS_SADOWSKI_PACKET
+    version.parent.mkdir(parents=True)
+    version.symlink_to(PACKETS / GROSS_SADOWSKI_PACKET, target_is_directory=True)
+    (data / "packet-index.json").symlink_to(PACKETS.parent / "packet-index.json")
+    return root
+
+
+@pytest.fixture(scope="module")
+def benzene_toluene(gross_sadowski_packet_root: Path) -> Mixture:
+    return Mixture(Parameters.from_packets(
+        gross_sadowski_packet_root,
+        [(GROSS_SADOWSKI_PACKET, ["benzene", "toluene"])],
+        k_ij={("benzene", "toluene"): 0.0},
+    ))
+
+
+@pytest.fixture(scope="module")
+def ethane(gross_sadowski_packet_root: Path) -> Pure:
+    return Pure(Parameters.from_packets(gross_sadowski_packet_root, [(GROSS_SADOWSKI_PACKET, ["ethane"])]))
+
 
 @pytest.fixture
-def package() -> capeopen.PropertyPackage:
-    params = Parameters.from_packets(
-        PACKETS,
-        [("feos-gross-sadowski-2001/1", ["benzene", "toluene"])],
-        k_ij={("benzene", "toluene"): 0.0},
-    )
+def package(benzene_toluene: Mixture) -> capeopen.PropertyPackage:
     return capeopen.PropertyPackage(
-        Mixture(params), phases=[Phase("Liquid", kind="liquid"), Phase("Vapor", kind="vapor")]
+        benzene_toluene, phases=[Phase("Liquid", kind="liquid"), Phase("Vapor", kind="vapor")]
     )
 
 
@@ -376,11 +399,10 @@ def test_ln_phi_validates_before_native_calls(package: capeopen.PropertyPackage,
             package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, fraction, 8)
 
 
-def test_density_branch_mismatch_leaves_material_unchanged() -> None:
-    model = Pure(Parameters.from_packets(PACKETS, [("feos-gross-sadowski-2001/1", ["ethane"])]))
-    package = capeopen.PropertyPackage(model, phases=[Phase("Liquid", kind="liquid")])
+def test_density_branch_mismatch_leaves_material_unchanged(ethane: Pure) -> None:
+    package = capeopen.PropertyPackage(ethane, phases=[Phase("Liquid", kind="liquid")])
     material = liquid_material(package, 300.0, 100.0, (1.0,))
-    state = model.state(300.0, P=100.0, phase="liquid")
+    state = ethane.state(300.0, P=100.0, phase="liquid")
     assert state.density_branch_mismatch and state.returned_density_branch == _core.DensityBranch.Vapor
     assert f"{state.molar_density:.6f}" == "0.040091"
     before = material._values.copy(), material.GetPresentPhases()
@@ -623,15 +645,9 @@ def test_flash_quality_endpoints(
     package: capeopen.PropertyPackage, quality: float, pressure: str, temperature: str,
     shares: tuple[float, float], evidence: Any,
 ) -> None:
-    feed = eq.MoleFractions({"benzene": 0.5, "toluene": 0.5})
-    bubble_or_dew = (
-        eq.bubble_point(liquid=Phase("L", kind="liquid"), T=450.0, feed=feed) if quality == 0.0 else
-        eq.dew_point(vapor=Phase("V", kind="vapor"), T=450.0, feed=feed)
-    )
-    for fixed, value, free, inputs, problem, printed, precision in (
-        (_TEMPERATURE, 450.0, "pressure", {"temperature": 450.0}, bubble_or_dew, pressure, ".2f"),
-        (_PRESSURE, 1e5, "temperature", {"pressure": 1e5, "temperature_guess": 370.0},
-         replace(bubble_or_dew, T=eq.Free(370.0), P=1e5), temperature, ".4f"),
+    for fixed, value, free, inputs, printed, precision in (
+        (_TEMPERATURE, 450.0, "pressure", {"temperature": 450.0}, pressure, ".2f"),
+        (_PRESSURE, 1e5, "temperature", {"pressure": 1e5, "temperature_guess": 370.0}, temperature, ".4f"),
     ):
         material = flash_material(package)
         material.SetOverallProp(fixed[0], None, (value,))
@@ -643,11 +659,11 @@ def test_flash_quality_endpoints(
         package.CalcEquilibrium(fixed, spec, "Unspecified")
         spec_values: dict[str, Any] = inputs
         point = StatePoint(package._model, fraction=(0.5, 0.5), phaseFraction=quality, **spec_values)
-        native = eq.solve_equilibrium(package._model, problem)
         assert_flash(material, point, _LV)
+        native = point.result
+        assert native is not None and native.success
         actual, = material.GetOverallProp(free, None)
         evidence.observe(f"capeopen/{fixed[0]}-Q{quality:g}/{free}", value=actual, phase_fractions=shares)
-        assert native.success, native.message
         assert actual == getattr(native, free)
         assert format(actual, precision) == printed
         assert tuple(native.phase_fractions) == shares
@@ -789,14 +805,13 @@ def test_flash_initialisation_and_native_cause(package: capeopen.PropertyPackage
     assert (material._values, material.GetPresentPhases()) == before
 
 
-def test_flash_density_branch_mismatch() -> None:
-    model = Pure(Parameters.from_packets(PACKETS, [("feos-gross-sadowski-2001/1", ["ethane"])]))
+def test_flash_density_branch_mismatch(ethane: Pure) -> None:
     liquid = Phase("Liquid", kind="liquid")
-    package = capeopen.PropertyPackage(model, phases=[liquid])
+    package = capeopen.PropertyPackage(ethane, phases=[liquid])
     material = flash_material(package, ("Liquid",), (1.0,))
     material.SetOverallProp("temperature", None, (300.0,))
     material.SetOverallProp("pressure", None, (100.0,))
-    native = StatePoint(model, fraction=(1.0,), phase=liquid, temperature=300.0, pressure=100.0)
+    native = StatePoint(ethane, fraction=(1.0,), phase=liquid, temperature=300.0, pressure=100.0)
     assert native.state.density_branch_mismatch and format(native.density, ".6f") == "0.040091"
     before = material._values.copy(), material.GetPresentPhases()
     with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="^CalcEquilibrium: density_branch_mismatch"):
