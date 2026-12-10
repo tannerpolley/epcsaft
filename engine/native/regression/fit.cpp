@@ -38,12 +38,14 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iterator>
 #include <limits>
@@ -53,6 +55,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <type_traits>
@@ -820,7 +823,8 @@ struct ObservationEvaluator::Impl final {
         return false;
     }
 
-    bool evaluate(const std::vector<double>& point, bool columns, ObservationEvaluation& out, bool copy = true) {
+    bool evaluate(const std::vector<double>& point, bool columns, ObservationEvaluation& out, bool copy = true,
+                  const std::function<bool(const ObservationEvaluation&)>& accept = {}) {
         core::Scope scope("fit_evaluation");
         const bool same_point = at_point(point);
         const bool hit = same_point && (!columns || accepted->columns);
@@ -863,7 +867,8 @@ struct ObservationEvaluator::Impl final {
         });
         if (!same_point) transitions(trial);
         if (!failure) failure = objective(trial);
-        for (auto fd : workers.sockets) put(fd, !failure);
+        const bool keep = !failure && (!accept || accept(rows));
+        for (auto fd : workers.sockets) put(fd, keep);
         if (failure) {
             if (rows.first_numerical_failure_observation > failure->row) rows.first_numerical_failure.reset();
             if (!rows.saturation_predictions.empty()) result.saturation_predictions = rows.saturation_predictions;
@@ -871,6 +876,7 @@ struct ObservationEvaluator::Impl final {
             out = std::move(rows);
             return fail(point, std::move(*failure), out);
         }
+        if (!keep) return false;
         if (terminal) out = std::move(rows);
         else {
             core::retain_first(result.first_numerical_failure, rows.first_numerical_failure);
@@ -884,21 +890,26 @@ struct ObservationEvaluator::Impl final {
         ObservationEvaluation scratch;
         return evaluate(point, columns, scratch, false) ? &accepted->rows : nullptr;
     }
-    bool gradient_at(const std::vector<double>& point, std::vector<double>& out) {
-        const auto* rows = evaluated_point(point, true);
-        if (!rows) return false;
-        const auto count = rows->weighted.size();
-        const Eigen::Map<const RowMatrix> j(rows->optimizer_gradient.data(), count, width());
+    bool objective_gradient(const ObservationEvaluation& rows, std::vector<double>& out) const {
+        const auto count = rows.weighted.size();
+        const Eigen::Map<const RowMatrix> j(rows.optimizer_gradient.data(), count, width());
         out.resize(width());
-        const Eigen::Map<const Eigen::VectorXd> residual(rows->weighted.data(), count);
+        const Eigen::Map<const Eigen::VectorXd> residual(rows.weighted.data(), count);
         Eigen::Map<Eigen::VectorXd> gradient(out.data(), width());
         if (loss) {
             Eigen::VectorXd score = residual;
             for (std::size_t i = 0; i < n; ++i)
-                if (robust_row(i)) score[i] *= rows->robust_weights[i] * multiplicity(i);
+                if (robust_row(i)) score[i] *= rows.robust_weights[i] * multiplicity(i);
             gradient.noalias() = j.transpose() * score;
         } else gradient.noalias() = j.transpose() * residual;
-        return all_finite(out) || fail(point, {count, count, ObservationStatus::Nonfinite, true, "weighted objective gradient not finite"}, *rows);
+        return all_finite(out);
+    }
+    bool gradient_at(const std::vector<double>& point, std::vector<double>& out) {
+        const auto* rows = evaluated_point(point, true);
+        if (!rows) return false;
+        const auto count = rows->weighted.size();
+        return objective_gradient(*rows, out)
+            || fail(point, {count, count, ObservationStatus::Nonfinite, true, "weighted objective gradient not finite"}, *rows);
     }
 };
 
@@ -1011,6 +1022,7 @@ public:
     }
     int AmbientSize() const override { return static_cast<int>(lower_.size()); }
     int TangentSize() const override { return static_cast<int>(free_.size()); }
+    const std::vector<int>& free() const { return free_; }
     bool Plus(const double* x, const double* delta, double* out) const override {
         double alpha = 1.0;
         std::size_t limit = free_.size();
@@ -1043,6 +1055,115 @@ private:
     std::vector<int> held_;
     ObservationEvaluator::Impl& evaluator_;
 };
+
+double projected_gradient_norm(const std::vector<double>& point, const std::vector<double>& gradient,
+                               const std::vector<double>& lower, const std::vector<double>& upper) {
+    double norm = 0.0;
+    for (std::size_t c = 0; c < point.size(); ++c)
+        norm = std::max(norm, std::abs(std::clamp(gradient[c], point[c] - upper[c], point[c] - lower[c])));
+    return norm;
+}
+
+bool cost_roundoff_stop(std::string_view message, double relative_roundoff) {
+    // Ceres 2.2 exposes the stopping criterion and the last relative change only in its summary text.
+    constexpr std::string_view prefix = "Function tolerance reached. |cost_change|/cost: ";
+    if (!message.starts_with(prefix)) return false;
+    message.remove_prefix(prefix.size());
+    double change = 0.0;
+    const auto parsed = std::from_chars(message.data(), message.data() + message.size(), change);
+    return parsed.ec == std::errc{} && change <= relative_roundoff;
+}
+
+Eigen::VectorXd stationarity_step(const ObservationEvaluator::Impl& evaluator, const std::vector<int>& free,
+                                  const std::vector<double>& gradient) {
+    const auto& rows = evaluator.accepted->rows;
+    const auto count = static_cast<Eigen::Index>(rows.weighted.size());
+    const Eigen::Map<const RowMatrix> full(rows.optimizer_gradient.data(), count, evaluator.width());
+    const Eigen::MatrixXd jacobian = full(Eigen::all, free);
+    const Eigen::VectorXd rhs = -Eigen::Map<const Eigen::VectorXd>(gradient.data(), gradient.size())(free);
+    Eigen::VectorXd curvature = Eigen::VectorXd::Ones(count);
+    for (std::size_t i = 0; evaluator.loss && i < evaluator.n; ++i)
+        if (evaluator.robust_row(i)) curvature[i] = evaluator.multiplicity(i) * rows.loss_curvature[i];
+    Eigen::LLT<Eigen::MatrixXd> factor(jacobian.transpose() * curvature.asDiagonal() * jacobian);
+    if (factor.info() != Eigen::Success && evaluator.loss) {
+        // The signed linearized information can be indefinite. Use the positive IRLS model for its step.
+        for (std::size_t i = 0; i < evaluator.n; ++i)
+            if (evaluator.robust_row(i)) curvature[i] = evaluator.multiplicity(i) * rows.robust_weights[i];
+        factor.compute(jacobian.transpose() * curvature.asDiagonal() * jacobian);
+    }
+    if (factor.info() != Eigen::Success) return {};
+    return factor.solve(rhs);
+}
+
+std::optional<FitTermination> refine_stationarity(ObservationEvaluator::Impl& evaluator,
+    std::vector<double>& point, std::vector<double>& gradient, const std::vector<double>& lower,
+    const std::vector<double>& upper, const ceres::Solver::Options& options, const std::string& message,
+    int remaining, std::chrono::steady_clock::time_point started) {
+    using T = FitTermination;
+    using Clock = std::chrono::steady_clock;
+    const auto& initial = evaluator.accepted->rows;
+    // A subtraction compares two rounded sums of nonnegative row costs.
+    const double relative_roundoff = 2.0 * std::numeric_limits<double>::epsilon() * initial.weighted.size();
+    if (initial.cost <= 0.0 || !cost_roundoff_stop(message, relative_roundoff)) return {};
+    const double tolerance = options.gradient_tolerance;
+    double norm = projected_gradient_norm(point, gradient, lower, upper);
+    if (!(norm > tolerance)) return {};
+    const auto elapsed = [started] { return std::chrono::duration<double>(Clock::now() - started).count(); };
+    const double budget = evaluator.request.controls.maximum_elapsed_time_seconds;
+    double best_cost = initial.cost;
+    bool refining = false;
+    while (norm > tolerance) {
+        if (remaining <= 0) return T::IterationLimit;
+        if (elapsed() >= budget) return T::TimeLimit;
+        const auto iteration_started = elapsed();
+        BoxChart box(point, lower, upper, select_held(point, gradient, lower, upper), evaluator);
+        if (box.free().empty()) break;
+        const Eigen::VectorXd step = stationarity_step(evaluator, box.free(), gradient);
+        if (step.size() == 0 || !step.allFinite()) break;
+        const double roundoff = relative_roundoff * best_cost;
+        if (!refining) {
+            const Eigen::Map<const Eigen::VectorXd> g(gradient.data(), gradient.size());
+            // A Ceres step can also round to zero after trust-region shrinkage far from a minimum.
+            if (std::abs(g(box.free()).dot(step)) * 0.5 > roundoff) return {};
+            refining = true;
+        }
+        std::vector<double> trial(point.size()), trial_gradient;
+        bool improved = false;
+        for (double damping = 1.0; remaining > 0; damping *= 0.5) {
+            if (elapsed() >= budget) return T::TimeLimit;
+            if (interrupted()) throw FitInterrupted{};
+            const Eigen::VectorXd delta = damping * step;
+            box.Plus(point.data(), delta.data(), trial.data());
+            if (trial == point) break;
+            --remaining;
+            const double trial_started = damping == 1.0 ? iteration_started : elapsed();
+            ObservationEvaluation rejected;
+            improved = evaluator.evaluate(trial, true, rejected, false, [&](const ObservationEvaluation& rows) {
+                if (elapsed() >= budget || rows.cost - best_cost > roundoff) return false;
+                if (!evaluator.objective_gradient(rows, trial_gradient))
+                    return evaluator.fail(trial, {rows.weighted.size(), rows.weighted.size(),
+                        ObservationStatus::Nonfinite, true, "weighted objective gradient not finite"}, rows);
+                const double candidate = projected_gradient_norm(trial, trial_gradient, lower, upper);
+                if (candidate >= norm) return false;
+                norm = candidate;
+                best_cost = std::min(best_cost, rows.cost);
+                return true;
+            });
+            evaluator.result.iteration_seconds.push_back(elapsed() - trial_started);
+            evaluator.result.iteration_costs.push_back(evaluator.accepted->rows.cost);
+            if (improved) {
+                point = std::move(trial);
+                gradient = std::move(trial_gradient);
+                break;
+            }
+        }
+        if (elapsed() >= budget) return T::TimeLimit;
+        if (!improved) break;
+    }
+    if (!refining) return {};
+    if (norm <= tolerance) return T::Settled;
+    return remaining <= 0 ? T::IterationLimit : T::CeresLimit;
+}
 
 class Cost final : public ceres::CostFunction {
 public:
@@ -1650,6 +1771,7 @@ static FitResult fit_parameters(const FitRequest& request) {
     int remaining = controls.maximum_iterations;
     double seconds = controls.maximum_elapsed_time_seconds;
     using T = FitTermination;
+    const auto started = std::chrono::steady_clock::now();
     for (bool first = true;; first = false) {
         if (!evaluator.gradient_at(optimizer, gradient)) {
             outcome.termination = T::Failure;
@@ -1686,8 +1808,18 @@ static FitResult fit_parameters(const FitRequest& request) {
             : summary.termination_type == ceres::USER_FAILURE ? T::CallbackFailure : T::Failure;
         break;
     }
-    result.iterations = result.iteration_costs.empty() ? 0 : result.iteration_costs.size() - 1;  // entry 0 is the start
     result.message = summary.message;  // label() substitutes the fixed texts
+    bool refined = false;
+    if (outcome.termination == T::Settled) {
+        if (const auto termination = refine_stationarity(evaluator, optimizer, gradient, lower, upper, options,
+                                                         summary.message, remaining, started)) {
+            refined = true;
+            outcome.termination = *termination;
+            if (*termination == T::Settled) result.message = "Projected gradient tolerance reached after cost-roundoff refinement.";
+            if (*termination == T::CeresLimit) result.message = "Cost roundoff prevented further projected gradient refinement.";
+        }
+    }
+    result.iterations = result.iteration_costs.empty() ? 0 : result.iteration_costs.size() - 1;  // entry 0 is the start
 
     result.optimizer = optimizer;
     if (!set.within_bounds(std::vector<double>(optimizer.begin(), optimizer.begin() + set.coordinates.size()))
@@ -1718,7 +1850,8 @@ static FitResult fit_parameters(const FitRequest& request) {
         outcome.acceptance = finish_checks(result, request, request.uncertainty ? &reconciled : nullptr);
         if (!finite_gradient) result.covariance.projected_gradient_norm = NAN;
         else {
-            for (std::size_t c = 0; c < width; ++c)
+            if (refined) result.covariance.projected_gradient_norm = projected_gradient_norm(optimizer, gradient, lower, upper);
+            else for (std::size_t c = 0; c < width; ++c)
                 result.covariance.projected_gradient_norm = std::max(result.covariance.projected_gradient_norm,
                     std::abs(optimizer[c] - std::clamp(optimizer[c] - gradient[c], lower[c], upper[c])));
             result.objective_gradient = std::move(gradient);
