@@ -11,7 +11,7 @@ program=$1 source=$(realpath "$2")
 build_dir="$(<build/environment-wheel/meson-build-dir)"
 out="$PWD/build/native-drivers/$(basename "$source" .cpp)"
 mkdir -p "$out"
-meson compile -C "$build_dir" "$program" >&2
+meson compile -C "$build_dir" -j "$(tools/build-jobs)" "$program" >&2
 python3 - "$build_dir" "$program" "$source" "$out" "$PWD/engine/tests/native" <<'PY' >&2
 import json, shlex, subprocess, sys
 build, program, source, out, tests = sys.argv[1:]

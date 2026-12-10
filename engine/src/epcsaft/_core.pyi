@@ -1338,6 +1338,7 @@ class PropertyActionBatch:
     density_message: str
     """Native density refusal explanation, possibly empty."""
     density_convergence: Optional[Convergence]
+    density_pressure_closure: DensityPressureClosure | None
     """Density-closure failure record when a ConvergenceFailure was caught. None
     for successful pressure closure and for failures without that record."""
 
@@ -1406,6 +1407,7 @@ class State:
     """Residual molar Helmholtz energy divided by RT, dimensionless."""
     compressibility_factor: float
     """Compressibility factor P/(rho RT), dimensionless."""
+    requested_pressure: float | None
     pressure: float
     """Calculated EOS pressure in Pa; a pressure-closed state retains its closure residual."""
     residual_chemical_potential_over_rt: list[Optional[float]]
@@ -1488,6 +1490,7 @@ class State:
     pathway_weight: Optional[float]
     """Pathway weight w at this phase's temperature and composition, or None when no weight is declared."""
     density_convergence: Optional[Convergence]
+    density_pressure_closure: DensityPressureClosure | None
     """Pressure-root convergence evidence, or None for a direct density state."""
     thermochemistry_status: ThermochemistryStatus
     """Availability of the ideal-gas thermochemistry used by ideal and total quantities."""
@@ -1676,6 +1679,25 @@ class SweepCounters:
     recordings: int
     """Number of automatic-differentiation recordings."""
 
+class DensityPressureWitness:
+    precision_bits: int
+    lower_density: float
+    upper_density: float
+    lower_residual_pa: float
+    upper_residual_pa: float
+    pressure_uncertainty_pa: float
+    lower_log_packing: float | None
+    upper_log_packing: float | None
+
+class DensityPressureClosure:
+    target_pressure_pa: float
+    achieved_pressure_pa: float
+    signed_residual_pa: float
+    relative_residual: float
+    relative_tolerance: float
+    requested_tolerance_met: bool
+    witness: DensityPressureWitness | None
+
 class StateStatus:
     """Availability or scalar exception category for a declared state row."""
     Available: StateStatus
@@ -1685,6 +1707,7 @@ class StateStatus:
     DensityStructureError: StateStatus
     EosError: StateStatus
     DomainError: StateStatus
+    PressurePrecisionLimited: StateStatus
 
 class StateBatch:
     domain_violations: list[OutsideDomain] | None
@@ -1707,6 +1730,7 @@ class StateBatch:
     bulk_relative_permittivity: list[Optional[float]]
     residual_helmholtz: list[Optional[float]]
     compressibility_factor: list[Optional[float]]
+    requested_pressure: list[float | None]
     pressure: list[Optional[float]]
     residual_chemical_potential_over_rt: list[Optional[list[Optional[float]]]]
     log_fugacity_coefficient: list[Optional[Optional[list[Optional[float]]]]]
@@ -1732,6 +1756,7 @@ class StateBatch:
     site_fractions: list[Optional[list[float]]]
     pathway_weight: list[Optional[Optional[float]]]
     density_convergence: list[Optional[Optional[Convergence]]]
+    density_pressure_closure: list[DensityPressureClosure | None]
     thermochemistry_status: list[Optional[ThermochemistryStatus]]
     density_branch: list[Optional[DensityBranch]]
     requested_density_branch: list[Optional[DensityBranch]]
@@ -2420,6 +2445,10 @@ class SolidSpec:
     """Pure solid caloric intervals at their source pressures."""
     amount: AmountSpec
     """Free solid amount or Pinned(0) absent solid; other pinned fractions are not admitted."""
+    pressure_min_pa: Optional[float]
+    """Inclusive lower equilibrium pressure in Pa."""
+    pressure_max_pa: Optional[float]
+    """Inclusive upper equilibrium pressure in Pa."""
     def __init__(self) -> None:
         """Initialize SolidSpec from the declared inputs.
 
@@ -3513,6 +3542,7 @@ class EquilibriumResult:
     terminal_numerical_failure: Convergence | None
     last_full_evaluation: Convergence | None
     phase_pressures: list[float]
+    phase_pressure_closures: list[DensityPressureClosure]
 
     """Solved phases and numerical evidence on the declared feed basis.
 

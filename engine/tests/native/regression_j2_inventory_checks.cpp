@@ -1,5 +1,10 @@
 // R2 J2, R3 and Cp recovery; hydration failures, minimax consistency, inventory boundaries and electrostatics.
 #include "regression_checks_shared.hpp"
+#include "contributions/msa_tape.hpp"
+#include "properties/helmholtz_kernels.hpp"
+
+#include <Eigen/LU>
+#include <Eigen/SVD>
 
 namespace regression_checks {
 
@@ -1066,12 +1071,12 @@ void check_neutral_electrostatics() {
     for (double salt : {0.0, 1e-4, 1e-6, 1e-8}) {
         const std::vector<double> x{1 - 2 * salt, salt, salt};
         const std::vector<double> point{298.15, neutral.molar_density, p.born_diameter_angstrom[1]};
-        std::vector<detail::AD> variables(point.begin(), point.end());
+        std::vector<CppAD::AD<double>> variables(point.begin(), point.end());
         CppAD::Independent(variables);
-        const auto record = detail::make_tape_parameters(p, active, {variables[2]});
+        const auto record = detail::make_tape_parameters<CppAD::AD<double>>(p, active, {variables[2]});
         const auto terms = detail::supported_electrostatics(variables[0], variables[1],
-            std::vector<detail::AD>(x.begin(), x.end()), x, record);
-        CppAD::ADFun<double> tape(variables, std::vector<detail::AD>{terms.second, terms.first.screening});
+            std::vector<CppAD::AD<double>>(x.begin(), x.end()), x, record);
+        CppAD::ADFun<double> tape(variables, std::vector<CppAD::AD<double>>{terms.second, terms.first.screening});
         const auto values = tape.Forward(0, point), gradient = tape.Jacobian(point);
         const auto born_hessian = tape.Hessian(point, 0), dh_hessian = tape.Hessian(point, 1);
         const auto inputs = fields({field("salt_fraction", salt), field("T_K", point[0]), field("rho_mol_m3", point[1]),

@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import pytest
@@ -25,46 +26,55 @@ def test_installed_packet_calculations(tmp_path: Path) -> None:
         epcsaft.Parameters.from_packets(root, [("feos-gross-sadowski-2002/1", ["benzene"])])
 
 
-def test_staged_inventory_rejects_bad_bytes(tmp_path: Path) -> None:
+def test_staged_inventory_rejects_bad_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stage = tmp_path / "data"
     subprocess.run([sys.executable, "-B", STAGER, "stage", stage], check=True)
-    verify = [sys.executable, "-B", str(STAGER), "verify", str(stage)]
-    subprocess.run(verify, check=True)
+    spec = spec_from_file_location("stage_bundled_packets", STAGER)
+    assert spec is not None and spec.loader is not None
+    stager = module_from_spec(spec)
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "path", sys.path.copy())
+        spec.loader.exec_module(stager)
+    stager.verify_staged(stage)
     packet = stage / ETHANOL
     manifest = packet / "packet.toml"
     original = manifest.read_bytes()
     manifest.write_bytes(original + b"\n")
-    mismatch = subprocess.run(verify, capture_output=True, text=True)
-    assert mismatch.returncode != 0 and "differs from the allowlist" in mismatch.stderr
+    with pytest.raises(ValueError, match="differs from the allowlist"):
+        stager.verify_staged(stage)
     manifest.write_bytes(original)
     payload = packet / "parameters/parameters.json"
     saved = payload.rename(tmp_path / payload.name)
-    missing = subprocess.run(verify, capture_output=True, text=True)
-    assert missing.returncode != 0 and "listed file is missing" in missing.stderr
+    with pytest.raises(ValueError, match="listed file is missing"):
+        stager.verify_staged(stage)
     saved.rename(payload)
     (packet / "parameters/extra.json").write_text("{}", encoding="utf-8")
-    extra = subprocess.run(verify, capture_output=True, text=True)
-    assert extra.returncode != 0 and "unlisted files" in extra.stderr
+    with pytest.raises(ValueError, match="unlisted files"):
+        stager.verify_staged(stage)
     (packet / "parameters/extra.json").unlink()
     shutil.copytree(packet, packet.with_name("2"))
-    other_version = subprocess.run(verify, capture_output=True, text=True)
-    assert other_version.returncode != 0 and "Unexpected staged packet inventory" in other_version.stderr
+    with pytest.raises(ValueError, match="Unexpected staged packet inventory"):
+        stager.verify_staged(stage)
     shutil.rmtree(packet.with_name("2"))
     index_path = stage / "packet-index.json"
     original_index = index_path.read_bytes()
     assert b'"64-17-5"' in original_index
     index_path.write_bytes(original_index.replace(b'"64-17-5"', b'"123-45-6"', 1))
-    tampered_index = subprocess.run(verify, capture_output=True, text=True)
-    assert tampered_index.returncode != 0 and "differs from allowlist" in tampered_index.stderr
+    with pytest.raises(ValueError, match="differs from allowlist"):
+        stager.verify_staged(stage)
     index_path.write_bytes(original_index)
     stray_dir = tmp_path / "tests" / "cases" / "stray"
     stray_dir.mkdir(parents=True)
     (stray_dir / "packet.toml").write_bytes(b"packet_id = 'stray'\n")
-    stray_archive = subprocess.run([*verify, "--archive-root", str(tmp_path)], capture_output=True, text=True)
-    assert stray_archive.returncode != 0 and "Archive packet manifests mismatch" in stray_archive.stderr
+    mismatch = subprocess.run(
+        [sys.executable, "-B", STAGER, "verify", stage, "--archive-root", tmp_path],
+        capture_output=True,
+        text=True,
+    )
+    assert mismatch.returncode != 0 and "Archive packet manifests mismatch" in mismatch.stderr
     (stray_dir / "packet.toml").unlink()
     (stray_dir / "packet.toml").symlink_to(manifest)
-    symlink_archive = subprocess.run([*verify, "--archive-root", str(tmp_path)], capture_output=True, text=True)
-    assert symlink_archive.returncode != 0 and "Symlinked packet manifests" in symlink_archive.stderr
+    with pytest.raises(ValueError, match="Symlinked packet manifests"):
+        stager.verify_staged(stage, archive_root=tmp_path)
     shutil.rmtree(tmp_path / "tests")
-    subprocess.run([*verify, "--archive-root", str(tmp_path)], check=True)
+    stager.verify_staged(stage, archive_root=tmp_path)

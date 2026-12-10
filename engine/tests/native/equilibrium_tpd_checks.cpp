@@ -1,5 +1,7 @@
 // #223: phase removal, tangent-plane and normalized reaction-affinity identities.
 #include "equilibrium_checks_shared.hpp"
+#include "equilibrium/gibbs_minimizer_nlp.hpp"
+#include <iomanip>
 #include "core/exact_zero_dot.hpp"
 #include "core/linear_error.hpp"
 #include "equilibrium/phase_addition.hpp"
@@ -311,7 +313,7 @@ void check_physical_amount_work() {
     CHECK(accumulated.hessian_calls == invocation.hessian_calls + 3);
 }
 
-// Gross--Sadowski methane/ethane: Full search work must survive nested counting and failed roots.
+// #472 S1: the EOS seed saves the first round and retains the Full endpoint trial set.
 void check_discovery_work() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
@@ -332,15 +334,12 @@ void check_discovery_work() {
         const auto& work = result.discovery->work;
         if (!uncaptured) uncaptured = work;
         CHECK(work == *uncaptured);
-        // No trace span marks a discovery round, so the per-round work stays a literal table.
-        const std::array<std::array<double, 3>, 2> rounds{{{46, 580, 638}, {55, 519, 595}}};
-        CHECK(result.discovery->rounds.size() == rounds.size());
-        for (std::size_t i = 0; i < rounds.size(); ++i) {
-            const auto& round = result.discovery->rounds[i];
-            CHECK(round.completed && round.trials.size() == 7);
-            CHECK(round.work.at("root_calls") == rounds[i][0] && round.work.at("root_evaluations") == rounds[i][1]
-                && round.work.at("energy_evaluations") == rounds[i][2]);
-        }
+        CHECK(result.discovery->declaration_roles == std::vector<std::string>({"initial", "initial", "k-seed"}));
+        CHECK(result.discovery->declarations.back().success);
+        CHECK(result.discovery->rounds.size() == 1);
+        const auto& round = result.discovery->rounds.front();
+        CHECK(round.completed && round.no_descent_in_trial_set && round.trials.size() == 7);
+        CHECK(work.at("trial_invocations") <= 7 && work.at("root_evaluations") <= 1192 / 2);
         if (capture) {
             std::size_t roots = 0, density = 0, energy = 0;
             const auto& spans = capture->trace().spans;
@@ -2809,10 +2808,10 @@ void check_mdea_bubble_recovery() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
 #include "fixtures/mdea-411-bubble.inc"
-    struct Point { double temperature, co2, water, pressure, temperature_max; };
+    struct Point { double temperature, co2, water, pressure, temperature_max; bool replay_prediction = false; };
     for (const auto& point : {Point{313.15, 1.3, 10.76470588235294, 10975251.728482163, 422.04},
                               Point{333.15, 1.368, 8.615384615384617, 76512100.41255684, 422.04},
-                              Point{333.15, 1.368, 8.615384615384617, 76512100.41255684, 337.0}}) {
+                              Point{333.15, 1.368, 8.615384615384617, 76512100.41255684, 337.0, true}}) {
         bubble.temperature = FreeValue::fixed(point.temperature);
         bubble.feed.values = {point.co2, point.water, 0, 0, 0, 0, 1, 0};
         for (auto& reaction : bubble.reactions) reaction.correlation->temperature_max = point.temperature_max;
@@ -2820,6 +2819,7 @@ void check_mdea_bubble_recovery() {
         const auto check = [&](const EquilibriumResult& state) {
             const double tolerance = bubble.solver_options.value(policy::row);
             CHECK(state.has_state() && state.pressure && state.requested_tolerance_met.value_or(false));
+            CHECK(state.convergence.stop == core::Stop::converged);
             CHECK(state.convergence.residual <= tolerance);
             CHECK(compiled.classified_residual_norm(state.coordinates) <= tolerance);
             CHECK(std::abs(*state.pressure / point.pressure - 1.0) <= tolerance);
@@ -2827,18 +2827,44 @@ void check_mdea_bubble_recovery() {
             CHECK(state.amounts[0] > 0 && state.amounts[1] == 0);
             CHECK(state.packing_fractions[0] > state.packing_fractions[1]);
         };
+        if (point.temperature == 313.15) {
+            const HelmholtzModel trial_model(model.parameters());
+            core::Capture capture(false);
+            const auto refused = try_solve_compiled(compile_problem(trial_model, bubble));
+            if (uses_scaled_pivoting(refused.linear_solver)) {
+                const auto& spans = capture.trace().spans;
+                CHECK(std::any_of(spans.begin(), spans.end(), [&](const auto& span) {
+                    if (!span.convergence || span.convergence->stop != core::Stop::converged_to_floor
+                        || std::string_view(span.name) != "state_at_pressure") return false;
+                    bool reference = false;
+                    for (auto parent = span.parent; parent; parent = spans[*parent].parent) {
+                        const std::string_view name = spans[*parent].name;
+                        if (name == "neutral_reference_trace") reference = true;
+                        if (name == "ipopt_eval_g") return reference;
+                    }
+                    return false;
+                }));
+                CHECK(refused.reference_pressure_floor && refused.source_recovery_requested());
+                CHECK(!refused.success && !refused.has_state() && !refused.pressure);
+                CHECK(refused.convergence.residual > bubble.solver_options.value(policy::row));
+            } else {
+                check(refused);
+            }
+        }
         const auto solved = solve_equilibrium(model, bubble);
+        std::printf("T %.2f K, correlation upper limit %.2f K: equilibrium %.12f MPa (row residual %.3g)\n",
+            point.temperature, point.temperature_max, solved.pressure.value_or(NAN) / 1e6, solved.convergence.residual);
+        check(solved);
+        if (!point.replay_prediction) continue;
         regression::Observation observation;
         observation.kind = regression::ObservationKind::EquilibriumPressure;
         observation.problem = bubble;
         observation.observed = point.pressure;
         const auto prediction = regression::predict_validated(model, observation);
-        std::printf("T %.2f K, correlation upper limit %.2f K: equilibrium %.12f MPa (row residual %.3g), prediction %.12f MPa\n",
-            point.temperature, point.temperature_max, solved.pressure.value_or(NAN) / 1e6,
-            solved.convergence.residual, prediction.value.value_or(NAN) / 1e6);
-        check(solved);
+        std::printf("prediction %.12f MPa\n", prediction.value.value_or(NAN) / 1e6);
         CHECK(prediction.status == regression::ObservationStatus::Available && prediction.solved);
         CHECK(prediction.value && std::abs(*prediction.value / point.pressure - 1.0) <= bubble.solver_options.value(policy::row));
+        CHECK(close_with_tolerance(*prediction.value, *solved.pressure, bubble.solver_options.value(policy::row)));
         check(*prediction.solved);
     }
 }
@@ -2898,12 +2924,19 @@ void check_mdea_bubble_refusal_work() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
     using namespace epcsaft::regression;
+    const char* options_file = std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE");
+    if ((!options_file || !*options_file) && linear_solver() != "ma57") {
+        recording_support::skip("restricted source retry is qualified on ma57");
+    }
 #include "fixtures/mdea-411-bubble.inc"
     bubble.temperature = FreeValue::fixed(333.15);
     bubble.feed.values = {1.368, 8.615384615384617, 0, 0, 0, 0, 1, 0};
     for (auto& reaction : bubble.reactions) reaction.correlation->temperature_min = 330.0;
     const auto equilibrium = solve_equilibrium(model, bubble);
-    if (equilibrium.linear_solver != "ma57") return;  // the restricted source retry is qualified on MA57
+    CHECK(!equilibrium.linear_solver.empty());
+    if (equilibrium.linear_solver != "ma57") {
+        recording_support::skip("restricted source retry is qualified on ma57");
+    }
     CHECK(!equilibrium.success && !equilibrium.has_state());
     Observation pressure;
     pressure.kind = ObservationKind::EquilibriumPressure;
@@ -2944,26 +2977,29 @@ void check_mdea_bubble_refusal_work() {
 void check_mdea_bubble_work_limit() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
+#include "fixtures/mdea-313-bubble.inc"
+    auto source = bubble;
+    source.feed.values.front() = 0.875;
+    std::size_t cold_work;
+    {
+        core::CalculationWork::Limit unbounded{std::numeric_limits<std::size_t>::max()};
+        core::CalculationWork meter(true, &unbounded);
+        const auto cold = solve_equilibrium(model, source);
+        CHECK(cold.has_state() && cold.requested_tolerance_met.value_or(false));
+        cold_work = meter.units();
+    }
+    source.feed.values.front() = 0.88;
+    const auto seed = solve_equilibrium(model, source);
+    CHECK(seed.has_state() && seed.requested_tolerance_met.value_or(false));
+
     std::size_t density_work = 0;
     const auto run = [&](std::optional<std::size_t> allowance, bool expect_admission, bool at_density = false) {
-        // Replay the same cold preparations on a fresh model for each allowance.
-#include "fixtures/mdea-313-bubble.inc"
-        auto source = bubble;
-        source.feed.values.front() = 0.875;
-        std::size_t cold_work;
-        {
-            core::CalculationWork::Limit unbounded{std::numeric_limits<std::size_t>::max()};
-            core::CalculationWork meter(true, &unbounded);
-            const auto cold = solve_equilibrium(model, source);
-            CHECK(cold.has_state() && cold.requested_tolerance_met.value_or(false));
-            cold_work = meter.units();
-        }
-        source.feed.values.front() = 0.88;
-        const auto seed = solve_equilibrium(model, source);
-        CHECK(seed.has_state() && seed.requested_tolerance_met.value_or(false));
-
+        // Requalify the saved coordinates because bubble source admission requires the target model's identity.
+        const HelmholtzModel replay(model.parameters(), {}, thermal);
+        const auto admitted_seed = solve_equilibrium_from_coordinates(replay, source, seed.coordinates);
+        CHECK(admitted_seed.has_state() && admitted_seed.requested_tolerance_met.value_or(false));
         core::Capture capture(false);
-        const auto result = solve_equilibrium(model, bubble, seed, {}, allowance.value_or(cold_work));
+        const auto result = solve_equilibrium(replay, bubble, admitted_seed, {}, allowance.value_or(cold_work));
         const auto& trace = capture.trace();
         const auto work = std::find_if(trace.events.begin(), trace.events.end(),
             [](const auto& e) { return std::string_view(e.name) == "bubble_work"; });

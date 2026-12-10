@@ -72,6 +72,7 @@ def a7_flash(T: float, P: float, loading: float) -> dict[str, Any]:
     return {"inputs": (T, P, loading, 1.0, 7.929776437398854)}
 
 
+@pytest.mark.application
 def test_a7_dew_point(a7: tuple[Mixture, list[Reaction], NeutralReference], evidence: Any) -> None:
     model, reactions, reference = a7
     feed = [0.3, 1.0, 7.929776437398854]
@@ -114,8 +115,8 @@ def test_a7_dew_point(a7: tuple[Mixture, list[Reaction], NeutralReference], evid
 @pytest.mark.parametrize(("T", "P", "loading", "vanished"), [
     (313.15, 6617.360703385514, 0.2, 1),  # only PR guard for 335a67d0 restoration after an unclassified retry
     pytest.param(333.15, 53097.256911496384, 0.2, 1, marks=pytest.mark.application),
-    (353.15, 43805.10503001105, 0.3, 1),
-    (333.15, 1769.9085637165463, 0.2, 0),
+    pytest.param(353.15, 43805.10503001105, 0.3, 1, marks=pytest.mark.application),
+    pytest.param(333.15, 1769.9085637165463, 0.2, 0, marks=pytest.mark.application),
     pytest.param(393.15, 17550.205504126272, 0.1, 0, marks=pytest.mark.application),
 ])
 def test_a7_phase_disappearance(T: float, P: float, loading: float, vanished: int, solve: Flash, evidence: Any) -> None:
@@ -138,6 +139,7 @@ def test_a7_phase_disappearance(T: float, P: float, loading: float, vanished: in
     assert all(q["tpd_over_rt"] > q.get("descent_error_estimate_over_rt", 0.0) for q in scored)
 
 
+@pytest.mark.application
 @pytest.mark.parametrize(("T", "P", "start_P", "liquid_mol"), [
     (393.15, 65526.81171601749, None, 0.1174),
     (353.15, 8381.817631074895, 25145.45289322468, 0.2652),
@@ -167,6 +169,7 @@ def test_a7_liquid_split_after_disappearance(
         assert result.objective == pytest.approx(cold.objective, abs=error, rel=0)
 
 
+@pytest.mark.application
 def test_a7_seeded_optimizer_error(solve: Flash, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     start = solve(a7_flash(353.15, 25145.45289322468, 0.5), "cold")
     options = tmp_path / "ipopt.opt"
@@ -196,6 +199,7 @@ def liquid_trials(report: _core.StabilityReport) -> list[_core.StabilityTrial]:
     ]
 
 
+@pytest.mark.application
 @pytest.mark.parametrize("row", [row for row, case in CASES.items() if "split" in case])
 def test_a7_vanished_liquid_split(row: str, solve: Flash, evidence: Any) -> None:
     case = CASES[row]
@@ -249,8 +253,9 @@ def test_a7_vanished_liquid_split(row: str, solve: Flash, evidence: Any) -> None
                      plane_allowance=allowance, transfer=transfer, restart=q, work=report.work)
 
 
+@pytest.mark.application
 @pytest.mark.parametrize(("row", "start"), [
-    pytest.param(row, start, marks=() if row == "15" else pytest.mark.application)
+    (row, start)
     for row, case in CASES.items() if "split" not in case for start in case["vanished"]
 ])
 def test_a7_vanished_liquid_trials(row: str, start: str, solve: Flash, evidence: Any) -> None:

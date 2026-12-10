@@ -35,6 +35,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `held-2014-strategy2` | 2 | 1, 2 | Held 2014 strategy-2 water and chloride ions at 298.15 K; /2 uses the Eq. (21) 0.88 sigma closest approach that reproduces the paper figures, /1 the text's sigma; transcription, not a qualified fit. |
 | `held-cameretti-sadowski-2008` | 4 | 2, 3, 4 | Held 2008 water and 29 ions, fully dissociated aqueous electrolytes at 298.15 K and 1 bar. |
 | `hydrogen-binary-vle` | 2 | 2 | Observations, not parameters: H2/benzene bubble points and H2/CH4 coexisting compositions, cryogenic to 423 K. |
+| `iapws-2009-ice-ih` | 1 | 1 | Local Ice Ih fusion law on the pure-liquid water standard, 272.15–273.16 K and 1–1.01325 bar. Anchored to IAPWS normal melting; includes the constant Ice Ih molar volume for pressure correction. |
 | `iron-iii-chloride-fixed-geometry` | 1 | 1 | Exploratory five-species Fe(III) chloride under fixed research geometry; hydrolysis omitted, untested; identification unresolved; checked_domain_ids=[]; no checked Fe activity domain. |
 | `khudaida-2026-figure-2-electrolyte-lle` | 7 | 5, 6, 7 | Khudaida 2026 Figure 2: water/ethanol/isobutanol/NaCl electrolyte LLE. |
 | `mea-co2-h2o-nine-species-estimation` | 5 | 2, 3, 4, 5 | CO2-MEA-water nine-species model under development; carries only reactions R4 and R5 and Born constants 0 (see engine/README.md, reaction sets). |
