@@ -5754,6 +5754,9 @@ class RefitStart:
     active_upper: list[int]
     first_failure: TrialFailure | None
     stability_weighted_residuals: list[tuple[int, float]]
+    covariance_status: str
+    information_margin: float | None
+    negative_curvature: bool
 
 class BootstrapRecord:
     """Retained multiplicities, starts and predictions for a draw."""

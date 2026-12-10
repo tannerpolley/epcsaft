@@ -149,11 +149,14 @@ enum class FitCovarianceStatus {
     NotEvaluated, Available, NotConverged, RankDeficient, StabilityPenalty, ActiveBound, Unavailable, MinimaxUnavailable, MissingVarianceFactor,
     SingularInformation, IndefiniteInformation
 };
-template<class Record>
-const char* covariance_status(const Record& record) noexcept {
+inline const char* covariance_status(FitCovarianceStatus outcome) noexcept {
     return std::array{"not_evaluated", "available", "not_converged", "rank_deficient", "stability_penalty",
         "active_bound", "unavailable", "minimax_unavailable", "missing_variance_factor",
-        "singular_information", "indefinite_information"}[std::size_t(record.outcome)];
+        "singular_information", "indefinite_information"}[std::size_t(outcome)];
+}
+template<class Record>
+const char* covariance_status(const Record& record) noexcept {
+    return covariance_status(record.outcome);
 }
 
 // Linearized inverse information and its map to physical rows. The Jacobian rank

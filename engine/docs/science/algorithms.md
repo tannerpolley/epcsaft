@@ -4039,10 +4039,11 @@ same inverse information and evaluated coordinate map to form the
 [Gauss–Newton group sandwich](../equations.md#gauss_newton_group_sandwich).
 With robust loss it uses EqID: `robust_fit_information` and sums the robust
 single-copy scores within each original group. It uses no common variance or
-small-sample factor. The reported
-sandwich-to-model standard-error ratio is descriptive. Both estimates use
-the same linearized information. Their agreement cannot qualify nonlinear
-residual curvature or bounded uncertainty.
+small-sample factor. The descriptive sandwich-to-model standard-error ratio
+uses the prediction variance scale for its model denominator. That scale is
+one for an absolute measurement model, a proper robust likelihood or a
+posterior. Both estimates use the same linearized information. Their
+agreement cannot qualify nonlinear residual curvature or bounded uncertainty.
 
 For the [group bootstrap objective](../equations.md#group_bootstrap_weighted_objective),
 multiplicities multiply the quadratic or robust cost of positive-weight data
@@ -4055,12 +4056,18 @@ this weighting.
 
 A refit starts at the supplied base optimum or runs every declared start with
 the full per-start controls. Starts use the same parameter and observation
-transformation as a fit sequence. The lowest-cost usable converged full-rank
-start is selected, with the lower index on an exact tie. The result keeps
-each attempt, the selected index, the two active-bound sides and draw order.
-A draw without an estimate counts once as missing. Among mixed outcomes a
-limit takes precedence over a converged unusable point, followed by a
-rank-deficient point when present and finally no candidate.
+transformation as a fit sequence. A converged interior refit with resolved
+negative curvature is excluded when all contributing residuals are affine
+in the optimizer coordinates (fixed-temperature ln K differences and
+Gaussian prior rows). In this case the information is the exact objective
+Hessian. With nonlinear residuals an indefinite linearization leaves the
+exact curvature unresolved and does not disqualify the start by itself.
+The lowest-cost usable converged full-rank start that passes this check is
+selected, with the lower index on an exact tie. The result keeps each
+attempt with its covariance status and available information margin, the
+selected index, the two active-bound sides and draw order. A draw without an
+estimate counts once as missing. Among mixed outcomes the precedence is
+limit, negative curvature, converged unusable, rank deficient, then no candidate.
 
 The Python host uses the same exec-started workers in whole-refit mode.
 Each worker runs a fit with inner workers set to one and owns the model,

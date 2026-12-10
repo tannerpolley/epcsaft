@@ -95,6 +95,8 @@ void check_robust_location() {
             recovery.close("Huber location", result.optimizer[0], 0.25);
             close("Huber inverse information", result.covariance.optimizer[0], 0.25);
             recovery.close("Huber sandwich", result.covariance.sandwich_optimizer[0], 0.078125);
+            recovery.close("Huber sandwich-to-model SE ratio",
+                result.covariance.sandwich_se_ratio.at(0).value_or(NAN), std::sqrt(0.078125 / 0.25));
             close("Huber outlier weight", result.robust_weights.back(), 1 / 9.75);
         }
         if (kind == LossKind::Cauchy || kind == LossKind::Arctan) {

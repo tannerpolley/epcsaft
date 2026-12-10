@@ -145,6 +145,13 @@ RowIndices objective_rows(const FitRequest& request, std::size_t inputs, bool in
 
 bool robust_loss(const FitRequest& request) { return request.controls.loss.kind != LossKind::None; }
 
+std::optional<double> model_variance_scale(const FitRequest& request, const FitResult& result) {
+    // Reconciliation, including zero latent inputs, declares absolute measurement uncertainty.
+    const bool absolute = result.reconciliation || result.target_kind == "posterior"
+        || (robust_loss(request) && result.target_kind == "likelihood");
+    return absolute ? std::optional{1.0} : result.covariance.variance_factor;
+}
+
 void validate_objective(const FitRequest& request) {
     const auto loss = request.controls.loss;
     require(!robust_loss(request) || (std::isfinite(loss.scale) && loss.scale > 0), "robust loss needs a positive finite scale");
@@ -1390,8 +1397,9 @@ FitCovarianceStatus covariance(FitResult& result, const ObservationEvaluator::Im
         if (sandwich.allFinite() && mapped.allFinite()) {
             cov.sandwich_optimizer.assign(sandwich.data(), sandwich.data() + sandwich.size());
             cov.sandwich_physical.assign(mapped.data(), mapped.data() + mapped.size());
+            const double model_scale = model_variance_scale(request, result).value_or(0.0);
             for (Eigen::Index i = 0; i < mapped.rows(); ++i) {
-                const double model = cov.variance_factor.value_or(0.0) * physical(i, i);
+                const double model = model_scale * physical(i, i);
                 const double ratio = model > 0.0 ? std::sqrt(mapped(i, i) / model) : NAN;
                 cov.sandwich_se_ratio.push_back(std::isfinite(ratio) ? std::optional{ratio} : std::nullopt);
             }
@@ -1925,10 +1933,7 @@ static std::vector<RefitPrediction> admit_predictions(const FitRequest& request,
 
 static void predict_fit(const FitRequest& request, const std::vector<RefitPrediction>& rows, FitResult& result, bool values_only = false) {
     const auto& covariance = result.covariance;
-    // A published reconciliation is present for an absolute measurement model, including zero latent inputs.
-    const bool absolute = result.reconciliation || result.target_kind == "posterior"
-        || (robust_loss(request) && result.target_kind == "likelihood");
-    const auto scale = absolute ? std::optional{1.0} : covariance.variance_factor;
+    const auto scale = model_variance_scale(request, result);
     using C = FitCovarianceStatus;
     const C outcome = values_only ? C::NotEvaluated : covariance.outcome != C::Available ? covariance.outcome
         : covariance.optimizer.empty() ? C::Unavailable : !scale ? C::MissingVarianceFactor : C::Available;
@@ -2056,7 +2061,13 @@ BootstrapRecord run_refit(FitRequest request, BootstrapRecord draw, const std::v
         auto& row = draw.starts.emplace_back(RefitStart{fit.status, fit.termination, fit.message, fit.usable, fit.final_cost,
             std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(),
             fit.covariance.projected_gradient_norm, fit.covariance.rank, fit.iterations, fit.residual_evaluations,
-            fit.jacobian_evaluations, std::move(fit.optimizer), std::move(fit.physical), {}, {}, {}, {}});
+            fit.jacobian_evaluations, std::move(fit.optimizer), std::move(fit.physical), {}, {}, {}, {},
+            fit.covariance.outcome, fit.covariance.information_margin});
+        // Fixed-temperature ln K differences and appended Gaussian prior rows are affine in the optimizer chart.
+        row.negative_curvature = row.covariance_outcome == FitCovarianceStatus::IndefiniteInformation
+            && std::all_of(fit.covariance.objective_rows.begin(), fit.covariance.objective_rows.end(), [&](std::size_t i) {
+                return i >= request.observations.size() || request.observations[i].kind == ObservationKind::LogEquilibriumConstant;
+            });
         for (const auto i : fit.covariance.active_bounds) {
             if (row.optimizer[i] - lower[i] < policy::FIT_ACTIVE_BOUND_DISTANCE.value) row.active_lower.push_back(i);
             if (upper[i] - row.optimizer[i] < policy::FIT_ACTIVE_BOUND_DISTANCE.value) row.active_upper.push_back(i);

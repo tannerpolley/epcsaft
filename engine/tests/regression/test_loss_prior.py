@@ -1,4 +1,5 @@
 """Transport of the native robust objective, prior and information evidence."""
+from math import log, sqrt
 from typing import Any
 
 import pytest
@@ -87,6 +88,57 @@ def test_robust_prior_fit_and_refits_have_worker_identity(evidence: Any) -> None
     assert refits[0].records[1].starts[0].optimizer[0] == pytest.approx(0.4, rel=1e-10)
     evidence.observe("robust-workers", optimizer=a.optimizer, cost=a.final_cost, downweight=a.robust_weights[-1],
                      covariance=a.covariance.optimizer, sandwich=a.covariance.sandwich_optimizer, workers=(1, 2))
+
+
+def test_huber_sandwich_to_model_standard_error_ratio() -> None:
+    p, coordinate, rows = constant_rows([0, 0, 0, 0, 10])
+    fitted = reg.fit(p, [coordinate], rows, controls=controls(reg.LossKind.Huber), prediction_rows=rows[:1])
+    assert fitted.covariance.variance_factor is None
+    prediction = fitted.prediction_uncertainty[0]
+    assert prediction.variance == pytest.approx(0.25, rel=1e-10)
+    assert prediction.sandwich_variance == pytest.approx(0.078125, rel=1e-10)
+    assert fitted.covariance.sandwich_se_ratio == pytest.approx([sqrt(0.078125 / 0.25)], rel=1e-10)
+
+
+def test_cauchy_bootstrap_excludes_the_stationary_maximum() -> None:
+    p, coordinate, rows = constant_rows([-sqrt(3.0), sqrt(3.0)])
+    fit_controls = controls(reg.LossKind.Cauchy)
+    base, = reg.fit(p, [coordinate], rows, starts=[[0.1]], controls=fit_controls)
+    assert base.optimizer == pytest.approx([sqrt(2.0)], rel=1e-10)
+    assert base.final_cost == pytest.approx(log(12.0) / 2.0, rel=1e-10)
+    result = reg.fit(p, [coordinate], rows, controls=fit_controls, groups=[0, 1], starts=[[0.0]],
+                     bootstrap=(base, [[1, 1]], [0.9]))
+    draw, = result.records
+    attempt, = draw.starts
+    assert attempt.status == "converged" and attempt.usable and attempt.rank == 1
+    assert attempt.optimizer == [0.0] and attempt.projected_gradient_norm == 0.0
+    assert attempt.cost == pytest.approx(log(4.0), rel=1e-10)
+    assert draw.selected_start is None and result.missing == 1
+    assert draw.status == "negative_curvature"
+    assert attempt.covariance_status == "indefinite_information" and attempt.negative_curvature
+
+
+def test_cauchy_bootstrap_keeps_a_nonlinear_minimum_with_indefinite_information() -> None:
+    p, coordinate, rows = constant_rows([0.0])
+    row = rows[0]
+    row.kind, row.species = reg.ObservationKind.PhaseMoleFraction, [1]
+    # Identical components give x1 = exp(a) / (1 + exp(a)). At x1 = 0.7 the
+    # linearized information is -0.01175 and the exact Hessian is +0.18735.
+    x, z, prior_variance = 0.7, -1.1, 32.0
+    start = log(x / (1.0 - x))
+    row.scale = x * (1.0 - x)
+    row.observed = x - z * row.scale
+    prior = reg.GaussianPrior([0], [start + prior_variance * z / (1.0 + z * z)], [prior_variance])
+    fit_controls = controls(reg.LossKind.Cauchy)
+    base, = reg.fit(p, [coordinate], rows, priors=[prior], starts=[[start]], controls=fit_controls)
+    result = reg.fit(p, [coordinate], rows, priors=[prior], starts=[[start]], controls=fit_controls,
+                     groups=[0], bootstrap=(base, [[1]], [0.9]))
+    draw, = result.records
+    attempt, = draw.starts
+    assert attempt.optimizer == pytest.approx([start], rel=1e-10)
+    assert attempt.covariance_status == "indefinite_information" and not attempt.negative_curvature
+    assert attempt.information_margin is not None and attempt.information_margin < 0.0
+    assert draw.status == "estimate" and draw.selected_start == 0 and result.missing == 0
 
 
 def test_cauchy_negative_curvature_keeps_rank_and_withholds_matrices() -> None:

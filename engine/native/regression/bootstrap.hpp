@@ -5,9 +5,9 @@
 namespace epcsaft::regression {
 
 using Multiplicities = std::vector<std::vector<std::size_t>>;
-enum class RefitClass { NoCandidate, RankDeficient, Unusable, Limit, Estimate };
+enum class RefitClass { NoCandidate, RankDeficient, Unusable, NegativeCurvature, Limit, Estimate };
 inline const char* refit_class(RefitClass kind) noexcept {
-    return std::array{"no_candidate", "rank_deficient", "unusable", "limit", "estimate"}[std::size_t(kind)];
+    return std::array{"no_candidate", "rank_deficient", "unusable", "negative_curvature", "limit", "estimate"}[std::size_t(kind)];
 }
 
 struct RefitStart final {
@@ -19,6 +19,9 @@ struct RefitStart final {
     std::vector<std::size_t> active_lower, active_upper;
     std::optional<TrialFailure> first_failure;
     std::vector<std::pair<std::size_t, double>> stability_weighted_residuals;
+    FitCovarianceStatus covariance_outcome = FitCovarianceStatus::NotEvaluated;
+    std::optional<double> information_margin;
+    bool negative_curvature = false;  // resolved in the exact objective Hessian
 };
 struct BootstrapRecord final {
     std::size_t index = 0;

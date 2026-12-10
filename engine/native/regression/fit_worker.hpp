@@ -82,7 +82,8 @@ FIELDS(FitRequest, parameters, thermochemistry, coordinates, observations, weigh
 FIELDS(MinimaxRequest, targets, scales, q, tolerance, distance, margin)
 FIELDS(TrialFailure, trial, observation, optimizer, status, message, jacobian, actions, first, value, convergence)
 FIELDS(RefitStart, status, termination, message, usable, cost, seconds, projected_gradient, rank, iterations,
-    residual_evaluations, jacobian_evaluations, optimizer, physical, lower, upper, failure, stability)
+    residual_evaluations, jacobian_evaluations, optimizer, physical, lower, upper, failure, stability,
+    covariance_outcome, information_margin, negative_curvature)
 FIELDS(PredictionUncertainty, outcome, message, value, variance, status, sandwich_variance)
 FIELDS(BootstrapRecord, index, process, outcome, message, multiplicities, starts, selected, predictions)
 // Admission refuses discovery and spinodal conditions before this transport.

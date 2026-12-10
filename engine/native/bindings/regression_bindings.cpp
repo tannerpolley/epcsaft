@@ -222,7 +222,8 @@ m._serve_fit(channel)
         EPCSAFT_REPR(FitResult, "status", "usable", "final_cost", "iterations", "physical");
     EPCSAFT_RESULT(module, RefitStart, status, termination, message, usable, cost, seconds, projected_gradient_norm, rank,
             iterations, residual_evaluations, jacobian_evaluations, optimizer, physical, active_lower,
-            active_upper, first_failure, stability_weighted_residuals);
+            active_upper, first_failure, stability_weighted_residuals, information_margin, negative_curvature)
+        .def_prop_ro("covariance_status", [](const RefitStart& start) { return covariance_status(start.covariance_outcome); });
     EPCSAFT_RESULT(module, BootstrapRecord, index, process_id, message, multiplicities, starts, selected_start, predictions)
         .def_prop_ro("status", [](const BootstrapRecord& record) { return refit_class(record.outcome); });
     EPCSAFT_RESULT(module, RefitRange, level, missing_cutoff, refit, outer);
