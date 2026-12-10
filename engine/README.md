@@ -64,9 +64,13 @@ install `engine/` editable for the downstream batch; imports then rebuild change
 native sources with Ninja and Python edits need no rebuild. `uv.lock` is the only dependency lock;
 declarations and lock changes land together. Rerun setup after a lock change. Setup rebuilds after a compiler or HiGHS change; after another
 system library upgrade, remove `build/engine-meson/shared` and rerun setup.
-`epcsaft.provenance()` identifies the loaded Engine. `tools/build-jobs` caps compile
-jobs by available memory and the active CPU allowance. Use `EPCSAFT_BUILD_JOBS` to
-request a lower maximum. New Engine Ninja trees allow one link at a time.
+`epcsaft.provenance()` identifies the loaded Engine. `tools/build-engine.sh`
+(called by `tools/setup.sh`) and `tools/native-run` are the supported build entry
+points; `tools/build-engine.sh` installs the `.venv/bin/ninja` shim, and
+`tools/locked-ninja` enforces the compile-job cap from `tools/build-jobs`,
+which uses available memory and the active CPU allowance. Use
+`EPCSAFT_BUILD_JOBS` to request a lower maximum. New Engine Ninja trees allow
+one link at a time.
 
 The instrumented checks (`check-pr-native`) additionally require `clang-18`,
 `clang++-18`, `clang-tidy-18`, `run-clang-tidy-18`, `file` and `nm`. The line budgets
@@ -152,6 +156,17 @@ and uploads the logs if the build fails.
 
 ## Native development
 
+Set `EPCSAFT_IPOPT_LINEAR_SOLVER` to select `dense`, `mumps`, `ma27`, `ma57`,
+`ma77`, `ma86`, `ma97`, or `pardiso`. The `pardisomkl`, `spral`, and `wsmp`
+choices require an Ipopt build linked with the corresponding solver. By default
+the Engine uses MA57 when available and MUMPS otherwise.
+
+Supply your own compatible CoinHSL shared library via `EPCSAFT_HSL_LIBRARY` or
+Panua/Basel Pardiso library via `EPCSAFT_PARDISO_LIBRARY`. The Linux loader
+defaults are `libhsl.so` and `libpardiso.so`. MA77 also needs MC68 and a writable
+working directory. Run concurrent MA77 solves in processes with separate
+working directories because Ipopt uses fixed scratch filenames.
+
 `tools/native-run <program> [case|--list]` rebuilds one native program in the
 checkout's Meson build directory (configured by setup with the shared HiGHS) and
 runs it without building the wheel. In a checkout with no build directory it first runs
@@ -198,7 +213,7 @@ For a debugger, configure an unstripped debug tree once from the repository root
 ```bash
 export PATH="$PWD/.venv/bin:$PATH"   # Meson and the nanobind it finds live in the .venv
 meson setup build/engine-debug engine -Dbuildtype=debug -Dstrip=false
-meson compile -C build/engine-debug surface_example
+meson compile -C build/engine-debug -j "$(tools/build-jobs)" surface_example
 gdb --args build/engine-debug/surface_example
 ```
 

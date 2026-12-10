@@ -1,4 +1,5 @@
 #include "core/convergence.hpp"
+#include "equilibrium/gibbs_minimizer_nlp.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/physical_constants.hpp"
 #include "properties/helmholtz_model.hpp"

@@ -1,4 +1,5 @@
-#include "equilibrium/gibbs_minimizer.hpp"
+#include "equilibrium/gibbs_minimizer_nlp.hpp"
+#include "equilibrium/ipopt.hpp"
 #include "equilibrium/stoichiometry.hpp"
 #include "contributions/helmholtz.hpp"
 
@@ -12,13 +13,19 @@
 #include <IpLibraryLoader.hpp>
 #include <IpLinearSolvers.h>
 
-#include <Eigen/Dense>
+#include <Eigen/Eigenvalues>
+#include <Eigen/LU>
+#include <Eigen/QR>
+#include <Eigen/SVD>
 
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 
 // Instantiated once in equilibrium/singular_value_decompositions.cpp.
@@ -855,37 +862,123 @@ std::vector<IpoptIterationRecord>*& ipopt_iteration_log() noexcept {
     return log;
 }
 
-bool linked_ma57() {
-    static const bool linked = IpoptGetAvailableLinearSolvers(1) & IPOPTLINEARSOLVER_MA57;
-    return linked;
+namespace {
+struct IpoptBackend final {
+    std::string_view name;
+    IpoptLinearSolver flag;
+    std::initializer_list<const char*> symbols{};
+};
+
+// Required dynamic entry points in Ipopt 3.14.20's double-precision interfaces.
+constexpr IpoptBackend ipopt_backends[] = {
+    {"dense", 0}, {"mumps", IPOPTLINEARSOLVER_MUMPS},
+    {"ma27", IPOPTLINEARSOLVER_MA27, {"ma27ad", "ma27bd", "ma27cd", "ma27id"}},
+    {"ma57", IPOPTLINEARSOLVER_MA57, {"ma57ad", "ma57bd", "ma57cd", "ma57ed", "ma57id"}},
+    {"ma77", IPOPTLINEARSOLVER_MA77, {"ma77_open_d", "ma77_default_control_d", "ma77_open_nelt_d",
+        "ma77_input_vars_d", "ma77_input_reals_d", "ma77_analyse_d", "ma77_factor_d", "ma77_factor_solve_d",
+        "ma77_solve_d", "ma77_resid_d", "ma77_scale_d", "ma77_enquire_posdef_d", "ma77_enquire_indef_d",
+        "ma77_alter_d", "ma77_restart_d", "ma77_finalise_d", "mc68_default_control_i", "mc68_order_i"}},
+    {"ma86", IPOPTLINEARSOLVER_MA86, {"ma86_analyse_d", "ma86_default_control_d", "ma86_factor_d",
+        "ma86_factor_solve_d", "ma86_solve_d", "ma86_finalise_d", "mc68_default_control_i", "mc68_order_i"}},
+    {"ma97", IPOPTLINEARSOLVER_MA97, {"ma97_analyse_d", "ma97_default_control_d", "ma97_factor_d",
+        "ma97_factor_solve_d", "ma97_solve_d", "ma97_finalise_d", "ma97_free_akeep_d"}},
+    {"pardiso", IPOPTLINEARSOLVER_PARDISO, {"pardisoinit", "pardiso", "pardiso_ipopt_newinterface"}},
+    {"pardisomkl", IPOPTLINEARSOLVER_PARDISOMKL}, {"spral", IPOPTLINEARSOLVER_SPRAL}, {"wsmp", IPOPTLINEARSOLVER_WSMP},
+};
+
+std::string probe_ipopt_library(const std::string& path, std::initializer_list<const char*> symbols, bool mc19 = false) {
+    // Ipopt releases its handle after a solve, while OpenMP worker threads can outlive it.
+    static auto& libraries = *new std::map<std::string, std::unique_ptr<Ipopt::LibraryLoader>>;
+    static std::mutex mutex;
+    const std::lock_guard lock(mutex);
+    const auto loaded = libraries.find(path);
+    auto fresh = loaded == libraries.end() ? std::make_unique<Ipopt::LibraryLoader>(path) : nullptr;
+    auto& loader = fresh ? *fresh : *loaded->second;
+    try {
+        for (const auto* symbol : symbols) loader.loadSymbol(symbol);
+        if (mc19) loader.loadSymbol("mc19ad");
+    } catch (const Ipopt::DYNAMIC_LIBRARY_FAILURE& error) {
+        return error.Message();
+    }
+    if (fresh) libraries.emplace(path, std::move(fresh));
+    return {};
+}
+} // namespace
+
+std::string select_ipopt_linear_solver(Ipopt::OptionsList* options) {
+    const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
+    std::string name;
+    const bool from_file = options && options->GetStringValue("linear_solver", name, "");
+    if (!from_file) name = forced ? forced : "";
+    // An options file can exercise Ipopt's own rejection of an unsupplied custom solver.
+    if (from_file && name == "custom") return name;
+    const bool automatic = name.empty();
+    if (automatic) name = "ma57";
+    const auto* backend = std::find_if(std::begin(ipopt_backends), std::end(ipopt_backends),
+        [&](const auto& candidate) { return name == candidate.name; });
+    if (backend == std::end(ipopt_backends)) {
+        std::string admitted;
+        for (const auto& candidate : ipopt_backends) admitted += (admitted.empty() ? "" : ", ") + std::string(candidate.name);
+        throw std::invalid_argument("EPCSAFT_IPOPT_LINEAR_SOLVER must be one of " + admitted + "; got " + name);
+    }
+    if (!backend->flag) return name;
+    const auto linked = IpoptGetAvailableLinearSolvers(1);
+    const auto available = IpoptGetAvailableLinearSolvers(0);
+    const bool hsl = backend->flag & IPOPTLINEARSOLVER_ALLHSL;
+    const bool pardiso = backend->flag == IPOPTLINEARSOLVER_PARDISO;
+    if (!hsl && !pardiso) {
+        if (linked & backend->flag) return name;
+        throw std::invalid_argument("Ipopt linear solver '" + name + "' is not linked into this Ipopt build");
+    }
+
+    const char* option = hsl ? "hsllib" : "pardisolib";
+    const char* variable = hsl ? "EPCSAFT_HSL_LIBRARY" : "EPCSAFT_PARDISO_LIBRARY";
+    const char* configured = std::getenv(variable);
+    std::string path = hsl ? "libhsl." IPOPT_SHAREDLIBEXT : "libpardiso." IPOPT_SHAREDLIBEXT;
+    const bool option_registered = !hsl || ((available ^ linked) & IPOPTLINEARSOLVER_ALLHSL);
+    const bool from_option = option_registered && options && options->GetStringValue(option, path, "");
+    bool set_option = false;
+    if (option_registered && !from_option && configured && *configured) {
+        path = configured;
+        set_option = true;
+    }
+    // Make explicit relative paths absolute without collapsing symlinks or canonicalizing away
+    // $ORIGIN-relative symlinks, so the pinned cache and Ipopt track cwd while preserving RPATHs.
+    const std::filesystem::path raw_path(path);
+    if (raw_path.has_parent_path() && raw_path.is_relative()) {
+        std::error_code ec;
+        const auto resolved = std::filesystem::absolute(raw_path, ec);
+        if (!ec) {
+            path = resolved.string();
+            if (option_registered && (from_option || set_option)) set_option = true;
+        }
+    }
+    if (set_option && options && !options->SetStringValue(option, path))
+        throw std::invalid_argument(std::string("Ipopt option rejected: ") + option);
+
+    const bool load_solver = pardiso || !(linked & backend->flag);
+    std::string scaling;
+    const bool load_mc19 = hsl && !(linked & IPOPTLINEARSOLVER_MC19) && options
+        && options->GetStringValue("linear_system_scaling", scaling, "") && scaling == "mc19";
+    if (!load_solver && !load_mc19) return name;
+    if (!(available & backend->flag)) {
+        if (automatic) return "mumps";
+        throw std::invalid_argument("Ipopt linear solver '" + name + "' cannot load '" + path + "': this Ipopt build has no loader for it");
+    }
+    if (automatic && !load_mc19) {
+        // Keep the default MA57 availability check and its initial-path cache.
+        static const std::pair<std::string, std::string> initial_probe{path, probe_ipopt_library(path, {"ma57ad"})};
+        const auto error = path == initial_probe.first ? initial_probe.second : probe_ipopt_library(path, {"ma57ad"});
+        return error.empty() ? "ma57" : "mumps";
+    }
+    const auto error = probe_ipopt_library(path, load_solver ? backend->symbols : std::initializer_list<const char*>{}, load_mc19);
+    if (!error.empty())
+        throw std::invalid_argument("Ipopt linear solver '" + name + "' cannot load '" + path + "': " + error);
+    return name;
 }
 
 std::string linear_solver() {
-    const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
-    const std::string_view name = forced ? forced : "";
-    if (name == "dense" || name == "mumps") return std::string(name);
-    if (!name.empty() && name != "ma57")
-        throw std::invalid_argument("EPCSAFT_IPOPT_LINEAR_SOLVER must be dense, mumps or ma57, not " + std::string(name));
-    if (linked_ma57()) return "ma57";
-    const char* configured = std::getenv("EPCSAFT_HSL_LIBRARY");
-    const std::string_view path = configured && *configured ? configured : "libhsl.so";
-    // Cache only the HSL availability probe, keyed by the library used for this attempt.
-    const auto probe = [](std::string_view library) -> std::string {
-        try {
-            if (!(IpoptGetAvailableLinearSolvers(0) & IPOPTLINEARSOLVER_MA57))
-                throw Ipopt::DYNAMIC_LIBRARY_FAILURE("this Ipopt build has no HSL loader", __FILE__, __LINE__);
-            Ipopt::LibraryLoader loader(library.data());
-            loader.loadSymbol("ma57ad");
-        } catch (const Ipopt::DYNAMIC_LIBRARY_FAILURE& error) {
-            return error.Message();
-        }
-        return {};
-    };
-    static const std::pair<std::string, std::string> initial_probe{path, probe(path)};
-    const auto error = path == initial_probe.first ? initial_probe.second : probe(path);
-    if (error.empty()) return "ma57";
-    if (name == "ma57") throw std::invalid_argument(error);
-    return "mumps";
+    return select_ipopt_linear_solver(nullptr);
 }
 
 // ALG-TERMINATION: the leading sentence of a topology rejection states what check_topology observed, at the

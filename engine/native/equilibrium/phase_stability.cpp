@@ -11,7 +11,8 @@
 #include "core/physical_constants.hpp"
 #include "core/x87_precision.hpp"
 
-#include <Eigen/Dense>
+#include <Eigen/Cholesky>
+#include <Eigen/QR>
 
 #include <algorithm>
 #include <array>
@@ -122,6 +123,17 @@ DensityRoot stability_root(const HelmholtzModel& model, double T, double P, cons
     return solve_density<TrialStart>(model, T, P, w, branch_of(kind), TrialStart ? std::optional{start} : std::nullopt);
 }
 
+DensityRoot warm_stability_root(const HelmholtzModel& model, double T, double P, const std::vector<double>& w,
+    PhaseKind kind, double density, bool within_window) {
+    if (within_window) try {
+        auto root = solve_density(model, T, P, w, branch_of(kind), density);
+        if (properties::reported_density_branch(root.density_side()) == branch_of(kind)) return root;
+    } catch (const std::exception& error) {
+        rethrow_driver_defect(error);
+    }
+    return stability_root<true>(model, T, P, w, kind, density);
+}
+
 void packing_admission(double eta) {
     if (!admitted_packing_fraction(eta))
         throw std::domain_error("stability point outside packing domain");
@@ -132,6 +144,7 @@ struct TrialPoint {
     std::vector<double> composition;
     std::optional<double> stationary_dual;
     double packing = 0;
+    bool warm_density = false;
 };
 template <bool TrialStart>
 void tangent_plane_trial(const HelmholtzModel& model, double T, double P, const PhaseSpec& phase,
@@ -146,22 +159,27 @@ void tangent_plane_trial(const HelmholtzModel& model, double T, double P, const 
     const auto n = static_cast<Eigen::Index>(S.size());
     struct Iterate { Eigen::VectorXd W, g; std::vector<double> w; double density = 0.0, objective = 0.0; };
     auto& o = trial.optimizer;
+    bool can_anchor = false;
+    const auto evaluate_gradient = [&](Iterate& p) {
+        const auto d = model.evaluate(T, 1.0 / p.density, p.w, DerivativeOrder::FixedParameterGradient);
+        core::retain_first(o.first_numerical_failure, d.first_numerical_failure);
+        for (Eigen::Index a = 0; a < n; ++a)  // g_i = ln W_i + ln phi_i + ln(P/RT) + standard_i - plane_i
+            p.g(a) = std::log(p.W(a)) + d.gradient[2 + S[a]] + std::log(p.density) + shift[S[a]];
+        if (!p.g.allFinite()) throw std::domain_error("non-finite or non-positive Michelsen amounts");  // via ln W
+    };
     const auto at = [&](Eigen::VectorXd W, bool first = false) {
         Iterate p{std::move(W), Eigen::VectorXd(n), std::vector<double>(seed.size(), 0.0), seed_density};
         for (Eigen::Index a = 0; a < n; ++a) p.w[S[a]] = p.W(a) / p.W.sum();
         if (limits) charge(limits->evaluations, limits->evaluation_cap);
         ++o.evaluations;
         if (!first || p.w != seed) {
-            const auto root = stability_root<TrialStart>(model, T, P, p.w, phase.kind, seed_density);
+            const auto root = can_anchor ? warm_stability_root(model, T, P, p.w, phase.kind, seed_density, true)
+                : stability_root<TrialStart>(model, T, P, p.w, phase.kind, seed_density);
             core::retain_first(o.first_numerical_failure, root.first_numerical_failure);
             p.density = root.molar_density;
         }
         packing_admission(model.packing_fraction_coefficient(T, p.w) * p.density);
-        const auto d = model.evaluate(T, 1.0 / p.density, p.w, DerivativeOrder::FixedParameterGradient);
-        core::retain_first(o.first_numerical_failure, d.first_numerical_failure);
-        for (Eigen::Index a = 0; a < n; ++a)  // g_i = ln W_i + ln phi_i + ln(P/RT) + standard_i - plane_i
-            p.g(a) = std::log(p.W(a)) + d.gradient[2 + S[a]] + std::log(p.density) + shift[S[a]];
-        if (!p.g.allFinite()) throw std::domain_error("non-finite or non-positive Michelsen amounts");  // via ln W
+        evaluate_gradient(p);
         p.objective = 1.0 + p.W.dot(p.g) - p.W.sum();  // g* (eqs. 13-17)
         return p;
     };
@@ -169,6 +187,8 @@ void tangent_plane_trial(const HelmholtzModel& model, double T, double P, const 
     try {
         auto p = at(Eigen::Map<const Eigen::VectorXd>(seed.data(), static_cast<Eigen::Index>(seed.size()))(S), true);
         while (p.g.template lpNorm<Eigen::Infinity>() > criterion.value && o.iterations < policy::EQUILIBRIUM_MAX_ITERATIONS.value) {
+            if (point.warm_density && o.iterations > 0)
+                can_anchor = std::abs(std::log(p.density / seed_density)) <= policy::DENSITY_ANCHOR_LOG_WINDOW.value;
             if constexpr (TrialStart) seed_density = p.density;
             std::optional<Iterate> q;
             if (limits) charge(limits->consumed, limits->iterations);
@@ -196,6 +216,18 @@ void tangent_plane_trial(const HelmholtzModel& model, double T, double P, const 
             const bool accepted = q && q->objective <= p.objective;
             o.hessian_calls += accepted;
             p = accepted ? std::move(*q) : at(p.W.array() * (-p.g.array()).exp());
+        }
+        if (point.warm_density && p.g.template lpNorm<Eigen::Infinity>() <= criterion.value) {
+            const auto root = stability_root(model, T, P, p.w, phase.kind);
+            core::retain_first(o.first_numerical_failure, root.first_numerical_failure);
+            const double displacement = std::abs(std::log(root.molar_density / p.density));
+            trial.quantities["warm_end_root_log_distance"] = displacement;
+            if (displacement > policy::PHASE_COINCIDENCE_DISTANCE.value)
+                throw std::domain_error("warm trial endpoint differs from the unanchored label root");
+            if (p.density != root.molar_density) {
+                p.density = root.molar_density;
+                evaluate_gradient(p);
+            }
         }
         const double residual = p.g.template lpNorm<Eigen::Infinity>();
         const auto stop = core::classify(residual, criterion, std::nullopt, std::nullopt, true);  // converged or the cap
@@ -1212,9 +1244,9 @@ std::vector<double> supplied_seed(const HelmholtzModel& model, const PhaseSpec& 
 class TrialEvaluator {
 public:
     TrialEvaluator(const CompiledSystem& compiled, const ParentPlane& parent, StabilityReport& report,
-        const StabilityOptions& options, Reservoir* reservoir = nullptr)
+        const StabilityOptions& options, Reservoir* reservoir = nullptr, bool warm_density = false)
         : c(compiled), model(*c.model), parent(parent), at(parent.at), report(report), options(options), reservoir(reservoir),
-          shift(report.standard_over_rt), charges(model.parameters().charge_number) {
+          shift(report.standard_over_rt), charges(model.parameters().charge_number), warm_density(warm_density) {
         for (std::size_t i = 0; i < shift.size(); ++i) shift[i] -= report.plane_over_rt[i];
     }
 
@@ -1245,9 +1277,9 @@ public:
             packing_admission(*eta);
             ++report.work["trial_invocations"];
 
-            TrialPoint optimum{x, {}, {}, 0};
+            TrialPoint optimum{x, {}, {}, 0, warm_density};
             if (mode == TrialMode::Optimize && !c.has_ions && !c.has_reaction && !reservoir) {
-                if (model.has_association()) tangent_plane_trial<true>(model, at.temperature, at.pressure, phase,
+                if (warm_density || model.has_association()) tangent_plane_trial<true>(model, at.temperature, at.pressure, phase,
                     optimum, rho, shift, trial, report.work, limits);
                 else tangent_plane_trial<false>(model, at.temperature, at.pressure, phase,
                     optimum, rho, shift, trial, report.work, limits);
@@ -1450,6 +1482,7 @@ private:
     Reservoir* reservoir;
     std::vector<double> shift;
     const std::vector<int>& charges;
+    bool warm_density;
     std::map<std::pair<PhaseKind, std::vector<double>>, DensityRoot> roots;
     std::map<std::vector<double>, std::optional<std::string>, ReferenceTaylorKeyLess> guarded;
 };
@@ -1512,6 +1545,7 @@ std::vector<Seed> trial_seeds(const PhaseSpec& phase, const ParentPlane& parent,
     return seeds;
 }
 
+template <bool WarmDensity = false>
 StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult& result, StabilityOptions options,
     const DriverLimits* limits = nullptr, const RemovedPhases& removed = {}, Reservoir* reservoir = nullptr,
     bool explicit_search = false, DriverLimits* retry_budget = nullptr, bool fitting = false) {
@@ -1532,7 +1566,7 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
     const auto supports = stability_supports(reservoir ? reservoir->system : c, options, options.evaluate_supplied_trials ? &outside : nullptr);
     const auto parent = parent_plane(c, result, report, reservoir ? &*reservoir->system.fixed_standard : nullptr);
     if (reservoir) reservoir_plane(*reservoir, c, result, parent, report);
-    TrialEvaluator evaluator(c, parent, report, options, reservoir);
+    TrialEvaluator evaluator(c, parent, report, options, reservoir, WarmDensity);
     const auto& at = parent.at;
     std::optional<std::vector<double>> row_errors;
     std::vector<std::pair<std::size_t, GibbsDifference>> compared;
@@ -1668,7 +1702,9 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
         }
     }
     if (retry_budget) {
-        retry_budget->admit = [&](const PhasePoint& point) { return evaluator.condensed_guard(point, *retry_budget); };
+        retry_budget->admit = [&evaluator, retry_budget](const PhasePoint& point) {
+            return evaluator.condensed_guard(point, *retry_budget);
+        };
         for (const auto& [index, seed] : retries) {
             auto& previous = report.trials[index];
             previous.message += "; second pass";
@@ -2424,6 +2460,81 @@ std::pair<EquilibriumProblem, std::vector<double>> remove_discovery_phase(
     return {std::move(reduced), std::move(seed)};
 }
 
+namespace {
+// An interior Rachford--Rice root requires opposite, strict endpoint signs.
+std::optional<double> vapor_fraction(const std::vector<double>& z, const std::vector<double>& k,
+    const std::vector<std::size_t>& support) {
+    double liquid_sum = 0.0, vapor_sum = 0.0;
+    for (auto i : support) {
+        if (!(std::isfinite(k[i]) && k[i] > 0.0)) return {};
+        liquid_sum += z[i] * (k[i] - 1.0);
+        vapor_sum += z[i] / k[i] - z[i];
+    }
+    if (!(liquid_sum > 0.0 && vapor_sum > 0.0)) return {};
+
+    double lower = 0.0, upper = 1.0;
+    for (double beta = (lower + upper) / 2; beta > lower && beta < upper; beta = (lower + upper) / 2) {
+        double f = 0.0;
+        for (auto i : support) f += z[i] * (k[i] - 1.0) / ((1.0 - beta) + beta * k[i]);
+        if (f == 0.0) return beta;
+        if (f > 0.0) lower = beta;
+        else upper = beta;
+    }
+    const double beta = (lower + upper) / 2;
+    return beta > 0.0 && beta < 1.0 ? std::optional{beta} : std::nullopt;
+}
+
+std::vector<double> k_seed(const HelmholtzModel& model, double T, double P, const std::vector<double>& z,
+    double amount, const std::vector<PhaseSpec>& phases, double rho_l, std::optional<double> vapor_density) {
+    core::Scope scope("discovery_k_seed");
+    const auto& support = phases.front().support;
+    auto x = z, y = z;
+    double rho_v = vapor_density.value_or(P / (GAS_CONSTANT_J_PER_MOL_K * T));
+    std::vector<double> k(z.size(), 1.0);
+    const auto update = [&](bool ideal_vapor) {
+        const auto l = model.evaluate(T, 1.0 / rho_l, x, DerivativeOrder::FixedParameterGradient);
+        const auto v = ideal_vapor ? HelmholtzDerivatives{}
+            : model.evaluate(T, 1.0 / rho_v, y, DerivativeOrder::FixedParameterGradient);
+        const double log_ratio = std::log(rho_l / rho_v);
+        for (auto i : support)
+            k[i] = std::exp(log_ratio + l.gradient[2 + i] - (ideal_vapor ? 0.0 : v.gradient[2 + i]));
+    };
+    // Two declarations of the same root have an undetermined RR fraction.
+    if (!vapor_density || !coincident_trial_point(z, 1.0 / rho_l, z, 1.0 / rho_v)) update(!vapor_density);
+    auto beta = vapor_fraction(z, k, support);
+    const auto split = [&] {
+        for (auto i : support) {
+            x[i] = z[i] / ((1.0 - *beta) + *beta * k[i]);
+            y[i] = k[i] * x[i];
+        }
+    };
+    bool close_l = false, close_v = false;
+    for (std::size_t step = 0; beta && step < policy::TANGENT_PLANE_SUBSTITUTIONS.value; ++step) {
+        split();
+        const auto l = warm_stability_root(model, T, P, x, PhaseKind::Liquid, rho_l, close_l);
+        const auto v = warm_stability_root(model, T, P, y, PhaseKind::Vapor, rho_v, close_v);
+        const auto window = policy::DENSITY_ANCHOR_LOG_WINDOW.value;
+        close_l = std::abs(std::log(l.molar_density / rho_l)) <= window;
+        close_v = std::abs(std::log(v.molar_density / rho_v)) <= window;
+        rho_l = l.molar_density;
+        rho_v = v.molar_density;
+        update(false);
+        beta = vapor_fraction(z, k, support);
+    }
+    if (!beta) return {};
+    split();
+    std::vector<double> coordinates;
+    for (const auto& phase : phases) {
+        if (phase.kind == PhaseKind::Liquid)
+            append_phase(coordinates, model, T, phase, x, (1.0 - *beta) * amount, 1.0 / rho_l);
+        else
+            append_phase(coordinates, model, T, phase, y, *beta * amount, 1.0 / rho_v);
+    }
+    return coordinates;
+}
+
+} // namespace
+
 EquilibriumResult discover_phases(const HelmholtzModel& model, const EquilibriumProblem& input) {
     if (model.parameters().ideal_gas) throw std::invalid_argument("ideal-gas phase discovery is deferred");
     if (!input.discovery || input.topology_declared || !input.phases.empty()
@@ -2484,13 +2595,16 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
             if (coordinates.empty()) coordinates = boundary_start(c);
             else coordinates = add_multipliers(c, coordinates, &result);
             result = discovery_newton_eligible(c) ? newton_attempt(c, coordinates, result, nullptr, &endpoint) : result;
-            if (!result.success) result = run_driver(c, coordinates, result, scope, &endpoint, nullptr,
-                Attempt::Cold, {}, false, false, Retry::None, reporting);
-            if (result.success) {
-                const auto admitted = check_density_branches(c, result, {}, true, scope);
-                if (!admitted.accepted) {
-                    result.message = admitted.message;
-                    refuse(result);
+            // A successful Newton attempt has already passed density-branch admission.
+            if (!result.success) {
+                result = run_driver(c, coordinates, result, scope, &endpoint, nullptr,
+                    Attempt::Cold, {}, false, false, Retry::None, reporting);
+                if (result.success) {
+                    const auto admitted = check_density_branches(c, result, {}, true, scope);
+                    if (!admitted.accepted) {
+                        result.message = admitted.message;
+                        refuse(result);
+                    }
                 }
             }
         } catch (const std::exception& error) {
@@ -2518,11 +2632,14 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         return result;
     };
     best = solve(current, {}, "initial");
+    const auto liquid_density = best.success ? std::optional{best.molar_densities.front()} : std::nullopt;
+    std::optional<double> vapor_density;
     if (!ions && calls < cap) {
         declaration.phases.front().name = "V1";
         declaration.phases.front().kind = PhaseKind::Vapor;
         auto vapor = compile_problem(model, declaration);
         auto state = solve(vapor, {}, "initial");
+        if (state.success) vapor_density = state.molar_densities.front();
         if (state.success && (!best.success || state.objective < best.objective)) {
             best = std::move(state);
             current = std::move(vapor);
@@ -2554,6 +2671,56 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         if (fast) record->unsearched.push_back("entire trial search (positive-neutral-base, near-pure Liquid/Vapor, ideal-gas Vapor starts)");
         return finish(false, "incomplete", cap == 0 ? "declaration budget exhausted" : "discovery has no accepted initial candidate");
     }
+    const auto lower_gibbs_addition = [&](const EquilibriumResult& result, double uncertainty) {
+        return result.success && result.convergence.residual <= current.problem.solver_options.value(policy::row)
+            && result.objective < best.objective - uncertainty;
+    };
+    bool seeded = false;
+    if (!ions && !current.has_reaction && rank > 1 && !options.trials && !options.trial_budget
+        && !options.declaration_budget && liquid_density && calls < cap) {
+        const auto before = record->declarations.size();
+        const auto fallback_calls = calls;
+        EquilibriumResult result;
+        try {
+            auto next = current.problem;
+            auto other = next.phases.front();
+            other.kind = other.kind == PhaseKind::Liquid ? PhaseKind::Vapor : PhaseKind::Liquid;
+            other.name = other.kind == PhaseKind::Vapor ? "V2" : "L2";
+            next.phases.push_back(std::move(other));
+            auto coordinates = k_seed(model, input.temperature.value, input.pressure.value, current.feed_composition,
+                current.feed_total, next.phases, *liquid_density, vapor_density);
+            if (coordinates.empty()) result.message = "no interior Rachford–Rice root";
+            else {
+                auto c = compile_problem(model, next);
+                StabilityReport parent;
+                const auto plane = parent_plane(current, best, parent);
+                const double uncertainty = plane.at.amount.front() * energy_estimate(parent.present_phases.front());
+                auto candidate = solve(c, std::move(coordinates), "k-seed");
+                if (candidate.success) record->work["k_seed_gibbs_gain_over_rt_mol"] = best.objective - candidate.objective;
+                if (lower_gibbs_addition(candidate, uncertainty)) {
+                    best = std::move(candidate);
+                    current = std::move(c);
+                    seeded = true;
+                } else if (candidate.success) {
+                    candidate.message = "k-seed Gibbs decrease does not exceed the admission margin";
+                    refuse(candidate);
+                    record->declarations.back() = std::move(candidate);
+                }
+            }
+        } catch (const std::exception& error) {
+            rethrow_driver_defect(error);
+            result.message = error.what();
+            core::retain_failure(result.first_numerical_failure, error, "k-seed");
+        }
+        if (!seeded) {
+            if (record->declarations.size() == before) retain_attempt(result, "k-seed", {});
+            // A speculative rejection must leave the original search budget available.
+            calls = fallback_calls;
+            ++record->work["k_seed_rejected"];
+        }
+    }
+    if (seeded && options.mode == DiscoveryMode::Fast)
+        return finish(true, "admitted_two_phase", "locally admitted two-phase state; post-flash stability unsearched");
     const auto remaining_trials = [&] {
         auto search = options;
         if (options.trial_budget) {
@@ -2568,11 +2735,12 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         return report;
     };
     RemovedPhases removed;
-    bool check_only = false;
-    for (std::size_t round = 0; round < 2 * rank + 1; ++round) {
+    bool check_only = seeded && options.mode == DiscoveryMode::FastTested;
+    for (std::size_t round = seeded; round < 2 * rank + 1; ++round) {
         auto search = remaining_trials();
         search.mode = fast && !check_only ? DiscoveryMode::Fast : DiscoveryMode::Full;
-        auto& report = retain_round(test_stability(current, best, search, nullptr, removed));
+        auto& report = retain_round(seeded ? test_stability<true>(current, best, search, nullptr, removed)
+            : test_stability(current, best, search, nullptr, removed));
         std::vector<std::size_t> witnesses;
         for (std::size_t i = 0; i < report.trials.size(); ++i)
             if (report.trials[i].resolved_descent && std::none_of(witnesses.begin(), witnesses.end(), [&](auto j) {
@@ -2693,8 +2861,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     c = compile_problem(model, reduced);
                     result = solve(c, std::move(start), "removal");
                 }
-                if (!result.success || result.convergence.residual > current.problem.solver_options.value(policy::row)
-                    || !(result.objective < best.objective - uncertainty)) continue;
+                if (!lower_gibbs_addition(result, uncertainty)) continue;
                 for (std::size_t p = 0; p < c.problem.phases.size(); ++p) {
                     const auto& spec = c.problem.phases[p];
                     if (spec.kind != PhaseKind::Liquid || !requires_condensed_domain(model, spec)) continue;

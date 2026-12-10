@@ -1,5 +1,6 @@
 // P2: association actions.
 #include "properties_checks_shared.hpp"
+#include "properties_reference_tensor.hpp"
 
 namespace properties_checks {
 

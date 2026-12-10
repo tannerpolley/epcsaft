@@ -107,7 +107,12 @@ def test_saturated_salt_enthalpy_action(evidence: Any, t: float, p: float) -> No
 
 
 @pytest.mark.parametrize(("t", "p"), SOLID_H)
-@pytest.mark.parametrize("m", (0.1, 1.0, 3.0, 6.0))
+@pytest.mark.parametrize("m", [
+    pytest.param(0.1, marks=pytest.mark.release),
+    pytest.param(1.0, marks=pytest.mark.release),
+    3.0,
+    pytest.param(6.0, marks=pytest.mark.release),
+])
 def test_dissolution_enthalpy_from_saturation_index(evidence: Any, t: float, p: float, m: float) -> None:
     """G3. Gibbs–Helmholtz on the neutral salt pair with halite pinned to zero."""
     target = brine(m, False, t, p)
@@ -264,6 +269,7 @@ def test_solid_enthalpy_refusals_and_amounts(evidence: Any) -> None:
         fgh(text, [*Q[:3], 6.0, *Q[4:]], None, 1, 3, 1)
 
 
+@pytest.mark.release
 def test_halite_calorics_archive(evidence: Any) -> None:
     """G7. Equilibrium v8 is refused and property v5 serializes neither caloric interval variant."""
     mixture, former, bare, reference = property_halite()

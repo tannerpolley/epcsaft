@@ -1,8 +1,13 @@
 // Issue 224 B: critical-equation candidates and phase envelopes on the Gross (2001) propane and
 // methane/ethane packets; numerical verification only.
 #include "equilibrium_checks_shared.hpp"
+#include <Eigen/LU>
+
+#include <iostream>
 #include <fstream>
 #include <iomanip>
+#include <initializer_list>
+#include <utility>
 #include <cstdlib>
 #include "caloric_specification_inputs.hpp"
 #include "caloric_specification_shared.hpp"
@@ -273,6 +278,22 @@ void azeotrope() {
     }
 }
 
+static EquilibriumProblem spinodal_cell(double T, double guess) {
+    auto p = critical_cell({0.5,0.5}, T, guess);
+    p.temperature = FreeValue::fixed(T); p.critical.reset(); p.spinodal.emplace();
+    p.spinodal->density_guess_mol_per_m3 = guess;
+    for (int k=0;k<=80;++k) p.spinodal->density_nodes.push_back(100*std::pow(200.,k/80.));
+    return p;
+}
+
+struct SpinodalGridCoverage {
+    std::size_t runs = 0, available = 0;
+    bool retained = false, lost = false, refused = false, other_branch = false;
+};
+
+static SpinodalGridCoverage run_spinodal_grid(const HelmholtzModel& model,
+    std::initializer_list<std::pair<double, int>> cases, std::initializer_list<double> steps, std::ostream* csv = nullptr);
+
 // Michelsen's null-mode condition, with Clapeyron 0.6.29 on the same Gross (2001) parameters.
 void spinodal() {
     const auto compare = [](const std::string& id, double value, double reference, double scale, double tolerance) {
@@ -282,18 +303,11 @@ void spinodal() {
             recording_support::fields({recording_support::field("relative_error",error),recording_support::field("criterion",tolerance)}));
     };
     const HelmholtzModel model(properties_support::neutral_binary());
-    auto cell = [&](double T, double guess) {
-        auto p = critical_cell({0.5,0.5}, T, guess);
-        p.temperature = FreeValue::fixed(T); p.critical.reset(); p.spinodal.emplace();
-        p.spinodal->density_guess_mol_per_m3 = guess;
-        for (int k=0;k<=80;++k) p.spinodal->density_nodes.push_back(100*std::pow(200.,k/80.));
-        return p;
-    };
     const double reference[3][4] = {
         {4054.856203725969,3910613.0924964524,12859.059488761855,3405203.649787669},
         {4652.0793682042395,4563624.675611604,11747.012051799871,5298968.3388277},
         {5541.783794029926,5414300.1339770015,10197.837043437796,6552596.485374888}};
-    const auto interrupted = compile_problem(model, cell(240, 4000));
+    const auto interrupted = compile_problem(model, spinodal_cell(240, 4000));
     DriverLimits spent{1, std::chrono::steady_clock::time_point::max()};
     spent.recovery = true; spent.consumed = spent.iterations;
     std::string cause;
@@ -307,10 +321,10 @@ void spinodal() {
         recording_support::Rule::Absolute, 0.0, 0.0, "spinodal-search",
         recording_support::fields({recording_support::field("cause", cause),
             recording_support::field("budget_exception", budget_exception)}));
-    const auto fresh = compile_problem(model, cell(240, 4000));
+    const auto fresh = compile_problem(model, spinodal_cell(240, 4000));
     CHECK(spinodal_search(interrupted).seed == spinodal_search(fresh).seed);
     const double anchor = spinodal_search(fresh).seed;
-    const auto upper_cell = compile_problem(model, cell(240, 13000));
+    const auto upper_cell = compile_problem(model, spinodal_cell(240, 13000));
     const auto upper = spinodal_search(upper_cell);
     CHECK(std::abs(upper.seed - reference[0][2]) < 1e-8);
     {
@@ -341,11 +355,11 @@ void spinodal() {
     CHECK(spinodal_search(fresh, nullptr, upper.seed, &upper, &diagnostic).seed == upper.seed);
     CHECK(diagnostic.seed == upper.seed && fresh.spinodal_diagnostics()->seed == anchor);
     CHECK(spinodal_search(fresh).seed == anchor);
-    for (const auto& target : {compile_problem(model, cell(240, 4000)), fresh}) {
+    for (const auto& target : {compile_problem(model, spinodal_cell(240, 4000)), fresh}) {
         CHECK(spinodal_search(target, nullptr, upper.seed, &upper).seed == upper.seed);
         CHECK(spinodal_search(target).seed == anchor);
     }
-    auto short_scan = cell(240, 4000);
+    auto short_scan = spinodal_cell(240, 4000);
     short_scan.spinodal->density_nodes = {200., 300., 400.};
     const auto narrow = compile_problem(model, short_scan);
     SpinodalSearch attempted;
@@ -358,7 +372,7 @@ void spinodal() {
         attempted = upper;
     }
     SpinodalSearch lost; lost.lower = 101; lost.upper = 110;
-    const auto cold_crossing = compile_problem(model, cell(240, 4000));
+    const auto cold_crossing = compile_problem(model, spinodal_cell(240, 4000));
     const auto crossing_refusal = [&](const CompiledSystem& compiled) {
         return recording_support::refusal([&] { (void)spinodal_search(compiled, nullptr, anchor, &lost); });
     };
@@ -369,7 +383,7 @@ void spinodal() {
     for (int branch=0;branch<2;++branch) {
         const double guess=branch?13000:4000;
         for (int t=0;t<3;++t) {
-            const auto p=cell(240+10*t,guess); const auto r=solve_equilibrium(model,p);
+            const auto p=spinodal_cell(240+10*t,guess); const auto r=solve_equilibrium(model,p);
             if (!r.success || !r.spinodal) throw std::runtime_error(r.message);
             const auto& record=*r.spinodal; CHECK(record.search.brackets.size()==2);
             const auto id="spinodal/"+std::to_string(t)+"/"+std::to_string(branch);
@@ -389,7 +403,7 @@ void spinodal() {
                 }
             }
         }
-        auto start=cell(240,guess),target=start; target.temperature=FreeValue::fixed(265.9667440344038);
+        auto start=spinodal_cell(240,guess),target=start; target.temperature=FreeValue::fixed(265.9667440344038);
         ContinuationRequest request{start,target,std::nullopt,{0.1,1e-7,100,6},{}};
         const auto trace=continue_equilibrium(model,request);
         if (!trace.success) throw std::runtime_error(trace.message);
@@ -399,25 +413,31 @@ void spinodal() {
         CHECK(trace.stop!=ContinuationStop::critical_endpoint);
         if (branch==1) {
             const auto supplied=solve_equilibrium(model,start);
-            auto hint=cell(240,4000),finish=hint; finish.temperature=FreeValue::fixed(250);
+            auto hint=spinodal_cell(240,4000),finish=hint; finish.temperature=FreeValue::fixed(250);
             const auto retained=continue_equilibrium(model,{hint,finish,supplied,{0.1,1e-7,100,6},{}});
             if (!retained.success) throw std::runtime_error(retained.message);
             compare("spinodal/retained-branch",retained.states.back().molar_densities[0],11747.012051799871,11747.012051799871,1e-8);
         }
     }
-    // Exhaustive finite grid: independently solved endpoints define each physical branch.
-    std::ofstream csv;
-    if (const char* file=std::getenv("EPCSAFT_SPINODAL_GRID_CSV")) {
-        csv.open(file); CHECK(csv.good()); csv<<std::setprecision(17);
-        csv<<"T_start_K,T_target_K,node_set,branch,step,supplied_start,start_available,target_compatible,success,stop,cause,last_T_K,last_rho_mol_m3,direct_target_rho_mol_m3,states,retries,scan_evaluations,scan_brackets,finite_limits,point_success,point_rho_mol_m3,point_scan_evaluations\n";
-    }
-    std::size_t runs=0, available=0;
-    for (double T : {260.,264.,267.4,267.46,267.47}) for (int direction : {-1,1}) {
+    const auto coverage = run_spinodal_grid(model, {{260., 1}, {267.47, -1}}, {1.});
+    CHECK(coverage.runs == 40 && coverage.available == 30);
+    CHECK(coverage.retained && coverage.lost && coverage.refused && coverage.other_branch);
+    auto finite=spinodal_cell(250,4000); finite.spinodal->density_nodes={100,1000,1e7};
+    const auto missing=solve_equilibrium(model,finite);
+    CHECK(!missing.has_state()); CHECK(missing.spinodal);
+    CHECK(missing.spinodal->search.brackets.empty());
+    CHECK(!missing.spinodal->search.finite_limits.empty());
+}
+
+static SpinodalGridCoverage run_spinodal_grid(const HelmholtzModel& model,
+    std::initializer_list<std::pair<double, int>> cases, std::initializer_list<double> steps, std::ostream* csv) {
+    SpinodalGridCoverage counts;
+    for (const auto& [T, direction] : cases) {
         const double target_T=T+(T==267.47 ? (direction<0 ? -.07 : .001) : direction*.009);
         double endpoints[2][2];
         EquilibriumResult intended[2];
         for (int end=0;end<2;++end) for (int branch=0;branch<2;++branch) {
-            auto p=cell(end?target_T:T,branch?20000:1);
+            auto p=spinodal_cell(end?target_T:T,branch?20000:1);
             for (int k=0;k<=150;++k) p.spinodal->density_nodes.push_back(7000+10.*k);
             auto& nodes=p.spinodal->density_nodes; std::sort(nodes.begin(),nodes.end()); nodes.erase(std::unique(nodes.begin(),nodes.end()),nodes.end());
             const auto r=solve_equilibrium(model,p); CHECK(r.success);
@@ -429,7 +449,7 @@ void spinodal() {
             {100,middle,endpoints[0][1]*1.01},{endpoints[0][0]*.99,middle,20000}};
         for (std::size_t grid=0;grid<grids.size();++grid) for (int branch=0;branch<2;++branch) {
             // The initial solve and both scans depend only on the grid and branch; each continuation variant below reuses them.
-            auto p=cell(T,branch?13000:1); p.spinodal->density_nodes=grids[grid];
+            auto p=spinodal_cell(T,branch?13000:1); p.spinodal->density_nodes=grids[grid];
             auto target=p; target.temperature=FreeValue::fixed(target_T);
             const auto initial=solve_equilibrium(model,p);
             const bool covered=initial.success && std::abs(initial.molar_densities[0]-endpoints[0][branch])/endpoints[0][branch]<=1e-8;
@@ -453,9 +473,9 @@ void spinodal() {
                     if (endpoints[1][branch]>=bracket.lower && endpoints[1][branch]<=bracket.upper
                         && bracket.lower<=before.upper && bracket.upper>=before.lower) compatible=true;
             }
-            for (double step : {1.,.1}) for (bool supplied : {false,true}) {
-                ++runs;
-                if (covered) ++available;
+            for (double step : steps) for (bool supplied : {false,true}) {
+                ++counts.runs;
+                if (covered) ++counts.available;
                 const auto path=continue_equilibrium(model,{p,target,supplied?std::make_optional(intended[branch]):std::nullopt,{step,1e-7,100,6},{}});
                 if (covered) {
                     CHECK(!path.states.empty());
@@ -466,8 +486,11 @@ void spinodal() {
                         CHECK(state.spinodal->normalized_null_residual<=1e-10);
                     }
                     if (compatible) CHECK(path.success);
-                    if (path.success) CHECK(std::abs(path.states.back().molar_densities[0]-endpoints[1][branch])/endpoints[1][branch]<=1e-8);
-                    else {
+                    if (path.success) {
+                        CHECK(std::abs(path.states.back().molar_densities[0]-endpoints[1][branch])/endpoints[1][branch]<=1e-8);
+                        counts.retained = true;
+                    } else {
+                        counts.lost = true;
                         CHECK(path.cause_stop==ContinuationStop::branch_lost);
                         CHECK(path.last_result && path.last_result->spinodal);
                         CHECK(path.last_result->spinodal->search.evaluations>0);
@@ -475,6 +498,7 @@ void spinodal() {
                 }
                 if (!covered) {
                     if (supplied || !initial.success) {
+                        counts.refused = true;
                         CHECK(!path.success); CHECK(path.states.empty());
                         CHECK(path.stop==ContinuationStop::initial_failure);
                         CHECK(path.cause_stop==ContinuationStop::branch_lost);
@@ -482,13 +506,14 @@ void spinodal() {
                         CHECK(path.last_result->spinodal->search.evaluations==grids[grid].size());
                         CHECK(path.last_result->spinodal->search.brackets.size()==coverage.spinodal_diagnostics()->brackets.size());
                     } else {
+                        counts.other_branch = true;
                         CHECK(path.success);
                         CHECK(std::abs(path.states.front().molar_densities[0]-endpoints[0][1-branch])/endpoints[0][1-branch]<=1e-8);
                         CHECK(std::abs(path.states.back().molar_densities[0]-endpoints[1][1-branch])/endpoints[1][1-branch]<=1e-8);
                     }
                 }
                 const auto* last=path.states.empty()?nullptr:&path.states.back();
-                if (csv) csv<<T<<','<<target_T<<','<<grid<<','<<branch<<','<<step<<','<<supplied<<','<<covered<<','<<compatible<<','<<path.success<<','
+                if (csv) *csv<<T<<','<<target_T<<','<<grid<<','<<branch<<','<<step<<','<<supplied<<','<<covered<<','<<compatible<<','<<path.success<<','
                     <<continuation_stop_name(path.stop)<<','
                     <<(path.cause_stop?continuation_stop_name(*path.cause_stop):"")<<','
                     <<(last?*last->temperature:NAN)<<','<<(last?last->molar_densities[0]:NAN)<<','<<endpoints[1][branch]<<','
@@ -496,11 +521,20 @@ void spinodal() {
             }
         }
     }
-    CHECK(runs==400); CHECK(available==320);
-    auto finite=cell(250,4000); finite.spinodal->density_nodes={100,1000,1e7};
-    const auto missing=solve_equilibrium(model,finite);
-    CHECK(!missing.has_state()); CHECK(missing.spinodal);
-    CHECK(missing.spinodal->search.brackets.empty());
-    CHECK(!missing.spinodal->search.finite_limits.empty());
+    return counts;
+}
+
+void spinodal_grid() {
+    const HelmholtzModel model(properties_support::neutral_binary());
+    // Exhaustive finite grid: independently solved endpoints define each physical branch.
+    std::ofstream csv;
+    if (const char* file=std::getenv("EPCSAFT_SPINODAL_GRID_CSV")) {
+        csv.open(file); CHECK(csv.good()); csv<<std::setprecision(17);
+        csv<<"T_start_K,T_target_K,node_set,branch,step,supplied_start,start_available,target_compatible,success,stop,cause,last_T_K,last_rho_mol_m3,direct_target_rho_mol_m3,states,retries,scan_evaluations,scan_brackets,finite_limits,point_success,point_rho_mol_m3,point_scan_evaluations\n";
+    }
+    const auto coverage = run_spinodal_grid(model,
+        {{260., -1}, {260., 1}, {264., -1}, {264., 1}, {267.4, -1}, {267.4, 1},
+         {267.46, -1}, {267.46, 1}, {267.47, -1}, {267.47, 1}}, {1., .1}, csv.is_open() ? &csv : nullptr);
+    CHECK(coverage.runs == 400 && coverage.available == 320);
 }
 }  // namespace critical_envelope_checks
