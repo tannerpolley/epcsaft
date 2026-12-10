@@ -54,10 +54,14 @@ template <typename Fixed, typename ParameterSet, typename Emit>
 void association_edges(const Fixed& temperature, const ParameterSet& parameters, const std::vector<Fixed>& sigma,
     const std::vector<Fixed>& diameter, Emit emit, AssociationStrengthWorkspace<Fixed>* scratch = nullptr) {
     const std::size_t sites = parameters.site_component.size();
+    if (!sites) return;
     // Declared laws, then thermal combining rules over their explicit self edges, give energy and
     // volume at this temperature; without them the stored values are read unchanged.
     AssociationStrengthWorkspace<Fixed> local;
-    auto& [laws, law_energy, law_volume] = scratch ? *scratch : local;
+    auto& workspace = scratch ? *scratch : local;
+    auto& laws = workspace.laws;
+    auto& law_energy = workspace.law_energy;
+    auto& law_volume = workspace.law_volume;
     laws = temperature_law_values(temperature, parameters, std::move(laws));
     const bool thermal = !parameters.temperature_law_slot.empty() || !parameters.association_thermal_rule.empty();
     if (thermal) {

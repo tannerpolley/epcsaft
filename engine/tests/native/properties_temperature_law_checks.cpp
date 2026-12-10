@@ -370,19 +370,21 @@ void held_association_correction() {
                     std::isfinite(actual[i]) && std::isfinite(expected[i]) && !close(actual[i], expected[i], limit), "size factor", input);
         }
     }
-    for (const auto& [name, water, butanol, expected] : {
-            std::tuple{"Ascani", 2425.7, 2544.56, 2420.51662}, {"Held", 2425.7, 2544.6, 2420.53610}}) {
+    struct SourceEnergyCase { const char* name; double water, butanol, expected; };
+    for (const SourceEnergyCase& item : {
+            SourceEnergyCase{"Ascani", 2425.7, 2544.56, 2420.51662},
+            SourceEnergyCase{"Held", 2425.7, 2544.6, 2420.53610}}) {
         auto source = document;
         for (auto& row : source.entries) {
-            if (row.identity == "energy/0") row.magnitude = water;
-            if (row.identity == "energy/2") row.magnitude = butanol;
+            if (row.identity == "energy/0") row.magnitude = item.water;
+            if (row.identity == "energy/2") row.magnitude = item.butanol;
         }
         const auto parameters = epcsaft::build_parameters(source);
         const auto sigma = epcsaft::segment_sigma(T0, parameters);
         epcsaft::association_edges(T0, parameters, sigma, epcsaft::segment_diameter(T0, parameters, sigma), [&](const auto& e) {
             if (e.slot == 3)
-                normalized(std::string("association-rule/source/") + name, "cross energy", "K", T0 * std::log1p(e.energy_factor),
-                    expected, 1.0, limit, {});
+                normalized(std::string("association-rule/source/") + item.name, "cross energy", "K", T0 * std::log1p(e.energy_factor),
+                    item.expected, 1.0, limit, {});
         });
     }
 }
