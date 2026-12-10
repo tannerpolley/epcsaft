@@ -218,8 +218,6 @@ def _selected_packet_identifiers(
         if (
             name in {"", ".", ".."}
             or "\0" in name
-            or "/" in name
-            or "\\" in name
             or not number.isdecimal()
             or relative.parts != (name, number)
         ):
