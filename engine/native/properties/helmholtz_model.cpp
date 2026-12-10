@@ -507,6 +507,24 @@ void validate_parameter_coordinate(
     const auto& values = detail::family_values(parameters, family);
     require(!indices.empty(), "parameter indices");
     for (const auto index : indices) require(index < values.second, "parameter index");
+    if (active && parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed) {
+        const auto require_fixed_lij = [&](std::size_t slot) {
+            const auto components = parameters.component_count(), sites = parameters.site_count();
+            const auto row = static_cast<int>(slot / components), column = static_cast<int>(slot % components);
+            for (std::size_t a = 0; a < sites; ++a)
+                for (std::size_t b = 0; b < sites; ++b)
+                    require(!parameters.association_active[a * sites + b] ||
+                        parameters.site_component[a] != row || parameters.site_component[b] != column,
+                        "association_volume_scale diameter-cubed requires constant zero l_ij on active site pairs");
+        };
+        if (family == ParameterFamily::Lij) require_fixed_lij(indices.front());
+        if (family == ParameterFamily::TemperatureLawCoefficient) {
+            const auto coefficient_law = parameters.temperature_law_term_law[indices.front()];
+            for (const auto& [target, slot, law] : parameters.temperature_law_slot)
+                if (target == static_cast<int>(TemperatureLaw::Lij) && law == coefficient_law)
+                    require_fixed_lij(slot);
+        }
+    }
     using detail::SlotLayout;
     const auto& metadata = detail::family_storage<Parameters>(family);
     const bool association = metadata.layout == SlotLayout::SitePair;
@@ -521,16 +539,6 @@ void validate_parameter_coordinate(
     }
     const auto size = association ? parameters.site_count() : parameters.component_count();
     const auto first = indices.front(), row = first / size, column = first % size;
-    if (active && family == ParameterFamily::Lij &&
-        parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed) {
-        const auto sites = parameters.site_count();
-        for (std::size_t a = 0; a < sites; ++a)
-            for (std::size_t b = 0; b < sites; ++b)
-                require(!parameters.association_active[a * sites + b] ||
-                    parameters.site_component[a] != static_cast<int>(row) ||
-                    parameters.site_component[b] != static_cast<int>(column),
-                    "association_volume_scale diameter-cubed requires constant zero l_ij on active site pairs");
-    }
     if (row == column) {
         require(indices.size() == 1 && (association || !active), "diagonal parameter coordinate");
     } else {

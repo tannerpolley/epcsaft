@@ -527,6 +527,30 @@ void temperature_laws() {
             0.0, "temperature_law", field("message", message));
     };
     {
+        auto document = binary_document(true);
+        document.association_volume_scale = "diameter-cubed";
+        document.entries.push_back(entry("k01", "k_ij", {0, 1}, 0.0, "dimensionless"));
+        document.entries.push_back(entry("E00", "association_energy_over_k", {0, 1}, 2500.0, "kelvin"));
+        document.entries.push_back(entry("v00", "association_volume", {0, 1}, 0.034, "dimensionless"));
+        add_law(document.entries, "l01", "l_ij", 0, 0, 1, T_R, {0.0, 0.0, NAN_TERM, NAN_TERM, 0.0});
+        document.entries.push_back(entry("", "no_cross_association", {0, 1}, 0.0, "dimensionless"));
+        const auto inactive_pair = epcsaft::build_parameters(document);
+        document.entries.pop_back();
+        document.entries.push_back(entry("E01", "association_energy_over_k", {0, 3}, 2500.0, "kelvin"));
+        document.entries.push_back(entry("v01", "association_volume", {0, 3}, 0.034, "dimensionless"));
+        const epcsaft::HelmholtzModel fixed_law(epcsaft::build_parameters(document));
+        document.association_volume_scale = "sigma-cubed";
+        const auto sigma = epcsaft::build_parameters(document);
+        for (std::size_t slot = 0; slot < 3; ++slot) {
+            const std::vector<epcsaft::ActiveParameter> coordinate{{ParameterFamily::TemperatureLawCoefficient, {slot}}};
+            refused("refuse/diameter-cubed/lij-coefficient/" + std::to_string(slot),
+                [&] { (void)epcsaft::HelmholtzModel(fixed_law.parameters(), coordinate); },
+                "diameter-cubed requires constant zero l_ij on active site pairs");
+            CHECK(epcsaft::HelmholtzModel(inactive_pair, coordinate).active_parameters().size() == 1);
+            CHECK(epcsaft::HelmholtzModel(sigma, coordinate).active_parameters().size() == 1);
+        }
+    }
+    {
         const epcsaft::HelmholtzModel crossing(four_site({0.9, 0.01, NAN_TERM, NAN_TERM, NAN_TERM}));
         (void)crossing.state(300.0, RHO, X);
         refused("domain/negative-volume", [&] { (void)crossing.state(320.0, RHO, X); },
