@@ -82,12 +82,56 @@ def test_association_volume_scale_refuses_unsupported_combinations() -> None:
     doc["pairs"][0]["coefficients"].append({
         "identity": "nonzero-l", "family": "l_ij", "value": cross_association.value(0.02, "dimensionless"),
     })
-    with pytest.raises(ParameterError, match="constant zero l_ij"):
+    with pytest.raises(ParameterError, match="identically zero l_ij"):
         Parameters.from_mapping(doc)
     family.update(choice="none", association_volume_scale="sigma-cubed")
     doc["topology"] = {}
     with pytest.raises(ParameterError, match="requires general-site association"):
         Parameters.from_mapping(doc)
+
+
+@pytest.mark.parametrize(("intercept", "linear", "reciprocal", "accepted"), [
+    pytest.param(0.0, None, None, True, id="zero-constant"),
+    pytest.param(0.0, 0.0, 0.0, True, id="zero-polynomial-and-reciprocal"),
+    pytest.param(0.02, None, None, False, id="nonzero-intercept"),
+    pytest.param(0.0, 1e-4, None, False, id="nonzero-linear"),
+    pytest.param(0.0, None, 1.0, False, id="nonzero-reciprocal"),
+])
+def test_diameter_cubed_requires_zero_lij_law(
+    intercept: float, linear: float | None, reciprocal: float | None, accepted: bool,
+) -> None:
+    doc = cross_association.document(rule=True)
+    doc["model_families"][1]["association_volume_scale"] = "diameter-cubed"
+    for edge in doc["topology"]["edges"]:
+        if edge["source"]["kind"] == "combining-rule":
+            edge["source"]["rule_id"] = "arithmetic-energy-geometric-volume"
+    value = cross_association.value
+    coefficients = doc["pairs"][0]["coefficients"]
+    lij = {"identity": "unlike-size", "family": "l_ij"}
+    coefficients.append({**lij, "value": value(0.0, "dimensionless")})
+    scalar = Mixture(Parameters.from_mapping(doc)) if accepted else None
+
+    law: dict[str, Any] = {
+        "form": "polynomial-plus-reciprocal-temperature",
+        "reference_temperature": value(300.0, "kelvin"),
+        "terms": [{"power": 0, "coefficient": {"identity": "l0", "value": value(intercept, "dimensionless")}}],
+    }
+    if linear is not None:
+        law["terms"].append({"power": 1, "coefficient": {"identity": "l1", "value": value(linear, "1 / kelvin")}})
+    if reciprocal is not None:
+        law["reciprocal_temperature_slope"] = {"identity": "ls", "value": value(reciprocal, "kelvin")}
+    coefficients[-1] = {**lij, "temperature_law": law}
+    if scalar is None:
+        with pytest.raises(ParameterError, match="identically zero l_ij on active site pairs"):
+            Parameters.from_mapping(doc)
+        return
+
+    model = Mixture(Parameters.from_mapping(doc))
+    zero_scalar, zero_law = (m.state(325.0, rho=100.0, x=[0.4, 0.6]) for m in (scalar, model))
+    assert zero_law.pressure == zero_scalar.pressure
+    assert zero_law.association == zero_scalar.association
+    assert zero_law.site_fractions == zero_scalar.site_fractions
+    assert zero_law.log_fugacity_coefficient == zero_scalar.log_fugacity_coefficient
 
 
 def test_association_volume_scale_default_and_pressure_closure() -> None:
