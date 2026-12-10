@@ -126,8 +126,8 @@ struct HelmholtzTape final {
             }
             zero_point.clear();
             zero_value = function.Forward(0, point);
-            zero_point = point;
             if (forward_count != nullptr) ++*forward_count;
+            zero_point = point;
         }
         return zero_value;
     }
@@ -159,8 +159,8 @@ struct HelmholtzTape final {
         }
         site_zero_point.clear();
         site_equations.Forward(0, point);
-        site_zero_point = point;
         if (forward_count) ++*forward_count;
+        site_zero_point = point;
     }
 
     std::vector<double> implicit_taylor(
