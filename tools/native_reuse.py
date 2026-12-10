@@ -7,17 +7,18 @@ import ctypes as C
 import ctypes.util
 import json
 import os
+import pickle
 import re
 import shlex
 import subprocess
 import tempfile
 import time
 from collections import Counter, defaultdict
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass
 from functools import cache, partial
 from multiprocessing import get_context
+from multiprocessing.connection import wait as wait_connections
 from pathlib import Path
 
 
@@ -744,17 +745,35 @@ def extract_unit(root, resource, overlays, exported_readers, track_inclusions, c
         clang.disposeIndex(index)
 
 
-def _terminate_pool(pool: ProcessPoolExecutor) -> None:
-    processes = getattr(pool, "_processes", None) or {}
-    for process in list(processes.values()):
-        if process.is_alive():
-            process.terminate()
-    pool.shutdown(wait=False, cancel_futures=True)
-    for process in list(processes.values()):
-        process.join(timeout=2.0)
-        if process.is_alive():
-            process.kill()
-            process.join(timeout=1.0)
+def _extract_worker(
+    extractor, root, resource, overlays, exported_readers, track_inclusions, result_dir, task_conn, done_conn,
+):
+    try:
+        while True:
+            try:
+                item = task_conn.recv()
+            except EOFError:
+                break
+            if item is None:
+                break
+            index, command = item
+            try:
+                payload = (True, extractor(root, resource, overlays, exported_readers, track_inclusions, command))
+            except Exception as error:
+                try:
+                    pickle.dumps(error, protocol=pickle.HIGHEST_PROTOCOL)
+                except Exception:
+                    error = RuntimeError(str(error))
+                payload = (False, error)
+            target = Path(result_dir) / f"{index}.pkl"
+            part = Path(result_dir) / f"{index}.pkl.tmp"
+            with part.open("wb") as handle:
+                pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(part, target)
+            done_conn.send(index)
+    finally:
+        task_conn.close()
+        done_conn.close()
 
 
 def extract_units(root, commands, overlays, jobs, *, exported_readers=(), track_inclusions=False, timeout=None):
@@ -772,28 +791,116 @@ def extract_units(root, commands, overlays, jobs, *, exported_readers=(), track_
     budget = float(os.environ.get("EPCSAFT_NATIVE_REUSE_TIMEOUT", "600")) if timeout is None else float(timeout)
     deadline = time.monotonic() + budget
     results: list[UnitFacts | None] = [None] * len(commands)
-    pool = ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"))
-    try:
-        pending = {pool.submit(extract, command): index for index, command in enumerate(commands)}
-        while pending:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(
-                    f"native reuse AST extraction timed out after {budget:.1f}s with {len(pending)} unit(s) running"
+    ctx = get_context("spawn")
+    with tempfile.TemporaryDirectory(prefix="epcsaft-native-reuse-") as result_dir:
+        procs = []
+        task_sends = []
+        done_recvs = []
+        alive = [True] * workers
+        try:
+            for _ in range(workers):
+                task_recv, task_send = ctx.Pipe(duplex=False)
+                done_recv, done_send = ctx.Pipe(duplex=False)
+                proc = ctx.Process(
+                    target=_extract_worker,
+                    args=(
+                        extract_unit, root, resource, overlays, exported_readers,
+                        track_inclusions, result_dir, task_recv, done_send,
+                    ),
                 )
-            done, _ = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
-            if not done:
-                raise TimeoutError(
-                    f"native reuse AST extraction timed out after {budget:.1f}s with {len(pending)} unit(s) running"
-                )
-            for future in sorted(done, key=lambda item: pending[item]):
-                index = pending.pop(future)
-                results[index] = future.result()
-    except BaseException:
-        _terminate_pool(pool)
-        raise
-    else:
-        pool.shutdown(wait=True)
+                proc.start()
+                task_recv.close()
+                done_send.close()
+                procs.append(proc)
+                task_sends.append(task_send)
+                done_recvs.append(done_recv)
+
+            next_index = 0
+            active: dict[int, int] = {}
+            earliest_error: tuple[int, BaseException] | None = None
+
+            def dispatch() -> None:
+                nonlocal next_index
+                if earliest_error is not None:
+                    return
+                for wid in range(workers):
+                    if next_index >= len(commands):
+                        break
+                    if alive[wid] and wid not in active:
+                        task_sends[wid].send((next_index, commands[next_index]))
+                        active[wid] = next_index
+                        next_index += 1
+
+            dispatch()
+            while active:
+                if earliest_error is not None and all(idx > earliest_error[0] for idx in active.values()):
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    detail = f"; earlier completed error: {earliest_error[1]}" if earliest_error else ""
+                    raise TimeoutError(
+                        f"native reuse AST extraction timed out after {budget:.1f}s with {len(active)} unit(s) running{detail}"
+                    )
+                handle_to_worker: dict[object, tuple[int, str]] = {}
+                for wid in active:
+                    handle_to_worker[done_recvs[wid]] = (wid, "done")
+                    handle_to_worker[procs[wid].sentinel] = (wid, "exit")
+                ready = wait_connections(list(handle_to_worker), timeout=remaining)
+                if not ready:
+                    detail = f"; earlier completed error: {earliest_error[1]}" if earliest_error else ""
+                    raise TimeoutError(
+                        f"native reuse AST extraction timed out after {budget:.1f}s with {len(active)} unit(s) running{detail}"
+                    )
+                for handle in ready:
+                    wid, kind = handle_to_worker[handle]
+                    if wid not in active:
+                        continue
+                    if kind == "done":
+                        try:
+                            index = done_recvs[wid].recv()
+                        except EOFError:
+                            continue
+                        active.pop(wid, None)
+                        with (Path(result_dir) / f"{index}.pkl").open("rb") as f:
+                            ok, value = pickle.load(f)
+                        if ok:
+                            results[index] = value
+                        elif earliest_error is None or index < earliest_error[0]:
+                            earliest_error = (index, value)
+                    elif kind == "exit":
+                        index = active.pop(wid)
+                        alive[wid] = False
+                        err = RuntimeError(
+                            f"native reuse worker exited unexpectedly (code {procs[wid].exitcode}) "
+                            f"while inspecting {commands[index][1]}"
+                        )
+                        if earliest_error is None or index < earliest_error[0]:
+                            earliest_error = (index, err)
+                dispatch()
+
+            if earliest_error is not None:
+                raise earliest_error[1]
+            for wid, send in enumerate(task_sends):
+                if alive[wid]:
+                    try:
+                        send.send(None)
+                    except OSError:
+                        pass
+            for proc in procs:
+                proc.join(timeout=2.0)
+        finally:
+            for send in task_sends:
+                send.close()
+            for recv in done_recvs:
+                recv.close()
+            for proc in procs:
+                if proc.is_alive():
+                    proc.terminate()
+            for proc in procs:
+                proc.join(timeout=2.0)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=1.0)
     # The first declaration wins in the merge, so yield in compile database order.
     for unit in results:
         assert unit is not None
