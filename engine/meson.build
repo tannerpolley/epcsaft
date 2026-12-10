@@ -322,6 +322,7 @@ test('contributions', contributions_checks)
 
 # Public native checks exercise the same library as the extension.
 check_kwargs = {
+  'override_options': ['optimization=1', 'b_lto=false'],
   'cpp_args': native_warnings,
   'gnu_symbol_visibility': 'inlineshidden',
   'include_directories': native_inc,
@@ -343,6 +344,7 @@ private_check_deps = [
 ] + quadmath_dep
 
 private_check_kwargs = {
+  'override_options': ['optimization=1', 'b_lto=false'],
   'cpp_args': native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
   'include_directories': native_inc,
   'link_with': epcsaft_private,
@@ -446,6 +448,7 @@ if linux
   equilibrium_ipopt_fault_checks = executable(
     'equilibrium_ipopt_fault_checks',
     'tests/native/equilibrium_ipopt_fault_checks.cpp',
+    override_options: ['optimization=1', 'b_lto=false'],
     cpp_args: native_warnings,
     dependencies: private_check_deps + [ipopt_headers_dep],
     include_directories: native_inc,
@@ -522,6 +525,7 @@ foreach native_check : ['association_refinement', 'stability_trial', 'saturation
   executable_test = executable(
     native_check + '_checks',
     'tests/native/' + native_check + '_checks.cpp',
+    override_options: ['optimization=1', 'b_lto=false'],
     cpp_args: native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
     dependencies: private_check_deps + (native_check == 'minimax' ? [ipopt_headers_dep] : []),
     include_directories: native_inc,
@@ -551,6 +555,7 @@ foreach asl_check : ['pressure_chart', 'equilibrium']
   asl_checks = executable(
     name,
     'tests/native/' + name + '.cpp',
+    override_options: ['optimization=1', 'b_lto=false'],
     cpp_args: native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
     dependencies: private_check_deps,
     include_directories: native_inc,

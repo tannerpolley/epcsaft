@@ -20,20 +20,40 @@ while [[ -n "$search_path" ]]; do
     break
 done
 
+is_readonly_tool() {
+    case "${1:-}" in
+        browse|commands|compdb|deps|graph|inputs|list|missingdeps|path|paths|query|rules|targets|wmsvc) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 args=("$@")
-query=false
+has_tool=false
+tool_readonly=false
+has_query_flag=false
 job_args=()
 for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in
         --) break ;;
-        --dry-run|--version|--help) query=true; break ;;
+        --dry-run|--version|--help) has_query_flag=true ;;
         --*) ;;
         -?*)
             # Ninja accepts grouped short flags and attached option arguments.
             options="${args[i]:1}"
             for ((offset = 0; offset < ${#options}; offset++)); do
                 case "${options:offset:1}" in
-                    n|t|h) query=true; break 2 ;;
+                    n|h) has_query_flag=true ;;
+                    t)
+                        # Ninja passes every remaining argument to the subtool; stop parsing top-level flags.
+                        has_tool=true
+                        subtool="${options:offset+1}"
+                        if [[ -z "$subtool" ]]; then
+                            i=$((i + 1))
+                            subtool="${args[i]-}"
+                        fi
+                        if is_readonly_tool "$subtool"; then tool_readonly=true; fi
+                        break 2
+                        ;;
                     j)
                         prefix="${args[i]:0:offset+2}"
                         if [[ "${args[i]}" == "$prefix" ]]; then
@@ -53,9 +73,33 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     esac
 done
 
+query=false
+if [[ "$has_tool" == true ]]; then
+    # Mutating subtools (e.g. -t clean, -t cleandead, -t restat) are never queries, even with -n or --version.
+    query="$tool_readonly"
+elif [[ "$has_query_flag" == true ]]; then
+    query=true
+fi
+
+# Ensure fd 0 is open before flock -F so the lock FD is never opened on fd 0 (which Ninja replaces with /dev/null).
+_stdin_fd=""
+if ! { exec {_stdin_fd}<&0; } 2>/dev/null; then
+    exec </dev/null
+else
+    exec {_stdin_fd}<&-
+fi
+
 # Build output goes to stderr, so an import-time rebuild cannot write into a script's stdout.
 if [[ "$query" == false ]]; then
     exec >&2
+    if [[ -n "${EPCSAFT_GLOBAL_NINJA_LOCK:-}" && "${AGENT_NINJA_HOST_LOCKED:-}" != 1 ]]; then
+        # Take the host lock first so queued builds size their jobs with current RAM headroom.
+        # -F (--no-fork) execs directly into the command so signals reach Ninja and the lock FD
+        # stays held by Ninja and its compiler children even if a caller cancels the build.
+        mkdir -p -- "$(dirname -- "$EPCSAFT_GLOBAL_NINJA_LOCK")"
+        export AGENT_NINJA_HOST_LOCKED=1
+        exec flock -F -- "$EPCSAFT_GLOBAL_NINJA_LOCK" "$self" "$@"
+    fi
     max_jobs="$("$root/tools/build-jobs")"
     if ((${#job_args[@]} == 0)); then
         args=(-j "$max_jobs" "${args[@]}")
@@ -90,4 +134,4 @@ export CCACHE_BASEDIR="$root"
 [[ "${EPCSAFT_NINJA_LOCKED:-}" == "$root" ]] && exec "$ninja" "${args[@]}"
 export EPCSAFT_NINJA_LOCKED="$root"
 mkdir -p "$root/build/engine-meson"
-exec flock "$root/build/engine-meson/ninja.lock" "$ninja" "${args[@]}"
+exec flock -F -- "$root/build/engine-meson/ninja.lock" "$ninja" "${args[@]}"
