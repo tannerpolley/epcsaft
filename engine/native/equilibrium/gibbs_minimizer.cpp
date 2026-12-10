@@ -942,14 +942,17 @@ std::string select_ipopt_linear_solver(Ipopt::OptionsList* options) {
         path = configured;
         set_option = true;
     }
-    // Resolve explicit relative paths (e.g. ./libhsl.so) against cwd so the pinned library cache
-    // and Ipopt's loader track working-directory changes; leave bare library names for OS search.
+    // Resolve explicit relative paths (e.g. ./libhsl.so or ./link/../libhsl.so) against cwd
+    // without lexically collapsing symlinks, so the pinned cache and Ipopt track cwd and symlinks;
+    // leave bare library names untouched for the OS loader search path.
     const std::filesystem::path raw_path(path);
     if (raw_path.has_parent_path() && raw_path.is_relative()) {
         std::error_code ec;
         const auto resolved = std::filesystem::absolute(raw_path, ec);
         if (!ec) {
-            path = resolved.lexically_normal().string();
+            std::error_code canon_ec;
+            const auto canonical = std::filesystem::canonical(resolved, canon_ec);
+            path = (canon_ec ? resolved : canonical).string();
             if (option_registered && (from_option || set_option)) set_option = true;
         }
     }

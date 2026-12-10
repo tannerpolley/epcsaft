@@ -1,6 +1,7 @@
 """One methane/ethane bubble point per Ipopt linear solver (#507)."""
 
 import os
+import re
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -50,6 +51,10 @@ def mumps(bubble: tuple[Mixture, Problem]) -> tuple[EquilibriumResult, float]:
     return result, elapsed_ms
 
 
+def _log_reports_solver(log_text: str, solver: str) -> bool:
+    return re.search(rf"running with linear solver {re.escape(solver)}\b", log_text, re.IGNORECASE) is not None
+
+
 @pytest.mark.parametrize("solver", SOLVERS)
 def test_linear_solver(
     solver: str, bubble: tuple[Mixture, Problem], mumps: tuple[EquilibriumResult, float],
@@ -88,7 +93,7 @@ def test_linear_solver(
         dense_events = [e for e in capture.trace.events if e.name == "dense_kkt_factorizations"]
         assert dense_events and dense_events[0].values[0] > 0.0
     else:
-        assert f"running with linear solver {solver}" in log_text.lower(), log_text[:400]
+        assert _log_reports_solver(log_text, solver), log_text[:400]
     assert result.pressure is not None and reference.pressure is not None
     assert result.temperature is not None and reference.temperature is not None
     pressure_error = abs(result.pressure - reference.pressure) / reference.pressure
@@ -124,7 +129,7 @@ def test_unavailable_linear_solver(
         return
     # Linked MA57/MA86 legitimately solve without loading EPCSAFT_HSL_LIBRARY; a silent fallback must fail.
     log_text = log.read_text(encoding="utf-8") if log.exists() else ""
-    if library_env == "EPCSAFT_HSL_LIBRARY" and result.success and f"running with linear solver {solver}" in log_text.lower():
+    if library_env == "EPCSAFT_HSL_LIBRARY" and result.success and _log_reports_solver(log_text, solver):
         pytest.skip(f"{solver} is statically linked into this Ipopt build")
     pytest.fail(f"Expected ParameterError for {solver} with {library_env}={missing}, got {result.linear_solver}")
 
@@ -136,21 +141,41 @@ def test_relative_library_path_tracks_working_directory(
     if not configured or not Path(configured).is_file():
         pytest.skip("EPCSAFT_HSL_LIBRARY is not configured on this host")
     present_dir = tmp_path / "present"
+    link_dir = tmp_path / "link_dir"
     empty_dir = tmp_path / "empty"
+    vendor_version = tmp_path / "vendor" / "version"
     present_dir.mkdir()
+    link_dir.mkdir()
     empty_dir.mkdir()
-    (present_dir / "libhsl.so").symlink_to(Path(configured).resolve())
+    vendor_version.mkdir(parents=True)
+    target_lib = Path(configured).resolve()
+    (present_dir / "libhsl.so").symlink_to(target_lib)
+    (tmp_path / "vendor" / "libhsl.so").symlink_to(target_lib)
+    (link_dir / "link").symlink_to(vendor_version)
 
     monkeypatch.delenv(OPTIONS_ENV, raising=False)
     monkeypatch.setenv(SOLVER_ENV, "ma86")
-    monkeypatch.setenv("EPCSAFT_HSL_LIBRARY", "./libhsl.so")
-    monkeypatch.chdir(present_dir)
-    log_present = tmp_path / "rel-present.log"
-    with trace(ipopt_log=str(log_present)):
-        ok, _ = solve_bubble(bubble)
-    assert ok.success and ok.linear_solver == "ma86"
-    assert "running with linear solver ma86" in log_present.read_text(encoding="utf-8").lower()
+    for workdir, rel_path, tag in (
+        (present_dir, "./libhsl.so", "direct"),
+        (link_dir, "./link/../libhsl.so", "symlink-parent"),
+    ):
+        monkeypatch.chdir(workdir)
+        monkeypatch.setenv("EPCSAFT_HSL_LIBRARY", rel_path)
+        log_present = tmp_path / f"rel-{tag}.log"
+        with trace(ipopt_log=str(log_present)):
+            ok, _ = solve_bubble(bubble)
+        assert ok.success and ok.linear_solver == "ma86"
+        assert _log_reports_solver(log_present.read_text(encoding="utf-8"), "ma86")
 
+    monkeypatch.setenv("EPCSAFT_HSL_LIBRARY", "./libhsl.so")
     monkeypatch.chdir(empty_dir)
-    with pytest.raises(ParameterError, match=r"cannot load"):
-        solve_bubble(bubble)
+    log_empty = tmp_path / "rel-empty.log"
+    try:
+        with trace(ipopt_log=str(log_empty)):
+            res, _ = solve_bubble(bubble)
+    except ParameterError as rejected:
+        assert "cannot load" in str(rejected)
+        return
+    if res.success and _log_reports_solver(log_empty.read_text(encoding="utf-8") if log_empty.exists() else "", "ma86"):
+        pytest.skip("ma86 is statically linked into this Ipopt build")
+    pytest.fail(f"Expected ParameterError for missing ./libhsl.so in empty_dir, got {res.linear_solver}")
