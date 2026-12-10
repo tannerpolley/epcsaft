@@ -127,6 +127,14 @@ def test_pure_named_declarations_and_worker_transport(evidence: Any) -> None:
     two_species = replace(sat, feed=Amounts({"s0": 0.5, "s1": 0.5}))
     with pytest.raises(ParameterError, match="single supported component"):
         reg.predict(Mixture(binary), row(binary, "enthalpy_of_vaporization", two_species, phase="V", denominator_phase="L"))
+    coalesced = Problem(
+        T=400.0, P=Free(5e6),
+        phases=[Phase("L", kind="liquid", support=("s0",), packing_guess=0.05),
+                Phase("V", kind="vapor", amount=Pinned(0), support=("s0",), packing_guess=0.05)],
+        feed=Amounts({"s0": 1.0, "s1": 0.0}),
+    )
+    coalesced_refusal = reg.predict(Mixture(binary), row(binary, "enthalpy_of_vaporization", coalesced, phase="V", denominator_phase="L"))
+    assert coalesced_refusal.status == STATUS.TopologyEvent and coalesced_refusal.value is None
 
     cv = reg.isochoric_heat_capacity(parameters, 290.0, 1e6, {"propane": 1.0}, phase="liquid",
                                     observed=0.0, form="difference", scale=1.0)
