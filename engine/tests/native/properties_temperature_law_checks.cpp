@@ -256,11 +256,364 @@ void association_volume_scale() {
             [&](double h) { return difference(T0 * (1 + h), hessian)[i]; }, inputs);
 }
 
+void rule_edge(epcsaft::ParameterDocument& document, const char* rule, std::vector<std::size_t> indices) {
+    document.entries.push_back(entry(rule, "association_combining_rule", std::move(indices), 0.0, "dimensionless"));
+}
+
+void self_edge(epcsaft::ParameterDocument& document, std::size_t a, double energy, double volume) {
+    document.entries.push_back(entry("energy/" + std::to_string(a), "association_energy_over_k", {a, a + 1}, energy, "kelvin"));
+    document.entries.push_back(entry("volume/" + std::to_string(a), "association_volume", {a, a + 1}, volume, "dimensionless"));
+}
+
+auto strengths(const epcsaft::Parameters& p, double t, double rho) {
+    const auto sigma = epcsaft::segment_sigma(t, p);
+    return epcsaft::association_delta(t, rho, X, p, sigma, epcsaft::segment_diameter(t, p, sigma));
+}
+
+auto association_state(const epcsaft::State& state) {
+    auto values = state.site_fractions;
+    values.insert(values.end(), {state.residual_helmholtz, state.association, state.pressure});
+    for (const auto& phi : *state.log_fugacity_coefficient) values.push_back(phi.value());
+    return values;
+}
+
+void rule_actions(const char* rule, const epcsaft::HelmholtzModel& model) {
+    const std::string tag = std::string("association-rule/") + rule;
+    const auto inputs = model_inputs(model.parameters(), 320.0, 1.0 / RHO, X);
+    const epcsaft::DensityActionDirection direction{320.0, RHO, {0.0, 0.0}, {}};
+    const auto action = [&](unsigned order, double h) {
+        const auto result = model.density_actions(320.0 * (1 + h), RHO * (1 + h), X,
+            {epcsaft::PropertyObservable::ResidualEnthalpy},
+            std::vector<epcsaft::DensityActionDirection>(order, direction)).results.front();
+        return order ? result.action.value() : result.value.value();
+    };
+    const auto energy = [&](unsigned order, double h) {
+        const double t = 320.0 * (1 + h);
+        if (order < 3) {
+            const auto d = model.evaluate(t, 1.0 / RHO, X, epcsaft::DerivativeOrder::Hessian);
+            return order == 0 ? d.value : order == 1 ? 320.0 * d.gradient[0] : 320.0 * 320.0 * d.hessian[0];
+        }
+        const std::vector<double> temperature{320.0, 0.0, 0.0, 0.0};
+        return model.residual_energy_action(t, 1.0 / RHO, X,
+            std::vector<std::vector<double>>(order, temperature)).action.value();
+    };
+    // The induced second action still has O(h^2) truncation error above the floor at h = 0.0003125.
+    const std::vector<double> steps{0.04, 0.02, 0.01, 0.005, 0.0025, 0.00125, 0.000625, 0.0003125, 0.00015625, 0.000078125};
+    for (unsigned order = 1; order <= 3; ++order) {
+        const auto suffix = "/order" + std::to_string(order);
+        ladder(tag + "/tape" + suffix, "1", energy(order, 0.0), steps,
+            [&](double h) { return energy(order - 1, h); }, inputs);
+        ladder(tag + "/enthalpy" + suffix, "J/mol", action(order, 0.0), steps,
+            [&](double h) { return action(order - 1, h); }, inputs);
+    }
+}
+
+void held_association_correction() {
+    auto document = binary_document(true);
+    document.site_multiplicity = {1, 1, 1, 1};
+    auto& rows = document.entries;
+    const double geometry[][3] = {{1.2047, 2.7927, 353.95}, {2.7515, 3.6139, 259.59}};
+    for (auto& row : rows) {
+        const auto* values = geometry[row.index.front()];
+        if (row.field == "segment_count") row.magnitude = values[0];
+        if (row.field == "sigma_constant") row.magnitude = values[1];
+        if (row.field == "dispersion_energy_over_k") row.magnitude = values[2];
+    }
+    rows.push_back(entry("k", "k_ij", {0, 1}, -0.01289, "dimensionless"));
+    rows.push_back(entry("l", "l_ij", {0, 1}, -0.0044, "dimensionless"));
+    rows.push_back(entry("sigma/A0", "sigma_term_amplitude", {0, 0}, 10.11, "angstrom"));
+    rows.push_back(entry("sigma/B0", "sigma_term_exponent", {0, 0}, -0.01775, "1 / kelvin"));
+    rows.push_back(entry("sigma/A1", "sigma_term_amplitude", {1, 0}, -1.417, "angstrom"));
+    rows.push_back(entry("sigma/B1", "sigma_term_exponent", {1, 0}, -0.01146, "1 / kelvin"));
+    self_edge(document, 0, 2425.67, 0.0451);
+    self_edge(document, 2, 2544.7, 0.0067);
+    const auto baseline = document;
+    for (const auto& pair : {std::vector<std::size_t>{0, 3}, {1, 2}}) {
+        auto indices = pair;
+        indices.insert(indices.end(), {0, 1, 2, 3});
+        rule_edge(document, "wolbach-sandler", std::move(indices));
+        rows.push_back(entry("Held/Eq17", "association_energy_correction", {0, pair[0], pair[1]}, 0.026, "dimensionless"));
+    }
+    const epcsaft::HelmholtzModel corrected(epcsaft::build_parameters(document));
+    auto frozen = baseline;
+    for (const auto& pair : {std::vector<std::size_t>{0, 3}, {1, 2}}) {
+        frozen.entries.push_back(entry("frozen energy", "association_energy_over_k", pair, 2420.57019, "kelvin"));
+        frozen.entries.push_back(entry("frozen volume", "association_volume", pair, 0.016961463679297416, "dimensionless"));
+    }
+    const epcsaft::HelmholtzModel reference(epcsaft::build_parameters(frozen));
+    const auto kappa = [](double t) {
+        const double water = 2.7927 + 10.11 * std::exp(-0.01775 * t) - 1.417 * std::exp(-0.01146 * t);
+        return std::sqrt(0.0451 * 0.0067) * std::pow(std::sqrt(water * 3.6139) / (0.5 * (water + 3.6139)), 3);
+    };
+    constexpr double T0 = 298.15, limit = 1e-12;
+    const auto& p = corrected.parameters();
+    for (double t : {273.15, T0, 323.15}) {
+        const auto input = model_inputs(p, t, 1.0 / RHO, X);
+        const auto tag = "association-rule/Held/T=" + number(t);
+        const auto sigma = epcsaft::segment_sigma(t, p), diameter = epcsaft::segment_diameter(t, p, sigma);
+        epcsaft::association_edges(t, p, sigma, diameter, [&](const auto& e) {
+            if (e.slot != 3) return;
+            normalized(tag + "/energy", "cross energy", "K", t * std::log1p(e.energy_factor), 2420.57019, 1.0, limit, input);
+            const double unlike = 0.5 * (sigma[0] + sigma[1]) * (1.0 + 0.0044);
+            normalized(tag + "/volume", "cross volume", "1", e.volume * std::pow(e.size / unlike, 3), kappa(t), kappa(t), limit, input);
+        });
+        normalized(tag + "/strength-ratio", "strength ratio", "1", strengths(p, t, RHO)[3] / strengths(reference.parameters(), t, RHO)[3],
+            kappa(t) / kappa(T0), 1.0, limit, input);
+        const auto actual = association_state(corrected.state(t, RHO, X));
+        const auto expected = association_state(reference.state(t, RHO, X));
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            if (t == T0)
+                normalized(tag + "/state" + std::to_string(i), "state property", i == 6 ? "Pa" : "1", actual[i], expected[i], 1.0, limit, input);
+            else
+                recording_support::compare_custom(tag + "/state" + std::to_string(i), "state property", i == 6 ? "Pa" : "1",
+                    actual[i], expected[i], "normalized difference > 1e-12",
+                    std::isfinite(actual[i]) && std::isfinite(expected[i]) && !close(actual[i], expected[i], limit), "size factor", input);
+        }
+    }
+    struct SourceEnergyCase { const char* name; double water, butanol, expected; };
+    for (const SourceEnergyCase& item : {
+            SourceEnergyCase{"Ascani", 2425.7, 2544.56, 2420.51662},
+            SourceEnergyCase{"Held", 2425.7, 2544.6, 2420.53610}}) {
+        auto source = document;
+        for (auto& row : source.entries) {
+            if (row.identity == "energy/0") row.magnitude = item.water;
+            if (row.identity == "energy/2") row.magnitude = item.butanol;
+        }
+        const auto parameters = epcsaft::build_parameters(source);
+        const auto sigma = epcsaft::segment_sigma(T0, parameters);
+        epcsaft::association_edges(T0, parameters, sigma, epcsaft::segment_diameter(T0, parameters, sigma), [&](const auto& e) {
+            if (e.slot == 3)
+                normalized(std::string("association-rule/source/") + item.name, "cross energy", "K", T0 * std::log1p(e.energy_factor),
+                    item.expected, 1.0, limit, {});
+        });
+    }
+}
+
+void clapeyron_association_rules() {
+    // Clapeyron 0.6.28 PCSAFT, methanol + ethanol, 320 K, V=1/rho, x=[0.4, 0.6].
+    const char* rules[] = {"geometric-mean-strength", "arithmetic-energy-geometric-volume", "wolbach-sandler"};
+    const double reference[3][2][4] = {
+        {{-0.07422856185330012, 49508.763723023614, -0.10571514024837608, -0.04900257144010965},
+         {-6.307645661754976, 2.1471914981304023e8, -5.470365238542345, -4.584889172978152}},
+        {{-0.07423231936099565, 49508.589180954456, -0.10572040623447274, -0.049004914307310084},
+         {-6.307683714204181, 2.1471970872174364e8, -5.470417310263838, -4.584906303407339}},
+        {{-0.07422897806174018, 49508.74443951958, -0.10571572384019455, -0.04900283087540223},
+         {-6.307637060866419, 2.1471991926323214e8, -5.470345905376874, -4.584871790469083}},
+    };
+    const double values[][4] = {{0.032042, 1.5255, 3.23, 188.9}, {0.046069, 2.3827, 3.1771, 198.24}};
+    for (std::size_t k = 0; k < 3; ++k) {
+        auto doc = binary_document(true);
+        doc.site_multiplicity = {1, 1, 1, 1};
+        for (auto& row : doc.entries) {
+            const auto* v = values[row.index.front()];
+            if (row.field == "molar_mass") row.magnitude = v[0];
+            if (row.field == "segment_count") row.magnitude = v[1];
+            if (row.field == "sigma_constant") row.magnitude = v[2];
+            if (row.field == "dispersion_energy_over_k") row.magnitude = v[3];
+        }
+        doc.entries.push_back(entry("k", "k_ij", {0, 1}, 0.0, "dimensionless"));
+        self_edge(doc, 0, 2899.5, 0.035176);
+        self_edge(doc, 2, 2653.4, 0.032384);
+        rule_edge(doc, rules[k], {0, 3, 0, 1, 2, 3});
+        rule_edge(doc, rules[k], {1, 2, 0, 1, 2, 3});
+        const epcsaft::HelmholtzModel model(epcsaft::build_parameters(doc));
+        for (std::size_t j = 0; j < 2; ++j) {
+            const double rho = j == 0 ? 20.0 : 22000.0;
+            const auto tag = std::string("association-rule/Clapeyron/") + rules[k] + "/" + number(rho);
+            const auto input = model_inputs(model.parameters(), 320.0, 1.0 / rho, X);
+            const auto state = model.state(320.0, rho, X);
+            const auto& phi = state.log_fugacity_coefficient.value();
+            const std::array actual{state.residual_helmholtz, state.pressure, phi[0].value(), phi[1].value()};
+            const std::array labels{"a_res", "pressure", "ln_phi0", "ln_phi1"};
+            for (std::size_t i = 0; i < actual.size(); ++i)
+                normalized(tag + "/" + labels[i], labels[i], i == 1 ? "Pa" : "1", actual[i], reference[k][j][i], 0.0, 1e-8, input);
+        }
+        if (k != 0) continue;
+        for (const char* scale : {"sigma-cubed", "diameter-cubed"}) {
+            doc.association_volume_scale = scale;
+            const auto fixed = epcsaft::build_parameters(doc);
+            auto changed = doc;
+            changed.entries.push_back(entry("l", "l_ij", {0, 1}, 0.08, "dimensionless"));
+            const auto p = epcsaft::build_parameters(changed);
+            for (const double rho : {20.0, 22000.0}) {
+                const auto d = strengths(p, 320.0, rho);
+                const auto expected = d[1] * d[11];
+                normalized(std::string("association-rule/strength-identity/") + scale + "/" + number(rho),
+                    "squared strength", "angstrom ** 6", d[3] * d[3], expected, 0.0, 1e-12, {});
+                CHECK(d[3] == strengths(fixed, 320.0, rho)[3]);
+            }
+        }
+        for (const auto& row : doc.entries) {
+            if (row.identity != "energy/0" && row.identity != "volume/0") continue;
+            const auto field = row.field;
+            const auto index = static_cast<std::size_t>(&row - doc.entries.data());
+            for (const double bad : {0.0, -1.0}) {
+                auto constants = doc;
+                constants.entries[index].magnitude = bad;
+                bool refused = false;
+                try { (void)epcsaft::build_parameters(constants); }
+                catch (const std::invalid_argument& e) { refused = std::string(e.what()).find("strictly positive") != std::string::npos; }
+                CHECK(refused);
+                auto laws = doc;
+                laws.entries.erase(laws.entries.begin() + index);
+                add_law(laws.entries, "law", field, 0, 0, 1, 320.0, {bad, 1.0, NAN_TERM, NAN_TERM, NAN_TERM});
+                const epcsaft::HelmholtzModel invalid(epcsaft::build_parameters(laws));
+                refused = false;
+                try { (void)invalid.state(320.0, RHO, X); }
+                catch (const epcsaft::core::FluidDomainError& e) { refused = std::string(e.what()).find("invalid evaluated ") != std::string::npos; }
+                CHECK(refused);
+            }
+        }
+    }
+}
+
+void induced_and_derivative_rules() {
+    auto base = binary_document(true);
+    auto& rows = base.entries;
+    rows.push_back(entry("k", "k_ij", {0, 1}, 0.0, "dimensionless"));
+    add_law(rows, "partner/energy", "association_energy_over_k", 0, 2, 3, T_R, E11);
+    add_law(rows, "partner/volume", "association_volume", 1, 2, 3, T_R, V00);
+    auto induced = base;
+    rule_edge(induced, "induced-association", {0, 3, 2, 3, 2, 3});
+    rule_edge(induced, "induced-association", {1, 2, 2, 3, 2, 3});
+    auto dummy = base;
+    dummy.entries.push_back(entry("dummy energy", "association_energy_over_k", {0, 1}, 0.0, "kelvin"));
+    dummy.entries.push_back(entry("dummy volume", "association_volume_temperature_law", {1, 0, 1}, T_R, "kelvin"));
+    rule_edge(dummy, "wolbach-sandler", {0, 3, 0, 1, 2, 3});
+    rule_edge(dummy, "wolbach-sandler", {1, 2, 0, 1, 2, 3});
+    const epcsaft::HelmholtzModel model(epcsaft::build_parameters(induced)), reference(epcsaft::build_parameters(dummy));
+    constexpr double t = 320.0, limit = 1e-12;
+    const auto& p = model.parameters();
+    const auto d = strengths(p, t, RHO), expected = strengths(reference.parameters(), t, RHO);
+    normalized("association-rule/induced/dummy-strength", "strength", "angstrom ** 3", d[3], expected[3], 0.0, limit, {});
+    const auto values = association_state(model.state(t, RHO, X)), targets = association_state(reference.state(t, RHO, X));
+    for (std::size_t i = 0; i < values.size(); ++i)
+        normalized("association-rule/induced/dummy-state" + std::to_string(i), "state property", i == 6 ? "Pa" : "1",
+            values[i], targets[i], 1.0, limit, {});
+
+    // A third component lends its self volume independently of the partner.
+    auto ternary = induced;
+    ternary.component_ids.push_back("volume source");
+    ternary.site_component.insert(ternary.site_component.end(), {2, 2});
+    ternary.site_multiplicity.insert(ternary.site_multiplicity.end(), {1, 1});
+    for (auto row : binary_document(false).entries) {
+        if (row.index != std::vector<std::size_t>{0}) continue;
+        row.index.front() = 2;
+        ternary.entries.push_back(std::move(row));
+    }
+    for (std::size_t i : {0U, 1U}) {
+        ternary.entries.push_back(entry("third k", "k_ij", {i, 2}, 0.0, "dimensionless"));
+        ternary.entries.push_back(entry("third inactive cross", "no_cross_association", {i, 2}, 0.0, "dimensionless"));
+    }
+    for (auto& row : ternary.entries)
+        if (row.field == "association_combining_rule") {
+            row.index[4] = 4;
+            row.index[5] = 5;
+        }
+    constexpr double source_volume = 0.07;
+    self_edge(ternary, 4, 1900.0, source_volume);
+    const auto separate = epcsaft::build_parameters(ternary);
+    using AD = CppAD::AD<double>;
+    std::vector<AD> q{E11[0], V00[0]};
+    CppAD::Independent(q);
+    const auto mapped = epcsaft::detail::make_tape_parameters<AD>(separate,
+        {{ParameterFamily::TemperatureLawCoefficient, {0}}, {ParameterFamily::TemperatureLawCoefficient, {5}}}, q);
+    const auto sigma = epcsaft::segment_sigma(AD(t), mapped), diameter = epcsaft::segment_diameter(AD(t), mapped, sigma);
+    const AD size_factor = epcsaft::scalar_sqrt(sigma[0] * sigma[1]) / (AD(0.5) * (sigma[0] + sigma[1]));
+    std::vector<AD> outputs(2);
+    epcsaft::association_edges(AD(t), mapped, sigma, diameter, [&](const auto& edge) {
+        if (edge.slot == 3) outputs = {AD(t) * epcsaft::scalar_log1p(edge.energy_factor),
+            edge.volume * size_factor * size_factor * size_factor};
+    });
+    CppAD::ADFun<double> tape(q, outputs);
+    const auto jac = tape.Jacobian(std::vector<double>{E11[0], V00[0]});
+    const auto ratio = std::sqrt(p.sigma_constant[0] * p.sigma_constant[1]) / (0.5 * (p.sigma_constant[0] + p.sigma_constant[1]));
+    const auto shift = t - T_R;
+    const auto partner_volume = V00[0] + shift * (V00[1] + shift * (V00[2] + shift * V00[3])) + V00[4] * (1 / t - 1 / T_R);
+    normalized("association-rule/induced/energy-chain", "cross energy slope", "1", jac[0], 0.5, 0.0, limit, {});
+    normalized("association-rule/induced/volume-chain", "cross volume slope", "1", jac[3],
+        0.5 * std::sqrt(source_volume / partner_volume) * ratio * ratio * ratio, 0.0, limit, {});
+    rule_actions("induced-association", model);
+
+    self_edge(base, 0, 2383.4744, 0.118488);
+    auto geometric = base;
+    rule_edge(geometric, "geometric-mean-strength", {0, 3, 0, 1, 2, 3});
+    rule_edge(geometric, "geometric-mean-strength", {1, 2, 0, 1, 2, 3});
+    rule_actions("geometric-mean-strength", epcsaft::HelmholtzModel(epcsaft::build_parameters(geometric)));
+    rule_edge(base, "wolbach-sandler", {0, 3, 0, 1, 2, 3});
+    rule_edge(base, "wolbach-sandler", {1, 2, 0, 1, 2, 3});
+    add_law(rows, "energy correction", "association_energy_correction", 2, 0, 3, T_R, C01);
+    auto corrected = epcsaft::build_parameters(base);
+    const auto size = epcsaft::segment_sigma(t, corrected);
+    epcsaft::association_edges(t, corrected, size, epcsaft::segment_diameter(t, corrected, size), [&](const auto& edge) {
+        if (edge.slot == 3)
+            normalized("association-rule/energy-correction/law", "cross energy", "K", t * std::log1p(edge.energy_factor),
+                0.5 * (2383.4744 + 1796.2335) * (1.0 - 0.168655), 0.0, limit, {});
+    });
+    rule_actions("energy-correction", epcsaft::HelmholtzModel(corrected));
+    corrected.temperature_law_coefficient[10] = 1.1;
+    bool refused = false;
+    try { (void)epcsaft::HelmholtzModel(corrected).state(t, RHO, X); }
+    catch (const epcsaft::core::FluidDomainError& e) {
+        refused = std::string(e.what()).find("invalid evaluated association_energy_over_k") != std::string::npos;
+    }
+    CHECK(refused);
+}
+
+void asymmetric_rule_keys() {
+    using epcsaft::AssociationPlan;
+    using epcsaft::AssociationRuleKind;
+    auto doc = binary_document(true);
+    doc.site_multiplicity = {1, 1, 1, 1};
+    doc.entries.push_back(entry("k", "k_ij", {0, 1}, 0.0, "dimensionless"));
+    self_edge(doc, 0, 2200.0, 0.08);
+    self_edge(doc, 2, 2400.0, 0.04);
+    rule_edge(doc, "wolbach-sandler", {0, 3, 0, 1, 2, 3});
+    rule_edge(doc, "wolbach-sandler", {1, 2, 0, 1, 2, 3});
+    for (const auto& pair : {std::vector<std::size_t>{0, 3}, {1, 2}})
+        doc.entries.push_back(entry("same correction", "association_energy_correction", {0, pair[0], pair[1]}, 0.1, "dimensionless"));
+    auto p = epcsaft::build_parameters(doc);
+    const auto classify = [&](const auto& parameters) { return epcsaft::classify_association(parameters, [](auto) { return false; }); };
+    CHECK(classify(p).strategy == AssociationPlan::BalancedBinary);
+    auto different = doc;
+    different.entries.back() = entry("distinct correction", "association_energy_correction", {1, 1, 2}, 0.2, "dimensionless");
+    const auto compare = [&](const char* name, const epcsaft::Parameters& parameters) {
+        constexpr double t = 320.0;
+        const auto plan = classify(parameters);
+        CHECK(plan.strategy == AssociationPlan::General);
+        const auto sigma = epcsaft::segment_sigma(t, parameters), d = epcsaft::segment_diameter(t, parameters, sigma);
+        const auto delta = strengths(parameters, t, RHO);
+        CHECK(!close(delta[3], delta[6], 1e-12));
+        const auto general = epcsaft::solve_site_fractions(t, RHO, X, parameters, sigma, d);
+        const auto planned = epcsaft::solve_site_fractions(t, RHO, X, parameters, sigma, d,
+            nullptr, nullptr, nullptr, false, {}, nullptr, nullptr, nullptr, nullptr, &plan);
+        for (std::size_t i = 0; i < general.size(); ++i)
+            normalized(std::string("association-rule/shortcut/") + name + "/" + std::to_string(i),
+                "site fraction", "1", planned[i], general[i], 1.0, 1e-12, {});
+    };
+    compare("energy-correction", epcsaft::build_parameters(different));
+
+    // A physical induced pair cannot have two self edges. Keep the balanced mask
+    // in this classifier fixture to isolate the effect of changing the volume source.
+    for (auto& rule : p.association_thermal_rule) {
+        rule.kind = AssociationRuleKind::Induced;
+        rule.first_self = rule.volume_source = 11;
+        rule.second_self = rule.energy_correction = -1;
+    }
+    CHECK(classify(p).strategy == AssociationPlan::BalancedBinary);
+    p.association_thermal_rule.back().volume_source = 1;
+    compare("volume-source", p);
+}
+
 }  // namespace
 
 void temperature_laws() {
     using recording_support::field;
     association_volume_scale();
+    held_association_correction();
+    clapeyron_association_rules();
+    induced_and_derivative_rules();
+    asymmetric_rule_keys();
     using recording_support::fields;
     // 1. Published laws. Held 2014 Table 2 water/Na+ 2.37999 - 0.007981 T/K is recentred exactly at 298.15 K:
     // a0 = 2.37999 - 0.007981(298.15) = 0.00045485. Derived values are equation values, not observations.

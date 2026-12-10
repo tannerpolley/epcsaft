@@ -276,7 +276,7 @@ $$
 - Section: Contribution intermediates / Association
 - Status: Source equation
 - Source: [Gross2002], cross-association rule; [Chapman1990], Eq.~(18)
-- Description: Site-pair association strength using explicit source-resolved cross records. Under `sigma-cubed` (default), the scale is the arithmetic mean segment size with its unlike correction, or the geometric mean with the same correction for a `wolbach-sandler` rule edge (Gross2002 Eq. 3). Under `diameter-cubed`, the scale is the arithmetic mean of the effective hard-sphere diameters at the state temperature, for edges with zero unlike correction and without the Wolbach–Sandler size factor.
+- Description: Site-pair association strength using explicit or rule-resolved parameters. Under `sigma-cubed` (default), the scale is the arithmetic mean segment size with its unlike correction, or the geometric mean with the same correction on Wolbach–Sandler and induced edges. Under `diameter-cubed`, the scale is the arithmetic mean of the effective hard-sphere diameters at the state temperature and the unlike size correction is zero.
 - Change note: Keeps association energy and volume distinct from k_ij and l_ij.
 
 $$
@@ -287,7 +287,7 @@ s_{ij}^3\kappa_{AB}^{ij},
 s_{ij} =
 \begin{cases}
 \tfrac{1}{2}(\sigma_i(T)+\sigma_j(T))(1-l_{ij}), & \text{sigma-cubed, ordinary edge},\\
-\sqrt{\sigma_i(T)\sigma_j(T)}(1-l_{ij}), & \text{sigma-cubed, Wolbach--Sandler edge},\\
+\sqrt{\sigma_i(T)\sigma_j(T)}(1-l_{ij}), & \text{sigma-cubed, Wolbach--Sandler or induced edge},\\
 \tfrac{1}{2}(d_i(T)+d_j(T)), & \text{diameter-cubed}.
 \end{cases}
 $$
@@ -304,6 +304,51 @@ $$
 \frac{\epsilon_{AB}^{ij}}{k_B}=\frac12\left[\frac{\epsilon_{AB}^{ii}(T)}{k_B}+\frac{\epsilon_{AB}^{jj}(T)}{k_B}\right],
 \qquad
 \kappa_{AB}^{ij}=\sqrt{\kappa_{AB}^{ii}(T)\,\kappa_{AB}^{jj}(T)}\,\bigl[1-c_{ij}(T)\bigr].
+$$
+
+## `association_energy_correction`
+
+- Section: Contribution intermediates / Association
+- Status: Source equation
+- Source: [Held2014], Eq.~(17)
+- Description: Dimensionless correction to the arithmetic mean of explicit self association energies over Boltzmann's constant. The correction can be constant or a temperature law.
+- Change note: The factor multiplies the resolved energy before computing the edge strength.
+
+$$
+\frac{\epsilon_{AB}^{ij}(T)}{k_B}
+=\frac12\left[\frac{\epsilon_{AB}^{ii}(T)}{k_B}+\frac{\epsilon_{AB}^{jj}(T)}{k_B}\right]
+ [1-c_{\epsilon,ij}(T)].
+$$
+
+## `geometric_mean_association_strength`
+
+- Section: Contribution intermediates / Association
+- Status: Source equation
+- Source: Clapeyron PCSAFT `:elliott_runtime`
+- Description: Each self strength uses its own hard-sphere contact and size scale from `association_strength`, at the same mixture state. Both self energies and volumes must be strictly positive. The unlike edge has no size correction.
+- Change note: The density-dependent contact factors stay inside the geometric mean.
+
+$$
+\Delta_{AB}^{ij}(T,\rho,\mathbf{x})
+=\sqrt{\Delta_{AB}^{ii}(T,\rho,\mathbf{x})\,\Delta_{AB}^{jj}(T,\rho,\mathbf{x})}.
+$$
+
+## `induced_association_rule`
+
+- Section: Contribution intermediates / Association
+- Status: Source equation
+- Source: Kleiner and Sadowski (2007), assumptions following Eq.~(8), Zotero 28XJ6NNB
+- Description: Component i has a declared site without a self bond, component j supplies its explicit partner self edge and s supplies its explicit self volume. In a binary the partner can supply both.
+- Change note: Under `sigma-cubed`, the geometric mean size in `association_strength` incorporates the source size ratio. Under `diameter-cubed`, the ratio multiplies the volume and the strength uses the mean effective hard-sphere diameter.
+
+$$
+\frac{\epsilon_{AB}^{ij}(T)}{k_B}=\frac12\frac{\epsilon_{AB}^{jj}(T)}{k_B},
+\qquad
+\kappa_{AB}^{ij}(T)=\sqrt{\kappa_{AB}^{ss}(T)\,\kappa_{AB}^{jj}(T)}
+\begin{cases}
+1, & \text{sigma-cubed},\\
+\left[\dfrac{\sqrt{\sigma_i(T)\sigma_j(T)}}{\tfrac12(\sigma_i(T)+\sigma_j(T))}\right]^3, & \text{diameter-cubed}.
+\end{cases}
 $$
 
 ## `born_outer_shell_diameter`

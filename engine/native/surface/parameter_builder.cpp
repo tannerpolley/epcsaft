@@ -21,10 +21,11 @@ constexpr F fixed = F(detail::PARAMETER_FAMILY_COUNT);
 using Entry = ParameterEntry;
 using Index = std::vector<std::size_t>;
 using Law = TemperatureLaw;
-// The volume correction multiplies a combining-rule edge and has no independent native law slot.
-constexpr int correction_target = static_cast<int>(Law::AssociationVolume) + 1;
+// Rule corrections own law coefficients without overriding an explicit energy or volume slot.
+constexpr int volume_correction_target = static_cast<int>(Law::AssociationVolume) + 1;
+constexpr int energy_correction_target = volume_correction_target + 1;
 using Entries = std::map<std::string, std::map<Index, const Entry *>>;
-using Owners = std::array<std::map<std::size_t, int>, correction_target + 1>;
+using Owners = std::array<std::map<std::size_t, int>, energy_correction_target + 1>;
 using D = std::vector<double> P::*;
 using I = std::vector<int> P::*;
 // Fitted fields take their native member from the same family table as active coordinates.
@@ -90,14 +91,39 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
                          Owners &owners, Entries &rows) {
     auto &active_edges = p.association_active;
     const auto s = p.site_count();
-    const auto thermal = [&](int slot) {
-        return owners[int(Law::AssociationEnergyOverK)].count(slot) || owners[int(Law::AssociationVolume)].count(slot);
+    using Rule = AssociationRuleKind;
+    static const std::map<std::string, Rule> registry{{"arithmetic-energy-geometric-volume", Rule::ArithmeticGeometric},
+                                                     {"wolbach-sandler", Rule::WolbachSandler},
+                                                     {"geometric-mean-strength", Rule::GeometricMeanStrength},
+                                                     {"induced-association", Rule::Induced}};
+    const auto& roles = rows["association_site_role"];
+    const auto valid_roles = [&](std::size_t a, std::size_t b) {
+        const auto role = [&](std::size_t site) {
+            const auto it = roles.find({site});
+            return it == roles.end() ? std::nullopt : std::optional(it->second->magnitude);
+        };
+        const auto first = role(a), second = role(b);
+        return first != 0.0 && second != 0.0 && (!first || !second || *first != *second);
+    };
+    const auto self_edge = [&](int slot, const Entry& e) {
+        const auto a = slot / s, b = slot % s;
+        if (a == b || p.site_component[a] != p.site_component[b] || !active_edges[slot] || !valid_roles(a, b))
+            reject("combining rule needs an active donor-acceptor self edge: " + id(e));
+    };
+    const auto contains = [s](int slot, std::size_t site) { return slot / s == site || slot % s == site; };
+    const auto law = [&](Law target, int slot) { return owners[int(target)].count(slot); };
+    const auto consume = [&](int target, int slot) {
+        const auto correction = owners[target].extract(slot);
+        return correction.empty() ? -1 : correction.mapped();
     };
     for (const auto *rule : rules) {
         const auto &e = *rule;
         const auto &x = e.index;
-        const bool wolbach = e.identity == "wolbach-sandler";
-        if (!wolbach && e.identity != "arithmetic-energy-geometric-volume") reject("unknown association rule " + id(e));
+        const auto found = registry.find(e.identity);
+        if (found == registry.end()) reject("unknown association rule " + id(e));
+        const auto kind = found->second;
+        const bool wolbach = kind == Rule::WolbachSandler, geometric = kind == Rule::GeometricMeanStrength,
+                   induced = kind == Rule::Induced;
         if (wolbach && p.association_volume_scale == AssociationVolumeScale::DiameterCubed)
             reject("association_volume_scale diameter-cubed is incompatible with wolbach-sandler");
         const auto edge = [&](int a, int b) {
@@ -105,20 +131,36 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
         };
         const int out = edge(0, 1), rev = edge(1, 0), a = std::min(edge(2, 3), edge(3, 2)),
                   b = std::min(edge(4, 5), edge(5, 4));
-        if (!active_edges[a] || !active_edges[b]) reject("combining rule self edge inactive: " + id(e));
-        if (active_edges[out]) reject("duplicate " + id(e));
-        active_edges[out] = active_edges[rev] = wolbach ? 2 : 1;
-        const auto correction = owners[correction_target].extract(std::min(out, rev));
-        if (!correction.empty() || thermal(a) || thermal(b))
-            p.association_thermal_rule.push_back({out, rev, a, b, correction.empty() ? -1 : correction.mapped()});
-        else {
-            p.association_energy_over_k[out] = p.association_energy_over_k[rev] =
-                0.5 * (p.association_energy_over_k[a] + p.association_energy_over_k[b]);
-            p.association_volume[out] = p.association_volume[rev] =
-                std::sqrt(p.association_volume[a] * p.association_volume[b]);
+        if (p.site_component[x[0]] == p.site_component[x[1]] || !valid_roles(x[0], x[1]))
+            reject("combining rule needs unlike donor-acceptor endpoints: " + id(e));
+        self_edge(a, e);
+        self_edge(b, e);
+        if (induced) {
+            if (contains(a, x[0]) == contains(a, x[1])) reject("induced association needs the partner self edge");
+            const auto site = contains(a, x[0]) ? x[1] : x[0];
+            for (std::size_t other = 0; other < s; ++other)
+                if (p.site_component[other] == p.site_component[site] && active_edges[site * s + other])
+                    reject("induced association site already has a self edge");
+        } else if (!((contains(a, x[0]) && contains(b, x[1])) || (contains(a, x[1]) && contains(b, x[0])))) {
+            reject("combining rule self edges must contain the output sites: " + id(e));
         }
+        if (active_edges[out]) reject("duplicate " + id(e));
+        const auto volume = consume(volume_correction_target, std::min(out, rev)),
+                   energy = consume(energy_correction_target, std::min(out, rev));
+        if (geometric) {
+            if (energy >= 0 || volume >= 0) reject("corrections are incompatible with geometric-mean-strength");
+            const auto positive = [](double value) { return std::isfinite(value) && value > 0.0; };
+            for (const int self : {a, b})
+                if ((!law(Law::AssociationEnergyOverK, self) && !positive(p.association_energy_over_k[self])) ||
+                    (!law(Law::AssociationVolume, self) && !positive(p.association_volume[self])))
+                    reject("geometric-mean-strength requires strictly positive self energy and volume");
+        }
+        active_edges[out] = active_edges[rev] = geometric ? ASSOCIATION_GEOMETRIC_MEAN_EDGE
+                                                         : wolbach || induced ? 2 : 1;
+        p.association_thermal_rule.push_back({kind, out, rev, a, induced ? -1 : b, volume, energy, induced ? b : -1});
     }
-    if (!owners[correction_target].empty()) reject("unconsumed association_volume_correction");
+    if (!owners[volume_correction_target].empty()) reject("unconsumed association_volume_correction");
+    if (!owners[energy_correction_target].empty()) reject("unconsumed association_energy_correction");
     if ((!p.pathway_weight.empty() || !p.site_pathway.empty() || !owners[int(Law::KijComplement)].empty()) &&
         (p.site_pathway.empty() || rows["pathway_weight"].size() != 3 || p.pathway_loading[0] < 0))
         reject("incomplete or unconsumed pathway_weight declaration");
@@ -140,7 +182,8 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
             if (active && !p.site_pathway.empty() && p.site_pathway[a] != p.site_pathway[b])
                 reject("association edge crosses pathway blocks: sites " + std::to_string(a) + "/" + std::to_string(b));
             auto i = std::size_t(p.site_component[a]), j = std::size_t(p.site_component[b]);
-            if (active && p.association_volume_scale == AssociationVolumeScale::DiameterCubed && nonzero_lij(i, j))
+            if (active && active_edges[a * s + b] != ASSOCIATION_GEOMETRIC_MEAN_EDGE
+                && p.association_volume_scale == AssociationVolumeScale::DiameterCubed && nonzero_lij(i, j))
                 reject("association_volume_scale diameter-cubed requires identically zero l_ij on active site pairs");
             if (i < j) cross[{i, j}] |= active;
         }
@@ -279,8 +322,10 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"no_cross_association", pair, one},
         {"association_energy_over_k", edge, K, F::AssociationEnergyOverK, optional, int(Law::AssociationEnergyOverK)},
         {"association_volume", edge, one, F::AssociationVolume, optional, int(Law::AssociationVolume)},
-        {"association_volume_correction", edge, one, F::TemperatureLawCoefficient, optional, correction_target},
+        {"association_volume_correction", edge, one, F::TemperatureLawCoefficient, optional, volume_correction_target},
+        {"association_energy_correction", edge, one, F::TemperatureLawCoefficient, optional, energy_correction_target},
         {"association_combining_rule", combining, nullptr},
+        {"association_site_role", site, one},
         {"site_pathway", site, one, &P::site_pathway},
         {"site_correction", site, one, &P::site_correction},
         {"pathway_loading", loading, one},
@@ -303,7 +348,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (p.ideal_gas && t.integers != &P::charge_number && t.values != &P::molar_mass_kg_per_mol) continue;
         schema[f.name] = &f;
         if (f.law >= 0) schema[f.name + suffix] = &f;
-        if (t.values && &f.layout != &weight && f.law != correction_target) (p.*t.values).resize(f.layout.size);
+        if (t.values && &f.layout != &weight && f.law < volume_correction_target) (p.*t.values).resize(f.layout.size);
     }
     p.charge_number.resize(n);
     if (!p.ideal_gas) p.molecular_ion.resize(n);
@@ -332,7 +377,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         const Field &f = *it->second;
         const auto &t = f.target;
         if (!f.use.allowed) reject("unconsumed " + id(e));
-        const bool law = e.field != f.name, declaration = law || f.law == correction_target;
+        const bool law = e.field != f.name, correction = f.law >= volume_correction_target,
+                   declaration = law || correction;
         if (t.family == F::IonSuppressionCoefficient && e.index.empty() && quotient) reject("unconsumed " + id(e));
         const bool shared = t.family == F::IonSuppressionCoefficient && e.index.empty() && !quotient;
         const auto *shape = shared ? &global : &f.layout;
@@ -359,11 +405,11 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                 reject("invalid reference temperature for " + id(e));
             if (laws.emplace(e.index[0], info).first->second != info) reject("conflicting temperature law " + id(e));
             owners[f.law][slot] = e.index[0];
-            if (f.law < correction_target) p.temperature_law_slot.push_back({f.law, int(slot), int(e.index[0])});
+            if (!correction) p.temperature_law_slot.push_back({f.law, int(slot), int(e.index[0])});
             return;
         }
         if (!rows[f.name].emplace(ix, &e).second) reject("duplicate " + id(e));
-        if (shape == &edge && f.law != correction_target)
+        if (shape == &edge && !correction)
             p.association_active[slot] = p.association_active[reverse] = 1;
         if (law) return;
         if (shared) {
@@ -380,15 +426,17 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             const auto number = e.index[0];
             if (!laws.count(number)) reject("temperature law term without its law: " + id(e));
             const auto [target, ref] = laws.at(number);
-            const bool constant = f.law == correction_target;
+            const bool constant = correction;
             if ((ref == 0) != constant) reject("invalid temperature law term " + id(e));
             power = constant ? 0 : shape == &slope ? -1 : int(ix[1]);
             exponent = (target == int(Law::AssociationEnergyOverK)) - power;
             slot = reverse = p.temperature_law_coefficient.size();
             if (constant && intercepts.count(number)) {
                 slot = intercepts.at(number);
-                if (e.identity == p.temperature_law_coefficient_identity[slot])
-                    transfer(t.family, slot, e, 1, p.temperature_law_coefficient[slot]);
+                if (e.identity != p.temperature_law_coefficient_identity[slot] ||
+                    e.magnitude * factor(e, one) != p.temperature_law_coefficient[slot])
+                    reject("conflicting association correction " + id(e));
+                transfer(t.family, slot, e, 1, p.temperature_law_coefficient[slot]);
                 return;
             }
             if (!identities.insert(e.identity).second) reject("repeated temperature law coefficient " + id(e));
@@ -418,6 +466,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             reject("unknown parameter field " + e.field + " for " + id(e));
         const double scale = factor(e, coefficient || !f.unit ? kelvin(exponent) : f.unit), v = e.magnitude * scale;
         const auto range = f.use.range;
+        if (e.field == "association_site_role" && v != -1.0 && v != 0.0 && v != 1.0)
+            reject("invalid " + id(e));
         if (t.integers == &P::molecular_ion && v != 1) reject("charged_molecule_ion is not 1: " + id(e));
         if ((coefficient && !std::isfinite(v)) || (range == Positive && !(std::isfinite(v) && v > 0)) ||
             (range == Nonnegative && !(std::isfinite(v) && v >= 0)) || (range == One && v != 1) ||

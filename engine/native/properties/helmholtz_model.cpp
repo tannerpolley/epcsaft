@@ -643,6 +643,7 @@ void validate_parameter_coordinate(
             for (std::size_t a = 0; a < sites; ++a)
                 for (std::size_t b = 0; b < sites; ++b)
                     require(!parameters.association_active[a * sites + b] ||
+                        parameters.association_active[a * sites + b] == ASSOCIATION_GEOMETRIC_MEAN_EDGE ||
                         parameters.site_component[a] != row || parameters.site_component[b] != column,
                         "association_volume_scale diameter-cubed requires constant zero l_ij on active site pairs");
         };
@@ -674,7 +675,7 @@ void validate_parameter_coordinate(
         require(indices.size() == 2 && first < indices[1]
             && indices[1] == column * size + row, "reciprocal parameter coordinate");
     }
-    // A law owns its slot and a thermal combining rule its edge, so their stored constants are unconsumed.
+    // A law owns its slot and a combining rule its edge, so their stored constants are unconsumed.
     const bool slope = family == ParameterFamily::KijReciprocalTemperatureSlope;
     for (const auto index : indices) {
         require(!active || !association || parameters.association_active[index] != 0, "inactive association coordinate");
@@ -682,7 +683,8 @@ void validate_parameter_coordinate(
         for (const auto& [target, slot, law] : parameters.temperature_law_slot)
             require(!active || target != static_cast<int>(metadata.law) || static_cast<std::size_t>(slot) != index, "unconsumed law-owned coordinate");
         for (const auto& rule : parameters.association_thermal_rule)
-            require(!active || !association || static_cast<std::size_t>(rule[0]) != index, "unconsumed law-owned coordinate");
+            require(!active || !association || (static_cast<std::size_t>(rule.edge) != index
+                && static_cast<std::size_t>(rule.mirror) != index), "unconsumed law-owned coordinate");
     }
 }
 
@@ -845,7 +847,7 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     require(symmetric(p.association_energy_over_k, ns), "association_energy_over_k symmetry");
     require(symmetric(p.association_volume, ns), "association_volume symmetry");
     for (std::size_t i = 0; i < edges; ++i) {
-        require(p.association_active[i] >= 0 && p.association_active[i] <= 2, "association_active");
+        require(p.association_active[i] >= 0 && p.association_active[i] <= ASSOCIATION_GEOMETRIC_MEAN_EDGE, "association_active");
         if (!p.association_active[i]) continue;
         require(p.association_energy_over_k[i] >= 0.0, "association_energy_over_k");
         require(p.association_volume[i] >= 0.0, "association_volume");

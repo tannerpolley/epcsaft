@@ -14,6 +14,7 @@ import pytest
 from epcsaft import DomainWarning, Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import association_schemes
 from epcsaft import equilibrium as eq
+from epcsaft.eos import ActiveParameter, DensityActionDirection, ParameterActionDirection, ParameterFamily
 from epcsaft.parameters import document_mapping, parameter_document
 from tests.equilibrium import test_cross_association_declarations as cross_association
 from tests.eos import test_pathway_weight as pathway_weight
@@ -60,6 +61,143 @@ def native(parameters: Parameters) -> tuple[Any, ...]:
     return (tuple(d.component_ids), tuple(d.site_component), tuple(d.site_multiplicity), d.base_choice,
             d.association_choice, d.association_volume_scale, d.electrolyte_choice, d.ionic_dispersion_choice, d.permittivity_choice,
             d.polar_choice, tuple((e.identity, e.field, tuple(e.index), e.magnitude, e.unit) for e in d.entries))
+
+
+def test_held_correction_from_packet_edge_records() -> None:
+    path = PACKETS / "sodium-acetate-butanol-reacting-lle/1/parameters/parameters.json"
+    packet = json.loads(path.read_text(encoding="utf-8"))
+    components = ("water", "1-butanol")
+    frozen = Mixture(Parameters.from_mapping(packet, components=components))
+    def endpoints(edge: dict[str, Any]) -> tuple[str, str]:
+        return edge["endpoint_a"]["component_id"], edge["endpoint_b"]["component_id"]
+    selected = [e for e in packet["topology"]["edges"] if set(endpoints(e)) <= set(components)]
+    self_edges = {a: e for e in selected for a, b in [endpoints(e)] if a == b}
+    for edge in selected:
+        a, b = endpoints(edge)
+        if a == b:
+            continue
+        edge["source"] = {"kind": "combining-rule", "rule_id": "wolbach-sandler", "inputs": {
+            name: [self_edges[c][name]["identity"] for c in (a, b)] for name in ("energy_over_k", "volume")
+        }}
+        del edge["energy_over_k"], edge["volume"]
+        edge["energy_correction"] = {"identity": "Held2014/Eq17", "value": cross_association.value(0.026, "dimensionless")}
+    parameters = Parameters.from_mapping(packet, components=components)
+    assert list(parameters._native.temperature_law_coefficient_identities).count("Held2014/Eq17") == 1
+    corrected = Mixture(parameters)
+    for t in (273.15, 298.15, 323.15):
+        actual = corrected.state(t, rho=100.0, x=(0.4, 0.6)).pressure
+        reference = frozen.state(t, rho=100.0, x=(0.4, 0.6)).pressure
+        matches = actual == pytest.approx(reference, rel=1e-12, abs=0)
+        assert matches == (t == 298.15)
+
+
+def test_induced_association_resolves_partner_and_volume_source() -> None:
+    doc = cross_association.document(rule=True)
+    edges = doc["topology"]["edges"]
+    removed = edges.pop(0)  # Only water provides a self edge.
+    for edge in edges[1:]:
+        edge["source"] = {"kind": "combining-rule", "rule_id": "induced-association", "inputs": {
+            "energy_over_k": ["water/energy"], "volume": ["water/volume"], "volume_source": "water/volume",
+        }}
+    parameters = Parameters.from_mapping(doc)
+    assert [row[2] for row in native(parameters)[-1] if row[1] == "association_combining_rule"] == [
+        (0, 3, 2, 3, 2, 3), (2, 1, 2, 3, 2, 3),
+    ]
+    invalid = deepcopy(doc)
+    invalid["topology"]["edges"][1]["source"]["inputs"]["volume_source"] = "water/energy"
+    with pytest.raises(ParameterError, match="volume input has wrong family"):
+        Parameters.from_mapping(invalid)
+    edges.append(removed)
+    with pytest.raises(ParameterError, match="already has a self edge"):
+        Parameters.from_mapping(doc)
+
+
+@pytest.mark.parametrize(("kind", "message"), [("explicit", "unconsumed energy_correction"),
+                                               ("geometric-mean-strength", "corrections are incompatible")])
+def test_energy_correction_refusals(kind: str, message: str) -> None:
+    doc = cross_association.document(rule=True)
+    edge = doc["topology"]["edges"][0 if kind == "explicit" else 2]
+    if kind != "explicit":
+        edge["source"]["rule_id"] = kind
+    edge["energy_correction"] = {"identity": "correction", "value": cross_association.value(0.026, "dimensionless")}
+    with pytest.raises(ParameterError, match=message):
+        Parameters.from_mapping(doc)
+
+
+def test_geometric_association_refuses_alias_and_same_role_self_edge() -> None:
+    doc = cross_association.document(rule=True)
+    edges, sites = (doc["topology"][name] for name in ("edges", "sites"))
+    edges[2]["source"]["rule_id"] = "Elliott"
+    with pytest.raises(ParameterError, match="unknown association rule Elliott"):
+        Parameters.from_mapping(doc)
+    edges[2]["source"]["rule_id"] = "geometric-mean-strength"
+    sites[0]["site_role"] = sites[1]["site_role"] = "donor"
+    with pytest.raises(ParameterError, match="active donor-acceptor self edge"):
+        Parameters.from_mapping(doc)
+
+
+@pytest.mark.parametrize(("rule", "roles"), [
+    ("wolbach-sandler", ("donor",) * 4),
+    ("geometric-mean-strength", ("inert", None, None, None)),
+])
+def test_association_rule_refuses_incompatible_declared_roles(rule: str, roles: tuple[str | None, ...]) -> None:
+    doc = cross_association.document(rule=True)
+    topology = doc["topology"]
+    for edge in topology["edges"][2:]:
+        edge["source"]["rule_id"] = rule
+    for site, role in zip(topology["sites"], roles, strict=True):
+        if role is not None:
+            site["site_role"] = role
+    with pytest.raises(ParameterError, match="unlike donor-acceptor endpoints"):
+        Parameters.from_mapping(doc)
+
+
+@pytest.mark.parametrize("rule", ["wolbach-sandler", "arithmetic-energy-geometric-volume"])
+@pytest.mark.parametrize("family", [ParameterFamily.AssociationEnergyOverK, ParameterFamily.AssociationVolume])
+def test_constant_association_rule_output_cannot_be_active(rule: str, family: ParameterFamily) -> None:
+    doc = cross_association.document(rule=True)
+    for edge in doc["topology"]["edges"][2:]:
+        edge["source"]["rule_id"] = rule
+    parameters = Parameters.from_mapping(doc)
+    with pytest.raises(ParameterError, match="unconsumed law-owned coordinate"):
+        Mixture(parameters, active_parameters=[ActiveParameter(family, [3, 12])])
+
+
+@pytest.mark.parametrize("rule", ["wolbach-sandler", "arithmetic-energy-geometric-volume"])
+@pytest.mark.parametrize(("field", "family"), [
+    ("energy_over_k", ParameterFamily.AssociationEnergyOverK),
+    ("volume", ParameterFamily.AssociationVolume),
+])
+def test_constant_association_rule_carries_self_edge_action(rule: str, field: str, family: ParameterFamily,
+                                                         evidence: Any) -> None:
+    doc = cross_association.document(rule=True)
+    edges = doc["topology"]["edges"]
+    for edge in edges[2:]:
+        edge["source"]["rule_id"] = rule
+    slots = [1, 4]  # Reciprocal ethanol self-edge slots in the four-site declaration.
+    temperature, density, composition = 300.0, 1000.0, (0.5, 0.5)
+    model = Mixture(Parameters.from_mapping(doc), active_parameters=[ActiveParameter(family, slots)])
+    direction = DensityActionDirection(composition=(0.0, 0.0),
+                                       parameter=[ParameterActionDirection(family, slots, 1.0)])
+    result = model.density_actions(temperature, density, x=composition,
+                                   observables=[_core.PropertyObservable.ResidualEnthalpy],
+                                   directions=[direction]).results[0]
+    assert result.status == _core.PropertyActionStatus.Available and result.action is not None
+
+    def enthalpy(delta: float) -> float:
+        trial = deepcopy(doc)
+        trial["topology"]["edges"][0][field]["value"]["magnitude"] += delta
+        return Mixture(Parameters.from_mapping(trial)).state(temperature, rho=density, x=composition).residual_enthalpy
+
+    magnitude = edges[0][field]["value"]["magnitude"]
+    steps = [magnitude * fraction for fraction in (1e-3, 2.5e-4)]
+    differences = [(enthalpy(step) - enthalpy(-step)) / (2 * step) for step in steps]
+    errors = [abs(slope - result.action) / max(1.0, abs(result.action)) for slope in differences]
+    # Design §5's central-difference ladder criterion for association-rule actions.
+    evidence.compare(f"association-rule/{rule}/self-{field}", result.action, differences[-1],
+                     steps=steps, differences=differences, normalized_errors=errors, criterion=1e-6)
+    assert min(errors) <= 1e-6
+    assert errors[0] <= 1e-6 or errors[1] <= 0.35 * errors[0]
 
 
 @pytest.mark.parametrize("scale", ["", "diameter_cubed", 1, None])

@@ -248,14 +248,14 @@ all edges. `sigma-cubed` (the default when absent) uses the PC-SAFT size
 convention of Nasrifar and Tafazzol 2010 (DOI `10.1021/ie901181n`, Eq. 34).
 `diameter-cubed` uses the Chapman1990 Eq. (18) kernel with the arithmetic
 mean of the two state-evaluated effective hard-sphere diameters. It requires
-constant zero `l_ij` on active site pairs and excludes `wolbach-sandler` edges.
+constant zero `l_ij` on active site pairs using the unlike size and excludes
+`wolbach-sandler` edges.
 The ratio of the volume factors depends on temperature, so a constant
 rescaling matches at its reference temperature. See
 [association source conversions](#association-source-conversions) for examples.
-Every admitted site pair is an explicit
-topology edge whose source is either a direct coefficient record or one of two
-named closed-registry rules. For unlike components `i` and `j`, both rules
-resolve
+Every admitted site pair is an explicit topology edge whose source is a direct
+coefficient record or a named rule. For unlike components `i` and `j`,
+`arithmetic-energy-geometric-volume` and `wolbach-sandler` resolve
 
 ```text
 epsilon_iA,jB/k_B = [(epsilon_iA,iB/k_B) + (epsilon_jA,jB/k_B)] / 2
@@ -271,13 +271,30 @@ that edge. The state-evaluated `sigma(T)` keeps the temperature dependence and
 its derivatives, which matter for the water correlation. The size factor is 1
 for like pairs.
 
-Both inputs must be donor--acceptor self-edges for the same two components and
-must contain the output sites. The output must itself connect one donor and one
-acceptor. Resolved outputs are derived, non-selectable coordinates; their
-recorded derivative chain is `1/2` for each energy input and
-`kappa_iA,jB/(2 kappa_input)` for each volume input. This lets later exact
-parameter derivatives propagate through the rule without treating its output
-as an independent fit coefficient.
+Both inputs must be self-edges for the same two components and must contain
+the output sites. On each input and output pair, a declared role must be donor
+or acceptor. When both roles are declared they must be opposite. The rule
+also admits legacy sites with omitted roles.
+
+At `l_ij = 0`, Clapeyron `:cr1` is equivalent to
+`arithmetic-energy-geometric-volume` and `:elliott` to `wolbach-sandler`
+under `sigma-cubed`.
+
+`geometric-mean-strength` evaluates the geometric mean of the two self
+strengths at the mixture state, including their distinct contact values
+([EqID: `geometric_mean_association_strength`](../equations.md#geometric_mean_association_strength)).
+It uses either volume scale and is independent of the unlike `l_ij`. Both
+self energies and volumes must be strictly positive at evaluation. Constants
+are also checked at admission. Correction records are inadmissible.
+
+`induced-association` binds a declared site without a self edge to a site on
+an explicit partner self edge. Its source `inputs` names the partner's
+`energy_over_k` and `volume` identities in one-element lists and the
+`volume_source` as a single explicit self-edge volume identity. This can
+name the partner's own volume. Under `sigma-cubed`, the size ratio enters
+through the geometric mean segment size in the strength. Under `diameter-cubed`,
+the ratio multiplies the resolved volume.
+See [EqID: `induced_association_rule`](../equations.md#induced_association_rule).
 
 See [association source conversions](#association-source-conversions)
 for the immutable packet history. An omitted unlike-site pair remains inactive,
@@ -304,6 +321,7 @@ therefore retained without adding a runtime pair matrix or overloading `k_ij`.
 
 **Temperature laws**. A pair `k_ij` or `l_ij` record, an explicit edge's
 `energy_over_k` or `volume`, and a combining-rule edge's `volume_correction`
+or `energy_correction`
 carry exactly one of `value` or `temperature_law`:
 
 ```json
@@ -331,15 +349,17 @@ nonnegative, at every state: a law leaving that domain is refused with its
 target and temperature, never clamped. The same finite `l_ij < 1` rule admits
 constant pairs and active fitting trials, preserving positive unlike diameters.
 
-A combining-rule edge that declares a `volume_correction`, or whose self edges
-carry a law, is evaluated at each temperature from its explicit self edges:
-[EqID: `association_volume_correction`](../equations.md#association_volume_correction),
-the Uyan2015 Eq. (9) convention with `(1 - c)` outside the square root and the
-size factor applied once by `wolbach-sandler`. Its self-edge constants keep
-their derivative chain; its own energy and volume are not coordinates. Rule
-edges without these declarations keep construction-time resolution. Held2014's
-corrected water/1-butanol cross energy (2420.53610 K) is representable as an
-explicit energy; adopting that whole edge, with its Eq. (18) volume, is not.
+An edge with a correction or a self-edge law reads its inputs at each
+temperature. In Uyan2015 Eq. (9), `volume_correction` applies `(1 - c)`
+outside the square root
+([EqID: `association_volume_correction`](../equations.md#association_volume_correction)).
+The Held2014 Eq. (17) `energy_correction` applies `(1 - c)` to the energy
+([EqID: `association_energy_correction`](../equations.md#association_energy_correction)).
+Together with `wolbach-sandler`, it reproduces Held2014 Eqs. (17)–(18) with the
+state-evaluated water segment size. The arithmetic-energy rules without a
+correction or a self-edge law retain construction-time resolution. State-evaluated
+rules propagate derivatives through their inputs. Derived edge energies and
+volumes are unavailable as active coordinates for every rule.
 
 The association Helmholtz contribution is
 

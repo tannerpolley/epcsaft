@@ -267,7 +267,8 @@ def export_feos(params: Record) -> tuple[str, str]:
             volume = scalar(item["volume"], "dimensionless")
             positive_association(energy, volume)
             active[key] = energy, volume
-        elif (kind == "combining-rule" and key[0] != key[1] and "volume_correction" not in item and
+        elif (kind == "combining-rule" and key[0] != key[1] and
+              "volume_correction" not in item and "energy_correction" not in item and
               item["source"]["rule_id"] == "wolbach-sandler" and
               item["source"]["inputs"] == rule(*key, {})["source"]["inputs"]):
             active[key] = None
