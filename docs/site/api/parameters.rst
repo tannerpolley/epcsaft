@@ -18,3 +18,8 @@ Re-exported names
 
 * ``epcsaft.parameters.ParameterError`` → :py:obj:`epcsaft._core.ParameterError`
 * ``epcsaft.parameters.OutsideDomain`` → :py:obj:`epcsaft._core.OutsideDomain`
+
+Association scheme constructor
+------------------------------
+
+.. autoapifunction:: epcsaft.association_schemes.scheme
