@@ -231,6 +231,18 @@ void source_recovery() {
 int main(int argc, char** argv) {
     try {
         const std::string_view selected = argc > 1 ? argv[1] : "";
+        if (!selected.empty() && selected != "algebra" && selected != "dispatch" && selected != "source-recovery") {
+            std::fprintf(stderr, "unknown case selector: %s (expected algebra, dispatch or source-recovery)\n", argv[1]);
+            return 2;
+        }
+        // Meson supplies its build directory to all three selectors.
+        std::error_code path_error;
+        const bool meson_build_dir = argc == 3 && !selected.empty() && selected != "dispatch"
+            && std::filesystem::equivalent(argv[2], std::filesystem::absolute(argv[0]).parent_path(), path_error);
+        if (argc > 3 || (argc == 3 && selected != "dispatch" && !meson_build_dir)) {
+            std::fprintf(stderr, "unexpected arguments: expected a case selector and an optional dispatch build directory\n");
+            return 2;
+        }
         if (selected.empty() || selected == "algebra") {
             factorization_contract();
             trace_row_contract();

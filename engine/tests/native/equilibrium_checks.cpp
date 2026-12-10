@@ -103,6 +103,7 @@ namespace critical_envelope_checks {
 void pure_critical();
 void binary_critical();
 void spinodal();
+void spinodal_grid();
 void curvature();
 void mixture();
 void pure();
@@ -138,6 +139,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.caloric-reactions", "caloric-reactions", "Automatic_fast"}, caloric_specification_checks::reactions, "caloric-specification"},
         {{"native.equilibrium.caloric-apparent-heat-capacity", "caloric-apparent-heat-capacity", "Automatic_fast"}, caloric_specification_checks::apparent_heat_capacity, "caloric-specification"},
         {{"native.equilibrium.diffusive-spinodal", "diffusive-spinodal", "Automatic_fast"}, critical_envelope_checks::spinodal, "critical-envelope"},
+        {{"native.equilibrium.diffusive-spinodal-grid", "diffusive-spinodal-grid", "Explicit"}, critical_envelope_checks::spinodal_grid, "critical-envelope"},
         {{"native.equilibrium.critical-pure", "critical-pure", "Automatic_fast"}, critical_envelope_checks::pure_critical, "critical-envelope"},
         {{"native.equilibrium.critical-binary", "critical-binary", "Automatic_fast"}, critical_envelope_checks::binary_critical, "critical-envelope"},
         {{"native.equilibrium.critical-curvature", "critical-curvature", "Automatic_fast"}, critical_envelope_checks::curvature, "critical-envelope"},

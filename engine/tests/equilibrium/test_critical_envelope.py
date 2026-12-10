@@ -107,8 +107,10 @@ def test_polish_endpoint_conditioning() -> None:
     sys.modules[spec.name] = baseline
     spec.loader.exec_module(baseline)
     from epcsaft import equilibrium as eq
+    expected = {"case-1/two-liquid", "case-6/figure-2-point-7"}
+    seen: set[str] = set()
     for name, model, problem in baseline.declared_cases():
-        if name not in ("case-1/two-liquid", "case-6/figure-2-point-7"):
+        if name not in expected:
             continue
         # The top-level electrolyte two-liquid route ends on an exact Newton step with no factor at the returned point
         # and adds none (ALG-TERMINATION); the ordinary driver's polish, a compiled solve(), publishes its endpoint factor.
@@ -118,15 +120,17 @@ def test_polish_endpoint_conditioning() -> None:
         observation = next(rank.observation for rank in result.rank_records if rank.basis == "numerical")
         print(name, "available", observation.available, "condition", observation.condition,
               "point", observation.point_kind, "cause", observation.cause, "error", observation.error)
-        if name == "case-6/figure-2-point-7":
+        if ordinary:
             assert observation.available and observation.condition > 0
             assert observation.point_kind == "endpoint"
             assert observation.cause == "inner_floor_unavailable"
         else:
             assert not observation.available
             assert observation.point_kind == "last_linearization"
-        if name == "case-6/figure-2-point-7":
+        seen.add(name)
+        if seen == expected:
             break
+    assert seen == expected
 
 
 def test_diffusive_spinodal_transport(evidence: Any) -> None:
