@@ -1,4 +1,5 @@
 #include "regression_checks_shared.hpp"
+#include "equilibrium/gibbs_minimizer_nlp.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "fixtures/mea-flash.hpp"
 #include "water_isobutanol.hpp"

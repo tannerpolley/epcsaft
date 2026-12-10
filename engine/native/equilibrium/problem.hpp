@@ -18,6 +18,7 @@
 #include <numeric>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -855,6 +856,17 @@ struct LinearSolveDiagnostics final {
     std::size_t precision_bits = std::numeric_limits<double>::digits, refinement_iterations = 0;
     std::string point_kind = "last_linearization";
 };
+
+struct IpoptOptionsFileError final : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
+// Configured backend, before any attempt-local diagnostic options.
+EPC_API std::string linear_solver();
+
+inline bool uses_scaled_pivoting(std::string_view backend) {
+    return backend == "ma57" || backend == "dense";
+}
 
 struct IpoptIteration final {
     int mode = 0, iteration = 0, line_search_trials = 0;

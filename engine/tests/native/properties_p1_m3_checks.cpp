@@ -1,5 +1,6 @@
 #if defined(__linux__)
 #include <quadmath.h>
+#include "properties/helmholtz_tape.hpp"
 #endif
 #include <iostream>
 // P1, F1, M2 and M3: residual properties, caloric ladders, derivatives and limits.

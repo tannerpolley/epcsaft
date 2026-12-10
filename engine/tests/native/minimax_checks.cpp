@@ -1,4 +1,5 @@
 #include "regression_checks_shared.hpp"
+#include "equilibrium/ipopt.hpp"
 
 namespace regression_checks {
 struct AnalyticMinimaxProblem final { FitRequest request; std::vector<CheckResult> frozen; };

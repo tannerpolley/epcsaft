@@ -7,8 +7,12 @@
 #include "equilibrium/stoichiometry.hpp"
 
 #include <set>
-#include <ceres/ceres.h>
-#include <Eigen/Dense>
+#include <ceres/cost_function.h>
+#include <ceres/iteration_callback.h>
+#include <ceres/manifold.h>
+#include <ceres/problem.h>
+#include <ceres/solver.h>
+#include <Eigen/SVD>
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <fcntl.h>

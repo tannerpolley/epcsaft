@@ -3,6 +3,7 @@
 // they fail if the kernels are wrong at all.
 
 #include "contributions/association.hpp"
+#include "contributions/msa_tape.hpp"
 #include "contributions/born.hpp"
 #include "contributions/electrolyte.hpp"
 #include "contributions/helmholtz.hpp"

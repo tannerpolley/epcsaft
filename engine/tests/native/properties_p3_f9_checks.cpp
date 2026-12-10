@@ -1,5 +1,6 @@
 // P3, Issue26, energy and Born actions, F8, F9, reference limits and residual cv.
 #include "equilibrium_support.hpp"
+#include "properties/helmholtz_tape.hpp"
 #include "core/bitwise_equal.hpp"
 #include "properties_checks_shared.hpp"
 #include "regression/fit.hpp"

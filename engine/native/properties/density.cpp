@@ -1,7 +1,8 @@
 #include "core/x87_precision.hpp"
 #include "pcsaft_superancillary_table.hpp"
 #include "properties/helmholtz_model.hpp"
-#include "properties/helmholtz_tape.hpp"
+#include "contributions/association.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
 #include <algorithm>
 #include <chrono>

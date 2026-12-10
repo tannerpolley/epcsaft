@@ -1,6 +1,9 @@
 // Issue 224 B: critical-equation candidates and phase envelopes on the Gross (2001) propane and
 // methane/ethane packets; numerical verification only.
 #include "equilibrium_checks_shared.hpp"
+#include <Eigen/LU>
+
+#include <iostream>
 #include <fstream>
 #include <iomanip>
 #include <cstdlib>

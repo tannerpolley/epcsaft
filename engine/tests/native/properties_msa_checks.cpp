@@ -1,4 +1,5 @@
 #include "properties_checks_shared.hpp"
+#include "contributions/electrolyte.hpp"
 #include "regression/observations.hpp"
 
 #include <cstring>
