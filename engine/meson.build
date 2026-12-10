@@ -367,6 +367,14 @@ foreach index : range(1, properties_cases.length())
   test('properties/' + name, properties_checks, args: ['native.properties.' + name])
 endforeach
 
+properties_thread_checks = executable(
+  'properties_thread_checks',
+  'tests/native/properties_thread_checks.cpp',
+  dependencies: private_check_deps,
+  kwargs: private_check_kwargs,
+)
+test('properties/Automatic_fast/thread-workspaces', properties_thread_checks)
+
 diagnostics_checks = executable(
   'diagnostics_checks',
   'tests/native/diagnostics_checks.cpp',
