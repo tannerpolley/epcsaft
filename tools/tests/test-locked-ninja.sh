@@ -62,6 +62,10 @@ check_args stdout "$ninja" -t deps :: -t deps
 check_args stdout "$ninja" -tdeps -j99 :: -tdeps -j99
 check_args stderr "$ninja" -j "$expected" -t clean :: -t clean
 check_args stderr "$ninja" -j "$expected" -tclean :: -tclean
+check_args stderr "$ninja" -j "$expected" -t cleandead --version :: -t cleandead --version
+check_args stderr "$ninja" -j "$expected" -n -t restat :: -n -t restat
+check_args stderr "$ninja" -j "$expected" --dry-run -t restat :: --dry-run -t restat
+check_args stderr "$ninja" -j "$expected" -t clean -j 99 :: -t clean -j 99
 for query in --version --help -h --dry-run; do
     check_args stdout "$ninja" "$query" :: "$query"
 done

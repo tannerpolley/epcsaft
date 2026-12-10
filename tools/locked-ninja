@@ -28,27 +28,31 @@ is_readonly_tool() {
 }
 
 args=("$@")
-query=false
+has_tool=false
+tool_readonly=false
+has_query_flag=false
 job_args=()
 for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in
         --) break ;;
-        --dry-run|--version|--help) query=true; break ;;
+        --dry-run|--version|--help) has_query_flag=true ;;
         --*) ;;
         -?*)
             # Ninja accepts grouped short flags and attached option arguments.
             options="${args[i]:1}"
             for ((offset = 0; offset < ${#options}; offset++)); do
                 case "${options:offset:1}" in
-                    n|h) query=true; break 2 ;;
+                    n|h) has_query_flag=true ;;
                     t)
+                        # Ninja passes every remaining argument to the subtool; stop parsing top-level flags.
+                        has_tool=true
                         subtool="${options:offset+1}"
                         if [[ -z "$subtool" ]]; then
                             i=$((i + 1))
                             subtool="${args[i]-}"
                         fi
-                        if is_readonly_tool "$subtool"; then query=true; break 2; fi
-                        break
+                        if is_readonly_tool "$subtool"; then tool_readonly=true; fi
+                        break 2
                         ;;
                     j)
                         prefix="${args[i]:0:offset+2}"
@@ -68,6 +72,14 @@ for ((i = 0; i < ${#args[@]}; i++)); do
             ;;
     esac
 done
+
+query=false
+if [[ "$has_tool" == true ]]; then
+    # Mutating subtools (e.g. -t clean, -t cleandead, -t restat) are never queries, even with -n or --version.
+    query="$tool_readonly"
+elif [[ "$has_query_flag" == true ]]; then
+    query=true
+fi
 
 # Build output goes to stderr, so an import-time rebuild cannot write into a script's stdout.
 if [[ "$query" == false ]]; then
