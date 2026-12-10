@@ -546,12 +546,7 @@ void validate_parameter_coordinate(
         require(indices.size() == 2 && first < indices[1]
             && indices[1] == column * size + row, "reciprocal parameter coordinate");
     }
-    if (active && association) {
-        const auto& precomputed = parameters.association_precomputed_rule_slot;
-        require(std::find(precomputed.begin(), precomputed.end(), static_cast<int>(first)) == precomputed.end(),
-            "rule-derived association coordinate");
-    }
-    // A law owns its slot and a thermal combining rule its edge, so their stored constants are unconsumed.
+    // A law owns its slot and a combining rule its edge, so their stored constants are unconsumed.
     const bool slope = family == ParameterFamily::KijReciprocalTemperatureSlope;
     for (const auto index : indices) {
         require(!active || !association || parameters.association_active[index] != 0, "inactive association coordinate");

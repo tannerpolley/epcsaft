@@ -39,7 +39,7 @@ FIELDS(core::ConditioningObservation, operation, basis, norm, method, cause, poi
     row_scale, column_scale, controls, phase, component, export_displacement, available)
 FIELDS(core::NumericalRank, basis, dimension, rank, threshold, observation, first_conditioning_warning)
 FIELDS(FixedParameters, ideal_gas, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r,
-    association_precomputed_rule_slot, s, t, u, born_solvation_membership, v, w, x, y, z, A, B, solvent_molar_volume,
+    s, t, u, born_solvation_membership, v, w, x, y, z, A, B, solvent_molar_volume,
     C, D, E, F, G, H, I, J, K, L, M, N, association_volume_scale)
 FIELDS(IdealPolynomial, a, b, c, d)
 FIELDS(IdealCorrelation, a, b)

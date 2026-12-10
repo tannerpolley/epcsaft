@@ -14,7 +14,7 @@ import pytest
 from epcsaft import DomainWarning, Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import association_schemes
 from epcsaft import equilibrium as eq
-from epcsaft.eos import ActiveParameter, ParameterFamily
+from epcsaft.eos import ActiveParameter, DensityActionDirection, ParameterActionDirection, ParameterFamily
 from epcsaft.parameters import document_mapping, parameter_document
 from tests.equilibrium import test_cross_association_declarations as cross_association
 from tests.eos import test_pathway_weight as pathway_weight
@@ -159,8 +159,45 @@ def test_constant_association_rule_output_cannot_be_active(rule: str, family: Pa
     for edge in doc["topology"]["edges"][2:]:
         edge["source"]["rule_id"] = rule
     parameters = Parameters.from_mapping(doc)
-    with pytest.raises(ParameterError, match="rule-derived association coordinate"):
+    with pytest.raises(ParameterError, match="unconsumed law-owned coordinate"):
         Mixture(parameters, active_parameters=[ActiveParameter(family, [3, 12])])
+
+
+@pytest.mark.parametrize("rule", ["wolbach-sandler", "arithmetic-energy-geometric-volume"])
+@pytest.mark.parametrize(("field", "family"), [
+    ("energy_over_k", ParameterFamily.AssociationEnergyOverK),
+    ("volume", ParameterFamily.AssociationVolume),
+])
+def test_constant_association_rule_carries_self_edge_action(rule: str, field: str, family: ParameterFamily,
+                                                         evidence: Any) -> None:
+    doc = cross_association.document(rule=True)
+    edges = doc["topology"]["edges"]
+    for edge in edges[2:]:
+        edge["source"]["rule_id"] = rule
+    slots = [1, 4]  # Reciprocal ethanol self-edge slots in the four-site declaration.
+    temperature, density, composition = 300.0, 1000.0, (0.5, 0.5)
+    model = Mixture(Parameters.from_mapping(doc), active_parameters=[ActiveParameter(family, slots)])
+    direction = DensityActionDirection(composition=(0.0, 0.0),
+                                       parameter=[ParameterActionDirection(family, slots, 1.0)])
+    result = model.density_actions(temperature, density, x=composition,
+                                   observables=[_core.PropertyObservable.ResidualEnthalpy],
+                                   directions=[direction]).results[0]
+    assert result.status == _core.PropertyActionStatus.Available and result.action is not None
+
+    def enthalpy(delta: float) -> float:
+        trial = deepcopy(doc)
+        trial["topology"]["edges"][0][field]["value"]["magnitude"] += delta
+        return Mixture(Parameters.from_mapping(trial)).state(temperature, rho=density, x=composition).residual_enthalpy
+
+    magnitude = edges[0][field]["value"]["magnitude"]
+    steps = [magnitude * fraction for fraction in (1e-3, 2.5e-4)]
+    differences = [(enthalpy(step) - enthalpy(-step)) / (2 * step) for step in steps]
+    errors = [abs(slope - result.action) / max(1.0, abs(result.action)) for slope in differences]
+    # Design §5's central-difference ladder criterion for association-rule actions.
+    evidence.compare(f"association-rule/{rule}/self-{field}", result.action, differences[-1],
+                     steps=steps, differences=differences, normalized_errors=errors, criterion=1e-6)
+    assert min(errors) <= 1e-6
+    assert errors[0] <= 1e-6 or errors[1] <= 0.35 * errors[0]
 
 
 @pytest.mark.parametrize("scale", ["", "diameter_cubed", 1, None])

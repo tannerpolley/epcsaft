@@ -112,9 +112,6 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
     };
     const auto contains = [s](int slot, std::size_t site) { return slot / s == site || slot % s == site; };
     const auto law = [&](Law target, int slot) { return owners[int(target)].count(slot); };
-    const auto thermal = [&](int slot) {
-        return law(Law::AssociationEnergyOverK, slot) || law(Law::AssociationVolume, slot);
-    };
     const auto consume = [&](int target, int slot) {
         const auto correction = owners[target].extract(slot);
         return correction.empty() ? -1 : correction.mapped();
@@ -160,15 +157,7 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
         }
         active_edges[out] = active_edges[rev] = geometric ? ASSOCIATION_GEOMETRIC_MEAN_EDGE
                                                          : wolbach || induced ? 2 : 1;
-        if (geometric || induced || energy >= 0 || volume >= 0 || thermal(a) || thermal(b))
-            p.association_thermal_rule.push_back({kind, out, rev, a, induced ? -1 : b, volume, energy, induced ? b : -1});
-        else {
-            p.association_precomputed_rule_slot.push_back(std::min(out, rev));
-            p.association_energy_over_k[out] = p.association_energy_over_k[rev] =
-                0.5 * (p.association_energy_over_k[a] + p.association_energy_over_k[b]);
-            p.association_volume[out] = p.association_volume[rev] =
-                std::sqrt(p.association_volume[a] * p.association_volume[b]);
-        }
+        p.association_thermal_rule.push_back({kind, out, rev, a, induced ? -1 : b, volume, energy, induced ? b : -1});
     }
     if (!owners[volume_correction_target].empty()) reject("unconsumed association_volume_correction");
     if (!owners[energy_correction_target].empty()) reject("unconsumed association_energy_correction");
