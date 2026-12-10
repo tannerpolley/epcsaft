@@ -4796,6 +4796,14 @@ class ObservationKind:
     """Natural logarithm of the named source K at fixed problem temperature, dimensionless; no
     equilibrium solve or reference transfer.
     """
+    IsochoricHeatCapacity: ObservationKind
+    """Total molar c_v in J/(mol K) at the declared pressure-closed state."""
+    EnthalpyOfVaporization: ObservationKind
+    """Pure saturation vapor minus liquid molar residual enthalpy in J/mol."""
+    SolidAmount: ObservationKind
+    """Solved amount in mol of the selected Free solid."""
+    SolidSaturationIndex: ObservationKind
+    """Saturation index in decades for the selected Pinned(0) solid at fixed T."""
     IsobaricHeatCapacity: ObservationKind
     """Total homogeneous molar Cp at fixed composition, J/(mol K)."""
     EquilibriumIsobaricHeatCapacity: ObservationKind
@@ -4959,13 +4967,13 @@ class Observation:
     feed_amount: float
     """Positive added-feed amount in mol for AdditionEnthalpy."""
     phase: int
-    """Selected declared fluid-phase index."""
+    """Declared fluid-phase index, or declared solid index on a solid observation."""
     species: list[int]
     """Nonempty selected component-index set within the phase support; mole-fraction and
     partial-pressure kinds sum the set.
     """
     denominator_phase: int
-    """Denominator fluid-phase index for PhaseAmountRatio."""
+    """Denominator fluid-phase index for PhaseAmountRatio or the liquid index for EnthalpyOfVaporization."""
     denominator_species: list[int]
     """Nonempty denominator component-index set for PhaseAmountRatio."""
     mass_basis: bool

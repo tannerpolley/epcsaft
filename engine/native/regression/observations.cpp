@@ -39,7 +39,7 @@ static Dual dual(double value, double action = 0.0) {
 
 enum class Owner { Electrolyte, Pressure, Equilibrium, Law, Addition, Stability, Countercurrent };
 enum Selection { None = 0, Species = 1, CanHaveSolids = 2, Caloric = 4 };
-enum class Formula { Primitive, Sum, PressureTimesSum, DensityTimesSum, Ratio, Fraction, Density, Activity, LogLinear };
+enum class Formula { Primitive, Sum, PressureTimesSum, DensityTimesSum, Ratio, Fraction, Density, Activity, LogLinear, Vaporization };
 struct Spec {
     ObservationKind kind;
     Owner owner;
@@ -78,11 +78,15 @@ constexpr Spec inventory[] = {
     {O::PhaseConcentration, Owner::Equilibrium, "mol/m^3", Species, Kind::PhaseMoleFraction, Formula::DensityTimesSum},
     {O::LogLinear, Owner::Equilibrium, "1", CanHaveSolids, Kind::Temperature, Formula::LogLinear},
     {O::CountercurrentConcentration, Owner::Countercurrent, "mol/m^3"},
+    {O::IsochoricHeatCapacity, Owner::Pressure, "J/(mol K)"},
+    {O::EnthalpyOfVaporization, Owner::Equilibrium, "J/mol", None, Kind::PhaseProperty, Formula::Vaporization},
+    {O::SolidAmount, Owner::Equilibrium, "mol", CanHaveSolids, Kind::SolidAmount},
+    {O::SolidSaturationIndex, Owner::Equilibrium, "decades", CanHaveSolids, Kind::SolidSaturationIndex},
 };
 static_assert([] {
     for (std::size_t i = 0; i < std::size(inventory); ++i)
         if (static_cast<std::size_t>(inventory[i].kind) != i) return false;
-    return std::size(inventory) == static_cast<std::size_t>(O::CountercurrentConcentration) + 1;
+    return std::size(inventory) == static_cast<std::size_t>(O::SolidSaturationIndex) + 1;
 }());
 static const Spec& spec(O kind) {
     const auto i = static_cast<std::size_t>(kind);
@@ -96,6 +100,10 @@ static void require(bool condition, const char* what) {
 
 static SolvedStateObservable observable(Kind kind, std::size_t phase, std::size_t component = 0) {
     return {kind, phase, component};
+}
+
+static SolvedStateObservable phase_residual_enthalpy(std::size_t phase) {
+    return {Kind::PhaseProperty, phase, 0, PropertyObservable::ResidualEnthalpy};
 }
 
 template<class Fraction>
@@ -233,10 +241,10 @@ bool validate_declaration(const Observation& row, const HelmholtzModel& model) {
         if (row.pressure_reference) validate_declaration(pressure_reference_row(row), model);
     }
     require(!row.problem.spinodal && !row.final_problem.spinodal, "without spinodal conditions");
-    require(!row.problem.discovery && !row.final_problem.discovery, "declared phases");
-    // A solid has no caloric record and stability trials refuse it; composition and density kinds read the fluid phases.
+    require(!row.problem.discovery && !row.final_problem.discovery, "declared phases (including critical cells)");
+    // Only the selected fluid and solid observables admit solids.
     require(row.final_problem.solids.empty() && (row.problem.solids.empty() || (spec(k).selection & CanHaveSolids)),
-        "solids only for phase mole fraction, amount ratio, partial pressure, phase density or log-linear");
+        "solids only for phase mole fraction, amount ratio, partial pressure, phase density, log-linear, solid amount or solid saturation index");
     require(row.solvent.has_value() == (k == O::PhaseSoluteActivity)
         && (!row.negative_log10 || row.solvent), "solute activity reference");
     require((k == O::LogLinear) == !row.log_terms.empty(), "log-linear terms");
@@ -401,10 +409,34 @@ static void validate_compiled(const Observation& row, const HelmholtzModel& mode
         for (const auto& [weight, term] : row.log_terms) validate_compiled(term, model, &compiled);
         return;
     }
+    if (k == O::SolidAmount || k == O::SolidSaturationIndex) {
+        require(row.phase < compiled.problem.solids.size(), "solid index");
+        const auto& amount = compiled.problem.solids[row.phase].amount;
+        if (k == O::SolidAmount) require(amount.kind == AmountKind::Free, "solid amount requires a Free solid");
+        else {
+            require(amount.kind == AmountKind::Pinned && amount.fraction == 0.0,
+                "solid saturation index requires a Pinned(0) solid");
+            require(!compiled.problem.temperature.free && !compiled.problem.temperature.absent,
+                "solid saturation index requires fixed T");
+        }
+        return;
+    }
     require(row.phase < compiled.problem.phases.size(), "phase index");
     if (k == O::AssociationSiteFraction)
         validate_phase_site(model.parameters(), compiled.problem.phases[row.phase], row.site);
     const auto& phase = compiled.problem.phases[row.phase];
+    if (k == O::EnthalpyOfVaporization) {
+        const auto& problem = compiled.problem;
+        require(problem.phases.size() == 2 && compiled.pinned_count == 1
+            && problem.temperature.free != problem.pressure.free && !compiled.has_caloric_condition() && !problem.volume_m3
+            && !compiled.has_reaction && !compiled.has_ions && !problem.loading && !problem.prescribed_liquid_composition,
+            "enthalpy of vaporization requires a pure saturation declaration with fixed T or P");
+        require(row.denominator_phase < problem.phases.size() && phase.kind == PhaseKind::Vapor
+            && problem.phases[row.denominator_phase].kind == PhaseKind::Liquid,
+            "enthalpy of vaporization requires vapor phase and liquid denominator phase");
+        require(phase.support.size() == 1 && phase.support == problem.phases[row.denominator_phase].support,
+            "enthalpy of vaporization requires the same single supported component in both phases");
+    }
     if (k == O::PhaseSolventActivity) {
         require(!compiled.problem.temperature.free && !compiled.problem.pressure.free, "solvent activity requires fixed T/P");
         require(phase.kind == PhaseKind::Liquid, "liquid solvent activity");
@@ -892,7 +924,14 @@ static Dual eval(const Observation& row, const EquilibriumResult& state, const P
         if (!positive(activity.c[0])) fail(Status::Nonfinite, "nonfinite or nonpositive solvent activity");
         return activity;
     }
+    case Formula::Vaporization: {
+        const auto vapor = read(row, phase_residual_enthalpy(phase), std::nullopt);
+        return vapor - read(row, phase_residual_enthalpy(row.denominator_phase), std::nullopt);
+    }
     case Formula::Primitive:
+        if (schema.observable == Kind::SolidAmount) return fetch(Kind::SolidAmount, phase, state.solid_amounts.at(phase));
+        if (schema.observable == Kind::SolidSaturationIndex)
+            return fetch(Kind::SolidSaturationIndex, phase, state.solid_affinity_decades.at(phase));
         if (schema.observable == Kind::Pressure) return fetch(Kind::Pressure, 0, *state.pressure);
         if (schema.observable == Kind::Temperature) return fetch(Kind::Temperature, 0, *state.temperature);
         return read(row, {schema.observable, schema.selection & Caloric ? 0 : phase, 0, {}, row.site}, std::nullopt);
@@ -1007,6 +1046,7 @@ static void project_solved(const HelmholtzModel& model, const Observation& row, 
     auto& center = row.kind == O::LogLinear ? nested : result;
     center.status = Status::Available;
     const Observation* current = nullptr;
+    std::optional<SolvedStateActionBatch> vaporization;
     const auto read = [&](const Observation& leaf, const SolvedStateObservable& property, std::optional<double> direct) {
         if (center.status != Status::Available) return dual(NAN);
         if (current != &leaf) {
@@ -1014,6 +1054,22 @@ static void project_solved(const HelmholtzModel& model, const Observation& row, 
             if (spec(leaf.kind).formula == Formula::Activity &&
                 !solvent_center(model, state, leaf.solvent.value_or(leaf.species.front()), center)) return dual(NAN);
             current = &leaf;
+        }
+        if (leaf.kind == O::EnthalpyOfVaporization) {
+            if (!vaporization) {
+                SolvedStateActionDirection zero;
+                zero.feed_amounts_mol.resize(model.parameters().component_count());
+                zero.active_parameters.resize(model.active_parameters().size());
+                vaporization = solved_state_actions(compiled, state, {{phase_residual_enthalpy(leaf.phase), phase_residual_enthalpy(leaf.denominator_phase)}, {zero}});
+            }
+            const auto& action = vaporization->results[property.phase != leaf.phase];
+            retain(center, action);
+            if (!action.value || action.status == ActionStatus::NonuniqueCoalescedPhases) {
+                refuse(center, action.status == ActionStatus::NonuniqueCoalescedPhases ? Status::TopologyEvent : Status::ActionUnavailable,
+                    action_message(action));
+                center.refusal_convergence = action.refusal;
+            }
+            return dual(action.value.value_or(NAN));
         }
         return dual(direct ? *direct : solved_center(model, leaf, property, state, compiled, center));
     };
@@ -1073,6 +1129,10 @@ static Dual pressure_value(const HelmholtzModel& model, const Observation& row, 
     }, missing);
 }
 
+static PropertyObservable pressure_heat_capacity(O kind) {
+    return kind == O::IsochoricHeatCapacity ? PropertyObservable::TotalIsochoricHeatCapacity : PropertyObservable::TotalIsobaricHeatCapacity;
+}
+
 static void publish_pressure(const HelmholtzModel& model, const Observation& row, State state, Prediction& result) {
     result.convergence = state.density_convergence;
     core::retain_first(result.first_numerical_failure, state.first_numerical_failure);
@@ -1095,7 +1155,7 @@ static void publish_pressure(const HelmholtzModel& model, const Observation& row
             if (ideal.value) value = ideal.value->enthalpy + state.caloric(epcsaft::PropertyObservable::ResidualEnthalpy).value();
         }
     } else if (row.kind == O::Density) value = state.molar_density;
-    else value = state.caloric(epcsaft::PropertyObservable::TotalIsobaricHeatCapacity);
+    else value = state.caloric(pressure_heat_capacity(row.kind));
     if (!value.has_value())
         return refuse(result, Status::ThermochemistryUnavailable, thermal == ThermochemistryStatus::MissingRecord ? "missing_record"
             : thermal == ThermochemistryStatus::OutsideInterval ? "outside_interval" : "nonfinite");
@@ -1129,7 +1189,7 @@ static PredictionGradient pressure_gradient(const HelmholtzModel& model, const O
                 {{parameter.family, parameter.indices, 1.0}}});
         if (directions.empty()) continue;
         const auto properties = density_row ? std::vector<PropertyObservable>{} :
-            std::vector{!measured && row.kind == O::FeedEnthalpy ? PropertyObservable::ResidualEnthalpy : PropertyObservable::TotalIsobaricHeatCapacity};
+            std::vector{!measured && row.kind == O::FeedEnthalpy ? PropertyObservable::ResidualEnthalpy : pressure_heat_capacity(row.kind)};
         const auto evaluate = [&](const auto& columns, auto start) {
             return model.pressure_first_actions(row.temperature, row.pressure, row.composition, row.branch, properties, columns, start);
         };
@@ -1991,7 +2051,8 @@ static std::vector<PredictionGradient> solved_gradients(const HelmholtzModel& mo
     for (std::size_t i = 0; i < rows.size(); ++i)
         eval(*rows[i], state, parameters, [&](const Observation&, const SolvedStateObservable& item, std::optional<double> direct) {
             const auto found = std::find_if(observables.begin(), observables.end(), [&](const auto& prior) {
-                return prior.kind == item.kind && prior.phase == item.phase && prior.component == item.component && prior.site == item.site;
+                return prior.kind == item.kind && prior.phase == item.phase && prior.component == item.component
+                    && prior.property == item.property && prior.site == item.site;
             });
             slots[i].push_back(found - observables.begin());
             if (found == observables.end()) observables.push_back(item);

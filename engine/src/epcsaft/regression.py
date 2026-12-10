@@ -60,10 +60,16 @@ _KINDS = {
     "solvent_activity": ObservationKind.PhaseSolventActivity,
     "solute_activity": ObservationKind.PhaseSoluteActivity,
     "concentration": ObservationKind.PhaseConcentration,
+    "critical_temperature": ObservationKind.EquilibriumTemperature,
+    "critical_pressure": ObservationKind.EquilibriumPressure,
+    "critical_density": ObservationKind.PhaseDensity,
+    "enthalpy_of_vaporization": ObservationKind.EnthalpyOfVaporization,
+    "solid_amount": ObservationKind.SolidAmount,
+    "solid_saturation_index": ObservationKind.SolidSaturationIndex,
 }
 __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitLoss", "FitResult", "GaussianPrior", "LossKind", "PredictionUncertainty", "Observation", "ObservationKind",
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
-           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "differentiate", "fit", "fitted_parameters", "observation",
+           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity", "differentiate", "fit", "fitted_parameters", "observation",
            "predict", "log_linear", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
@@ -505,6 +511,17 @@ def isobaric_heat_capacity(parameters: Parameters, T: float, P: float, x: Mappin
     return _pressure_closed(parameters, ObservationKind.IsobaricHeatCapacity, T, P, x, phase, observed, form, scale, False)
 
 
+def isochoric_heat_capacity(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                            observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare total molar heat capacity at constant volume in J/(mol K).
+
+    The state is closed at T, P and composition x on the declared density
+    branch. Supply thermochemistry covering T to the prediction or fit.
+    The residual form and scale follow :func:`isobaric_heat_capacity`.
+    """
+    return _pressure_closed(parameters, ObservationKind.IsochoricHeatCapacity, T, P, x, phase, observed, form, scale, False)
+
+
 def _pressure_closed(parameters: Parameters, kind: ObservationKind, T: float, P: float, x: Mapping[str, float],
                      phase: str, observed: float, form: str, scale: float | None, mass_basis: bool) -> Observation:
     result = _set_fields(
@@ -533,8 +550,14 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
         (dimensionless molar fraction), ``amount_ratio`` (dimensionless ratio
         of selected phase-component mol), ``solvent_activity`` (unit 1 relative to
         the pure liquid solvent at fixed T/P), ``solute_activity`` (ln activity
-        or −log10 activity), ``concentration`` (mol/m³), or
-        ``equilibrium_isobaric_heat_capacity`` (J/(mol-feed K), driven T/P or PH).
+        or −log10 activity), ``concentration`` (mol/m³),
+        ``equilibrium_isobaric_heat_capacity`` (J/(mol-feed K), driven T/P or PH),
+        ``critical_temperature`` (K), ``critical_pressure`` (Pa),
+        ``critical_density`` (mol/m³ or kg/m³),
+        ``enthalpy_of_vaporization`` (J/mol at pure-component saturation),
+        ``solid_amount`` (mol of a Free solid), or ``solid_saturation_index``
+        (decades, positive when supersaturated, for a Pinned(0) solid at fixed T).
+        The critical names require a critical declaration.
     problem : Problem
         Declared phases and physical constraints; discovery is refused.
     observed : float
@@ -542,10 +565,12 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
     form : {'difference', 'log_ratio'}
         Difference divided by scale or natural ln(prediction/observed).
     mass_basis : bool, optional
-        Required for phase density: true selects kg/m³, false mol/m³.
+        Required for phase or critical density. True selects kg/m³ and false mol/m³.
     phase : str, optional
-        Required phase name except for pressure, temperature and equilibrium
-        heat capacity.
+        Fluid phase name, or solid name for a solid observation. For vaporization,
+        name the vapor here and the liquid in ``denominator_phase``. Omit for
+        pressure, temperature and equilibrium heat capacity. Critical density
+        defaults to the single declared phase.
     species : sequence of str, optional
         Selected numerator components for composition, pressure or amount rows;
         exactly one neutral solvent for solvent activity, or one solute for solute activity.
@@ -566,7 +591,7 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
         Analytical solute molality sum before speciation in mol/kg solvent, used
         only for osmotic reporting. An absent or zero sum leaves that coefficient undefined.
     denominator_phase : str, optional
-        Required denominator phase for an amount ratio.
+        Required denominator phase for an amount ratio or vaporization enthalpy.
     denominator_species : sequence of str, optional
         Selected denominator components for an amount ratio.
 
@@ -592,13 +617,21 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
     result = _set_fields(Observation(), kind=_KINDS[kind], negative_log10=negative_log10 is True)
     if analytical_solute_molality is not None:
         result.analytical_solute_molality = analytical_solute_molality
-    if phase is None and kind not in ("pressure", "temperature", "equilibrium_isobaric_heat_capacity"):
+    if kind.startswith("critical_") and problem.critical is None:
+        raise ParameterError(f"{kind} needs a critical declaration")
+    if phase is None and kind not in (
+        "pressure", "temperature", "equilibrium_isobaric_heat_capacity",
+        "critical_pressure", "critical_temperature", "critical_density",
+    ):
         raise ParameterError(f"{kind} needs its phase")
-    if mass_basis is None and kind == "phase_density":
-        raise ParameterError("phase_density needs mass_basis: True for kg/m^3, False for mol/m^3")
+    if mass_basis is None and kind in ("phase_density", "critical_density"):
+        raise ParameterError(f"{kind} needs mass_basis: True for kg/m^3, False for mol/m^3")
     result.problem = problem._native(parameters)
     phases = [item.name for item in declared]
-    result.phase = 0 if phase is None else _index(phases, phase, "phase")
+    if kind in ("solid_amount", "solid_saturation_index"):
+        result.phase = _index([item.name for item in problem.solids], phase, "solid")
+    else:
+        result.phase = 0 if phase is None else _index(phases, phase, "phase")
     result.species = _species(parameters, species)
     for name, value, ids, label in (
         ("site", site, parameters.site_ids, "association site"),
@@ -606,8 +639,9 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
     ):
         if value is not None:
             setattr(result, name, _index(ids, value, label))
-    if kind == "amount_ratio":
+    if kind in ("amount_ratio", "enthalpy_of_vaporization"):
         result.denominator_phase = _index(phases, denominator_phase, "denominator phase")
+    if kind == "amount_ratio":
         result.denominator_species = _species(parameters, denominator_species)
     return _finish(result, observed, form, scale, False if mass_basis is None else mass_basis)
 

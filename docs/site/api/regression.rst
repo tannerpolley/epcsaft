@@ -21,6 +21,8 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.isobaric_heat_capacity
 
+.. autoapifunction:: epcsaft.regression.isochoric_heat_capacity
+
 .. autoapifunction:: epcsaft.regression.observation
 
 .. autoapifunction:: epcsaft.regression.log_linear

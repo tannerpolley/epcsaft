@@ -513,6 +513,14 @@ regression_association_site_checks = executable(
 )
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
 
+regression_observation_kinds_checks = executable(
+  'regression_observation_kinds_checks',
+  'tests/native/regression_observation_kinds_checks.cpp',
+  dependencies: [eigen_dep, cppad_headers_dep] + quadmath_dep,
+  kwargs: check_kwargs,
+)
+test('regression/Automatic_fast/observation-kinds', regression_observation_kinds_checks)
+
 # Native tests that exercise hidden implementation symbols.
 foreach native_check : ['association_refinement', 'stability_trial', 'saturation_at_temperature',
                         'reuse', 'minimax', 'regression_reuse']
