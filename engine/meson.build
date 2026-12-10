@@ -494,7 +494,9 @@ foreach name : ['held-species-observations', 'addition-endpoint-model', 'additio
                 'addition-endpoint-retry', 'electrolyte-row-signed-zero']
   test('regression/Release/' + name, regression_checks, args: [name], timeout: 600)
 endforeach
-test('regression/Application/mdea-stability-acceptance', regression_checks, args: ['mdea-stability-acceptance'], timeout: 600)
+foreach name : ['mdea-stability-acceptance', 'merkley-saturation-loading']
+  test('regression/Application/' + name, regression_checks, args: [name], timeout: 600)
+endforeach
 test('regression_fit', regression_checks, args: ['R2'], timeout: 600)
 test('regression/Explicit/reactive-cp', regression_checks, args: ['reactive-cp'], timeout: 600)
 
