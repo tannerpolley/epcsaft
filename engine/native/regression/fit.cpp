@@ -13,6 +13,7 @@
 #include <ceres/manifold.h>
 #include <ceres/problem.h>
 #include <ceres/solver.h>
+#include <Eigen/Eigenvalues>
 #include <Eigen/SVD>
 #ifndef _WIN32
 #include <dlfcn.h>
@@ -1216,9 +1217,33 @@ double spectral_norm(const Eigen::MatrixXd& rows) {
     return rows.cols() == 0 || rows.rows() == 0 ? 0.0 : Eigen::JacobiSVD<Eigen::MatrixXd>(rows).singularValues()[0];
 }
 
+bool has_negative_direction(Eigen::MatrixXd positive, Eigen::MatrixXd negative) {
+    // Equilibrate both sets with the same column scales to remove optimizer-coordinate scaling.
+    for (Eigen::Index c = 0; c < negative.cols(); ++c) {
+        const double g = positive.rows() ? positive.col(c).cwiseAbs().maxCoeff() : 0.0;
+        const double scale = std::max(g, negative.col(c).cwiseAbs().maxCoeff());
+        if (scale == 0.0) continue;
+        positive.col(c) /= scale;
+        negative.col(c) /= scale;
+    }
+    if (!positive.allFinite() || !negative.allFinite()) return false;
+    const Eigen::MatrixXd information = positive.transpose() * positive - negative.transpose() * negative;
+    const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eigen(information);
+    if (eigen.info() != Eigen::Success) return false;
+    const Eigen::VectorXd direction = eigen.eigenvectors().col(0);
+    // Compare the full projection norms. Their order gives the sign of the difference of squares.
+    const auto projection_scale = [&](const Eigen::MatrixXd& rows) {
+        return (rows.cwiseAbs() * direction.cwiseAbs()).stableNorm();
+    };
+    const double rounding = std::numeric_limits<double>::epsilon()
+        * (direction.size() + std::max(positive.rows(), negative.rows()))
+        * (projection_scale(positive) + projection_scale(negative));
+    return (negative * direction).stableNorm() - (positive * direction).stableNorm() > rounding;
+}
+
 // EqID: robust_fit_information
 FitCovarianceStatus inverse_information(const Eigen::MatrixXd& jacobian, const Eigen::VectorXd& curvature,
-                                      FitCovariance& cov, Eigen::MatrixXd& inverse) {
+                                      FitCovariance& cov, Eigen::MatrixXd& inverse, bool* refit_negative_curvature) {
     using C = FitCovarianceStatus;
     const auto width = jacobian.cols();
     Eigen::MatrixXd positive((curvature.array() > 0).count(), width), negative((curvature.array() < 0).count(), width);
@@ -1228,6 +1253,7 @@ FitCovarianceStatus inverse_information(const Eigen::MatrixXd& jacobian, const E
         if (curvature[i] < 0) negative.row(n++) = std::sqrt(-curvature[i]) * jacobian.row(i);
     }
     if (!positive.allFinite() || !negative.allFinite()) return C::Unavailable;
+    if (refit_negative_curvature && n) *refit_negative_curvature = has_negative_direction(positive, negative);
     if (!p) return spectral_norm(negative) > 0.0 ? C::IndefiniteInformation : C::SingularInformation;
     const Eigen::JacobiSVD<Eigen::MatrixXd> svd(positive, Eigen::ComputeFullV);
     const auto& singular = svd.singularValues();
@@ -1362,7 +1388,13 @@ FitCovarianceStatus covariance(FitResult& result, const ObservationEvaluator::Im
             const auto row = cov.objective_rows[i];
             curvature[i] = evaluator.multiplicity(row) * loss_curvatures[row];
         }
-        const auto status = inverse_information(jacobian, curvature, cov, complete);
+        // Fixed-temperature ln K differences and Gaussian prior rows are affine in this chart.
+        const bool affine_refit = !request.multiplicities.empty()
+            && std::all_of(cov.objective_rows.begin(), cov.objective_rows.begin() + observed_count, [&](std::size_t i) {
+                return request.observations[i].kind == ObservationKind::LogEquilibriumConstant;
+            });
+        const auto status = inverse_information(jacobian, curvature, cov, complete,
+            affine_refit ? &result.refit_negative_curvature : nullptr);
         if (status != FitCovarianceStatus::Available) return status;
     } else {
         cov.information_singular_values = cov.singular_values;
@@ -2062,12 +2094,7 @@ BootstrapRecord run_refit(FitRequest request, BootstrapRecord draw, const std::v
             std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(),
             fit.covariance.projected_gradient_norm, fit.covariance.rank, fit.iterations, fit.residual_evaluations,
             fit.jacobian_evaluations, std::move(fit.optimizer), std::move(fit.physical), {}, {}, {}, {},
-            fit.covariance.outcome, fit.covariance.information_margin});
-        // Fixed-temperature ln K differences and appended Gaussian prior rows are affine in the optimizer chart.
-        row.negative_curvature = row.covariance_outcome == FitCovarianceStatus::IndefiniteInformation
-            && std::all_of(fit.covariance.objective_rows.begin(), fit.covariance.objective_rows.end(), [&](std::size_t i) {
-                return i >= request.observations.size() || request.observations[i].kind == ObservationKind::LogEquilibriumConstant;
-            });
+            fit.covariance.outcome, fit.covariance.information_margin, fit.refit_negative_curvature});
         for (const auto i : fit.covariance.active_bounds) {
             if (row.optimizer[i] - lower[i] < policy::FIT_ACTIVE_BOUND_DISTANCE.value) row.active_lower.push_back(i);
             if (upper[i] - row.optimizer[i] < policy::FIT_ACTIVE_BOUND_DISTANCE.value) row.active_upper.push_back(i);

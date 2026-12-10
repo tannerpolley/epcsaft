@@ -258,6 +258,7 @@ struct FitResult final {
     double initial_cost = 0.0;
     double final_cost = 0.0;
     FitCovariance covariance;
+    bool refit_negative_curvature = false;  // witness from the exact Hessian of an affine robust refit
     std::vector<PredictionUncertainty> prediction_uncertainty;
     std::vector<core::NumericalRank> rank_records;
     std::optional<core::Convergence> first_numerical_failure;

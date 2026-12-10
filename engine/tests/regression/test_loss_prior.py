@@ -118,6 +118,29 @@ def test_cauchy_bootstrap_excludes_the_stationary_maximum() -> None:
     assert attempt.covariance_status == "indefinite_information" and attempt.negative_curvature
 
 
+@pytest.mark.parametrize(("second_scale", "covariance_status"), [(0.01, "available"), (1.0, "indefinite_information")])
+def test_cauchy_bootstrap_keeps_an_affine_minimum_after_rescaling(
+    second_scale: float, covariance_status: str,
+) -> None:
+    p, coordinate, rows = constant_rows([-10.0, 10.0])
+    for row in rows:
+        row.scale = 0.01
+    other = reg.coordinate(p, [("k_ij", ("s0", "s1"), 1.0)], origin=0.0, scale=second_scale)
+    # At the origin the physical Hessian is diag(0.98000006, 4e28).
+    priors = [reg.GaussianPrior([0], [0.0], [1.0]), reg.GaussianPrior([1], [0.0], [2.5e-29])]
+    coordinates, fit_controls = [coordinate, other], controls(reg.LossKind.Cauchy)
+    base = reg.fit(p, coordinates, rows, priors=priors, controls=fit_controls)
+    result = reg.fit(p, coordinates, rows, priors=priors, controls=fit_controls, groups=[0, 1], starts=[[0.0, 0.0]],
+                     bootstrap=(base, [[1, 1]], [0.9]))
+    draw, = result.records
+    attempt, = draw.starts
+    assert attempt.status == "converged" and attempt.usable and attempt.rank == 2
+    assert attempt.optimizer == [0.0, 0.0] and attempt.projected_gradient_norm == 0.0
+    assert attempt.covariance_status == covariance_status
+    assert draw.status == "estimate" and draw.selected_start == 0 and result.missing == 0
+    assert not attempt.negative_curvature
+
+
 def test_cauchy_bootstrap_keeps_a_nonlinear_minimum_with_indefinite_information() -> None:
     p, coordinate, rows = constant_rows([0.0])
     row = rows[0]

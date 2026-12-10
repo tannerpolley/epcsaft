@@ -4060,7 +4060,10 @@ transformation as a fit sequence. A converged interior refit with resolved
 negative curvature is excluded when all contributing residuals are affine
 in the optimizer coordinates (fixed-temperature ln K differences and
 Gaussian prior rows). In this case the information is the exact objective
-Hessian. With nonlinear residuals an indefinite linearization leaves the
+Hessian. The check equilibrates the columns of $G$ and $N$ together and
+verifies a direction with $\|Nv\|_2>\|Gv\|_2$ beyond rounding using all rows.
+The covariance rank cutoff applies only to the covariance classification.
+With nonlinear residuals an indefinite linearization leaves the
 exact curvature unresolved and does not disqualify the start by itself.
 The lowest-cost usable converged full-rank start that passes this check is
 selected, with the lower index on an exact tie. The result keeps each
