@@ -151,6 +151,17 @@ and uploads the logs if the build fails.
 
 ## Native development
 
+Set `EPCSAFT_IPOPT_LINEAR_SOLVER` to select `dense`, `mumps`, `ma27`, `ma57`,
+`ma77`, `ma86`, `ma97`, or `pardiso`. The `pardisomkl`, `spral`, and `wsmp`
+choices require an Ipopt build linked with the corresponding solver. By default
+the Engine uses MA57 when available and MUMPS otherwise.
+
+Supply your own compatible CoinHSL shared library via `EPCSAFT_HSL_LIBRARY` or
+Panua/Basel Pardiso library via `EPCSAFT_PARDISO_LIBRARY`. The Linux loader
+defaults are `libhsl.so` and `libpardiso.so`. MA77 also needs MC68 and a writable
+working directory. Run concurrent MA77 solves in processes with separate
+working directories because Ipopt uses fixed scratch filenames.
+
 `tools/native-run <program> [case|--list]` rebuilds one native program in the
 checkout's Meson build directory (configured by setup with the shared HiGHS) and
 runs it without building the wheel. In a checkout with no build directory it first runs

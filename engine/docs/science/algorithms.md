@@ -1706,15 +1706,24 @@ the driver's solver options, including iteration limits; unset the variable afte
 the experiment. Iterate logging can use `output_file <log-path>` and
 `file_print_level 12` in that file.
 
-The same owner selects Ipopt's linear solver per attempt while caching only HSL
-availability once per loaded native library.
-`EPCSAFT_IPOPT_LINEAR_SOLVER=mumps`, `ma57`, or `dense` forces a solver; any
-other nonempty value, or a forced `ma57` that cannot load, is an error at the
-first Ipopt solve or `_core.linear_solver()` call, before that solve starts; a
-solve the free-amount Newton path finishes never reads the variable. Otherwise
-Ipopt's own HSL loader opens `EPCSAFT_HSL_LIBRARY` (unset or empty: `libhsl.so`
-on the runtime linker path), and the driver uses MA57 with AMD ordering
-(`ma57_pivot_order 2`) when that library provides it, and MUMPS otherwise. MA57
+The same owner selects Ipopt's linear solver per attempt while keeping validated
+dynamically loaded solver libraries pinned for the life of the process (preventing
+OpenMP unload crashes) and caching only the automatic MA57 probe for its initial path.
+`EPCSAFT_IPOPT_LINEAR_SOLVER` forces any admitted Ipopt backend: built-in `dense`
+or `mumps`; runtime-loaded CoinHSL `ma27`, `ma57`, `ma77`, `ma86`, or `ma97` via
+`EPCSAFT_HSL_LIBRARY` (unset or empty: `libhsl.<ext>` on the runtime linker path);
+runtime-loaded Panua/Basel `pardiso` via `EPCSAFT_PARDISO_LIBRARY` (unset or empty:
+`libpardiso.<ext>`); or compile-time linked `pardisomkl`, `spral`, or `wsmp` when
+present in the Ipopt build. Explicit relative library paths (containing a directory
+separator) are resolved against the current working directory before caching or
+forwarding to Ipopt, while bare library names preserve the OS loader search path.
+Any unrecognized nonempty value, or a forced solver whose library or required symbols
+cannot load (or is not linked into Ipopt), is an error at the first Ipopt solve or
+`_core.linear_solver()` call, before that solve starts; a solve the free-amount
+Newton path finishes never reads the variable. When `EPCSAFT_IPOPT_LINEAR_SOLVER`
+is unset or empty, the driver checks whether MA57 is linked or loadable from
+`EPCSAFT_HSL_LIBRARY` (default `libhsl.<ext>`), uses MA57 with AMD ordering
+(`ma57_pivot_order 2`) when available, and falls back to MUMPS otherwise. MA57
 runs with its own scaling (`ma57_automatic_scaling yes`, ICNTL(15)) because,
 unscaled, a trace moiety row reads as dependent; an options file can override
 it, while explicit `ma57_*` options on a non-MA57 backend are checked after
@@ -1726,8 +1735,9 @@ singularity detection (plus a finite-solution guard returning
 `SYMSOLVER_SINGULAR` on overflow/NaN so Ipopt regularizes cleanly without
 rejecting valid barrier-scaled interior-point pivots), and requires
 `linear_system_scaling=none`. It shares MA57's non-HSL behavioral defaults and
-reacting source-recovery eligibility. HSL is user-supplied under its own
-licence and is never bundled; work whose results used MA57 acknowledges "HSL, a
+reacting source-recovery eligibility. User-supplied HSL and Pardiso libraries are
+loaded under the user's own licence and are never bundled; work whose results used
+MA57 acknowledges "HSL, a
 collection of Fortran codes for large-scale scientific computation. See
 https://www.hsl.rl.ac.uk/". An options file still overrides the configured
 choice (e.g., `linear_solver mumps` bypasses `dense` with zero dense
