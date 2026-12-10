@@ -542,6 +542,7 @@ dependencies = [
 dev = [
     { name = "auditwheel" },
     { name = "chemicals" },
+    { name = "pyyaml" },
 ]
 docs = [
     { name = "ipykernel" },
@@ -575,6 +576,7 @@ requires-dist = [
 dev = [
     { name = "auditwheel", specifier = "==6.8.2" },
     { name = "chemicals", specifier = "==1.5.2" },
+    { name = "pyyaml", specifier = "==6.0.3" },
 ]
 docs = [
     { name = "ipykernel", specifier = "==7.4.0" },
