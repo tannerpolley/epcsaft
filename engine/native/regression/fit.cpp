@@ -9,6 +9,7 @@
 #include <set>
 #include <ceres/cost_function.h>
 #include <ceres/iteration_callback.h>
+#include <ceres/loss_function.h>
 #include <ceres/manifold.h>
 #include <ceres/problem.h>
 #include <ceres/solver.h>
@@ -1071,7 +1072,7 @@ double projected_gradient_norm(const std::vector<double>& point, const std::vect
 bool cost_roundoff_stop(std::string_view message, double relative_roundoff) {
     // Ceres 2.2 exposes the stopping criterion and the last relative change only in its summary text.
     constexpr std::string_view prefix = "Function tolerance reached. |cost_change|/cost: ";
-    if (!message.starts_with(prefix)) return false;
+    if (message.substr(0, prefix.size()) != prefix) return false;
     message.remove_prefix(prefix.size());
     double change = 0.0;
     const auto parsed = std::from_chars(message.data(), message.data() + message.size(), change);
@@ -1128,7 +1129,8 @@ std::optional<FitTermination> refine_stationarity(ObservationEvaluator::Impl& ev
         if (!refining) {
             const Eigen::Map<const Eigen::VectorXd> g(gradient.data(), gradient.size());
             // A Ceres step can also round to zero after trust-region shrinkage far from a minimum.
-            if (std::abs(g(box.free()).dot(step)) * 0.5 > roundoff) return {};
+            const double predicted_reduction = 0.5 * std::abs(g(box.free()).dot(step));
+            if (predicted_reduction > roundoff) return {};
             refining = true;
         }
         std::vector<double> trial(point.size()), trial_gradient;
@@ -1814,7 +1816,7 @@ static FitResult fit_parameters(const FitRequest& request) {
     }
     result.message = summary.message;  // label() substitutes the fixed texts
     bool refined = false;
-    if (outcome.termination == T::Settled) {
+    if (outcome.termination == T::Settled && (evaluator.loss || !request.priors.empty())) {
         if (const auto termination = refine_stationarity(evaluator, optimizer, gradient, lower, upper, options,
                                                          summary.message, remaining, started)) {
             refined = true;

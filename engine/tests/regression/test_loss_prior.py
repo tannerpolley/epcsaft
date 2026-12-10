@@ -66,6 +66,7 @@ def test_robust_prior_fit_and_refits_have_worker_identity(evidence: Any) -> None
     assert a.covariance.optimizer == b.covariance.optimizer
     assert a.covariance.sandwich_optimizer == b.covariance.sandwich_optimizer
     assert a.optimizer[0] == pytest.approx(0.2, rel=1e-10)
+    assert a.objective_gradient == pytest.approx([0.0], abs=1e-12)
     assert a.covariance.optimizer[0] == pytest.approx(0.2, rel=1e-10)
     assert a.prior_cost == pytest.approx(0.5 * a.optimizer[0] ** 2, rel=1e-10)
     assert a.robust_weights == pytest.approx([1, 1, 1, 1, 1 / 9.8], rel=1e-10)

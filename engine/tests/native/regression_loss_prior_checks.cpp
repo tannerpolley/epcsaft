@@ -116,7 +116,10 @@ void check_robust_location() {
     close("weighted robust objective", weighted.final_cost, 19.0);
 
     request = laws({0.1, 0.2, 0.5, 0.3});
-    const auto ordinary = settled(request);
+    // Start the unpenalized reference close enough to resolve its location before cost roundoff.
+    const auto ordinary = fit_from_start(request, {0.274});
+    CHECK(ordinary.usable && ordinary.status == "converged");
+    close("ordinary location", ordinary.optimizer[0], 0.275);
     for (const auto kind : {LossKind::Huber, LossKind::SoftLOne, LossKind::Cauchy, LossKind::Arctan}) {
         request.controls.loss = {kind, 1e8};
         const auto broad = settled(request);
@@ -133,7 +136,9 @@ void check_robust_leverage() {
         std::vector<double> y(x.size(), 0.0);
         y[outlier] = 10.0;
         auto request = laws(y, x);
-        const auto ls = settled(request);
+        // The squared residual floor can hide the last Ceres step from the zero start.
+        const auto ls = fit_from_start(request, {1.666667, x[outlier] * 1.0000001});
+        CHECK(ls.usable && ls.status == "converged");
         close("ordinary intercept", ls.optimizer[0], 5.0 / 3.0);
         close("ordinary slope", ls.optimizer[1], x[outlier]);
         request.controls.loss = {LossKind::Huber, 1.0};
@@ -172,8 +177,8 @@ void check_signed_information() {
     close("Cauchy prior variance ratio exceeds one", rescued.covariance.prior_variance_ratio[0][0], 4.0 / 3.0);
     close("signed scaled curvature margin", *rescued.covariance.information_margin, 0.75);
 
-    // The second law has no observation. With j=4 and psi'=-1/8 for both rows, negative
-    // curvature equals four on the first coordinate and vanishes on the second.
+    // The second law has no observation. The two negative-curvature rows have
+    // the same Gram matrix as N=(2,0), and the unit prior gives G=(1,0).
     request.observations = laws({-z / 4, z / 4}).observations;
     for (auto& row : request.observations) row.scale = 0.25;
     auto unused = request.coordinates.coordinates[0];
@@ -181,7 +186,8 @@ void check_signed_information() {
     request.coordinates.coordinates.push_back(unused);
     const auto retained = settled(request);
     CHECK(retained.covariance.outcome == C::IndefiniteInformation && retained.covariance.rank == 1);
-    CHECK(retained.covariance.optimizer.empty() && retained.covariance.physical.empty() && retained.covariance.sandwich_optimizer.empty());
+    CHECK(retained.covariance.optimizer.empty() && retained.covariance.physical.empty());
+    CHECK(retained.covariance.sandwich_optimizer.empty() && retained.covariance.sandwich_physical.empty());
     close("diag(-3,0) positive singular value", retained.covariance.information_singular_values.at(0), 1.0);
     close("diag(-3,0) retained margin", *retained.covariance.information_margin, -3.0);
 

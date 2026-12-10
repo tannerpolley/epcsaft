@@ -4002,6 +4002,13 @@ bound holding and publication, with score $\psi_i=z_i\rho'(z_i^2)$ per data
 row and the quadratic gradient of all other rows. Equal bounds hold their
 coordinate from the first round, even at zero gradient.
 
+For a robust or prior-penalized fit, Ceres can reach its cost rounding limit
+before the projected gradient meets its tolerance. When the predicted local
+cost reduction is also within that rounding scale, the fit refines the point
+inside the same bounds and budget. A refinement trial must reduce the projected
+gradient and keep the cost within rounding distance of the best observed cost.
+Unpenalized least squares keeps the Ceres stopping criteria.
+
 The Engine factors each admitted Gaussian prior covariance once. It evaluates
 the prior in the base-value chart and appends its constant exact optimizer
 columns. Prior coordinates are unique across blocks and the Cholesky factor
