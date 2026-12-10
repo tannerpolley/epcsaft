@@ -51,7 +51,7 @@ paths="$(printf '%s\n' "${changed[@]}")"
 tools_changed=false
 grep -q '^tools/' <<<"$paths" && tools_changed=true
 reuse=false
-reuse_inputs='^engine/(native/|build/subprojects/)|(^|/)meson(\.build|\.options|_options\.txt)$|^tools/(check-engine-architecture\.py|native_reuse\.py|native-reuse-classifications\.tsv)$'
+reuse_inputs='^engine/(native/|build/subprojects/)|(^|/)meson(\.build|\.options|_options\.txt)$|^tools/(check-engine-architecture\.py|native_(reuse|exports)\.py|native-reuse-classifications\.tsv)$'
 if [[ "${EPCSAFT_SKIP_NATIVE_REUSE:-}" != 1 ]] && { [[ "${1:-}" == --all ]] || grep -Eq "$reuse_inputs" <<<"$paths"; }; then
     reuse=true
 fi
@@ -138,25 +138,28 @@ if [[ "$python_batch" == true ]]; then
         mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     fi
 fi
-# Start native test builds after pytest, whose subprocesses need the same Ninja lock to import the editable Engine.
 architecture_build="$(<build/environment-wheel/meson-build-dir)"
 tools/locked-ninja -C "$architecture_build" pcsaft_superancillary_table.hpp
+architecture_args=(--build-dir "$architecture_build")
+if [[ "$python_batch" == true ]]; then
+    # Finish all editable imports before native tests acquire the shared Ninja lock.
+    timed engine-architecture-stub .venv/bin/python tools/check-engine-architecture.py --linked-stub-only || failed=1
+    architecture_args+=(--linked-images)
+fi
+[[ "$reuse" == true ]] || architecture_args+=(--skip-reuse)
 (
     default_status=0
     timed native-default bash engine/tools/run-native-tests.sh || default_status=$?
     if [[ "$python_batch" == true && -f build/test-results/native.xml ]]; then
         cp build/test-results/native.xml build/test-results/native-default.xml
     fi
-    ((${#slow_tests[@]} == 0)) || timed native-slow bash engine/tools/run-native-tests.sh "${slow_tests[@]}"
+    ((${#slow_tests[@]} == 0)) || timed native-slow bash engine/tools/run-native-tests.sh --exclude-default "${slow_tests[@]}"
     exit "$default_status"
 ) &
 native_pid=$!
 
 timed ruff env -C engine ../.venv/bin/ruff check src tests || failed=1
 timed mypy env -C engine ../.venv/bin/mypy || failed=1
-architecture_args=(--build-dir "$architecture_build")
-[[ "$python_batch" == false ]] || architecture_args+=(--linked)
-[[ "$reuse" == true ]] || architecture_args+=(--skip-reuse)
 timed engine-architecture .venv/bin/python tools/check-engine-architecture.py "${architecture_args[@]}" || failed=1
 wait "$native_pid" || failed=1
 ((failed == 0)) || exit 1
