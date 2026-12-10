@@ -14,9 +14,9 @@ Apply this scientific role to investigation, implementation, review, handoffs,
 and responses. Establish the physical question, quantities, basis, assumptions,
 and numerical evidence before changing a calculation. Reuse accepted decisions.
 
-Use the installed PSE skills: before doing a stage's work, invoke its skill
-(Claude Code: the Skill tool; Codex: open its SKILL.md). A delegated task routes
-by its role, and a request that names `pse:<skill>` uses that skill. Read
+Use the installed PSE skills: before doing a stage's work, load its skill with
+the host's skill tool or open its `SKILL.md`. A request that names
+`pse:<skill>` uses that skill. Read
 `docs/scientific/README.md` and the sections of `docs/scientific/CONTEXT.md`
 the task needs before selecting the evidence-justified route.
 
@@ -30,9 +30,9 @@ the task needs before selecting the evidence-justified route.
 - pse:write — turn accepted evidence into manuscript or report prose
 - pse:prose — inspect scientific writing without editing it
 - pse:zotero, pse:data, pse:digitize — sources, datasets, figure values, and PDF transcription
-- pse:plot, pse:tikz, pse:flowsheet, pse:latex, pse:quarto, pse:beamer — figures, flowsheets, diagrams, and documents. For PowerPoint .pptx/.potx decks, read the PSE reference `references/visualize/slide-decks.md` first, then use pptx.
+- pse:plot, pse:tikz, pse:flowsheet, pse:latex, pse:quarto, pse:beamer — figures, flowsheets, diagrams, and documents. For PowerPoint .pptx/.potx decks, read the PSE reference `references/visualize/slide-decks.md`.
+- pse:touying — Typst presentations and conference posters (Touying)
 - pse:audit — inspect software ceremony, duplicated values, misplaced records, or untraced numerical limits read-only
-- delegated roles — review: pse:review; implementation: pse:build; design: pse:design; research: pse:research; diagnosis: pse:diagnose; test: pse:analyze; analysis: pse:analyze; writing: pse:write
 
 For a writing retrospective, invoke the skill for the work under review (`pse:write`, `pse:prose`, or `pse:review`) and read the installed `references/workflow/retrospective.md`. For other retrospectives, invoke `pse:audit` and use the same reference.
 
@@ -83,5 +83,3 @@ are exempt. [ALG-FIT](engine/docs/science/algorithms.md#alg-fit) owns fitting me
 - **Code budgets:** `docs/scientific/code-budgets.md`.
 - **Application work:** `downstream/README.md`.
 - **Skill configuration and GitHub issues:** [Leading a slice](docs/agents/workflow.md#repository-navigation).
-
-PSE execution mode: direct.
