@@ -601,12 +601,18 @@ def test_benzene_pair_closure(benzene: Pure, evidence: Any) -> None:
             same(evidence, f"{name}/share-{i}", actual, expected, atol=allowance / amount, rtol=0.0)
 
 
-def test_flash_input_pairs(benzene: Pure) -> None:
-    tp = StatePoint(benzene, temperature=450.0, pressure=3e6, phase="Liquid")
+@pytest.mark.parametrize("split", [False, True], ids=["liquid", "pure-split"])
+def test_flash_input_pairs(benzene: Pure, split: bool) -> None:
     feed = eq.Amounts({"benzene": 2.0})
+    tp = (StatePoint(benzene, feed=feed, temperature=450.0, phaseFraction=0.3) if split
+          else StatePoint(benzene, feed=feed, temperature=450.0, pressure=3e6, phase="Liquid"))
+    assert tp.success
+    phase = ("Liquid", "Vapor") if split else "Liquid"
+    volume = tp.volume if split else 1.0 / tp.density
+    density = 1.0 / volume
     specifications: tuple[dict[str, Any], ...] = (
-        dict(pressure=tp.pressure, volume=1.0 / tp.density),
-        dict(pressure=tp.pressure, density=tp.density),
+        dict(pressure=tp.pressure, volume=volume),
+        dict(pressure=tp.pressure, density=density),
         dict(pressure=tp.pressure, internalEnergy=tp.internalEnergy),
         dict(temperature=tp.temperature, enthalpy=tp.enthalpy),
         dict(temperature=tp.temperature, entropy=tp.entropy),
@@ -619,9 +625,9 @@ def test_flash_input_pairs(benzene: Pure) -> None:
         if "temperature" not in spec:
             guesses["temperature_guess"] = 445.0
         if "pressure" not in spec:
-            guesses["pressure_guess"] = 2.9e6
+            guesses["pressure_guess"] = tp.pressure * 0.99
         assert not isinstance(STATE_INPUT_PAIRS[frozenset(spec)], str)
-        point.update(phase="Liquid", **spec, **guesses)
+        point.update(phase=phase, **spec, **guesses)
         assert point.result is not None
         assert point.success, point.result.message
         assert point.result.declaration is not None
@@ -629,13 +635,13 @@ def test_flash_input_pairs(benzene: Pure) -> None:
         assert compiled.flash_pair
         assert point.temperature == pytest.approx(tp.temperature, rel=1e-10)
         assert point.pressure == pytest.approx(tp.pressure, rel=1e-10)
-        assert point.result.amounts == pytest.approx([2.0], rel=1e-10)
+        assert point.phaseFraction == pytest.approx((0.7, 0.3) if split else (1.0,), rel=1e-10)
         if "density" in spec:
             dt_dv = eq.derivative(benzene, point.result, "Temperature", "volume_m3_per_mol")
             dt_drho = point.derivative("temperature", wrt="density")
             assert dt_dv.action is not None and isinstance(dt_drho, eq.SolvedStateActionResult)
-            assert dt_drho.action == pytest.approx(-dt_dv.action / tp.density**2, rel=1e-10)
-        if "internalEnergy" in spec:
+            assert dt_drho.action == pytest.approx(-dt_dv.action / density**2, rel=1e-10)
+        if "internalEnergy" in spec and not split:
             solved = "temperature" if "pressure" in spec else "pressure"
             denergy = tp.derivative("internalEnergy", wrt=solved)
             inverse = point.derivative(solved, wrt="internalEnergy")
@@ -643,7 +649,7 @@ def test_flash_input_pairs(benzene: Pure) -> None:
             assert denergy.action is not None and inverse.action is not None
             assert denergy.action * inverse.action == pytest.approx(1.0, rel=1e-6)
     with pytest.raises(StatePointError, match="temperature_guess"):
-        point.update(phase="Liquid", pressure=tp.pressure, volume=1.0 / tp.density)
+        point.update(phase=phase, pressure=tp.pressure, volume=volume)
 
 
 @pytest.mark.parametrize(("feed", "amount"), (

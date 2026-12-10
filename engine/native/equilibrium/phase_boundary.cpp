@@ -542,6 +542,8 @@ bool caloric_seed(const CompiledSystem& c, std::vector<double>& point, const Dri
     const auto enthalpy = std::exchange(problem.enthalpy_j, {});
     const auto entropy = std::exchange(problem.entropy_j_per_k, {});
     const bool pure = model.parameters().component_count() == 1 && problem.phases.size() == 2;
+    // The auxiliary TP cell cannot seed a split whose amounts need the target rows.
+    if (c.flash_pair && !pure && c.shape.size() > c.rank) return false;
     if (pure) problem.phases[1].amount = AmountSpec::pinned(0);
     if (c.flash_pair) {
         // Seed from TP, or from saturation at the fixed intensive for a pure split.

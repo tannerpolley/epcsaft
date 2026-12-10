@@ -579,14 +579,10 @@ static CompiledSystem compile_with_basis(
             if (request.reactions[i].reference && !request.reactions[i].reference->reference_pressure_pa)
                 throw std::invalid_argument("system-pressure reaction reference with a volume or internal-energy specification: "
                     + reaction_name(request.reactions[i], i));
-    const bool ideal_rank_case = request.pressure.free && !request.temperature.free
-        && (request.enthalpy_j || request.enthalpy_j_per_mol || request.internal_energy_j || request.internal_energy_j_per_mol);
     if (model.parameters().ideal_gas && (request.phases.size() != 1 || request.phases[0].kind != PhaseKind::Vapor
-        || request.temperature.free || (!ideal_rank_case && (request.pressure.free || request.enthalpy_j
-            || request.entropy_j_per_k || request.internal_energy_j || has_molar_targets(request)))
         || !request.solids.empty() || request.discovery || request.source_reference || request.critical || request.spinodal || request.envelope
         || request.azeotrope || request.has_reaction_reference() || request.phases[0].packing_guess))
-        throw std::invalid_argument("ideal-gas equilibrium requires one vapor at fixed T/P; calorics and phase searches deferred");
+        throw std::invalid_argument("ideal-gas equilibrium requires one declared vapor without source references or special points");
     if (std::any_of(request.reactions.begin(), request.reactions.end(), [](const auto& r) { return r.uses_species_thermochemistry(); })
         && (request.temperature.free || request.pressure.free || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || request.volume_m3 || has_molar_targets(request)
             || !request.solids.empty() || request.source_reference || request.has_reaction_reference()))
@@ -765,12 +761,14 @@ static CompiledSystem compile_with_basis(
     const bool v = p.volume_m3.has_value(), u = p.internal_energy_j.has_value();
     const std::size_t target_count = h + s + v + u;
     const bool isochoric = compiled.isochoric_cell();
+    compiled.flash_pair = (target_count == 1 && compiled.free_intensive_count == 1
+            && ((v && !isochoric) || u || ((h || s) && p.pressure.free)))
+        || (target_count == 2 && h && s && compiled.free_intensive_count == 2);
+    if (model.parameters().ideal_gas && !compiled.flash_pair && (compiled.free_intensive_count || target_count))
+        throw std::invalid_argument("ideal-gas equilibrium requires fixed T/P or an admitted neutral flash pair");
     if (target_count) {
         const bool ph_ps = target_count == 1 && (h || s) && p.temperature.free && !p.pressure.free;
         const bool tv_uv = isochoric && target_count == 1 + std::size_t(u) && p.temperature.free == u;
-        compiled.flash_pair = (target_count == 1 && compiled.free_intensive_count == 1
-                && ((v && !isochoric) || u || ((h || s) && p.pressure.free)))
-            || (target_count == 2 && h && s && compiled.free_intensive_count == 2);
         if (u && p.temperature.free && p.pressure.free && !v)
             throw std::invalid_argument("UV requires volume with internal energy when both T and P are free");
         if ((!ph_ps && !tv_uv && !compiled.flash_pair) || compiled.pinned_count || p.discovery
@@ -780,8 +778,8 @@ static CompiledSystem compile_with_basis(
         if (!ph_ps && (compiled.has_reaction || p.source_reference || !p.solids.empty()
             || std::any_of(z.begin(), z.end(), [](int charge) { return charge != 0; })))
             throw std::invalid_argument("volume and new caloric pairs require declared neutral nonreacting free phases");
-        if (compiled.flash_pair && ((p.temperature.free && !(request.temperature.value > 0.0))
-            || (p.pressure.free && !(request.pressure.value > 0.0))))
+        if (compiled.flash_pair && ((p.temperature.free && !request.temperature.is_positive())
+            || (p.pressure.free && !request.pressure.is_positive())))
             throw std::invalid_argument("flash specification requires an explicit guess for each free temperature or pressure");
         if (v && (!std::isfinite(*p.volume_m3) || *p.volume_m3 <= 0.0))
             throw std::invalid_argument("volume specification requires positive finite total volume");

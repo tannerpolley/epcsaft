@@ -1145,20 +1145,20 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
     if (auto cause = local_phase_instability(c, at, disposition); !cause.empty())
         return reject(std::move(cause), "local_phase_instability", core::Stop::infeasible, disposition);
 
-    const bool volume = c.isochoric_cell();
+    const bool isochoric = c.isochoric_cell();
     std::vector<double> weights;
-    if (!c.feasibility_cell() || volume) weights = constraint_weights(c, at, full, volume);
+    if (!c.feasibility_cell() || isochoric) weights = constraint_weights(c, at, full, isochoric);
     if (!c.feasibility_cell()) result.constraint_multipliers = weights;
-    const bool gibbs_manifold = c.flash_pair || (c.has_caloric_condition() && !volume);
+    const bool gibbs_manifold = c.flash_pair || (c.has_caloric_condition() && !isochoric);
     const bool split = gibbs_manifold && (c.flash_pair ? amounts.size() > c.rank : c.component_count() == 1 && amounts.size() == 2);
     if (split && (std::any_of(amounts.begin(), amounts.end(), [](double amount) { return !(amount > 0.0); })
         || (!c.flash_pair && at.volume[0] == at.volume[1])))
         return reject("caloric coexistence requires an interior distinct split", "caloric_split");
-    if (!c.feasibility_cell() || volume || (gibbs_manifold && !split)) {
+    if (!c.feasibility_cell() || isochoric || (gibbs_manifold && !split)) {
         const auto certify = [&](const PhasePoint& state, const Eigen::VectorXd* frozen) {
             std::vector<double> entries;
             if (!gibbs_manifold) return reduced_curvature_at(c, state,
-                frozen ? constraint_weights(c, state, state.point, volume) : weights, frozen ? entries : jacobian, frozen);
+                frozen ? constraint_weights(c, state, state.point, isochoric) : weights, frozen ? entries : jacobian, frozen);
             // Check Gibbs curvature at the endpoint with T and P fixed and the targets removed.
             auto fixed = problem;
             fixed.enthalpy_j.reset();
@@ -1193,7 +1193,7 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
             const auto moved = shifted_coordinates(full, delta, 1.0);
             double relative_weight_change = 0.0;
             if (!weights.empty() && !problem.internal_energy_j) {
-                const auto shifted = constraint_weights(c, at, moved, volume);
+                const auto shifted = constraint_weights(c, at, moved, isochoric);
                 const double weight_norm = maximum_abs(weights);
                 if (weight_norm > 0.0) relative_weight_change = largest_difference(weights, shifted) / weight_norm;
             }
@@ -1245,7 +1245,7 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
         const double coefficient = c.model->packing_fraction_coefficient(at.temperature, composition);
         const double volume = c.model->parameters().ideal_gas ? at.volume[phase] / sum(at.composition[phase])
             : coefficient / std::exp(topology.log_packing[phase]);
-        if (volume && problem.internal_energy_j) {
+        if (isochoric && problem.internal_energy_j) {
             const auto cv = c.model->state(at.temperature, 1.0 / volume, composition).caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity);
             if (!cv || !(*cv > 0.0)) throw std::domain_error("UV phase has no positive isochoric heat capacity");
         }

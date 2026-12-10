@@ -1986,6 +1986,16 @@ The shared caloric assembly evaluates u=h_ideal-RT-RT² a_T and the same volume 
 
 UV initialization reuses TV's exact homogeneous density or one fixed-T/P auxiliary pair. Pure seeds fix T and use the existing saturation calculation. An interior seed-volume lever supplies amounts; an exterior seed volume preserves the original positive split, since the final T is unknown. Failed auxiliary work retains its cause and original start under the shared limits. The PH/PS temperature scan and sensible-heat update do not apply. Exact first U/V actions and continuation retain the same defining-row factorization. Energy directions use J, volume directions m³; free T/P are outputs. Interval edges, disappearing phases and singular branches have no differentiable continuation claim.
 
+PV, P–ρ, PU, TH, TS, TU and HS use the same feasibility rows and driver.
+An auxiliary TP seed uses the caller's intensive guesses when the phase count
+fits the balance rank. A pure two-phase seed uses saturation at the fixed
+intensive, or at the temperature guess for HS, and the target's lever rule.
+The corrector checks full numerical rank on the solved chart. It checks Gibbs
+curvature on the fixed-solved-(T, P) recompile where the phase rule permits it.
+Above that rank, distinct interior phases must each pass local stability.
+Curvature selection for TV and UV remains the volume-constrained Helmholtz
+and entropy criterion, respectively.
+
 PH/PS adds one extensive caloric row to the same feasibility driver (k + e > 0).
 Its objective is constant; all chemical, pressure, material and caloric rows
 are constraints, with exact optimizer-weighted curvature. Actual pins retain

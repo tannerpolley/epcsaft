@@ -1585,6 +1585,9 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
         if (weight != 0.0) active.emplace_back(r, weight);
     }
     if (active.empty()) return result;
+    // Keep the single-row contraction's operation order for existing PH/PS and UV cells.
+    const bool single = compiled.caloric_count() == 1;
+    const double multiplier = single ? active.front().second : 1.0;
     auto geometry = record_geometry(compiled, prepared, prepared.standard, entropy, false, true);
     using AD = CppAD::AD<double>;
     std::vector<AD> q(prepared.point.begin(), prepared.point.end());
@@ -1592,12 +1595,14 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
     const auto theta = compiled.model->active_parameter_values();
     auto active_geometry = geometry.base2ad();
     const auto mapped = active_geometry.Forward(0, q);
-    AD value = entropy ? mapped.back() : AD(0.0);
-    for (const auto& [r, weight] : active) value += weight * mapped[row_offset + r];
+    AD value = single ? mapped[row_offset + active.front().first] : AD(0.0);
+    if (entropy) value += mapped.back();
+    if (!single) for (const auto& [r, weight] : active) value += weight * mapped[row_offset + r];
     const auto weights_at = [&](const auto& coefficients, std::size_t p) {
         using Scalar = typename std::decay_t<decltype(coefficients)>::value_type;
         std::array<Scalar, 3> weights{Scalar(0), Scalar(0), Scalar(0)};
         auto offset = p * stride + width + 2;
+        if (single) return std::array<Scalar, 3>{coefficients[offset], coefficients[offset + 1], coefficients[offset + 2]};
         for (std::size_t r = 0; r < compiled.rows.size(); ++r) {
             if (!caloric_row(compiled.rows[r].kind)) continue;
             const double weight = entropy ? 1.0 : multipliers[r];
@@ -1668,6 +1673,7 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
         if (status != PropertyActionStatus::Available)
             throw std::domain_error(std::string("caloric constraint curvature: ") + solved_state_status_name(solved_state_status(status)));
     }
+    if (single) for (auto& value : result) value *= multiplier;
     return result;
 }
 

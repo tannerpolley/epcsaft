@@ -427,6 +427,10 @@ class StatePoint(_Reads):
 
     Supply two SI inputs at construction or in update(). Composition persists
     across updates. Each pressure specification declares phases afresh.
+    Pressure with volume, density or internal energy requires ``temperature_guess``.
+    Temperature with enthalpy, entropy or internal energy requires ``pressure_guess``.
+    Enthalpy with entropy requires both guesses. These pairs require declared
+    neutral nonreacting fluid phases and complete ideal records for caloric inputs.
     Native equilibrium failures remain inspectable on result.
     """
 
