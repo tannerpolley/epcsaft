@@ -16,7 +16,7 @@ cppad_configuration.set('cppad_has_gettimeofday', 0)
 cppad_configuration.set('cppad_tape_addr_type', 'unsigned int')
 cppad_configuration.set('cppad_is_same_tape_addr_type_size_t', 0)
 cppad_configuration.set('cppad_tape_id_type', 'size_t')
-cppad_configuration.set('cppad_max_num_threads', 48)
+cppad_configuration.set('cppad_max_num_threads', 256)
 cppad_configuration.set(
   'cppad_has_mkstemp',
   cpp.compiles(

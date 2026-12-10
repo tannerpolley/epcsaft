@@ -126,8 +126,8 @@ struct HelmholtzTape final {
             }
             zero_point.clear();
             zero_value = function.Forward(0, point);
-            zero_point = point;
             if (forward_count != nullptr) ++*forward_count;
+            zero_point = point;
         }
         return zero_value;
     }
@@ -159,8 +159,8 @@ struct HelmholtzTape final {
         }
         site_zero_point.clear();
         site_equations.Forward(0, point);
-        site_zero_point = point;
         if (forward_count) ++*forward_count;
+        site_zero_point = point;
     }
 
     std::vector<double> implicit_taylor(
@@ -210,8 +210,9 @@ struct HelmholtzTape final {
                     output.begin() + 1, output.begin() + 1 + site_count);
             } else {
                 const auto forward = [&](auto& tape) {
+                    auto result = paths == 1 ? tape.Forward(k, input) : tape.Forward(k, paths, input);
                     if (forward_count) ++*forward_count;
-                    return paths == 1 ? tape.Forward(k, input) : tape.Forward(k, paths, input);
+                    return result;
                 };
                 known = forward(lift ? site_equations : function);
                 if (lift) {

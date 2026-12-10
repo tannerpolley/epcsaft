@@ -421,17 +421,28 @@ row anchor. The collection retains the complete State or a typed exception
 category, unchanged cause and available convergence records for each row in
 input order. Property columns gather stored values without evaluating again.
 
-CppAD calling slots become reusable only after all thread-local destructors finish.
-The bounded future registry retains its shared states for the process lifetime,
-so an external AMPL host can unload the library before delayed thread-exit
-notifications release their references. Model and tape storage still follows
-same-thread destruction; this retention does not retain evaluated models.
+Each native property call leases the calling thread's workspace for the live
+model. It contains the scratch buffers and all state and reference tapes.
+Each acquisition clears idle workspaces whose model lifetime ended and rejects
+re-entrancy on an already leased workspace. A thread keeps up to eight idle
+workspaces, evicting the least recently used when releasing a lease above that
+limit. Deferred Hessian completion checks model identity and obtains its own
+lease. CppAD has 256 calling slots and releases each after thread-local
+destruction. Linux keeps the ASL image loaded so delayed workspace destruction
+can still run its code. A call from a thread-local destructor after registry
+teardown uses a workspace scoped to that call.
 
-A failed scalar state evaluation that touches the tapes discards its cached current
-and previous replay tapes after local mutex guards unwind. Each recording site arms
-its own abort guard only after `CppAD::Independent` succeeds and disarms when ADFun takes
-ownership. Thus failure cleanup cannot abort an unrelated recording. Successful
-rows retain the scalar tape reuse and derivative work. Association observation
+Reference FIFO lookups retain owned results through use, including after
+eviction. Shared reference batches retain immutable path preparations.
+Native calculations run outside the cache locks. A lease publishes its sweep
+totals and maximum derivative order together, including work completed before
+an exception. Counter reads and resets see whole published calls. Work from a
+call that finishes after a reset contributes to the new totals.
+
+An escaping evaluation exception clears that workspace's tapes. Each recording
+site arms its abort guard after `CppAD::Independent` succeeds and disarms it
+when ADFun takes ownership. Successful rows retain scalar tape reuse and
+derivative work. Association observation
 scopes restore the previous owner on unwinding. Pressure-series thread-local
 vectors are cleared before use, double site factorizations recomputed, and
 coefficient buffers overwritten by their existing owner; no cross-row seed or

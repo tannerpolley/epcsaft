@@ -35,7 +35,12 @@ namespace epcsaft {
 
 struct AssociationJacobian;
 struct AssociationWorkspace;
-namespace detail { struct HelmholtzTape; struct HelmholtzEvaluation; struct StateContributions; }
+namespace detail {
+struct HelmholtzWorkspace;
+class HelmholtzWorkspaceLease;
+struct HelmholtzWorkspaceChecks;
+struct StateContributions;
+}
 // Successful third-order volume evaluations for one model, temperature and composition.
 class DensityScanCache final {
     friend class HelmholtzModel;
@@ -266,7 +271,8 @@ public:
     explicit ReferenceTaylorBatch(core::ModelToken owner) : model(std::move(owner)) {}
 private:
     const core::ModelToken model;
-    std::map<std::vector<double>, std::shared_ptr<ReferenceTaylorPreparation>, ReferenceTaylorKeyLess> paths;
+    std::mutex mutex;
+    std::map<std::vector<double>, std::shared_ptr<const ReferenceTaylorPreparation>, ReferenceTaylorKeyLess> paths;
 };
 // Ordinary Taylor coefficients along a fixed-composition pressure-closed path.
 struct ReferenceTaylor final {
@@ -660,7 +666,7 @@ public:
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double> = std::nullopt
     ) const;
-    // Consume the requested directions in order, using one locked workspace for this state.
+    // Consume the requested directions in order, using one thread-confined workspace for this state.
     using PressureAction = std::function<PropertyActionBatch(const std::vector<PressureActionDirection>&)>;
     void pressure_actions(double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, std::optional<double>, PressureRootSlot*,
@@ -730,40 +736,43 @@ private:
     detail::PredicateSignature predicate_signature(
         double temperature, const std::vector<double>& composition, bool ideal = false, detail::PredicateSignature result = {}
     ) const;
+    friend class detail::HelmholtzWorkspaceLease;
+    friend struct detail::HelmholtzWorkspaceChecks;
+    static std::size_t idle_workspace_count();
     struct PressureActionCenter;
-    PropertyActionBatch pressure_action(double, double, const std::vector<double>&, DensityBranch,
+    PropertyActionBatch pressure_action(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double>, std::optional<DensityRoot>*, PressureActionCenter*) const;
-    PropertyActionBatch directional_actions(double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
-    bool ensure_tape(const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
+    PropertyActionBatch directional_actions(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
+    bool ensure_tape(detail::HelmholtzWorkspace&, const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
         const IdealIntervals&, double, bool) const;
-    HelmholtzDerivatives state_derivatives(double, double, const std::vector<double>&, bool,
+    HelmholtzDerivatives state_derivatives(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, bool,
         detail::StateContributions* = nullptr) const;
     struct EnergyActionCenter;
-    ResidualEnergyAction energy_action_locked(double, double, const std::vector<double>&,
+    ResidualEnergyAction energy_action(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&,
         const std::vector<std::vector<double>>&, const std::vector<std::size_t>* = nullptr, std::vector<double>* = nullptr, EnergyActionCenter* = nullptr) const;
-    HelmholtzDerivatives evaluate_locked(
+    HelmholtzDerivatives evaluate_point(
+        detail::HelmholtzWorkspace&,
         double temperature,
         double volume,
         const std::vector<double>& amounts,
         DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false
     ) const;
+    std::shared_ptr<const HelmholtzDerivatives> reference_center(
+        const std::vector<double>& key, std::shared_ptr<const HelmholtzDerivatives> computed = {}) const;
 
     const policy::SolverOptions solver_options_;
     Parameters parameters_;
     AssociationPlan association_plan_;
     std::vector<ActiveParameter> active_;
     std::optional<ThermochemistryRecord> thermochemistry_;
-    void reset_state_tapes() const;
-    mutable std::unique_ptr<detail::HelmholtzEvaluation> evaluation_;
-    mutable std::unique_ptr<detail::HelmholtzTape> tape_;
-    mutable std::unique_ptr<detail::HelmholtzTape> previous_tape_;
-    mutable std::array<std::unique_ptr<detail::HelmholtzTape>, 2> reference_tapes_;
+    core::ModelToken lifetime_ = std::make_shared<const char>();
+    mutable std::mutex counters_mutex_;
     mutable SweepCounters counters_;
+    mutable std::mutex cache_mutex_;
     mutable std::deque<std::pair<std::vector<double>, std::vector<NeutralReferenceReactionDiagnostic>>> references_;
     // reference_taylor central Hessians of this immutable model by exact (T, V, n): a short FIFO (#449).
-    mutable std::deque<std::pair<std::vector<double>, HelmholtzDerivatives>> centrals_;
-    mutable std::mutex mutex_;
+    mutable std::deque<std::pair<std::vector<double>, std::shared_ptr<const HelmholtzDerivatives>>> centrals_;
 };
 #if defined(_WIN32) && !defined(EPCSAFT_NATIVE_BUILD) && !defined(EPCSAFT_NATIVE_STATIC)
 extern template EPC_API PureIsothermalValues<double> HelmholtzModel::pure_isothermal(double, double, double) const;

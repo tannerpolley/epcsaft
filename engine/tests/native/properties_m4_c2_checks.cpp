@@ -974,12 +974,12 @@ void thread_exit_hessian() {
         first.join();
         second.join();
     }
-    // More than 48 successive callers also falsify process-lifetime slot retention.
+    // Repeated short-lived callers verify repeated teardown; slot reclamation beyond the 256-slot table is covered in properties_thread_checks.
     for (int caller = 0; caller < 50; ++caller) {
         std::thread worker([&] { compare(HelmholtzModel(parameters), 0); });
         worker.join();
     }
-    std::cout << "thread-exit: overlapping teardown and 50 recycled callers matched serial Hessians\n";
+    std::cout << "thread-exit: overlapping teardown and 50 successive callers matched serial Hessians\n";
 }
 
 }  // namespace properties_checks

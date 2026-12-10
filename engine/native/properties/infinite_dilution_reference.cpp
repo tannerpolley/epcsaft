@@ -341,7 +341,7 @@ double reaction_reference_log_scale(const HelmholtzModel &model, const NeutralRe
 
 std::optional<std::vector<NeutralReferenceReactionDiagnostic>> HelmholtzModel::stored_references(
     const std::vector<double> &inputs, std::size_t first, std::size_t last) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> lock(cache_mutex_);
     for (const auto &[stored, result] : references_) {
         bool covers = stored.size() == inputs.size();
         for (std::size_t i = 0; covers && i < inputs.size(); ++i)
@@ -353,9 +353,12 @@ std::optional<std::vector<NeutralReferenceReactionDiagnostic>> HelmholtzModel::s
 
 void HelmholtzModel::store_references(std::vector<double> inputs,
                                       const std::vector<NeutralReferenceReactionDiagnostic> &result) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (references_.size() == 256) references_.pop_front();
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    if (std::any_of(references_.begin(), references_.end(), [&](const auto &stored) {
+            return core::bitwise_equal(inputs, stored.first);
+        })) return;
     references_.emplace_back(std::move(inputs), result);
+    if (references_.size() > 256) references_.pop_front();
 }
 
 std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double t, double system_pressure,
