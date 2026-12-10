@@ -105,11 +105,22 @@ mkdir -p build/test-results
 # JUnit goes to a temporary file first, so a reader never sees a partial report.
 xml=build/test-results/pytest.xml
 if [[ "$python_batch" == true ]]; then
-    pytest_jobs="$(tools/build-jobs)"
+    if [[ -n "${EPCSAFT_PYTEST_JOBS+x}" ]]; then
+        if [[ ! "$EPCSAFT_PYTEST_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "EPCSAFT_PYTEST_JOBS must be a positive integer (got '$EPCSAFT_PYTEST_JOBS')" >&2
+            exit 2
+        fi
+        pytest_jobs="$EPCSAFT_PYTEST_JOBS"
+    else
+        pytest_jobs="$(tools/build-jobs)"
+        if ((pytest_jobs > 4)); then
+            pytest_jobs=4
+        fi
+    fi
     pytest_env=() pytest_args=()
     if ((pytest_jobs > 1)) && .venv/bin/python -c 'import xdist' 2>/dev/null; then
         pytest_env=(OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1)
-        pytest_args=(-n "$((pytest_jobs < 4 ? pytest_jobs : 4))" --dist loadscope)
+        pytest_args=(-n "$pytest_jobs" --dist loadscope)
     fi
     timed pytest env -C engine "${pytest_env[@]}" ../.venv/bin/python -m pytest "${pytest_args[@]}" \
         -q -m 'not release and not application' --junitxml="../$xml.tmp" || failed=1
