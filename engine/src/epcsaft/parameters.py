@@ -414,10 +414,12 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
                 raise ParameterError(f"unconsumed volume_source on {rule}")
             rule_indices = (*pair, *resolved[0][0], *resolved[0][1])
             entries.marker(rule, "association_combining_rule", rule_indices, 0, declared=_own(edge, source, inputs))
-            for slot in rule_indices:
-                if slot in roles and slot not in recorded_roles:
-                    entries.marker(f"topology/site/{slot}/role", "association_site_role", (slot,), roles[slot])
-                    recorded_roles.add(slot)
+            # Legacy combining-rule records carry no role markers.
+            if induced or rule == "geometric-mean-strength" or "energy_correction" in edge:
+                for slot in rule_indices:
+                    if slot in roles and slot not in recorded_roles:
+                        entries.marker(f"topology/site/{slot}/role", "association_site_role", (slot,), roles[slot])
+                        recorded_roles.add(slot)
             for correction in _ASSOCIATION_CORRECTIONS:
                 if correction in edge:
                     _scalar(_mapping(edge[correction], correction), f"association_{correction}", pair, laws, entries)
