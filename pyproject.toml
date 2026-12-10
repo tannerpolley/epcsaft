@@ -45,5 +45,6 @@ docs = [
 dev = [
     "auditwheel==6.8.2",
     "chemicals==1.5.2",
+    "pytest-xdist==3.8.0",
     "pyyaml==6.0.3",
 ]
