@@ -652,6 +652,17 @@ def test_flash_input_pairs(benzene: Pure, split: bool) -> None:
         point.update(phase=phase, pressure=tp.pressure, volume=volume)
 
 
+def test_tu_flash_admits_fixed_temperature_interval_endpoint(benzene: Pure) -> None:
+    tp = StatePoint(benzene, temperature=1000.0, pressure=2e6, phase="Vapor")
+    assert tp.success
+    tu = StatePoint(benzene, temperature=1000.0, internalEnergy=tp.internalEnergy, phase="Vapor", pressure_guess=1.8e6)
+    assert tu.success and tu.result is not None
+    assert tu.pressure == pytest.approx(2e6, rel=1e-10)
+    dp_dt = tu.derivative("pressure", wrt="temperature")
+    assert isinstance(dp_dt, eq.SolvedStateActionResult)
+    assert dp_dt.status == eq.SolvedStateActionStatus.ThermalBoundary
+
+
 @pytest.mark.parametrize(("feed", "amount"), (
     (eq.Amounts({"benzene": 1.0}), 1.0), (eq.Amounts({"benzene": 2.0}), 2.0), (eq.MassFractions({"benzene": 1.0}), None),
 ), ids=("one-mol", "two-mol", "mass-fractions"))

@@ -722,6 +722,17 @@ def test_flash_caloric_and_volume_closure(benzene: Pure, package: capeopen.Prope
     assert_flash(material, prho, ("Liquid",))
     assert prho.temperature == pytest.approx(450.0, rel=1e-10)
 
+    chem = capeopen.PropertyPackage(benzene, phases=[liquid], standard_gibbs_j_per_mol={"benzene": 0.0})
+    chem_material = flash_material(chem, ("Liquid",), (1.0,))
+    chem_material.SetOverallProp("temperature", None, (440.0,))
+    chem_material.SetOverallProp("pressure", None, (3e6,))
+    chem_material.SetOverallProp("volume", "Mole", (ps.volume,))
+    chem_material.SetOverallProp("density", "Mole", (tp.density,))
+    for volume_spec in (("volume", "Mole", "Overall"), density_spec):
+        assert not chem.CheckEquilibriumSpec(_PRESSURE, volume_spec, "Unspecified")
+        with pytest.raises(capeopen.ECapeLimitedImpl, match="volume pairs require"):
+            chem.CalcEquilibrium(_PRESSURE, volume_spec, "Unspecified")
+
     material = flash_material(package)
     split = StatePoint(package._model, fraction=(0.5, 0.5), temperature=450.0, phaseFraction=0.4)
     material.SetOverallProp("temperature", None, (450.0,))

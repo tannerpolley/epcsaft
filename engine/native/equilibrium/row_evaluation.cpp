@@ -605,7 +605,7 @@ IdealIntervals caloric_intervals(const CompiledSystem& c, std::size_t p, double 
         if (intervals.empty()) throw std::invalid_argument("missing caloric record: " + std::to_string(i));
         const auto* interval = ideal_interval(intervals, T);
         if (!interval) throw core::FluidDomainError("caloric record outside interval: species " + std::to_string(i) + " at " + std::to_string(T) + " K");
-        if (c.problem.internal_energy_j && (T == interval->lower || T == interval->upper))
+        if (c.problem.internal_energy_j && c.problem.temperature.free && (T == interval->lower || T == interval->upper))
             throw core::FluidDomainError("caloric derivative at interval endpoint: species " + std::to_string(i));
         selected.push_back(interval);
     }
