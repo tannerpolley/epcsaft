@@ -675,7 +675,10 @@ coefficient and geometric or ionic cap. It reuses existing samples, follows
 exact pressure-slope and curvature signs to check a hidden minimum inside a
 like-sign cell, then refines signed folds with the diagnostic density and log
 width limits. The check can add up to twelve fresh sentinel nodes before
-local refinement. Packing fraction determines where to inspect.
+local refinement. If a sentinel's association solve stalls at its binary64
+rounding floor, evaluate the same node with the shared wider pressure evaluator.
+The wider association residual must satisfy the caller's criterion before the
+sample can enter a connected cell. Packing fraction determines where to inspect.
 
 A positive-to-negative fold followed by a negative-to-positive fold on
 connected cells beyond the ordinary loop establishes a secondary loop if an

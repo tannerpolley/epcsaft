@@ -816,6 +816,22 @@ struct Isotherm {
         witness(secondary->upward.low, true);
     }
 
+    Sample dense_sample(double rho) {
+        try {
+            return at(rho);
+        } catch (const core::ConvergenceFailure &error) {
+            if (error.record.stop != core::Stop::converged_to_floor || !association_failure(error)) throw;
+            retain_density_failure(series.failure, error, "dense spinodal sentinel");
+            // Keep the cell connected by evaluating the same node in wider arithmetic.
+            charge();
+            const auto point = properties::wider_pressure(series.model, series.temperature, rho, series.composition);
+            if (!point.association_refinement || !(point.association_refinement->residual <= error.record.criterion->value) ||
+                !std::isfinite(point.uncertainty) || !std::isfinite(point.pressure) || !std::isfinite(point.slope))
+                throw;
+            return {rho, point.pressure, point.slope, point.curvature, point.site_uncertainty / rt};
+        }
+    }
+
     void inspect_dense(double lower, double upper, const std::vector<Sample> &normal, bool anchored) {
         const std::size_t before = scope.on() ? result.evaluations : 0;
         const auto coefficient = series.packing_coefficient();
@@ -832,7 +848,7 @@ struct Isotherm {
         try {
             for (const auto rho : nodes) {
                 const auto known = std::find_if(normal.begin(), normal.end(), [&](const Sample &p) { return p.rho == rho; });
-                dense.push_back(known == normal.end() ? at(rho) : *known);
+                dense.push_back(known == normal.end() ? dense_sample(rho) : *known);
                 if (!std::isfinite(dense.back().curvature))
                     throw DensityStructureError("nonfinite dense pressure curvature", series.failure);
             }
