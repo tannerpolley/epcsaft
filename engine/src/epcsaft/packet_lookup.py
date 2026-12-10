@@ -176,6 +176,31 @@ def _identifiers(
     )
 
 
+def _record_keys(
+    record: dict[str, Any],
+    row: dict[str, Any],
+    packet_cas: str | None,
+    packet_formula: str | None,
+    identifiers: _CompoundIdentifiers,
+) -> tuple[str, tuple[str, ...], str | None, Any, Any, set[str]]:
+    component = record["component_id"]
+    identifier = record.get("identifier", {})
+    _, formula, iupac_name, _ = identifiers
+    packet_charge = record.get("fixed", {}).get("charge_number", {}).get("value", {}).get("magnitude")
+    charge = row.get("charge")
+    name = row.get("name") or record.get("name") or identifier.get("name") or component
+    synonyms = tuple(row.get("synonyms", record.get("aliases", ())))
+    inchikey = row.get("inchikey")
+    labels = (
+        component, name, *synonyms, record.get("name"), *record.get("aliases", ()),
+        packet_cas, row.get("cas"), identifier.get("name"), identifier.get("iupac_name"),
+        identifier.get("inchi"), inchikey, iupac_name, packet_formula, formula,
+    )
+    formula_charge = charge if row else packet_charge
+    keys = {_key(label, formula_charge) for label in labels if label}
+    return name, synonyms, inchikey, charge, packet_charge, keys
+
+
 def _selected_packet_identifiers(
     root: Path, packets: tuple[tuple[str, tuple[str, ...]], ...],
 ) -> dict[str, _CompoundIdentifiers]:
@@ -183,23 +208,26 @@ def _selected_packet_identifiers(
     if not root.is_dir():
         return {}
     by_id, by_cas = _species_rows(_read_packet_index(root))
-    root = root.resolve()
     found: dict[str, _CompoundIdentifiers] = {}
     for packet, components in packets:
+        pending = set(components)
+        if not pending:
+            continue
         name, _, number = packet.partition("/")
         relative = Path(packet)
-        if name in {".", ".."} or "\0" in name or not number.isdecimal() or relative.parts != (name, number):
+        if (
+            name in {"", ".", ".."}
+            or "\0" in name
+            or "/" in name
+            or "\\" in name
+            or not number.isdecimal()
+            or relative.parts != (name, number)
+        ):
             continue
-        version = (root / relative).resolve()
-        if not version.is_relative_to(root):
+        directory = root / relative / "parameters"
+        if not directory.is_dir():
             continue
-        directory = (version / "parameters").resolve()
-        if not directory.is_relative_to(version):
-            continue
-        pending = set(components)
         for path in sorted(directory.glob("*.json")):
-            if not path.resolve().is_relative_to(directory):
-                continue
             try:
                 document = json.loads(path.read_text(encoding="utf-8"))
             except FileNotFoundError:
@@ -208,8 +236,15 @@ def _selected_packet_identifiers(
                 continue
             for record in document["components"]:
                 component = record["component_id"]
-                if component in pending:
-                    found[component] = _identifiers(record, by_id, by_cas)[3]
+                if component not in pending:
+                    continue
+                row, packet_cas, packet_formula, identifiers = _identifiers(record, by_id, by_cas)
+                _, _, _, _, _, keys = _record_keys(record, row, packet_cas, packet_formula, identifiers)
+                smiles = identifiers[3]
+                smiles_key = smiles.strip() if isinstance(smiles, str) and smiles.strip() else None
+                query_key = _key(component)
+                if smiles_key == component.strip() or (query_key and query_key in keys):
+                    found[component] = identifiers
                     pending.remove(component)
             if not pending:
                 break
@@ -276,20 +311,11 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
             related = _packet_records(document).values()
             for record in document["components"]:
                 component = record["component_id"]
-                identifier = record.get("identifier", {})
-                row, packet_cas, packet_formula, (cas, formula, iupac_name, smiles) = _identifiers(record, by_id, by_cas)
-                packet_charge = record.get("fixed", {}).get("charge_number", {}).get("value", {}).get("magnitude")
-                charge = row.get("charge")
-                name = row.get("name") or record.get("name") or identifier.get("name") or component
-                synonyms = tuple(row.get("synonyms", record.get("aliases", ())))
-                inchikey = row.get("inchikey")
-                labels = (
-                    component, name, *synonyms, record.get("name"), *record.get("aliases", ()),
-                    packet_cas, row.get("cas"), identifier.get("name"), identifier.get("iupac_name"),
-                    identifier.get("inchi"), inchikey, iupac_name, packet_formula, formula,
+                row, packet_cas, packet_formula, identifiers = _identifiers(record, by_id, by_cas)
+                cas, formula, iupac_name, smiles = identifiers
+                name, synonyms, inchikey, charge, packet_charge, keys = _record_keys(
+                    record, row, packet_cas, packet_formula, identifiers,
                 )
-                formula_charge = charge if row else packet_charge
-                keys = {_key(label, formula_charge) for label in labels if label}
                 known.update(keys)
                 smiles_key = None
                 if isinstance(smiles, str) and smiles.strip():
