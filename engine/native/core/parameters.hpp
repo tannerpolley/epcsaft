@@ -118,6 +118,7 @@ struct FixedParameters {
     std::vector<std::string> temperature_law_coefficient_identity;
     std::vector<std::array<int, 3>> temperature_law_slot;
     std::vector<AssociationThermalRule> association_thermal_rule;
+    std::vector<int> association_precomputed_rule_slot;  // Smaller row-major index of each precomputed rule edge.
 
     // Electrolyte
     std::vector<int> charge_number;

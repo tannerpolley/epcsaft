@@ -95,6 +95,16 @@ def test_feos_exchange_preserves_order_units_and_topology(formats: tuple[Any, An
         rejected.select(("ethanol", "second"))
 
 
+def test_feos_export_refuses_association_energy_correction(formats: tuple[Any, Any]) -> None:
+    feos, _ = formats
+    native = _admitted(feos.import_feos(json.dumps(FEOS)))
+    edge = next(e for e in native["topology"]["edges"] if e["source"]["kind"] == "combining-rule")
+    edge["energy_correction"] = {"identity": "energy-correction",
+                                 "value": {"magnitude": 0.026, "unit": "dimensionless"}}
+    with pytest.raises(ValueError, match="unsupported FeOs association combining law"):
+        feos.export_feos(native)
+
+
 @pytest.mark.parametrize(("field", "family", "unit"), [
     ("mu", "dipole_moment", "debye"), ("q", "quadrupole_moment", "debye * angstrom"),
 ])

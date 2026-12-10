@@ -14,6 +14,7 @@ import pytest
 from epcsaft import DomainWarning, Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import association_schemes
 from epcsaft import equilibrium as eq
+from epcsaft.eos import ActiveParameter, ParameterFamily
 from epcsaft.parameters import document_mapping, parameter_document
 from tests.equilibrium import test_cross_association_declarations as cross_association
 from tests.eos import test_pathway_weight as pathway_weight
@@ -133,6 +134,33 @@ def test_geometric_association_refuses_alias_and_same_role_self_edge() -> None:
     sites[0]["site_role"] = sites[1]["site_role"] = "donor"
     with pytest.raises(ParameterError, match="active donor-acceptor self edge"):
         Parameters.from_mapping(doc)
+
+
+@pytest.mark.parametrize(("rule", "roles"), [
+    ("wolbach-sandler", ("donor",) * 4),
+    ("geometric-mean-strength", ("inert", None, None, None)),
+])
+def test_association_rule_refuses_incompatible_declared_roles(rule: str, roles: tuple[str | None, ...]) -> None:
+    doc = cross_association.document(rule=True)
+    topology = doc["topology"]
+    for edge in topology["edges"][2:]:
+        edge["source"]["rule_id"] = rule
+    for site, role in zip(topology["sites"], roles, strict=True):
+        if role is not None:
+            site["site_role"] = role
+    with pytest.raises(ParameterError, match="unlike donor-acceptor endpoints"):
+        Parameters.from_mapping(doc)
+
+
+@pytest.mark.parametrize("rule", ["wolbach-sandler", "arithmetic-energy-geometric-volume"])
+@pytest.mark.parametrize("family", [ParameterFamily.AssociationEnergyOverK, ParameterFamily.AssociationVolume])
+def test_constant_association_rule_output_cannot_be_active(rule: str, family: ParameterFamily) -> None:
+    doc = cross_association.document(rule=True)
+    for edge in doc["topology"]["edges"][2:]:
+        edge["source"]["rule_id"] = rule
+    parameters = Parameters.from_mapping(doc)
+    with pytest.raises(ParameterError, match="rule-derived association coordinate"):
+        Mixture(parameters, active_parameters=[ActiveParameter(family, [3, 12])])
 
 
 @pytest.mark.parametrize("scale", ["", "diameter_cubed", 1, None])

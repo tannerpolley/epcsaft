@@ -325,7 +325,8 @@ def _correlations(document: Mapping[str, Any], entries: _Entries, positions: Map
 
 
 def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
-                 laws: dict[str, tuple[int, Mapping[str, object]]]) -> tuple[Mapping[str, Any], dict[tuple[str, str], tuple[int, Any]]]:
+                 laws: dict[str, tuple[int, Mapping[str, object]]], admission_roles: _Entries
+                 ) -> tuple[Mapping[str, Any], dict[tuple[str, str], tuple[int, Any]]]:
     topology = _mapping(document.get("topology", {}), "topology")
     presets = topology.get("presets", ())
     if isinstance(presets, Sequence) and not isinstance(presets, (str, bytes)) and presets:
@@ -379,7 +380,8 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
                     raise ParameterError(f"duplicate association identity {identity}")
                 identities.setdefault(identity, (name, pair))
         edges.append((pair, edge, source, coefficients))
-    recorded_roles = set()
+    recorded_roles: set[int] = set()
+    rule_sites: set[int] = set()
 
     def self_edge(identity: object, name: str) -> tuple[int, ...]:
         if not isinstance(identity, str) or identity not in identities:
@@ -413,6 +415,7 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
             elif "volume_source" in inputs:
                 raise ParameterError(f"unconsumed volume_source on {rule}")
             rule_indices = (*pair, *resolved[0][0], *resolved[0][1])
+            rule_sites.update(rule_indices)
             entries.marker(rule, "association_combining_rule", rule_indices, 0, declared=_own(edge, source, inputs))
             # Legacy combining-rule records carry no role markers.
             if induced or rule == "geometric-mean-strength" or "energy_correction" in edge:
@@ -425,6 +428,9 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
                     _scalar(_mapping(edge[correction], correction), f"association_{correction}", pair, laws, entries)
         else:
             raise ParameterError(f"unknown association edge source {kind}")
+    for slot, role in roles.items():
+        if slot in rule_sites and slot not in recorded_roles:
+            admission_roles.marker(f"topology/site/{slot}/role", "association_site_role", (slot,), role)
     return topology, sites
 
 
@@ -899,7 +905,8 @@ class Parameters:
                 else:
                     _scalar(item, field, indices, laws, entries)
         choices = _model_families(document, entries, positions, component_records)
-        topology, sites = _association(document, entries, positions, laws)
+        admission_roles = _Entries()
+        topology, sites = _association(document, entries, positions, laws, admission_roles)
         declared: set[frozenset[str]] = set()
         for index, item in enumerate(_records(topology.get("no_cross_association", ()), "no_cross_association")):
             a, b = str(item.get("component_id_a")), str(item.get("component_id_b"))
@@ -932,9 +939,13 @@ class Parameters:
             _core.ParameterDocument(),
             component_ids=list(selected_ids), site_ids=[f"{component}/{site}" for component, site in sites],
             site_component=[positions[component] for component, _ in sites],
-            site_multiplicity=[multiplicity for _, multiplicity in sites.values()], entries=entries, **choices,
+            site_multiplicity=[multiplicity for _, multiplicity in sites.values()],
+            entries=[*entries, *admission_roles] if admission_roles else entries, **choices,
         )
         result = cls(_core.build_parameters(native_document), selected_ids, tuple(sites))
+        if admission_roles:
+            # Check declared roles in native admission while preserving legacy parameter records.
+            native_document.entries = entries
         bounds = []
         own_domains = cast(list[Any], document.get("domains", []))
         own_ids = {d["domain_id"] for d in own_domains}

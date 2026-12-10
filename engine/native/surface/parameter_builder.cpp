@@ -97,14 +97,17 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
                                                      {"geometric-mean-strength", Rule::GeometricMeanStrength},
                                                      {"induced-association", Rule::Induced}};
     const auto& roles = rows["association_site_role"];
-    const auto same_role = [&](std::size_t a, std::size_t b) {
-        const auto first = roles.find({a}), second = roles.find({b});
-        return first != roles.end() && second != roles.end()
-            && first->second->magnitude * second->second->magnitude != -1.0;
+    const auto valid_roles = [&](std::size_t a, std::size_t b) {
+        const auto role = [&](std::size_t site) {
+            const auto it = roles.find({site});
+            return it == roles.end() ? std::nullopt : std::optional(it->second->magnitude);
+        };
+        const auto first = role(a), second = role(b);
+        return first != 0.0 && second != 0.0 && (!first || !second || *first != *second);
     };
     const auto self_edge = [&](int slot, const Entry& e) {
         const auto a = slot / s, b = slot % s;
-        if (a == b || p.site_component[a] != p.site_component[b] || !active_edges[slot] || same_role(a, b))
+        if (a == b || p.site_component[a] != p.site_component[b] || !active_edges[slot] || !valid_roles(a, b))
             reject("combining rule needs an active donor-acceptor self edge: " + id(e));
     };
     const auto contains = [s](int slot, std::size_t site) { return slot / s == site || slot % s == site; };
@@ -131,7 +134,7 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
         };
         const int out = edge(0, 1), rev = edge(1, 0), a = std::min(edge(2, 3), edge(3, 2)),
                   b = std::min(edge(4, 5), edge(5, 4));
-        if (p.site_component[x[0]] == p.site_component[x[1]] || same_role(x[0], x[1]))
+        if (p.site_component[x[0]] == p.site_component[x[1]] || !valid_roles(x[0], x[1]))
             reject("combining rule needs unlike donor-acceptor endpoints: " + id(e));
         self_edge(a, e);
         self_edge(b, e);
@@ -160,6 +163,7 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
         if (geometric || induced || energy >= 0 || volume >= 0 || thermal(a) || thermal(b))
             p.association_thermal_rule.push_back({kind, out, rev, a, induced ? -1 : b, volume, energy, induced ? b : -1});
         else {
+            p.association_precomputed_rule_slot.push_back(std::min(out, rev));
             p.association_energy_over_k[out] = p.association_energy_over_k[rev] =
                 0.5 * (p.association_energy_over_k[a] + p.association_energy_over_k[b]);
             p.association_volume[out] = p.association_volume[rev] =

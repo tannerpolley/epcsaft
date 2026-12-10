@@ -339,13 +339,16 @@ $$
 - Status: Source equation
 - Source: Kleiner and Sadowski (2007), assumptions following Eq.~(8), Zotero 28XJ6NNB
 - Description: Component i has a declared site without a self bond, component j supplies its explicit partner self edge and s supplies its explicit self volume. In a binary the partner can supply both.
-- Change note: Under `sigma-cubed`, the size ratio in the volume cancels the arithmetic mean size cubed in the strength.
+- Change note: Under `sigma-cubed`, the geometric mean size in `association_strength` incorporates the source size ratio. Under `diameter-cubed`, the ratio multiplies the volume and the strength uses the mean effective hard-sphere diameter.
 
 $$
 \frac{\epsilon_{AB}^{ij}(T)}{k_B}=\frac12\frac{\epsilon_{AB}^{jj}(T)}{k_B},
 \qquad
 \kappa_{AB}^{ij}(T)=\sqrt{\kappa_{AB}^{ss}(T)\,\kappa_{AB}^{jj}(T)}
-\left[\frac{\sqrt{\sigma_i(T)\sigma_j(T)}}{\tfrac12(\sigma_i(T)+\sigma_j(T))}\right]^3.
+\begin{cases}
+1, & \text{sigma-cubed},\\
+\left[\dfrac{\sqrt{\sigma_i(T)\sigma_j(T)}}{\tfrac12(\sigma_i(T)+\sigma_j(T))}\right]^3, & \text{diameter-cubed}.
+\end{cases}
 $$
 
 ## `born_outer_shell_diameter`
