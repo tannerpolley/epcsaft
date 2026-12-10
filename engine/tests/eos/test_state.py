@@ -676,3 +676,16 @@ def test_contributions_sum_to_residual_helmholtz() -> None:
     for state in (acetone, nonpolar, ionic, associated):
         terms = (state.hard_chain, state.dispersion, state.association, state.debye_huckel, state.born, state.dipolar)
         close(sum(terms), state.residual_helmholtz, 1e-12)
+
+
+def test_residual_gibbs_matches_log_fugacity_under_nonzero_pressure_residual() -> None:
+    parameters = Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane",))
+    model = Pure(parameters, solver_options={"DENSITY_ROOT_RESIDUAL": 1e-7})
+    state = model.state(200.0, P=1e6, phase="vapor")
+    assert state.residual_gibbs is not None and state.log_fugacity_coefficient is not None
+    ln_phi = state.log_fugacity_coefficient[0]
+    assert ln_phi is not None
+    rt = _R * 200.0
+    reduced_pressure_residual = abs(state.pressure - 1e6) / (rt * state.molar_density)
+    assert reduced_pressure_residual > 1e-10
+    assert abs(state.residual_gibbs / rt - ln_phi) <= 1e-12

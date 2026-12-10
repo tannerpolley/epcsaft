@@ -2448,7 +2448,8 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         out.log_fugacity_coefficient.emplace(nc);
         out.fugacity_coefficient.emplace(nc);
         out.fugacity.emplace(nc);
-        out.residual_gibbs = optional("residual_gibbs", rt * (d.value + ((reference_z - 1.0) - log_z)));
+        // Linear Z uses achieved EOS pressure (matching mu^r); log Z uses the target reference pressure.
+        out.residual_gibbs = optional("residual_gibbs", rt * (d.value + ((z - 1.0) - log_z)));
     } else {
         for (const char* name : {"log_fugacity_coefficient", "fugacity_coefficient", "fugacity", "residual_gibbs"})
             out.unavailable_properties.emplace_back(name, Status::CentralPropertyUnavailable);

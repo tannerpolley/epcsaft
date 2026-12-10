@@ -1376,10 +1376,10 @@ $$
 - Status: Exact derivation
 - Source: Legendre transforms of internal energy, Euler homogeneity and `log_fugacity_coefficient`
 - Description: Total molar Helmholtz and Gibbs energies and residual molar Gibbs energy, in J/mol.
-- Change note: Totals use the admitted caloric reference. The residual Gibbs reference is ideal gas at the same T, P and composition and needs positive Z. Pressure-closed reads use the target pressure for the residual reference, while State.pressure retains the achieved EOS pressure.
+- Change note: Totals use the admitted caloric reference. The residual Gibbs reference is ideal gas at the same T, P and composition and needs positive Z_ref. On pressure-closed reads, the linear compressibility term uses the achieved EOS pressure Z = P_EOS/(rho R T) (matching Euler homogeneity of mu^r) while the logarithmic reference uses Z_ref = P_target/(rho R T), keeping g^r/(RT) = sum(x_i ln phi_i) exact at nonzero pressure-closure residuals.
 
 $$
-a=u-Ts,\qquad g=h-Ts=a+Pv,\qquad g^r=RT\left[a_r+Z-1-\ln Z\right]=RT\sum_i x_i\ln\phi_i,\qquad a_r=A^r/(NRT).
+a=u-Ts,\qquad g=h-Ts=a+Pv,\qquad g^r=RT\left[a_r+Z-1-\ln Z_{\mathrm{ref}}\right]=RT\sum_i x_i\ln\phi_i,\qquad a_r=A^r/(NRT).
 $$
 
 ## `component_fugacity`
