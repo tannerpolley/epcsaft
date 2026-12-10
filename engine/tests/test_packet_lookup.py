@@ -2,12 +2,13 @@
 
 import json
 from pathlib import Path
+from shutil import copytree
 
 import pytest
 
 import epcsaft
-from epcsaft.packet_lookup import PacketMatches
 from epcsaft import packet_lookup
+from epcsaft.packet_lookup import PacketMatches
 
 ROOT = Path(__file__).resolve().parents[2] / "data" / "packets"
 WATER_KEY = "XLYOFNOQVPJJNP-UHFFFAOYSA-N"
@@ -101,6 +102,7 @@ SODIUM = {
     ("khudaida-2026-figure-2-electrolyte-lle/7", True, "parameters.json"),
     ("sodium-acetate-butanol-reacting-lle/1", True, "parameters.json"),
 }
+SODIUM_ROWS = {(packet, "sodium-cation", loadable) for packet, loadable, _ in SODIUM}
 HYDRONIUM = {
     ("figiel-2025-chloride-mixture-refit/3", "hydronium-cation", True),
     ("figiel-2025-chloride-mixture-refit/4", "hydronium-cation", True),
@@ -143,12 +145,57 @@ ESPER_PRESENT = (ROOT / "feos-esper-2023/1/parameters/parameters.json").is_file(
 REHNER_PRESENT = (ROOT / "feos-rehner-2023/1/parameters/parameters.json").is_file()
 
 
-def test_literal_smiles() -> None:
-    matches = epcsaft.find_packets(" CCO ", root=ROOT)
+# Include both loadable and refused records, plus the alternate water component IDs.
+LOOKUP_PACKETS = (
+    "feos-gross-sadowski-2002/1",
+    "held-cameretti-sadowski-2008/2",
+    "held-cameretti-sadowski-2008/4",
+    "mea-co2-h2o-nine-species-estimation/3",
+    "pahlavanzadeh-2013-mdea/1",
+)
+
+
+@pytest.fixture(scope="module")
+def lookup_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("packet-lookup") / "packets"
+    for packet in LOOKUP_PACKETS:
+        copytree(ROOT / packet, root / packet)
+
+    index = json.loads((ROOT.parent / "packet-index.json").read_text(encoding="utf-8"))
+    components = {
+        "water", "monoethanolamine", "sodium-cation", "hydronium-cation",
+        "calcium-cation", "sulfate-anion", "cobalt-cation", "ethanol",
+    }
+    packet_ids = dict.fromkeys(version.split("/")[0] for version in LOOKUP_PACKETS)
+    subset = {
+        "packets": {packet: index["packets"][packet] for packet in packet_ids},
+        "species": [row for row in index["species"] if components.intersection(row["component_ids"])],
+    }
+    (root.parent / "packet-index.json").write_text(json.dumps(subset), encoding="utf-8")
+    return root
+
+
+@pytest.fixture(scope="module")
+def water_matches() -> PacketMatches:
+    return epcsaft.find_packets("water", ROOT)
+
+
+@pytest.fixture(scope="module")
+def mea_matches() -> PacketMatches:
+    return epcsaft.find_packets("monoethanolamine", ROOT)
+
+
+@pytest.fixture(scope="module")
+def unobtainium_matches() -> PacketMatches:
+    return epcsaft.find_packets("unobtainium", ROOT)
+
+
+def test_literal_smiles(lookup_root: Path) -> None:
+    matches = epcsaft.find_packets(" CCO ", root=lookup_root)
     assert ("feos-gross-sadowski-2002/1", "ethanol", True) in {
         (row.packet, row.component_id, row.loadable) for row in matches
     }
-    assert not any(row.component_id == "ethanol" for row in epcsaft.find_packets("OCC", root=ROOT))
+    assert not any(row.component_id == "ethanol" for row in epcsaft.find_packets("OCC", root=lookup_root))
     assert [row.component_id for row in epcsaft.find_packets("C=C")] == ["ethylene"]
     assert not epcsaft.find_packets("c=c")
     assert not epcsaft.find_packets("C = C")
@@ -212,37 +259,22 @@ def _assert_matches(
     )
 
 
-@pytest.mark.parametrize("query", ["water", "H2O", "7732-18-5", WATER_KEY])
-def test_water(query: str) -> None:
-    found = epcsaft.find_packets(query, ROOT)
-    _assert_matches(found, WATER, "water")
-    assert {(row.formula, row.cas, row.inchikey, row.iupac_name) for row in found} == {
+def test_water(water_matches: PacketMatches) -> None:
+    _assert_matches(water_matches, WATER, "water")
+    assert {(row.formula, row.cas, row.inchikey, row.iupac_name) for row in water_matches} == {
         ("H2O", "7732-18-5", WATER_KEY, "oxidane")
     }
 
 
-@pytest.mark.parametrize("query", ["monoethanolamine", " MEA ", "ethanolamine", "2-aminoethanol", "141-43-5", MEA_KEY])
-def test_monoethanolamine(query: str) -> None:
-    found = epcsaft.find_packets(query, ROOT)
-    _assert_matches(found, MEA, "monoethanolamine")
-    assert {(row.formula, row.cas, row.inchikey, row.charge) for row in found} == {("C2H7NO", "141-43-5", MEA_KEY, 0)}
+def test_monoethanolamine(mea_matches: PacketMatches) -> None:
+    _assert_matches(mea_matches, MEA, "monoethanolamine")
+    assert {(row.formula, row.cas, row.inchikey, row.charge) for row in mea_matches} == {
+        ("C2H7NO", "141-43-5", MEA_KEY, 0)
+    }
 
 
-@pytest.mark.parametrize("query", ["unobtainium", "watr", "NaCl", "7647-14-5", "Na", "Co", "nA+", WATER_KEY[:14]])
-def test_unknown_identifier(query: str) -> None:
-    found = epcsaft.find_packets(query, ROOT)
-    assert len(found) == 0
-    assert repr(query) in found.message
-    assert str(ROOT) in found.message
-    assert "Matching is exact" in found.message
-    assert "electrolytes are stored as their ions" in found.message
-    if query == "watr":
-        assert "Closest identifiers: water" in found.message
-
-
-@pytest.mark.parametrize("query", ["Na+", "sodium-cation", "17341-25-2", SODIUM_KEY])
-def test_sodium_cation(query: str) -> None:
-    found = epcsaft.find_packets(query, ROOT)
+def test_sodium_cation() -> None:
+    found = epcsaft.find_packets("sodium-cation", ROOT)
     assert len(found) == len(SODIUM)
     assert {(row.packet, row.loadable, row.document.name) for row in found} == SODIUM
     assert {(row.component_id, row.formula, row.cas, row.inchikey, row.charge, row.packet_charge) for row in found} == {
@@ -250,18 +282,66 @@ def test_sodium_cation(query: str) -> None:
     }
 
 
-def test_hydronium_inchikey() -> None:
-    _assert_matches(epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-O", ROOT), HYDRONIUM)
+def test_hydronium_cation() -> None:
+    _assert_matches(epcsaft.find_packets("hydronium-cation", ROOT), HYDRONIUM)
 
 
-@pytest.mark.parametrize("query", ["Ca2+", "Ca+2"])
-def test_calcium_formula(query: str) -> None:
-    _assert_matches(epcsaft.find_packets(query, ROOT), CALCIUM)
+def test_calcium_cation() -> None:
+    _assert_matches(epcsaft.find_packets("calcium-cation", ROOT), CALCIUM)
 
 
-def test_sulfate_formula() -> None:
-    for query in ("SO4^2-", "SO42-", "SO4-2"):
-        _assert_matches(epcsaft.find_packets(query, ROOT), SULFATE)
+def test_sulfate_anion() -> None:
+    _assert_matches(epcsaft.find_packets("sulfate-anion", ROOT), SULFATE)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Water", WATER),
+        ("H2O", WATER),
+        ("7732-18-5", WATER),
+        (WATER_KEY, WATER),
+        (" MEA ", MEA),
+        ("MEA", MEA),
+        ("ethanolamine", MEA),
+        ("2-aminoethanol", MEA),
+        ("141-43-5", MEA),
+        (MEA_KEY, MEA),
+        ("Na+", SODIUM_ROWS),
+        ("17341-25-2", SODIUM_ROWS),
+        (SODIUM_KEY, SODIUM_ROWS),
+        ("XLYOFNOQVPJJNP-UHFFFAOYSA-O", HYDRONIUM),
+        ("Ca2+", CALCIUM),
+        ("Ca+2", CALCIUM),
+        ("SO4^2-", SULFATE),
+        ("SO42-", SULFATE),
+        ("SO4-2", SULFATE),
+    ],
+)
+def test_identifier_variant(query: str, expected: set[tuple[str, str, bool]], lookup_root: Path) -> None:
+    expected_rows = {row for row in expected if row[0] in LOOKUP_PACKETS}
+    assert expected_rows
+    _assert_matches(epcsaft.find_packets(query, lookup_root), expected_rows)
+
+
+def _assert_unknown_identifier(found: PacketMatches, query: str, root: Path) -> None:
+    assert len(found) == 0
+    assert repr(query) in found.message
+    assert str(root) in found.message
+    assert "Matching is exact" in found.message
+    assert "electrolytes are stored as their ions" in found.message
+
+
+@pytest.mark.parametrize("query", ["unobtainium", "watr", "NaCl", "7647-14-5", "Na", "Co", "nA+", WATER_KEY[:14]])
+def test_unknown_identifier(query: str, lookup_root: Path) -> None:
+    found = epcsaft.find_packets(query, lookup_root)
+    _assert_unknown_identifier(found, query, lookup_root)
+    if query == "watr":
+        assert "Closest identifiers: water" in found.message
+
+
+def test_unobtainium(unobtainium_matches: PacketMatches) -> None:
+    _assert_unknown_identifier(unobtainium_matches, "unobtainium", ROOT)
 
 
 def test_water_component_selection() -> None:
@@ -271,8 +351,8 @@ def test_water_component_selection() -> None:
     )
 
 
-def test_held_2008_water_sources() -> None:
-    row = next(row for row in epcsaft.find_packets("Water", ROOT) if row.packet == "held-cameretti-sadowski-2008/4")
+def test_held_2008_water_sources(water_matches: PacketMatches) -> None:
+    row = next(row for row in water_matches if row.packet == "held-cameretti-sadowski-2008/4")
     dois = {doi for _, doi in row.sources}
     assert "10.1016/j.fluid.2008.06.010" in dois
     assert "10.1016/j.cherd.2014.05.017" not in dois
@@ -280,13 +360,17 @@ def test_held_2008_water_sources() -> None:
     assert (row.charge, row.packet_charge, row.loadable, row.load_refusal) == (0, 0, True, None)
 
 
-def test_mea_water_pair_source() -> None:
-    row = next(row for row in epcsaft.find_packets("MEA", ROOT) if row.packet == "mea-co2-h2o-nine-species-estimation/2")
+def test_mea_water_pair_source(mea_matches: PacketMatches) -> None:
+    row = next(row for row in mea_matches if row.packet == "mea-co2-h2o-nine-species-estimation/2")
     assert ("Project-authored ePC-SAFT parameter fit result.", None) in row.sources
 
 
 def test_khudaida_ethanol_association_source() -> None:
-    row = next(row for row in epcsaft.find_packets("ethanol", ROOT) if row.packet == "khudaida-2026-figure-2-electrolyte-lle/6")
+    found = epcsaft.find_packets("ethanol", ROOT)
+    assert ("feos-gross-sadowski-2002/1", "ethanol", True) in {
+        (row.packet, row.component_id, row.loadable) for row in found
+    }
+    row = next(row for row in found if row.packet == "khudaida-2026-figure-2-electrolyte-lle/6")
     assert "10.1021/ie010954d" in {doi for _, doi in row.sources}
 
 
@@ -297,10 +381,11 @@ def test_esper_species_charge() -> None:
     assert (row.charge, row.packet_charge) == (None, 0)
 
 
-def test_esper_rehner_identifier_message() -> None:
-    found = epcsaft.find_packets("unobtainium", ROOT)
-    assert not found
-    assert ("searchable by name, CAS number or InChI string" in found.message) == (ESPER_PRESENT or REHNER_PRESENT)
+def test_esper_rehner_identifier_message(unobtainium_matches: PacketMatches) -> None:
+    assert not unobtainium_matches
+    assert ("searchable by name, CAS number or InChI string" in unobtainium_matches.message) == (
+        ESPER_PRESENT or REHNER_PRESENT
+    )
 
 
 def test_historical_load_refusal() -> None:
