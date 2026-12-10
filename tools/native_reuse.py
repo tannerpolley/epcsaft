@@ -6,12 +6,14 @@ import csv
 import ctypes as C
 import ctypes.util
 import json
+import os
 import re
 import shlex
 import subprocess
 import tempfile
+import time
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from contextlib import closing
 from dataclasses import dataclass
 from functools import cache, partial
@@ -742,7 +744,20 @@ def extract_unit(root, resource, overlays, exported_readers, track_inclusions, c
         clang.disposeIndex(index)
 
 
-def extract_units(root, commands, overlays, jobs, *, exported_readers=(), track_inclusions=False):
+def _terminate_pool(pool: ProcessPoolExecutor) -> None:
+    processes = getattr(pool, "_processes", None) or {}
+    for process in list(processes.values()):
+        if process.is_alive():
+            process.terminate()
+    pool.shutdown(wait=False, cancel_futures=True)
+    for process in list(processes.values()):
+        process.join(timeout=2.0)
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=1.0)
+
+
+def extract_units(root, commands, overlays, jobs, *, exported_readers=(), track_inclusions=False, timeout=None):
     if not commands:
         return
     resource = subprocess.check_output(["clang++-18", "-print-resource-dir"], text=True).strip()
@@ -753,10 +768,36 @@ def extract_units(root, commands, overlays, jobs, *, exported_readers=(), track_
         workers = min(limit, jobs or limit, len(commands))
     if workers == 1:
         yield from map(extract, commands)
+        return
+    budget = float(os.environ.get("EPCSAFT_NATIVE_REUSE_TIMEOUT", "600")) if timeout is None else float(timeout)
+    deadline = time.monotonic() + budget
+    results: list[UnitFacts | None] = [None] * len(commands)
+    pool = ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"))
+    try:
+        pending = {pool.submit(extract, command): index for index, command in enumerate(commands)}
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"native reuse AST extraction timed out after {budget:.1f}s with {len(pending)} unit(s) running"
+                )
+            done, _ = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+            if not done:
+                raise TimeoutError(
+                    f"native reuse AST extraction timed out after {budget:.1f}s with {len(pending)} unit(s) running"
+                )
+            for future in sorted(done, key=lambda item: pending[item]):
+                index = pending.pop(future)
+                results[index] = future.result()
+    except BaseException:
+        _terminate_pool(pool)
+        raise
     else:
-        # The first declaration wins in the merge, so yield in compile database order.
-        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
-            yield from pool.map(extract, commands)
+        pool.shutdown(wait=True)
+    # The first declaration wins in the merge, so yield in compile database order.
+    for unit in results:
+        assert unit is not None
+        yield unit
 
 
 def scan(root, commands, overlays=None, exports=None, *, jobs=None, baseline=None):

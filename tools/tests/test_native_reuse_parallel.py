@@ -4,6 +4,7 @@ import ctypes.util
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -49,12 +50,42 @@ def test_parallel_scan_keeps_compile_database_order(tmp_path, monkeypatch):
         ("epcsaft::first", "a.cpp"), ("epcsaft::last", "z.cpp"), ("epcsaft::shared", "z.cpp")
     ]
 
-    errors = {path: f"#error {path.stem}\n".encode() for path in (first, second)}
+    errors = {first: b"#error z\n"}
     with pytest.raises(RuntimeError, match="could not inspect engine/native/z.cpp") as serial_error:
         native_reuse.scan(tmp_path, commands, errors, jobs=1)
     with pytest.raises(RuntimeError) as parallel_error:
         native_reuse.scan(tmp_path, commands, errors, jobs=2)
     assert str(parallel_error.value) == str(serial_error.value)
+
+
+def _fail_or_stall(root, resource, overlays, exported_readers, track_inclusions, command):
+    if command[1].name == "fail.cpp":
+        raise RuntimeError("immediate worker failure")
+    time.sleep(30.0)
+    return native_reuse.UnitFacts()
+
+
+def test_parallel_scan_fails_fast_and_enforces_timeout(tmp_path, monkeypatch):
+    commands = [(tmp_path, tmp_path / "fail.cpp", ()), (tmp_path, tmp_path / "stall.cpp", ())]
+
+    def fake_check_output(args, **kwargs):
+        if Path(args[0]).name == "build-jobs":
+            return "2\n"
+        return "/unused-resource-dir\n"
+
+    monkeypatch.setattr(native_reuse.subprocess, "check_output", fake_check_output)
+    monkeypatch.setattr(native_reuse, "extract_unit", _fail_or_stall)
+
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="immediate worker failure"):
+        list(native_reuse.extract_units(tmp_path, commands, {}, jobs=2, timeout=10.0))
+    assert time.monotonic() - start < 5.0
+
+    stall_only = [(tmp_path, tmp_path / "stall_a.cpp", ()), (tmp_path, tmp_path / "stall_b.cpp", ())]
+    start = time.monotonic()
+    with pytest.raises(TimeoutError, match="timed out"):
+        list(native_reuse.extract_units(tmp_path, stall_only, {}, jobs=2, timeout=0.5))
+    assert time.monotonic() - start < 5.0
 
 
 def test_cached_mutation_only_reparses_affected_units(tmp_path, monkeypatch):
