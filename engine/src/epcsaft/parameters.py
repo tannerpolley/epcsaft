@@ -212,9 +212,19 @@ def _field(record: Mapping[str, object], group: str) -> str:
     return fields[family] or family
 
 
-def _model_families(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
-                    component_records: Mapping[str, object]) -> dict[str, str]:
-    records = {}
+def _association_volume_scale(record: Mapping[str, Any], choice: str) -> str | None:
+    if "association_volume_scale" not in record:
+        return None
+    scale = record["association_volume_scale"]
+    if not isinstance(scale, str) or scale not in ("sigma-cubed", "diameter-cubed"):
+        raise ParameterError(f"unknown association_volume_scale {scale}")
+    if choice == "none":
+        raise ParameterError("association_volume_scale requires general-site association")
+    return scale
+
+
+def _family_records(document: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    records: dict[str, Mapping[str, Any]] = {}
     for record in _records(document.get("model_families", ()), "model_families"):
         kind = record.get("kind")
         if not isinstance(kind, str) or kind not in _FAMILY_DEFAULTS:
@@ -222,6 +232,12 @@ def _model_families(document: Mapping[str, Any], entries: _Entries, positions: M
         if kind in records:
             raise ParameterError(f"duplicate model choice {kind}")
         records[kind] = record
+    return records
+
+
+def _model_families(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
+                    component_records: Mapping[str, object]) -> dict[str, str]:
+    records = _family_records(document)
     choices = {}
     for kind, default in _FAMILY_DEFAULTS.items():
         record = records.get(kind, {})
@@ -229,6 +245,8 @@ def _model_families(document: Mapping[str, Any], entries: _Entries, positions: M
         if not isinstance(choice, str):
             raise ParameterError(f"unknown {kind} model choice {choice}")
         choices[f"{kind}_choice"] = choice
+        if kind == "association" and (scale := _association_volume_scale(record, choice)) is not None:
+            choices["association_volume_scale"] = scale
         entries.cite(_own(record))
     electrolyte = records["electrolyte"]
     choices["ionic_dispersion_choice"] = str(electrolyte.get("ionic_dispersion", ""))
@@ -414,6 +432,10 @@ def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
     key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in ("choice", *fields) if k in record}
     if kind == "permittivity" and choice == "solvent-volume-weighting":
         key.setdefault("normalization", "solvent-normalized")
+    if kind == "association" and isinstance(choice, str):
+        scale = _association_volume_scale(record, choice)
+        if choice == "general-site":
+            key["association_volume_scale"] = scale or "sigma-cubed"
     return key
 
 
@@ -534,19 +556,19 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                 f"{packet} has no component {missing[0]}; see components[].component_id in {path}"
             )
         selected |= chosen  # a component taken twice is refused by from_mapping as a duplicate component_id
-        declared = {record["kind"]: record for record in document.get("model_families", ())}
+        declared = _family_records(document)
         for kind in absent:
-            record = declared.get(kind, absent[kind])
-            first, kept = families.setdefault(kind, (packet, record))
-            this, that = _family_key(record), _family_key(kept)
+            family_record = declared.get(kind, absent[kind])
+            first, kept = families.setdefault(kind, (packet, family_record))
+            this, that = _family_key(family_record), _family_key(kept)
             if this == that and kept is absent[kind]:
-                families[kind] = (packet, record)  # an omitted family never displaces a declared one
-            if this == that or (kind == "association" and record["choice"] == "none"):
+                families[kind] = (packet, family_record)  # an omitted family never displaces a declared one
+            if this == that or (kind == "association" and family_record["choice"] == "none"):
                 continue
             # A component without sites joins general-site exactly; every other difference is refused.
             if kind != "association" or kept["choice"] != "none":
                 raise _core.ParameterError(f"{kind} model {this} in {packet} conflicts with {that} in {first}")
-            families[kind] = (packet, record)
+            families[kind] = (packet, family_record)
         coefficients = document.get("model_coefficients", [])
         if merged["model_coefficients"] is not None and _unstamped(merged["model_coefficients"]) != _unstamped(coefficients):
             raise _core.ParameterError(f"model_coefficients of {packet} differ from those of {packets[0][0]}")

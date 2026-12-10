@@ -120,7 +120,8 @@ void register_eos(nb::module_& module) {
         "temperature"_a = std::nullopt, "pressure"_a = std::nullopt);
     EPCSAFT_RECORD(module, ParameterEntry, identity, field, index, magnitude, unit);
     EPCSAFT_RECORD(module, ParameterDocument, component_ids, site_ids, site_component, site_multiplicity, base_choice,
-            association_choice, electrolyte_choice, ionic_dispersion_choice, permittivity_choice, polar_choice)
+            association_choice, electrolyte_choice, ionic_dispersion_choice, permittivity_choice, polar_choice,
+            association_volume_scale)
         EPCSAFT_COPIED(ParameterDocument, entries);
     module.def("build_parameters", &build_parameters, "document"_a);
     module.def("prepare_thermochemistry", &prepare_thermochemistry, "record"_a, "source_gas_constant"_a);

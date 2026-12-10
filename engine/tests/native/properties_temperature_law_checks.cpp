@@ -181,10 +181,86 @@ epcsaft::Parameters shifted(epcsaft::Parameters parameters, std::size_t slot, do
     return parameters;
 }
 
+void association_volume_scale() {
+    constexpr double T0 = 298.15, V = 1.0 / RHO;
+    constexpr double limit = 1e-12;
+    auto document = binary_document(true);
+    document.entries.push_back(entry("k", "k_ij", {0, 1}, -0.03, "dimensionless"));
+    document.entries.push_back(entry("E", "association_energy_over_k", {0, 3}, 2500.0, "kelvin"));
+    document.entries.push_back(entry("v", "association_volume", {0, 3}, 0.034, "dimensionless"));
+    const epcsaft::HelmholtzModel legacy(epcsaft::build_parameters(document));
+    document.association_volume_scale = "sigma-cubed";
+    const epcsaft::HelmholtzModel sigma(epcsaft::build_parameters(document));
+    document.association_volume_scale = "diameter-cubed";
+    const epcsaft::HelmholtzModel diameter(epcsaft::build_parameters(document));
+    const auto& p = sigma.parameters();
+    const auto ratio = [&](double t) {
+        const auto d = [&](std::size_t i) {
+            return p.sigma_constant[i] * (1 - 0.12 * std::exp(-3 * p.dispersion_energy_over_k[i] / t));
+        };
+        return std::pow((d(0) + d(1)) / (p.sigma_constant[0] + p.sigma_constant[1]), 3);
+    };
+    document.association_volume_scale = "sigma-cubed";
+    document.entries.back().magnitude *= ratio(T0);
+    const epcsaft::HelmholtzModel rescaled(epcsaft::build_parameters(document));
+    const auto strength = [](double t, const epcsaft::Parameters& parameters) {
+        const auto s = epcsaft::segment_sigma(t, parameters);
+        const auto d = epcsaft::segment_diameter(t, parameters, s);
+        return epcsaft::association_delta(t, RHO, X, parameters, s, d)[3];
+    };
+    const auto values = [](const epcsaft::State& state) {
+        auto out = state.site_fractions;
+        out.insert(out.end(), {state.association, state.pressure});
+        for (const auto& phi : *state.log_fugacity_coefficient) out.push_back(phi.value());
+        return out;
+    };
+    for (double t : {T0 - 25.0, T0, T0 + 25.0}) {
+        const auto tag = "association-volume-scale/T=" + number(t);
+        const auto inputs = model_inputs(diameter.parameters(), t, V, X);
+        const auto actual = strength(t, diameter.parameters());
+        normalized(tag + "/unscaled-strength-ratio", "strength ratio", "1", actual / strength(t, p), ratio(t), 1.0, limit, inputs);
+        normalized(tag + "/rescaled-strength-ratio", "strength ratio", "1", actual / strength(t, rescaled.parameters()),
+            ratio(t) / ratio(T0), 1.0, limit, inputs);
+        CHECK(epcsaft::core::bitwise_equal(values(legacy.state(t, RHO, X)), values(sigma.state(t, RHO, X))));
+        const auto selected = values(diameter.state(t, RHO, X));
+        const auto reference = values(rescaled.state(t, RHO, X));
+        const std::array names = {"X0", "X1", "X2", "X3", "a_assoc", "pressure", "ln_phi0", "ln_phi1"};
+        for (std::size_t i : {0, 3, 4, 5, 6, 7}) {
+            if (t == T0)
+                normalized(tag + "/" + names[i], names[i], i == 5 ? "Pa" : "1", selected[i], reference[i], 1.0, limit, inputs);
+            else
+                CHECK(!close(selected[i], reference[i], limit));
+        }
+    }
+
+    // Scale the directions by T0 and V so a missing diameter chain cannot hide below the unit error floor.
+    const std::vector<double> along_t{T0, 0.0, 0.0, 0.0};
+    const auto difference = [&](double t, epcsaft::DerivativeOrder order) {
+        const auto a = diameter.evaluate(t, V, X, order);
+        const auto b = rescaled.evaluate(t, V, X, order);
+        return std::array{a.value - b.value, T0 * (a.gradient[0] - b.gradient[0]), T0 * T0 * (a.hessian[0] - b.hessian[0]),
+            -V * (a.gradient[1] - b.gradient[1]), (a.gradient[2] - b.gradient[2]) - (a.gradient[3] - b.gradient[3]),
+            -T0 * V * (a.hessian[1] - b.hessian[1]), T0 * ((a.hessian[2] - b.hessian[2]) - (a.hessian[3] - b.hessian[3]))};
+    };
+    const auto inputs = model_inputs(diameter.parameters(), T0, V, X);
+    const auto hessian = epcsaft::DerivativeOrder::Hessian;
+    const auto center = difference(T0, hessian);
+    const std::vector<double> steps{0.04, 0.02, 0.01, 0.005, 0.0025, 0.00125, 0.000625, 0.0003125};
+    const std::vector<std::vector<double>> directions(3, along_t);
+    const auto third = diameter.residual_energy_action(T0, V, X, directions).action.value()
+        - rescaled.residual_energy_action(T0, V, X, directions).action.value();
+    const std::array labels{"T", "TT", "TTT", "T-rho", "T-x"};
+    const std::array exact{center[1], center[2], third, center[5], center[6]};
+    for (std::size_t i = 0; i < exact.size(); ++i)
+        ladder(std::string("association-volume-scale/") + labels[i], "1", exact[i], steps,
+            [&](double h) { return difference(T0 * (1 + h), hessian)[i]; }, inputs);
+}
+
 }  // namespace
 
 void temperature_laws() {
     using recording_support::field;
+    association_volume_scale();
     using recording_support::fields;
     // 1. Published laws. Held 2014 Table 2 water/Na+ 2.37999 - 0.007981 T/K is recentred exactly at 298.15 K:
     // a0 = 2.37999 - 0.007981(298.15) = 0.00045485. Derived values are equation values, not observations.
@@ -450,6 +526,30 @@ void temperature_laws() {
         recording_support::compare(id, "verdict", "bool", ok ? 1.0 : 0.0, 1.0, recording_support::Rule::Absolute, 0.0,
             0.0, "temperature_law", field("message", message));
     };
+    {
+        auto document = binary_document(true);
+        document.association_volume_scale = "diameter-cubed";
+        document.entries.push_back(entry("k01", "k_ij", {0, 1}, 0.0, "dimensionless"));
+        document.entries.push_back(entry("E00", "association_energy_over_k", {0, 1}, 2500.0, "kelvin"));
+        document.entries.push_back(entry("v00", "association_volume", {0, 1}, 0.034, "dimensionless"));
+        add_law(document.entries, "l01", "l_ij", 0, 0, 1, T_R, {0.0, 0.0, NAN_TERM, NAN_TERM, 0.0});
+        document.entries.push_back(entry("", "no_cross_association", {0, 1}, 0.0, "dimensionless"));
+        const auto inactive_pair = epcsaft::build_parameters(document);
+        document.entries.pop_back();
+        document.entries.push_back(entry("E01", "association_energy_over_k", {0, 3}, 2500.0, "kelvin"));
+        document.entries.push_back(entry("v01", "association_volume", {0, 3}, 0.034, "dimensionless"));
+        const epcsaft::HelmholtzModel fixed_law(epcsaft::build_parameters(document));
+        document.association_volume_scale = "sigma-cubed";
+        const auto sigma = epcsaft::build_parameters(document);
+        for (std::size_t slot = 0; slot < 3; ++slot) {
+            const std::vector<epcsaft::ActiveParameter> coordinate{{ParameterFamily::TemperatureLawCoefficient, {slot}}};
+            refused("refuse/diameter-cubed/lij-coefficient/" + std::to_string(slot),
+                [&] { (void)epcsaft::HelmholtzModel(fixed_law.parameters(), coordinate); },
+                "diameter-cubed requires constant zero l_ij on active site pairs");
+            CHECK(epcsaft::HelmholtzModel(inactive_pair, coordinate).active_parameters().size() == 1);
+            CHECK(epcsaft::HelmholtzModel(sigma, coordinate).active_parameters().size() == 1);
+        }
+    }
     {
         const epcsaft::HelmholtzModel crossing(four_site({0.9, 0.01, NAN_TERM, NAN_TERM, NAN_TERM}));
         (void)crossing.state(300.0, RHO, X);

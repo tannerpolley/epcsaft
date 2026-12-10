@@ -24,6 +24,7 @@ from epcsaft.parameters import document_mapping
 from epcsaft.eos import DensityBranch, ParameterActionDirection, ParameterError, PressureActionDirection, PropertyObservable, property_asl_record
 from epcsaft.equilibrium import solve_equilibrium
 from epcsaft.idaes import asl_library
+from tests.equilibrium import test_cross_association_declarations as cross_association
 from tests.native_inputs import (
     HALITE_PARAMETERS, WATER_MOLAR_MASS, halite_in_water, held, held_parameters, p3_forms, record,
 )
@@ -177,6 +178,30 @@ def property_fgh(text: str, q: Any, row: int, fgh: int, phase: str = "liquid") -
     n = len(q)
     hessian = np.array([[h[min(i, j) + max(i, j) * (max(i, j) + 1) // 2] for j in range(n)] for i in range(n)]) if fgh == 2 else None
     return float(v), np.array(g[:n]) if fgh else None, hessian
+
+
+def test_property_callback_preserves_association_volume_scale() -> None:
+    document = cross_association.document([cross_association.NONE])
+    family = next(r for r in document["model_families"] if r["kind"] == "association")
+    T, P, x = 351.0, 1.0e5, [0.8, 0.2]
+    ideal = IdealPolynomial([30.0, 0.0], 300.0, 0.0, 0.0)
+    thermo = record(ideal, ideal, upper=400.0)
+    values = []
+    for scale in (None, "sigma-cubed", "diameter-cubed"):
+        if scale is not None:
+            family["association_volume_scale"] = scale
+        model = Mixture(Parameters.from_mapping(document, components=["ethanol", "water"]), thermochemistry=thermo)
+        batch = model.pressure_actions(T, P, x=x, phase="liquid",
+                                       directions=[PressureActionDirection(0.0, 0.0, [0.0, 0.0])],
+                                       observables=[PropertyObservable.TotalEnthalpy, PropertyObservable.LogFugacityCoefficient])
+        direct = [cast(float, batch.molar_density), *(cast(float, r.value) for r in batch.results)]
+        text = property_asl_record(model)
+        callback = [property_fgh(text, [T, P, *x], row, 0)[0] for row in range(len(direct))]
+        assert [v.hex() for v in callback] == [v.hex() for v in direct], scale
+        values.append(callback)
+    legacy, sigma, diameter = values
+    assert legacy == sigma
+    assert all(d != pytest.approx(s, rel=1e-12, abs=1e-12) for d, s in zip(diameter, sigma, strict=True))
 
 
 def test_property_callback_admits_maximum_real_argument_count() -> None:

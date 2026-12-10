@@ -244,6 +244,10 @@ site factorization under the existing model lock. A miss records the shared EOS
 before replacing the older entry. This bounded reuse avoids rebuilding on every
 aqueous/organic phase switch; it does not change the association solve below.
 
+Evaluate the size factor in EqID: `association_strength` with the current
+isotherm geometry. The diameter-cubed branch uses the same active diameters
+on the tape as the hard-sphere contact term.
+
 Use EqID: `association_mass_action`, EqID: `association_helmholtz` and the
 implicit mass-action identities in full EOS §5. Declare initialization and
 iteration budget; use Newton's method on the admitted site domain, with
