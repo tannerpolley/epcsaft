@@ -76,6 +76,13 @@ rather than substituting residual or zero values. The
 [methane caloric notebook](examples/methane-caloric-properties.ipynb) shows
 thermal records and their independent numerical checks.
 
+Total Helmholtz and Gibbs energies require the same thermal records as
+internal energy, enthalpy and entropy. Residual Gibbs uses the ideal gas at
+the same temperature, pressure and composition and remains available at
+positive compressibility without thermal records. A homogeneous mass-basis
+read requires a positive molar mass for every occupied species. On a
+multiphase StatePoint, select a fluid phase for a mass-specific read.
+
 ## Derivatives and support boundaries
 
 Derivative actions describe a smooth fixed branch and declared coordinate

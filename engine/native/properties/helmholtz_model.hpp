@@ -6,6 +6,7 @@
 #include "core/trace.hpp"
 
 #include "core/convergence.hpp"
+#include "core/physical_constants.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/parameters.hpp"
 #include "core/scalar.hpp"
@@ -321,6 +322,8 @@ struct State final {
     double pressure = 0.0;
     std::vector<std::optional<double>> residual_chemical_potential_over_rt;
     std::optional<std::vector<std::optional<double>>> log_fugacity_coefficient;
+    std::optional<std::vector<std::optional<double>>> fugacity, fugacity_coefficient;
+    std::optional<double> total_helmholtz, total_gibbs, residual_gibbs, molar_mass;
     std::vector<PropertyActionStatus> component_property_status;
     std::array<std::optional<double>, CALORIC_PROPERTY_COUNT> calorics{
         std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
@@ -330,6 +333,19 @@ struct State final {
     }
     ThermochemistryStatus thermochemistry_status = ThermochemistryStatus::MissingRecord;
     double molar_density = 0.0;
+    double molar_volume() const { return 1.0 / molar_density; }
+    std::optional<double> mass_density() const {
+        return molar_mass ? finite_value(molar_density * *molar_mass) : std::nullopt;
+    }
+    std::optional<double> mass_specific(std::optional<double> molar) const {
+        return molar_mass && molar ? finite_value(*molar / *molar_mass) : std::nullopt;
+    }
+    std::optional<double> mass_residual_helmholtz() const {
+        return mass_specific(GAS_CONSTANT_J_PER_MOL_K * temperature * residual_helmholtz);
+    }
+    std::optional<double> free_energy(std::optional<double> energy, std::optional<double> entropy) const {
+        return energy && entropy ? finite_value(*energy - temperature * *entropy) : std::nullopt;
+    }
     double pressure_density_derivative = 0.0;
     std::vector<std::optional<double>> log_fugacity_parameter_derivative;  // component x active, fixed T/P/x
     std::vector<std::optional<double>> density_parameter_derivative, permittivity_parameter_derivative;
@@ -352,6 +368,11 @@ struct State final {
         partial_molar_entropy;  // component order
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
+
+private:
+    static std::optional<double> finite_value(double value) {
+        return std::isfinite(value) ? std::optional{value} : std::nullopt;
+    }
 };
 
 // d(n a_k)/dn_i at constant T, V and n_j for each residual Helmholtz term k; ln phi_i is their sum minus ln Z.

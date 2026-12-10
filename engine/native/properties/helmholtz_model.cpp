@@ -404,10 +404,6 @@ bool is_total(PropertyObservable o) { return is_caloric(o) && property_family(o)
 std::size_t property_index(PropertyObservable o) { return is_caloric(o) ? property_kind(o) : is_fugacity(o) ? 0 : 3; }
 bool is_heat_capacity(PropertyObservable o) { return property_index(o) >= 3; }
 
-double log_pressure_compressibility(double pressure, double temperature, double density) {
-    return std::log(pressure / (GAS_CONSTANT_J_PER_MOL_K * temperature * density));
-}
-
 template<class S>
 S pressure_value(const S& t, const S& rho, const S& phi_v) {
     return (GAS_CONSTANT_J_PER_MOL_K * t) * (rho - phi_v);
@@ -2442,19 +2438,52 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     auto& mu = out.residual_chemical_potential_over_rt;
     mu.resize(nc);
     out.component_property_status.resize(nc, Status::Available);
-    if (z > 0.0 && std::isfinite(z)) out.log_fugacity_coefficient.emplace(nc);
-    else out.unavailable_properties.emplace_back("log_fugacity_coefficient", Status::CentralPropertyUnavailable);
-    const double log_z = out.log_fugacity_coefficient ? std::log(z) : 0.0;
+    // The fixed-pressure reference uses the target; published EOS pressure retains the root residual.
+    const double reference_pressure = root ? root->pressure_closure.target_pressure_pa : p;
+    const double reference_z = root ? reference_pressure / (rt * rho) : z;
+    const bool positive_z = reference_z > 0.0 && std::isfinite(reference_z);
+    const double log_z = positive_z ? std::log(reference_z) : 0.0;
+    const double log_p = positive_z ? std::log(reference_pressure) : 0.0;
+    if (positive_z) {
+        out.log_fugacity_coefficient.emplace(nc);
+        out.fugacity_coefficient.emplace(nc);
+        out.fugacity.emplace(nc);
+        out.residual_gibbs = optional("residual_gibbs", rt * (d.value + ((reference_z - 1.0) - log_z)));
+    } else {
+        for (const char* name : {"log_fugacity_coefficient", "fugacity_coefficient", "fugacity", "residual_gibbs"})
+            out.unavailable_properties.emplace_back(name, Status::CentralPropertyUnavailable);
+    }
+    double mass = 0.0;
+    bool physical_mass = true;
     for (std::size_t i = 0; i < nc; ++i) {
+        if (x[i] > 0.0) {
+            const double component_mass = parameters_.molar_mass_kg_per_mol[i];
+            physical_mass = physical_mass && component_mass > 0.0;
+            mass += x[i] * component_mass;
+        }
         if (ionic_insertion_value(parameters_, x, i, charged)) {
             out.component_property_status[i] = Status::IonicInsertion;
             continue;
         }
         mandatory(key("residual_chemical_potential_over_rt", i), d.gradient[2 + i]);
         mu[i] = d.gradient[2 + i];
-        if (out.log_fugacity_coefficient)
-            (*out.log_fugacity_coefficient)[i] = optional(key("log_fugacity_coefficient", i), *mu[i] - log_z);
+        if (!positive_z) continue;
+        const double ln_phi = *mu[i] - log_z;
+        auto& log_coefficient = (*out.log_fugacity_coefficient)[i];
+        if (std::isfinite(ln_phi)) {
+            log_coefficient = ln_phi;
+            const double phi = std::exp(ln_phi);
+            (*out.fugacity_coefficient)[i] = std::isfinite(phi) ? std::optional{phi}
+                : optional(key("fugacity_coefficient", i), phi);
+            // Evaluate the product independently: a representable fugacity can have an overflowing coefficient.
+            const double f = x[i] == 0.0 ? 0.0 : std::exp(std::log(x[i]) + log_p + ln_phi);
+            (*out.fugacity)[i] = std::isfinite(f) ? std::optional{f} : optional(key("fugacity", i), f);
+        } else {
+            for (const char* name : {"log_fugacity_coefficient", "fugacity_coefficient", "fugacity"})
+                out.unavailable_properties.emplace_back(key(name, i), Status::Nonfinite);
+        }
     }
+    if (physical_mass && mass > 0.0) out.molar_mass = optional("molar_mass", mass);
 
     out.density_parameter_derivative.resize(columns);
     out.log_fugacity_parameter_derivative.resize(nc * columns);
@@ -2505,6 +2534,9 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
             out.calorics[static_cast<std::size_t>(property_observable(2, k))] =
                 optional(caloric_name(2, k), values[k] + *residual);
     }
+    const auto entropy = out.caloric(PropertyObservable::TotalEntropy);
+    out.total_helmholtz = out.free_energy(out.caloric(PropertyObservable::TotalInternalEnergy), entropy);
+    out.total_gibbs = out.free_energy(out.caloric(PropertyObservable::TotalEnthalpy), entropy);
     observations.merge(out.rank_records);
     if (!derived) return out;
 
@@ -2521,13 +2553,8 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         if (cv > 0.0 && out.isothermal_compressibility) {
             out.heat_capacity_ratio = optional("heat_capacity_ratio", cp / cv);
             out.isentropic_compressibility = optional("isentropic_compressibility", *out.isothermal_compressibility * cv / cp);
-            double mass = 0.0;
-            bool valid = true;
-            for (std::size_t i = 0; i < nc; ++i) if (x[i] > 0.0) {
-                valid = valid && parameters_.molar_mass_kg_per_mol[i] > 0.0;
-                mass += x[i] * parameters_.molar_mass_kg_per_mol[i];
-            }
-            if (valid && out.heat_capacity_ratio) out.speed_of_sound = optional("speed_of_sound", std::sqrt(*out.heat_capacity_ratio * slope / mass));
+            if (out.molar_mass && out.heat_capacity_ratio)
+                out.speed_of_sound = optional("speed_of_sound", std::sqrt(*out.heat_capacity_ratio * slope / *out.molar_mass));
         }
     }
     auto& volumes = out.partial_molar_volume.emplace(nc);
@@ -2653,12 +2680,6 @@ State HelmholtzModel::state_at_pressure_cached(
             if (root.convergence.cause.empty()) root.convergence.cause = "published pressure does not meet the requested criteria";
             core::retain_first(root.first_numerical_failure, std::optional{root.convergence});
         }
-    }
-    if (result.log_fugacity_coefficient) {
-        // Fixed-pressure fugacity uses the prescribed P; EOS pressure retains the root residual.
-        const double log_z = log_pressure_compressibility(pressure, temperature, root.molar_density);
-        for (std::size_t i = 0; i < mole_fractions.size(); ++i) if (result.residual_chemical_potential_over_rt[i])
-            (*result.log_fugacity_coefficient)[i] = *result.residual_chemical_potential_over_rt[i] - log_z;
     }
     result.requested_pressure = pressure;
     result.density_convergence = root.convergence;

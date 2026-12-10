@@ -490,6 +490,13 @@ def test_reacting_mea_compares_to_solved_phase_and_closes_entropy(evidence: Any)
         native_value = eq.derivative(model, native, observable, "temperature_k")
         assert point.phase("L")[name] == native_value.value
         check_action(evidence, f"MEA/{name}", point.derivative((name, "L"), wrt="temperature"), native_value)
+    phase = point.phase("L")
+    assert direct.total_gibbs is direct.total_helmholtz is None
+    for name, energy in (("gibbsEnergy", phase.enthalpy), ("helmholtzEnergy", phase.internalEnergy)):
+        expected = energy - point.temperature * phase.entropy
+        same(evidence, f"state-point/MEA/{name}", phase[name], expected, 1e-12, 1e-10)
+        same(evidence, f"state-point/MEA/{name}/mass", phase.read(name, basis="Mass"),
+             expected / phase.molecularWeight, 1e-12, 1e-10)
     for of, native_of, wrt, native_wrt in (
         (("fraction", "L", "carbamate-anion"), ("PhaseMoleFraction", "L", "carbamate-anion"),
          ("feed_amounts_mol", "carbon-dioxide"), ("feed_amounts_mol", "carbon-dioxide")),
@@ -847,7 +854,7 @@ def test_unoffered_properties(benzene: Pure) -> None:
     point = StatePoint(benzene, temperature=450.0, density=8000.0)
     for names, reason in (
         (
-            "gibbsEnergy helmholtzEnergy fugacity fugacityCoefficient logFugacity kvalue logKvalue molecularWeight volume",
+            "logFugacity kvalue logKvalue",
             "native",
         ),
         ("Dmass Hmass Smass Umass Qmass mass_density specific_enthalpy", "Mole basis"),
@@ -861,6 +868,57 @@ def test_unoffered_properties(benzene: Pure) -> None:
             with pytest.raises(StatePointError, match=reason) as failure:
                 _ = point[name]
             assert name in str(failure.value)
+
+
+def test_bulk_mole_mass_reads_and_aliases(evidence: Any) -> None:
+    parameters = Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane",))
+    ideal = IdealCorrelation(IdealPolynomial([35.0, 0.01], 300.0, 1234.0, 150.0), 1e5)
+    model = Pure(parameters, thermochemistry=ThermochemistryRecord(1e5, [[IdealInterval(100.0, 400.0, True, True, ideal)]]))
+    point = StatePoint(model, temperature=150.0, pressure=1e6, phase="Liquid")
+    phase = point.phase("L")
+    state = point.state
+    assert point.molecularWeight == state.molar_mass == parameters.molar_masses[0]
+    for name, field, mass_field in (
+        ("gibbsEnergy", "total_gibbs", "mass_total_gibbs"),
+        ("gibbsFreeEnergy", "total_gibbs", "mass_total_gibbs"),
+        ("helmholtzEnergy", "total_helmholtz", "mass_total_helmholtz"),
+        ("helmholtzFreeEnergy", "total_helmholtz", "mass_total_helmholtz"),
+        ("residualGibbsEnergy", "residual_gibbs", "mass_residual_gibbs"),
+        ("density", "molar_density", "mass_density"),
+        ("volume", "molar_volume", "mass_volume"),
+        ("enthalpy", "total_enthalpy", "mass_total_enthalpy"),
+        ("internalEnergy", "total_internal_energy", "mass_total_internal_energy"),
+        ("entropy", "total_entropy", "mass_total_entropy"),
+        ("heatCapacityCp", "total_isobaric_heat_capacity", "mass_total_isobaric_heat_capacity"),
+        ("heatCapacityCv", "total_isochoric_heat_capacity", "mass_total_isochoric_heat_capacity"),
+    ):
+        molar, mass = getattr(state, field), getattr(state, mass_field)
+        assert molar is not None and mass is not None
+        assert point[name] == point.read(name, basis="Mole") == phase[name] == molar
+        assert point.read(name, basis="Mass") == phase.read(name, basis="mass") == mass
+        evidence.observe(f"state-point/bulk/{name}", molar=molar, mass=mass)
+    for name, value in (
+        ("pressure", 1e6), ("fugacity", state.fugacity), ("fugacityCoefficient", state.fugacity_coefficient),
+        ("compressibilityFactor", state.compressibility_factor), ("speedOfSound", state.speed_of_sound),
+        ("compressibility", state.isothermal_compressibility), ("isobaricExpansivity", state.isobaric_expansivity),
+        ("jouleThomsonCoefficient", state.joule_thomson_coefficient), ("molecularWeight", state.molar_mass),
+    ):
+        assert value is not None and point.read(name, basis="Mass") == point.read(name, basis="Mole") == value
+        evidence.observe(f"state-point/bulk/intensive/{name}", value=value)
+    assert point.quantity("gibbsFreeEnergy", basis="Mass").m_as("J/kg") == state.mass_total_gibbs
+    assert point.quantity("density", basis="Mass").m_as("kg/m**3") == state.mass_density
+    with pytest.raises(StatePointError, match="Mole or Mass"):
+        point.read("enthalpy", basis="volume")
+
+    split = StatePoint(model, temperature=150.0, phaseFraction=0.25)
+    assert split.success
+    with pytest.raises(StatePointError, match="select a phase"):
+        split.read("density", basis="Mass")
+    liquid = split.phase("L")
+    assert liquid.state is not None and liquid.read("density", basis="Mass") == liquid.state.mass_density
+    assert split.SystemVolume is not None
+    with pytest.raises(StatePointError, match="absolute feed basis"):
+        split.read("SystemVolume", basis="Mass")
 
 
 def check_action(evidence: Any, name: str, action: Any, native: eq.SolvedStateActionResult) -> None:

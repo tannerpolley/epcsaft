@@ -1379,7 +1379,7 @@ class State:
     domain_violations: list[OutsideDomain] | None
     unavailable_properties: list[tuple[str, PropertyActionStatus]]
     rank_records: list[NumericalRank]
-    """One homogeneous state with SI molar quantities.
+    """One homogeneous state with SI quantities and explicitly named mass-basis reads.
 
     Notes
     -----
@@ -1406,6 +1406,41 @@ class State:
     """Bulk relative permittivity, dimensionless."""
     residual_helmholtz: float
     """Residual molar Helmholtz energy divided by RT, dimensionless."""
+    total_helmholtz: float | None
+    """Total molar Helmholtz energy u - T*s in J/mol, with the declared ideal thermal reference."""
+    total_gibbs: float | None
+    """Total molar Gibbs energy h - T*s in J/mol, with the declared ideal thermal reference."""
+    residual_gibbs: float | None
+    """Residual molar Gibbs energy in J/mol against ideal gas at the same T, P and composition."""
+    molar_volume: float
+    """Reciprocal molar density in m³/mol."""
+    molar_mass: float | None
+    """Mixture molar mass in kg/mol; unavailable if any occupied species lacks a positive mass."""
+    mass_density: float | None
+    """Density in kg/m³."""
+    mass_volume: float | None
+    """Specific volume in m³/kg."""
+    mass_total_helmholtz: float | None
+    """Total specific Helmholtz energy in J/kg."""
+    mass_residual_helmholtz: float | None
+    """Residual specific Helmholtz energy in J/kg, against ideal gas at the same T, density and composition."""
+    mass_total_gibbs: float | None
+    """Total specific Gibbs energy in J/kg."""
+    mass_residual_gibbs: float | None
+    """Residual specific Gibbs energy in J/kg, against ideal gas at the same T, P and composition."""
+    mass_total_enthalpy: float | None
+    mass_total_internal_energy: float | None
+    mass_total_entropy: float | None
+    mass_total_isobaric_heat_capacity: float | None
+    mass_total_isochoric_heat_capacity: float | None
+    mass_residual_enthalpy: float | None
+    mass_residual_internal_energy: float | None
+    mass_residual_entropy: float | None
+    mass_residual_isobaric_heat_capacity: float | None
+    mass_residual_isochoric_heat_capacity: float | None
+    # Mass calorics use J/kg and J/(kg K) and require the consuming molar value and molar mass.
+    def _mass_specific(self, molar: float | None) -> float | None: ...
+    def _free_energy(self, energy: float | None, entropy: float | None) -> float | None: ...
     compressibility_factor: float
     """Compressibility factor P/(rho RT), dimensionless."""
     requested_pressure: float | None
@@ -1419,8 +1454,12 @@ class State:
     """Dimensionless component ln(phi_i), length n in component_ids order. Direct-density
     states subtract ln(compressibility_factor) from mu_res_i/(RT); pressure-closed
     states subtract ln(P_target/(rho RT)) using the prescribed pressure. The list
-    is None unless the EOS compressibility factor is positive and finite; unavailable
+    is None unless the reference compressibility factor is positive and finite; unavailable
     component chemical potentials give None entries."""
+    fugacity: list[float | None] | None
+    """Fugacity in Pa in component_ids order; a neutral absent component with admitted insertion gives zero."""
+    fugacity_coefficient: list[float | None] | None
+    """Dimensionless coefficient in component_ids order; None entries preserve insertion and overflow refusals."""
     component_property_status: list[PropertyActionStatus]
     """Length n, component_ids order; explains component-property availability, including
     IonicInsertion.
@@ -1756,11 +1795,34 @@ class StateBatch:
     dipolar: list[Optional[float]]
     bulk_relative_permittivity: list[Optional[float]]
     residual_helmholtz: list[Optional[float]]
+    total_helmholtz: list[float | None]
+    total_gibbs: list[float | None]
+    residual_gibbs: list[float | None]
+    molar_volume: list[float | None]
+    molar_mass: list[float | None]
+    mass_density: list[float | None]
+    mass_volume: list[float | None]
+    mass_total_helmholtz: list[float | None]
+    mass_residual_helmholtz: list[float | None]
+    mass_total_gibbs: list[float | None]
+    mass_residual_gibbs: list[float | None]
+    mass_total_enthalpy: list[float | None]
+    mass_total_internal_energy: list[float | None]
+    mass_total_entropy: list[float | None]
+    mass_total_isobaric_heat_capacity: list[float | None]
+    mass_total_isochoric_heat_capacity: list[float | None]
+    mass_residual_enthalpy: list[float | None]
+    mass_residual_internal_energy: list[float | None]
+    mass_residual_entropy: list[float | None]
+    mass_residual_isobaric_heat_capacity: list[float | None]
+    mass_residual_isochoric_heat_capacity: list[float | None]
     compressibility_factor: list[Optional[float]]
     requested_pressure: list[float | None]
     pressure: list[Optional[float]]
     residual_chemical_potential_over_rt: list[Optional[list[Optional[float]]]]
     log_fugacity_coefficient: list[Optional[Optional[list[Optional[float]]]]]
+    fugacity: list[list[float | None] | None]
+    fugacity_coefficient: list[list[float | None] | None]
     component_property_status: list[Optional[list[PropertyActionStatus]]]
     log_fugacity_parameter_derivative: list[Optional[list[Optional[float]]]]
     residual_entropy: list[Optional[float]]

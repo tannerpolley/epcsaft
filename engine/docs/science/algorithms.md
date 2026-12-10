@@ -92,6 +92,17 @@ and Total consumers unavailable. An owned endpoint has a value, but a derivative
 that would cross an undeclared join is unavailable. No total value falls back to
 its residual part.
 
+Homogeneous reads form total Helmholtz energy from internal energy and entropy
+and total Gibbs energy from enthalpy and entropy. StatePoint phase views use
+the resolved equilibrium calorics when the point carries a solved declaration.
+The independent residual Gibbs and fugacity reads use the positive-pressure
+reference in `homogeneous_free_energies` and `component_fugacity`. A
+pressure-closed state uses its prescribed pressure for that reference.
+StatePoint `read(name, basis="Mass")` selects the native mass-basis value for
+a homogeneous point or an explicitly selected phase. Flat Mole reads of
+equilibrium system calorics and absolute extensive system reads keep their
+existing bases.
+
 For the centered polynomial, evaluate $C_p=\sum_k a_k(T-T_{ref})^k$ and anchor
 $h$ and $s$ at the supplied $T_{ref}$. The constant term uses the exact
 $a_0\log(T/T_{ref})$ identity. No insertion derivative at a zero composition
