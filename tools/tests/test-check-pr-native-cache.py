@@ -218,13 +218,19 @@ class LintCache(unittest.TestCase):
         self.lint()
         self.changed.clear()
         extra = self.source / 'extra.hpp'
-        extra.write_text('#define EXTRA_OK 1\n')
-        (self.source / '.clang-tidy').write_text(f"Checks: '-*,bugprone-*'\nExtraArgs: ['-include', '{extra}']\n")
-        self.lint()
-        self.assert_linted(ran=[self.first, self.second], hit=[])
-        extra.write_text('#define EXTRA_OK (1 / 0)\n')
-        self.lint()
-        self.assert_linted(ran=[self.first, self.second], hit=[])
+        for config in (
+            f"Checks: '-*,bugprone-*'\nExtraArgs: ['-include', '{extra}']\n",
+            f"Checks: '-*,bugprone-*'\n'ExtraArgs': ['-include', '{extra}']\n",
+            f"{{Checks: '-*,bugprone-*', ExtraArgsBefore: ['-include', '{extra}']}}\n",
+        ):
+            with self.subTest(config=config):
+                extra.write_text('#define EXTRA_OK 1\n')
+                (self.source / '.clang-tidy').write_text(config)
+                self.lint()
+                self.assert_linted(ran=[self.first, self.second], hit=[])
+                extra.write_text('#define EXTRA_OK (1 / 0)\n')
+                self.lint()
+                self.assert_linted(ran=[self.first, self.second], hit=[])
 
 
 if __name__ == '__main__':

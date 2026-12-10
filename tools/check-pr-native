@@ -82,6 +82,22 @@ def compile_source(entry):
     return path if path.is_absolute() else Path(os.path.normpath(Path(entry['directory']) / path))
 
 
+def _has_extra_args(data):
+    try:
+        import yaml
+        documents = list(yaml.safe_load_all(data))
+    except ImportError:
+        return b'ExtraArgs' in data
+    except Exception:
+        return True
+    for document in documents:
+        if document is None:
+            continue
+        if not isinstance(document, dict) or 'ExtraArgs' in document or 'ExtraArgsBefore' in document:
+            return True
+    return False
+
+
 def lint_key(unit, entries, records, root, toolchain, fingerprint):
     def normalize_path(value):
         prefix = str(root) + '/'
@@ -103,7 +119,7 @@ def lint_key(unit, entries, records, root, toolchain, fingerprint):
             config = parent / '.clang-tidy'
             if config.exists() or config.is_symlink():
                 # ExtraArgs/ExtraArgsBefore can add preprocessor inputs outside Ninja's depfile.
-                if re.search(rb'(?m)^\s*ExtraArgs(?:Before)?\s*:', config.read_bytes()):
+                if _has_extra_args(config.read_bytes()):
                     return None
                 configurations.append(file_input(config))
         inputs = []
