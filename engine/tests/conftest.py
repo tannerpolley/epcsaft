@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import json
 from typing import Any
 
 import pytest
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Pre-create IDAES runtime directories before xdist workers import idaes concurrently."""
+    if hasattr(config, "workerinput") or not config.getoption("numprocesses", default=None):
+        return
+    if importlib.util.find_spec("idaes") is not None:
+        importlib.import_module("idaes")
 
 
 class Report:

@@ -33,6 +33,7 @@ def read(p: Any, r: Any, observables: Any, direction: Any = None) -> Any:
     return items
 
 
+@pytest.mark.application
 @pytest.mark.parametrize("T", [298.15, 318.15])
 @pytest.mark.parametrize("h", [True, False])
 def test_mea_ph_ps(T: float, h: bool, evidence: Any) -> None:
@@ -88,6 +89,7 @@ def test_mea_ph_ps(T: float, h: bool, evidence: Any) -> None:
     assert action == pytest.approx(expected, rel=1e-6)
 
 
+@pytest.mark.application
 def test_reacting_liquid_disappearance(evidence: Any) -> None:
     p = problem(393.15)
     p.pressure = c.FreeValue.fixed(20_000.0)

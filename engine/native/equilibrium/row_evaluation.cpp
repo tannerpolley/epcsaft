@@ -3,9 +3,11 @@
 #include "core/linear_error.hpp"
 #include "core/physical_constants.hpp"
 #include "core/trace.hpp"
-#include "properties/helmholtz_tape.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
-#include <Eigen/Dense>
+#include <cppad/cppad.hpp>
+
+#include <Eigen/QR>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -202,7 +204,8 @@ std::vector<ReactionSpec> central_reference_reactions(const HelmholtzModel& mode
         diagnostics.push_back(std::move(reference));
         const auto& ref = diagnostics.back();
         if (ref.status != NeutralReferenceStatus::Available || !ref.partial())
-            throw ReferenceUnavailable(label + (ref.message.empty() ? "" : " " + ref.message));
+            throw ReferenceUnavailable(label + (ref.message.empty() ? "" : " " + ref.message),
+                ref.density_convergence && ref.density_convergence->stop == core::Stop::converged_to_floor);
         double log_k;
         try {
             log_k = center.log_k(law) + center.log_scale(law);
@@ -237,6 +240,11 @@ void admit_solid_declarations(const HelmholtzModel& model, const std::optional<N
             throw refuse("needs a neutral reference and reference_pressure_pa, the source standard pressure");
         if (!(std::isfinite(solid.molar_volume_m3_per_mol) && solid.molar_volume_m3_per_mol > 0.0))
             throw refuse("molar volume must be positive and finite");
+        for (const auto bound : {solid.pressure_min_pa, solid.pressure_max_pa})
+            if (bound && !(std::isfinite(*bound) && *bound > 0.0))
+                throw refuse("pressure bounds must be positive and finite");
+        if (solid.pressure_min_pa && solid.pressure_max_pa && *solid.pressure_min_pa > *solid.pressure_max_pa)
+            throw refuse("pressure_min_pa must not exceed pressure_max_pa");
     }
 }
 
@@ -248,7 +256,11 @@ std::vector<SolidLogK> solid_log_k(const HelmholtzModel& model, double T, double
     std::vector<ReactionSpec> laws;
     std::vector<std::size_t> rows(solids.size());
     std::iota(rows.begin(), rows.end(), 0);
-    for (const auto& solid : solids) laws.push_back(solid_law(solid));
+    for (const auto& solid : solids) {
+        if (solid.outside_pressure_interval(P))
+            throw std::invalid_argument("solid " + solid.name + ": pressure outside reaction correlation");
+        laws.push_back(solid_law(solid));
+    }
     auto coordinates = jets;
     coordinates.pressure_order = coordinates.reference_order = 0;
     auto refs = center.columns(laws, rows, coordinates, {}, jets.temperature_order > 1);

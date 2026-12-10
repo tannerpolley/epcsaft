@@ -6,7 +6,7 @@
 #include "core/trace.hpp"
 #include "equilibrium/stoichiometry.hpp"
 
-#include <Eigen/Dense>
+#include <Eigen/LU>
 
 #include <algorithm>
 #include <array>
@@ -1126,8 +1126,11 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, const Driver
             last = std::move(traced.states.back());
             retain();
             if (continuation_detail::admit(target, last, {}, true, scope, &limits)) {
-                last.declaration = std::make_shared<const EquilibriumProblem>(target.problem);
-                return last;
+                if (!target.has_reaction || last.convergence.stop == core::Stop::converged) {
+                    last.declaration = std::make_shared<const EquilibriumProblem>(target.problem);
+                    return last;
+                }
+                last.message = "recovery endpoint: " + core::describe(last.convergence);
             }
         } else {
             last.message = traced.message;
@@ -1153,9 +1156,15 @@ EquilibriumResult recover_from_source(const CompiledSystem& target, EquilibriumR
     if (failed.success || std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE")) return failed;
     if (target.has_reaction) {
         const auto& p = target.problem;
-        if (!uses_scaled_pivoting(failed.linear_solver) || failed.retry != Retry::Source || failed.topology_event != TopologyEvent::None || !supports_work_limit(p)
+        if (!uses_scaled_pivoting(failed.linear_solver) || !failed.source_recovery_requested() || failed.topology_event != TopologyEvent::None || !supports_work_limit(p)
             || !p.topology_declared || p.prescribed_liquid_composition || p.solver_options.nested_solve
             || core::CalculationWork::active_limit()) return failed;
+        if (allowance && failed.retry != Retry::Source) {
+            // A trial refusal does not supersede a caller's exhausted work limit.
+            const auto limit = solve_refusal(failed).limit;
+            if (limit != core::WorkLimit::none && (limit != core::WorkLimit::attempt_iterations
+                || allowance->attempt_iterations != policy::EQUILIBRIUM_MAX_ITERATIONS.value)) return failed;
+        }
     } else if (!one_component_two_density_eligible(target)) return failed;
     auto own = DriverLimits::recovery_allowance(std::chrono::steady_clock::time_point::max(), policy::EQUILIBRIUM_RECOVERY_WORK.value);
     const auto& work = allowance ? *allowance : own;

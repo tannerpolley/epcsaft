@@ -51,7 +51,7 @@ paths="$(printf '%s\n' "${changed[@]}")"
 tools_changed=false
 grep -q '^tools/' <<<"$paths" && tools_changed=true
 reuse=false
-reuse_inputs='^engine/(native/|build/subprojects/)|(^|/)meson(\.build|\.options|_options\.txt)$|^tools/(check-engine-architecture\.py|native_reuse\.py|native-reuse-classifications\.tsv)$'
+reuse_inputs='^engine/(native/|build/subprojects/)|(^|/)meson(\.build|\.options|_options\.txt)$|^tools/(check-engine-architecture\.py|native_(reuse|exports)\.py|native-reuse-classifications\.tsv)$'
 if [[ "${EPCSAFT_SKIP_NATIVE_REUSE:-}" != 1 ]] && { [[ "${1:-}" == --all ]] || grep -Eq "$reuse_inputs" <<<"$paths"; }; then
     reuse=true
 fi
@@ -105,7 +105,26 @@ mkdir -p build/test-results
 # JUnit goes to a temporary file first, so a reader never sees a partial report.
 xml=build/test-results/pytest.xml
 if [[ "$python_batch" == true ]]; then
-    timed pytest env -C engine ../.venv/bin/python -m pytest -q -m 'not release and not application' --junitxml="../$xml.tmp" || failed=1
+    pytest_jobs="$(tools/build-jobs)"
+    if ((pytest_jobs > 4)); then
+        pytest_jobs=4
+    fi
+    if [[ -n "${EPCSAFT_PYTEST_JOBS+x}" ]]; then
+        if [[ ! "$EPCSAFT_PYTEST_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "EPCSAFT_PYTEST_JOBS must be a positive integer (got '$EPCSAFT_PYTEST_JOBS')" >&2
+            exit 2
+        fi
+        if ((EPCSAFT_PYTEST_JOBS < pytest_jobs)); then
+            pytest_jobs="$EPCSAFT_PYTEST_JOBS"
+        fi
+    fi
+    pytest_env=() pytest_args=()
+    if ((pytest_jobs > 1)) && .venv/bin/python -c 'import xdist' 2>/dev/null; then
+        pytest_env=(OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1)
+        pytest_args=(-n "$pytest_jobs" --dist loadscope)
+    fi
+    timed pytest env -C engine "${pytest_env[@]}" ../.venv/bin/python -m pytest "${pytest_args[@]}" \
+        -q -m 'not release and not application' --junitxml="../$xml.tmp" || failed=1
     mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     # Solid equilibrium and actions depend on the Engine, their declarations, and the two parameter packets.
     if [[ "${1:-}" == --all ]] || grep -Eq \
@@ -138,25 +157,28 @@ if [[ "$python_batch" == true ]]; then
         mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     fi
 fi
-# Start native test builds after pytest, whose subprocesses need the same Ninja lock to import the editable Engine.
 architecture_build="$(<build/environment-wheel/meson-build-dir)"
 tools/locked-ninja -C "$architecture_build" pcsaft_superancillary_table.hpp
+architecture_args=(--build-dir "$architecture_build")
+if [[ "$python_batch" == true ]]; then
+    # Finish all editable imports before native tests acquire the shared Ninja lock.
+    timed engine-architecture-stub .venv/bin/python tools/check-engine-architecture.py --linked-stub-only || failed=1
+    architecture_args+=(--linked-images)
+fi
+[[ "$reuse" == true ]] || architecture_args+=(--skip-reuse)
 (
     default_status=0
     timed native-default bash engine/tools/run-native-tests.sh || default_status=$?
     if [[ "$python_batch" == true && -f build/test-results/native.xml ]]; then
         cp build/test-results/native.xml build/test-results/native-default.xml
     fi
-    ((${#slow_tests[@]} == 0)) || timed native-slow bash engine/tools/run-native-tests.sh "${slow_tests[@]}"
+    ((${#slow_tests[@]} == 0)) || timed native-slow bash engine/tools/run-native-tests.sh --exclude-default "${slow_tests[@]}"
     exit "$default_status"
 ) &
 native_pid=$!
 
 timed ruff env -C engine ../.venv/bin/ruff check src tests || failed=1
 timed mypy env -C engine ../.venv/bin/mypy || failed=1
-architecture_args=(--build-dir "$architecture_build")
-[[ "$python_batch" == false ]] || architecture_args+=(--linked)
-[[ "$reuse" == true ]] || architecture_args+=(--skip-reuse)
 timed engine-architecture .venv/bin/python tools/check-engine-architecture.py "${architecture_args[@]}" || failed=1
 wait "$native_pid" || failed=1
 ((failed == 0)) || exit 1

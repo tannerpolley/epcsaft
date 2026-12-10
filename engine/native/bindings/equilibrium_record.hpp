@@ -273,6 +273,10 @@ template <class A> void solid_rows(A& a, std::vector<SolidSpec>& solids, std::op
         if (!r.correlation) throw std::invalid_argument("ASL solid rows require a ln K(T) law");
         if constexpr (!std::is_same_v<A, AslRecordWriter>)
             solid = {r.name, r.stoichiometry, r.equilibrium_constant, r.correlation, r.reference, 0.0, {}};
+        if (a.present("pressure_bounds", solid.pressure_min_pa || solid.pressure_max_pa)) {
+            optional(a, solid.pressure_min_pa, numbers(a));
+            optional(a, solid.pressure_max_pa, numbers(a));
+        }
         a.number(solid.molar_volume_m3_per_mol);
         if (!reference) ideal_intervals(a, solid.calorics);
     }

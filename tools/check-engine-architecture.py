@@ -669,31 +669,50 @@ def rule_stub_matches_extension() -> list[str]:
     return findings
 
 
+def report_checks(checks) -> int:
+    failed = 0
+    for name, findings in checks:
+        print(f"{'FAIL' if findings else 'ok  '}  {name}")
+        for finding in findings:
+            print(f"        {finding}")
+        failed += bool(findings)
+    return failed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--build-dir", type=Path)
-    parser.add_argument("--linked", action="store_true", help="also check the editable extension and linked images")
+    parser.add_argument("--jobs", type=int, help="limit parallel AST scans (1 runs serially)")
+    linked = parser.add_mutually_exclusive_group()
+    linked.add_argument("--linked", action="store_true", help="also check the editable extension and linked images")
+    linked.add_argument("--linked-stub-only", action="store_true", help="only compare the stub to the editable extension")
+    linked.add_argument("--linked-images", action="store_true", help="also check linked images without importing the extension")
     reuse = parser.add_mutually_exclusive_group()
     reuse.add_argument("--reuse-inventory", metavar="REVISION", help="generate a Markdown inventory of a production revision")
     reuse.add_argument("--reuse-self-test", action="store_true", help="run the retained-operand mutation controls")
     reuse.add_argument("--reuse-ledger", action="store_true", help="refresh current keys and counts in the classification TSV")
     reuse.add_argument("--skip-reuse", action="store_true", help="skip the Clang inventory and reuse ledger checks")
     arguments = parser.parse_args()
+    if arguments.jobs is not None and arguments.jobs < 1:
+        parser.error("--jobs must be a positive integer")
+    if arguments.linked_stub_only:
+        return report_checks([("type stub matches the extension", rule_stub_matches_extension())])
     if not arguments.build_dir:
         parser.error("--build-dir must point to the configured production Meson build")
 
+    linked_images = arguments.linked or arguments.linked_images
     reuse_checks = []
     if not arguments.skip_reuse:
         try:
             if arguments.reuse_self_test:
                 for result in export_self_test():
                     print("ok  ", result)
-                for result in self_test(ROOT, arguments.build_dir):
+                for result in self_test(ROOT, arguments.build_dir, jobs=arguments.jobs):
                     print("ok  ", result)
                 return 0
             ledger = ROOT / "tools/native-reuse-classifications.tsv"
-            exports = NativeExports(arguments.build_dir / "libepcsaft_native.so", ledger) if arguments.linked else None
-            units, retained = inspect(ROOT, arguments.build_dir, arguments.reuse_inventory, exports)
+            exports = NativeExports(arguments.build_dir / "libepcsaft_native.so", ledger) if linked_images else None
+            units, retained = inspect(ROOT, arguments.build_dir, arguments.reuse_inventory, exports, jobs=arguments.jobs)
             if exports is not None:
                 reuse_checks.append(("confined readers and phase-point operands stay private", exports.findings()))
         except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
@@ -729,16 +748,12 @@ def main() -> int:
         ("exact Hessian callback", rule_exact_hessian_callback()),
     ]
     checks += reuse_checks
-    if arguments.linked:
+    if linked_images:
         checks += [("archive is Python-free", rule_archive_is_python_free(arguments.build_dir)),
-                   ("Ipopt and any static MUMPS are hidden", rule_ipopt_is_hidden(arguments.build_dir)),
-                   ("type stub matches the extension", rule_stub_matches_extension())]
-    failed = 0
-    for name, findings in checks:
-        print(f"{'FAIL' if findings else 'ok  '}  {name}")
-        for finding in findings:
-            print(f"        {finding}")
-        failed += bool(findings)
+                   ("Ipopt and any static MUMPS are hidden", rule_ipopt_is_hidden(arguments.build_dir))]
+    if arguments.linked:
+        checks.append(("type stub matches the extension", rule_stub_matches_extension()))
+    failed = report_checks(checks)
     print(f"\n{len(sources())} sources under engine/native, {failed} rule(s) failing")
     return 1 if failed else 0
 

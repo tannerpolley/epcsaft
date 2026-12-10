@@ -2,6 +2,8 @@
 #include "fixtures/association_stress.hpp"
 #include "properties_checks_shared.hpp"
 
+#include <iostream>
+
 namespace properties_checks {
 
 double p4_reference(

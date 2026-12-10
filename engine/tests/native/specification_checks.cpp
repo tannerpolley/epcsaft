@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <limits>
 #include <iomanip>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 namespace {
