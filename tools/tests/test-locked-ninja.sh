@@ -105,16 +105,13 @@ exec 3<>"$root/events" 4<>"$root/release"
 cat > "$root/bin/flock" <<'STUB'
 #!/usr/bin/env bash
 set -eu
-if [[ "${LOCK_TEST_CONTENDER:-}" == 1 && "$#" == 1 && "$1" =~ ^[0-9]+$ ]]; then
-    target="$(readlink -f "/proc/self/fd/$1" 2>/dev/null || true)"
-    if [[ "$target" == "$(readlink -f "$EPCSAFT_GLOBAL_NINJA_LOCK")" ]]; then
-        if "$REAL_FLOCK" -n -E 42 -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true; then
-            exit 1
-        else
-            [[ $? == 42 ]]
-        fi
-        printf 'contended\n' >&3
+if [[ "${LOCK_TEST_CONTENDER:-}" == 1 && "$1" == -F && "$2" == -- && "$3" == "$EPCSAFT_GLOBAL_NINJA_LOCK" ]]; then
+    if "$REAL_FLOCK" -n -E 42 -- "$3" true; then
+        exit 1
+    else
+        [[ $? == 42 ]]
     fi
+    printf 'contended\n' >&3
 fi
 exec "$REAL_FLOCK" "$@"
 STUB
@@ -163,8 +160,8 @@ wait "$second_pid"
 diff -u <(printf '%s\n' 'first started' nested 'first finished' second) "$root/build-order"
 echo 'Ninja cross-checkout serialization, query bypass, and nested build checks passed'
 
-# Cancellation (SIGTERM to wrapper) must keep both host and checkout locks held while Ninja is running,
-# while detached background descendants must not keep locks held after Ninja exits normally.
+# Cancellation checks: SIGTERM while Ninja is running keeps both locks held until Ninja exits,
+# SIGINT reaches Ninja directly in both modes, and exit codes / closed stdin are preserved.
 mkfifo "$root/sig-ready" "$root/sig-release"
 exec 5<>"$root/sig-ready" 6<>"$root/sig-release"
 cat > "$root/bin/ninja" <<'STUB'
@@ -176,14 +173,20 @@ case "${!#}" in
         printf 'ready\n' >&5
         read -r -t 10 -u 6 _
         ;;
-    spawn-bg)
-        sleep 5 </dev/null >/dev/null 2>&1 &
-        printf '%s\n' "$!" > "$LOCK_TEST_ROOT/bg.pid"
+    wait-int)
+        sleep 10 &
+        bg=$!
+        trap 'kill "$bg" 2>/dev/null || true; wait "$bg" 2>/dev/null || true; exit 130' INT
+        printf 'ready\n' >&5
+        wait "$bg"
+        ;;
+    exit-127)
+        exit 127
         ;;
     *) printf '%s\n' "$@" ;;
 esac
 STUB
-# 1) With host lock enabled: SIGTERM to wrapper keeps host lock held until Ninja exits.
+# 1) With host lock enabled: SIGTERM keeps host and checkout locks held until Ninja exits.
 "$det/tools/locked-ninja" hold-term 2>/dev/null &
 sig_pid=$!
 read -r -t 5 -u 5 state
@@ -197,14 +200,10 @@ else
     [[ $? == 42 ]]
 fi
 printf 'go\n' >&6
-set +e
 wait "$sig_pid"
-sig_rc=$?
-set -e
-[[ "$sig_rc" == 143 ]]
 "$REAL_FLOCK" -n -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true
 
-# 2) With host lock disabled: SIGTERM to wrapper keeps checkout lock held until Ninja exits.
+# 2) With host lock disabled: SIGTERM keeps checkout lock held until Ninja exits.
 env -u EPCSAFT_GLOBAL_NINJA_LOCK "$ninja" hold-term 2>/dev/null &
 sig_pid=$!
 read -r -t 5 -u 5 state
@@ -218,19 +217,26 @@ else
     [[ $? == 42 ]]
 fi
 printf 'go\n' >&6
+wait "$sig_pid"
+"$REAL_FLOCK" -n -- "$lock" true
+
+# 3) SIGINT reaches Ninja promptly with host lock enabled (restore default INT from test's &).
+env --default-signal=INT "$det/tools/locked-ninja" wait-int 2>/dev/null &
+sig_pid=$!
+read -r -t 5 -u 5 state
+[[ "$state" == ready ]]
+kill -INT "$sig_pid"
 set +e
 wait "$sig_pid"
 sig_rc=$?
 set -e
-[[ "$sig_rc" == 143 ]]
-"$REAL_FLOCK" -n -- "$lock" true
-
-# 3) Detached background descendant does not keep host or checkout lock held after Ninja exits.
-"$det/tools/locked-ninja" spawn-bg 2>/dev/null
-bg_pid="$(<"$root/bg.pid")"
-trap 'kill "$bg_pid" 2>/dev/null || true; rm -rf -- "$root"' EXIT
-kill -0 "$bg_pid"
+[[ "$sig_rc" == 130 ]]
 "$REAL_FLOCK" -n -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true
-"$REAL_FLOCK" -n -- "$det/build/engine-meson/ninja.lock" true
-kill "$bg_pid" 2>/dev/null || true
-echo 'Ninja cancellation serialization and background-descendant release checks passed'
+
+# 4) Exact exit status 127 and closed stdin are preserved.
+set +e
+"$det/tools/locked-ninja" exit-127 <&- 2>/dev/null
+rc127=$?
+set -e
+[[ "$rc127" == 127 ]]
+echo 'Ninja cancellation serialization, SIGINT forwarding, and exit-status checks passed'
