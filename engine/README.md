@@ -59,9 +59,13 @@ install `engine/` editable for the downstream batch; imports then rebuild change
 native sources with Ninja and Python edits need no rebuild. `uv.lock` is the only dependency lock;
 declarations and lock changes land together. Rerun setup after a lock change. Setup rebuilds after a compiler or HiGHS change; after another
 system library upgrade, remove `build/engine-meson/shared` and rerun setup.
-`epcsaft.provenance()` identifies the loaded Engine. `tools/build-jobs` caps compile
-jobs by available memory and the active CPU allowance. Use `EPCSAFT_BUILD_JOBS` to
-request a lower maximum. New Engine Ninja trees allow one link at a time.
+`epcsaft.provenance()` identifies the loaded Engine. `tools/build-engine.sh`
+(called by `tools/setup.sh`) and `tools/native-run` are the supported build entry
+points; `tools/build-engine.sh` installs the `.venv/bin/ninja` shim, and
+`tools/locked-ninja` enforces the compile-job cap from `tools/build-jobs`,
+which uses available memory and the active CPU allowance. Use
+`EPCSAFT_BUILD_JOBS` to request a lower maximum. New Engine Ninja trees allow
+one link at a time.
 
 The instrumented checks (`check-pr-native`) additionally require `clang-18`,
 `clang++-18`, `clang-tidy-18`, `run-clang-tidy-18`, `file` and `nm`. The line budgets
@@ -193,7 +197,7 @@ For a debugger, configure an unstripped debug tree once from the repository root
 ```bash
 export PATH="$PWD/.venv/bin:$PATH"   # Meson and the nanobind it finds live in the .venv
 meson setup build/engine-debug engine -Dbuildtype=debug -Dstrip=false
-meson compile -C build/engine-debug surface_example
+meson compile -C build/engine-debug -j "$(tools/build-jobs)" surface_example
 gdb --args build/engine-debug/surface_example
 ```
 
