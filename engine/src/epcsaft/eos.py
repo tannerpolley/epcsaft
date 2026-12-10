@@ -297,7 +297,7 @@ class Mixture:
         P: float | Sequence[float] | None = None,
         x: Sequence[float] | Mapping[str, float] | Sequence[Sequence[float]] | None = None,
         phase: str | None = None, derived_properties: bool | None = None,
-        workers: int = 1,
+        workers: int | None = None,
     ) -> StateBatch:
         """Evaluate independent homogeneous states in one native call.
 
@@ -316,8 +316,8 @@ class Mixture:
             Shared pressure-density branch, with no preceding-row anchor.
         derived_properties : bool, optional
             Request the scalar derived properties on every row.
-        workers : int, default 1
-            Native workers. Use 0 to select the hardware thread count.
+        workers : int, optional
+            Positive number of native workers. Omit for one worker.
 
         Returns
         -------
@@ -330,7 +330,8 @@ class Mixture:
         Raises
         ------
         ParameterError
-            Structural inputs disagree, composition is missing, or phase is unknown.
+            Structural inputs disagree, composition is missing, phase is unknown,
+            or workers is less than one.
         TypeError
             Numeric arrays cannot be converted to the declared shapes.
 
@@ -339,6 +340,9 @@ class Mixture:
         Physical refusals affect only their row. There is no implicit
         continuation or global phase-stability claim.
         """
+        workers = 1 if workers is None else workers
+        if workers < 1:
+            raise ParameterError("workers must be at least 1")
         value, branch = _state_coordinate(rho, P), _branch(phase)
         values = cast(Sequence[float], value) if hasattr(value, "__iter__") else (cast(float, value),)
         matrix = x is not None and not isinstance(x, Mapping) and len(x) > 0 and hasattr(x[0], "__iter__")
@@ -637,15 +641,18 @@ class Mixture:
     def pressure_first_actions(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
         observables: Sequence[PropertyObservable], directions: Sequence[PressureActionDirection],
-        anchor: State | None = None, workers: int = 1,
+        anchor: State | None = None, workers: int | None = None,
     ) -> list[PropertyActionBatch]:
         """Evaluate independent first actions at one pressure-closed state.
 
         Inputs and units follow ``pressure_actions``. Supply one or more directions.
         Each direction returns one batch in input order, with the same values,
         actions and availability as a singleton ``pressure_actions`` request.
-        Use 0 workers to select the hardware thread count.
+        Supply a positive worker count or omit it for one worker.
         """
+        workers = 1 if workers is None else workers
+        if workers < 1:
+            raise ParameterError("workers must be at least 1")
         return self._pressure_action(
             self._model.pressure_first_actions, T, P, x, phase, observables, directions, anchor, workers=workers,
         )

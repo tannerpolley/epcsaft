@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from epcsaft import (
-    DensityBranch, Mixture, Parameters, PressureActionDirection, PropertyObservable,
+    DensityBranch, Mixture, ParameterError, Parameters, PressureActionDirection, PropertyObservable,
     Pure, State, StateBatch, StateStatus, trace,
 )
 from epcsaft.parameters import document_mapping
@@ -136,6 +136,8 @@ def test_state_arrays_isolate_failures() -> None:
     assert ideal.states([], rho=200.).rows == []
     with pytest.raises(ValueError, match="array length"):
         ideal.states([300., 310.], rho=[200., 300., 400.])
+    with pytest.raises(ParameterError, match="workers must be at least 1"):
+        ideal.states([300.], rho=200., workers=0)
 
 
 def test_state_arrays_keep_optional_and_active_outputs() -> None:
@@ -169,33 +171,37 @@ def test_state_workers_preserve_values_and_failures(name: str) -> None:
     pressures[3] = -1.0
     pressures[17] = 1e30
     if phase == "liquid":
-        pressures[12] = 1.0
+        pressures[12] = pressures[13] = 1.0
 
     def evaluate(workers: int) -> StateBatch:
         return model.states(temperatures, P=pressures, x=x, phase=phase, derived_properties=True, workers=workers)
 
     def snapshot(result: StateBatch) -> Any:
-        columns = (*FIELDS, "status", "cause", "domain_violations")
+        columns = (*FIELDS, "status", "cause", "domain_violations", "failure_record")
         records = plain({field: getattr(result, field) for field in columns})
+        # A cold isotherm scan at a chunk boundary changes the evaluation count.
+        for record in records["failure_record"]:
+            if record is not None:
+                assert record.pop("evaluations") > 0
         for record in records["density_convergence"]:
             if record is not None:
-                # Successful solve counts are performance diagnostics. Failure counts are checked below.
                 del record["evaluations"]
         return ieee_bits(records)
 
     serial = evaluate(1)
     assert any(row is not None for row in serial.rows)
     assert serial.rows[3] is None and serial.rows[17] is None
-    if phase == "liquid":
-        assert serial.status[12] == StateStatus.PressurePrecisionLimited
-        assert serial.failure_record[12] is not None
-    parallel = {workers: evaluate(workers) for workers in (2, 8)}
-    for result in parallel.values():
+    parallel = (evaluate(2), evaluate(8))
+    for result in parallel:
         assert snapshot(result) == snapshot(serial)
-    failures = ieee_bits(plain(serial.failure_record))
-    assert {workers: ieee_bits(plain(result.failure_record)) for workers, result in parallel.items()} == {
-        2: failures, 8: failures,
-    }
+    if phase == "liquid":
+        assert serial.status[12:14] == [StateStatus.PressurePrecisionLimited] * 2
+        cold = [result.failure_record[12] for result in parallel]
+        warm = [result.failure_record[13] for result in (serial, *parallel)]
+        # Row 12 starts a chunk with both parallel worker counts. Row 13 always reuses its scan.
+        for records in (cold, warm):
+            assert all(record is not None for record in records)
+            assert len({record.evaluations for record in records if record is not None}) == 1
 
 
 @pytest.mark.parametrize("name", ["propane", "association", "salt"])
@@ -207,6 +213,9 @@ def test_pressure_first_action_workers_preserve_columns(name: str) -> None:
     observables = [PropertyObservable.LogFugacityCoefficient, PropertyObservable.ResidualEnthalpy]
     serial = model.pressure_first_actions(t, p, x=x, phase=phase, observables=observables, directions=directions)
     assert all(batch.density_action for batch in serial)
+    if name == "propane":
+        with pytest.raises(ParameterError, match="workers must be at least 1"):
+            model.pressure_first_actions(t, p, x=x, phase=phase, observables=observables, directions=directions, workers=0)
     branch = DensityBranch.Liquid if phase == "liquid" else DensityBranch.Vapor
     native = model._model
     refused = native.pressure_first_actions(t, p, x, branch, observables, directions, 1e-30)
@@ -224,7 +233,7 @@ def test_pressure_first_action_workers_preserve_columns(name: str) -> None:
 
 def test_array_materializes_owned_numeric_columns() -> None:
     model = model_for("salt")
-    result = model.states([298.15] * 3, rho=55000., x=[[1., 0., 0.], [.98, .012, .008], [.98, .01, .01]], workers=0)
+    result = model.states([298.15] * 3, rho=55000., x=[[1., 0., 0.], [.98, .012, .008], [.98, .01, .01]], workers=2)
     for field, shape in (
         ("pressure", (3,)),
         ("requested_pressure", (3,)),
