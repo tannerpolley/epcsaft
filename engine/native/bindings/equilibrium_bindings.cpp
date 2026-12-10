@@ -207,7 +207,7 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_RECORD(module, ReactionSpec, name, stoichiometry, equilibrium_constant, affinity_j_per_mol, correlation,
             reference);
     EPCSAFT_RECORD(module, SolidSpec, name, stoichiometry, equilibrium_constant, correlation, reference,
-            molar_volume_m3_per_mol, amount, calorics);
+            molar_volume_m3_per_mol, amount, calorics, pressure_min_pa, pressure_max_pa);
     EPCSAFT_ENUM(module, DiscoveryMode, Full, Fast, FastTested);
     EPCSAFT_CLASS(module, PreparedSuppliedTrials)
         .def_ro("temperature", &PreparedSuppliedTrials::temperature)
@@ -323,6 +323,7 @@ void register_equilibrium(nb::module_& module) {
         .def_ro("branch_end", &EquilibriumResult::branch_end)
         .def_ro("electric_potential_difference_v", &EquilibriumResult::electric_potential_difference_v)
         .def_ro("held_species", &EquilibriumResult::held_species)
+        .def_ro("phase_pressure_closures", &EquilibriumResult::phase_pressure_closures)
         EPCSAFT_READONLY(EquilibriumResult, terminal_numerical_failure, last_full_evaluation, phase_pressures, discovery, success, message, solver_status, temperature, pressure, amounts,
             mole_fractions, molar_densities, packing_fractions,
             // Dimensionless reduced-energy balance/charge stationarity coordinates of the solution.

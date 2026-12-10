@@ -2,7 +2,8 @@
 #include "pcsaft_superancillary_table.hpp"
 #include "properties/chebyshev.hpp"
 #include "properties/helmholtz_model.hpp"
-#include "properties/helmholtz_tape.hpp"
+#include "contributions/association.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,70 @@ template <class Values> std::vector<double> central(const Values &values) {
     return result;
 }
 
+// Bound the remaining coupled site defect along the fixed-composition volume lane.
+template<class S, class Base, class ParameterSet>
+double volume_site_error(const std::vector<S>& sites, const std::vector<S>& delta,
+    const std::pair<std::vector<S>, std::vector<S>>& products, const S& rho, const S& volume,
+    const S& total, Base t, const std::vector<Base>& x, const ParameterSet& p,
+    const AssociationJacobian& factor) {
+    using Matrix = Eigen::Matrix<Base, Eigen::Dynamic, Eigen::Dynamic>;
+    using Vector = Eigen::Matrix<Base, Eigen::Dynamic, 1>;
+    const auto count = sites.size();
+    const auto& [bonded, residual] = products;
+    const Base epsilon = std::numeric_limits<Base>::epsilon();
+    Base scale = 1;
+    for (const auto& site : sites)
+        scale = std::max(scale, wide_math::abs(site.c[1] / site.c[0]));
+    const auto weight = [&](std::size_t a) { return x[p.site_component[a]] * p.site_multiplicity[a]; };
+    Matrix j0(count, count), j1(count, count), k0(count, count), k1(count, count);
+    Vector b0(count), b1(count);
+    for (std::size_t a = 0; a < count; ++a) {
+        b0(a) = wide_math::abs(residual[a].c[0]) + count * epsilon;
+        b1(a) = wide_math::abs(residual[a].c[1]) + count * epsilon * scale;
+        for (std::size_t b = 0; b < count; ++b) {
+            const auto strength = rho * NUMBER_DENSITY_PER_ANGSTROM3 * weight(b) * delta[a * count + b];
+            const auto column = sites[a] * strength;
+            k0(a, b) = wide_math::abs(strength.c[0]);
+            k1(a, b) = wide_math::abs(strength.c[1]);
+            j0(a, b) = column.c[0];
+            j1(a, b) = column.c[1];
+        }
+        j0(a, a) += 1 + bonded[a].c[0];
+        j1(a, a) += bonded[a].c[1];
+    }
+
+    const Eigen::MatrixXd identity = Eigen::MatrixXd::Identity(count, count);
+    const Matrix inverse = factor.solve(identity).template cast<Base>();
+    const Matrix defect = Matrix::Identity(count, count) - inverse * j0;
+    const Base contraction = defect.cwiseAbs().rowwise().sum().maxCoeff()
+        + count * epsilon * (inverse.cwiseAbs() * j0.cwiseAbs()).rowwise().sum().maxCoeff();
+    if (!(contraction < 1)) return INFINITY;
+    const auto bound = [&](const Vector& rhs) {
+        Vector radius = inverse.cwiseAbs() * rhs;
+        radius.array() += contraction / (1 - contraction) * radius.maxCoeff();
+        return radius;
+    };
+    const Vector d0 = bound(b0), d1 = bound(b1 + j1.cwiseAbs() * d0);
+    const Vector q0 = k0 * d0, q1 = k0 * d1 + k1 * d0;
+    if ((d0.cwiseProduct(q0).array() > b0.array()).any() ||
+        ((d1.cwiseProduct(q0) + d0.cwiseProduct(q1)).array() > b1.array()).any())
+        return INFINITY;
+    const auto gradient = association_site_gradient(total, rho, x, p, sites, delta,
+        p.pathway_weight.empty() ? std::array<Base, 2>{} : pathway_weights(t, x, p));
+    Base error = 0;
+    for (std::size_t a = 0; a < count; ++a) {
+        const Base lower = sites[a].c[0] - d0(a);
+        if (!(lower > 0) || (bonded[a].c[0] > 0 && sites[a].c[0] + d0(a) > 1))
+            return INFINITY;
+        const Base w = total.c[0] * weight(a);
+        const Base g0 = wide_math::abs(gradient[a].c[0]) + w * b0(a) / lower;
+        const Base g1 = wide_math::abs(gradient[a].c[1]) + w / lower *
+            (b1(a) + b0(a) * (wide_math::abs(sites[a].c[1]) + d1(a)) / lower);
+        error += g1 * d0(a) + g0 * d1(a);
+    }
+    return static_cast<double>(error / wide_math::abs(volume.c[1]));
+}
+
 // One implicit mass-action recurrence for volume and composition charts.
 template <class S, class Fixed, class ParameterSet>
 S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::vector<Fixed> &x, const ParameterSet &p,
@@ -35,11 +100,17 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
            const std::vector<AssociationEdge<Fixed>> &edges, AssociationWorkspace &workspace, double &floor,
            std::optional<core::Convergence> *failure = nullptr, const std::vector<double> *seed = nullptr,
            const AssociationJacobian *prepared = nullptr, const AssociationAction *action = nullptr,
-           std::vector<S> *fractions = nullptr, std::optional<core::Convergence> *refinement = nullptr) {
+           std::vector<S> *fractions = nullptr, std::optional<core::Convergence> *refinement = nullptr,
+           bool volume_error = false, std::optional<std::decay_t<decltype(S{}.c[0])>> fixed_density = {}) {
     core::CalculationWork::energy_evaluation();
     core::Scope scope("pressure_series_residual"), evaluate("evaluate");
     scope.probe("requested_order", double(S{}.c.size() - 2));
-    const S rho = total / volume;
+    S rho = total / volume;
+    if (fixed_density) {
+        // The unit-scaled volume lane is rho(q) = rho(0)/(1+q).
+        rho.c[0] = *fixed_density;
+        for (std::size_t k = 1; k < rho.c.size(); ++k) rho.c[k] = -rho.c[k - 1];
+    }
     using Base = std::decay_t<decltype(S{}.c[0])>;
     const double density = static_cast<double>(scalar_lead(rho));
     const auto *packing = moments ? &moments->packing : nullptr;
@@ -98,7 +169,10 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
                 policy::ASSOCIATION_RESIDUAL.name, static_cast<double>(std::numeric_limits<Base>::epsilon()),
                 policy::ASSOCIATION_RESIDUAL.category, policy::ASSOCIATION_RESIDUAL.source});
             const auto budget = static_cast<std::size_t>(policy::ASSOCIATION_MAX_ITERATIONS.value);
-            for (std::size_t k = 0; k <= order; ++k) {
+            // At stationary sites the omitted O(q²) site displacement changes
+            // the energy only at O(q⁴). The pressure lane needs X₀ and X₁.
+            const auto last = volume_error && !blocks ? 1 : order;
+            for (std::size_t k = 0; k <= last; ++k) {
                 Base previous = std::numeric_limits<Base>::infinity();
                 bool moved = true;
                 for (std::size_t step = k == 0 ? (record.iterations > budget ? record.iterations - budget
@@ -122,9 +196,14 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
                         }
                         break;
                     }
-                    if (step == budget || !moved) {
-                        if (progress.residual > *progress.floor || norm <= previous / 2)
-                            throw std::runtime_error("extended association residual/implicit-coefficient floor unresolved");
+                    if (step == budget || !moved ||
+                        (volume_error && progress.residual <= *progress.floor && norm > previous / 2)) {
+                        if (progress.residual > *progress.floor || norm <= previous / 2) {
+                            progress.cause = "extended association coefficient " + std::to_string(k) +
+                                " did not meet its residual floor";
+                            scope.finish(progress);
+                            throw core::ConvergenceFailure(progress);
+                        }
                         progress.stop = core::classify(progress.residual, *progress.criterion, progress.floor, {}, false);
                         progress.cause = "stagnated at rounding floor";
                         if (!reported || reported->stop == core::Stop::converged || progress.residual > reported->residual)
@@ -132,6 +211,7 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
                         break;
                     }
                     previous = norm;
+                    scope.probe("wider_site_iteration", double(k), step);
                     const auto response = solve(defect, k);
                     moved = false;
                     for (std::size_t i = 0; i < count; ++i) {
@@ -158,7 +238,7 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
                         std::max(record.residual, record.floor.value_or(0));
             }
         }
-        if (blocks && record.residual > 0) {
+        if (blocks && record.residual > 0 && !volume_error) {
             // First-order pressure effect of the measured site defect.
             const auto defect = equations();
             const auto correction = solve(defect, 0);
@@ -169,6 +249,9 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
                 floor += std::abs(static_cast<double>(gradient[i].c[1]) * correction(i));
         }
         products = association_products(rho, x, p, sites, delta);
+        if constexpr (std::is_same_v<Base, WiderScalar> && std::is_same_v<Fixed, Base>)
+            if (volume_error)
+                floor = volume_site_error(sites, delta, products, rho, volume, total, t, x, p, *prepared);
     }
     const auto &support = [&]() -> decltype(auto) {
         if constexpr (std::is_same_v<Fixed, double>)
@@ -183,9 +266,23 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
     return energy;
 }
 
+template <std::size_t Order, class Base, class ParameterSet>
+Taylor<Order, Base> volume_energy(const HelmholtzModel& model, Base t, Base v, Base amount,
+    Base scale, const std::vector<Base>& x, const ParameterSet& p, const detail::SegmentGeometry<Base>& geometry,
+    const IsothermMoments<Base>& moments, const std::vector<AssociationEdge<Base>>& edges,
+    AssociationWorkspace& workspace, double& floor, std::optional<core::Convergence>& failure,
+    const std::vector<double>* seed, std::vector<Taylor<Order, Base>>* sites,
+    std::optional<core::Convergence>* refinement = nullptr, std::optional<Base> density = {}) {
+    Taylor<Order, Base> volume(v);
+    volume.c[1] = scale;
+    return residual(model, t, volume, Taylor<Order, Base>(amount), x, p, geometry.sigma, geometry.diameter,
+        &moments, edges, workspace, floor, &failure, seed, nullptr, nullptr, sites, refinement, refinement != nullptr, density);
+}
+
 struct PressureSeries {
     const HelmholtzModel &model;
     double temperature, total;
+    const std::vector<double>& composition;
     std::vector<double> x;
     detail::SegmentGeometry<double> geometry;
     IsothermMoments<double> moments;
@@ -194,7 +291,7 @@ struct PressureSeries {
     std::optional<core::Convergence> failure;
 
     PressureSeries(const HelmholtzModel &m, double t, const std::vector<double> &fractions)
-        : model(m), temperature(t), total(std::accumulate(fractions.begin(), fractions.end(), 0.0)), x(fractions),
+        : model(m), temperature(t), total(std::accumulate(fractions.begin(), fractions.end(), 0.0)), composition(fractions), x(fractions),
           geometry(detail::admitted_segment_geometry(t, m.parameters())) {
         const auto &p = m.parameters();
         if (p.ideal_gas) return;
@@ -211,11 +308,8 @@ struct PressureSeries {
             floor = 0;
             return Taylor<Order>(0.0);
         }
-        Taylor<Order> v(volume);
-        v.c[1] = 1;
-        return residual(model, temperature, v, Taylor<Order>(amount), x, model.parameters(), geometry.sigma,
-                        geometry.diameter, &moments, edges, workspace, floor, &failure, seed, nullptr, nullptr,
-                        sites);
+        return volume_energy(model, temperature, volume, amount, 1.0, x, model.parameters(),
+            geometry, moments, edges, workspace, floor, failure, seed, sites);
     }
 
     double cap() const {
@@ -225,6 +319,81 @@ struct PressureSeries {
                                                  geometry.sigma, model.parameters());
     }
 };
+
+template<class Real>
+Real pressure_rounding(Real rt, Real rho, Real phi_v) {
+    const Real gamma = [] {
+        if constexpr (std::is_same_v<Real, double>) return policy::DENSITY_STRUCTURE_ROUNDOFF.value;
+        else {
+            const Real u = std::numeric_limits<Real>::epsilon();
+            return 16 * u / (1 - 16 * u);
+        }
+    }();
+    return gamma * rt * (wide_math::abs(rho) + wide_math::abs(phi_v));
+}
+
+struct WideVolume {
+    Taylor<3, WiderScalar> energy;
+    double gradient_error = 0;
+    std::optional<core::Convergence> refinement, first_failure;
+};
+
+WideVolume wider_volume(const HelmholtzModel& model, WiderScalar t, WiderScalar v, WiderScalar amount,
+    const std::vector<WiderScalar>& x, const std::vector<double>* sites, std::optional<WiderScalar> density = {}) {
+    const auto p = detail::make_tape_parameters<WiderScalar>(model.parameters(), {}, {});
+    const auto geometry = detail::admitted_segment_geometry(t, p);
+    const auto packing = composition_moments(x, p, geometry.diameter);
+    const IsothermMoments<WiderScalar> moments{packing, dispersion_coefficients(packing[0]),
+        composition_moments(t, x, p, geometry.sigma)};
+    std::vector<AssociationEdge<WiderScalar>> edges;
+    association_edges(t, p, geometry.sigma, geometry.diameter, [&](auto edge) { edges.push_back(edge); });
+    AssociationWorkspace workspace;
+    WideVolume out;
+    out.energy = volume_energy(model, t, v, amount, v, x, p, geometry, moments, edges,
+        workspace, out.gradient_error, out.first_failure, sites,
+        static_cast<std::vector<Taylor<3, WiderScalar>>*>(nullptr), &out.refinement, density);
+    return out;
+}
+
+struct WidePressure {
+    WiderScalar density, pressure, slope, curvature;
+    double uncertainty, site_uncertainty;
+    std::optional<core::Convergence> refinement, first_failure;
+
+    properties::PressurePoint exported() const {
+        const double p = static_cast<double>(pressure);
+        return {double(density), p, double(slope), double(curvature),
+            uncertainty + (std::nextafter(std::abs(p), INFINITY) - std::abs(p)) / 2,
+            site_uncertainty, refinement, first_failure};
+    }
+};
+
+WidePressure wide_pressure(const HelmholtzModel& model, WiderScalar t, WiderScalar rho,
+    const std::vector<WiderScalar>& x, const std::vector<double>* sites = nullptr) {
+    core::Scope scope("wider_pressure");
+    const WiderScalar rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    if (model.parameters().ideal_gas) return {rho, rt * rho, rt, 0, 0, 0, {}, {}};
+    const WiderScalar v = 1 / rho;
+    const auto d = wider_volume(model, t, v, 1, x, sites, rho);
+    const WiderScalar av = d.energy.c[1] / v;
+    const WiderScalar avv = 2 * d.energy.c[2] / v;
+    const WiderScalar p = rt * (rho - av), slope = rt * (1 + v * avv);
+    const WiderScalar curve = -rt * v * (6 * d.energy.c[3] + 4 * d.energy.c[2]);
+    if (!wide_math::isfinite(p) || !wide_math::isfinite(slope) || !wide_math::isfinite(curve))
+        throw std::runtime_error("nonfinite wider pressure evaluation");
+    const double site = double(rt) * d.gradient_error;
+    scope.probe("wider_pressure_point", {double(rho), double(p), double(slope), site});
+    if (d.refinement) scope.finish(*d.refinement);
+    return {rho, p, slope, curve, double(pressure_rounding(rt, rho, av)) + site, site,
+        d.refinement, d.first_failure};
+}
+
+std::vector<WiderScalar> normalized_wider(const std::vector<double>& x) {
+    std::vector<WiderScalar> fractions(x.begin(), x.end());
+    const auto total = std::accumulate(fractions.begin(), fractions.end(), WiderScalar(0));
+    for (auto& fraction : fractions) fraction /= total;
+    return fractions;
+}
 
 struct Sample {
     double rho, pressure, slope, curvature, floor;
@@ -257,6 +426,7 @@ struct Isotherm {
     properties::DensityLoopWitnesses loop;
     bool subdivide = false;
     bool has_marginal_fold = false;
+    bool replay_pressure = false;
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
 
     Isotherm(PressureSeries &preparation, double p, core::Scope &trace, Samples *cache = nullptr)
@@ -586,28 +756,135 @@ struct Isotherm {
         return roots;
     }
 
-    DensityRoot root(const Crossing &bracket, DensityBranch branch) {
+    properties::PressurePoint polish(const Sample& start, double lower, double upper,
+        std::size_t& steps, std::optional<DensityPressureWitness>& witness, std::string& cause) {
+        using Real = WiderScalar;
+        [[maybe_unused]] const core::ScopedX87Precision precision;
+        const auto x = normalized_wider(series.composition);
+        const auto f = [&](const WidePressure& p) { return p.pressure - Real(target); };
+        const auto evaluate = [&](Real rho) {
+            charge();
+            auto p = wide_pressure(series.model, Real(series.temperature), rho, x);
+            core::retain_first(series.failure, p.first_failure);
+            return p;
+        };
+        const auto adjacent = [](double a, double b) { return a < b && std::nextafter(a, b) == b; };
+        const auto connected = [](const WidePressure& a, const WidePressure& b) {
+            const Real width = wide_math::abs(b.density - a.density);
+            return std::min(a.slope, b.slope) >
+                width * std::max(wide_math::abs(a.curvature), wide_math::abs(b.curvature));
+        };
+        auto point = evaluate(Real(start.rho));
+        auto best = point.exported();
+        std::map<double, WidePressure> exports{{start.rho, point}};
+        const auto published = [&](double rho) -> const WidePressure& {
+            if (auto at = exports.find(rho); at != exports.end()) return at->second;
+            const auto& sampled = exports.emplace(rho, evaluate(Real(rho))).first->second;
+            const auto endpoint = sampled.exported();
+            if (sampled.slope > 0 && std::abs(endpoint.pressure - target) < std::abs(best.pressure - target))
+                best = endpoint;
+            return sampled;
+        };
+        std::optional<WidePressure> left, right;
+        for (; steps < max_steps; ++steps) {
+            if (!(point.slope > 0)) break;
+            const auto residual = f(point);
+            if (residual <= 0) left = point;
+            if (residual >= 0) right = point;
+            Real next = point.density - residual / point.slope;
+            if (left && right && !(next > left->density && next < right->density))
+                next = (left->density + right->density) / 2;
+            const double rho = double(point.density);
+            const double proposed = double(next);
+            if (proposed == rho || (left && right && adjacent(double(left->density), double(right->density)))) {
+                const auto& center = published(rho);
+                if (f(center) == 0) return center.exported();
+                const double neighbor = std::nextafter(rho, f(center) < 0 ? INFINITY : -INFINITY);
+                if (!(neighbor >= lower && neighbor <= upper)) break;
+                const auto& other = published(neighbor);
+                const auto& a = center.density < other.density ? center : other;
+                const auto& b = center.density < other.density ? other : center;
+                if (f(a) <= 0 && f(b) >= 0 && connected(a, b)) {
+                    const auto lo = a.exported(), hi = b.exported();
+                    const auto lower_closure = properties::pressure_closure(lo, rt, target, tolerance());
+                    const auto upper_closure = properties::pressure_closure(hi, rt, target, tolerance());
+                    const bool left_best = std::abs(lower_closure.signed_residual_pa)
+                        <= std::abs(upper_closure.signed_residual_pa);
+                    if (lower_closure.requested_tolerance_met || upper_closure.requested_tolerance_met)
+                        return lower_closure.requested_tolerance_met &&
+                            (!upper_closure.requested_tolerance_met || left_best) ? lo : hi;
+                    witness = properties::pressure_witness(lo, hi, rt, target, tolerance());
+                    if (!witness)
+                        cause = "wider pressure uncertainty or local pressure step leaves the density floor unresolved";
+                    scope.probe("wider_density_bracket", {lo.density, hi.density, lo.pressure - target,
+                        hi.pressure - target, lo.uncertainty, hi.uncertainty}, steps);
+                    return left_best ? lo : hi;
+                }
+                next = other.density;
+            }
+            if (!(next >= Real(lower) && next <= Real(upper)) || next == point.density) break;
+            const auto trial = Real(double(next)) == next ? published(double(next)) : evaluate(next);
+            if (!connected(point, trial)) break;
+            point = trial;
+        }
+        cause = steps == max_steps ? "wider density refinement reached its iteration limit"
+                                  : "wider density refinement did not resolve a connected pressure bracket";
+        return best;
+    }
+
+    DensityRoot root(const Crossing &bracket, DensityBranch branch,
+                     std::optional<std::pair<double, double>> anchor_window = {}) {
         const auto refined =
             bracket.low.rho == bracket.high.rho ? bracket : crossing(bracket.low, bracket.high, false, true, false);
         const auto &point = refined.sample;
         if (!(point.slope > 0)) throw DensityStructureError("pressure crossing has nonpositive slope", series.failure);
-        DensityRoot value{point.rho, difference(point), point.slope, {}, branch, {}, loop, series.failure, {}};
+        const bool ideal = series.model.parameters().ideal_gas;
+        const double uncertainty = ideal ? 0.0
+            : properties::pressure_roundoff(rt, point.rho, point.rho - point.pressure / rt) + rt * point.floor;
+        properties::PressurePoint endpoint{point.rho, point.pressure, point.slope, point.curvature, uncertainty,
+            rt * point.floor, {}, {}};
+        std::optional<DensityPressureWitness> witness;
+        std::string cause;
+        std::size_t steps = 0;
+        bool replayed = false;
+        if (!ideal && (replay_pressure || properties::pressure_publication_replay(endpoint, rt, tolerance()) ||
+            std::abs(difference(point)) + uncertainty >= properties::pressure_limit(point.rho, rt, target, tolerance()))) {
+            // The sampled binary64 signs can straddle a shifted crossing. Re-establish
+            // the local cell in wider arithmetic without crossing an observed unstable sample.
+            const auto [domain_lower, domain_upper] = properties::density_search_domain(series.temperature, target, cap);
+            double lo = domain_lower, hi = domain_upper;
+            if (const auto first = loop.outer(DensityBranch::Vapor); first && *first > point.rho) hi = *first;
+            if (const auto last = loop.outer(DensityBranch::Liquid); last && *last < point.rho) lo = *last;
+            const auto [lower, upper] = anchor_window.value_or(std::pair{lo, hi});
+            try {
+                endpoint = polish(point, lower, upper, steps, witness, cause);
+                replayed = true;
+            } catch (const std::exception& error) {
+                retain_density_failure(series.failure, error, "wider density pressure");
+                cause = error.what();
+            }
+        }
+        core::retain_first(series.failure, endpoint.first_numerical_failure);
+        auto closure = properties::pressure_closure(endpoint, rt, target, tolerance());
+        closure.witness = witness;
+        DensityRoot value{endpoint.density, closure.signed_residual_pa, endpoint.slope, {}, branch, {},
+            loop, series.failure, {}, closure, replayed};
         auto &record = value.convergence;
         core::stopping_criterion(record, series.model.solver_options(), policy::density);
-        record.residual = std::abs(reduced(point));
-        record.floor = point.floor / point.rho;
-        record.amplification = point.rho * rt / point.slope;
+        record.residual = std::abs(closure.signed_residual_pa) / (endpoint.density * rt);
+        record.floor = endpoint.site_uncertainty / (endpoint.density * rt);
+        record.amplification = endpoint.density * rt / endpoint.slope;
         record.evaluations = result.evaluations;
-        record.iterations = bracket.steps + refined.steps;
-        density_conditioning(record, point.rho, point.slope / (point.rho * rt), true);
+        record.iterations = bracket.steps + refined.steps + steps;
+        density_conditioning(record, endpoint.density, endpoint.slope / (endpoint.density * rt), true);
         value.rank_records.push_back(*record.rank);
-        const bool resolved = refined.low.slope > 0 && refined.high.slope > 0 &&
-                              difference(refined.low) < 0 && difference(refined.high) > 0 &&
-                              std::nextafter(refined.low.rho, refined.high.rho) == refined.high.rho;
-        record.stop = core::classify(record.residual, *record.criterion, record.floor, {}, false,
-                                     record.amplification, resolved);
-        if (record.stop != core::Stop::converged && record.stop != core::Stop::converged_to_floor)
-            throw core::ConvergenceFailure(record, series.failure);
+        record.stop = properties::classify_pressure(endpoint, closure, *record.criterion, rt, steps == max_steps);
+        if (record.stop == core::Stop::converged_to_floor) {
+            record.cause = "pressure closure limited by adjacent representable densities";
+        } else if (record.stop != core::Stop::converged) {
+            record.cause = cause.empty() ? "pressure closure criterion unresolved" : std::move(cause);
+            core::retain_first(value.first_numerical_failure, std::optional{record});
+        }
         return value;
     }
 
@@ -615,6 +892,7 @@ struct Isotherm {
         const double window = policy::DENSITY_ANCHOR_LOG_WINDOW.value, center = std::log(start);
         lower = std::exp(std::max(std::log(lower), center - window));
         upper = std::exp(std::min(std::log(upper), center + window));
+        const auto window_bounds = std::pair{lower, upper};
         const auto anchor = at(start);
         auto point = anchor;
         for (std::size_t k = 0; point.slope > 0 && k < max_steps; ++k) {
@@ -626,7 +904,7 @@ struct Isotherm {
                 next >= lower && next <= upper) {
                 const auto edge = at(point.curvature > 0 ? lower : upper);
                 if (edge.slope <= 0 || sign(edge.curvature) != sign(point.curvature)) break;
-                if (difference(point) == 0) return root({point, point, point, k}, branch);
+                if (difference(point) == 0) return root({point, point, point, k}, branch, window_bounds);
                 const double derivative = residual_slope(point);
                 const double beyond = next - std::copysign(0.25 * tolerance() / std::abs(derivative), step);
                 if (!(beyond >= lower && beyond <= upper)) break;
@@ -638,9 +916,9 @@ struct Isotherm {
                 if (k && next != point.rho && next != far.rho) {
                     const auto corrected = at(next);
                     if (corrected.slope > 0 && std::abs(difference(corrected)) < std::abs(difference(point)))
-                        return root({corrected, corrected, corrected, k + 1}, branch);
+                        return root({corrected, corrected, corrected, k + 1}, branch, window_bounds);
                 }
-                return root({point, point, point, k}, branch);
+                return root({point, point, point, k}, branch, window_bounds);
             }
             if (next <= lower || next >= upper || !std::isfinite(next) || next == point.rho) break;
             const auto moved = at(next);
@@ -654,7 +932,7 @@ struct Isotherm {
         const auto roots = scan(nodes, false);
         std::optional<double> disconnected;
         if (roots.size() == 1) {
-            auto selected = root(roots.front(), branch);
+            auto selected = root(roots.front(), branch, window_bounds);
             const auto [lo, hi] = std::minmax(start, selected.molar_density);
             if (anchor.slope < 0 && (branch == DensityBranch::Vapor ? selected.molar_density >= start
                                                                    : selected.molar_density <= start)) disconnected = start;
@@ -1008,7 +1286,7 @@ DensityDiagnostics HelmholtzModel::density_diagnostics(double t, double p, const
 template <bool TrialStart>
 DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
                           DensityBranch branch, std::optional<double> start, DensityRoot *sibling,
-                          DensityScanCache *cache) {
+                          DensityScanCache *cache, bool replay_pressure) {
     core::CalculationWork::Density work;
     core::Scope scope("solve_density");
     if (!positive(t)) throw std::invalid_argument("invalid temperature " + core::optional_number(t) + " K; need T > 0 K");
@@ -1019,11 +1297,12 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
     model.validate_composition(x);
     PressureSeries series(model, t, x);
     Isotherm iso(series, p, scope, cache ? &cache->nodes : nullptr);
+    iso.replay_pressure = replay_pressure;
     const double ideal = p / iso.rt;
     if (model.parameters().ideal_gas) {
         if (!positive(ideal) || !positive(iso.rt)) throw std::domain_error("nonfinite ideal-gas density closure");
         if (branch == DensityBranch::Liquid) throw std::invalid_argument("ideal-gas has only a vapor density root");
-        const Sample point{ideal, p, iso.rt, 0, 0};
+        const Sample point{ideal, iso.rt * ideal, iso.rt, 0, 0};
         auto root = iso.root({point, point, point, 0}, DensityBranch::Vapor);
         root.stable_root_count = 1;
         if (sibling) *sibling = root;
@@ -1119,6 +1398,77 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
     return root;
 }
 
+double properties::pressure_limit(double density, double rt, double target, double reduced_tolerance) {
+    return std::min(reduced_tolerance * density * rt, policy::DENSITY_PRESSURE_RELATIVE_RESIDUAL.value * target);
+}
+
+double properties::pressure_roundoff(double rt, double density, double phi_v) {
+    return pressure_rounding(rt, density, phi_v);
+}
+
+bool properties::pressure_cancellation(double pressure, double uncertainty) {
+    return uncertainty >= policy::DENSITY_PRESSURE_RELATIVE_RESIDUAL.value * std::abs(pressure);
+}
+
+bool properties::pressure_publication_replay(const PressurePoint& point, double rt, double reduced_tolerance) {
+    // Leave room for the pressure displacement when a root rounds to the nearest public density.
+    const double half_step = (std::nextafter(point.density, INFINITY) - point.density) * std::abs(point.slope) / 2;
+    // Density search and State publication assemble binary64 pressure independently.
+    return 2 * point.uncertainty + half_step >= pressure_limit(point.density, rt, std::abs(point.pressure), reduced_tolerance);
+}
+
+properties::PressurePoint properties::wider_pressure(const HelmholtzModel& model, double t, double rho,
+    const std::vector<double>& x, const std::vector<double>* sites) {
+    [[maybe_unused]] const core::ScopedX87Precision precision;
+    return wide_pressure(model, WiderScalar(t), WiderScalar(rho), normalized_wider(x), sites).exported();
+}
+
+DensityPressureClosure properties::pressure_closure(const PressurePoint& point, double rt, double target,
+    double reduced_tolerance) {
+    const double residual = point.pressure - target, relative = std::abs(residual) / target;
+    return {target, point.pressure, residual, relative, policy::DENSITY_PRESSURE_RELATIVE_RESIDUAL.value,
+        std::abs(residual) + point.uncertainty <= pressure_limit(point.density, rt, target, reduced_tolerance), {}};
+}
+
+core::Stop properties::classify_pressure(const PressurePoint& point, const DensityPressureClosure& closure,
+    const policy::Tolerance& reduced, double rt, bool budget_hit) {
+    policy::Tolerance limit = reduced;
+    limit.value = pressure_limit(point.density, rt, closure.target_pressure_pa, reduced.value);
+    std::optional<double> floor;
+    if (closure.witness) {
+        const auto& bracket = *closure.witness;
+        floor = (bracket.upper_residual_pa - bracket.lower_residual_pa) / 2 + point.uncertainty;
+    }
+    return core::classify(std::abs(closure.signed_residual_pa) + point.uncertainty, limit, floor, {}, budget_hit);
+}
+
+std::optional<DensityPressureWitness> properties::pressure_witness(const PressurePoint& lo, const PressurePoint& hi,
+    double rt, double target, double reduced_tolerance,
+    std::optional<std::pair<double, double>> log_packing) {
+    const double lower_coordinate = log_packing ? log_packing->first : lo.density;
+    const double upper_coordinate = log_packing ? log_packing->second : hi.density;
+    const double width = hi.density - lo.density;
+    const double curve = std::max(std::abs(lo.curvature), std::abs(hi.curvature));
+    if (!(width > 0 && lower_coordinate < upper_coordinate &&
+        std::nextafter(lower_coordinate, upper_coordinate) == upper_coordinate &&
+        std::min(lo.slope, hi.slope) > width * curve))
+        return {};
+    // The observed coefficient discrepancy must leave both endpoint decisions resolved.
+    const double step_defect = std::abs((hi.pressure - lo.pressure) - width * (lo.slope + hi.slope) / 2)
+        + width * width * curve;
+    const double flo = lo.pressure - target, fhi = hi.pressure - target;
+    if (!(flo + lo.uncertainty + step_defect < -pressure_limit(lo.density, rt, target, reduced_tolerance)
+        && fhi - hi.uncertainty - step_defect > pressure_limit(hi.density, rt, target, reduced_tolerance)))
+        return {};
+    DensityPressureWitness witness{std::numeric_limits<WiderScalar>::digits, lo.density, hi.density,
+        flo, fhi, std::max(lo.uncertainty, hi.uncertainty), {}, {}};
+    if (log_packing) {
+        witness.lower_log_packing = lower_coordinate;
+        witness.upper_log_packing = upper_coordinate;
+    }
+    return witness;
+}
+
 template decltype(solve_density<false>) solve_density<false>;
 template decltype(solve_density<true>) solve_density<true>;
 template <typename Base>
@@ -1210,8 +1560,23 @@ template <typename Base> PureIsothermalValues<Base> HelmholtzModel::pure_isother
         d.hessian[width + 2] = d.hessian[2 * width + 1] = -v * d.volume_second_derivative / n;
         d.hessian[2 * width + 2] = -v * d.hessian[width + 2] / n;
         for (const auto &site : sites) d.site_fractions.push_back(site.c[0]);
-    } else
-        d = isothermal(t, v, {n});
+    } else {
+        [[maybe_unused]] const core::ScopedX87Precision precision;
+        const auto lane = wider_volume(*this, t, v, n, {Base(1)}, nullptr);
+        const auto& e = lane.energy.c;
+        const auto width = 3 + active_.size();
+        d.value = e[0];
+        d.gradient.resize(width);
+        d.hessian.resize(width * width);
+        d.gradient[1] = e[1] / v;
+        d.gradient[2] = (e[0] - e[1]) / n;
+        d.volume_second_derivative = d.hessian[width + 1] = 2 * e[2] / (v * v);
+        d.hessian[width + 2] = d.hessian[2 * width + 1] = -v * d.volume_second_derivative / n;
+        d.hessian[2 * width + 2] = -v * d.hessian[width + 2] / n;
+        d.gradient_floor = lane.gradient_error;
+        d.association_refinement = lane.refinement;
+        d.first_numerical_failure = lane.first_failure;
+    }
     const Base rho = n / v, rt = GAS_CONSTANT_J_PER_MOL_K * t;
     result.pressure = rt * (rho - d.gradient[1]);
     result.pressure_density_derivative = rt * (1 + v * v * d.volume_second_derivative / n);

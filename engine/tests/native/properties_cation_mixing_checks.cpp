@@ -2,6 +2,8 @@
 #include "properties_checks_shared.hpp"
 #include "regression/fit.hpp"
 
+#include <cppad/cppad.hpp>
+
 namespace properties_checks {
 void cation_mixing() {
     using namespace epcsaft;
@@ -86,7 +88,7 @@ void cation_mixing() {
             for (std::size_t col = 0; col < 9; ++col)
                 CHECK(cached.hessian[row*9+col] == (row < 7 && col < 7 ? old.hessian[row*7+col] : 0));
         }
-        std::vector<detail::AD> variables(x.begin(), x.end());
+        std::vector<CppAD::AD<double>> variables(x.begin(), x.end());
         CppAD::Independent(variables);
         CppAD::ADFun<double> tape(variables, {cation_mixing_helmholtz(variables, neutral)});
         CHECK(tape.Forward(0, x)[0] == 0);
@@ -125,7 +127,7 @@ void cation_mixing() {
     // Wet faces retain their analytic insertion and mixed derivative even at very small positive solvent.
     for (const double solvent : {1.0, 1e-20}) for (const std::size_t missing : {1U, 2U}) {
         std::vector<double> x = {solvent, .1, .2, .3, .4}; x[missing] = 0;
-        std::vector<detail::AD> variables(x.begin(), x.end());
+        std::vector<CppAD::AD<double>> variables(x.begin(), x.end());
         CppAD::Independent(variables);
         CppAD::ADFun<double> tape(variables, {cation_mixing_helmholtz(variables, neutral)});
         const double W = mass*solvent, cross = -.4/W + .02*x[3]/(W*W);
@@ -144,7 +146,7 @@ void cation_mixing() {
         neutral.molar_mass_kg_per_mol[4] = neutral_mass;
         const double F = cation_mixing_helmholtz(extended, neutral);
         CHECK(std::abs((F - (-0.032688)) / F) <= 1e-15);
-        std::vector<detail::AD> amounts(extended.begin(), extended.end());
+        std::vector<CppAD::AD<double>> amounts(extended.begin(), extended.end());
         CppAD::Independent(amounts);
         CppAD::ADFun<double> tape(amounts, {cation_mixing_helmholtz(amounts, neutral)});
         const auto mu = tape.Jacobian(extended);
@@ -184,10 +186,10 @@ void cation_mixing() {
         CHECK(std::abs(error) <= tolerance*std::max(1.0, std::abs(reference*scale)));
     };
     std::vector<double> inputs = {T, V}; inputs.insert(inputs.end(), n.begin(), n.end());
-    std::vector<detail::AD> variables(inputs.begin(), inputs.end());
+    std::vector<CppAD::AD<double>> variables(inputs.begin(), inputs.end());
     CppAD::Independent(variables);
     CppAD::ADFun<double> isolated(variables, {cation_mixing_helmholtz(
-        std::vector<detail::AD>(variables.begin()+2, variables.end()), sulfate)});
+        std::vector<CppAD::AD<double>>(variables.begin()+2, variables.end()), sulfate)});
     const auto gradient = isolated.Jacobian(inputs), hessian = isolated.Hessian(inputs, 0);
     verify("F", 0, 0, isolated.Forward(0, inputs)[0], F, 1/std::abs(F), 1e-12);
     const auto on = sulfate_model.evaluate(T, V, n, DerivativeOrder::Hessian);
@@ -211,7 +213,7 @@ void cation_mixing() {
     variables.assign(composition.begin(), composition.end());
     CppAD::Independent(variables);
     CppAD::ADFun<double> molar(variables, {cation_mixing_helmholtz(
-        std::vector<detail::AD>(variables.begin()+2, variables.end()), sulfate)});
+        std::vector<CppAD::AD<double>>(variables.begin()+2, variables.end()), sulfate)});
     const auto gx = molar.Jacobian(composition), hx = molar.Hessian(composition, 0);
     verify("molar", 0, 0, sulfate_model.state(T, 30000, std::vector<double>(composition.begin()+2, composition.end())).cation_mixing,
         F/N, N/std::abs(F), 1e-12);
@@ -404,9 +406,9 @@ void cation_mixing() {
         for (const double scale : {1e-2, 1e-3, 1e-4}) {
             const std::vector<double> n = {1 / mass, 0.2 * scale, 0.4 * scale, scale};
             const double F = cation_mixing_helmholtz(n, isolated);
-            std::vector<detail::AD> amounts(n.begin(), n.end());
+            std::vector<CppAD::AD<double>> amounts(n.begin(), n.end());
             CppAD::Independent(amounts);
-            std::vector<detail::AD> output = {cation_mixing_helmholtz(amounts, isolated)};
+            std::vector<CppAD::AD<double>> output = {cation_mixing_helmholtz(amounts, isolated)};
             CppAD::ADFun<double> tape(amounts, output);
             const auto mu = tape.Jacobian(n);
             const double phi = -mu[0] / (mass * 1.6 * scale);

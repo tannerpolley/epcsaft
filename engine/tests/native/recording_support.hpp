@@ -34,6 +34,15 @@ public:
     explicit Failure(const std::string& message) : std::runtime_error(message) {}
 };
 
+class Skip final : public std::runtime_error {
+public:
+    explicit Skip(const std::string& message) : std::runtime_error(message) {}
+};
+
+[[noreturn]] inline void skip(const std::string& reason) {
+    throw Skip(reason);
+}
+
 inline void check(bool condition, const char* file, int line, const char* expression) {
     if (condition) return;
     std::fflush(stdout);
@@ -336,6 +345,10 @@ inline int run_case(const Case& item) {
         case_event(item.declaration.test_id, "Passed");
         active_test_id() = nullptr;
         return 0;
+    } catch (const Skip& error) {
+        case_event(item.declaration.test_id, "Skipped", error.what());
+        active_test_id() = nullptr;
+        return 77;
     } catch (const Failure& error) {
         case_event(item.declaration.test_id, "Failed", error.what());
         active_test_id() = nullptr;
@@ -366,7 +379,14 @@ inline int run(int argc, char** argv, std::initializer_list<Case> cases) {
         std::fprintf(stderr, "expected one case selector; --list shows test ids, arguments and aliases\n");
         return 2;
     }
-    int status = 0;
+    bool any_failed = false;
+    bool any_passed = false;
+    bool any_skipped = false;
+    auto record = [&](int rc) {
+        if (rc == 0) any_passed = true;
+        else if (rc == 77) any_skipped = true;
+        else any_failed = true;
+    };
     if (argc == 2) {
         // A test id or argument selects one case; an alias shared by several cases runs them all.
         const std::string argument = argv[1] == nullptr ? "" : argv[1];
@@ -374,13 +394,18 @@ inline int run(int argc, char** argv, std::initializer_list<Case> cases) {
         for (const auto& item : cases) {
             if (!selected(item, argument)) continue;
             any = true;
-            status |= run_case(item);
+            record(run_case(item));
         }
-        if (!any) std::fprintf(stderr, "no case matches %s; --list shows test ids, arguments and aliases\n", argument.c_str());
-        return any ? status : 2;
+        if (!any) {
+            std::fprintf(stderr, "no case matches %s; --list shows test ids, arguments and aliases\n", argument.c_str());
+            return 2;
+        }
+        if (any_failed) return 1;
+        return (any_skipped && !any_passed) ? 77 : 0;
     }
-    for (const auto& item : cases) status |= run_case(item);
-    return status;
+    for (const auto& item : cases) record(run_case(item));
+    if (any_failed) return 1;
+    return (any_skipped && !any_passed) ? 77 : 0;
 }
 
 }  // namespace recording_support

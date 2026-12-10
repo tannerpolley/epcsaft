@@ -11,7 +11,7 @@ from typing import Any, NamedTuple, cast
 from . import _core
 from .eos import GAS_CONSTANT_J_PER_MOL_K, Mixture
 from .equilibrium import Discover, NeutralReference, Phase, Reaction, Solid
-from .packet_lookup import find_packets
+from .packet_lookup import _selected_packet_identifiers
 from .parameters import Parameters
 from .state_point import (
     STATE_INPUT_PAIRS, STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _DERIVATIVE_NAMES, _FIELDS,
@@ -192,18 +192,13 @@ class _CompoundRow(NamedTuple):
 
 
 def _compound_rows(parameters: Parameters) -> dict[str, _CompoundRow]:
-    root, packets = parameters.packet_selection or (None, ())
-    supplying = {component: packet for packet, components in packets for component in components}
+    selection = parameters.packet_selection
+    identifiers = _selected_packet_identifiers(*selection) if selection else {}
     rows = {}
     for component, charge, mass in zip(
         parameters.component_ids, parameters.charge_numbers, parameters.molar_masses, strict=True
     ):
-        match = None
-        if root is not None and root.is_dir() and (packet := supplying.get(component)) is not None:
-            match = next((row for row in find_packets(component, root)
-                          if row.packet == packet and row.component_id == component), None)
-        identifiers = (match.cas, match.formula, match.iupac_name, match.smiles) if match else (None, None, None, None)
-        rows[component] = _CompoundRow(charge, mass * 1000, *identifiers)
+        rows[component] = _CompoundRow(charge, mass * 1000, *identifiers.get(component, (None, None, None, None)))
     return rows
 
 

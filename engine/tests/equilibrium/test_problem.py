@@ -582,6 +582,8 @@ def test_fast_tested_flags_the_missed_third_liquid_and_leaves_a_stable_split() -
     feed = Amounts({"methane": 0.5, "ethane": 0.5})
     plain, tested = (solve_equilibrium(mixture(), Problem(T=190.0, P=1e6, feed=feed, phases=equilibrium.Discover(mode=mode)))
                      for mode in ("fast", "fast-tested"))
-    assert tested.success and tested.discovery is not None and tested.discovery.rounds[1].no_descent_in_trial_set
+    assert tested.success and tested.discovery is not None
+    assert tested.discovery.declaration_roles[-1] == "k-seed"
+    assert len(tested.discovery.rounds) == 1 and tested.discovery.rounds[0].no_descent_in_trial_set
     assert "post-flash stability" in plain.discovery.unsearched and "post-flash stability" not in tested.discovery.unsearched  # type: ignore[union-attr]
     assert tested.mole_fractions == plain.mole_fractions and tested.amounts == plain.amounts

@@ -727,10 +727,13 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
         };
         const double P0 = *solid.reference->reference_pressure_pa;
         eq::SolidLogK law;
-        try {  // the reference is evaluated at its fixed source pressure, so it is independent of P
-            law = eq::solid_log_k(*context.model, T, P0, context.reference, {solid}, jets)[0];
+        try {
+            // Bounded laws check the system pressure. Their reference is still evaluated at P0.
+            const double pressure = solid.pressure_min_pa || solid.pressure_max_pa ? P : P0;
+            law = eq::solid_log_k(*context.model, T, pressure, context.reference, {solid}, jets)[0];
         } catch (const std::exception& error) {
-            const bool outside = T < solid.correlation->temperature_min || T > solid.correlation->temperature_max;
+            const bool outside = solid.outside_pressure_interval(P)
+                || T < solid.correlation->temperature_min || T > solid.correlation->temperature_max;
             fail(0, outside ? "OutsideInterval" : "unavailable_derivative", error.what());
             continue;
         }

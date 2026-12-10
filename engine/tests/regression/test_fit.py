@@ -592,8 +592,8 @@ def test_density_options_reach_fit_worker(evidence: Any) -> None:
     """Two EOS state groups distinguish lower-model options from restored defaults (#486 R3)."""
     source = parameters((ETHANE,))
     model = Pure(source)
-    observations = [regression.density(source, 180.0, P, {"s0": 1.0}, phase="liquid", observed=1.0,
-        form="log_ratio", mass_basis=False) for P in (1e5, 1e6)]
+    observations = [regression.density(source, T, P, {"s0": 1.0}, phase="liquid", observed=1.0,
+        form="log_ratio", mass_basis=False) for T, P in ((180.0, 1e5), (260.0, 3.75e6))]
     for observation in observations:
         value = regression.predict(model, observation).value
         assert value is not None
@@ -616,7 +616,8 @@ def test_density_options_reach_fit_worker(evidence: Any) -> None:
     default = run(1, {})
     single, parallel = (run(workers, {"DENSITY_ROOT_RESIDUAL": 1e-5}) for workers in (1, 2))
     assert default.usable and single.usable and parallel.usable, (default.message, single.message, parallel.message)
-    # Row 1 belongs to the child; the default restoration exceeds the 1e-10 equivalence limit.
+    # The child row resolves under the relative pressure criterion at both tolerances.
+    # Its loosely closed density still distinguishes the caller tolerance from the default.
     assert abs(single.predictions[1] / default.predictions[1] - 1.0) > 1e-10
     evidence.observe("worker/default-control", default=default.predictions, nondefault=single.predictions,
         solver_options=single.solver_options, workers=2)

@@ -1005,8 +1005,16 @@ void check_pure_saturation() {
         CHECK(dedicated.success && dedicated.requested_tolerance_met.value_or(false));
         CHECK(dedicated.residuals == result.residuals && dedicated.molar_densities == result.molar_densities);
         CHECK(dedicated.pressure == result.pressure && dedicated.phase_pressures.size() == 2);
-        for (std::size_t i = 0; i < 2; ++i)
-            CHECK(dedicated.phase_pressures[i] == model.pure_isothermal(temperature, 1 / dedicated.molar_densities[i]).pressure);
+        CHECK(dedicated.phase_pressure_closures.size() == 2);
+        for (std::size_t i = 0; i < 2; ++i) {
+            const double density = dedicated.molar_densities[i];
+            const auto replay = model.state(temperature, density, {1.0});
+            const auto reduced = model.pure_isothermal(temperature, 1 / density);
+            const double radius = policy::DENSITY_STRUCTURE_ROUNDOFF.value * GAS_CONSTANT_J_PER_MOL_K * temperature *
+                (density + std::abs(reduced.derivative.gradient[1]));
+            CHECK(dedicated.phase_pressures[i] == dedicated.phase_pressure_closures[i].achieved_pressure_pa);
+            CHECK(std::abs(dedicated.phase_pressures[i] - replay.pressure) <= radius);
+        }
         if (!result.has_state()) throw std::runtime_error(name + ": " + result.message);
         for (double shift : {0.0, -0.01}) {
             const std::vector<double> u{std::log(result.molar_densities[0]) + shift, std::log(result.molar_densities[1]) - shift};

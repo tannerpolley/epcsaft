@@ -51,6 +51,7 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
     D(DENSITY_ROOT_RESIDUAL, ASSOCIATION_RESIDUAL, 5.0, "bracketed Newton on the reduced pressure residual; the tolerance is on " \
         "the reduced residual; publish the bracket endpoint with smaller |P_calc-P_target|; " \
         "relative pressure error is |r|/Z_target, with Z_target=P_target/(rho R T)") \
+    A(DENSITY_PRESSURE_RELATIVE_RESIDUAL, 1e-7, "#471 Gross cold-liquid pressure closure") \
     A(DENSITY_MAX_ITERATIONS, 60.0, "budget for each root refinement, spinodal bisection and slope-minimum search") \
     A(DENSITY_DIAGNOSTIC_ABSOLUTE_WIDTH, 1e-9, "default bracket width in mol/m3; refinement continues until this and the log width are met") \
     A(DENSITY_DIAGNOSTIC_LOG_WIDTH, 1e-14, "default log-density bracket width; refinement continues until this and the absolute width are met") \

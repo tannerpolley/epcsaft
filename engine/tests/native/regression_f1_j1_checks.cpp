@@ -756,24 +756,29 @@ void check_d86() {
               && batch.density_message.empty() && !batch.density_convergence.has_value()
               && std::isfinite(batch.diagnostics.pressure_residual),
           fields({field("message", absent.density_message), field("resolved_pressure_residual", batch.diagnostics.pressure_residual)}));
-    // A resolved density still supports parameter actions at a sub-roundoff pressure tolerance.
     const auto row = density(T, P, {1.0}, DensityBranch::Liquid);
     const auto prediction = predict_validated(model, row);
     CHECK(prediction.status == ObservationStatus::Available && prediction.state && prediction.value);
+    const auto parameter_gradient = differentiate(model, row, prediction);
+    CHECK(parameter_gradient.status == ObservationStatus::Available && parameter_gradient.value.size() == active.size());
+    for (std::size_t k = 0; k < active.size(); ++k)
+        agree(std::string("d86/parameter-observation/") + names[k], "drho_dtheta", "native",
+            parameter_gradient.value[k], batch.density_action[k], 0.0, FIRST_ORDER, "");
+
+    // A pressure miss retains the finite center and refuses the inverse action.
     policy::SolverOptions strict;
     strict.values[policy::density] = 1e-30;
     const HelmholtzModel parameter_model(model.parameters(), active, {}, strict);
     const auto strict_state = parameter_model.state_at_pressure(T, P, {1.0}, row.branch);
     CHECK(strict_state.density_convergence && strict_state.density_convergence->criterion
-        && strict_state.density_convergence->stop == core::Stop::converged
+        && strict_state.density_convergence->stop != core::Stop::converged
         && strict_state.density_convergence->criterion->value == strict.value(policy::density));
-    const auto parameter_gradient = differentiate(parameter_model, row, prediction);
-    CHECK(parameter_gradient.status == ObservationStatus::Available && parameter_gradient.value.size() == active.size());
-    for (std::size_t k = 0; k < active.size(); ++k)
-        agree(std::string("d86/roundoff-parameter/") + names[k], "drho_dtheta", "native",
-            parameter_gradient.value[k], batch.density_action[k], 0.0, FIRST_ORDER,
-            fields({field("residual", strict_state.density_convergence->residual),
-                    field("tolerance", strict.value(policy::density))}));
+    CHECK(strict_state.density_pressure_closure && !strict_state.density_pressure_closure->requested_tolerance_met);
+    const auto strict_actions = parameter_model.pressure_actions(T, P, {1.0}, row.branch, {}, directions);
+    CHECK(strict_actions.density_status == PropertyActionStatus::DensityUnavailable);
+    CHECK(strict_actions.molar_density == strict_state.molar_density && strict_actions.density_action.empty());
+    CHECK(strict_actions.density_pressure_closure &&
+        strict_actions.density_pressure_closure->signed_residual_pa == strict_state.density_pressure_closure->signed_residual_pa);
 
     // Use an out-of-domain measured-input anchor to exercise refusal-record propagation.
     const HelmholtzModel input_model(model.parameters());

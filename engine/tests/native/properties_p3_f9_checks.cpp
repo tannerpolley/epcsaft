@@ -1,5 +1,6 @@
 // P3, Issue26, energy and Born actions, F8, F9, reference limits and residual cv.
 #include "equilibrium_support.hpp"
+#include "properties/helmholtz_tape.hpp"
 #include "core/bitwise_equal.hpp"
 #include "properties_checks_shared.hpp"
 #include "regression/fit.hpp"
@@ -798,6 +799,10 @@ void modular_permittivity_actions() {
     il.permittivity_form = epcsaft::PermittivityForm::ComponentMixing;
     il.ionic_region_relative_permittivity = 1.0;
     const double salt = 0.001509;  // n_salt / (n_salt + n_IL)
+    const epcsaft::HelmholtzModel ionic_liquid(il);
+    const std::vector<double> ionic_composition{(1 - salt) / 2, (1 - salt) / 2, salt / 2, salt / 2};
+    for (double pressure : {1e-6, 1e-3, 1.0, 10.0})
+        check_low_pressure_branch("ionic-liquid", ionic_liquid, 298.15, ionic_composition, 8814.62, pressure, false);
     const auto kij = [](double value) {  // Na+-TfO-
         return std::vector<epcsaft::ParameterActionDirection>{{epcsaft::ParameterFamily::Kij, {6, 9}, value}};
     };

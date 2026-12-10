@@ -107,6 +107,8 @@ State reference_state(const HelmholtzModel &model, double t, double p, const std
     if (const auto refusal =
             state.density_loop.density_reference_refusal(state.density_branch, state.molar_density, branch))
         throw DensityStructureError(*refusal);
+    if (state.density_convergence && state.density_convergence->stop == core::Stop::converged_to_floor)
+        throw core::ConvergenceFailure(*state.density_convergence, state.first_numerical_failure);
     if (!properties::regular_density(state.molar_density, state.pressure_density_derivative, state.density_convergence))
         throw std::runtime_error("reference state has invalid density response");
     return state;
@@ -182,6 +184,7 @@ struct NeutralReferenceTrace {
     std::optional<State> solvent;
     std::vector<std::optional<State>> pure;
     std::vector<std::string> causes;
+    std::map<std::size_t, core::Convergence> pure_pressure_floors;
     std::string cause;
 
     template <class Apply> void for_insertions(const std::vector<double> &n, Apply apply) const {
@@ -471,6 +474,9 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
                         reference_state(model, t, pressure, unit(n.size(), j),
                                         choice == SpeciesReference::PureGas ? Branch::Vapor : Branch::Liquid, {}, true);
                 } catch (const std::exception &error) {
+                    if (const auto *failure = dynamic_cast<const core::ConvergenceFailure *>(&error);
+                        failure && failure->record.stop == core::Stop::converged_to_floor)
+                        trace->pure_pressure_floors.emplace(j, failure->record);
                     trace->causes[j] = "pure reference species " + std::to_string(j) +
                                        (choice == SpeciesReference::PureGas ? ": vapor" : ": liquid") +
                                        " branch not established by the finite search: " + error.what();
@@ -487,6 +493,8 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
         for (std::size_t j = 0; j < trace->causes.size(); ++j)
             if (n[j] != 0 && !trace->causes[j].empty()) {
                 out.message = trace->causes[j];
+                if (const auto floor = trace->pure_pressure_floors.find(j); floor != trace->pure_pressure_floors.end())
+                    out.density_convergence = floor->second;
                 break;
             }
         if (!out.message.empty()) {
@@ -511,6 +519,7 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
                                          trace->solvent->density_convergence)) {
             out.status = RefStatus::DensityUnavailable;
             out.message = "neutral reference state has invalid density response";
+            out.density_convergence = trace->solvent->density_convergence;
             continue;
         }
         out.trace = trace;

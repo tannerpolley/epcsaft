@@ -27,6 +27,8 @@ State = _core.State
 StateBatch = _core.StateBatch
 Superancillary = _core.Superancillary
 StateStatus = _core.StateStatus
+DensityPressureClosure = _core.DensityPressureClosure
+DensityPressureWitness = _core.DensityPressureWitness
 VirialCoefficients = _core.VirialCoefficients
 LogFugacityTerms = _core.LogFugacityTerms
 VirialCoefficientActions = _core.VirialCoefficientActions
@@ -317,7 +319,8 @@ class Mixture:
         StateBatch
             Ordered stored States, property list columns in scalar SI units,
             and per-row exception categories, causes and numerical records.
-            Failed rows have None values; optional outputs retain scalar availability.
+            PressurePrecisionLimited retains a finite State and its signed density
+            bracket. An unresolved pressure check can also retain a finite row.
 
         Raises
         ------
