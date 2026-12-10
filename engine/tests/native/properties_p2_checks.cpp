@@ -355,10 +355,60 @@ void p2_cold_liquid_pressure() {
     }
 }
 
+void p2_dense_density_admission() {
+    using namespace epcsaft;
+    const auto sentinel = [](const auto& trace) {
+        return std::find_if(trace.events.begin(), trace.events.end(), [](const auto& event) {
+            return std::string_view(event.name) == "density_spinodal_sentinel";
+        });
+    };
+    const auto no_enumeration = [](const auto& trace) {
+        return std::none_of(trace.events.begin(), trace.events.end(), [](const auto& event) {
+            return std::string_view(event.name) == "density_full_enumeration";
+        });
+    };
+    auto pure = properties_support::parameters(1);
+    pure.segment_count = {1.0}; pure.sigma_constant = {3.8}; pure.dispersion_energy_over_k = {200.0};
+    pure.molar_mass_kg_per_mol = {0.016};
+    const HelmholtzModel hot(pure);
+    const double rho = 0.6 / hot.packing_fraction_coefficient(600, {1.0});
+    const auto state = hot.state(600, rho, {1.0});
+    for (const auto anchor : {std::optional<double>{}, std::optional{rho}}) {
+        core::Capture capture(true);
+        const auto root = solve_density(hot, 600, state.pressure, {1.0}, DensityBranch::Liquid, anchor);
+        CHECK(std::abs(root.molar_density - 39707.780593) <= 0.0005);
+        CHECK(root.pressure_density_derivative > 0 && root.pressure_closure.requested_tolerance_met);
+        const auto inspected = sentinel(capture.trace());
+        CHECK(inspected != capture.trace().events.end() && inspected->values[2] <= 12);
+    }
+    auto charged = properties_support::aqueous_electrolyte();
+    charged.segment_count[0] = 8.0; charged.sigma_constant[0] = 3.8;
+    charged.dispersion_energy_over_k[0] = 200.0; charged.molar_mass_kg_per_mol[0] = 0.016;
+    charged.sigma_term_component.clear(); charged.sigma_term_amplitude.clear(); charged.sigma_term_exponent.clear();
+    charged.site_component.clear(); charged.site_multiplicity.clear(); charged.association_active.clear();
+    charged.association_energy_over_k.clear(); charged.association_volume.clear();
+    charged.k_ij.assign(9, 0.0);
+    const HelmholtzModel electrolyte(charged);
+    const std::vector<double> x{0.998, 0.001, 0.001};
+    constexpr double t = 140, p = 344e6, screened = 5187.112786;
+    core::Capture capture(true);
+    const auto root = solve_density(electrolyte, t, p, x, DensityBranch::Liquid, {});
+    CHECK(std::abs(root.molar_density - 4855.719877) <= 0.0005);
+    CHECK(root.stable_root_count == 1 && root.pressure_closure.requested_tolerance_met);
+    bool refused = false;
+    try {
+        (void)electrolyte.state_at_pressure(t, p, x, DensityBranch::Liquid, screened);
+    } catch (const DensityStructureError& error) {
+        refused = std::string_view(error.what()).find("density anchor on screened secondary liquid branch") == 0;
+    }
+    CHECK(refused && no_enumeration(capture.trace()));
+}
+
 void properties_p2() {
     p2_density_series();
     p2_cold_liquid_pressure();
     p2_decane_fallback();
+    p2_dense_density_admission();
 
     {
         using namespace epcsaft;

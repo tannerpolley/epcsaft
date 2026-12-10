@@ -1589,6 +1589,15 @@ class DensityDiagnosticPoint:
     """Native failure or refinement explanation, possibly empty."""
     stop: str
     """Native diagnostic termination name."""
+    slope_sign_below: int
+    slope_sign_above: int
+    """Signed slopes bracketing a spinodal, or zero when the sign was unavailable."""
+    pressure_density_curvature: float
+    """d²P/dρ² at fixed T and composition, in Pa m⁶/mol²."""
+    physical_branch: str
+    """Crossing classification: eligible, screened_secondary, mechanically_unstable, or unresolved."""
+    screening_cause: str
+    """Reason for screening or leaving the physical branch unresolved."""
 
 class DensityDiagnosticBracket:
     """A declared pressure-crossing density bracket."""
@@ -1600,6 +1609,15 @@ class DensityDiagnosticBracket:
     """Pressure minus target pressure at lower, Pa."""
     upper_residual: float
     """Pressure minus target pressure at upper, Pa."""
+
+class DensityLoopPair:
+    """Signed fold pair in order of increasing molar density."""
+    downward_fold: int
+    """Index in the isotherm's spinodals of the positive-to-negative fold."""
+    upward_fold: int
+    """Index in the isotherm's spinodals of the negative-to-positive fold."""
+    kind: str
+    """Primary or secondary, for this fixed-composition isotherm."""
 
 class DensityDiagnosticRequest:
     """One density_diagnostics request; every unset field keeps its native default."""
@@ -1666,6 +1684,14 @@ class DensityDiagnostics:
 
     first_numerical_failure: Optional[Convergence]
     """Earliest observed site or density refusal during this search."""
+    high_density_spinodals: list[int]
+    """Indices of folds at packing fraction 0.48 or above."""
+    loop_pairs: list[DensityLoopPair]
+    """Connected signed pairs supported by the scanned cells."""
+    spinodal_sentinel: str
+    """Coverage and outcome of the declared high-packing-fraction scan."""
+    screening_cause: str
+    """Reason for screening or retaining unresolved topology."""
 
 class SweepCounters:
     directional_paths: int
@@ -6469,6 +6495,36 @@ class EquilibriumWorkLimits:
             None.
         """
         ...
+
+class DensityPathologyIsotherm:
+    """One declared temperature and its fixed-composition density evidence."""
+    temperature_k: float
+    diagnostics: DensityDiagnostics
+    loop_pairs: list[DensityLoopPair]
+
+class DensityPathologyCriticalCandidate:
+    """One critical start derived from a disappearing signed loop."""
+    temperature_bracket_k: list[float]
+    """The adjacent lower and upper declared isotherm temperatures in K."""
+    source_fold_indices: list[int]
+    """Downward and upward fold indices in the lower isotherm's diagnostics."""
+    result: Optional[EquilibriumResult]
+    """Native attempted result, or None if the shared budget refused the attempt."""
+    confirmed: bool
+    cause: str
+
+class DensityPathologyReport:
+    """Finite isotherm and critical-candidate evidence for one parameter set."""
+    probe_pressure_pa: float
+    isotherms: list[DensityPathologyIsotherm]
+    critical_candidates: list[DensityPathologyCriticalCandidate]
+    additional_dense_loop: bool
+    multiple_critical_points: bool
+    partial: bool
+    stop: str
+
+def density_pathology_report(model: HelmholtzModel, temperature_nodes: Sequence[float], pressure: float,
+    density_request: DensityDiagnosticRequest, critical_limits: EquilibriumWorkLimits) -> DensityPathologyReport: ...
 
 class EquilibriumStartsResult:
     """Ordered start outcomes and actual budget use."""

@@ -2937,16 +2937,148 @@ std::vector<double> ordered_seed(const CompiledSystem& c, const EquilibriumStart
 }
 } // namespace
 
+namespace {
+using WorkClock = std::chrono::steady_clock;
+auto deadline_at(WorkClock::time_point origin, const std::optional<double>& seconds) {
+    if (seconds && (!std::isfinite(*seconds) || *seconds < 0)) throw std::invalid_argument("work seconds must be finite and nonnegative");
+    if (!seconds || *seconds >= std::chrono::duration<double>(WorkClock::time_point::max() - origin).count())
+        return WorkClock::time_point::max();
+    return origin + std::chrono::duration_cast<WorkClock::duration>(std::chrono::duration<double>(*seconds));
+}
+
+// Follow a slope minimum in packing coordinates across two connected temperature cuts.
+std::optional<std::array<double, 2>> vanished_loop(const DensityDiagnosticPoint& down,
+    const DensityDiagnosticPoint& up, const DensityPathologyIsotherm& upper) {
+    const auto& diagnostics = upper.diagnostics;
+    for (const auto& loop : diagnostics.loop_pairs) {
+        if (diagnostics.spinodals[loop.downward_fold].packing_fraction <= up.packing_fraction &&
+            diagnostics.spinodals[loop.upward_fold].packing_fraction >= down.packing_fraction) return {};
+    }
+    const DensityDiagnosticPoint* left = nullptr;
+    for (const auto& point : diagnostics.samples) {
+        if (!point.declared) continue;
+        if (left && point.linked && left->mechanical_sign > 0 && point.mechanical_sign > 0 &&
+            left->pressure_density_curvature < 0 && point.pressure_density_curvature > 0 &&
+            left->packing_fraction <= up.packing_fraction && point.packing_fraction >= down.packing_fraction)
+            return std::array{std::min(down.packing_fraction, left->packing_fraction),
+                              std::max(up.packing_fraction, point.packing_fraction)};
+        left = &point;
+    }
+    return {};
+}
+} // namespace
+
+DensityPathologyReport density_pathology_report(const HelmholtzModel& model, const std::vector<double>& temperature_nodes,
+    double pressure, const DensityDiagnosticRequest& density_request, const EquilibriumWorkLimits& limits) {
+    core::Scope scope("density_pathology_report");
+    if (model.parameters().component_count() != 1)
+        throw std::invalid_argument("density pathology report requires a pure model");
+    if (!std::isfinite(pressure) || pressure <= 0 || temperature_nodes.size() < 2)
+        throw std::invalid_argument("density pathology report requires a positive pressure and at least two temperature nodes");
+    double previous = 0.0;
+    for (const double t : temperature_nodes) {
+        if (!std::isfinite(t) || t <= previous)
+            throw std::invalid_argument("density pathology temperatures must be positive and strictly increasing");
+        previous = t;
+    }
+    deadline_at(WorkClock::now(), limits.seconds);
+    deadline_at(WorkClock::now(), limits.attempt_seconds);
+    DensityPathologyReport report{pressure, {}, {}, false, false, false, {}};
+    for (const auto t : temperature_nodes) {
+        auto request = density_request;
+        if (request.nodes.empty()) request.nodes = model.density_pathology_nodes(t);
+        auto& cut = report.isotherms.emplace_back(DensityPathologyIsotherm{t, model.density_diagnostics(t, pressure, {1.0}, request)});
+        report.partial |= cut.diagnostics.coverage == DensityDiagnosticCoverage::Incomplete;
+        report.additional_dense_loop |= std::any_of(cut.loop_pairs().begin(), cut.loop_pairs().end(),
+            [](const auto& pair) { return pair.kind == DensityLoopKind::Secondary; });
+    }
+    const auto deadline = deadline_at(WorkClock::now(), limits.seconds);
+    std::size_t attempts = 0, iterations = 0;
+    for (std::size_t i = 1; i < report.isotherms.size(); ++i) {
+        const auto& lower = report.isotherms[i - 1];
+        const auto& upper = report.isotherms[i];
+        if (lower.diagnostics.coverage == DensityDiagnosticCoverage::Incomplete ||
+            upper.diagnostics.coverage == DensityDiagnosticCoverage::Incomplete) continue;
+        for (const auto& pair : lower.loop_pairs()) {
+            const auto& down = lower.diagnostics.spinodals[pair.downward_fold];
+            const auto& up = lower.diagnostics.spinodals[pair.upward_fold];
+            const auto neighborhood = vanished_loop(down, up, upper);
+            if (!neighborhood) continue;
+            auto& candidate = report.critical_candidates.emplace_back(DensityPathologyCriticalCandidate{
+                {lower.temperature_k, upper.temperature_k}, {pair.downward_fold, pair.upward_fold}, {}, false, {}});
+            const auto remaining = limits.iterations ? *limits.iterations - std::min(*limits.iterations, iterations)
+                                                    : std::numeric_limits<std::size_t>::max();
+            DriverLimits work{std::min(limits.attempt_iterations.value_or(policy::EQUILIBRIUM_MAX_ITERATIONS.value), remaining),
+                std::min(deadline, deadline_at(WorkClock::now(), limits.attempt_seconds))};
+            if ((limits.attempts && attempts >= *limits.attempts) || !work.iterations || work.expired()) {
+                candidate.cause = "critical work budget exhausted";
+                report.partial = true;
+                continue;
+            }
+            ++attempts;
+            const double t = (lower.temperature_k + upper.temperature_k) / 2;
+            const double p = (down.pressure + up.pressure) / 2;
+            EquilibriumProblem request;
+            request.temperature = FreeValue::variable(t);
+            request.pressure = FreeValue::variable(p > 0 ? p : pressure);
+            request.feed.values = {1.0};
+            request.phases.resize(1);
+            request.phases[0].name = "F";
+            request.critical.emplace();
+            auto& result = candidate.result.emplace();
+            try {
+                request.critical->density_guess_mol_per_m3 = (down.packing_fraction + up.packing_fraction) /
+                    (2 * model.packing_fraction_coefficient(t, {1.0}));
+                const auto compiled = compile_problem(model, request);
+                result = try_solve_compiled(compiled, {}, &scope, &work, {}, false);
+                if (result.failure) std::rethrow_exception(result.failure);
+                if (result.has_state() && result.requested_tolerance_met.value_or(false) && result.critical &&
+                    result.convergence.stop == core::Stop::converged &&
+                    !result.critical->eigenvalues.empty() &&
+                    std::abs(result.critical->eigenvalues.front()) <= result.critical->zero_band) {
+                    work.check();
+                    result.numerical_estimates = equilibrium_numerical_estimates(compiled, result, nullptr, true);
+                    const auto& estimate = *result.numerical_estimates;
+                    const auto tc = *result.temperature, rho = result.molar_densities.front();
+                    const double coefficient = model.packing_fraction_coefficient(tc, {1.0});
+                    if (estimate.cause.empty() && estimate.temperature.resolved && !estimate.densities.empty() &&
+                        estimate.densities[0].resolved) {
+                        const auto dt = estimate.temperature.absolute, drho = estimate.densities[0].absolute;
+                        candidate.confirmed = lower.temperature_k < tc - dt && tc + dt < upper.temperature_k &&
+                            (*neighborhood)[0] < (rho - drho) * coefficient &&
+                            (rho + drho) * coefficient < (*neighborhood)[1];
+                    }
+                    if (!candidate.confirmed) candidate.cause = "critical temperature, packing neighborhood or uncertainty unresolved";
+                } else candidate.cause = result.message;
+            } catch (const std::exception& error) {
+                rethrow_driver_defect(error);
+                core::retain_failure(result.first_numerical_failure, error, "density pathology critical");
+                candidate.cause = error.what();
+            }
+            iterations += work.consumed;
+            report.partial |= !candidate.confirmed;
+        }
+    }
+    const auto distinct = [](const EquilibriumResult& a, const EquilibriumResult& b) {
+        const auto& ae = *a.numerical_estimates;
+        const auto& be = *b.numerical_estimates;
+        return compare_equilibrium_quantity(Quantity::Linear, *a.temperature, *b.temperature, 0, ae.temperature,
+            be.temperature, {}, ComparisonMode::EstimatedError).judgment == "failed" ||
+            compare_equilibrium_quantity(Quantity::Positive, a.molar_densities.front(), b.molar_densities.front(), 0,
+                ae.densities.front(), be.densities.front(), {}, ComparisonMode::EstimatedError).judgment == "failed";
+    };
+    for (auto a = report.critical_candidates.begin(); a != report.critical_candidates.end(); ++a)
+        if (a->confirmed)
+            report.multiple_critical_points |= std::any_of(std::next(a), report.critical_candidates.end(),
+                [&](const auto& b) { return b.confirmed && distinct(*a->result, *b.result); });
+    report.stop = report.partial ? "partial" : "completed_declared_scan";
+    return report;
+}
+
 EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model, const EquilibriumProblem& problem,
     const std::vector<EquilibriumStart>& starts, const EquilibriumWorkLimits& limits) {
-    using Clock = std::chrono::steady_clock;
+    using Clock = WorkClock;
     const auto now = Clock::now();
-    const auto deadline_at = [](Clock::time_point origin, const std::optional<double>& seconds) {
-        if (seconds && (!std::isfinite(*seconds) || *seconds < 0)) throw std::invalid_argument("work seconds must be finite and nonnegative");
-        if (!seconds || *seconds >= std::chrono::duration<double>(Clock::time_point::max() - origin).count())
-            return Clock::time_point::max();
-        return origin + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(*seconds));
-    };
     const auto deadline = deadline_at(now, limits.seconds);
     deadline_at(now, limits.attempt_seconds);
     EquilibriumStartsResult out;
