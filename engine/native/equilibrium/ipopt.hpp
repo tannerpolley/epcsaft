@@ -68,12 +68,7 @@ inline std::string application_return_name(Ipopt::ApplicationReturnStatus code) 
     }
 }
 
-// Configured backend, before any attempt-local diagnostic options.
-EPC_API std::string linear_solver();
 std::string select_ipopt_linear_solver(Ipopt::OptionsList* options);
-inline bool uses_scaled_pivoting(std::string_view backend) {
-    return backend == "ma57" || backend == "dense";
-}
 
 Ipopt::ApplicationReturnStatus optimize_dense_kkt(Ipopt::IpoptApplication& app,
     const Ipopt::SmartPtr<Ipopt::TNLP>& nlp, core::Scope& scope);
@@ -93,10 +88,6 @@ inline void observe_ipopt(IpoptDiagnostics& d, core::Scope* scope, const IpoptIt
 }
 
 // One checked option/lifecycle owner for exact curvature and estimation's BFGS.
-struct IpoptOptionsFileError final : std::invalid_argument {
-    using std::invalid_argument::invalid_argument;
-};
-
 inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus> run_ipopt(
     const Ipopt::SmartPtr<Ipopt::TNLP>& nlp, double tolerance, int iterations,
     double seconds, bool exact, double objective_factor, std::map<std::string, double>* consumed = nullptr,

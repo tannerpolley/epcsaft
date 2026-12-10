@@ -1,4 +1,5 @@
-#include "equilibrium/gibbs_minimizer.hpp"
+#include "equilibrium/gibbs_minimizer_nlp.hpp"
+#include "equilibrium/ipopt.hpp"
 #include "equilibrium/stoichiometry.hpp"
 #include "contributions/helmholtz.hpp"
 
@@ -12,7 +13,10 @@
 #include <IpLibraryLoader.hpp>
 #include <IpLinearSolvers.h>
 
-#include <Eigen/Dense>
+#include <Eigen/Eigenvalues>
+#include <Eigen/LU>
+#include <Eigen/QR>
+#include <Eigen/SVD>
 
 #include <algorithm>
 #include <cmath>

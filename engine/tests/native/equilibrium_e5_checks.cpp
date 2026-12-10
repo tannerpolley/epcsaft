@@ -1,5 +1,6 @@
 // E5: solved-state actions against stencils of fresh nonlinear solves.
 #include "equilibrium_checks_shared.hpp"
+#include <Eigen/LU>
 #if defined(__GLIBC__)
 #include <fpu_control.h>
 #elif defined(__x86_64__)

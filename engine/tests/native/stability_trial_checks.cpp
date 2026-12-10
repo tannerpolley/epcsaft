@@ -3,6 +3,8 @@
 #include "properties_support.hpp"
 #include "equilibrium_support.hpp"
 
+#include <iostream>
+
 namespace equilibrium_checks {
 void check_candidate_publication() {
     using namespace epcsaft;

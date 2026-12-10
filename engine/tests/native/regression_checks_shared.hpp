@@ -3,7 +3,6 @@
 // Numerical falsifiers of the regression layer: observations, fits and their exact columns
 // (#46 R1, #86 density actions, #47 R2, #48 R3 and later issues), and the native rows the
 // public R4 transport reproduces (#49).
-#include "quad_base.hpp"
 #include "regression/fit.hpp"
 
 #include "equilibrium/gibbs_minimizer.hpp"
@@ -11,10 +10,8 @@
 #include "properties_support.hpp"
 #include "recording_support.hpp"
 #include "surface/parameter_builder.hpp"
-#include "properties/helmholtz_tape.hpp"
 #include "equilibrium/stoichiometry.hpp"
 #include "properties/thermochemistry.hpp"
-#include "binary128_support.hpp"
 #include <fstream>
 #include <iomanip>
 #include <iostream>

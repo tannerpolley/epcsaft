@@ -55,8 +55,8 @@ Scalar born_contribution(
         if constexpr (std::is_arithmetic_v<Fixed> || std::is_same_v<Fixed, WiderScalar> || is_taylor<Fixed>) {
             if (fraction_sum == Fixed(0.0)) weighted_solvation = fraction_sum = Fixed(1.0);
         } else {
-            weighted_solvation = CppAD::CondExpEq(fraction_sum, Fixed(0.0), Fixed(1.0), weighted_solvation);
-            fraction_sum = CppAD::CondExpEq(fraction_sum, Fixed(0.0), Fixed(1.0), fraction_sum);
+            weighted_solvation = CondExpEq(fraction_sum, Fixed(0.0), Fixed(1.0), weighted_solvation);
+            fraction_sum = CondExpEq(fraction_sum, Fixed(0.0), Fixed(1.0), fraction_sum);
         }
     }
     if constexpr (std::is_same_v<Scalar, double>) {

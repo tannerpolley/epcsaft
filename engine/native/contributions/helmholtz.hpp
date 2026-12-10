@@ -6,8 +6,6 @@
 #include "core/scalar.hpp"
 #include "core/convergence.hpp"
 
-#include <cppad/cppad.hpp>
-
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -469,7 +467,7 @@ template <typename Scalar>
 bool scalar_live(const Scalar& value) {
     if constexpr (is_taylor<Scalar>) return std::any_of(value.c.begin(), value.c.end(), [](const auto& c) { return scalar_live(c); });
     else if constexpr (std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>) return value != 0.0;
-    else return CppAD::Variable(value) || CppAD::Value(value) != 0.0;
+    else return Variable(value) || Value(value) != 0.0;
 }
 
 // EqID: pathway_weight

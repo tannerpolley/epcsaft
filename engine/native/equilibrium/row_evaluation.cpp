@@ -3,9 +3,11 @@
 #include "core/linear_error.hpp"
 #include "core/physical_constants.hpp"
 #include "core/trace.hpp"
-#include "properties/helmholtz_tape.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
-#include <Eigen/Dense>
+#include <cppad/cppad.hpp>
+
+#include <Eigen/QR>
 #include <algorithm>
 #include <array>
 #include <cmath>

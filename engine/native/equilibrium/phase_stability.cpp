@@ -11,7 +11,8 @@
 #include "core/physical_constants.hpp"
 #include "core/x87_precision.hpp"
 
-#include <Eigen/Dense>
+#include <Eigen/Cholesky>
+#include <Eigen/QR>
 
 #include <algorithm>
 #include <array>
