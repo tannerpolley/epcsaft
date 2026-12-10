@@ -105,16 +105,17 @@ mkdir -p build/test-results
 # JUnit goes to a temporary file first, so a reader never sees a partial report.
 xml=build/test-results/pytest.xml
 if [[ "$python_batch" == true ]]; then
+    pytest_jobs="$(tools/build-jobs)"
+    if ((pytest_jobs > 4)); then
+        pytest_jobs=4
+    fi
     if [[ -n "${EPCSAFT_PYTEST_JOBS+x}" ]]; then
         if [[ ! "$EPCSAFT_PYTEST_JOBS" =~ ^[1-9][0-9]*$ ]]; then
             echo "EPCSAFT_PYTEST_JOBS must be a positive integer (got '$EPCSAFT_PYTEST_JOBS')" >&2
             exit 2
         fi
-        pytest_jobs="$EPCSAFT_PYTEST_JOBS"
-    else
-        pytest_jobs="$(tools/build-jobs)"
-        if ((pytest_jobs > 4)); then
-            pytest_jobs=4
+        if ((EPCSAFT_PYTEST_JOBS < pytest_jobs)); then
+            pytest_jobs="$EPCSAFT_PYTEST_JOBS"
         fi
     fi
     pytest_env=() pytest_args=()
