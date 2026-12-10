@@ -936,11 +936,25 @@ std::string select_ipopt_linear_solver(Ipopt::OptionsList* options) {
     const char* configured = std::getenv(variable);
     std::string path = hsl ? "libhsl." IPOPT_SHAREDLIBEXT : "libpardiso." IPOPT_SHAREDLIBEXT;
     const bool option_registered = !hsl || ((available ^ linked) & IPOPTLINEARSOLVER_ALLHSL);
-    if (option_registered && !(options && options->GetStringValue(option, path, "")) && configured && *configured) {
+    const bool from_option = option_registered && options && options->GetStringValue(option, path, "");
+    bool set_option = false;
+    if (option_registered && !from_option && configured && *configured) {
         path = configured;
-        if (options && !options->SetStringValue(option, path))
-            throw std::invalid_argument(std::string("Ipopt option rejected: ") + option);
+        set_option = true;
     }
+    // Resolve explicit relative paths (e.g. ./libhsl.so) against cwd so the pinned library cache
+    // and Ipopt's loader track working-directory changes; leave bare library names for OS search.
+    const std::filesystem::path raw_path(path);
+    if (raw_path.has_parent_path() && raw_path.is_relative()) {
+        std::error_code ec;
+        const auto resolved = std::filesystem::absolute(raw_path, ec);
+        if (!ec) {
+            path = resolved.lexically_normal().string();
+            if (option_registered && (from_option || set_option)) set_option = true;
+        }
+    }
+    if (set_option && options && !options->SetStringValue(option, path))
+        throw std::invalid_argument(std::string("Ipopt option rejected: ") + option);
 
     const bool load_solver = pardiso || !(linked & backend->flag);
     std::string scaling;

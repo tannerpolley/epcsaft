@@ -1,6 +1,6 @@
 """One methane/ethane bubble point per Ipopt linear solver (#507)."""
 
-from contextlib import nullcontext
+import os
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -58,31 +58,37 @@ def test_linear_solver(
     reference, elapsed_ms = mumps
     monkeypatch.delenv(OPTIONS_ENV, raising=False)
     monkeypatch.setenv(SOLVER_ENV, solver)
+    log = tmp_path / f"{solver}.log"
     if solver == "ma77":
         monkeypatch.chdir(tmp_path)  # Ipopt gives MA77 fixed scratch names.
         options = tmp_path / "ma77.opt"
-        options.write_text("ma77_print_level -1\n", encoding="utf-8")
+        options.write_text(
+            f"ma77_print_level -1\noutput_file {log}\nfile_print_level 5\n",
+            encoding="utf-8",
+        )
         monkeypatch.setenv(OPTIONS_ENV, str(options))
-    log = tmp_path / "pardiso.log"
-    if solver == "mumps":
-        result = reference
-    else:
-        try:
-            with trace(ipopt_log=str(log)) if solver == "pardiso" else nullcontext():
-                result, elapsed_ms = solve_bubble(bubble)
-        except ParameterError as error:
-            if solver not in ("dense", "mumps") and (
-                f"Ipopt linear solver '{solver}' cannot load" in str(error)
-                or f"Ipopt linear solver '{solver}' is not linked" in str(error)
-            ):
-                pytest.skip(str(error))
-            raise
-    if solver == "pardiso" and not result.success and log.exists():
-        if "Problem with Pardiso license" in log.read_text(encoding="utf-8"):
-            pytest.skip("Ipopt reported a Pardiso license error")
+    try:
+        with trace(diagnostics=(solver == "dense"), ipopt_log=str(log)) as capture:
+            result, elapsed_ms = solve_bubble(bubble)
+    except ParameterError as error:
+        if solver not in ("dense", "mumps") and (
+            f"Ipopt linear solver '{solver}' cannot load" in str(error)
+            or f"Ipopt linear solver '{solver}' is not linked" in str(error)
+        ):
+            pytest.skip(str(error))
+        raise
+    log_text = log.read_text(encoding="utf-8") if log.exists() else ""
+    if solver == "pardiso" and not result.success and "Problem with Pardiso license" in log_text:
+        pytest.skip("Ipopt reported a Pardiso license error")
     assert result.success and result.requested_tolerance_met, (result.solver_status, result.message)
     assert result.linear_solver == solver
     assert result.iterations > 0
+    if solver == "dense":
+        assert capture.trace is not None
+        dense_events = [e for e in capture.trace.events if e.name == "dense_kkt_factorizations"]
+        assert dense_events and dense_events[0].values[0] > 0.0
+    else:
+        assert f"running with linear solver {solver}" in log_text.lower(), log_text[:400]
     assert result.pressure is not None and reference.pressure is not None
     assert result.temperature is not None and reference.temperature is not None
     pressure_error = abs(result.pressure - reference.pressure) / reference.pressure
@@ -105,9 +111,46 @@ def test_unavailable_linear_solver(
     missing = tmp_path / "missing.so"
     if library_env:
         monkeypatch.setenv(library_env, str(missing))
-    with pytest.raises(ParameterError, match=solver) as rejected:
+    log = tmp_path / f"{solver}-missing.log"
+    try:
+        with trace(ipopt_log=str(log)):
+            result, _ = solve_bubble(bubble)
+    except ParameterError as rejected:
+        assert solver in str(rejected)
+        if library_env:
+            assert f"cannot load '{missing}'" in str(rejected)
+        else:
+            assert ", ".join(SOLVERS) in str(rejected)
+        return
+    # Linked MA57/MA86 legitimately solve without loading EPCSAFT_HSL_LIBRARY; a silent fallback must fail.
+    log_text = log.read_text(encoding="utf-8") if log.exists() else ""
+    if library_env == "EPCSAFT_HSL_LIBRARY" and result.success and f"running with linear solver {solver}" in log_text.lower():
+        pytest.skip(f"{solver} is statically linked into this Ipopt build")
+    pytest.fail(f"Expected ParameterError for {solver} with {library_env}={missing}, got {result.linear_solver}")
+
+
+def test_relative_library_path_tracks_working_directory(
+    bubble: tuple[Mixture, Problem], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    configured = os.environ.get("EPCSAFT_HSL_LIBRARY", "")
+    if not configured or not Path(configured).is_file():
+        pytest.skip("EPCSAFT_HSL_LIBRARY is not configured on this host")
+    present_dir = tmp_path / "present"
+    empty_dir = tmp_path / "empty"
+    present_dir.mkdir()
+    empty_dir.mkdir()
+    (present_dir / "libhsl.so").symlink_to(Path(configured).resolve())
+
+    monkeypatch.delenv(OPTIONS_ENV, raising=False)
+    monkeypatch.setenv(SOLVER_ENV, "ma86")
+    monkeypatch.setenv("EPCSAFT_HSL_LIBRARY", "./libhsl.so")
+    monkeypatch.chdir(present_dir)
+    log_present = tmp_path / "rel-present.log"
+    with trace(ipopt_log=str(log_present)):
+        ok, _ = solve_bubble(bubble)
+    assert ok.success and ok.linear_solver == "ma86"
+    assert "running with linear solver ma86" in log_present.read_text(encoding="utf-8").lower()
+
+    monkeypatch.chdir(empty_dir)
+    with pytest.raises(ParameterError, match=r"cannot load"):
         solve_bubble(bubble)
-    if library_env:
-        assert f"cannot load '{missing}'" in str(rejected.value)
-    else:
-        assert ", ".join(SOLVERS) in str(rejected.value)
