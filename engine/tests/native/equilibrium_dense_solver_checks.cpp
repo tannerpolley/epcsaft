@@ -1,4 +1,5 @@
 #include "equilibrium/dense_kkt_solver.hpp"
+#include "equilibrium/ipopt.hpp"
 #include "equilibrium_checks_shared.hpp"
 #include "surface/parameter_builder.hpp"
 

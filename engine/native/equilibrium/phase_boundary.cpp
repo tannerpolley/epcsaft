@@ -5,7 +5,7 @@
 #include "core/trace.hpp"
 #include "equilibrium/stoichiometry.hpp"
 
-#include <Eigen/Dense>
+#include <Eigen/LU>
 
 #include <algorithm>
 #include <array>

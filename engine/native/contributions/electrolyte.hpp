@@ -76,7 +76,7 @@ template <typename Scalar>
 Scalar permittivity_primal(const Scalar& value) { return value; }
 
 template <typename Base>
-Base permittivity_primal(const CppAD::AD<Base>& value) { return CppAD::Value(CppAD::Var2Par(value)); }
+Base permittivity_primal(const CppAD::AD<Base>& value) { return Value(Var2Par(value)); }
 
 template <typename Scalar>
 void require_positive_permittivity_operand(const Scalar& value, const char* cause) {

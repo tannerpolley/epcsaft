@@ -8,7 +8,8 @@
 
 #include <Highs.h>
 
-#include <Eigen/Dense>
+#include <Eigen/LU>
+#include <Eigen/SVD>
 
 #include <algorithm>
 #include <array>

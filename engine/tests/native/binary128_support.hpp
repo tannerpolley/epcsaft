@@ -1,7 +1,9 @@
 #pragma once
 #include "quad_base.hpp"
 #include "equilibrium_support.hpp"
-#include "properties/helmholtz_tape.hpp"
+#include "contributions/association.hpp"
+#include "contributions/born.hpp"
+#include "contributions/electrolyte.hpp"
 #include "properties/thermochemistry.hpp"
 #include "core/physical_constants.hpp"
 

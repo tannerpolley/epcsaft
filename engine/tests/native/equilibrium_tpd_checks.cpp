@@ -1,5 +1,7 @@
 // #223: phase removal, tangent-plane and normalized reaction-affinity identities.
 #include "equilibrium_checks_shared.hpp"
+#include "equilibrium/gibbs_minimizer_nlp.hpp"
+#include <iomanip>
 #include "core/exact_zero_dot.hpp"
 #include "core/linear_error.hpp"
 #include "equilibrium/phase_addition.hpp"

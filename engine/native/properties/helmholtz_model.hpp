@@ -13,7 +13,7 @@
 #include "properties/parameter_families.hpp"
 #include "properties/thermochemistry.hpp"
 
-#include <Eigen/Dense>
+#include <Eigen/Core>
 
 #include <algorithm>
 #include <array>
