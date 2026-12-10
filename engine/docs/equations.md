@@ -1370,6 +1370,42 @@ $$
 \ln\phi_i=\frac{\mu_i^r}{RT}-\ln Z.
 $$
 
+## `homogeneous_free_energies`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Legendre transforms of internal energy, Euler homogeneity and `log_fugacity_coefficient`
+- Description: Total molar Helmholtz and Gibbs energies and residual molar Gibbs energy, in J/mol.
+- Change note: Totals use the admitted caloric reference. The residual Gibbs reference is ideal gas at the same T, P and composition and needs positive Z_ref. On pressure-closed reads, the linear compressibility term uses the achieved EOS pressure Z = P_EOS/(rho R T) (matching Euler homogeneity of mu^r) while the logarithmic reference uses Z_ref = P_target/(rho R T), keeping g^r/(RT) = sum(x_i ln phi_i) exact at nonzero pressure-closure residuals.
+
+$$
+a=u-Ts,\qquad g=h-Ts=a+Pv,\qquad g^r=RT\left[a_r+Z-1-\ln Z_{\mathrm{ref}}\right]=RT\sum_i x_i\ln\phi_i,\qquad a_r=A^r/(NRT).
+$$
+
+## `component_fugacity`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: `log_fugacity_coefficient` and the component fugacity convention
+- Description: Component fugacity in Pa and fugacity coefficient in model component order.
+- Change note: A neutral absent species has zero fugacity with an admitted insertion. A refused insertion has unavailable entries. An overflowing fugacity or coefficient retains its own cause while a finite logarithmic coefficient stays available.
+
+$$
+f_i=x_iP\phi_i,\qquad \phi_i=\exp(\ln\phi_i).
+$$
+
+## `homogeneous_mass_basis`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Mixture mass conservation and change of amount basis
+- Description: Mixture molar mass in kg/mol, mass density in kg/m³ and mass-specific properties.
+- Change note: Each occupied species requires a positive physical molar mass. Apply the division to molar volume, free energies, internal energy, enthalpy, entropy and heat capacities in their dimensional molar units. Pressure, fugacity, compressibility factor, sound speed and response coefficients keep their units.
+
+$$
+M=\sum_{i:x_i>0}x_iM_i,\qquad \rho_{\rm mass}=\rho M,\qquad q_{\rm mass}=q_{\rm molar}/M.
+$$
+
 ## `log_fugacity_coefficient_terms`
 
 - Section: Thermodynamic properties

@@ -408,7 +408,10 @@ class Mixture:
         state : State
             Native state: pressure in Pa, density in mol/m³, dimensionless residual
             Helmholtz energy divided by RT, and available molar calorics in J/mol
-            or J/(mol K). Optional properties retain their availability diagnostics.
+            or J/(mol K). Free energies and fugacities follow the native state
+            chart. Explicit ``mass_*`` fields use the native mixture molar mass
+            and require positive component masses on the occupied support.
+            Optional properties retain their availability diagnostics.
 
         Raises
         ------

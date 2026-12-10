@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <type_traits>
@@ -34,7 +35,7 @@ namespace {
 template <class Getter>
 nb::list state_column(const StateBatch& batch, Getter get) {
     nb::list result;
-    for (const auto& row : batch.rows) result.append(row ? nb::cast(get(*row)) : nb::none());
+    for (const auto& row : batch.rows) result.append(row ? nb::cast(std::invoke(get, *row)) : nb::none());
     return result;
 }
 template <class Value>
@@ -44,6 +45,12 @@ void state_field(nb::class_<State>& scalar, nb::class_<StateBatch>& batch,
     batch.def_prop_ro(name, [member](const StateBatch& value) {
         return state_column(value, [member](const State& row) { return row.*member; });
     });
+}
+template <class Getter>
+void state_property(nb::class_<State>& scalar, nb::class_<StateBatch>& batch,
+    const char* name, Getter get) {
+    scalar.def_prop_ro(name, get);
+    batch.def_prop_ro(name, [get](const StateBatch& value) { return state_column(value, get); });
 }
 #define STATE_FIELD(T, name) state_field(state, batch, #name, &T::name);
 
@@ -198,12 +205,27 @@ void register_eos(nb::module_& module) {
                 result.push_back(value.rows[k] ? value.rows[k]->first_numerical_failure : value.failure_first[k]);
             return result;
         });
-    nb::class_<State> state(module, "State", "One homogeneous state in SI molar units (K, Pa, mol/m^3, J/mol); component lists in component_ids order.", nb::dynamic_attr());
+    nb::class_<State> state(module, "State", "One homogeneous state in SI units; mass-basis fields are named explicitly and component lists follow component_ids order.", nb::dynamic_attr());
     state EPCSAFT_DOMAIN_VIOLATIONS.def_prop_ro("returned_density_branch", &State::returned_density_branch)
         .def_prop_ro("density_branch_mismatch", &State::density_branch_mismatch)
         .def_ro("first_numerical_failure", &State::first_numerical_failure)
         EPCSAFT_SOLVER_OPTIONS(State, PROPERTY_SCOPE)
         EPCSAFT_REPR(State, "pressure", "molar_density", "compressibility_factor", "density_branch", "residual_helmholtz");
+    state.def("_mass_specific", [](const State& row, std::optional<double> molar) {
+        core::Scope scope("mass_specific");
+        return row.mass_specific(molar);
+    }, nb::arg("molar").none())
+        .def("_free_energy", [](const State& row, std::optional<double> energy, std::optional<double> entropy) {
+            core::Scope scope("free_energy");
+            return row.free_energy(energy, entropy);
+        }, nb::arg("energy").none(), nb::arg("entropy").none());
+    state_property(state, batch, "molar_volume", &State::molar_volume);
+    state_property(state, batch, "mass_density", &State::mass_density);
+    state_property(state, batch, "mass_residual_helmholtz", &State::mass_residual_helmholtz);
+    state_property(state, batch, "mass_volume", [](const State& row) { return row.mass_specific(row.molar_volume()); });
+    state_property(state, batch, "mass_total_helmholtz", [](const State& row) { return row.mass_specific(row.total_helmholtz); });
+    state_property(state, batch, "mass_total_gibbs", [](const State& row) { return row.mass_specific(row.total_gibbs); });
+    state_property(state, batch, "mass_residual_gibbs", [](const State& row) { return row.mass_specific(row.residual_gibbs); });
     state_field(state, batch, "requested_density_branch", &State::requested_density_branch);
     const auto pressure_target = [](const State& row) -> std::optional<double> {
         if (row.density_pressure_closure) return row.requested_pressure;
@@ -231,15 +253,17 @@ void register_eos(nb::module_& module) {
         EPCSAFT_EACH(STATE_FIELD, State, unavailable_properties, rank_records, isothermal_compressibility, isobaric_expansivity, heat_capacity_ratio,
             isentropic_compressibility, speed_of_sound, joule_thomson_coefficient, partial_molar_volume,
             partial_molar_enthalpy, partial_molar_entropy)
+        EPCSAFT_EACH(STATE_FIELD, State, total_helmholtz, total_gibbs, residual_gibbs, fugacity, fugacity_coefficient, molar_mass)
     for (std::size_t i = 0; i < CALORIC_PROPERTY_COUNT; ++i) {
         const auto observable = static_cast<PropertyObservable>(i);
         const auto name = caloric_name(property_family(observable), property_kind(observable));
         const auto get = [observable](const State& row) { return row.caloric(observable); };
-        if (property_family(observable) == 1 && observable != PropertyObservable::ResidualIsobaricHeatCapacity)
+        if (property_family(observable) == 1 && observable != PropertyObservable::ResidualIsobaricHeatCapacity) {
             state.def_prop_ro(name.c_str(), [get](const State& row) { return get(row).value(); });
-        else
-            state.def_prop_ro(name.c_str(), get);
-        batch.def_prop_ro(name.c_str(), [get](const StateBatch& value) { return state_column(value, get); });
+            batch.def_prop_ro(name.c_str(), [get](const StateBatch& value) { return state_column(value, get); });
+        } else state_property(state, batch, name.c_str(), get);
+        if (property_family(observable) != 0)
+            state_property(state, batch, ("mass_" + name).c_str(), [get](const State& row) { return row.mass_specific(get(row)); });
     }
     EPCSAFT_CLASS(module, DensityDiagnosticPoint)
         EPCSAFT_READONLY(DensityDiagnosticPoint, molar_density, packing_fraction, pressure,

@@ -37,10 +37,27 @@ _FIELDS = {
     "speedOfSound": ("speed_of_sound", "m/s", None),
     "jouleThomsonCoefficient": ("joule_thomson_coefficient", "K/Pa", None),
 }
+_BULK_FIELDS = {
+    "volume": ("molar_volume", "m**3/mol", "Mole"),
+    "gibbsEnergy": ("total_gibbs", "J/mol", "Mole"),
+    "helmholtzEnergy": ("total_helmholtz", "J/mol", "Mole"),
+    "residualGibbsEnergy": ("residual_gibbs", "J/mol", "Mole"),
+    "fugacity": ("fugacity", "Pa", None),
+    "fugacityCoefficient": ("fugacity_coefficient", "", None),
+    "molecularWeight": ("molar_mass", "kg/mol", None),
+    "isobaricExpansivity": ("isobaric_expansivity", "1/K", None),
+}
+_STATE_FIELDS = _FIELDS | _BULK_FIELDS
+_MASS_FIELDS = {
+    name: "mass_" + field for name, (field, _, basis) in _STATE_FIELDS.items() if basis == "Mole"
+} | {"density": "mass_density", "volume": "mass_volume"}
+_FREE_ENERGY_INPUTS = {"gibbsEnergy": "enthalpy", "helmholtzEnergy": "internalEnergy"}
 _PHASE_INPUTS = {"temperature": None, "pressure": None, "fraction": "Mole", "phaseFraction": "Mole"}
 _SINGLE = {kind: (eq.Phase(kind[0], kind=kind.lower()),) for kind in ("Liquid", "Vapor")}
 _BRANCH = {DensityBranch.Liquid: "Liquid", DensityBranch.Vapor: "Vapor", DensityBranch.Unspecified: "Unknown"}
-_NAMES = {name.lower(): name for name in (*_FIELDS, *_PHASE_INPUTS, "volume")}
+_NAMES = {name.lower(): name for name in (*_STATE_FIELDS, *_PHASE_INPUTS)} | {
+    "gibbsfreeenergy": "gibbsEnergy", "helmholtzfreeenergy": "helmholtzEnergy",
+}
 _MOLAR_TARGETS = {
     "enthalpy": "enthalpy_j_per_mol",
     "entropy": "entropy_j_per_mol_k",
@@ -86,14 +103,14 @@ _EQUILIBRIUM_OUTPUTS = {
 _SYSTEM_TOTALS = {"enthalpy": "SystemEnthalpy", "entropy": "SystemEntropy", "internalEnergy": "SystemInternalEnergy",
                   "volume": "SystemVolume"}
 _SYSTEM_NAMES = {value.lower(): value for value in _SYSTEM_TOTALS.values()}
-_UNITS = {name: unit for name, (_, unit, _) in _FIELDS.items()} | dict(
+_UNITS = {name: unit for name, (_, unit, _) in _STATE_FIELDS.items()} | dict(
     item.split("=")
     for item in (
-        "temperature=K pressure=Pa fraction= phaseFraction= volume=m**3/mol enthalpy_j=J entropy_j_per_k=J/K "
+        "temperature=K pressure=Pa fraction= phaseFraction= enthalpy_j=J entropy_j_per_k=J/K "
         "SystemEnthalpy=J SystemEntropy=J/K SystemInternalEnergy=J SystemVolume=m**3"
     ).split()
 )
-_QUANTITY_UNITS = {name.lower(): _UNITS[name] for name in (*_NAMES.values(), *_SYSTEM_TOTALS.values())}
+_QUANTITY_UNITS = {key: _UNITS[name] for key, name in (_NAMES | _SYSTEM_NAMES).items()}
 _EQUILIBRIUM_NATIVE = (
     "PhaseAmount", "PhaseVolume", "EquilibriumIsobaricHeatCapacity", "SolidAmount", "SolidSaturationIndex", *_SYSTEM_TOTALS.values(),
 )
@@ -138,7 +155,7 @@ _REASONS = {
     name.lower(): reason
     for names, reason in (
         (
-            "gibbsEnergy helmholtzEnergy fugacity fugacityCoefficient logFugacity kvalue logKvalue molecularWeight",
+            "logFugacity kvalue logKvalue",
             "no native state field",
         ),
         ("enthalpyF enthalpyNF entropyF entropyNF", "the thermal record does not declare its formation convention"),
@@ -299,6 +316,19 @@ def _quality_phases(quality: float) -> tuple[eq.Phase, eq.Phase]:
 
 class _Reads:
     def __getitem__(self, name: str) -> Any:
+        return self.read(name)
+
+    def read(self, name: str, *, basis: str | None = None) -> Any:
+        """Read a property in SI units, using the Mole basis by default."""
+        basis = "mole" if basis is None else basis.lower()
+        if basis not in ("mole", "mass"):
+            raise StatePointError(f"{name}: expected a Mole or Mass read basis")
+        mass = basis == "mass"
+        if mass and ("." in name or name.lower() in ("fraction", "phasefraction")):
+            raise StatePointError(f"{name}: only the Mole read basis is supported for this property")
+        return self._read(name, mass)
+
+    def _read(self, name: str, mass: bool) -> Any:
         raise NotImplementedError
 
     def __getattr__(self, name: str) -> Any:
@@ -306,7 +336,7 @@ class _Reads:
             raise AttributeError(name)
         return self[name]
 
-    def quantity(self, name: str) -> Any:
+    def quantity(self, name: str, *, basis: str | None = None) -> Any:
         """Read a property as a Pint quantity in its canonical SI unit."""
         base, _, derivative = name.lower().partition(".d")
         if (unit := _QUANTITY_UNITS.get(base)) is None:
@@ -315,7 +345,9 @@ class _Reads:
             qty = import_module("pint").get_application_registry().Quantity
         except ImportError as exc:
             raise StatePointError("Pint is required for quantity(); install pint to use this method") from exc
-        value = self[name]
+        value = self.read(name, basis=basis)
+        if basis is not None and basis.lower() == "mass" and _NAMES.get(base) in _MASS_FIELDS:
+            unit = unit.replace("mol", "kg")
         unit = f"({unit or '1'})/{_UNITS[derivative]}" if derivative in ("temperature", "pressure") else unit
         if isinstance(value, Sequence) and any(item is None for item in value):
             return tuple(None if item is None else qty(item, unit) for item in value)
@@ -341,7 +373,7 @@ class _Phase(_Reads):
         assert self._result is not None and self._index is not None
         return self._result.amounts[self._index]
 
-    def __getitem__(self, name: str) -> Any:
+    def _read(self, name: str, mass: bool) -> Any:
         if self.state is None:
             raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['Solid']}")
         if "." in name:
@@ -349,14 +381,17 @@ class _Phase(_Reads):
         key = _identifier(name)
         if key in self._values:
             return self._values[key]
-        if key == "volume":
-            raise StatePointError("volume: no native molar-volume state field")
-        field, _, _ = _FIELDS[key]
-        if self._result is not None and key in _CALORICS:
-            assert self._index is not None
-            observable = eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, self._index, 0, _CALORICS[key])
-            return self._observable(key, observable)
-        return getattr(self.state, field)
+        if self._result is not None:
+            if key in _CALORICS:
+                assert self._index is not None
+                observable = eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, self._index, 0, _CALORICS[key])
+                value = self._observable(key, observable)
+                return self.state._mass_specific(value) if mass else value
+            if energy := _FREE_ENERGY_INPUTS.get(key):
+                value = self.state._free_energy(self[energy], self["entropy"])
+                return self.state._mass_specific(value) if mass else value
+        field = _STATE_FIELDS[key][0]
+        return getattr(self.state, _MASS_FIELDS.get(key, field) if mass else field)
 
     def _pressure_actions(
         self, observable: _core.PropertyObservable, directions: Sequence[_core.PressureActionDirection]
@@ -423,7 +458,7 @@ class _Phase(_Reads):
 
 
 class StatePoint(_Reads):
-    """Build or update a scalar thermodynamic point on the Mole basis.
+    """Build or update a scalar thermodynamic point with Mole-basis inputs.
 
     Supply two SI inputs at construction or in update(). Composition persists
     across updates. Each pressure specification declares phases afresh.
@@ -432,6 +467,8 @@ class StatePoint(_Reads):
     Enthalpy with entropy requires both guesses. These pairs require declared
     neutral nonreacting fluid phases and complete ideal records for caloric inputs.
     Native equilibrium failures remain inspectable on result.
+    Use read(name, basis="Mass") for a homogeneous mass-specific read.
+    When multiple phases are present, select one with phase(label).
     """
 
     def __init__(
@@ -717,7 +754,7 @@ class StatePoint(_Reads):
                                                     [0.0] * len(self._model.active_parameter_values), increments)
         raise StatePointError(f"{wrt}: no native input direction on this equilibrium pair")
 
-    def __getitem__(self, name: str) -> Any:
+    def _read(self, name: str, mass: bool) -> Any:
         self._require_state()
         result, first = self.result, next(iter(self._phases.values()))
         if "." in name:
@@ -734,7 +771,9 @@ class StatePoint(_Reads):
             return first[key]
         if result is not None:
             solid_present = any(eq.solid_activities(result))
-            if (molar := key in _SYSTEM_TOTALS) or system:
+            if mass and system:
+                raise StatePointError(f"{name}: system totals use the absolute feed basis")
+            if (molar := not mass and key in _SYSTEM_TOTALS) or system:
                 if molar and solid_present:
                     raise StatePointError(f"{name}: the Mole basis counts fluid phases")
                 assert self._compiled is not None
@@ -745,4 +784,4 @@ class StatePoint(_Reads):
                 return None if self._chemistry.get("reactions") or solid_present else tuple(result.feed_composition)
             if result.phase_count > 1 or (solid_present and key != "fraction"):
                 raise StatePointError(f"{name}: select a phase from {self.phaseLabels}")
-        return first.state if key == "state" else first[key]
+        return first.state if key == "state" else first._read(key, mass)

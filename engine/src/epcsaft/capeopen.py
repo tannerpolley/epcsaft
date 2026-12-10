@@ -563,7 +563,10 @@ class PropertyPackage:
                 name = _identifier(prop)
             except StatePointError as error:
                 raise ECapeLimitedImpl(f"{method}: {error}") from error
-            reason = "no native molar-volume state field" if name == "volume" else "not offered as a single-phase property"
+            # Keep the legacy refusals for reads newly available through StatePoint.
+            reason = {"volume": "no native molar-volume state field", "gibbsEnergy": "no native state field"}.get(
+                name, "not offered as a single-phase property"
+            )
             raise ECapeLimitedImpl(f"{method}: {prop}: {reason}")
         try:
             if self._chemistry:

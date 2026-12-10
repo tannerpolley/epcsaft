@@ -3,13 +3,14 @@ import csv
 import hashlib
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from epcsaft import (GAS_CONSTANT_J_PER_MOL_K as _R, DensityBranch, IdealCorrelation, IdealInterval, IdealPolynomial,
-                     Mixture, ParameterError, Parameters, Pure, ThermochemistryRecord)
+                     Mixture, ParameterError, Parameters, PropertyActionStatus, Pure, ThermochemistryRecord, equilibrium)
 from tests.native_inputs import mea_mapping, packet_metadata, same
 from tests.packets import parameters_json
 
@@ -531,7 +532,7 @@ def test_sound_speed_reaches_the_ideal_gas_limit(evidence: Any) -> None:
              inputs={"T_K": 300.0, "rho_mol_m3": 1e-8, "x": list(x), "ladder_relative_errors": errors})
 
 
-def test_derived_property_availability() -> None:
+def test_derived_property_availability(evidence: Any) -> None:
     parameters = Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane", "ethane"))
     interval = [IdealInterval(100.0, 1000.0, True, True, IdealCorrelation(_BASIC_IDEAL, 1e5))]
     late = [IdealInterval(350.0, 1000.0, True, True, IdealCorrelation(IdealPolynomial([2.5 * _R], 500.0, 0.0, 0.0), 1e5))]
@@ -542,6 +543,12 @@ def test_derived_property_availability() -> None:
         assert all(value is not None for value in state.partial_molar_volume or [None])
         assert state.heat_capacity_ratio is state.speed_of_sound is state.joule_thomson_coefficient is None
         assert state.partial_molar_enthalpy == state.partial_molar_entropy == [None, None]
+        assert state.total_helmholtz is state.total_gibbs is None
+        assert state.mass_total_helmholtz is state.mass_total_gibbs is None
+        assert None not in (state.residual_gibbs, state.fugacity, state.fugacity_coefficient, state.mass_density)
+        evidence.observe("bulk/thermal-availability", status=str(state.thermochemistry_status),
+                         a=state.total_helmholtz, g=state.total_gibbs, gr=state.residual_gibbs,
+                         fugacity=state.fugacity, phi=state.fugacity_coefficient, mass_density=state.mass_density)
     # A zero-fraction neutral species keeps finite insertion volume and enthalpy; its entropy diverges.
     zero = _basic_model("methane-ethane").state(300.0, rho=200.0, x=(0.0, 1.0), derived_properties=True)
     assert zero.partial_molar_volume is not None and zero.partial_molar_enthalpy is not None
@@ -561,6 +568,101 @@ def test_derived_property_availability() -> None:
     assert liquid.partial_molar_volume[3:] == [None] * 6
 
 
+def test_bulk_state_identities_on_methane_coexistence(evidence: Any) -> None:
+    temperature = 150.0
+    parameters = Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane",))
+    interval = IdealInterval(100.0, 1000.0, True, True, IdealCorrelation(_BASIC_IDEAL, 1e5))
+    pure = Pure(parameters, thermochemistry=ThermochemistryRecord(1e5, [[interval]]))
+    sat = equilibrium.solve_equilibrium(pure, pure.saturation(temperature))
+    assert sat.success and sat.pressure is not None
+    model = _basic_model("methane-ethane")
+    x = (1.0, 0.0)
+    for phase, density in zip(("liquid", "vapor"), sat.molar_densities, strict=True):
+        for chart, state in (
+            ("Trho", model.state(temperature, rho=density, x=x)),
+            ("TP", model.state(temperature, P=sat.pressure, x=x, phase=phase)),
+        ):
+            pressure = state.pressure if chart == "Trho" else sat.pressure
+            slog, phi, f = state.log_fugacity_coefficient, state.fugacity_coefficient, state.fugacity
+            a, g, gr = state.total_helmholtz, state.total_gibbs, state.residual_gibbs
+            h, s, mass = state.total_enthalpy, state.total_entropy, state.molar_mass
+            assert slog is not None and phi is not None and f is not None
+            assert a is not None and g is not None and gr is not None and h is not None and s is not None and mass is not None
+            values = {
+                "g-a": (g - a, state.pressure * state.molar_volume),
+                "g-h": (g - h, -temperature * s),
+                "molar_mass": (mass, parameters.molar_masses[0]),
+                "mass_density": (state.mass_density, state.molar_density * mass),
+                "mass_residual_helmholtz": (state.mass_residual_helmholtz, state.residual_helmholtz * _R * temperature / mass),
+            }
+            weighted_log = 0.0
+            for i, (xi, ln_phi, coefficient) in enumerate(zip(x, slog, phi, strict=True)):
+                assert ln_phi is not None and coefficient is not None
+                weighted_log += xi * ln_phi
+                values[f"phi/{i}"] = (coefficient, math.exp(ln_phi))
+                values[f"fugacity/{i}"] = (f[i], xi * pressure * coefficient)
+            values["g_res/RT"] = (gr / (_R * temperature), weighted_log)
+            for field in (
+                "molar_volume", "total_helmholtz", "total_gibbs", "residual_gibbs", "total_internal_energy",
+                "total_enthalpy", "total_entropy", "total_isobaric_heat_capacity", "total_isochoric_heat_capacity",
+            ):
+                mass_field = "mass_" + field.removeprefix("molar_")
+                values[mass_field] = (getattr(state, mass_field), getattr(state, field) / mass)
+            for name, (value, reference) in values.items():
+                same(evidence, f"bulk/methane/{phase}/{chart}/{name}", value, reference, 1e-12, 1e-10,
+                     inputs={"T_K": temperature, "rho_mol_m3": state.molar_density, "P_Pa": pressure, "x": x})
+            assert f[1] == 0.0
+
+
+def test_bulk_state_missing_ion_mass_and_insertion(evidence: Any) -> None:
+    mapping = mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 4))
+    for component in mapping["components"]:
+        if component["component_id"] in _MEA_ORDER[3:]:
+            component["fixed"].pop("molar_mass", None)
+    parameters = Parameters.from_mapping(mapping, components=_MEA_ORDER)
+    interval = IdealInterval(100.0, 1000.0, True, True, IdealCorrelation(_BASIC_IDEAL, 1e5))
+    model = Mixture(parameters, thermochemistry=ThermochemistryRecord(1e5, [[interval] for _ in _MEA_ORDER]))
+    occupied = model.state(313.15, P=1e5, phase="liquid", x=(0.80, 0.10, 0.05, 0.02, 0.02, 0.005, 0.0, 0.005, 0.0))
+    absent = model.state(313.15, P=1e5, phase="liquid", x=(0.85, 0.10, 0.05, 0, 0, 0, 0, 0, 0))
+    assert occupied.molar_mass is occupied.mass_density is occupied.mass_volume is None
+    assert occupied.mass_residual_helmholtz is None
+    for field in ("total_helmholtz", "total_gibbs", "residual_gibbs", "total_enthalpy", "total_internal_energy",
+                  "total_entropy", "total_isobaric_heat_capacity", "total_isochoric_heat_capacity"):
+        evidence.observe(f"bulk/missing-ion-mass/{field}", model=getattr(occupied, "mass_" + field),
+                         molar=getattr(occupied, field))
+        assert getattr(occupied, field) is not None and getattr(occupied, "mass_" + field) is None
+    assert absent.molar_mass is not None and absent.mass_density is not None
+    evidence.observe("bulk/absent-ion", molar_mass=absent.molar_mass, mass_density=absent.mass_density,
+                     status=[str(status) for status in absent.component_property_status], fugacity=absent.fugacity)
+    assert absent.component_property_status[3:] == [PropertyActionStatus.IonicInsertion] * 6
+    for vector in (absent.log_fugacity_coefficient, absent.fugacity_coefficient, absent.fugacity):
+        assert vector is not None and all(value is not None for value in vector[:3]) and vector[3:] == [None] * 6
+
+
+@pytest.mark.parametrize("probe", (0.0, 1e-100, 1e-6))
+def test_fugacity_and_coefficient_overflow_are_independent(probe: float, evidence: Any) -> None:
+    # An oversized synthetic neutral probe creates a finite insertion work above log(DBL_MAX).
+    mapping = json.loads(parameters_json("gross-2001-methane-ethane", 3).read_text())
+    ethane = next(c for c in mapping["components"] if c["component_id"] == "ethane")
+    next(c for c in ethane["coefficients"] if c["family"] == "segment_diameter")["value"]["magnitude"] = 55.0
+    model = Mixture(Parameters.from_mapping(mapping, components=("methane", "ethane")))
+    state = model.state(150.0, rho=23000.0, x=(1.0 - probe, probe))
+    assert state.log_fugacity_coefficient is not None and state.fugacity_coefficient is not None and state.fugacity is not None
+    ln_phi = state.log_fugacity_coefficient[1]
+    causes = dict(state.unavailable_properties)
+    evidence.observe(f"bulk/overflow/{probe}", ln_phi=ln_phi, phi=state.fugacity_coefficient[1],
+                     fugacity=state.fugacity[1], causes={name: str(cause) for name, cause in causes.items()})
+    assert ln_phi is not None and math.isfinite(ln_phi) and ln_phi > math.log(sys.float_info.max)
+    assert state.fugacity_coefficient[1] is None and causes["fugacity_coefficient[1]"] == PropertyActionStatus.Nonfinite
+    if probe == 0.0:
+        assert state.fugacity[1] == 0.0
+    elif probe == 1e-100:
+        same(evidence, "bulk/overflow/representable-fugacity", state.fugacity[1],
+             math.exp(math.log(probe * state.pressure) + ln_phi), 0.0, 1e-10)
+    else:
+        assert state.fugacity[1] is None and causes["fugacity[1]"] == PropertyActionStatus.Nonfinite
+
+
 def test_contributions_sum_to_residual_helmholtz() -> None:
     # Acetone at 400 K, 10000 mol/m3 is the failing dipolar split (a negative-pressure algebraic check only).
     acetone = Pure(Parameters.from_json(parameters_json("gross-vrabec-2006", 1), components=("acetone",))).state(400.0, rho=1e4)
@@ -569,6 +671,21 @@ def test_contributions_sum_to_residual_helmholtz() -> None:
     ionic = mea.state(313.15, rho=3.0e4, x=(0.80, 0.10, 0.05, 0.02, 0.02, 0.005, 0.0, 0.005, 0.0))
     associated = mea.state(313.15, P=1e5, x=(0.85, 0.10, 0.05, 0, 0, 0, 0, 0, 0), phase="liquid")
     assert acetone.dipolar < 0.0 and nonpolar.dipolar == 0.0
+    assert acetone.compressibility_factor < 0.0
+    assert all(value is None for value in (acetone.residual_gibbs, acetone.fugacity, acetone.fugacity_coefficient))
     for state in (acetone, nonpolar, ionic, associated):
         terms = (state.hard_chain, state.dispersion, state.association, state.debye_huckel, state.born, state.dipolar)
         close(sum(terms), state.residual_helmholtz, 1e-12)
+
+
+def test_residual_gibbs_matches_log_fugacity_under_nonzero_pressure_residual() -> None:
+    parameters = Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane",))
+    model = Pure(parameters, solver_options={"DENSITY_ROOT_RESIDUAL": 1e-7})
+    state = model.state(200.0, P=1e6, phase="vapor")
+    assert state.residual_gibbs is not None and state.log_fugacity_coefficient is not None
+    ln_phi = state.log_fugacity_coefficient[0]
+    assert ln_phi is not None
+    rt = _R * 200.0
+    reduced_pressure_residual = abs(state.pressure - 1e6) / (rt * state.molar_density)
+    assert reduced_pressure_residual > 1e-10
+    assert abs(state.residual_gibbs / rt - ln_phi) <= 1e-12
