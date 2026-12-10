@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include "core/numerical_policy.hpp"
 #include <stdexcept>
 #include <string>
@@ -99,6 +100,7 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
             + core::optional_number(tolerance) + " or dual_inf_tol=" + core::optional_number(dual_tolerance));
     core::Scope lifecycle("ipopt_application");
     const char* options_file = std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE");
+    std::unique_lock<std::recursive_mutex> sparse_attempt;
     // Clones share this thread's option registry and journalist (#646); an options file's output_file must not.
     thread_local const Ipopt::SmartPtr<Ipopt::IpoptApplication> base = ::IpoptApplicationFactory();
     Ipopt::SmartPtr<Ipopt::IpoptApplication> logged;
@@ -161,6 +163,12 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
     const std::string backend = select_ipopt_linear_solver(Ipopt::GetRawPtr(options));
     const bool dense = backend == "dense";
+    // Initialize reads options before backend dispatch. Keep the guard through application destruction.
+    if (!dense) {
+        // Sparse backends share process state. Minimax callbacks can reenter on this thread.
+        static std::recursive_mutex sparse_attempt_mutex;
+        sparse_attempt = std::unique_lock(sparse_attempt_mutex);
+    }
     const bool from_file = options_file && *options_file;
     if (from_file && backend != "ma57") {
         for (const auto& [name, setting] : app->RegOptions()->RegisteredOptionsList()) {

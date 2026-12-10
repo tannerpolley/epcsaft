@@ -410,6 +410,18 @@ foreach case : ['algebra', 'dispatch', 'source-recovery']
   test('equilibrium/Automatic_fast/dense-' + case, equilibrium_dense_solver_checks,
     args: [case, meson.current_build_dir()], timeout: 600)
 endforeach
+equilibrium_concurrency_checks = executable(
+  'equilibrium_concurrency_checks',
+  'tests/native/equilibrium_concurrency_checks.cpp',
+  dependencies: private_check_deps,
+  kwargs: private_check_kwargs,
+)
+foreach backend : ['', 'mumps', 'dense']
+  concurrency_env = environment({'EPCSAFT_IPOPT_LINEAR_SOLVER': backend})
+  concurrency_env.unset('EPCSAFT_IPOPT_OPTIONS_FILE')
+  test('equilibrium/Automatic_fast/concurrency-' + (backend == '' ? 'default' : backend),
+    equilibrium_concurrency_checks, env: concurrency_env, timeout: 120)
+endforeach
 equilibrium_private_checks = executable(
   'equilibrium_private_checks',
   files('tests/native/equilibrium_private_checks.cpp', 'tests/native/equilibrium_phase_point_checks.cpp',

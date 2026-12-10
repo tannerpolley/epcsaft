@@ -131,6 +131,10 @@ def _cleanup_host() -> None:
         kind = 'KeyboardInterrupt' if isinstance(error, KeyboardInterrupt) else 'RuntimeError'  # EosError on a crash
         print(json.dumps([kind, before, _handle_count()]), flush=True)
         sys.stdin.readline()  # Observer must establish cleanup while this host stays alive.
+        if isinstance(error, KeyboardInterrupt):
+            subsequent = fit(2)
+            assert subsequent.usable and subsequent.status == "converged", subsequent.message
+            print('refit converged', flush=True)
 
 
 @pytest.mark.parametrize('outcome', ['parent-death', 'cancellation', 'worker-crash'])
@@ -197,7 +201,10 @@ def test_worker_cleanup(outcome: str) -> None:
             assert process.poll() is None
             process.stdin.write('observed\n')
             process.stdin.flush()
-        process.communicate(timeout=30)
+        stdout, stderr = process.communicate(timeout=30)
+        if outcome == 'cancellation':
+            assert process.returncode == 0, stderr
+            assert stdout.strip() == 'refit converged'
     finally:
         if process.poll() is None:
             process.kill()
