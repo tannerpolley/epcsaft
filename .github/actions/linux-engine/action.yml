@@ -137,8 +137,10 @@ runs:
         key: ccache-${{ inputs.cache }}-${{ steps.image.outputs.id }}-${{ github.sha }}
         restore-keys: |
           ccache-${{ inputs.cache }}-${{ steps.image.outputs.id }}-${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
-          ccache-${{ inputs.cache }}-${{ steps.image.outputs.id }}-
+          ${{ inputs.cache == 'release' && format('ccache-release-tests-{0}-{1}', steps.image.outputs.id, github.event.pull_request.base.sha || github.event.before || github.sha) || '' }}
           ${{ inputs.cache == 'release-tests' && format('ccache-release-{0}-{1}', steps.image.outputs.id, github.event.pull_request.base.sha || github.event.before || github.sha) || '' }}
+          ccache-${{ inputs.cache }}-${{ steps.image.outputs.id }}-
+          ${{ inputs.cache == 'release' && format('ccache-release-tests-{0}-', steps.image.outputs.id) || '' }}
           ${{ inputs.cache == 'release-tests' && format('ccache-release-{0}-', steps.image.outputs.id) || '' }}
           ccache-${{ steps.image.outputs.id }}-${{ inputs.cache == 'release-tests' && 'release' || inputs.cache }}-
     - shell: bash

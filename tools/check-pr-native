@@ -102,6 +102,9 @@ def lint_key(unit, entries, records, root, toolchain, fingerprint):
         for parent in unit.parents:
             config = parent / '.clang-tidy'
             if config.exists() or config.is_symlink():
+                # ExtraArgs/ExtraArgsBefore can add preprocessor inputs outside Ninja's depfile.
+                if re.search(rb'(?m)^\s*ExtraArgs(?:Before)?\s*:', config.read_bytes()):
+                    return None
                 configurations.append(file_input(config))
         inputs = []
         for entry in entries:

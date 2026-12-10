@@ -214,6 +214,18 @@ class LintCache(unittest.TestCase):
         self.lint()
         self.assert_linted(ran=[self.first], hit=[])
 
+    def test_clang_tidy_extra_args_bypasses_cache(self):
+        self.lint()
+        self.changed.clear()
+        extra = self.source / 'extra.hpp'
+        extra.write_text('#define EXTRA_OK 1\n')
+        (self.source / '.clang-tidy').write_text(f"Checks: '-*,bugprone-*'\nExtraArgs: ['-include', '{extra}']\n")
+        self.lint()
+        self.assert_linted(ran=[self.first, self.second], hit=[])
+        extra.write_text('#define EXTRA_OK (1 / 0)\n')
+        self.lint()
+        self.assert_linted(ran=[self.first, self.second], hit=[])
+
 
 if __name__ == '__main__':
     unittest.main()
