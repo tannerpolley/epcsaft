@@ -81,15 +81,61 @@ elif [[ "$has_query_flag" == true ]]; then
     query=true
 fi
 
+run_with_lock() {
+    local lock_file="$1"
+    shift
+    mkdir -p -- "$(dirname -- "$lock_file")" 2>/dev/null || true
+    local lock_fd="" stdin_fd="" child="" sig_rc=0 trapped=0 rc=0 wrc=0
+    exec {lock_fd}>>"$lock_file"
+    flock "$lock_fd"
+    on_signal() {
+        sig_rc=$((128 + $1))
+        trapped=1
+        local pid="${child:-${!:-}}"
+        if [[ -n "$pid" ]]; then
+            kill "-$2" "$pid" 2>/dev/null || true
+        fi
+    }
+    trap 'on_signal 15 TERM' TERM
+    trap 'on_signal 2 INT' INT
+    trap 'on_signal 1 HUP' HUP
+    if (( sig_rc != 0 )); then
+        exec {lock_fd}>&-
+        exit "$sig_rc"
+    fi
+    # Close the lock FD in the child so detached background descendants cannot hold it after Ninja
+    # exits, while keeping the wrapper alive until Ninja finishes if the wrapper receives a signal.
+    exec {stdin_fd}<&0
+    "$@" <&"$stdin_fd" {stdin_fd}<&- {lock_fd}>&- &
+    child=$!
+    exec {stdin_fd}<&-
+    while true; do
+        trapped=0
+        set +e
+        wait "$child" 2>/dev/null
+        wrc=$?
+        set -e
+        if (( wrc != 127 )); then
+            rc=$wrc
+        fi
+        if (( trapped == 0 )); then
+            break
+        fi
+    done
+    exec {lock_fd}>&-
+    if (( sig_rc != 0 )); then
+        exit "$sig_rc"
+    fi
+    exit "$rc"
+}
+
 # Build output goes to stderr, so an import-time rebuild cannot write into a script's stdout.
 if [[ "$query" == false ]]; then
     exec >&2
     if [[ -n "${EPCSAFT_GLOBAL_NINJA_LOCK:-}" && "${AGENT_NINJA_HOST_LOCKED:-}" != 1 ]]; then
         # Take the host lock first so queued builds size their jobs with current RAM headroom.
-        # -o closes the lock FD before exec so background descendants cannot keep the lock held.
-        mkdir -p -- "$(dirname -- "$EPCSAFT_GLOBAL_NINJA_LOCK")" 2>/dev/null || true
         export AGENT_NINJA_HOST_LOCKED=1
-        exec flock -o -- "$EPCSAFT_GLOBAL_NINJA_LOCK" "$self" "$@"
+        run_with_lock "$EPCSAFT_GLOBAL_NINJA_LOCK" "$self" "$@"
     fi
     max_jobs="$("$root/tools/build-jobs")"
     if ((${#job_args[@]} == 0)); then
@@ -124,5 +170,4 @@ export CCACHE_BASEDIR="$root"
 # Meson's regenerate step can call Ninja again while its parent holds the lock.
 [[ "${EPCSAFT_NINJA_LOCKED:-}" == "$root" ]] && exec "$ninja" "${args[@]}"
 export EPCSAFT_NINJA_LOCKED="$root"
-mkdir -p "$root/build/engine-meson"
-exec flock -o -- "$root/build/engine-meson/ninja.lock" "$ninja" "${args[@]}"
+run_with_lock "$root/build/engine-meson/ninja.lock" "$ninja" "${args[@]}"

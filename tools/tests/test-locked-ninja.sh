@@ -105,13 +105,16 @@ exec 3<>"$root/events" 4<>"$root/release"
 cat > "$root/bin/flock" <<'STUB'
 #!/usr/bin/env bash
 set -eu
-if [[ "${LOCK_TEST_CONTENDER:-}" == 1 && "$1" == -o && "$2" == -- && "$3" == "$EPCSAFT_GLOBAL_NINJA_LOCK" ]]; then
-    if "$REAL_FLOCK" -n -E 42 -- "$3" true; then
-        exit 1
-    else
-        [[ $? == 42 ]]
+if [[ "${LOCK_TEST_CONTENDER:-}" == 1 && "$#" == 1 && "$1" =~ ^[0-9]+$ ]]; then
+    target="$(readlink -f "/proc/self/fd/$1" 2>/dev/null || true)"
+    if [[ "$target" == "$(readlink -f "$EPCSAFT_GLOBAL_NINJA_LOCK")" ]]; then
+        if "$REAL_FLOCK" -n -E 42 -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true; then
+            exit 1
+        else
+            [[ $? == 42 ]]
+        fi
+        printf 'contended\n' >&3
     fi
-    printf 'contended\n' >&3
 fi
 exec "$REAL_FLOCK" "$@"
 STUB
@@ -159,3 +162,75 @@ wait "$first_pid"
 wait "$second_pid"
 diff -u <(printf '%s\n' 'first started' nested 'first finished' second) "$root/build-order"
 echo 'Ninja cross-checkout serialization, query bypass, and nested build checks passed'
+
+# Cancellation (SIGTERM to wrapper) must keep both host and checkout locks held while Ninja is running,
+# while detached background descendants must not keep locks held after Ninja exits normally.
+mkfifo "$root/sig-ready" "$root/sig-release"
+exec 5<>"$root/sig-ready" 6<>"$root/sig-release"
+cat > "$root/bin/ninja" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+case "${!#}" in
+    hold-term)
+        trap '' TERM
+        printf 'ready\n' >&5
+        read -r -t 10 -u 6 _
+        ;;
+    spawn-bg)
+        sleep 5 </dev/null >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "$LOCK_TEST_ROOT/bg.pid"
+        ;;
+    *) printf '%s\n' "$@" ;;
+esac
+STUB
+# 1) With host lock enabled: SIGTERM to wrapper keeps host lock held until Ninja exits.
+"$det/tools/locked-ninja" hold-term 2>/dev/null &
+sig_pid=$!
+read -r -t 5 -u 5 state
+[[ "$state" == ready ]]
+kill -TERM "$sig_pid"
+sleep 0.2
+if "$REAL_FLOCK" -n -E 42 -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true; then
+    echo "Host lock released while Ninja was still running after SIGTERM" >&2
+    exit 1
+else
+    [[ $? == 42 ]]
+fi
+printf 'go\n' >&6
+set +e
+wait "$sig_pid"
+sig_rc=$?
+set -e
+[[ "$sig_rc" == 143 ]]
+"$REAL_FLOCK" -n -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true
+
+# 2) With host lock disabled: SIGTERM to wrapper keeps checkout lock held until Ninja exits.
+env -u EPCSAFT_GLOBAL_NINJA_LOCK "$ninja" hold-term 2>/dev/null &
+sig_pid=$!
+read -r -t 5 -u 5 state
+[[ "$state" == ready ]]
+kill -TERM "$sig_pid"
+sleep 0.2
+if "$REAL_FLOCK" -n -E 42 -- "$lock" true; then
+    echo "Checkout lock released while Ninja was still running after SIGTERM" >&2
+    exit 1
+else
+    [[ $? == 42 ]]
+fi
+printf 'go\n' >&6
+set +e
+wait "$sig_pid"
+sig_rc=$?
+set -e
+[[ "$sig_rc" == 143 ]]
+"$REAL_FLOCK" -n -- "$lock" true
+
+# 3) Detached background descendant does not keep host or checkout lock held after Ninja exits.
+"$det/tools/locked-ninja" spawn-bg 2>/dev/null
+bg_pid="$(<"$root/bg.pid")"
+trap 'kill "$bg_pid" 2>/dev/null || true; rm -rf -- "$root"' EXIT
+kill -0 "$bg_pid"
+"$REAL_FLOCK" -n -- "$EPCSAFT_GLOBAL_NINJA_LOCK" true
+"$REAL_FLOCK" -n -- "$det/build/engine-meson/ninja.lock" true
+kill "$bg_pid" 2>/dev/null || true
+echo 'Ninja cancellation serialization and background-descendant release checks passed'
