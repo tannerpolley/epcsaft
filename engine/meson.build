@@ -113,14 +113,6 @@ endif
 # One include root. A layer names its neighbours by path ("properties/density.hpp"),
 # which is what makes the include direction checkable.
 native_inc = include_directories('native')
-# The GCC PCH is bypassed by Clang tools, which need the original header on their include path.
-# Keep the Clang sanitizer and non-Linux builds on their existing compile paths.
-native_pch = []
-native_pch_inc = []
-if linux and cpp.get_id() == 'gcc'
-  native_pch = ['native/pch/epcsaft_pch.hpp']
-  native_pch_inc = include_directories('native/pch')
-endif
 if build_mode == 'python'
   fs = import('fs')
   staged = meson.current_source_dir() / 'conda-native'
@@ -224,8 +216,7 @@ else
     native_sources,
     cpp_args: native_warnings + native_export_args + native_release_args,
     dependencies: native_deps,
-    cpp_pch: native_pch,
-    include_directories: [native_inc, native_pch_inc],
+    include_directories: native_inc,
     link_args: ipopt_hide_args,
     link_depends: ipopt_hide_depends,
     install: build_mode == 'all',
@@ -284,8 +275,7 @@ if build_mode != 'native'
       eigen_dep,
       cppad_headers_dep,
     ],
-    cpp_pch: native_pch,
-    include_directories: [native_inc, native_pch_inc],
+    include_directories: native_inc,
     install: true,
     link_args: release_link_args,
     link_with: nanobind_support,
@@ -394,10 +384,7 @@ equilibrium_checks = executable(
         'tests/native/equilibrium_critical_envelope_checks.cpp',
         'tests/native/equilibrium_reactive_caloric_checks.cpp'),
   dependencies: private_check_deps + [ipopt_headers_dep],
-  kwargs: private_check_kwargs + {
-    'cpp_pch': native_pch,
-    'include_directories': [native_inc, native_pch_inc],
-  },
+  kwargs: private_check_kwargs,
 )
 # Two composite cases share compiled fixtures between the private-linked suites.
 equilibrium_fixture_sources = files('tests/native/equilibrium_s6_e2_checks.cpp',

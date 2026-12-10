@@ -641,8 +641,7 @@ def production_commands(root, build):
     for entry in json.loads((build / "compile_commands.json").read_text()):
         directory = Path(entry["directory"])
         source = (directory / entry["file"]).resolve()
-        # Meson lists PCH generation alongside the translation units.
-        if source.suffix != ".cpp" or not source.is_relative_to(native):
+        if not source.is_relative_to(native):
             continue
         relative = str(source.relative_to(root / "engine"))
         seen.add(relative)
@@ -813,21 +812,15 @@ def self_test(root, build):
     entries = json.loads((build / "compile_commands.json").read_text())
     without_asl = [entry for entry in entries if Path(entry["file"]).name != "asl_adapter.cpp"]
     with tempfile.TemporaryDirectory(dir=build) as temporary:
-        fixture = Path(temporary)
-        database = fixture / "compile_commands.json"
-        header = str(root / "engine/native/pch/epcsaft_pch.hpp")
-        pch = {"directory": str(build), "file": header, "arguments": ["c++", "-c", header]}
-        database.write_text(json.dumps([*entries, pch]))
-        assert production_commands(root, fixture) == commands, "PCH row changed production coverage"
-
-        database.write_text(json.dumps(without_asl))
+        incomplete = Path(temporary)
+        (incomplete / "compile_commands.json").write_text(json.dumps(without_asl))
         try:
-            production_commands(root, fixture)
+            production_commands(root, incomplete)
         except RuntimeError as error:
             assert "native/bindings/asl_adapter.cpp" in str(error), error
         else:
             raise AssertionError("omitted native ASL translation unit was accepted")
-    yield "PCH row ignored and compile database missing the production ASL translation unit refused"
+    yield "compile database missing the production ASL translation unit refused"
 
     def additions(file, mutate):
         selected = [command for command in commands if command[1].name == file]
