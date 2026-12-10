@@ -2933,6 +2933,7 @@ void check_mdea_bubble_refusal_work() {
     bubble.feed.values = {1.368, 8.615384615384617, 0, 0, 0, 0, 1, 0};
     for (auto& reaction : bubble.reactions) reaction.correlation->temperature_min = 330.0;
     const auto equilibrium = solve_equilibrium(model, bubble);
+    CHECK(!equilibrium.linear_solver.empty());
     if (equilibrium.linear_solver != "ma57") {
         recording_support::skip("restricted source retry is qualified on ma57");
     }
