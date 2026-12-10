@@ -86,8 +86,6 @@ def _has_extra_args(data):
     try:
         import yaml
         documents = list(yaml.safe_load_all(data))
-    except ImportError:
-        return b'ExtraArgs' in data
     except Exception:
         return True
     for document in documents:

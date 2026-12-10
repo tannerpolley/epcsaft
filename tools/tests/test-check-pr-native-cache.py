@@ -233,5 +233,20 @@ class LintCache(unittest.TestCase):
                 self.assert_linted(ran=[self.first, self.second], hit=[])
 
 
+    def test_missing_pyyaml_bypasses_cache(self):
+        self.lint()
+        self.changed.clear()
+        real_import = __import__
+
+        def without_yaml(name, *args, **kwargs):
+            if name == 'yaml':
+                raise ImportError('no yaml')
+            return real_import(name, *args, **kwargs)
+
+        with unittest.mock.patch('builtins.__import__', side_effect=without_yaml):
+            self.lint()
+        self.assert_linted(ran=[self.first, self.second], hit=[])
+
+
 if __name__ == '__main__':
     unittest.main()

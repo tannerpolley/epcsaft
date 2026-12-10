@@ -21,7 +21,7 @@ runs:
       run: |
         packages="build-essential ca-certificates ccache clang-18 clang-format-18 cmake libblas-dev liblapack-dev gfortran file git libeigen3-dev ninja-build pkg-config time"
         if [[ "$SANITIZER" == true ]]; then
-          packages+=" clang-tidy-18 libclang-rt-18-dev"
+          packages+=" clang-tidy-18 libclang-rt-18-dev python3-yaml"
         fi
         echo "NATIVE_PACKAGES=$packages" >> "$GITHUB_ENV"
     # The runner image variables are not in the env context, so read them in a step.
