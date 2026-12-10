@@ -272,9 +272,7 @@ if build_mode != 'native'
     dependencies: [
       nanobind_dep,
       native_link_dep,
-      ipopt_headers_dep,
       eigen_dep,
-      ceres_dep,
       cppad_headers_dep,
     ],
     include_directories: native_inc,
@@ -289,7 +287,7 @@ if build_mode != 'native'
     # An extension module links with unresolved Python symbols, so a binding call to a symbol without EPC_API fails only
     # at import. Relinking its objects with every symbol resolved fails the build the way the Windows link does (#41).
     shared_module('core_export_check', objects: core_extension.extract_all_objects(recursive: false),
-      link_with: nanobind_support, dependencies: [py.dependency(embed: true), native_link_dep, ipopt_headers_dep, ceres_dep],
+      link_with: nanobind_support, dependencies: [py.dependency(embed: true), native_link_dep],
       link_args: ['-Wl,-z,defs'], install: false)
   endif
 endif
@@ -326,10 +324,18 @@ check_kwargs = {
   'build_by_default': false,
 }
 
+# Static-linked checks still need the solver libraries to resolve their Engine objects.
+private_check_deps = [
+  threads_dep,
+  ipopt_dep.partial_dependency(link_args: true, links: true),
+  eigen_dep,
+  ceres_dep.partial_dependency(link_args: true, links: true),
+  highs_dep, cppad_headers_dep, worker_platform_dep,
+] + quadmath_dep
+
 private_check_kwargs = {
   'override_options': ['optimization=1', 'b_lto=false'],
   'cpp_args': native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
-  'dependencies': native_deps + quadmath_dep,
   'include_directories': native_inc,
   'link_with': epcsaft_private,
   'install': false,
@@ -349,6 +355,7 @@ properties_checks = executable(
         'tests/native/properties_temperature_law_checks.cpp',
         'tests/native/properties_pathway_weight_checks.cpp',
         'tests/native/properties_cation_mixing_checks.cpp'),
+  dependencies: private_check_deps,
   kwargs: private_check_kwargs,
 )
 # One test per case, named properties/<case> from the case table, as for equilibrium below.
@@ -376,6 +383,7 @@ equilibrium_checks = executable(
         'tests/native/equilibrium_caloric_specification_checks.cpp',
         'tests/native/equilibrium_critical_envelope_checks.cpp',
         'tests/native/equilibrium_reactive_caloric_checks.cpp'),
+  dependencies: private_check_deps + [ipopt_headers_dep],
   kwargs: private_check_kwargs,
 )
 # Two composite cases share compiled fixtures between the private-linked suites.
@@ -384,6 +392,7 @@ equilibrium_fixture_sources = files('tests/native/equilibrium_s6_e2_checks.cpp',
 equilibrium_dense_solver_checks = executable(
   'equilibrium_dense_solver_checks',
   'tests/native/equilibrium_dense_solver_checks.cpp',
+  dependencies: private_check_deps + [ipopt_headers_dep],
   kwargs: private_check_kwargs,
 )
 foreach case : ['algebra', 'dispatch', 'source-recovery']
@@ -395,6 +404,7 @@ equilibrium_private_checks = executable(
   files('tests/native/equilibrium_private_checks.cpp', 'tests/native/equilibrium_phase_point_checks.cpp',
         'tests/native/equilibrium_phase_point_caloric_checks.cpp'),
   objects: equilibrium_checks.extract_objects(equilibrium_fixture_sources),
+  dependencies: private_check_deps,
   kwargs: private_check_kwargs,
 )
 # One test per case, named equilibrium/<execution_policy>/<case> from the case table,
@@ -415,7 +425,7 @@ endforeach
 equilibrium_source_iterate_checks = executable(
   'equilibrium_source_iterate_checks',
   'tests/native/equilibrium_source_iterate_checks.cpp',
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep] + (linux ? worker_platform_dep : []),
+  dependencies: [eigen_dep, cppad_headers_dep] + (linux ? worker_platform_dep : []),
   export_dynamic: linux,
   kwargs: check_kwargs,
 )
@@ -427,7 +437,7 @@ if linux
     'tests/native/equilibrium_ipopt_fault_checks.cpp',
     override_options: ['optimization=1', 'b_lto=false'],
     cpp_args: native_warnings,
-    dependencies: native_deps + quadmath_dep,
+    dependencies: private_check_deps + [ipopt_headers_dep],
     include_directories: native_inc,
     link_args: ['-Wl,--wrap=IpoptApplicationFactory',
       '-Wl,--wrap=_ZNK7epcsaft11equilibrium14CompiledSystem11evaluate_atERKNS0_16PhasePointValuesIdEESt8optionalImE',
@@ -446,7 +456,7 @@ endif
 surface_example = executable(
   'surface_example',
   'tests/native/surface_example.cpp',
-  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
+  dependencies: [eigen_dep, cppad_headers_dep],
   kwargs: check_kwargs,
 )
 test('surface_example', surface_example)
@@ -454,6 +464,7 @@ test('surface_example', surface_example)
 boundary_checks = executable(
   'boundary_checks',
   'tests/native/boundary_checks.cpp',
+  dependencies: private_check_deps,
   kwargs: private_check_kwargs,
 )
 test('boundary', boundary_checks, timeout: 600)
@@ -468,6 +479,7 @@ regression_checks = executable(
         'tests/native/regression_measurement_checks.cpp',
         'tests/native/regression_stability_checks.cpp',
         'tests/native/regression_capped_addition_checks.cpp'),
+  dependencies: private_check_deps + [ipopt_headers_dep],
   kwargs: private_check_kwargs,
 )
 # R1 falsifiers and the #86 density actions in the fast gate; the fitter's cases by explicit selector.
@@ -489,7 +501,7 @@ test('regression/Explicit/reactive-cp', regression_checks, args: ['reactive-cp']
 regression_association_site_checks = executable(
   'regression_association_site_checks',
   'tests/native/regression_association_site_checks.cpp',
-  dependencies: [ipopt_headers_dep, eigen_dep, ceres_dep, cppad_headers_dep] + quadmath_dep,
+  dependencies: [eigen_dep, cppad_headers_dep] + quadmath_dep,
   kwargs: check_kwargs,
 )
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
@@ -502,7 +514,7 @@ foreach native_check : ['association_refinement', 'stability_trial', 'saturation
     'tests/native/' + native_check + '_checks.cpp',
     override_options: ['optimization=1', 'b_lto=false'],
     cpp_args: native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
-    dependencies: native_deps + quadmath_dep,
+    dependencies: private_check_deps + (native_check == 'minimax' ? [ipopt_headers_dep] : []),
     include_directories: native_inc,
     link_with: epcsaft_private,
     build_by_default: false,
@@ -532,7 +544,7 @@ foreach asl_check : ['pressure_chart', 'equilibrium']
     'tests/native/' + name + '.cpp',
     override_options: ['optimization=1', 'b_lto=false'],
     cpp_args: native_warnings + (windows ? ['-DEPCSAFT_NATIVE_STATIC'] : []),
-    dependencies: native_deps + quadmath_dep,
+    dependencies: private_check_deps,
     include_directories: native_inc,
     link_with: epcsaft_private,
     build_by_default: false,
@@ -543,6 +555,7 @@ endforeach
 specification_checks = executable(
   'specification_checks',
   'tests/native/specification_checks.cpp',
+  dependencies: private_check_deps,
   kwargs: private_check_kwargs,
 )
 test('specification', specification_checks)

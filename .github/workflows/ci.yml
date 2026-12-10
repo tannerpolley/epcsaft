@@ -231,3 +231,26 @@ jobs:
           name: equilibrium-corpora
           retention-days: 14
           path: build/pr-corpora/
+
+  ci-gate:
+    name: ci-gate
+    needs: [paths, build, instrumented, corpora]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify required PR jobs
+        env:
+          PATHS_RESULT: ${{ needs.paths.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          INSTRUMENTED_RESULT: ${{ needs.instrumented.result }}
+          CORPORA_RESULT: ${{ needs.corpora.result }}
+        run: |
+          set -euo pipefail
+          echo "paths=$PATHS_RESULT build=$BUILD_RESULT instrumented=$INSTRUMENTED_RESULT corpora=$CORPORA_RESULT"
+          [[ "$PATHS_RESULT" == "success" ]] || exit 1
+          for res in "$BUILD_RESULT" "$INSTRUMENTED_RESULT" "$CORPORA_RESULT"; do
+            case "$res" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
