@@ -580,9 +580,11 @@ static CompiledSystem compile_with_basis(
                 throw std::invalid_argument("system-pressure reaction reference with a volume or internal-energy specification: "
                     + reaction_name(request.reactions[i], i));
     if (model.parameters().ideal_gas && (request.phases.size() != 1 || request.phases[0].kind != PhaseKind::Vapor
+        || (!request.reactions.empty() && (request.temperature.free || request.pressure.free || request.volume_m3
+            || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || has_molar_targets(request)))
         || !request.solids.empty() || request.discovery || request.source_reference || request.critical || request.spinodal || request.envelope
         || request.azeotrope || request.has_reaction_reference() || request.phases[0].packing_guess))
-        throw std::invalid_argument("ideal-gas equilibrium requires one declared vapor without source references or special points");
+        throw std::invalid_argument("ideal-gas equilibrium requires one declared vapor, with fixed T/P for reacting cases; phase searches deferred");
     if (std::any_of(request.reactions.begin(), request.reactions.end(), [](const auto& r) { return r.uses_species_thermochemistry(); })
         && (request.temperature.free || request.pressure.free || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || request.volume_m3 || has_molar_targets(request)
             || !request.solids.empty() || request.source_reference || request.has_reaction_reference()))
