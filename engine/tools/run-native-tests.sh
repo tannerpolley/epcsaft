@@ -12,23 +12,40 @@ export PATH="$PWD/.venv/bin:$PATH" NINJA="$PWD/tools/locked-ninja"
 build_dir="$(<build/environment-wheel/meson-build-dir)"
 # Refresh the test list before looking up newly registered programs.
 "$NINJA" -C "$build_dir" build.ninja
+default_tests=(contributions 'properties/*' diagnostics specification surface_example regression
+    equilibrium/Automatic_fast/mdea-bubble-source-iterate)
+excluded=()
+if [[ "${1:-}" == --exclude-default ]]; then
+    excluded=("${default_tests[@]}")
+    shift
+fi
 tests=("$@")
 if ((${#tests[@]} == 0)); then
-    tests=(contributions 'properties/*' diagnostics specification surface_example regression
-        equilibrium/Automatic_fast/mdea-bubble-source-iterate)
+    tests=("${default_tests[@]}")
 fi
 # Test programs are not built by default (#319); compile only the ones the selected tests run.
-mapfile -t programs < <(.venv/bin/meson introspect "$build_dir" --tests | .venv/bin/python -c '
+selection="$(.venv/bin/meson introspect "$build_dir" --tests | .venv/bin/python -c '
 import fnmatch, json, os, sys
 tests = json.load(sys.stdin)
-if missing := [p for p in sys.argv[1:] if not fnmatch.filter([t["name"] for t in tests], p)]:
+end = 2 + int(sys.argv[1])
+patterns, excluded = sys.argv[2:end], sys.argv[end:]
+names = [test["name"] for test in tests]
+if missing := [pattern for pattern in patterns if not fnmatch.filter(names, pattern)]:
     sys.exit("no Meson test matches: " + " ".join(missing))
-print(*sorted({os.path.basename(t["cmd"][0]) for t in tests if any(fnmatch.fnmatch(t["name"], p) for p in sys.argv[1:])}), sep="\n")' "${tests[@]}")
-((${#programs[@]})) || exit 2
+selected = {name for pattern in patterns for name in fnmatch.filter(names, pattern)}
+selected.difference_update(name for pattern in excluded for name in fnmatch.filter(names, pattern))
+if not selected:
+    sys.exit("no Meson tests remain after excluding default tests")
+print(*sorted({os.path.basename(test["cmd"][0]) for test in tests if test["name"] in selected}))
+print(*(name for name in names if name in selected), sep="\n")
+' "${#tests[@]}" "${tests[@]}" "${excluded[@]}")" || exit 2
+read -r -a programs <<<"$selection"
+mapfile -t tests <<<"${selection#*$'\n'}"
 .venv/bin/meson compile -C "$build_dir" -j "$(tools/build-jobs)" "${programs[@]}"
 set +e
 logbase="testlog-${BASHPID}-$(date +%s%N)"
-.venv/bin/meson test -C "$build_dir" "${tests[@]}" --timeout-multiplier 4 --print-errorlogs --no-rebuild --logbase "$logbase"
+.venv/bin/meson test -C "$build_dir" "${tests[@]}" --num-processes "$(tools/build-jobs 512)" \
+    --timeout-multiplier 4 --print-errorlogs --no-rebuild --logbase "$logbase"
 meson_status=$?
 set -e
 mkdir -p build/test-results

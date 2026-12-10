@@ -1,0 +1,19 @@
+{
+  "iapws-r10-06-2009": {
+    "url": "https://iapws.org/public/documents/S1atB/Ice-Rev2009.pdf",
+    "retrieved_on": "2026-12-09",
+    "sha256": "d1cc6886c423b257576fbd5ef546cae9896b62230915e17ff26fa059cfe4f127",
+    "locator": "Cover (reproduction permission), Table 6 normal melting column (T, p and specific volume)."
+  },
+  "harvey-2019": {
+    "url": "https://tsapps.nist.gov/publication/get_pdf.cfm?pub_id=926353",
+    "retrieved_on": "2026-12-09",
+    "sha256": "38c21c7bcdf0b0345b4a5f5f7ad590d10d6c4e1fefafea7f86b66dcbd41ac1e3",
+    "locator": "Page 1, Phase Transition Properties, 333.4 J/g heat of fusion at 0 °C and 101.325 kPa."
+  },
+  "nasa-cea-thermo-inp": {
+    "url": "https://raw.githubusercontent.com/nasa/cea/985fd33368b2334c4162a586c499e0ab41d12bd3/data/thermo.inp",
+    "sha256": "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363",
+    "locator": "Lines 12476–12480, H2O(cr)#1. The separate NASA9 caloric record is already in nasa-cea-condensed-thermochemistry/1."
+  }
+}

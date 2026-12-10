@@ -1,5 +1,6 @@
 {
   "packets": {
+    "iapws-2009-ice-ih": "Local Ice Ih fusion law on the pure-liquid water standard, 272.15–273.16 K and 1–1.01325 bar. Anchored to IAPWS normal melting; includes the constant Ice Ih molar volume for pressure correction.",
     "iron-iii-chloride-fixed-geometry": "Exploratory five-species Fe(III) chloride under fixed research geometry; hydrolysis omitted, untested; identification unresolved; checked_domain_ids=[]; no checked Fe activity domain.",
     "pahlavanzadeh-2013-mdea": "Pahlavanzadeh 2013 raw molecular MDEA/water association alternatives; Engine sigma-cubed differs from printed d-cubed; Figure 4 k_ij=0; no ideal chemistry.",
     "held-2012-alcohols": "Held 2012 solvent-specific ethanol and methanol salts at 298.15 K; printed screening sigma, 0.88 sigma packing; no Born or ion-ion dispersion.",

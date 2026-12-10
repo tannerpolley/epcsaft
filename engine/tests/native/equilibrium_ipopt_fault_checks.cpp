@@ -1,5 +1,6 @@
 // Linux links this program with --wrap, so the Engine objects in its private archive call the two __wrap_ functions below.
 #include "core/trace.hpp"
+#include <IpIpoptApplication.hpp>
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "surface/parameter_builder.hpp"
 #include "recording_support.hpp"

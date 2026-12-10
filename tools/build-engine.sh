@@ -15,9 +15,18 @@ shopt -s inherit_errexit
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 python="$PWD/.venv/bin/python"
 [[ -x "$python" ]] || { echo "missing root environment: run bash tools/setup.sh" >&2; exit 1; }
+# Replace the shim atomically so a concurrent build never reads a partial script.
+shim="$(mktemp .venv/bin/.ninja.XXXXXX)"
+trap 'rm -f -- "$shim"' EXIT
+cat >"$shim" <<'SHIM'
+#!/usr/bin/env bash
+# epcsaft-ninja-shim
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)/tools/locked-ninja" "$@"
+SHIM
+chmod +x "$shim"
+mv -Tf -- "$shim" .venv/bin/ninja
+trap - EXIT
 export PATH="$PWD/.venv/bin:$PATH" NINJA="$PWD/tools/locked-ninja"
-# locked-ninja locks build/engine-meson/ninja.lock, so the directory must exist before any Ninja run.
-mkdir -p build/engine-meson
 
 build_jobs="$(tools/build-jobs)"
 

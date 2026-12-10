@@ -68,12 +68,7 @@ inline std::string application_return_name(Ipopt::ApplicationReturnStatus code) 
     }
 }
 
-// Configured backend, before any attempt-local diagnostic options.
-EPC_API std::string linear_solver();
-bool linked_ma57();
-inline bool uses_scaled_pivoting(std::string_view backend) {
-    return backend == "ma57" || backend == "dense";
-}
+std::string select_ipopt_linear_solver(Ipopt::OptionsList* options);
 
 Ipopt::ApplicationReturnStatus optimize_dense_kkt(Ipopt::IpoptApplication& app,
     const Ipopt::SmartPtr<Ipopt::TNLP>& nlp, core::Scope& scope);
@@ -93,10 +88,6 @@ inline void observe_ipopt(IpoptDiagnostics& d, core::Scope* scope, const IpoptIt
 }
 
 // One checked option/lifecycle owner for exact curvature and estimation's BFGS.
-struct IpoptOptionsFileError final : std::invalid_argument {
-    using std::invalid_argument::invalid_argument;
-};
-
 inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus> run_ipopt(
     const Ipopt::SmartPtr<Ipopt::TNLP>& nlp, double tolerance, int iterations,
     double seconds, bool exact, double objective_factor, std::map<std::string, double>* consumed = nullptr,
@@ -168,8 +159,7 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
         admit(options->SetIntegerValue(name, 0, false), name);
     const auto initialized = app->Initialize(options_file ? options_file : "");
     if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
-    std::string backend;
-    if (!options->GetStringValue("linear_solver", backend, "")) backend = linear_solver();
+    const std::string backend = select_ipopt_linear_solver(Ipopt::GetRawPtr(options));
     const bool dense = backend == "dense";
     const bool from_file = options_file && *options_file;
     if (from_file && backend != "ma57") {
@@ -197,8 +187,6 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
         set("linear_solver", backend, from_file);
     }
     if (backend == "ma57") {
-        if (const char* path = std::getenv("EPCSAFT_HSL_LIBRARY"); path && *path && !linked_ma57())
-            set("hsllib", path, from_file);
         set("ma57_pivot_order", 2, from_file);          // AMD, as measured in #509
         set("ma57_automatic_scaling", "yes", from_file); // unscaled, a trace moiety row reads as dependent
     }

@@ -1,7 +1,6 @@
 """Match native reader declarations to the overloads in a linked ELF image."""
 
 import csv
-import ctypes as C
 import json
 import re
 import subprocess
@@ -45,31 +44,20 @@ class NativeExports:
             self.families[re.sub(r"\[abi:[^]]+\]", "", name)].add(symbol)
         self.owners = defaultdict(set)
         self.templates = defaultdict(dict)
-        self.units = defaultdict(set)
+        self.units = defaultdict(dict)
         self.ledger = ledger_rows(ledger)
         self.readers = {
             owner.partition(" [")[0]
             for kind, owner, _ in self.ledger
             if kind == "reader"
-        }
-        self.command = None
+        } & self.families.keys()
 
-    def observe(self, inventory, cursor, owner, file):
-        name = owner.partition(" [")[0]
-        if name not in self.families or name not in self.readers:
-            return
-        clang = inventory.clang
-        if clang.kind(cursor) == "FunctionTemplate":
-            offset = C.c_uint()
-            clang.getExpansionLocation(
-                clang.getCursorLocation(cursor), None, None, None, C.byref(offset)
-            )
-            self.templates[name][Path(inventory.native, file), offset.value] = owner
-            self.units[name].add(self.command)
-        else:
-            symbol = clang.string(clang.Cursor_getMangling(cursor))
-            if symbol in self.signatures:
-                self.owners[symbol].add(owner)
+    def merge(self, command, unit):
+        for symbol in unit.export_owners.keys() & self.signatures.keys():
+            self.owners[symbol].update(unit.export_owners[symbol])
+        for (name, path, offset), owner in unit.export_templates.items():
+            self.templates[name][path, offset] = owner
+            self.units[name][command] = None
 
     def resolve_templates(self):
         # libclang exposes the primary template, but omits explicit instantiations

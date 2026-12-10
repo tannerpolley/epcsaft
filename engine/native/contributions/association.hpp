@@ -11,7 +11,7 @@
 #include "contributions/association_plan.hpp"
 #include "contributions/helmholtz.hpp"
 
-#include <Eigen/Dense>
+#include <Eigen/LU>
 
 #include <algorithm>
 #include <cmath>

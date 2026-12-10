@@ -522,6 +522,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "iapws-2009-ice-ih",
+      "packet_version": "1",
+      "packet_path": "data/packets/iapws-2009-ice-ih/1",
+      "packet_fingerprint": "92233edce15e1767a2d3d593dc034a711fc040f0f1750f1120450620d1daf088",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "iron-iii-chloride-fixed-geometry",
       "packet_version": "1",
       "packet_path": "data/packets/iron-iii-chloride-fixed-geometry/1",

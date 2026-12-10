@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from epcsaft import DomainWarning, Mixture, ParameterError, Parameters, Pure, _core
+from epcsaft import association_schemes
 from epcsaft import equilibrium as eq
 from epcsaft.parameters import document_mapping, parameter_document
 from tests.equilibrium import test_cross_association_declarations as cross_association
@@ -123,6 +124,81 @@ def test_association_volume_scale_default_and_pressure_closure() -> None:
 def packet(name: str) -> dict[str, Any]:
     result: dict[str, Any] = json.loads((PACKETS / name / "parameters/parameters.json").read_text())
     return result
+
+
+@pytest.mark.parametrize(("packet_id", "component", "name"), [
+    ("feos-gross-sadowski-2002/1", "methanol", "2B"),
+    ("pahlavanzadeh-2013-mdea/1", "water_4C", "4C"),
+])
+def test_association_scheme_matches_retained_packet(packet_id: str, component: str, name: str) -> None:
+    document = packet(packet_id)
+    hand = Parameters.from_mapping(document, components=[component])
+    edge = next(e for e in document["topology"]["edges"]
+                if e["endpoint_a"]["component_id"] == e["endpoint_b"]["component_id"] == component)
+    document["topology"] = association_schemes.scheme(
+        component, name, energy_over_k=edge["energy_over_k"]["value"]["magnitude"],
+        volume=edge["volume"]["value"]["magnitude"],
+        identity_prefix=f"association/{component}/a/{component}/b", provenance=edge["source"]["provenance"],
+    )
+    built = Parameters.from_mapping(document, components=[component])
+    assert built.site_ids == hand.site_ids
+    assert native(built) == native(hand)
+
+
+@pytest.mark.parametrize(("name", "minority", "sites", "other_end"), [
+    ("1A", None, [("a", "self", 1)], "a"),
+    ("3B", "donor", [("a", "donor", 1), ("b", "acceptor", 2)], "b"),
+    ("3B", "acceptor", [("a", "donor", 2), ("b", "acceptor", 1)], "b"),
+])
+def test_association_scheme_matches_literal_topology(
+    name: str, minority: str | None, sites: list[tuple[str, str, int]], other_end: str,
+) -> None:
+    document = packet("feos-gross-sadowski-2002/1")
+    citation = {"locator": "Huang and Radosz (1990), Table VII"}
+    document["topology"] = {
+        "sites": [{"component_id": "methanol", "site_id": site, "site_role": role, "multiplicity": count,
+                   "provenance": citation} for site, role, count in sites],
+        "edges": [{
+            "endpoint_a": {"component_id": "methanol", "site_id": "a"},
+            "endpoint_b": {"component_id": "methanol", "site_id": other_end},
+            "source": {"kind": "explicit", "provenance": citation},
+            "energy_over_k": {"identity": "test/energy_over_k", "value": {"magnitude": 2000.0, "unit": "kelvin"}},
+            "volume": {"identity": "test/volume", "value": {"magnitude": 0.03, "unit": "dimensionless"}},
+        }],
+    }
+    hand = Parameters.from_mapping(document, components=["methanol"])
+    topology = association_schemes.scheme("methanol", name, energy_over_k=2000.0, volume=0.03,
+                                          identity_prefix="test", provenance=citation, minority=minority)
+    assert topology == document["topology"]
+    document["topology"] = topology
+    built = Parameters.from_mapping(document, components=["methanol"])
+    assert native(built) == native(hand)
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"name": "2C"}, "unknown association scheme"),
+    ({"name": "3B"}, "minority"),
+    ({"name": "3B", "minority": "both"}, "minority"),
+    ({"minority": "donor"}, "minority"),
+    ({"component_id": ""}, "component_id"),
+    ({"identity_prefix": " "}, "identity_prefix"),
+    ({"energy_over_k": float("nan")}, "energy_over_k"),
+    ({"volume": -0.01}, "volume"),
+    ({"volume": float("inf")}, "volume"),
+    ({"provenance": []}, "provenance"),
+])
+def test_association_scheme_refuses_invalid_declarations(changes: dict[str, Any], message: str) -> None:
+    inputs: dict[str, Any] = {"component_id": "sample", "name": "2B", "energy_over_k": 2000.0, "volume": 0.03,
+                            "identity_prefix": "sample", "provenance": {"locator": "check"}}
+    with pytest.raises(ParameterError, match=message):
+        association_schemes.scheme(**(inputs | changes))
+
+
+def test_association_presets_remain_refused() -> None:
+    document = packet("feos-gross-sadowski-2002/1")
+    document["topology"]["presets"] = [{"component_id": "methanol", "scheme": "2B"}]
+    with pytest.raises(ParameterError, match=r"topology\.presets is not supported"):
+        Parameters.from_mapping(document, components=["methanol"])
 
 
 def write_packet(root: Path, name: str, document: dict[str, Any], manifest: str = "") -> None:

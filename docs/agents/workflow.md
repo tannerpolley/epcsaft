@@ -61,6 +61,10 @@ Reviewers apply `CODING_STANDARDS.md`.
 
 ## Development method
 
+Use `tools/build-engine.sh` and `tools/native-run` to build the Engine.
+`tools/locked-ninja` and the `.venv/bin/ninja` shim enforce the cap from
+`tools/build-jobs`.
+
 Develop with `nice -n 10 tools/native-run <program> [case]`, the native test
 programs, or small C++ drivers that write CSV. Python declares inputs and reads
 results. The runner prepares missing dependencies automatically; native iteration

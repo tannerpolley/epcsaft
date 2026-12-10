@@ -597,11 +597,39 @@ crossings with the shared safeguarded Newton and bisection method.
 
 Enumeration has a cap of
 `DENSITY_BRACKET_INTERVALS * DENSITY_MAX_ITERATIONS` = 2,400 new evaluations,
-including derivative isolation and Newton refinement. A rising sign-changing
-bracket at adjacent representable densities is resolved. Return the endpoint
-with the smaller absolute reduced residual and retain the measured residual.
-The regularity check consumes this convergence decision and bounds density
-uncertainty using the larger of the requested and measured reduced residuals.
+including derivative isolation and Newton refinement. At the selected crossing,
+require both the caller's reduced criterion $\tau_d$ and the pressure criterion
+`DENSITY_PRESSURE_RELATIVE_RESIDUAL` ($\tau_p=10^{-7}$). With
+$F=P(\rho)-P^*$, the effective limit is
+$L(\rho)=\min(\tau_d\rho RT,\tau_pP^*)$ in Pa. The requested reduced tolerance
+and the reported reduced residual keep their original units.
+
+If the residual and local binary64 assembly and association uncertainty consume
+the pressure budget, polish the connected stable crossing in the existing wider
+scalar. Evaluate $P=RT(\rho-\Phi^r_V)$ and its exact density derivatives
+through the composition-fixed affine volume lane. Classify the actual binary64
+endpoints. With $E_i$ the wider assembly rounding, public pressure rounding and
+propagated association uncertainty, a proved density floor requires adjacent
+densities, positive slope and $F_\mathrm{lo}+E_\mathrm{lo}<-L(\rho_\mathrm{lo})$
+and $F_\mathrm{hi}-E_\mathrm{hi}>L(\rho_\mathrm{hi})$. The EOS pressure step
+and the local slope and curvature must also agree within the decision margin.
+Report the endpoint with the smaller measured pressure discrepancy and retain
+the signed witness. Uncertainty that could change the decision leaves it unresolved.
+
+Fixed-pressure and direct-density State publication choose precision at the
+exported density using the same target-free check. Use the wider volume lane
+when the binary64 assembly and association warning for each of the two
+independent pressure evaluations, search and State, plus half the local density
+step in pressure, $|P_\rho|\,\operatorname{ulp}(\rho)/2$, reaches
+$\min(\tau_d\rho RT,\tau_p|P|)$ at the binary64 sample. The step leaves room
+for rounding a root to the nearest public density. The fixed-pressure solve
+also checks closure against the prescribed pressure. Compute $Z=P/(\rho RT)$
+from the published pressure and use that $Z$ for direct-density fugacity.
+Fixed-pressure fugacity retains its specified pressure basis. The analytic
+ideal-gas branch checks the measured residual from $P=\rho RT$ without the
+residual-EOS assembly warning. Inverse density actions require the achieved
+closure to meet both criteria. A proved density floor retains available
+central observable values at the reported density.
 
 Unresolved helper work, cap exhaustion, adjacency before agreement or pressure
 closure, nonfinite evaluations, association interruptions, tangent pressure
@@ -1045,7 +1073,13 @@ b_{a,1}=\frac{w_{a,1}r_{a,0}+w_{a,0}r_{a,1}
 -w_{a,0}r_{a,0}\widetilde X_{a,1}/\widetilde X_{a,0}}{\widetilde X_{a,0}}.
 $$
 Here $w_{a,1}=\nu_a s_{n_i}\mathbf1_{i(a)=i}$ on an amount path and zero on
-a volume path; $w_{a,2}=0$. The gradient error is $E_1/|s_i|$. Second-coefficient
+a volume path; $w_{a,2}=0$. The gradient error is $E_1/|s_i|$. For the wider pressure lane, form residual
+radii from the achieved coefficients plus working epsilon times the site count
+and coefficient scale. Propagate them through the coupled first two equations
+using the absolute inverse action and a checked wider preconditioner defect.
+For corrected blocks use the declared association site gradient. Multiply
+the resulting volume-gradient estimate by $RT$ to obtain the pressure
+contribution in Pa. Second-coefficient
 verification uses $E_2=\sum_a\sum_{k=0}^2|b_{a,k}e_{a,2-k}|$,
 $2E_2/s_i^2$ for a diagonal Hessian entry and
 $(E_2^{i+j}+E_2^i+E_2^j)/|s_i s_j|$ for a polarized mixed entry.
@@ -1065,7 +1099,12 @@ and physical projection. Arithmetic error remains separate from achieved inner
 error; a tiny inner estimate is not the total floating-point error.
 
 Refinement engages once when the double estimate or its actual correction
-exceeds `TWO_DENSITY_FORWARD_ERROR`, the 1e-10 log-density target. It repeats the shared Helmholtz,
+exceeds `TWO_DENSITY_FORWARD_ERROR`, the 1e-10 log-density target, or the
+liquid pressure check consumes its closure budget. Evaluate achieved pressures
+again at the densities exported by the packing chart. A nearer chart
+coordinate is used only if the original equilibrium rows and branch admission
+still pass. The phase closure record can carry a signed bracket on that chart.
+Equilibrium row convergence and phase pressure closure have separate records. It repeats the shared Helmholtz,
 temperature/geometry, polar and association arithmetic in the selected wider scalar
 (defined in `engine/native/core/wider_scalar.hpp`; see ALG-REFERENCE), using
 the existing Newton damping and bounds and remaining work limits. No fluid or
@@ -1596,8 +1635,13 @@ MA57 free-pressure feasibility solves use adaptive barrier updates, with the
 existing monotone policy for warm starts. Coalesced phases on a singular cold
 step enter source recovery. An eligible declared neutral fixed-temperature bubble
 can also enter source recovery after a stalled step computation with no topology
-event. A stalled nonfatal restoration on a reacting primary attempt can enter the
-existing physical-mol retry. At 265.95 K five methane/ethane starts
+event. An eligible reacting fixed-temperature bubble can enter the same source
+recovery when a strict reference evaluation during an optimizer trial refuses a
+proved binary64 pressure floor. The trial remains refused, and admission of the
+recovered reacting endpoint requires the requested equilibrium row tolerance and
+the existing reference and branch checks. A stalled nonfatal restoration on a
+reacting primary attempt can enter the existing physical-mol retry. At 265.95 K
+five methane/ethane starts
 needed 523 recovery evaluations apiece with unrelaxed bounds on MA57. With
 relaxed bounds each exhausted its 2,048-evaluation allowance.
 
@@ -1666,15 +1710,24 @@ the driver's solver options, including iteration limits; unset the variable afte
 the experiment. Iterate logging can use `output_file <log-path>` and
 `file_print_level 12` in that file.
 
-The same owner selects Ipopt's linear solver per attempt while caching only HSL
-availability once per loaded native library.
-`EPCSAFT_IPOPT_LINEAR_SOLVER=mumps`, `ma57`, or `dense` forces a solver; any
-other nonempty value, or a forced `ma57` that cannot load, is an error at the
-first Ipopt solve or `_core.linear_solver()` call, before that solve starts; a
-solve the free-amount Newton path finishes never reads the variable. Otherwise
-Ipopt's own HSL loader opens `EPCSAFT_HSL_LIBRARY` (unset or empty: `libhsl.so`
-on the runtime linker path), and the driver uses MA57 with AMD ordering
-(`ma57_pivot_order 2`) when that library provides it, and MUMPS otherwise. MA57
+The same owner selects Ipopt's linear solver per attempt while keeping validated
+dynamically loaded solver libraries pinned for the life of the process (preventing
+OpenMP unload crashes) and caching only the automatic MA57 probe for its initial path.
+`EPCSAFT_IPOPT_LINEAR_SOLVER` forces any admitted Ipopt backend: built-in `dense`
+or `mumps`; runtime-loaded CoinHSL `ma27`, `ma57`, `ma77`, `ma86`, or `ma97` via
+`EPCSAFT_HSL_LIBRARY` (unset or empty: `libhsl.<ext>` on the runtime linker path);
+runtime-loaded Panua/Basel `pardiso` via `EPCSAFT_PARDISO_LIBRARY` (unset or empty:
+`libpardiso.<ext>`); or compile-time linked `pardisomkl`, `spral`, or `wsmp` when
+present in the Ipopt build. Explicit relative library paths (containing a directory
+separator) are resolved against the current working directory before caching or
+forwarding to Ipopt, while bare library names preserve the OS loader search path.
+Any unrecognized nonempty value, or a forced solver whose library or required symbols
+cannot load (or is not linked into Ipopt), is an error at the first Ipopt solve or
+`_core.linear_solver()` call, before that solve starts; a solve the free-amount
+Newton path finishes never reads the variable. When `EPCSAFT_IPOPT_LINEAR_SOLVER`
+is unset or empty, the driver checks whether MA57 is linked or loadable from
+`EPCSAFT_HSL_LIBRARY` (default `libhsl.<ext>`), uses MA57 with AMD ordering
+(`ma57_pivot_order 2`) when available, and falls back to MUMPS otherwise. MA57
 runs with its own scaling (`ma57_automatic_scaling yes`, ICNTL(15)) because,
 unscaled, a trace moiety row reads as dependent; an options file can override
 it, while explicit `ma57_*` options on a non-MA57 backend are checked after
@@ -1686,8 +1739,9 @@ singularity detection (plus a finite-solution guard returning
 `SYMSOLVER_SINGULAR` on overflow/NaN so Ipopt regularizes cleanly without
 rejecting valid barrier-scaled interior-point pivots), and requires
 `linear_system_scaling=none`. It shares MA57's non-HSL behavioral defaults and
-reacting source-recovery eligibility. HSL is user-supplied under its own
-licence and is never bundled; work whose results used MA57 acknowledges "HSL, a
+reacting source-recovery eligibility. User-supplied HSL and Pardiso libraries are
+loaded under the user's own licence and are never bundled; work whose results used
+MA57 acknowledges "HSL, a
 collection of Fortran codes for large-scale scientific computation. See
 https://www.hsl.rl.ac.uk/". An options file still overrides the configured
 choice (e.g., `linear_solver mumps` bypasses `dense` with zero dense
@@ -2336,13 +2390,14 @@ their existing scopes and perform no trial work.
 ### Explicit fast discovery
 
 `Discover(mode="full")` is the default, including `phases="discover"`.
-`Discover(mode="fast")` selects one reduced round at fixed positive T/P,
+`Discover(mode="fast")` selects at most one reduced round at fixed positive T/P,
 without reactions, solids, supplied-point evaluation or explicit trial supports.
 Ordinary `stability_test` rejects this mode. Selection is native and applies
 identically to ordinary and prepared requests.
 
 Keep the full initial declarations: Liquid then Vapor for a neutral union,
 Liquid only for a charged union, retaining the admitted lower-G parent.
+The neutral K-value start below can admit a split before the reduced round.
 For an all-neutral union use one near-pure Liquid start per positive-feed
 species in native order, then one ideal-Vapor start. Each near-pure start
 assigns 0.99 to its selected species and distributes 0.01 over the other
@@ -2366,9 +2421,9 @@ conserved-descent and uncertainty check. Stop at the first resolved descent,
 then attempt one added declaration from its conserved split using the shared
 solver, exact Newton eligibility, original-start driver fallback, branch and
 local-state admission, and extensive uncertainty-qualified Gibbs decrease.
-Do not recover through another declaration, remove phases, retry an alternate
-addition or test the flashed endpoint. Declaration and trial budgets still
-count all actual work; no numerical limits are reset.
+Fast mode ends at an admitted split. Work counters include speculative
+declaration solves, and a caller-specified budget uses the trial schedule
+directly.
 
 `DiscoveryRecord.mode` records the selection. For fast results, `termination`
 is `admitted_two_phase` for an admitted split, `no_admitted_split` only for
@@ -2678,8 +2733,12 @@ Cholesky factor exists, α stays positive and g* does not increase; otherwise ta
 Each objective point requests the shared Helmholtz gradient. Only an attempted second-order step
 requests the exact isothermal phase Hessian at that current composition and volume, without another
 density solve. The first objective point reuses its seed's density root only when the full normalized
-composition is exactly equal; every other point uses the trial label's unanchored density-owner root.
-The root is local to that trial and is never reused at a changed composition. A trial converges when
+composition is exactly equal. The density owner closes each changed composition on the trial label.
+After an admitted K-value addition, when the last two trial iterates differ in log density by at most
+`DENSITY_ANCHOR_LOG_WINDOW`, anchor at the last iterate. A failed anchor or a wrong density side
+uses the structured label search seeded from that same density. Reclose each converged endpoint
+from the unanchored label root and check its stationarity there before determining its verdict.
+A trial converges when
 ‖ln Wᵢ + ψᵢ + sᵢ‖∞ ≤ `EQUILIBRIUM_ROW_RESIDUAL`, and its trial dual is k = −ln ΣW. A start that reaches
 `EQUILIBRIUM_MAX_ITERATIONS`, throws, or leaves finite positive W runs through the shared driver unchanged. Run
 every other enumerated distinct start, and every start of ionic or reacting systems, through the shared driver. Compile an
@@ -2927,6 +2986,21 @@ resolution, not an energy-error threshold. Never discard actual resolved finite
 descent solely because the trial is close to a present phase.
 
 ### Conserved topology changes and work limits
+
+For neutral nonreacting feeds with the default work budgets and trial families,
+try a two-phase start from the admitted feed roots. Compute $K_i$ as the liquid
+to vapor fugacity-coefficient ratio at the feed composition, or as the liquid
+coefficient when only the liquid parent was admitted. Coincident feed roots
+give $K_i = 1$. An interior Rachford–Rice vapor fraction $\beta$ requires
+$\sum_i z_i K_i > 1$ and $\sum_i z_i/K_i > 1$. Solve the fraction again after
+each of `TANGENT_PLANE_SUBSTITUTIONS` updates of $K_i$ at the liquid and vapor
+compositions $x_i=z_i/[1+\beta(K_i-1)]$ and $y_i=K_i x_i$ on their label roots.
+Use the final compositions and phase amounts only as a start for the shared
+driver. Record the attempt as `k-seed`. It can replace the first trial round
+only with an admitted branch, closed rows, and the same uncertainty-qualified
+Gibbs decrease as any other addition. Otherwise run the original first round
+with its original budget. Full discovery still runs the complete endpoint
+trial set.
 
 Rank distinct resolved descending trials by actual donor slope, more negative
 first, ties by enumeration. This is deterministic, not a claim of the best

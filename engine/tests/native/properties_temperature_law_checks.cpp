@@ -2,6 +2,8 @@
 // volume, and the Wolbach--Sandler volume correction (#567): published values, the pinned four-site case,
 // exact derivatives against step-refined central differences (verification only) and the domain failure.
 #include "properties_checks_shared.hpp"
+#include "properties/helmholtz_kernels.hpp"
+#include <cppad/cppad.hpp>
 #include "regression/observations.hpp"
 #include "regression/fit.hpp"
 #include "surface/parameter_builder.hpp"
@@ -338,7 +340,7 @@ void temperature_laws() {
         point.insert(point.end(), parameters.temperature_law_coefficient.begin(), parameters.temperature_law_coefficient.end());
         std::vector<AD> independent(point.begin(), point.end());
         CppAD::Independent(independent);
-        const auto record = epcsaft::detail::make_tape_parameters(parameters, coefficients(), {independent.begin() + 1, independent.end()});
+        const auto record = epcsaft::detail::make_tape_parameters<AD>(parameters, coefficients(), {independent.begin() + 1, independent.end()});
         CppAD::ADFun<double> tape(independent, epcsaft::temperature_law_values(independent[0], record));
         std::vector<double> along_t(point.size(), 0.0), zero(point.size(), 0.0);
         along_t[0] = 1.0;

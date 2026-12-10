@@ -562,6 +562,17 @@ def test_halite_solid_row_outside_interval(temperature: float) -> None:
         property_fgh(text, q, 5, 0)
 
 
+def test_halite_solid_row_uses_system_pressure_for_bound() -> None:
+    model, unbounded, solid, reference = halite()
+    solid.pressure_min_pa = 200000.0
+    bounded = property_asl_record(model, solids=[solid._native(model)], neutral_reference=reference._native(model))
+    tail = [0.9, 0.05, 0.05, *model.active_parameter_values]
+    with pytest.raises(RuntimeError, match=r"OutsideInterval:5: solid halite: .*pressure outside reaction correlation"):
+        property_fgh(bounded, [298.15, 101325.0, *tail], 5, 0)
+    q = [298.15, 200000.0, *tail]
+    assert property_fgh(bounded, q, 5, 0)[0] == property_fgh(unbounded, q, 5, 0)[0]
+
+
 def test_halite_record_with_thermochemistry() -> None:
     model, without, solid, reference = halite()
     form = IdealPolynomial([30.0, 0.0], 300.0, 1000.0, 50.0)

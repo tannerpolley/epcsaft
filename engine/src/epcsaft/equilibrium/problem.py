@@ -535,6 +535,8 @@ class Solid:
         Source constant basis with reference pressure in Pa.
     molar_volume_m3_per_mol : float
         Positive pure-solid molar volume in m³/mol of formula units.
+    pressure_min_pa, pressure_max_pa : float or None
+        Optional inclusive bounds on the equilibrium pressure in Pa.
     equilibrium_constant : float or None
         Positive dimensionless source dissolution K, not its logarithm;
         supply exactly one of this and ``correlation``.
@@ -579,11 +581,14 @@ class Solid:
     amount: Free | Pinned = field(default_factory=Free)
 
     calorics: Sequence[_core.IdealInterval] = ()
+    pressure_min_pa: float | None = None
+    pressure_max_pa: float | None = None
 
     def _native(self, model: _Species) -> _core.SolidSpec:
         return _set_fields(
             _core.SolidSpec(), name=self.name, stoichiometry=_vector(self.formula, model.component_ids),
-            **_fields(self, ("equilibrium_constant", "correlation", "reference", "molar_volume_m3_per_mol")),
+            **_fields(self, ("equilibrium_constant", "correlation", "reference", "molar_volume_m3_per_mol",
+                             "pressure_min_pa", "pressure_max_pa")),
             amount=_amount_spec(self.amount, self.name), calorics=list(self.calorics),
         )
 

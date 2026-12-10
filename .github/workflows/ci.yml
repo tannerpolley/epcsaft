@@ -95,8 +95,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/linux-engine
+        id: dependencies
         with:
-          cache: release
+          cache: release-tests
       - name: Build Engine
         id: engine
         run: |
@@ -137,11 +138,37 @@ jobs:
       - name: Ruff
         if: github.event_name == 'push'
         run: env -C engine ../.venv/bin/ruff check src tests
+      - name: Restore this revision's corpus base wheel
+        if: github.event_name == 'push'
+        id: main-wheel
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/base-wheel/*.whl
+          key: equilibrium-base-wheel-${{ steps.dependencies.outputs.image }}-${{ github.sha }}
+      - name: Build the corpus base wheel from the release tree
+        if: github.event_name == 'push' && steps.main-wheel.outputs.cache-hit != 'true'
+        run: bash tools/build-engine.sh --wheel "$RUNNER_TEMP/base-wheel"
+      - name: Publish the corpus base wheel
+        if: github.event_name == 'push' && steps.main-wheel.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/base-wheel/*.whl
+          key: ${{ steps.main-wheel.outputs.cache-primary-key }}
+      - name: Warm native test compiler objects
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH" NINJA="$PWD/tools/locked-ninja"
+          build_dir="$(<build/environment-wheel/meson-build-dir)"
+          meson introspect "$build_dir" --tests | python -c '
+          import json, os, sys
+          print(*sorted({os.path.basename(test["cmd"][0]) for test in json.load(sys.stdin)}), sep="\n")
+          ' | xargs -r meson compile -C "$build_dir" -j "$(tools/build-jobs)"
 
   instrumented:
     name: Native lint and sanitizers
     needs: paths
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.instrumented == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.instrumented == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -161,7 +188,7 @@ jobs:
         run: |
           head="$(git rev-parse HEAD)"
           flags=()
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then flags+=(--full); fi
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags+=(--full); fi
           tools/check-pr-native --pr "$PR" --head "$head" --base "${BASE:-$head}" "${flags[@]}"
       - uses: actions/upload-artifact@v4
         if: '!cancelled()'
@@ -231,3 +258,26 @@ jobs:
           name: equilibrium-corpora
           retention-days: 14
           path: build/pr-corpora/
+
+  ci-gate:
+    name: ci-gate
+    needs: [paths, build, instrumented, corpora]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify required PR jobs
+        env:
+          PATHS_RESULT: ${{ needs.paths.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          INSTRUMENTED_RESULT: ${{ needs.instrumented.result }}
+          CORPORA_RESULT: ${{ needs.corpora.result }}
+        run: |
+          set -euo pipefail
+          echo "paths=$PATHS_RESULT build=$BUILD_RESULT instrumented=$INSTRUMENTED_RESULT corpora=$CORPORA_RESULT"
+          [[ "$PATHS_RESULT" == "success" ]] || exit 1
+          for res in "$BUILD_RESULT" "$INSTRUMENTED_RESULT" "$CORPORA_RESULT"; do
+            case "$res" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
