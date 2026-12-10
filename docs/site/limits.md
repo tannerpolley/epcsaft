@@ -42,8 +42,10 @@ endpoint in an accuracy comparison.
 When a fixed-composition PC-SAFT isotherm has a resolved secondary mechanical
 loop, a pressure-density solve screens the increasing branch beyond that loop.
 Raw crossings remain available in `density_diagnostics` and in direct-density
-evaluations. A finite diagnostic grid can miss narrower loops. For mixtures,
-the observed mechanical signs do not establish compositional stability.
+evaluations. Use `Pure.density_pathology_report` to inspect a pure parameter
+set across temperatures for additional loops and critical-point candidates.
+A finite diagnostic grid can miss narrower loops. For mixtures, the observed
+mechanical signs do not establish compositional stability.
 
 ## Equilibrium specifications and calorics
 
