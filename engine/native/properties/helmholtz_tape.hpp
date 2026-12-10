@@ -210,8 +210,9 @@ struct HelmholtzTape final {
                     output.begin() + 1, output.begin() + 1 + site_count);
             } else {
                 const auto forward = [&](auto& tape) {
+                    auto result = paths == 1 ? tape.Forward(k, input) : tape.Forward(k, paths, input);
                     if (forward_count) ++*forward_count;
-                    return paths == 1 ? tape.Forward(k, input) : tape.Forward(k, paths, input);
+                    return result;
                 };
                 known = forward(lift ? site_equations : function);
                 if (lift) {

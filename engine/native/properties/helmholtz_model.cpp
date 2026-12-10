@@ -1053,9 +1053,10 @@ static bool phase_hessian_forward(detail::HelmholtzTape& tape, std::vector<doubl
         set(lane, j);
     }
     tape.function.Forward(1, lanes, seed);
+    ++work.forward;
     std::fill(seed.begin(), seed.end(), 0.0);
     auto second = tape.function.Forward(2, lanes, seed);
-    work.forward += 2;
+    ++work.forward;
     for (std::size_t a = 1; a <= tape.site_count; ++a)
         for (std::size_t l = 0; l < lanes; ++l) second[l] += weights[a] * second[a * lanes + l];
     hessian.assign(width * width, 0.0);
