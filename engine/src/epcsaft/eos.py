@@ -297,6 +297,7 @@ class Mixture:
         P: float | Sequence[float] | None = None,
         x: Sequence[float] | Mapping[str, float] | Sequence[Sequence[float]] | None = None,
         phase: str | None = None, derived_properties: bool | None = None,
+        workers: int = 1,
     ) -> StateBatch:
         """Evaluate independent homogeneous states in one native call.
 
@@ -315,6 +316,8 @@ class Mixture:
             Shared pressure-density branch, with no preceding-row anchor.
         derived_properties : bool, optional
             Request the scalar derived properties on every row.
+        workers : int, default 1
+            Native workers. Use 0 to select the hardware thread count.
 
         Returns
         -------
@@ -340,7 +343,7 @@ class Mixture:
         values = cast(Sequence[float], value) if hasattr(value, "__iter__") else (cast(float, value),)
         matrix = x is not None and not isinstance(x, Mapping) and len(x) > 0 and hasattr(x[0], "__iter__")
         composition = cast(Sequence[Sequence[float]], x) if matrix else (self._composition(cast(Any, x)),)
-        return self._model.states(T, values, composition, P is not None, branch, bool(derived_properties))
+        return self._model.states(T, values, composition, P is not None, branch, bool(derived_properties), workers)
 
     def virial_coefficients(self, T: float, x: Mapping[str, float] | Sequence[float] | None = None) -> VirialCoefficients:
         """Return exact neutral-model B (m³/mol) and C (m⁶/mol²) at T in K.
@@ -566,10 +569,10 @@ class Mixture:
     def _pressure_action[R](
         self, function: Callable[..., R],
         T: float, P: float, x: Sequence[float] | None, phase: str, observables: Sequence[PropertyObservable],
-        directions: Sequence[PressureActionDirection], anchor: State | None,
+        directions: Sequence[PressureActionDirection], anchor: State | None, **options: int,
     ) -> R:
         return function(T, P, self._composition(x), _branch(phase), observables,
-                        self._directions(directions, "pressure", PressureActionDirection), _anchor_density(anchor))
+                        self._directions(directions, "pressure", PressureActionDirection), _anchor_density(anchor), **options)
 
 
     def pressure_actions(
@@ -634,15 +637,18 @@ class Mixture:
     def pressure_first_actions(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
         observables: Sequence[PropertyObservable], directions: Sequence[PressureActionDirection],
-        anchor: State | None = None,
+        anchor: State | None = None, workers: int = 1,
     ) -> list[PropertyActionBatch]:
         """Evaluate independent first actions at one pressure-closed state.
 
         Inputs and units follow ``pressure_actions``. Supply one or more directions.
         Each direction returns one batch in input order, with the same values,
         actions and availability as a singleton ``pressure_actions`` request.
+        Use 0 workers to select the hardware thread count.
         """
-        return self._pressure_action(self._model.pressure_first_actions, T, P, x, phase, observables, directions, anchor)
+        return self._pressure_action(
+            self._model.pressure_first_actions, T, P, x, phase, observables, directions, anchor, workers=workers,
+        )
 
 
     def pressure_action_difference(

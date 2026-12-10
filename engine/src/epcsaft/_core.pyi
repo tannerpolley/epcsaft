@@ -12,6 +12,9 @@ enum declarations link here rather than duplicating this convention.
 """
 from typing import Any, Mapping, Optional, Sequence, Union, overload
 
+from numpy import float64
+from numpy.typing import NDArray
+
 GAS_CONSTANT_J_PER_MOL_K: float
 """Molar gas constant in J/(mol K), fixed by the native physical_constants owner."""
 IDEAL_MOLE_FRACTION_STANDARD_STATE_ID: str
@@ -1779,6 +1782,7 @@ class StateBatch:
     domain_violations: list[OutsideDomain] | None
     unavailable_properties: list[Optional[list[tuple[str, PropertyActionStatus]]]]
     """Ordered State rows and property columns, with scalar SI units and availability."""
+    def array(self, name: str) -> NDArray[float64]: ...
     rows: list[Optional[State]]
     status: list[StateStatus]
     cause: list[str]
@@ -1901,7 +1905,7 @@ class HelmholtzModel:
             None.
         """
         ...
-    def states(self, temperature: Sequence[float], input: Sequence[float], composition: Sequence[Sequence[float]], at_pressure: bool, branch: DensityBranch, derived_properties: bool) -> StateBatch: ...
+    def states(self, temperature: Sequence[float], input: Sequence[float], composition: Sequence[Sequence[float]], at_pressure: bool, branch: DensityBranch, derived_properties: bool, workers: int = 1) -> StateBatch: ...
     def state(self, temperature: float, molar_density: float, mole_fractions: Sequence[float],
               derived_properties: bool = False) -> State:
         """Evaluate one homogeneous state on the density chart.
@@ -1982,7 +1986,7 @@ class HelmholtzModel:
     def pressure_first_actions(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
                                branch: DensityBranch, observables: Sequence[PropertyObservable],
                                directions: Sequence[PressureActionDirection],
-                               anchor_density: float | None = None) -> list[PropertyActionBatch]:
+                               anchor_density: float | None = None, workers: int = 1) -> list[PropertyActionBatch]:
         """Return one first-action batch per direction at the shared pressure root."""
         ...
     def pressure_action_difference(self, temperature: float, pressure: float, mole_fractions: Sequence[float],

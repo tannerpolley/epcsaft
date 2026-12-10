@@ -1,14 +1,22 @@
 """Independent homogeneous rows preserve scalar values and failure meaning."""
 import copy
 import math
+import subprocess
+import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pytest
 
-from epcsaft import Mixture, Parameters, Pure, State, StateStatus
+from epcsaft import (
+    DensityBranch, Mixture, Parameters, PressureActionDirection, PropertyObservable,
+    Pure, State, StateBatch, StateStatus, trace,
+)
 from epcsaft.parameters import document_mapping
 from tests.eos.test_association_diagnostics import water_parameters
+from tests.eos.test_pressure_first_actions import compare_columns, ieee_bits
 from tests.eos.test_state import _basic_model
 from tests.native_inputs import parameters
 from tests.packets import parameters_json
@@ -49,7 +57,7 @@ def equal(actual: Any, expected: Any, field: str = "") -> None:
         assert actual == expected
 
 
-def model_for(name: str) -> Any:
+def model_for(name: str) -> Mixture:
     if name in ("propane", "methane-ethane"):
         return _basic_model(name)
     if name == "salt":
@@ -83,9 +91,11 @@ def test_state_arrays_preserve_scalar_values(name: str, chart: str) -> None:
     scalar, batch = model_for(name), model_for(name)
     temperatures, densities, pressures, compositions, phase = inputs(name, 100)
     values = densities if chart == "rho" else pressures
-    rows = [scalar.state(t, **{chart: v}, x=x, phase=phase, derived_properties=True)
+    rows = [scalar.state(t, rho=v if chart == "rho" else None, P=v if chart == "P" else None,
+                         x=x, phase=phase, derived_properties=True)
             for t, v, x in zip(temperatures, values, compositions, strict=True)]
-    result = batch.states(temperatures, **{chart: values}, x=compositions, phase=phase, derived_properties=True)
+    result = batch.states(temperatures, rho=densities if chart == "rho" else None,
+                          P=pressures if chart == "P" else None, x=compositions, phase=phase, derived_properties=True)
     assert result.status == [StateStatus.Available] * 100
     for field in FIELDS:
         equal(plain(getattr(result, field)), plain([getattr(r, field) for r in rows]), field)
@@ -146,3 +156,107 @@ def test_state_arrays_keep_optional_and_active_outputs() -> None:
     result = thermal.states([300., 1200.], rho=200., x={"methane": .4, "ethane": .6}, derived_properties=True)
     assert result.total_enthalpy[0] is not None and result.total_enthalpy[1] is None
     assert result.residual_enthalpy[1] is not None
+
+
+
+@pytest.mark.parametrize("name", ["propane", "association", "salt"])
+def test_state_workers_preserve_values_and_failures(name: str) -> None:
+    model = model_for(name)
+    temperatures, _, pressures, compositions, phase = inputs(name, 24)
+    # Keep the associating cases on one isotherm to exercise the per-chunk scan cache.
+    x = compositions[0]
+    temperatures = [temperatures[0]] * len(pressures)
+    pressures[3] = -1.0
+    pressures[17] = 1e30
+    if phase == "liquid":
+        pressures[12] = 1.0
+
+    def evaluate(workers: int) -> StateBatch:
+        return model.states(temperatures, P=pressures, x=x, phase=phase, derived_properties=True, workers=workers)
+
+    def snapshot(result: StateBatch) -> Any:
+        columns = (*FIELDS, "status", "cause", "domain_violations")
+        records = plain({field: getattr(result, field) for field in columns})
+        for record in records["density_convergence"]:
+            if record is not None:
+                # Successful solve counts are performance diagnostics. Failure counts are checked below.
+                del record["evaluations"]
+        return ieee_bits(records)
+
+    serial = evaluate(1)
+    assert any(row is not None for row in serial.rows)
+    assert serial.rows[3] is None and serial.rows[17] is None
+    if phase == "liquid":
+        assert serial.status[12] == StateStatus.PressurePrecisionLimited
+        assert serial.failure_record[12] is not None
+    parallel = {workers: evaluate(workers) for workers in (2, 8)}
+    for result in parallel.values():
+        assert snapshot(result) == snapshot(serial)
+    failures = ieee_bits(plain(serial.failure_record))
+    assert {workers: ieee_bits(plain(result.failure_record)) for workers, result in parallel.items()} == {
+        2: failures, 8: failures,
+    }
+
+
+@pytest.mark.parametrize("name", ["propane", "association", "salt"])
+def test_pressure_first_action_workers_preserve_columns(name: str) -> None:
+    model = model_for(name)
+    temperatures, _, pressures, compositions, phase = inputs(name, 2)
+    t, p, x = temperatures[0], pressures[0], compositions[0]
+    directions = [PressureActionDirection(1.0 + i, 2.0 - i, [0.0] * len(x)) for i in range(9)]
+    observables = [PropertyObservable.LogFugacityCoefficient, PropertyObservable.ResidualEnthalpy]
+    serial = model.pressure_first_actions(t, p, x=x, phase=phase, observables=observables, directions=directions)
+    assert all(batch.density_action for batch in serial)
+    branch = DensityBranch.Liquid if phase == "liquid" else DensityBranch.Vapor
+    native = model._model
+    refused = native.pressure_first_actions(t, p, x, branch, observables, directions, 1e-30)
+    assert all(batch.diagnostics.first_numerical_failure is not None for batch in refused)
+    for workers in (2, 8):
+        compare_columns(model.pressure_first_actions(
+            t, p, x=x, phase=phase, observables=observables, directions=directions, workers=workers,
+        ), serial)
+        compare_columns(native.pressure_first_actions(t, p, x, branch, observables, directions, 1e-30, workers), refused)
+
+    with trace() as capture:
+        model.pressure_first_actions(t, p, x=x, phase=phase, observables=observables, directions=directions, workers=8)
+    assert sum(span.name == "solve_density" for span in capture.spans) == 1
+
+
+def test_array_materializes_owned_numeric_columns() -> None:
+    model = model_for("salt")
+    result = model.states([298.15] * 3, rho=55000., x=[[1., 0., 0.], [.98, .012, .008], [.98, .01, .01]], workers=0)
+    for field, shape in (
+        ("pressure", (3,)),
+        ("requested_pressure", (3,)),
+        ("residual_chemical_potential_over_rt", (3, 3)),
+        ("site_fractions", (3, len(model.site_ids))),
+        ("log_fugacity_parameter_derivative", (3, 0)),
+    ):
+        array = result.array(field)
+        assert array.dtype == np.float64 and array.shape == shape
+        assert array.flags.owndata and array.flags.c_contiguous
+        expected = [row if row is not None or len(shape) == 1 else [None] * shape[1]
+                    for row in getattr(result, field)]
+        np.testing.assert_array_equal(array, np.array(expected, dtype=np.float64))
+    result.array("pressure")[0] = 0.0
+    assert result.array("pressure")[0] == result.pressure[0]
+    assert model.states([], rho=55000., x=[1., 0., 0.]).array("fugacity").shape == (0, 3)
+    failed = model.states([-1.0], rho=55000., x=[1., 0., 0.])
+    np.testing.assert_array_equal(failed.array("fugacity"), np.full((1, 3), np.nan))
+    with pytest.raises(ValueError, match="numeric StateBatch column"):
+        result.array("status")
+
+
+def test_state_batch_does_not_import_numpy_until_array_call() -> None:
+    script = """
+import sys
+from tests.eos.test_state import _basic_model
+
+assert 'numpy' not in sys.modules
+batch = _basic_model('propane').states([300.0], rho=100.0, workers=2)
+assert batch.pressure[0] is not None
+assert 'numpy' not in sys.modules
+assert batch.array('pressure').shape == (1,)
+assert 'numpy' in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[2], check=True)
