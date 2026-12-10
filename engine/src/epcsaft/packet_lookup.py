@@ -21,6 +21,9 @@ _ELEMENTS = set(
 )
 _FORMULA = re.compile(r"((?:[A-Z][a-z]?\d*)+)(?:\^?(\d*[+-])|([+-]\d+))?")
 
+type _SpeciesRows = dict[str, dict[str, Any]]
+type _CompoundIdentifiers = tuple[str | None, str | None, str | None, str | None]
+
 
 class PacketMatch(NamedTuple):
     """A component match in a parameter document.
@@ -142,6 +145,77 @@ def _structure_parser() -> Callable[[str], str | None]:
     return canonical
 
 
+def _read_packet_index(root: Path) -> dict[str, Any] | None:
+    try:
+        index: dict[str, Any] = json.loads((root.parent / "packet-index.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    return index
+
+
+def _species_rows(index: dict[str, Any] | None) -> tuple[_SpeciesRows, _SpeciesRows]:
+    species = index["species"] if index is not None else []
+    return (
+        {component: row for row in species for component in row["component_ids"]},
+        {row["cas"]: row for row in species if row["cas"]},
+    )
+
+
+def _identifiers(
+    record: dict[str, Any], by_id: _SpeciesRows, by_cas: _SpeciesRows,
+) -> tuple[dict[str, Any], str | None, str | None, _CompoundIdentifiers]:
+    identifier = record.get("identifier", {})
+    packet_cas = record.get("cas") or identifier.get("cas")
+    row = by_id.get(record["component_id"]) or by_cas.get(packet_cas, {})
+    packet_formula = record.get("formula") or identifier.get("formula")
+    return row, packet_cas, packet_formula, (
+        row.get("cas", packet_cas),
+        row.get("formula", packet_formula),
+        row.get("iupac_name") or identifier.get("iupac_name"),
+        identifier.get("smiles"),
+    )
+
+
+def _selected_packet_identifiers(
+    root: Path, packets: tuple[tuple[str, tuple[str, ...]], ...],
+) -> dict[str, _CompoundIdentifiers]:
+    """Resolve each selected component from the first matching document in its supplying version."""
+    if not root.is_dir():
+        return {}
+    by_id, by_cas = _species_rows(_read_packet_index(root))
+    root = root.resolve()
+    found: dict[str, _CompoundIdentifiers] = {}
+    for packet, components in packets:
+        name, _, number = packet.partition("/")
+        relative = Path(packet)
+        if name in {".", ".."} or "\0" in name or not number.isdecimal() or relative.parts != (name, number):
+            continue
+        version = (root / relative).resolve()
+        if not version.is_relative_to(root):
+            continue
+        directory = (version / "parameters").resolve()
+        if not directory.is_relative_to(version):
+            continue
+        pending = set(components)
+        for path in sorted(directory.glob("*.json")):
+            if not path.resolve().is_relative_to(directory):
+                continue
+            try:
+                document = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            if document.get("schema") != "epcsaft.parameters":
+                continue
+            for record in document["components"]:
+                component = record["component_id"]
+                if component in pending:
+                    found[component] = _identifiers(record, by_id, by_cas)[3]
+                    pending.remove(component)
+            if not pending:
+                break
+    return found
+
+
 def find_packets(query: str, root: str | Path | None = None, *, structure: bool | None = None) -> PacketMatches:
     """Find matching parameter documents and trial their single-component selections.
 
@@ -184,14 +258,9 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
         if parsed is None:
             raise ValueError(f"Invalid SMILES: {query!r}")
         smiles_query = parsed
-    try:
-        index = json.loads((directory.parent / "packet-index.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        index = None
-    species = index["species"] if index is not None else []
+    index = _read_packet_index(directory)
     intended_uses = index["packets"] if index is not None else {}
-    by_id = {component: row for row in species for component in row["component_ids"]}
-    by_cas = {row["cas"]: row for row in species if row["cas"]}
+    by_id, by_cas = _species_rows(index)
     matches = []
     known = set()
     has_extended_catalog = False
@@ -208,25 +277,20 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
             for record in document["components"]:
                 component = record["component_id"]
                 identifier = record.get("identifier", {})
-                cas = record.get("cas") or identifier.get("cas")
-                row = by_id.get(component) or by_cas.get(cas, {})
+                row, packet_cas, packet_formula, (cas, formula, iupac_name, smiles) = _identifiers(record, by_id, by_cas)
                 packet_charge = record.get("fixed", {}).get("charge_number", {}).get("value", {}).get("magnitude")
                 charge = row.get("charge")
                 name = row.get("name") or record.get("name") or identifier.get("name") or component
                 synonyms = tuple(row.get("synonyms", record.get("aliases", ())))
-                packet_formula = record.get("formula") or identifier.get("formula")
-                formula = row.get("formula", packet_formula)
-                iupac_name = row.get("iupac_name") or identifier.get("iupac_name")
                 inchikey = row.get("inchikey")
                 labels = (
                     component, name, *synonyms, record.get("name"), *record.get("aliases", ()),
-                    cas, row.get("cas"), identifier.get("name"), identifier.get("iupac_name"),
+                    packet_cas, row.get("cas"), identifier.get("name"), identifier.get("iupac_name"),
                     identifier.get("inchi"), inchikey, iupac_name, packet_formula, formula,
                 )
                 formula_charge = charge if row else packet_charge
                 keys = {_key(label, formula_charge) for label in labels if label}
                 known.update(keys)
-                smiles = identifier.get("smiles")
                 smiles_key = None
                 if isinstance(smiles, str) and smiles.strip():
                     smiles_key = canonical(smiles) if canonical is not None else smiles.strip()
@@ -246,7 +310,7 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
                 except (OSError, KeyError, ValueError) as error:
                     refusal = str(error)
                 matches.append(PacketMatch(
-                    packet, path.relative_to(directory), component, name, synonyms, row.get("cas", cas),
+                    packet, path.relative_to(directory), component, name, synonyms, cas,
                     inchikey, formula, iupac_name, smiles, charge, packet_charge,
                     intended_uses.get(version.parent.name), description, sources, refusal is None, refusal,
                 ))
