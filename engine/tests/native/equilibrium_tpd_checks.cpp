@@ -2924,12 +2924,18 @@ void check_mdea_bubble_refusal_work() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
     using namespace epcsaft::regression;
-    if (linear_solver() != "ma57") return;  // the restricted source retry is qualified on MA57
+    const char* options_file = std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE");
+    if ((!options_file || !*options_file) && linear_solver() != "ma57") {
+        recording_support::skip("restricted source retry is qualified on ma57");
+    }
 #include "fixtures/mdea-411-bubble.inc"
     bubble.temperature = FreeValue::fixed(333.15);
     bubble.feed.values = {1.368, 8.615384615384617, 0, 0, 0, 0, 1, 0};
     for (auto& reaction : bubble.reactions) reaction.correlation->temperature_min = 330.0;
     const auto equilibrium = solve_equilibrium(model, bubble);
+    if (equilibrium.linear_solver != "ma57") {
+        recording_support::skip("restricted source retry is qualified on ma57");
+    }
     CHECK(!equilibrium.success && !equilibrium.has_state());
     Observation pressure;
     pressure.kind = ObservationKind::EquilibriumPressure;

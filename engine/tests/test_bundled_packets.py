@@ -40,8 +40,8 @@ def test_staged_inventory_rejects_bad_bytes(tmp_path: Path, monkeypatch: pytest.
     manifest = packet / "packet.toml"
     original = manifest.read_bytes()
     manifest.write_bytes(original + b"\n")
-    mismatch = subprocess.run([sys.executable, "-B", STAGER, "verify", stage], capture_output=True, text=True)
-    assert mismatch.returncode != 0 and "differs from the allowlist" in mismatch.stderr
+    with pytest.raises(ValueError, match="differs from the allowlist"):
+        stager.verify_staged(stage)
     manifest.write_bytes(original)
     payload = packet / "parameters/parameters.json"
     saved = payload.rename(tmp_path / payload.name)
@@ -66,8 +66,12 @@ def test_staged_inventory_rejects_bad_bytes(tmp_path: Path, monkeypatch: pytest.
     stray_dir = tmp_path / "tests" / "cases" / "stray"
     stray_dir.mkdir(parents=True)
     (stray_dir / "packet.toml").write_bytes(b"packet_id = 'stray'\n")
-    with pytest.raises(ValueError, match="Archive packet manifests mismatch"):
-        stager.verify_staged(stage, archive_root=tmp_path)
+    mismatch = subprocess.run(
+        [sys.executable, "-B", STAGER, "verify", stage, "--archive-root", tmp_path],
+        capture_output=True,
+        text=True,
+    )
+    assert mismatch.returncode != 0 and "Archive packet manifests mismatch" in mismatch.stderr
     (stray_dir / "packet.toml").unlink()
     (stray_dir / "packet.toml").symlink_to(manifest)
     with pytest.raises(ValueError, match="Symlinked packet manifests"):
