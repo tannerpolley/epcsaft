@@ -1,12 +1,11 @@
 #pragma once
 #include "core/wider_scalar.hpp"
 
-#include <cppad/cppad.hpp>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <type_traits>
 
 // One dispatch for the transcendentals, so a kernel reads the same whether it is
@@ -136,7 +135,7 @@ Scalar scalar_select_less(const Scalar& left, const Scalar& right,
                           const Scalar& yes, const Scalar& no) {
     if constexpr ((std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>)) return left < right ? yes : no;
     else if constexpr (is_taylor<Scalar>) return scalar_lead(left) < scalar_lead(right) ? yes : no;
-    else return CppAD::CondExpLt(left, right, yes, no);
+    else return CondExpLt(left, right, yes, no);
 }
 
 template <typename Scalar>

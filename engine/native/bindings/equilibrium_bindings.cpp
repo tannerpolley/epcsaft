@@ -279,6 +279,7 @@ void register_equilibrium(nb::module_& module) {
         .def_ro("branch_end", &EquilibriumResult::branch_end)
         .def_ro("electric_potential_difference_v", &EquilibriumResult::electric_potential_difference_v)
         .def_ro("held_species", &EquilibriumResult::held_species)
+        .def_ro("phase_pressure_closures", &EquilibriumResult::phase_pressure_closures)
         EPCSAFT_READONLY(EquilibriumResult, terminal_numerical_failure, last_full_evaluation, phase_pressures, discovery, success, message, solver_status, temperature, pressure, amounts,
             mole_fractions, molar_densities, packing_fractions,
             // Dimensionless reduced-energy balance/charge stationarity coordinates of the solution.

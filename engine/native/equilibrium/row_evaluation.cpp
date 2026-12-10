@@ -3,9 +3,11 @@
 #include "core/linear_error.hpp"
 #include "core/physical_constants.hpp"
 #include "core/trace.hpp"
-#include "properties/helmholtz_tape.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
-#include <Eigen/Dense>
+#include <cppad/cppad.hpp>
+
+#include <Eigen/QR>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -202,7 +204,8 @@ std::vector<ReactionSpec> central_reference_reactions(const HelmholtzModel& mode
         diagnostics.push_back(std::move(reference));
         const auto& ref = diagnostics.back();
         if (ref.status != NeutralReferenceStatus::Available || !ref.partial())
-            throw ReferenceUnavailable(label + (ref.message.empty() ? "" : " " + ref.message));
+            throw ReferenceUnavailable(label + (ref.message.empty() ? "" : " " + ref.message),
+                ref.density_convergence && ref.density_convergence->stop == core::Stop::converged_to_floor);
         double log_k;
         try {
             log_k = center.log_k(law) + center.log_scale(law);

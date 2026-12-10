@@ -7,6 +7,7 @@ from epcsaft.equilibrium import Amounts, Discover, NeutralReference, Phase, Prob
 from tests.native_inputs import MEA, nominally_unloaded_mea
 
 # Continued full-support pressure roots in L1, L2, V order. The objective is G/(RT) in mol.
+@pytest.mark.application
 @pytest.mark.parametrize(
     "temperature,pressure,loading,objective,amounts,densities,compositions",
     [

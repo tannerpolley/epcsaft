@@ -1,6 +1,7 @@
 // M4-M9 and C2: Hessians, pressure slopes, parameter derivatives, density, cache invariance and
 // parameter coordinates; Hessians under thread teardown.
 #include "properties_checks_shared.hpp"
+#include "properties_reference_tensor.hpp"
 
 #include <condition_variable>
 #include <iostream>

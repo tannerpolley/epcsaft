@@ -1,16 +1,137 @@
 #!/usr/bin/env bash
+# epcsaft-ninja-shim
 # Ninja, one at a time per checkout: imports of the editable install, native tests and
 # wheels share build/engine-meson/shared, and two ninjas in one tree corrupt its logs.
-# tools/build-engine.sh sets NINJA to this file; Meson and meson-python both run $NINJA.
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-# ccache hashes paths under the checkout (the .venv's binding headers) relative to the build
-# directory, so a new worktree reuses another checkout's objects.
-export CCACHE_BASEDIR="$root"
+set -eu
+self="$(readlink -f -- "${BASH_SOURCE[0]}")"
+root="$(cd "$(dirname "$self")/.." && pwd -P)"
+
+# Skip delegating shims even when a different checkout's .venv is first on PATH.
+ninja=/usr/bin/ninja
+search_path="${PATH-}:"
+while [[ -n "$search_path" ]]; do
+    candidate="${search_path%%:*}"
+    search_path="${search_path#*:}"
+    candidate="${candidate:-.}/ninja"
+    [[ -f "$candidate" && -x "$candidate" ]] || continue
+    [[ "$(readlink -f -- "$candidate")" != "$self" ]] || continue
+    if head -n 4 -- "$candidate" | grep -aFq '# epcsaft-ninja-shim'; then continue; fi
+    ninja="$candidate"
+    break
+done
+
+is_readonly_tool() {
+    case "${1:-}" in
+        browse|commands|compdb|deps|graph|inputs|list|missingdeps|path|paths|query|rules|targets|wmsvc) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+args=("$@")
+has_tool=false
+tool_readonly=false
+has_query_flag=false
+job_args=()
+for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[i]}" in
+        --) break ;;
+        --dry-run|--version|--help) has_query_flag=true ;;
+        --*) ;;
+        -?*)
+            # Ninja accepts grouped short flags and attached option arguments.
+            options="${args[i]:1}"
+            for ((offset = 0; offset < ${#options}; offset++)); do
+                case "${options:offset:1}" in
+                    n|h) has_query_flag=true ;;
+                    t)
+                        # Ninja passes every remaining argument to the subtool; stop parsing top-level flags.
+                        has_tool=true
+                        subtool="${options:offset+1}"
+                        if [[ -z "$subtool" ]]; then
+                            i=$((i + 1))
+                            subtool="${args[i]-}"
+                        fi
+                        if is_readonly_tool "$subtool"; then tool_readonly=true; fi
+                        break 2
+                        ;;
+                    j)
+                        prefix="${args[i]:0:offset+2}"
+                        if [[ "${args[i]}" == "$prefix" ]]; then
+                            i=$((i + 1))
+                            prefix=
+                        fi
+                        job_args[i]="$prefix"
+                        break
+                        ;;
+                    C|f|d|k|l|w)
+                        if ((offset + 1 == ${#options})); then i=$((i + 1)); fi
+                        break
+                        ;;
+                esac
+            done
+            ;;
+    esac
+done
+
+query=false
+if [[ "$has_tool" == true ]]; then
+    # Mutating subtools (e.g. -t clean, -t cleandead, -t restat) are never queries, even with -n or --version.
+    query="$tool_readonly"
+elif [[ "$has_query_flag" == true ]]; then
+    query=true
+fi
+
+# Ensure fd 0 is open before flock -F so the lock FD is never opened on fd 0 (which Ninja replaces with /dev/null).
+_stdin_fd=""
+if ! { exec {_stdin_fd}<&0; } 2>/dev/null; then
+    exec </dev/null
+else
+    exec {_stdin_fd}<&-
+fi
+
 # Build output goes to stderr, so an import-time rebuild cannot write into a script's stdout.
-# Queries keep stdout: the editable loader's dry run (-n), and Meson's --version and -t compdb.
-case " $* " in *" -n "* | *" -t "* | *" --version "*) ;; *) exec >&2 ;; esac
-# A ninja started under the lock (Meson's regenerate step runs $NINJA --version) is already
-# serialized by its parent; locking again would wait on the parent forever.
-[[ "${EPCSAFT_NINJA_LOCKED:-}" == "$root" ]] && exec ninja "$@"
+if [[ "$query" == false ]]; then
+    exec >&2
+    if [[ -n "${EPCSAFT_GLOBAL_NINJA_LOCK:-}" && "${AGENT_NINJA_HOST_LOCKED:-}" != 1 ]]; then
+        # Take the host lock first so queued builds size their jobs with current RAM headroom.
+        # -F (--no-fork) execs directly into the command so signals reach Ninja and the lock FD
+        # stays held by Ninja and its compiler children even if a caller cancels the build.
+        mkdir -p -- "$(dirname -- "$EPCSAFT_GLOBAL_NINJA_LOCK")"
+        export AGENT_NINJA_HOST_LOCKED=1
+        exec flock -F -- "$EPCSAFT_GLOBAL_NINJA_LOCK" "$self" "$@"
+    fi
+    max_jobs="$("$root/tools/build-jobs")"
+    if ((${#job_args[@]} == 0)); then
+        args=(-j "$max_jobs" "${args[@]}")
+    else
+        for i in "${!job_args[@]}"; do
+            [[ -v 'args[i]' ]] || continue
+            prefix="${job_args[i]}"
+            value="${args[i]#"$prefix"}"
+            # Compare decimal lengths first to avoid octal parsing and integer overflow.
+            if [[ -z "$value" || "$value" =~ ^[[:space:]]*[+-]?0+$ ]]; then
+                args[i]="$prefix$max_jobs"
+            elif [[ "$value" =~ ^[[:space:]]*\+?0*([1-9][0-9]*)$ ]]; then
+                digits="${BASH_REMATCH[1]}"
+                if ((${#digits} > ${#max_jobs})) ||
+                    { ((${#digits} == ${#max_jobs})) && [[ "$digits" > "$max_jobs" ]]; }; then
+                    args[i]="$prefix$max_jobs"
+                fi
+            elif [[ "$value" =~ ^[[:space:]]*-0*([1-9][0-9]*)$ ]]; then
+                # Older Ninja narrows strtol to int and can wrap a negative value to zero.
+                digits="${BASH_REMATCH[1]}"
+                if ((${#digits} > 10 || digits > 2147483648)); then
+                    args[i]="${prefix}-1"
+                fi
+            fi
+        done
+    fi
+fi
+
+# ccache hashes paths under the checkout relative to the build directory.
+export CCACHE_BASEDIR="$root"
+# Meson's regenerate step can call Ninja again while its parent holds the lock.
+[[ "${EPCSAFT_NINJA_LOCKED:-}" == "$root" ]] && exec "$ninja" "${args[@]}"
 export EPCSAFT_NINJA_LOCKED="$root"
-exec flock "$root/build/engine-meson/ninja.lock" ninja "$@"
+mkdir -p "$root/build/engine-meson"
+exec flock -F -- "$root/build/engine-meson/ninja.lock" "$ninja" "${args[@]}"

@@ -3,14 +3,15 @@
 #include "core/physical_constants.hpp"
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
+#include "contributions/electrolyte.hpp"
 #include "contributions/helmholtz.hpp"
-#include "properties/helmholtz_tape.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <cmath>
-#include <Eigen/Dense>
+#include <Eigen/LU>
+#include <Eigen/QR>
 #include <limits>
 #include <numeric>
 #include <stdexcept>

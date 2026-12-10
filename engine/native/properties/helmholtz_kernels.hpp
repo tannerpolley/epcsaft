@@ -1,0 +1,118 @@
+#pragma once
+
+#include "contributions/born.hpp"
+#include "contributions/electrolyte.hpp"
+#include "contributions/helmholtz.hpp"
+#include "properties/helmholtz_model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace epcsaft::detail {
+
+template <class ParameterSet>
+bool charged_support(const std::vector<double>& composition, const ParameterSet& parameters) {
+    for (std::size_t i = 0; i < composition.size(); ++i)
+        if (composition[i] > 0.0 && parameters.charge_number[i] != 0) return true;
+    return false;
+}
+
+template <typename Fixed>
+struct SegmentGeometry final { std::vector<Fixed> sigma, diameter; };
+
+// Segment sigma and the temperature-dependent diameter, admitted finite and positive (series by their lead value).
+template <typename Fixed, class ParameterSet>
+SegmentGeometry<Fixed> admitted_segment_geometry(const Fixed& temperature, const ParameterSet& parameters,
+    SegmentGeometry<Fixed> result = {}) {
+    const auto require_positive = [](const std::vector<Fixed>& values, const char* message) {
+        if (!std::all_of(values.begin(), values.end(), [](const Fixed& value) {
+                const auto lead = scalar_lead(value);
+                return wide_math::isfinite(lead) && lead > 0.0; }))
+            throw core::FluidDomainError(message);
+    };
+    result.sigma = segment_sigma(temperature, parameters, std::move(result.sigma));
+    require_positive(result.sigma, "invalid sigma correlation");
+    result.diameter = segment_diameter(temperature, parameters, result.sigma, std::move(result.diameter));
+    require_positive(result.diameter, "invalid segment diameter");
+    return result;
+}
+
+// EqID: density_upper_bound
+inline double density_upper_bound(double coefficient, const std::vector<double>& composition,
+    const std::vector<double>& sigma, const Parameters& parameters) {
+    if (!(std::isfinite(coefficient) && coefficient > 0.0)) throw core::FluidDomainError("invalid packing coefficient");
+    const double pcsaft = policy::CLOSE_PACKING_FRACTION.value / coefficient;
+    if (!msa_screening(parameters.electrolyte_form)) return pcsaft;
+    double packing = 0.0;
+    for (std::size_t i = 0; i < composition.size(); ++i)
+        if (parameters.charge_number[i] != 0) packing += msa_ion_volume(composition[i], sigma[i]);
+    return packing > 0.0 ? std::min(pcsaft, (6.0 / PI) / (packing * NUMBER_DENSITY_PER_ANGSTROM3)) : pcsaft;
+}
+
+template <typename Scalar, class ParameterSet, typename Fixed>
+std::pair<ElectrolyteResult<Scalar>, Scalar> supported_electrostatics(const Fixed& temperature,
+    const Scalar& density,
+    const std::vector<Fixed>& composition, const std::vector<double>& reference,
+    const ParameterSet& parameters, const std::vector<Fixed>* sigma = nullptr) {
+    const auto electrolyte = electrolyte_contribution(temperature, density, composition, reference, parameters, sigma);
+    return {electrolyte, charged_support(reference, parameters)
+        ? born_contribution(temperature, composition, parameters, electrolyte.bulk_relative_permittivity) : Scalar(0)};
+}
+
+template<typename Scalar>
+inline ParameterRecord<Scalar> make_tape_parameters(
+    const Parameters& parameters,
+    const std::vector<ActiveParameter>& active,
+    const std::vector<Scalar>& coordinates
+) {
+    ParameterRecord<Scalar> result;
+    for (std::size_t family = 0; family < PARAMETER_FAMILY_COUNT; ++family) {
+        const auto item = static_cast<ParameterFamily>(family);
+        const auto source = family_values(parameters, item);
+        const auto target = family_values(result, item, source.second);
+        for (std::size_t i = 0; i < source.second; ++i) target.first[i] = Scalar(source.first[i]);
+    }
+    for (std::size_t i = 0; !coordinates.empty() && i < active.size(); ++i) {
+        auto* values = family_values(result, active[i].family).first;
+        for (const auto index : active[i].indices) values[index] = coordinates[i];
+    }
+    static_cast<FixedParameters&>(result) = parameters;
+    return result;
+}
+
+// EqIDs packing_fraction and neutral_segment_diameter: the packing coefficient of composition x at T with its
+// per-component terms and T derivative. No admission: callers own the packing domain.
+template <typename Base>
+PackingTermsValues<Base> packing_terms(const Parameters& model_parameters, Base temperature,
+                                       const std::vector<Base>& composition) {
+    const auto& parameters = [&]() -> decltype(auto) {
+        if constexpr (std::is_same_v<Base, double>) return model_parameters;
+        else return make_tape_parameters<Base>(model_parameters, {}, {});
+    }();
+    if (parameters.ideal_gas) {
+        PackingTermsValues<Base> result;
+        result.coefficient = 1.0; // q is log inverse unit-amount volume; composition and T partials vanish.
+        result.component.assign(composition.size(), 0.0);
+        return result;
+    }
+    Taylor<1, Base> thermal(temperature);
+    thermal.c[1] = 1;
+    const auto diameter = segment_diameter(thermal, parameters, segment_sigma(thermal, parameters));
+    PackingTermsValues<Base> result;
+    result.component.resize(composition.size());
+    const Base scale = (Base(PI) / Base(6.0)) * Base(NUMBER_DENSITY_PER_ANGSTROM3);
+    for (std::size_t i = 0; i < composition.size(); ++i) {
+        const auto [d, dt] = diameter[i].c;
+        const Base factor = scale * composition[i] * parameters.segment_count[i];
+        result.component[i] = factor * d * d * d;
+        result.coefficient += result.component[i];
+        result.temperature_derivative += factor * 3.0 * d * d * dt;
+    }
+    return result;
+}
+
+}  // namespace epcsaft::detail

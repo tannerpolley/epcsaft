@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
         {{"native.regression.pressure-prediction-origin", "pressure-prediction-origin"}, check_pressure_prediction_origin, "R1"},
         {{"native.regression.addition-enthalpy", "addition-enthalpy"}, check_addition_enthalpy, "R2"},
         {{"native.regression.phase-bulk-relative-permittivity", "phase-bulk-relative-permittivity"}, check_phase_bulk_relative_permittivity, "R2"},
-        {{"native.regression.merkley-saturation-loading", "merkley-saturation-loading"}, check_merkley_saturation_loading, "R1"},
+        {{"native.regression.merkley-saturation-loading", "merkley-saturation-loading"}, check_merkley_saturation_loading, "merkley-saturation-loading"},
         {{"native.regression.saturation-capped-addition", "saturation-capped-addition"}, check_saturation_capped_addition, "R1"},
         {{"native.regression.addition-loading-cap-origin", "addition-loading-cap-origin"}, check_addition_loading_cap_origin, "R1"},
         {{"native.regression.ln-k", "ln-k"}, check_log_constant, "R2"},

@@ -1,4 +1,5 @@
 #pragma once
+#include "binary128_support.hpp"
 #include "equilibrium_checks_shared.hpp"
 
 // S2 and the reactive-caloric checks share the frozen Gibbs contraction and the scalar ladder.
