@@ -195,7 +195,7 @@ def test_literal_smiles(lookup_root: Path) -> None:
     assert ("feos-gross-sadowski-2002/1", "ethanol", True) in {
         (row.packet, row.component_id, row.loadable) for row in matches
     }
-    assert not any(row.component_id == "ethanol" for row in epcsaft.find_packets("OCC", root=lookup_root))
+    assert not any(row.component_id == "ethanol" for row in epcsaft.find_packets("OCC", ROOT))
     assert [row.component_id for row in epcsaft.find_packets("C=C")] == ["ethylene"]
     assert not epcsaft.find_packets("c=c")
     assert not epcsaft.find_packets("C = C")
