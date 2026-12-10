@@ -62,6 +62,79 @@ def native(parameters: Parameters) -> tuple[Any, ...]:
             d.polar_choice, tuple((e.identity, e.field, tuple(e.index), e.magnitude, e.unit) for e in d.entries))
 
 
+def test_held_correction_from_packet_edge_records() -> None:
+    path = PACKETS / "sodium-acetate-butanol-reacting-lle/1/parameters/parameters.json"
+    packet = json.loads(path.read_text(encoding="utf-8"))
+    components = ("water", "1-butanol")
+    frozen = Mixture(Parameters.from_mapping(packet, components=components))
+    def endpoints(edge: dict[str, Any]) -> tuple[str, str]:
+        return edge["endpoint_a"]["component_id"], edge["endpoint_b"]["component_id"]
+    selected = [e for e in packet["topology"]["edges"] if set(endpoints(e)) <= set(components)]
+    self_edges = {a: e for e in selected for a, b in [endpoints(e)] if a == b}
+    for edge in selected:
+        a, b = endpoints(edge)
+        if a == b:
+            continue
+        edge["source"] = {"kind": "combining-rule", "rule_id": "wolbach-sandler", "inputs": {
+            name: [self_edges[c][name]["identity"] for c in (a, b)] for name in ("energy_over_k", "volume")
+        }}
+        del edge["energy_over_k"], edge["volume"]
+        edge["energy_correction"] = {"identity": "Held2014/Eq17", "value": cross_association.value(0.026, "dimensionless")}
+    parameters = Parameters.from_mapping(packet, components=components)
+    assert list(parameters._native.temperature_law_coefficient_identities).count("Held2014/Eq17") == 1
+    corrected = Mixture(parameters)
+    for t in (273.15, 298.15, 323.15):
+        actual = corrected.state(t, rho=100.0, x=(0.4, 0.6)).pressure
+        reference = frozen.state(t, rho=100.0, x=(0.4, 0.6)).pressure
+        matches = actual == pytest.approx(reference, rel=1e-12, abs=0)
+        assert matches == (t == 298.15)
+
+
+def test_induced_association_resolves_partner_and_volume_source() -> None:
+    doc = cross_association.document(rule=True)
+    edges = doc["topology"]["edges"]
+    removed = edges.pop(0)  # Only water provides a self edge.
+    for edge in edges[1:]:
+        edge["source"] = {"kind": "combining-rule", "rule_id": "induced-association", "inputs": {
+            "energy_over_k": ["water/energy"], "volume": ["water/volume"], "volume_source": "water/volume",
+        }}
+    parameters = Parameters.from_mapping(doc)
+    assert [row[2] for row in native(parameters)[-1] if row[1] == "association_combining_rule"] == [
+        (0, 3, 2, 3, 2, 3), (2, 1, 2, 3, 2, 3),
+    ]
+    invalid = deepcopy(doc)
+    invalid["topology"]["edges"][1]["source"]["inputs"]["volume_source"] = "water/energy"
+    with pytest.raises(ParameterError, match="volume input has wrong family"):
+        Parameters.from_mapping(invalid)
+    edges.append(removed)
+    with pytest.raises(ParameterError, match="already has a self edge"):
+        Parameters.from_mapping(doc)
+
+
+@pytest.mark.parametrize(("kind", "message"), [("explicit", "unconsumed energy_correction"),
+                                               ("geometric-mean-strength", "corrections are incompatible")])
+def test_energy_correction_refusals(kind: str, message: str) -> None:
+    doc = cross_association.document(rule=True)
+    edge = doc["topology"]["edges"][0 if kind == "explicit" else 2]
+    if kind != "explicit":
+        edge["source"]["rule_id"] = kind
+    edge["energy_correction"] = {"identity": "correction", "value": cross_association.value(0.026, "dimensionless")}
+    with pytest.raises(ParameterError, match=message):
+        Parameters.from_mapping(doc)
+
+
+def test_geometric_association_refuses_alias_and_same_role_self_edge() -> None:
+    doc = cross_association.document(rule=True)
+    edges, sites = (doc["topology"][name] for name in ("edges", "sites"))
+    edges[2]["source"]["rule_id"] = "Elliott"
+    with pytest.raises(ParameterError, match="unknown association rule Elliott"):
+        Parameters.from_mapping(doc)
+    edges[2]["source"]["rule_id"] = "geometric-mean-strength"
+    sites[0]["site_role"] = sites[1]["site_role"] = "donor"
+    with pytest.raises(ParameterError, match="active donor-acceptor self edge"):
+        Parameters.from_mapping(doc)
+
+
 @pytest.mark.parametrize("scale", ["", "diameter_cubed", 1, None])
 def test_association_volume_scale_is_closed(scale: object) -> None:
     doc = cross_association.document(rule=True)

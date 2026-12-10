@@ -248,6 +248,17 @@ Evaluate the size factor in EqID: `association_strength` with the current
 isotherm geometry. The diameter-cubed branch uses the same active diameters
 on the tape as the hard-sphere contact term.
 
+At each isotherm, evaluate the explicit self-edge laws before the rules that
+use them. Apply the declared factors in EqID: `association_energy_correction`
+and EqID: `association_volume_correction` to their rule outputs. Evaluate the
+partner and volume-source inputs of EqID: `induced_association_rule` on the
+same scalar path. Factor EqID: `geometric_mean_association_strength` into an
+isotherm factor from the two self edges and a density-dependent geometric mean
+of their two contacts. The shared tape and density Taylor evaluation both use
+these factors. The balanced-binary reduction requires the same cross-strength
+function on both edges, including rule kind, self inputs, correction slots
+and induced volume source.
+
 Use EqID: `association_mass_action`, EqID: `association_helmholtz` and the
 implicit mass-action identities in full EOS §5. Declare initialization and
 iteration budget; use Newton's method on the admitted site domain, with

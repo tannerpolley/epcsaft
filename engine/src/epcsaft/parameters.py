@@ -133,15 +133,18 @@ class _Entries(list[_core.ParameterEntry]):
     ) -> None:
         self.add(identity, field, index, {"magnitude": magnitude, "unit": "dimensionless"}, identity, declared)
 
+_ASSOCIATION_CORRECTIONS = ("volume_correction", "energy_correction")
+
+
 def _scalar(item: Mapping[str, object], field: str, index: Sequence[int], laws: dict[str, tuple[int, Mapping[str, object]]],
             entries: _Entries) -> None:
-    """One scalar record: exactly one of value or temperature_law; laws and volume corrections are numbered by identity."""
+    """One scalar record. Laws and association corrections are numbered by identity."""
     identity = item.get("identity")
     if not isinstance(identity, str):
         raise _core.ParameterError(f"{field} record has no identity")
     if ("value" in item) == ("temperature_law" in item):
         raise _core.ParameterError(f"{identity} needs exactly one of value or temperature_law")
-    if "value" in item and field != "association_volume_correction":
+    if "value" in item and field not in ("association_volume_correction", "association_energy_correction"):
         entries.coefficient(item, field, index)
         return
     number, first = laws.setdefault(identity, (len(laws), item))
@@ -328,6 +331,7 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
     if isinstance(presets, Sequence) and not isinstance(presets, (str, bytes)) and presets:
         raise ParameterError("topology.presets is not supported")
     sites: dict[tuple[str, str], tuple[int, Any]] = {}
+    roles: dict[int, int] = {}
     pathways: Mapping[object, int] = {"weighted": 1, "complement": 2}
     for index, item in enumerate(_records(topology.get("sites", ()), "topology.sites")):
         label = f"topology site[{index}]"
@@ -338,6 +342,8 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
             raise ParameterError(f"duplicate topology site {key}")
         slot = len(sites)
         sites[key] = (slot, item.get("multiplicity"))
+        if "site_role" in item:
+            roles[slot] = {"donor": 1, "acceptor": -1}.get(_text(item, "site_role", label), 0)
         entries.cite(_own(item))
         for field, name, value in (
             ("site_pathway", "pathway", pathways.get(item.get("pathway"), 0)),
@@ -361,8 +367,9 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
         source = _mapping(edge.get("source"), "topology edge source")
         coefficients = {}
         if source.get("kind") == "explicit":
-            if "volume_correction" in edge:
-                raise ParameterError(f"unconsumed volume_correction on explicit edge {ends[0]}/{ends[1]}")
+            for correction in _ASSOCIATION_CORRECTIONS:
+                if correction in edge:
+                    raise ParameterError(f"unconsumed {correction} on explicit edge {ends[0]}/{ends[1]}")
             for name in _ASSOCIATION_FIELDS:
                 record = coefficients[name] = _mapping(edge.get(name), f"association {name}")
                 identity = record.get("identity")
@@ -372,6 +379,16 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
                     raise ParameterError(f"duplicate association identity {identity}")
                 identities.setdefault(identity, (name, pair))
         edges.append((pair, edge, source, coefficients))
+    recorded_roles = set()
+
+    def self_edge(identity: object, name: str) -> tuple[int, ...]:
+        if not isinstance(identity, str) or identity not in identities:
+            raise ParameterError(f"missing association input {identity}")
+        family, index = identities[identity]
+        if family != name:
+            raise ParameterError(f"association {name} input has wrong family")
+        return index
+
     for pair, edge, source, coefficients in edges:
         kind = source.get("kind")
         if kind == "explicit":
@@ -380,22 +397,30 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
                 _scalar(record, _ASSOCIATION_FIELDS[name], pair, laws, entries)
         elif kind == "combining-rule":
             inputs = _mapping(source.get("inputs"), "combining rule inputs")
+            rule = source.get("rule_id")
+            induced = rule == "induced-association"
+            count = 1 if induced else 2
             resolved = []
             for name in _ASSOCIATION_FIELDS:
                 values = inputs.get(name)
-                if not isinstance(values, Sequence) or len(values) != 2:
-                    raise ParameterError("combining rule requires two self edges")
-                if unknown := [key for key in values if key not in identities]:
-                    raise ParameterError(f"missing association input {unknown[0]}")
-                found = [identities[value] for value in values]
-                if any(family != name for family, _ in found):
-                    raise ParameterError(f"association {name} input has wrong family")
-                resolved.append([index for _, index in found])
+                if not isinstance(values, Sequence) or isinstance(values, (str, bytes)) or len(values) != count:
+                    raise ParameterError(f"combining rule {rule} requires {count} self edge input(s) in {name}")
+                resolved.append([self_edge(value, name) for value in values])
             if resolved[0] != resolved[1]:
-                raise ParameterError(f"association inputs disagree for {source.get('rule_id')}")
-            entries.marker(source.get("rule_id"), "association_combining_rule", (*pair, *resolved[0][0], *resolved[0][1]), 0, declared=_own(edge, source, inputs))
-            if "volume_correction" in edge:
-                _scalar(_mapping(edge["volume_correction"], "volume correction"), "association_volume_correction", pair, laws, entries)
+                raise ParameterError(f"association inputs disagree for {rule}")
+            if induced:
+                resolved[0].append(self_edge(inputs.get("volume_source"), "volume"))
+            elif "volume_source" in inputs:
+                raise ParameterError(f"unconsumed volume_source on {rule}")
+            rule_indices = (*pair, *resolved[0][0], *resolved[0][1])
+            entries.marker(rule, "association_combining_rule", rule_indices, 0, declared=_own(edge, source, inputs))
+            for slot in rule_indices:
+                if slot in roles and slot not in recorded_roles:
+                    entries.marker(f"topology/site/{slot}/role", "association_site_role", (slot,), roles[slot])
+                    recorded_roles.add(slot)
+            for correction in _ASSOCIATION_CORRECTIONS:
+                if correction in edge:
+                    _scalar(_mapping(edge[correction], correction), f"association_{correction}", pair, laws, entries)
         else:
             raise ParameterError(f"unknown association edge source {kind}")
     return topology, sites
