@@ -147,6 +147,16 @@ def test_association_volume_scale_is_model_wide_across_packets(tmp_path: Path) -
         parameter_document(tmp_path, [("legacy/1", ["ethanol"]), ("diameter/1", ["water"])])
 
 
+def test_packet_refuses_duplicate_association_volume_scales(tmp_path: Path) -> None:
+    document = cross_association.document([cross_association.NONE])
+    family = next(r for r in document["model_families"] if r["kind"] == "association")
+    family["association_volume_scale"] = "diameter-cubed"
+    document["model_families"].append({**family, "association_volume_scale": "sigma-cubed"})
+    write_packet(tmp_path, "duplicate/1", document)
+    with pytest.raises(ParameterError, match="duplicate model choice association"):
+        parameter_document(tmp_path, [("duplicate/1", ["ethanol", "water"])])
+
+
 def outside(parameters: Parameters, T: float, P: float | None = None) -> list[tuple[str, str, str, float]]:
     """(packet, domain, variable, bound) of each violation of the equimolar mixture."""
     count = len(parameters.component_ids)
