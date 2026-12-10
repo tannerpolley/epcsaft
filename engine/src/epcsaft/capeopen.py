@@ -667,7 +667,7 @@ class PropertyPackage:
             admit_state_input_pair(names, model=self._model, phase=phase, chemistry=self._chemistry)
         except StatePointError as error:
             raise ECapeLimitedImpl(f"{method}: {error}") from error
-        if self._chemistry and "volume" in pair:
+        if self._chemistry and pair & {"volume", "density"}:
             raise ECapeLimitedImpl(f"{method}: volume pairs require a neutral nonreacting declaration")
         return fluids, solids, phase, sources
 
@@ -694,7 +694,7 @@ class PropertyPackage:
             targets = {
                 name: material.GetOverallProp(
                     f"epcsaft:{name}" if name in _MOLAR_CALORIC_TOTALS.values() else name,
-                    "Mole" if name in _MOLAR_TARGETS else None,
+                    "Mole" if name in _MOLAR_TARGETS or name == "density" else None,
                 )
                 if label is None else material.GetSinglePhaseProp(name, label, "Mole")
                 for name, label in sources.items()

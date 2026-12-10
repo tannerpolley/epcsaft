@@ -635,6 +635,10 @@ def _native_phase(phase: Phase, ids: tuple[str, ...]) -> _core.PhaseSpec:
 class Problem:
     """Declare the physical specification for the one native equilibrium driver.
 
+    Declared neutral nonreacting phases with free amounts support PV, PU, TH,
+    TS, TU and HS with an explicit ``Free(guess)`` for each solved intensive.
+    The caloric pairs require complete ideal records for the participating species.
+
     Attributes
     ----------
     phases : sequence of Phase or Discover
@@ -659,13 +663,16 @@ class Problem:
         Dimensionless tolerance for native scaled equation rows; ``None`` keeps
         the native policy. It is not a physical uncertainty estimate.
     enthalpy_j : float or None
-        Total extensive enthalpy constraint in J, on the compiled feed basis.
+        Total enthalpy in J on the compiled feed basis. PH and TH use this target
+        alone, and HS combines it with entropy while solving for T and P.
     entropy_j_per_k : float or None
-        Total extensive entropy constraint in J/K, on the compiled feed basis.
+        Total entropy in J/K on the compiled feed basis. PS and TS use this target
+        alone, and HS combines it with enthalpy.
     internal_energy_j : float or None
-        Total internal energy in J; neutral nonreacting UV has both T and P free and requires volume_m3 and complete ideal records.
+        Total internal energy in J. Neutral nonreacting PU and TU free one intensive.
+        UV frees both intensives and requires a volume target. These cells need complete ideal records.
     volume_m3 : float or None
-        Total volume in m³ on the resolved feed basis. Neutral nonreacting TV uses fixed T, free P and declared free phases.
+        Total volume in m³ on the resolved feed basis. Neutral nonreacting TV frees P and PV frees T.
     enthalpy_j_per_mol, entropy_j_per_mol_k, internal_energy_j_per_mol, volume_m3_per_mol : float or None
         Molar alternatives to the respective total targets. Compilation scales each by
         the resolved feed amount and requires a declaration that conserves total moles.

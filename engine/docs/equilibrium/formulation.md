@@ -200,8 +200,9 @@ measured is 3.2×10⁻¹⁴, 31 times under the state rule.
 
 For k pinned phase amounts, f free intensives and e independent extensive specification rows,
 rows minus unknowns = k + e − f; a square system requires f = k + e.
-Ordinary specifications retain Π − k ≤ rank B. PH/PS or TV adds one independent
-balance, permitting Π − k ≤ rank B + 1. Generic-point rank does not prove
+The phase rule is Π − k ≤ rank B + e, where Π is the number of fluid phases
+and e counts the independent extensive targets in the admitted cell. With no
+extensive targets this reduces to Π − k ≤ rank B. Generic-point rank does not prove
 existence, uniqueness or regularity at the solution. Reject dependent reactions,
 charged feed, impossible supports, inconsistent pins and invalid domains.
 
@@ -219,6 +220,28 @@ intervals. Charged declarations follow either path.
 
 TV declares positive total `volume_m3` [m³], fixed T, free P, free phase amounts and neutral nonreacting declared supports (`extensive_volume_specification`). The driver solves Helmholtz stationarity as a feasibility system and admits a minimum on the total-volume-conserving tangent through the shared physical Hessian. A homogeneous declaration returns its local branch; it does not discover other phases. TV needs no ideal thermal records. Automatic TV/UV phase discovery remains unavailable. UV additionally declares finite `internal_energy_j` [J], both T and P free, one or two free fluid phases and complete ideal records strictly inside their intervals (`extensive_internal_energy_specification`). It reuses the volume and caloric geometry and qualifies the entropy Lagrangian on the inventory/normalization/U/V tangent, retaining T and excluding P and chemical duals. The reported physical potential is -S_tot/R; missing records and exact interval endpoints are refused.
 
+The following pairs require declared neutral nonreacting fluid phases with free
+amounts and an explicit `Free(guess)` for each solved intensive. Every caloric
+row requires complete ideal records for the participating species.
+
+| Pair | Solved intensives | Extensive target rows | Single-phase singularity |
+|---|---|---|---|
+| PV, P–ρ | T | V | $V_T = 0$ |
+| PU | T | U | $C_P - P V_T = 0$ |
+| TH | P | H | $V - T V_T = 0$ |
+| TS | P | S | $V_T = 0$ |
+| TU | P | U | $-T V_T - P V_P = 0$ |
+| HS | T and P | H and S | $\det[\partial(H,S)/\partial(T,P)] = -C_P V/T = 0$ |
+
+The derivatives in the table are along the fixed-composition TP state with
+the other intensive held fixed. Molar density is converted to molar volume
+as $1/\rho$. Molar
+targets are scaled by the resolved number of feed moles. These pairs select a
+local point on the fixed-(T, P) Gibbs equilibrium manifold. Admission checks
+Gibbs reduced curvature at the solved T and P with the target rows removed.
+When Π exceeds rank B, admission requires interior positive amounts,
+distinct locally stable phases and a full-rank Jacobian in the original cell.
+Singular target specifications report rank loss with the associated row names.
 
 The resolved feed n_feed is the amount basis of the whole problem, and returned
 phase amounts are on that same basis. An amounts feed is absolute mol and is

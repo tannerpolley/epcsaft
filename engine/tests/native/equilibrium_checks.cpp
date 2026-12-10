@@ -92,6 +92,7 @@ void check_density_branch_admission();
 void check_tangent_plane_jacobian();
 }  // namespace equilibrium_checks
 namespace caloric_specification_checks {
+void flash_pairs();
 void admission();
 void actions();
 void curvature();
@@ -137,6 +138,7 @@ int main(int argc, char** argv) {
         {{"native.equilibrium.caloric-curvature", "caloric-curvature", "Automatic_fast"}, caloric_specification_checks::curvature, "caloric-specification"},
         {{"native.equilibrium.volume-specification", "volume-specification", "Automatic_fast"}, caloric_specification_checks::volume_specification, "volume-specification"},
         {{"native.equilibrium.caloric-roundtrips", "caloric-roundtrips", "Automatic_fast"}, caloric_specification_checks::roundtrips, "caloric-specification"},
+        {{"native.equilibrium.flash-pairs", "flash-pairs", "Automatic_fast"}, caloric_specification_checks::flash_pairs, "caloric-specification"},
         {{"native.equilibrium.caloric-reactions", "caloric-reactions", "Automatic_fast"}, caloric_specification_checks::reactions, "caloric-specification"},
         {{"native.equilibrium.caloric-apparent-heat-capacity", "caloric-apparent-heat-capacity", "Automatic_fast"}, caloric_specification_checks::apparent_heat_capacity, "caloric-specification"},
         {{"native.equilibrium.diffusive-spinodal", "diffusive-spinodal", "Automatic_fast"}, critical_envelope_checks::spinodal, "critical-envelope"},

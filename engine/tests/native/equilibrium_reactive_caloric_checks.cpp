@@ -1478,7 +1478,9 @@ void run() {
     const HelmholtzModel m(c.parameters, c.active, c.records);
     auto uv = caloric(c.problem, true, -6e5, 303.15);
     uv.enthalpy_j.reset(); uv.internal_energy_j = -6e5; uv.volume_m3 = 5e-5; uv.pressure = FreeValue::variable(1e5);
-    near("refused-internal-energy", prepared(m, uv).find("declared neutral nonreacting free phases") != std::string::npos, 1, 1, 0);
+    const auto reaction = uv.reactions.front().name;
+    near("refused-internal-energy", prepared(m, uv).find(
+        "system-pressure reaction reference with a volume or internal-energy specification: " + reaction) != std::string::npos, 1, 1, 0);
 }
 }  // namespace caloric_ph_ps
 #include "reactive_cp_checks.hpp"

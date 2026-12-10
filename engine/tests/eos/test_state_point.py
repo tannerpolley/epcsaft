@@ -601,6 +601,68 @@ def test_benzene_pair_closure(benzene: Pure, evidence: Any) -> None:
             same(evidence, f"{name}/share-{i}", actual, expected, atol=allowance / amount, rtol=0.0)
 
 
+@pytest.mark.parametrize("split", [False, True], ids=["liquid", "pure-split"])
+def test_flash_input_pairs(benzene: Pure, split: bool) -> None:
+    feed = eq.Amounts({"benzene": 2.0})
+    tp = (StatePoint(benzene, feed=feed, temperature=450.0, phaseFraction=0.3) if split
+          else StatePoint(benzene, feed=feed, temperature=450.0, pressure=3e6, phase="Liquid"))
+    assert tp.success
+    phase = ("Liquid", "Vapor") if split else "Liquid"
+    volume = tp.volume if split else 1.0 / tp.density
+    density = 1.0 / volume
+    specifications: tuple[dict[str, Any], ...] = (
+        dict(pressure=tp.pressure, volume=volume),
+        dict(pressure=tp.pressure, density=density),
+        dict(pressure=tp.pressure, internalEnergy=tp.internalEnergy),
+        dict(temperature=tp.temperature, enthalpy=tp.enthalpy),
+        dict(temperature=tp.temperature, entropy=tp.entropy),
+        dict(temperature=tp.temperature, internalEnergy=tp.internalEnergy),
+        dict(enthalpy=tp.enthalpy, entropy=tp.entropy),
+    )
+    point = StatePoint(benzene, feed=feed)
+    for spec in specifications:
+        guesses: dict[str, Any] = {}
+        if "temperature" not in spec:
+            guesses["temperature_guess"] = 445.0
+        if "pressure" not in spec:
+            guesses["pressure_guess"] = tp.pressure * 0.99
+        assert not isinstance(STATE_INPUT_PAIRS[frozenset(spec)], str)
+        point.update(phase=phase, **spec, **guesses)
+        assert point.result is not None
+        assert point.success, point.result.message
+        assert point.result.declaration is not None
+        compiled = eq.compile_problem(benzene, point.result.declaration)
+        assert compiled.flash_pair
+        assert point.temperature == pytest.approx(tp.temperature, rel=1e-10)
+        assert point.pressure == pytest.approx(tp.pressure, rel=1e-10)
+        assert point.phaseFraction == pytest.approx((0.7, 0.3) if split else (1.0,), rel=1e-10)
+        if "density" in spec:
+            dt_dv = eq.derivative(benzene, point.result, "Temperature", "volume_m3_per_mol")
+            dt_drho = point.derivative("temperature", wrt="density")
+            assert dt_dv.action is not None and isinstance(dt_drho, eq.SolvedStateActionResult)
+            assert dt_drho.action == pytest.approx(-dt_dv.action / density**2, rel=1e-10)
+        if "internalEnergy" in spec and not split:
+            solved = "temperature" if "pressure" in spec else "pressure"
+            denergy = tp.derivative("internalEnergy", wrt=solved)
+            inverse = point.derivative(solved, wrt="internalEnergy")
+            assert isinstance(denergy, PropertyActionResult) and isinstance(inverse, eq.SolvedStateActionResult)
+            assert denergy.action is not None and inverse.action is not None
+            assert denergy.action * inverse.action == pytest.approx(1.0, rel=1e-6)
+    with pytest.raises(StatePointError, match="temperature_guess"):
+        point.update(phase=phase, pressure=tp.pressure, volume=volume)
+
+
+def test_tu_flash_admits_fixed_temperature_interval_endpoint(benzene: Pure) -> None:
+    tp = StatePoint(benzene, temperature=1000.0, pressure=2e6, phase="Vapor")
+    assert tp.success
+    tu = StatePoint(benzene, temperature=1000.0, internalEnergy=tp.internalEnergy, phase="Vapor", pressure_guess=1.8e6)
+    assert tu.success and tu.result is not None
+    assert tu.pressure == pytest.approx(2e6, rel=1e-10)
+    dp_dt = tu.derivative("pressure", wrt="temperature")
+    assert isinstance(dp_dt, eq.SolvedStateActionResult)
+    assert dp_dt.status == eq.SolvedStateActionStatus.ThermalBoundary
+
+
 @pytest.mark.parametrize(("feed", "amount"), (
     (eq.Amounts({"benzene": 1.0}), 1.0), (eq.Amounts({"benzene": 2.0}), 2.0), (eq.MassFractions({"benzene": 1.0}), None),
 ), ids=("one-mol", "two-mol", "mass-fractions"))
@@ -776,23 +838,22 @@ def test_refused_inputs_before_native_calls(benzene: Pure, monkeypatch: pytest.M
     assert admit_state_input_pair(spec[::-1], model=model, chemistry=chemistry) == admit_state_input_pair(
         spec, model=model, chemistry=chemistry
     )
-    for a, b in (
-        ("temperature", "enthalpy"),
-        ("temperature", "entropy"),
-        ("enthalpy", "entropy"),
+    refused_pairs = (
         ("phaseFraction", "enthalpy"),
         ("phaseFraction", "entropy"),
-        ("temperature", "internalEnergy"),
-        ("pressure", "internalEnergy"),
         ("entropy", "internalEnergy"),
-        ("pressure", "density"),
         ("density", "enthalpy"),
         ("density", "entropy"),
         ("phaseFraction", "density"),
-    ):
+    )
+    assert {pair for pair, route in STATE_INPUT_PAIRS.items() if isinstance(route, str)} == {
+        frozenset(pair) for pair in refused_pairs
+    }
+    for a, b in refused_pairs:
         pair: dict[str, Any] = {a: 1.0, b: 1.0}
+        assert isinstance(STATE_INPUT_PAIRS[frozenset(pair)], str)
         with pytest.raises(StatePointError) as failure:
-            StatePoint(model, **pair)
+            StatePoint(model, phase="Liquid", **pair)
         assert a in str(failure.value) and b in str(failure.value)
     pinned = eq.Phase("L", kind="liquid", amount=eq.Pinned(0.0))
     for phase in (pinned, (pinned,), eq.Discover(trials=[pinned])):
@@ -823,7 +884,7 @@ def test_refused_inputs_before_native_calls(benzene: Pure, monkeypatch: pytest.M
         (dict(pressure=1e5, enthalpy=1e3), "phase="),
         (dict(pressure=1e5, entropy_j_per_k=1e2, phase=eq.Discover()), "phase="),
         (dict(pressure=1e5, enthalpy=1e3, enthalpy_j=1e3, phase="Liquid"), "exactly two"),
-        (dict(pressure=1e5, volume=1e-3), "native volume targets require free pressure"),
+        (dict(pressure=1e5, volume=1e-3), "phase="),
         (dict(temperature=450.0, volume=1e-3, phase="Liquid"), "two fluid phases"),
         (dict(internalEnergy=1e3, volume=1e-3, phase=("Liquid", "Vapor", "Liquid")), "one or two"),
         (dict(temperature=450.0, phaseFraction=0.0, temperature_guess=440.0), "temperature is fixed"),

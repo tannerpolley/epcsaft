@@ -242,6 +242,7 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_RESULT(module, PointEvaluation, values, objective, floor);
     EPCSAFT_CLASS(module, CompiledSystem)
         .def_prop_ro("rows", [](const CompiledSystem& system) { return system.rows; })
+        .def_prop_ro("flash_pair", [](const CompiledSystem& system) { return system.flash_pair; })
         EPCSAFT_READONLY(CompiledSystem, rank_records, last_rank, pinned_count, free_intensive_count, rank, charge_row_count, primal_size,
             generic_nullity, feed_total, feed_composition, has_ions, has_reaction, conserves_total_moles, jacobian_rank, removed_species)
         .def("solve", [](const CompiledSystem& system) {

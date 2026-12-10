@@ -542,9 +542,17 @@ bool caloric_seed(const CompiledSystem& c, std::vector<double>& point, const Dri
     const auto enthalpy = std::exchange(problem.enthalpy_j, {});
     const auto entropy = std::exchange(problem.entropy_j_per_k, {});
     const bool pure = model.parameters().component_count() == 1 && problem.phases.size() == 2;
+    // The auxiliary TP cell cannot seed a split whose amounts need the target rows.
+    if (c.flash_pair && !pure && c.shape.size() > c.rank) return false;
     if (pure) problem.phases[1].amount = AmountSpec::pinned(0);
-    if (energy || !pure) problem.temperature = FreeValue::fixed(T);
-    if (volume) problem.pressure = pure ? FreeValue::variable(P) : FreeValue::fixed(P);
+    if (c.flash_pair) {
+        // Seed from TP, or from saturation at the fixed intensive for a pure split.
+        problem.temperature = pure && !problem.pressure.free ? FreeValue::variable(T) : FreeValue::fixed(T);
+        problem.pressure = pure && c.problem.pressure.free ? FreeValue::variable(P) : FreeValue::fixed(P);
+    } else {
+        if (energy || !pure) problem.temperature = FreeValue::fixed(T);
+        if (volume) problem.pressure = pure ? FreeValue::variable(P) : FreeValue::fixed(P);
+    }
     auto source = compile_problem(model, problem);
     auto initial = boundary_start(source, true, limits, stages);
     auto budget = limits ? *limits : DriverLimits{std::numeric_limits<std::size_t>::max(), std::chrono::steady_clock::time_point::max()};
@@ -563,6 +571,25 @@ bool caloric_seed(const CompiledSystem& c, std::vector<double>& point, const Dri
     retain_work();
     if (stages) stages->add(seed);
     if (seed.failure) std::rethrow_exception(seed.failure);
+    if (c.flash_pair) {
+        if (!seed.has_state()) return false;
+        const auto at = source.prepare(seed.coordinates);
+        transfer_phases(c, point, at, !pure);
+        std::copy(seed.multipliers.begin(), seed.multipliers.end(), point.begin() + c.primal_size);
+        if (c.problem.temperature.free) point[c.primal_size - c.free_intensive_count] = at.temperature;
+        if (c.problem.pressure.free) point[c.primal_size - 1] = at.pressure;
+        if (pure) {
+            const auto property = enthalpy ? PropertyObservable::TotalEnthalpy
+                : entropy ? PropertyObservable::TotalEntropy : PropertyObservable::TotalInternalEnergy;
+            const auto endpoint = [&](std::size_t p) {
+                return volume ? at.volume[p] : model.state(at.temperature, seed.molar_densities[p], at.composition[p]).caloric(property).value();
+            };
+            const double first = endpoint(0), second = endpoint(1);
+            const double target = volume ? *volume : enthalpy ? *enthalpy : entropy ? *entropy : *energy;
+            seed_split(c, point, (target / c.feed_total - first) / (second - first), nullptr);
+        }
+        return true;
+    }
     if (volume) {
         if (!seed.has_state()) return true;
         const auto at = source.prepare(seed.coordinates);
@@ -663,7 +690,7 @@ std::vector<double> boundary_start(const CompiledSystem& c, bool speciate, const
         write_guess(c, 0, guess, point);
         point[*c.shape[0].amount] = c.feed_total;
         point[c.shape[0].volume] = packing(rho, z);
-        point[c.primal_size - 1] = model.state(t, rho, z).pressure;
+        if (problem.pressure.free) point[c.primal_size - 1] = model.state(t, rho, z).pressure;
         if (!c.mode_count) return point;
         if (problem.temperature.free) point[c.primal_size - 2] = t;
         auto u = c.mode_seed().mode_guess;

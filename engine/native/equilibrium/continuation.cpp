@@ -181,11 +181,10 @@ struct Path {
         std::transform(to.n_feed.begin(), to.n_feed.end(), feed.begin(), direction.begin() + 2, std::minus<>());
         for (std::size_t i = 0; i < parameters.size(); ++i)
             direction[2 + feed.size() + i] = parameters[i] - active[i];
-        std::size_t j = direction.size() - 2 - from.problem.volume_m3.has_value() - from.problem.internal_energy_j.has_value();
-        for (const auto& field : equilibrium_targets) {
+        for (std::size_t i = 0; i < equilibrium_targets.size(); ++i) {
+            const auto& field = equilibrium_targets[i];
             const auto member = base.*field.molar ? field.molar : field.extensive;
-            if (base.*member) direction[j] = *(target.*member) - *(base.*member);
-            ++j;
+            if (base.*member) direction[from.target_control(i)] = *(target.*member) - *(base.*member);
         }
         if (!from.has_caloric_condition() && !from.problem.volume_m3) direction.resize(from.control_width());
     }
