@@ -3844,6 +3844,19 @@ residuals and Jacobians consistently, then apply the declared bounded fitting
 method. Initialization, bounds, loss, covariance assumptions and budget are
 scientific inputs to the fit. A failed state is a failed evaluation, never a
 successful zero residual. Fitted values remain candidate parameters.
+Critical temperature, pressure and density select existing solved-state
+observables on a critical declaration (EqID: `critical_equations`).
+Pressure-closed isochoric heat capacity reads total molar `c_v`
+(EqID: `total_heat_capacity_cv`) and its first parameter actions from Properties.
+Missing or out-of-interval thermochemistry returns `thermochemistry_unavailable`.
+Pure-component saturation enthalpy of vaporization projects vapor minus liquid
+residual enthalpy from one solved-state first-action batch (EqID: `residual_enthalpy`).
+A coalesced phase pair is a topology event.
+Solid rows read the amount of a Free solid or the saturation index of a Pinned(0)
+solid at fixed T. The index and its actions use the solved-state value in decades
+(EqID: `solid_saturation_index`). An absent Free solid is a topology event.
+A scalar dissolution constant has no temperature law for a T action.
+
 A phase composition, concentration, partial pressure or activity observation
 that selects only held cells returns `held_species` without a prediction,
 residual or derivative. Both operands of a phase-amount ratio use this rule

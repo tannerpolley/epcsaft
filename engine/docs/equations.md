@@ -2446,7 +2446,7 @@ $$
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.46)
 - Description: Residual molar enthalpy.
-- Change note: Includes the residual pressure-volume term Z-1.
+- Change note: Includes the residual pressure-volume term Z-1. For pure-component vaporization at saturation, the ideal enthalpy at the common temperature cancels in the vapor-minus-liquid enthalpy difference.
 
 $$
 h^r=RT\left[-Ta_T+(Z-1)\right].
