@@ -190,6 +190,7 @@ else
     'native/equilibrium/phase_stability.cpp',
     'native/equilibrium/phase_boundary.cpp',
     'native/equilibrium/continuation.cpp',
+    'native/equilibrium/superancillary.cpp',
     'native/equilibrium/implicit_sensitivity.cpp',
     'native/equilibrium/singular_value_decompositions.cpp',
   )
@@ -383,6 +384,7 @@ equilibrium_checks = executable(
         'tests/native/equilibrium_tpd_checks.cpp',
         'tests/native/equilibrium_caloric_specification_checks.cpp',
         'tests/native/equilibrium_critical_envelope_checks.cpp',
+        'tests/native/equilibrium_superancillary_checks.cpp',
         'tests/native/equilibrium_reactive_caloric_checks.cpp'),
   dependencies: private_check_deps + [ipopt_headers_dep],
   kwargs: private_check_kwargs,

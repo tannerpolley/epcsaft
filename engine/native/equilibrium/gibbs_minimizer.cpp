@@ -2148,7 +2148,7 @@ std::optional<ChartNeighbor> adjacent_chart_density(double coordinate, double de
 }
 
 PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std::vector<double>& logs,
-    std::size_t vapor, EquilibriumResult& result, const DriverLimits* limits, bool pressure_replay) {
+    std::size_t vapor, EquilibriumResult& result, const DriverLimits* limits, bool pressure_replay, bool at_working_precision) {
     using Real = WiderScalar;
     using Vector = Eigen::Matrix<Real, 2, 1>;
     [[maybe_unused]] const core::ScopedX87Precision precision;
@@ -2169,15 +2169,15 @@ PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std:
     };
     Vector u{Real(logs[liquid]), Real(logs[vapor])};
     auto sample = evaluate(u);
-    bool locally_stalled = false;
     for (;;) {
-        const auto& [rows, pressure, potential] = sample;
+        const auto& rows = std::get<0>(sample);
+        const Real pressure = std::get<1>(sample);
+        const Real potential = std::get<2>(sample);
         const auto lu = rows.jacobian.fullPivLu();
         if (lu.rank() != 2) throw std::domain_error("two-density Jacobian rank");
         const Vector delta = lu.solve(-rows.residual);
         const Real norm = rows.residual.cwiseAbs().maxCoeff();
-        if (norm <= rows.floor || (!pressure_replay && delta.cwiseAbs().maxCoeff() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value)
-            || locally_stalled || (u + delta).eval() == u) {
+        const auto endpoint_at_precision = [&] {
             auto point = std::move(at.point);
             point[c.shape[liquid].volume] = double(u[0] + chart_shift);
             point[c.shape[vapor].volume] = double(u[1] + chart_shift);
@@ -2215,11 +2215,16 @@ PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std:
             }
             const Vector exported(wide_math::log(Real(exported_density(endpoint, liquid))),
                 wide_math::log(Real(exported_density(endpoint, vapor))));
-            const auto checked = std::get<0>(evaluate(exported));
+            // Estimate at the wider endpoint before adding export displacement. Export residuals
+            // are correlated with that displacement and can exaggerate near-critical conditioning.
+            const auto checked = at_working_precision ? rows : std::get<0>(evaluate(exported));
             retain_precision(result, checked.jacobian, double(checked.residual.cwiseAbs().maxCoeff()),
                 double(checked.floor), double((exported - u).cwiseAbs().maxCoeff()));
             return endpoint;
-        }
+        };
+        const bool small_correction = delta.cwiseAbs().maxCoeff() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value;
+        if (norm <= rows.floor || (u + delta).eval() == u || (!at_working_precision && !pressure_replay && small_correction))
+            return endpoint_at_precision();
         two_density_iteration(result, limits);
         bool moved = false;
         for (double alpha : {1.0, 0.5, 0.25}) {
@@ -2233,10 +2238,12 @@ PhasePoint refine_two_density(const CompiledSystem& c, PhasePoint at, const std:
             break;
         }
         if (!moved) {
-            if (!pressure_replay || delta.cwiseAbs().maxCoeff() > policy::EQUILIBRIUM_POLISH_CORRECTION.value)
+            if (!at_working_precision && (!pressure_replay || !small_correction))
                 throw std::domain_error("two-density correction did not contract at working precision");
             // Keep the finite row solution. Its exported pressure receives a separate check.
-            locally_stalled = true;
+            auto endpoint = endpoint_at_precision();
+            if (at_working_precision) result.linear_solve_diagnostics->reason = "no contracting wider correction";
+            return endpoint;
         }
     }
 }
@@ -2311,7 +2318,7 @@ OneComponentTwoDensityPoint one_component_two_density_point(const CompiledSystem
 }
 
 EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, const std::vector<double>& initial,
-    const EquilibriumResult& structural, core::Scope& scope, const DriverLimits* limits) {
+    const EquilibriumResult& structural, core::Scope& scope, const DriverLimits* limits, bool refine) {
     auto result = structural;
     auto& record = result.convergence;
     result.attempt = Attempt::Newton;
@@ -2362,14 +2369,15 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
                 const double tolerance = c.model->solver_options().value(policy::density);
                 const bool pressure_replay = phase_pressure_replay(phase_pressure_sample(at.phase.pure[1 - vapor], rt,
                     1.0 / at.phase.volume[1 - vapor]), rt, at.phase.pressure, tolerance);
-                if (error > policy::TWO_DENSITY_FORWARD_ERROR.value || pressure_replay) {
+                const bool wider_reference = refine && std::numeric_limits<WiderScalar>::digits > std::numeric_limits<double>::digits;
+                if (error > policy::TWO_DENSITY_FORWARD_ERROR.value || pressure_replay || wider_reference) {
                     core::ConditioningObservation warning{"two-density saturation", "", "infinity", "inverse action"};
                     warning.controls = {at.phase.temperature};
                     warning.error = error;
                     warning.criterion = policy::TWO_DENSITY_FORWARD_ERROR.name;
                     warning.criterion_value = policy::TWO_DENSITY_FORWARD_ERROR.value;
                     core::observe_conditioning(rank, warning, u);
-                    at.phase = refine_two_density(c, std::move(at.phase), u, vapor, result, limits, pressure_replay);
+                    at.phase = refine_two_density(c, std::move(at.phase), u, vapor, result, limits, pressure_replay, wider_reference);
                     retain_endpoint_rows(c, at.phase, c.evaluate_at(at.phase), result, record);
                     if (!(record.residual <= record.criterion->value)) throw std::domain_error("two-density exported rows miss the caller criterion");
                 }
@@ -2416,17 +2424,22 @@ EquilibriumResult one_component_two_density_attempt(const CompiledSystem& c, con
     return result;
 }
 
-EquilibriumResult solve_saturation(const CompiledSystem& c) {
+EquilibriumResult solve_saturation(const CompiledSystem& c) { return solve_saturation(c, {}, false); }
+
+EquilibriumResult solve_saturation(const CompiledSystem& c, const std::optional<EquilibriumResult>& start, bool refine) {
     if (!one_component_two_density_eligible(c)) return solve_compiled(c);
     core::Scope scope("solve_saturation");
-    auto result = continue_compiled(c, {}, scope, nullptr, {}, false, structural_result(c, scope));
+    EquilibriumAttemptReporting reporting;
+    reporting.refine_two_density = refine;
+    auto result = continue_compiled(c, start, scope, nullptr, {}, false, structural_result(c, scope),
+        {}, {}, {}, false, reporting);
     if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
         core::retain_failure(result.first_numerical_failure, error, "saturation");
         if (const auto* failure = dynamic_cast<const core::ConvergenceFailure*>(&error)) result.terminal_numerical_failure = failure->record;
         result.message = error.what();
         refuse(result);
     });
-    if (!result.success) result = recover_from_source(c, std::move(result));
+    if (!result.success && !start) result = recover_from_source(c, std::move(result));
     report_branch_pressures(c, result);
     return result;
 }
@@ -2512,7 +2525,9 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
     const bool reduced = one_component_two_density_eligible(c);
     const bool pure_source = reduced && start && start->success && limits && limits->recovery;
     const bool prescribed = c.problem.prescribed_liquid_composition.has_value();
-    const bool use_previous = start && (pure_source || usable_start(c, *start));
+    const bool density_start = start && reduced && reporting.refine_two_density && start->success
+        && start->belongs_to(*c.model) && start->molar_densities.size() == 2;
+    const bool use_previous = start && (pure_source || density_start || usable_start(c, *start));
     StageState stages{std::move(work), {}};
     auto seeded = start || original || warm ? std::nullopt : zero_pinned_liquid_start(c, scope, limits, stages.work);
     if (!seeded && !start && !original) seeded = speciated_start(c, limits, stages.work, true);
@@ -2534,7 +2549,12 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
                             cold.problem.phases[p].declared_composition_guess = false;
                     initial = boundary_start(cold, !valid_previous_phase(*start, 0, c.component_count()), limits, &stages.work);
                 } else initial = boundary_start(c, true, limits, &stages.work);
-                if (start && !prescribed) initial = start_point(c, *start, std::move(initial));
+                if (density_start) {
+                    const double coefficient = c.model->packing_fraction_coefficient(c.seed_temperature(), {1.0});
+                    for (std::size_t p = 0; p < c.shape.size(); ++p)
+                        initial[c.shape[p].volume] = std::log(coefficient * start->molar_densities[p]);
+                    initial[c.primal_size - 1] = *start->pressure;
+                } else if (start && !prescribed) initial = start_point(c, *start, std::move(initial));
                 if (pure_source) {
                     const auto& model = *c.model;
                     const double shift = std::log(model.packing_fraction_coefficient(c.seed_temperature(), {1.0})
@@ -2559,7 +2579,7 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
         }
         if (!original && (reduced || newton_eligible(c)
             || (!warm && !std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE") && free_amount_newton_eligible(c)))) {
-            auto fast = reduced ? one_component_two_density_attempt(c, initial, structural, scope, limits)
+            auto fast = reduced ? one_component_two_density_attempt(c, initial, structural, scope, limits, reporting.refine_two_density)
                 : newton_attempt(c, initial, structural, limits);
             if (fast.success) return stages.finish(std::move(fast));
             stages.add(fast);

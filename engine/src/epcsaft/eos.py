@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 State = _core.State
 StateBatch = _core.StateBatch
+Superancillary = _core.Superancillary
 StateStatus = _core.StateStatus
 DensityPressureClosure = _core.DensityPressureClosure
 DensityPressureWitness = _core.DensityPressureWitness
@@ -854,3 +855,19 @@ class Pure(Mixture):
         from .equilibrium import Amounts, Phase, bubble_point
 
         return bubble_point(liquid=Phase("L", kind="liquid"), T=T, feed=Amounts({self.component_ids[0]: 1.0}))
+
+
+    def build_superancillary(
+        self, T_min: float, T_max: float | None = None, tolerance: float | None = None,
+    ) -> Superancillary:
+        """Build a caller-owned saturation interpolant from native equilibrium solves.
+
+        Temperatures are in K. The relative error budget defaults to 1e-12
+        and includes estimated reference uncertainty. With no upper temperature
+        the build targets 0.999 times the model's solved critical temperature.
+        The result reports its certified domain, sampled discrepancies, and
+        stop reason. Its domain is absent if no interval passed. Queries
+        beyond the certified domain return None, with a cause available from
+        at_temperature and temperature_at_pressure.
+        """
+        return _core.build_superancillary(self._model, T_min, T_max, tolerance)

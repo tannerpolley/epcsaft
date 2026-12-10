@@ -4601,6 +4601,46 @@ converted `engine/data/superancillary/pcsaft.json` into hexadecimal arrays; a
 missing file or invalid table shape fails the build, and no runtime reads a file.
 The source commit, file hashes, converter and NIST notice travel with the data.
 
+#### On-demand pure saturation superancillary
+
+The opt-in builder uses the prepared fixed-temperature saturation declaration
+and the same One Driver two-density reduction and wider refinement. Each
+reference point must have two distinct densities with positive isothermal
+pressure slopes. The first two admitted solutions seed the driver's critical
+declaration by extrapolating the squared density gap and the mean density
+linearly in temperature. Subsequent reference solves use the nearest admitted
+solution as a density start.
+
+Each interval fits degree-16 Chebyshev series for liquid molar density, log
+vapor molar density and log pressure at Lobatto nodes. Interval endpoints share
+the same driver pressure. The pressure representation adds a polynomial
+remainder multiplied by $1-x^2$ to the chord in log pressure, so the remainder
+vanishes at both endpoints of the normalized chart $x\in[-1,1]$.
+The sum of absolute higher Chebyshev coefficients bounds their contribution.
+Subtract this sum and a floating-point rounding allowance from the constant
+coefficient to prove density positivity, pressure monotonicity from the
+derivative series, and representability of vapor density. Strictly ordered
+endpoint pressures select the pressure bracket for safeguarded Newton.
+
+The builder checks coefficient decay and the combined interpolation
+discrepancy and first-order reference uncertainty at interstitial temperatures.
+The log-density uncertainty uses the wider residual, evaluation floor,
+inverse Jacobian norm and displacement to the exported densities. Exact EOS
+pressure slopes project density uncertainty through the vapor pressure. The
+pressure estimate also includes closure at both exported densities, evaluated
+with wider arithmetic, and pressure evaluation roundoff. The resolved
+solved-state pressure action along temperature propagates pressure uncertainty
+to inverse temperature. The budget is relative to each observable's value.
+
+A failing interval is halved. Intervals advance by halving the remaining
+distance to the critical candidate, up to the requested limit or the default
+$T/T_c=0.999$. The result retains the contiguous admitted prefix from the
+requested lower temperature, numerical precision, sampled errors, work and the
+reason construction stopped. It refuses queries outside those temperature and
+pressure limits. Positivity and pressure monotonicity follow from the
+polynomial bounds across the intervals. Accuracy evidence is empirical and
+applies to the tested states and parameter sets.
+
 #### Pressure-start loop
 
 A neutral, nonreacting, non-associating liquid/vapor cell at fixed temperature and free

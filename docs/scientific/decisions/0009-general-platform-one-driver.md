@@ -199,3 +199,11 @@ available full-row and linear records, and actual work separately from the
 fallback's endpoint diagnostics. Allocation failure propagates. One native bulk
 snapshot transports the result and actual returned-density phase pressures;
 its owning diagnostic reference survives caller-name deletion.
+
+**Clarification (#477, Slice 6).** The opt-in pure superancillary is a
+caller-owned interpolant of admitted One Driver solutions. The prepared
+saturation entry uses the existing wider two-density refinement for its
+reference nodes with the same rows, branch admission and fallback. Its
+critical candidate comes from the driver's critical declaration. Evaluations
+inside the sampled domain use the interpolant and its monotone pressure
+inverse, with an explicit refusal outside that domain.

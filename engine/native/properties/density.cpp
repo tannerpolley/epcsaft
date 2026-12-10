@@ -1,5 +1,6 @@
 #include "core/x87_precision.hpp"
 #include "pcsaft_superancillary_table.hpp"
+#include "properties/chebyshev.hpp"
 #include "properties/helmholtz_model.hpp"
 #include "contributions/association.hpp"
 #include "properties/helmholtz_kernels.hpp"
@@ -1660,13 +1661,7 @@ double superancillary_series(std::size_t collection, double x) {
     }
     const auto &s = superancillary::segments[first];
     const double u = (2.0 * x - s[0] - s[1]) / (s[1] - s[0]);
-    double a = 0.0, b = 0.0;
-    for (int j = 16; j > 0; --j) {
-        const double previous = a;
-        a = 2.0 * u * a - b + s[j + 2];
-        b = previous;
-    }
-    return u * a - b + s[2];
+    return properties::chebyshev::evaluate(&s[2], u);
 }
 } // namespace
 std::optional<std::array<double, 2>> superancillary_densities(const HelmholtzModel &model, double temperature) {
