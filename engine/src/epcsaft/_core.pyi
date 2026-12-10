@@ -5170,6 +5170,37 @@ class CoordinateSet:
         """
         ...
 
+class LossKind:
+    None_: LossKind
+    Huber: LossKind
+    SoftLOne: LossKind
+    Cauchy: LossKind
+    Arctan: LossKind
+
+class FitLoss:
+    """One loss on each positive-weight data row."""
+    kind: LossKind
+    scale: float
+    """Positive scale in standardized-residual units, squared for Arctan."""
+    @overload
+    def __init__(self) -> None: ...
+    @overload
+    def __init__(self, kind: LossKind, scale: float) -> None: ...
+
+class GaussianPrior:
+    """A Gaussian block in the base-value units of its declared coordinates."""
+    coordinates: list[int]
+    mean: list[float]
+    covariance: list[float]
+    """Symmetric positive-definite row-major covariance."""
+    contrasts: list[list[float]]
+    """Optional contrast vectors in block coordinate order."""
+    @overload
+    def __init__(self) -> None: ...
+    @overload
+    def __init__(self, coordinates: Sequence[int], mean: Sequence[float], covariance: Sequence[float],
+                 contrasts: Sequence[Sequence[float]] = ...) -> None: ...
+
 class FitControls:
     """Native estimator tolerances, budgets and state-group workers.
 
@@ -5196,8 +5227,11 @@ class FitControls:
     concurrency, bounded by eligible groups. Minimax/point readers and active trace capture use
     one process.
     """
+    loss: FitLoss
+    """Optional per-observation robust loss. The default is ordinary least squares."""
     def __init__(self, *, maximum_iterations: int, maximum_elapsed_time_seconds: float, function_tolerance: float = 0.0,
-                 gradient_tolerance: float = 0.0, parameter_tolerance: float = 0.0, workers: int = 0, solver_options: Mapping[str, float] | None = None) -> None:
+                 gradient_tolerance: float = 0.0, parameter_tolerance: float = 0.0, workers: int = 0,
+                 solver_options: Mapping[str, float] | None = None, loss: FitLoss = ...) -> None:
         """Initialize FitControls from the declared inputs.
 
         Parameters
@@ -5251,11 +5285,12 @@ class TrialFailure:
     """First cause in this trial's serial row prefix."""
 
 class FitCovariance:
-    """Local least-squares covariance and rank evidence.
+    """Local inverse information, sandwich covariance and rank evidence.
 
     Notes
     -----
-    The unscaled matrix is the inverse local weighted normal matrix; apply variance_factor only under the stated unknown-common-variance assumption. No covariance is claimed for unfinished, rank-deficient, active-bound or minimax estimates. Model discrepancy and physical validation are outside this local estimate.
+    Inverse information is linearized. For a robust score it represents inverse
+    objective curvature. The sandwich is the corresponding statistical estimate.
     """
     left_vectors: list[float]
     """Optional flattened row-major thin left singular vectors (M, min(M,U)) of the complete
@@ -5270,10 +5305,30 @@ class FitCovariance:
     """Maximum absolute projected objective-gradient component in native normalized optimizer
     coordinates; may be nonfinite when unavailable.
     """
-    status: str
-    """Covariance availability: available, not_converged, rank_deficient, active_bound, unavailable
-    or minimax_unavailable.
-    """
+    @property
+    def status(self) -> str:
+        """Covariance availability, including singular or indefinite information."""
+        ...
+    @property
+    def data_rank(self) -> int:
+        """Rank of data and input rows before adding priors."""
+        ...
+    @property
+    def information_singular_values(self) -> list[float]:
+        """Singular values of the positive-curvature rows."""
+        ...
+    @property
+    def information_margin(self) -> float | None:
+        """One minus the squared norm of the scaled negative rows on the retained subspace."""
+        ...
+    @property
+    def prior_variance_ratio(self) -> list[list[float]]:
+        """Base-value variance divided by prior variance, in block and coordinate order."""
+        ...
+    @property
+    def prior_contrast_variance_ratio(self) -> list[list[float]]:
+        """Fitted to prior variance ratio for each declared contrast, in block order."""
+        ...
     assumption: str
     """Explicit local linearization/error assumptions; these limit interpretation of any returned
     covariance.
@@ -5285,8 +5340,8 @@ class FitCovariance:
     normalized residual/optimizer units.
     """
     objective_rows: list[int]
-    """Positive-weight observation row indices followed by observation_count+input_column labels
-    for measurement penalties.
+    """Positive-weight observation row indices followed by consecutive input and prior row labels,
+    starting at the observation count.
     """
     active_bounds: list[int]
     """Indices of complete optimizer coordinates lying within the native bound-activity distance."""
@@ -5301,10 +5356,10 @@ class FitCovariance:
     """
     variance_factor: Optional[float]
     """Optional sum(weight*r^2)/(objective_row_count-rank) for an unknown common residual variance;
-    absent with known measurement sigmas/covariance or insufficient degrees of freedom.
+    absent with a robust loss, a prior, known measurement uncertainty or insufficient degrees of freedom.
     """
     sandwich_optimizer: list[float]
-    """Flattened optimizer covariance from the Gauss–Newton group sandwich."""
+    """Flattened optimizer covariance from the linearized group sandwich."""
     sandwich_physical: list[float]
     """Flattened group sandwich covariance in the physical chart."""
     sandwich_se_ratio: list[float | None]
@@ -5622,6 +5677,22 @@ class FitResult:
     stability_predictions: list[Optional[Prediction]]
     data_cost: float
     stability_cost: float
+    @property
+    def prior_cost(self) -> float:
+        """Half the sum of squared whitened Gaussian prior residuals."""
+        ...
+    @property
+    def target_kind(self) -> str:
+        """Likelihood, posterior, robust score or generalized posterior for data and priors."""
+        ...
+    @property
+    def robust_weights(self) -> list[float]:
+        """Loss influence weights rho'(z²) in observation order. Excluded rows have zero weight."""
+        ...
+    @property
+    def objective_gradient(self) -> list[float]:
+        """Complete gradient in optimizer order, including any input coordinates."""
+        ...
 
     saturation_predictions: list[Optional[Prediction]]
 
@@ -5704,11 +5775,10 @@ class FitResult:
     iteration_seconds: list[float]
     """Per-Ceres-iteration elapsed timing in seconds; entry zero is the starting iteration."""
     iteration_costs: list[float]
-    """Per-Ceres-iteration dimensionless half squared weighted residual norm; entry zero is the
-    start.
+    """Per-Ceres-iteration objective cost. Entry zero is the start.
     """
     initial_cost: float
-    """Least-squares starting cost 0.5*sum(weight*r^2), extended for measurement errors; NaN for
+    """Starting cost including loss, prior, stability and measurement terms where declared. NaN for
     minimax. Failed evaluations may leave zero, which is meaningful only with status/usable.
     """
     final_cost: float
@@ -5782,6 +5852,9 @@ class RefitStart:
     active_upper: list[int]
     first_failure: TrialFailure | None
     stability_weighted_residuals: list[tuple[int, float]]
+    covariance_status: str
+    information_margin: float | None
+    negative_curvature: bool
 
 class BootstrapRecord:
     """Retained multiplicities, starts and predictions for a draw."""
@@ -5837,7 +5910,8 @@ def fit(parameters: Parameters, thermochemistry: Optional[ThermochemistryRecord]
         seconds: Optional[float] = None, minimax: MinimaxRequest | None = ...,
         uncertainty: MeasurementUncertainty | None = ...,
         prediction_rows: Sequence[Observation] = ..., groups: Sequence[int] = ...,
-        bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None
+        bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None,
+        priors: Sequence[GaussianPrior] = ...
         ) -> FitResult | list[FitResult] | BootstrapResult:
     """Estimate bounded parameters with native least squares or explicitly requested minimax.
 

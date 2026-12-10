@@ -33,6 +33,7 @@ void classify_refit(BootstrapRecord& record, std::size_t dimension) {
         const auto outcome = start.status == "limit_reached" ? RefitClass::Limit
             : start.status != "converged" ? RefitClass::NoCandidate
             : !start.usable ? RefitClass::Unusable
+            : start.negative_curvature ? RefitClass::NegativeCurvature
             : start.rank < dimension ? RefitClass::RankDeficient : RefitClass::Estimate;
         record.outcome = std::max(record.outcome, outcome);
         if (outcome == RefitClass::Estimate &&

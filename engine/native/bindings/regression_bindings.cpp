@@ -165,25 +165,33 @@ m._serve_fit(channel)
         .def("tie", [](const CoordinateSet& set) { return set.tie(); })
         .def("start", &CoordinateSet::start, "parameters"_a, "observations"_a = std::vector<Observation>{},
              "thermochemistry"_a = std::optional<ThermochemistryRecord>{});
+    nb::enum_<LossKind>(module, "LossKind").value("None_", LossKind::None).value("Huber", LossKind::Huber)
+        .value("SoftLOne", LossKind::SoftLOne).value("Cauchy", LossKind::Cauchy).value("Arctan", LossKind::Arctan);
+    EPCSAFT_RECORD(module, FitLoss, kind, scale)
+        .def(nb::init<LossKind, double>(), "kind"_a, "scale"_a);
+    EPCSAFT_RECORD(module, GaussianPrior, coordinates, mean, covariance, contrasts)
+        .def(nb::init<std::vector<std::size_t>, std::vector<double>, std::vector<double>, std::vector<std::vector<double>>>(),
+             "coordinates"_a, "mean"_a, "covariance"_a, "contrasts"_a = std::vector<std::vector<double>>{});
     // The two budgets are scientific inputs (ALG-FIT); zero tolerances select the policy defaults.
     auto controls = EPCSAFT_CLASS(module, FitControls)
         .def("__init__", [](FitControls* self, int maximum_iterations, double maximum_elapsed_time_seconds, nb::object function_tolerance,
-                         nb::object gradient_tolerance, nb::object parameter_tolerance, int workers, nb::object solver_options) {
-            FitControls c{bindings::solver_options(solver_options), maximum_iterations, maximum_elapsed_time_seconds, workers};
+                         nb::object gradient_tolerance, nb::object parameter_tolerance, int workers, nb::object solver_options, FitLoss loss) {
+            FitControls c{bindings::solver_options(solver_options), maximum_iterations, maximum_elapsed_time_seconds, workers, loss};
             for (const auto& [i, value] : {std::pair{policy::function, function_tolerance}, {policy::gradient, gradient_tolerance}, {policy::parameter, parameter_tolerance}})
                 bindings::solver_option(c.solver_options, policy::SOLVER_POLICIES[i]->name, value, ALL_SCOPE, true);
             new (self) FitControls(std::move(c));
         }, nb::kw_only(), "maximum_iterations"_a, "maximum_elapsed_time_seconds"_a,
             "function_tolerance"_a.none() = 0.0, "gradient_tolerance"_a.none() = 0.0, "parameter_tolerance"_a.none() = 0.0,
-            "workers"_a = 0, "solver_options"_a = nb::none())
+            "workers"_a = 0, "solver_options"_a = nb::none(), "loss"_a = FitLoss{})
         EPCSAFT_SOLVER_OPTIONS(FitControls, ALL_SCOPE)
-        EPCSAFT_READWRITE(FitControls, maximum_iterations, maximum_elapsed_time_seconds, workers);
+        EPCSAFT_READWRITE(FitControls, maximum_iterations, maximum_elapsed_time_seconds, workers, loss);
     for (const auto& [name, i] : {std::pair{"function_tolerance", policy::function}, {"gradient_tolerance", policy::gradient}, {"parameter_tolerance", policy::parameter}})
         controls.def_prop_rw(name, [i](const FitControls& c) { return c.solver_options.value(i); }, [i](FitControls& c, nb::object v) {
             bindings::solver_option(c.solver_options, policy::SOLVER_POLICIES[i]->name, v, ALL_SCOPE, true);
         }, nb::for_setter("v"_a.none()));
     EPCSAFT_RESULT(module, TrialFailure, trial, observation, optimizer, status, message, jacobian, parameter_actions, first_numerical_failure, central_value, convergence);
-    EPCSAFT_RESULT(module, FitCovariance, assumption, rank, singular_values, left_vectors, right_vectors,
+    EPCSAFT_RESULT(module, FitCovariance, assumption, rank, data_rank, singular_values, left_vectors, right_vectors,
+            information_singular_values, information_margin, prior_variance_ratio, prior_contrast_variance_ratio,
             projected_gradient_norm, objective_rows, active_bounds, optimizer, physical, variance_factor,
             sandwich_optimizer, sandwich_physical, sandwich_se_ratio)
         .def_prop_ro("status", &covariance_status<FitCovariance>) EPCSAFT_REPR(FitCovariance, "status", "assumption", "rank", "projected_gradient_norm", "variance_factor");
@@ -206,14 +214,16 @@ m._serve_fit(channel)
         .def_prop_ro("status", &covariance_status<PredictionUncertainty>);
     EPCSAFT_CLASS(module, FitResult)
         EPCSAFT_SOLVER_OPTIONS(FitResult, ALL_SCOPE)
-        EPCSAFT_READONLY(FitResult, stability_transitions, stability_predictions, data_cost, stability_cost, saturation_predictions, minimax, status, termination, chart, checks, acceptance, optimizer, message, usable, physical,
+        EPCSAFT_READONLY(FitResult, stability_transitions, stability_predictions, data_cost, stability_cost, prior_cost, target_kind,
+            robust_weights, objective_gradient, saturation_predictions, minimax, status, termination, chart, checks, acceptance, optimizer, message, usable, physical,
             parameters, predictions, residuals, weighted_residuals, physical_jacobian, optimizer_jacobian, statuses,
             failures, iterations, residual_evaluations, jacobian_evaluations, trial_failures, iteration_seconds,
             iteration_costs, initial_cost, final_cost, covariance, prediction_uncertainty, reconciliation, rank_records, first_numerical_failure)
         EPCSAFT_REPR(FitResult, "status", "usable", "final_cost", "iterations", "physical");
     EPCSAFT_RESULT(module, RefitStart, status, termination, message, usable, cost, seconds, projected_gradient_norm, rank,
             iterations, residual_evaluations, jacobian_evaluations, optimizer, physical, active_lower,
-            active_upper, first_failure, stability_weighted_residuals);
+            active_upper, first_failure, stability_weighted_residuals, information_margin, negative_curvature)
+        .def_prop_ro("covariance_status", [](const RefitStart& start) { return covariance_status(start.covariance_outcome); });
     EPCSAFT_RESULT(module, BootstrapRecord, index, process_id, message, multiplicities, starts, selected_start, predictions)
         .def_prop_ro("status", [](const BootstrapRecord& record) { return refit_class(record.outcome); });
     EPCSAFT_RESULT(module, RefitRange, level, missing_cutoff, refit, outer);
@@ -251,13 +261,15 @@ m._serve_fit(channel)
                          const std::optional<std::vector<std::vector<double>>>& starts, std::optional<int> iterations, std::optional<double> seconds,
                          std::optional<MinimaxRequest> minimax, std::optional<MeasurementUncertainty> uncertainty, std::vector<Observation> prediction_rows,
                          std::vector<std::size_t> groups,
-                         const std::optional<std::tuple<const FitResult*, Multiplicities, std::vector<double>>>& bootstrap) {
+                         const std::optional<std::tuple<const FitResult*, Multiplicities, std::vector<double>>>& bootstrap,
+                         std::vector<GaussianPrior> priors) {
         return fit_entry([&]() -> nb::object {
             core::Scope scope("fit");
             FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations),
                         std::move(weights), controls, std::move(holds), std::move(checks), std::move(baseline), singular_vectors,
                         std::move(minimax), std::move(uncertainty)};
             request.groups = std::move(groups);
+            request.priors = std::move(priors);
             if (bootstrap) {
                 const auto& [base, draws, levels] = *bootstrap;
                 if (!base) throw std::invalid_argument("bootstrap needs a fitted base result");
@@ -270,7 +282,7 @@ m._serve_fit(channel)
        "checks"_a = std::vector<CheckGroup>{}, "baseline"_a = std::nullopt, "singular_vectors"_a = false,
        "starts"_a = std::nullopt, "iterations"_a = std::nullopt, "seconds"_a = std::nullopt,
        "minimax"_a = std::nullopt, "uncertainty"_a = std::nullopt, "prediction_rows"_a = std::vector<Observation>{},
-       "groups"_a = std::vector<std::size_t>{}, "bootstrap"_a = std::nullopt);
+       "groups"_a = std::vector<std::size_t>{}, "bootstrap"_a = std::nullopt, "priors"_a = std::vector<GaussianPrior>{});
     module.def("observations_at", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         const std::vector<double>& errors, std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options) {

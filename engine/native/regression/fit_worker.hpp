@@ -73,14 +73,17 @@ FIELDS(MeasurementUncertainty, a, b, c, d)
 FIELDS(InputColumn, group, input, kind, affine, lower, upper, feed)
 FIELDS(MeasurementChart, membership, rows, columns, factor, feeds)
 FIELDS(CoordinateSet, coordinates)
-FIELDS(FitControls, options, iterations, seconds, workers)
+FIELDS(FitLoss, kind, scale)
+FIELDS(GaussianPrior, coordinates, mean, covariance, contrasts)
+FIELDS(FitControls, options, iterations, seconds, workers, loss)
 FIELDS(CheckGroup, name, rows, metric, maximum, mean, baseline, report_only)
 FIELDS(FitRequest, parameters, thermochemistry, coordinates, observations, weights, controls, holds, checks, baseline,
-    singular_vectors, minimax, uncertainty, start, groups)
+    singular_vectors, minimax, uncertainty, start, groups, priors, multiplicities)
 FIELDS(MinimaxRequest, targets, scales, q, tolerance, distance, margin)
 FIELDS(TrialFailure, trial, observation, optimizer, status, message, jacobian, actions, first, value, convergence)
 FIELDS(RefitStart, status, termination, message, usable, cost, seconds, projected_gradient, rank, iterations,
-    residual_evaluations, jacobian_evaluations, optimizer, physical, lower, upper, failure, stability)
+    residual_evaluations, jacobian_evaluations, optimizer, physical, lower, upper, failure, stability,
+    covariance_outcome, information_margin, negative_curvature)
 FIELDS(PredictionUncertainty, outcome, message, value, variance, status, sandwich_variance)
 FIELDS(BootstrapRecord, index, process, outcome, message, multiplicities, starts, selected, predictions)
 // Admission refuses discovery and spinodal conditions before this transport.

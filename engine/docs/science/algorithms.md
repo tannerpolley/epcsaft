@@ -3993,20 +3993,65 @@ is no proof of infeasibility. Singular vectors and the projected weighted
 gradient describe local conditioning; dependent-target uncertainty, profiles,
 parameter Hessians and physical validation are not supplied.
 
+### Robust losses and Gaussian priors
+
+EqID: `robust_fit_objective` gives the complete objective. With a robust loss,
+each positive-weight data row forms a scalar Ceres block. Stability, input and
+prior rows keep their quadratic penalties. The ordinary fit keeps its single
+block. Ceres loss scale is in units of the standardized residual
+$z_i=\sqrt{w_i}r_i$, except Arctan, which uses units of $z_i^2$.
+Bootstrap replication scales the loss outside its argument. Ceres supplies the
+trust-region step matrix. The fit uses the complete objective gradient for
+bound holding and publication, with score $\psi_i=z_i\rho'(z_i^2)$ per data
+row and the quadratic gradient of all other rows. Equal bounds hold their
+coordinate from the first round, even at zero gradient.
+
+For a robust or prior-penalized fit, Ceres can reach its cost rounding limit
+before the projected gradient meets its tolerance. When the predicted local
+cost reduction is also within that rounding scale, the fit refines the point
+inside the same bounds and budget. A refinement trial must reduce the projected
+gradient and keep the cost within rounding distance of the best observed cost.
+Unpenalized least squares keeps the Ceres stopping criteria.
+
+The Engine factors each admitted Gaussian prior covariance once. It evaluates
+the prior in the base-value chart and appends its constant exact optimizer
+columns. Prior coordinates are unique across blocks and the Cholesky factor
+must have positive pivots. Robust loss requires a finite positive scale and
+refuses measurement uncertainty. Minimax refuses robust loss and Gaussian priors.
+
+The unrobustified Jacobian decides numerical rank by the existing singular
+value cutoff. `data_rank` uses data and input rows, and the prior-augmented rank
+includes the prior rows. For EqID: `robust_fit_information`, factor the positive
+curvature rows $G=USV^\mathsf T$ and put negative curvature rows in $N$, so
+$A=G^\mathsf TG-N^\mathsf TN$. With no negative rows, invert using the
+retained singular values when $G$ has full column rank. Otherwise check the
+null space of $G$ first for a resolved negative direction, then test the
+retained block $1-\|NV_r S_r^{-1}\|_2^2$ at its SVD working-precision scale.
+Resolved negative curvature takes precedence over a singular direction.
+Either curvature refusal withholds both matrices and keeps rank evidence.
+Full-rank positive curvature is inverted in the scaled right-singular chart.
+Only the parameter block is mapped back to physical rows after accounting for
+measured-input directions.
+
 ### Group sandwich and bootstrap refits
 
-The caller declares one group label per observation for either method.
+The caller declares one group label per observation for grouping or bootstrap.
+Without group labels a robust fit treats each data row as a separate group.
 Identical solver inputs do not establish a shared experiment. Positive-weight
 data rows define the groups. At an available model covariance the fit uses the
-same normal inverse and evaluated coordinate map to form the
+same inverse information and evaluated coordinate map to form the
 [Gauss–Newton group sandwich](../equations.md#gauss_newton_group_sandwich).
-It uses no common variance or small-sample factor. The reported
-sandwich-to-model standard-error ratio is descriptive. Both estimates use
-the same Gauss–Newton curvature. Their agreement cannot qualify nonlinear
-residual curvature or bounded uncertainty.
+With robust loss it uses EqID: `robust_fit_information` and sums the robust
+single-copy scores within each original group. It uses no common variance or
+small-sample factor. The descriptive sandwich-to-model standard-error ratio
+uses the prediction variance scale for its model denominator. That scale is
+one for an absolute measurement model, a proper robust likelihood or a
+posterior. Both estimates use the same linearized information. Their
+agreement cannot qualify nonlinear residual curvature or bounded uncertainty.
 
 For the [group bootstrap objective](../equations.md#group_bootstrap_weighted_objective),
-multiplicities multiply the base weights of positive-weight data rows. The
+multiplicities multiply the quadratic or robust cost of positive-weight data
+rows. Priors and stability penalties keep their original weight. The
 native generator draws G independent uniform group indices per replicate from
 `std::mt19937_64` using rejection before taking the remainder. The caller can
 supply the retained multiplicity table directly. Columns follow the ascending
@@ -4015,12 +4060,21 @@ this weighting.
 
 A refit starts at the supplied base optimum or runs every declared start with
 the full per-start controls. Starts use the same parameter and observation
-transformation as a fit sequence. The lowest-cost usable converged full-rank
-start is selected, with the lower index on an exact tie. The result keeps
-each attempt, the selected index, the two active-bound sides and draw order.
-A draw without an estimate counts once as missing. Among mixed outcomes a
-limit takes precedence over a converged unusable point, followed by a
-rank-deficient point when present and finally no candidate.
+transformation as a fit sequence. A converged interior refit with resolved
+negative curvature is excluded when all contributing residuals are affine
+in the optimizer coordinates (fixed-temperature ln K differences and
+Gaussian prior rows). In this case the information is the exact objective
+Hessian. The check equilibrates the columns of $G$ and $N$ together and
+verifies a direction with $\|Nv\|_2>\|Gv\|_2$ beyond rounding using all rows.
+The covariance rank cutoff applies only to the covariance classification.
+With nonlinear residuals an indefinite linearization leaves the
+exact curvature unresolved and does not disqualify the start by itself.
+The lowest-cost usable converged full-rank start that passes this check is
+selected, with the lower index on an exact tie. The result keeps each
+attempt with its covariance status and available information margin, the
+selected index, the two active-bound sides and draw order. A draw without an
+estimate counts once as missing. Among mixed outcomes the precedence is
+limit, negative curvature, converged unusable, rank deficient, then no candidate.
 
 The Python host uses the same exec-started workers in whole-refit mode.
 Each worker runs a fit with inner workers set to one and owns the model,

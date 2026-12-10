@@ -1,7 +1,7 @@
 // Khudaida et al. (2026), Table 5/7 and the retained parameter packet.
 // Packet: analyses/2026-khudaida-idaes-settler/inputs/data/khudaida-2026-figure-2-electrolyte-lle/7/parameters/parameters.json
 // SHA-256: 8babed899e7347e58c403c7aff24a7fdd6d60411af3b4d81eb6aa90c2431dfa4
-epcsaft::Parameters water_isobutanol() {
+inline epcsaft::Parameters water_isobutanol() {
     epcsaft::ParameterDocument d;
     d.component_ids = {"water", "isobutanol"};
     d.site_component = {1, 1, 0, 0};

@@ -2,6 +2,13 @@
 
 // The case registry. Each case function is defined in one regression_*_checks.cpp unit.
 namespace regression_checks {
+void check_robust_location();
+void check_robust_leverage();
+void check_signed_information();
+void check_gaussian_prior();
+void check_robust_replication();
+void check_robust_gradient_and_hold();
+void check_robust_prior_refusals();
 void check_bootstrap_location();
 void check_bootstrap_weighted_fit();
 void check_bootstrap_starts();
@@ -74,6 +81,13 @@ int main(int argc, char** argv) {
     using namespace regression_checks;
     initialize_bootstrap_worker(argc, argv);
     return recording_support::run(argc, argv, {
+        {{"native.regression.robust-location", "robust-location"}, check_robust_location, "loss-prior"},
+        {{"native.regression.robust-leverage", "robust-leverage"}, check_robust_leverage, "loss-prior"},
+        {{"native.regression.signed-information", "signed-information"}, check_signed_information, "loss-prior"},
+        {{"native.regression.gaussian-prior", "gaussian-prior"}, check_gaussian_prior, "loss-prior"},
+        {{"native.regression.robust-replication", "robust-replication"}, check_robust_replication, "loss-prior"},
+        {{"native.regression.robust-gradient-and-hold", "robust-gradient-and-hold"}, check_robust_gradient_and_hold, "loss-prior"},
+        {{"native.regression.robust-prior-refusals", "robust-prior-refusals"}, check_robust_prior_refusals, "loss-prior"},
         {{"native.regression.bootstrap-location", "bootstrap-location"}, check_bootstrap_location, "R2"},
         {{"native.regression.bootstrap-weighted-fit", "bootstrap-weighted-fit"}, check_bootstrap_weighted_fit, "R2"},
         {{"native.regression.bootstrap-starts", "bootstrap-starts"}, check_bootstrap_starts, "R2"},
