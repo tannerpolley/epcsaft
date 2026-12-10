@@ -622,7 +622,7 @@ struct Direction {
         : control(c.extended_control_width()) {
         const auto& p = c.problem;
         const auto n = c.component_count(), source = c.control_width();
-        const auto target = control.size() - 2 - p.volume_m3.has_value() - p.internal_energy_j.has_value();
+        const auto target = c.target_control(0);
         Series scale(control.size(), 1.0);
         control[0] = d.temperature_k;
         control[1] = d.pressure_pa;
@@ -644,8 +644,11 @@ struct Direction {
         if (p.internal_energy_j) scale.back() = scale[target];
         for (std::size_t i = 0; i < equilibrium_targets.size(); ++i) {
             const auto& f = equilibrium_targets[i];
-            if (p.*f.extensive) control[target + i] = d.*(c.molar_targets[i] ? f.molar_direction : f.extensive_direction);
-            if (c.molar_targets[i]) scale[target + i] /= c.feed_total;
+            if (p.*f.extensive) {
+                const auto column = c.target_control(i);
+                control[column] = d.*(c.molar_targets[i] ? f.molar_direction : f.extensive_direction);
+                if (c.molar_targets[i]) scale[column] /= c.feed_total;
+            }
         }
         for (std::size_t i = 0; i < scale.size(); ++i) magnitude = std::max(magnitude, std::abs(control[i]) / scale[i]);
     }
@@ -1139,7 +1142,17 @@ std::vector<SolvedStateActionBatch> run_actions(const CompiledSystem& c, const E
     const auto count = batch ? ds.size() : 1;
     const auto order = batch ? 1 : ds.size();
     auto unavailable = [&] { return std::vector(count, empty_batch(c, os, order)); };
-    if (!central.success || !central.has_state() || !all_numeric(central.coordinates)) return unavailable();
+    if (!central.success || !central.has_state() || !all_numeric(central.coordinates)) {
+        auto out = unavailable();
+        if (c.flash_pair && central.convergence.cause == "flash_pair_rank")
+            for (auto& batch : out)
+                for (auto& item : batch.results) {
+                    item.status = Status::RankDeficient;
+                    item.diagnostic_message = central.message;
+                    item.refusal = central.convergence;
+                }
+        return out;
+    }
     const auto classified = !c.solids.empty() || !central.held_species.empty() ? std::optional(classify_result(c, central)) : std::nullopt;
     const auto& system = classified ? *classified : c;
     std::vector<bool> sites;

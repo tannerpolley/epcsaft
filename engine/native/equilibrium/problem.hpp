@@ -282,6 +282,9 @@ enum class RowKind {
 
 // Caloric, critical and envelope rows: analytic in record_geometry, completed by row_series.
 inline bool condition_row(RowKind kind) noexcept { return kind >= RowKind::Enthalpy && kind != RowKind::SolidAffinity; }
+inline bool caloric_row(RowKind kind) noexcept {
+    return kind == RowKind::Enthalpy || kind == RowKind::Entropy || kind == RowKind::InternalEnergy;
+}
 
 // Rows a Gibbs cell classifies at its minimum; they are never optimizer constraints there.
 inline bool stationarity_row(RowKind kind) noexcept {
@@ -652,9 +655,14 @@ struct CompiledSystem final {
     }
 
 
-    bool has_caloric_condition() const noexcept {
-        return problem.enthalpy_j.has_value() || problem.entropy_j_per_k.has_value() || problem.internal_energy_j.has_value();
+    std::size_t caloric_count() const noexcept {
+        return problem.enthalpy_j.has_value() + problem.entropy_j_per_k.has_value() + problem.internal_energy_j.has_value();
     }
+    bool has_caloric_condition() const noexcept { return caloric_count() != 0; }
+
+    // PV, PU, TH, TS, TU and HS select a state on the fixed-T/P Gibbs equilibrium manifold.
+    bool flash_pair = false;
+    bool isochoric_cell() const noexcept { return problem.volume_m3 && problem.pressure.free; }
 
     // PH/PS completes record-less species from reactions or carries a source reference (EqID reference_species_calorics).
     bool anchored_calorics() const;
@@ -680,7 +688,13 @@ struct CompiledSystem final {
     // Control direction [T, P, n_feed (C), active parameters (A)]; the extended layout appends the
     // (a, b, c, d) increments of every reaction law, then H/S, an admitted volume target and an admitted U target.
     std::size_t control_width() const noexcept { return 2 + n_feed.size() + (model ? model->active_parameters().size() : 0); }
-    std::size_t extended_control_width() const noexcept { return control_width() + 4 * problem.reactions.size() + problem.solids.size() + 2 + problem.volume_m3.has_value() + problem.internal_energy_j.has_value(); }
+    std::size_t target_control(std::size_t i) const noexcept {
+        const auto source_end = control_width() + 4 * problem.reactions.size() + problem.solids.size();
+        return source_end + i - (i == 3 && !problem.volume_m3);
+    }
+    std::size_t extended_control_width() const noexcept {
+        return target_control(2) + problem.volume_m3.has_value() + problem.internal_energy_j.has_value();
+    }
 
     // A free amount is a coordinate seeded at 1 mol; a pinned amount is its fraction of the feed.
     double phase_amount(const PhaseSpec& phase) const noexcept { return phase.is_free() ? 1.0 : phase.amount.fraction * feed_total; }

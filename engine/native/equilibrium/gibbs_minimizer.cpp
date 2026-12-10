@@ -64,13 +64,15 @@ struct Curvature final {
 
 Curvature reduced_curvature_at(const CompiledSystem& compiled, const PhasePoint& at, const std::vector<double>& multipliers,
     std::vector<double>& jacobian, const Eigen::VectorXd* frozen = nullptr) {
-    if ((compiled.feasibility_cell() && !compiled.problem.volume_m3) || at.point.empty()) return {};
+    const bool isochoric = compiled.isochoric_cell();
+    const bool entropy_maximum = isochoric && compiled.problem.internal_energy_j;
+    if ((compiled.feasibility_cell() && !isochoric) || at.point.empty()) return {};
     if (jacobian.empty()) jacobian = compiled.jacobian_at(at);
     auto prepared = at;
     prepared.point.resize(compiled.primal_size);
     using Dense = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
     const auto width = static_cast<Eigen::Index>(prepared.point.size());
-    const auto n = width - compiled.problem.volume_m3.has_value();
+    const auto n = width - isochoric;
     const auto stride = static_cast<Eigen::Index>(jacobian.size() / compiled.rows.size());
     const auto stays = [&](const Row& row) {
         return !stationarity_row(row.kind) || (row.kind == RowKind::SolidAffinity && !compiled.solids[row.index].present);
@@ -81,10 +83,10 @@ Curvature reduced_curvature_at(const CompiledSystem& compiled, const PhasePoint&
         if (stays(compiled.rows[row]))
             constraints.row(kept++) = Eigen::Map<const Dense>(jacobian.data() + row * stride, 1, stride).leftCols(n);
     std::vector<double> entropy_magnitude;
-    const Eigen::MatrixXd objective = Eigen::Map<const Dense>((compiled.problem.internal_energy_j ? compiled.entropy_hessian_at(prepared, &entropy_magnitude) : compiled.hessian_at(prepared, {}, compiled.problem.volume_m3.has_value())).data(), width, width).topLeftCorner(n, n);
+    const Eigen::MatrixXd objective = Eigen::Map<const Dense>((entropy_maximum ? compiled.entropy_hessian_at(prepared, &entropy_magnitude) : compiled.hessian_at(prepared, {}, isochoric)).data(), width, width).topLeftCorner(n, n);
     Eigen::MatrixXd weighted = Eigen::MatrixXd::Zero(n, n);
-    if (!compiled.problem.internal_energy_j) weighted = Eigen::Map<const Dense>(
-        compiled.constraint_hessian_at(prepared, multipliers, compiled.problem.volume_m3.has_value()).data(), width, width).topLeftCorner(n, n);
+    if (!entropy_maximum) weighted = Eigen::Map<const Dense>(
+        compiled.constraint_hessian_at(prepared, multipliers, isochoric).data(), width, width).topLeftCorner(n, n);
     const Eigen::MatrixXd hessian = objective + weighted;
     const auto reduce = [n](const Eigen::MatrixXd& h, const Eigen::MatrixXd& a) -> std::pair<double, double> {
         const auto svd = a.jacobiSvd(Eigen::ComputeFullV);
@@ -142,7 +144,7 @@ auto coordinate_scale(const CompiledSystem& compiled, const PhasePointValues<Bas
 // Returns the refusal, empty when admitted or outside that domain.
 std::string local_phase_instability(const CompiledSystem& compiled, const PhasePoint& prepared, Candidate& disposition) {
     const auto& phases = compiled.problem.phases;
-    if (compiled.has_ions || compiled.has_reaction || (!compiled.problem.volume_m3 && (phases.size() != 2 || phases[0].kind == phases[1].kind
+    if (compiled.has_ions || compiled.has_reaction || (!compiled.flash_pair && !compiled.isochoric_cell() && (phases.size() != 2 || phases[0].kind == phases[1].kind
         || std::none_of(phases.begin(), phases.end(), [](const PhaseSpec& phase) { return phase.is_zero_pinned(); })))) return {};
     for (std::size_t phase = 0; phase < phases.size(); ++phase) {
         const auto& support = phases[phase].support;
@@ -833,7 +835,13 @@ EquilibriumResult structural_result(const CompiledSystem& compiled, core::Scope&
         // Structural rank loss at the generic point: no start, no optimizer, no candidate.
         result.solver_status = "NOT_RUN";
         result.message = "rank-deficient declared equations; nonlinear solve not run";
-        result.convergence.stop = core::Stop::infeasible;
+        result.convergence.stop = compiled.flash_pair ? core::Stop::singular : core::Stop::infeasible;
+        if (compiled.flash_pair) {
+            result.convergence.cause = "flash_pair_rank";
+            for (const auto& row : compiled.rows)
+                if (caloric_row(row.kind) || row.kind == RowKind::Volume)
+                    result.message += std::string("; ") + row_kind_name(row.kind);
+        }
         scope.probe("generic_nullity", static_cast<double>(compiled.generic_nullity));
         scope.finish(result.convergence);
     }
@@ -1010,11 +1018,18 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
             return reject("solid classification violated after one flip round: " + problem.solids[s].name, "solid_classification");
         present_solid |= c.solids[s].present;
     }
-    if (present_solid || c.ideal || problem.prescribed_liquid_composition) {
+    if (present_solid || c.ideal || problem.prescribed_liquid_composition || c.flash_pair) {
         const auto info = inspect_sensitivity(c, full);
         result.last_rank = core::NumericalRank{"canonical", full.size(), info.rank, info.threshold};
         if (c.ideal) result.jacobian_rank = info.rank;
-        if (!info.nonsingular) return reject("rank-deficient classified equations", "endpoint_rank", core::Stop::singular);
+        if (!info.nonsingular) {
+            std::string message = "rank-deficient classified equations";
+            if (c.flash_pair)
+                for (const auto& row : c.rows)
+                    if (caloric_row(row.kind) || row.kind == RowKind::Volume)
+                        message += std::string("; ") + row_kind_name(row.kind);
+            return reject(std::move(message), c.flash_pair ? "flash_pair_rank" : "endpoint_rank", core::Stop::singular);
+        }
     }
     std::vector<double> jacobian;
     const auto n = static_cast<Eigen::Index>(full.size());
@@ -1036,24 +1051,28 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
     if (auto cause = local_phase_instability(c, at, disposition); !cause.empty())
         return reject(std::move(cause), "local_phase_instability", core::Stop::infeasible, disposition);
 
-    const bool volume = problem.volume_m3.has_value();
+    const bool volume = c.isochoric_cell();
     std::vector<double> weights;
     if (!c.feasibility_cell() || volume) weights = constraint_weights(c, at, full, volume);
     if (!c.feasibility_cell()) result.constraint_multipliers = weights;
-    const bool caloric = c.has_caloric_condition() && !problem.internal_energy_j;
-    const bool pure_split = caloric && c.component_count() == 1 && amounts.size() == 2;
-    if (pure_split && (!(amounts[0] > 0 && amounts[1] > 0) || at.volume[0] == at.volume[1]))
+    const bool gibbs_manifold = c.flash_pair || (c.has_caloric_condition() && !volume);
+    const bool split = gibbs_manifold && (c.flash_pair ? amounts.size() > c.rank : c.component_count() == 1 && amounts.size() == 2);
+    if (split && (std::any_of(amounts.begin(), amounts.end(), [](double amount) { return !(amount > 0.0); })
+        || (!c.flash_pair && at.volume[0] == at.volume[1])))
         return reject("caloric coexistence requires an interior distinct split", "caloric_split");
-    if (!c.feasibility_cell() || volume || (caloric && !pure_split)) {
+    if (!c.feasibility_cell() || volume || (gibbs_manifold && !split)) {
         const auto certify = [&](const PhasePoint& state, const Eigen::VectorXd* frozen) {
             std::vector<double> entries;
-            if (!caloric) return reduced_curvature_at(c, state,
+            if (!gibbs_manifold) return reduced_curvature_at(c, state,
                 frozen ? constraint_weights(c, state, state.point, volume) : weights, frozen ? entries : jacobian, frozen);
-            // The PH/PS endpoint also has to minimize Gibbs energy at its solved T and P.
+            // Check Gibbs curvature at the endpoint with T and P fixed and the targets removed.
             auto fixed = problem;
             fixed.enthalpy_j.reset();
             fixed.entropy_j_per_k.reset();
+            fixed.internal_energy_j.reset();
+            fixed.volume_m3.reset();
             fixed.temperature = FreeValue::fixed(state.temperature);
+            if (c.flash_pair) fixed.pressure = FreeValue::fixed(state.pressure);
             const auto tp = compile_problem(*c.model, fixed);
             auto point = tp.generic_point();
             for (std::size_t p = 0; p < tp.shape.size(); ++p) {
@@ -1132,7 +1151,7 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
         const double coefficient = c.model->packing_fraction_coefficient(at.temperature, composition);
         const double volume = c.model->parameters().ideal_gas ? at.volume[phase] / sum(at.composition[phase])
             : coefficient / std::exp(topology.log_packing[phase]);
-        if (problem.internal_energy_j) {
+        if (volume && problem.internal_energy_j) {
             const auto cv = c.model->state(at.temperature, 1.0 / volume, composition).caloric(epcsaft::PropertyObservable::TotalIsochoricHeatCapacity);
             if (!cv || !(*cv > 0.0)) throw std::domain_error("UV phase has no positive isochoric heat capacity");
         }

@@ -663,9 +663,10 @@ class Problem:
     entropy_j_per_k : float or None
         Total extensive entropy constraint in J/K, on the compiled feed basis.
     internal_energy_j : float or None
-        Total internal energy in J; neutral nonreacting UV has both T and P free and requires volume_m3 and complete ideal records.
+        Total internal energy in J. Neutral nonreacting PU and TU free one intensive.
+        UV frees both intensives and requires a volume target. These cells need complete ideal records.
     volume_m3 : float or None
-        Total volume in m³ on the resolved feed basis. Neutral nonreacting TV uses fixed T, free P and declared free phases.
+        Total volume in m³ on the resolved feed basis. Neutral nonreacting TV frees P and PV frees T.
     enthalpy_j_per_mol, entropy_j_per_mol_k, internal_energy_j_per_mol, volume_m3_per_mol : float or None
         Molar alternatives to the respective total targets. Compilation scales each by
         the resolved feed amount and requires a declaration that conserves total moles.

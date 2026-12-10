@@ -101,6 +101,214 @@ void roundtrips() {
     const auto ph=recovered(aromatics,flash,at370,true,1.05*370,"PH5/benzene-toluene");
     CHECK(ph.iterations<=26);
 }
+
+namespace {
+using Kind = SolvedStateObservableKind;
+
+// Directions use the physical scale of T and P and unit log-composition / log-volume moves.
+struct ChartDirection {
+    std::vector<double> state, control;
+};
+
+void flash_row_derivatives(const CompiledSystem& c, const EquilibriumResult& r, const std::string& id) {
+    constexpr double tolerance = 1e-6;
+    const auto& point = r.coordinates;
+    const auto at = c.prepare_values(point, true, nullptr);
+    const auto n = point.size();
+    const ChartDirection zero{std::vector<double>(n), std::vector<double>(c.control_width())};
+    auto t = zero, p = zero;
+    if (c.problem.temperature.free) t.state[c.primal_size - c.free_intensive_count] = at.temperature;
+    else t.control[0] = at.temperature;
+    if (c.problem.pressure.free) p.state[c.primal_size - 1] = at.pressure;
+    else p.control[1] = at.pressure;
+    std::vector<std::pair<std::string, ChartDirection>> directions{{"P", p}, {"T", t}};
+    if (c.problem.pressure.free)
+        for (std::size_t phase = 0; phase < c.shape.size(); ++phase) {
+            auto v = zero, x = zero;
+            v.state[c.shape[phase].volume] = 1;
+            x.state[c.shape[phase].x.front()] = 1;
+            directions.emplace_back("v" + std::to_string(phase), v);
+            directions.emplace_back("x" + std::to_string(phase), x);
+        }
+    const auto series = [&](const ChartDirection& d, std::size_t order) {
+        std::vector<std::vector<double>> path{point, d.state};
+        if (order == 2) path.push_back(zero.state);
+        return c.row_series(at, path, d.control, order).rows[order];
+    };
+    const auto center_P = series(p, 1), center_T = series(t, 1), pp = series(p, 2);
+    const auto perturb = [&](const ChartDirection& d, double step) {
+        auto y = point;
+        for (std::size_t i = 0; i < n; ++i) y[i] += step * d.state[i];
+        auto q = c.declaration();
+        q.temperature.value += step * d.control[0];
+        q.pressure.value += step * d.control[1];
+        auto system = compile_problem(*c.model, q);
+        const auto state = system.prepare(y);
+        return std::pair{system.evaluate_at(state).values, system.row_series(state, {y, p.state}, p.control, 1).rows[1]};
+    };
+    std::vector<std::size_t> rows;
+    std::vector<std::vector<double>> hessians, constraints;
+    for (std::size_t row = 0; row < c.rows.size(); ++row) if (caloric_row(c.rows[row].kind)) {
+        rows.push_back(row);
+        auto weights = std::vector<double>(c.rows.size());
+        weights[row] = 1;
+        hessians.push_back(c.hessian_at(at, weights));
+        constraints.push_back(c.constraint_hessian_at(at, weights));
+    }
+    for (const auto& [label, d] : directions) {
+        // Richardson extrapolation of two centered differences at fixed remaining chart coordinates.
+        constexpr double step = 0.00025;
+        const auto plus = perturb(d, step), minus = perturb(d, -step);
+        const auto near_plus = perturb(d, step / 2), near_minus = perturb(d, -step / 2);
+        auto both = d;
+        for (std::size_t i = 0; i < n; ++i) both.state[i] += p.state[i];
+        for (std::size_t i = 0; i < both.control.size(); ++i) both.control[i] += p.control[i];
+        const auto dd = series(d, 2), dp = series(both, 2);
+        const auto difference = [step](const auto& a, const auto& b, const auto& c, const auto& d, std::size_t row) {
+            return (8 * (c[row] - d[row]) - (a[row] - b[row])) / (6 * step);
+        };
+        for (std::size_t k = 0; k < rows.size(); ++k) {
+            const auto row = rows[k];
+            const std::string tag = id + "/" + row_kind_name(c.rows[row].kind) + "/" + label;
+            if (label == "P" || label == "T") {
+                const double fd = difference(plus.first, minus.first, near_plus.first, near_minus.first, row);
+                compare(tag + "/gradient", (label == "P" ? center_P : center_T)[row], fd, std::max(1.0, std::abs(fd)), tolerance);
+            }
+            const double fd = difference(plus.second, minus.second, near_plus.second, near_minus.second, row);
+            const double scale = std::max(1.0, std::abs(fd));
+            compare(tag + "/series-P", dp[row] - pp[row] - dd[row], fd, scale, tolerance);
+            if (c.problem.pressure.free && (label != "T" || c.problem.temperature.free)) {
+                const auto column = c.primal_size - 1;
+                for (const auto* hessian : {&hessians[k], &constraints[k]}) {
+                    const auto begin = hessian->begin() + column * n;
+                    const double value = at.pressure * std::inner_product(d.state.begin(), d.state.end(), begin, 0.0);
+                    compare(tag + (hessian == &hessians[k] ? "/hessian" : "/constraint-hessian"),
+                        value, fd, scale, tolerance);
+                }
+            }
+        }
+    }
+}
+}
+
+void flash_pairs() {
+    constexpr double equivalence = 1e-10, derivative_tolerance = 1e-6;
+    const HelmholtzModel pure(propane_parameters(), {}, records(true));
+    const HelmholtzModel mixture(properties_support::neutral_binary(), {}, records());
+    for (const std::string regime : {"liquid", "vapor", "supercritical", "binary", "pure-split"}) {
+        const auto& model = regime == "binary" ? mixture : pure;
+        auto base = regime == "binary" ? binary() : equilibrium_support::flash(1);
+        const bool split = regime == "pure-split";
+        if (regime != "binary") {
+            base.temperature = FreeValue::fixed(split ? 300 : regime == "liquid" ? 250 : regime == "vapor" ? 350 : 420);
+            base.pressure = FreeValue::fixed(regime == "vapor" ? 3e5 : regime == "supercritical" ? 5e6 : 1e6);
+            if (regime == "vapor") base.phases[0].kind = PhaseKind::Vapor;
+            if (split) {
+                base.pressure = FreeValue::variable(1e6);
+                base.phases.push_back(equilibrium_support::phase("V", PhaseKind::Vapor, AmountSpec::pinned(0.3)));
+            }
+        }
+        base.solver_options.values[epcsaft::policy::row] = 1e-11;
+        const auto tp = compile_problem(model, base);
+        const auto reference = solve_compiled(tp);
+        if (!reference.has_state()) throw std::runtime_error(regime + " reference: " + reference.message);
+        const auto value = [&](Kind observable) { return reference.system_property(tp, observable).value.value(); };
+        const double v = value(Kind::SystemVolume), u = value(Kind::SystemInternalEnergy);
+        const double h = value(Kind::SystemEnthalpy), s = value(Kind::SystemEntropy);
+        auto t = direction(tp), p = direction(tp);
+        t.temperature_k = *reference.temperature;
+        p.pressure_pa = *reference.pressure;
+        for (const std::string pair : {"PV", "PU", "TH", "TS", "TU", "HS", "PH", "PS"}) {
+            if (split && (pair == "PH" || pair == "PS")) continue;
+            auto request = base;
+            if (split) request.phases[1].amount = AmountSpec{};
+            request.temperature = pair[0] == 'T' ? FreeValue::fixed(*reference.temperature) : FreeValue::variable(*reference.temperature * 1.01);
+            request.pressure = pair[0] == 'P' ? FreeValue::fixed(*reference.pressure) : FreeValue::variable(*reference.pressure * 0.99);
+            if (pair.find('V') != std::string::npos) request.volume_m3 = v;
+            if (pair.find('U') != std::string::npos) request.internal_energy_j = u;
+            if (pair.find('H') != std::string::npos) request.enthalpy_j = h;
+            if (pair.find('S') != std::string::npos) request.entropy_j_per_k = s;
+            const auto c = compile_problem(model, request);
+            const auto solved = solve_compiled(c);
+            const auto id = "S4/" + regime + "/" + pair;
+            if (!solved.has_state()) throw std::runtime_error(id + ": " + solved.message);
+            compare(id + "/T", *solved.temperature, *reference.temperature, *reference.temperature, equivalence);
+            compare(id + "/P", *solved.pressure, *reference.pressure, *reference.pressure, equivalence);
+            for (std::size_t i = 0; i < solved.amounts.size(); ++i)
+                compare(id + "/amount-" + std::to_string(i), solved.amounts[i], reference.amounts[i], tp.feed_total, equivalence);
+            for (std::size_t i = 0; i < solved.mole_fractions.size(); ++i)
+                compare(id + "/x-" + std::to_string(i), solved.mole_fractions[i], reference.mole_fractions[i], 1.0, equivalence);
+            compare(id + "/rows", maximum_abs(solved.classified_residuals), 0, 1, epcsaft::policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+            if (split) continue;
+            if (pair != "PV") flash_row_derivatives(c, solved, id);
+            auto map_direction = [&](const SolvedStateActionDirection& input) {
+                auto d = direction(c);
+                if (!request.temperature.free) d.temperature_k = input.temperature_k;
+                if (!request.pressure.free) d.pressure_pa = input.pressure_pa;
+                if (request.volume_m3) d.volume_m3 = action(tp, reference, {input}, Kind::SystemVolume);
+                if (request.internal_energy_j) d.internal_energy_j = action(tp, reference, {input}, Kind::SystemInternalEnergy);
+                if (request.enthalpy_j) d.enthalpy_j = action(tp, reference, {input}, Kind::SystemEnthalpy);
+                if (request.entropy_j_per_k) d.entropy_j_per_k = action(tp, reference, {input}, Kind::SystemEntropy);
+                return d;
+            };
+            const auto from_t = map_direction(t), from_p = map_direction(p);
+            for (const auto& [mapped, input] : {std::pair{from_t, t}, std::pair{from_p, p}}) {
+                const auto tag = id + (input.temperature_k ? "/from-T" : "/from-P");
+                compare(tag + "/T", action(c, solved, {mapped}), input.temperature_k, *reference.temperature, derivative_tolerance);
+                compare(tag + "/P", action(c, solved, {mapped}, Kind::Pressure), input.pressure_pa, *reference.pressure, derivative_tolerance);
+            }
+            if (pair != "HS" || regime == "binary") continue;
+            const double v_p = action(tp, reference, {p}, Kind::SystemVolume) / p.pressure_pa;
+            const double v_tp = action(tp, reference, {t, p}, Kind::SystemVolume) / (t.temperature_k * p.pressure_pa);
+            const double v_tt = action(tp, reference, {t, t}, Kind::SystemVolume) / (t.temperature_k * t.temperature_k);
+            for (const bool mixed : {false, true}) {
+                const double scale = p.pressure_pa * (mixed ? t.temperature_k : p.pressure_pa);
+                auto second = direction(c);
+                second.enthalpy_j = scale * (mixed ? -*reference.temperature * v_tt : v_p - *reference.temperature * v_tp);
+                second.entropy_j_per_k = -scale * (mixed ? v_tt : v_tp);
+                const auto& first = mixed ? from_t : from_p;
+                for (const auto observable : {Kind::Temperature, Kind::Pressure}) {
+                    const double defect = action(c, solved, {first, from_p}, observable) + action(c, solved, {second}, observable);
+                    compare(id + (mixed ? "/TP-identity/" : "/PP-identity/") + (observable == Kind::Temperature ? "T" : "P"),
+                        defect, 0, observable == Kind::Temperature ? *reference.temperature : *reference.pressure, derivative_tolerance);
+                }
+            }
+        }
+    }
+    Parameters ideal_parameters;
+    ideal_parameters.ideal_gas = true;
+    ideal_parameters.molar_mass_kg_per_mol = {0.044096};
+    ideal_parameters.charge_number = {0};
+    const HelmholtzModel ideal(ideal_parameters, {}, records(true));
+    auto q = equilibrium_support::flash(1);
+    q.phases[0].kind = PhaseKind::Vapor;
+    q.temperature = FreeValue::fixed(350);
+    q.pressure = FreeValue::variable(1e5);
+    for (const auto kind : {RowKind::Enthalpy, RowKind::InternalEnergy}) {
+        q.enthalpy_j = kind == RowKind::Enthalpy ? std::optional(1000.0) : std::nullopt;
+        q.internal_energy_j = kind == RowKind::InternalEnergy ? std::optional(1000.0) : std::nullopt;
+        const auto c = compile_problem(ideal, q);
+        const auto refused = solve_compiled(c);
+        CHECK(!refused.has_state());
+        CHECK(refused.convergence.stop == core::Stop::singular);
+        CHECK(refused.message.find(row_kind_name(kind)) != std::string::npos);
+        const auto actions = solved_state_actions(c, refused, {{{Kind::Pressure}}, {direction(c)}});
+        CHECK(actions.results.at(0).status == SolvedStateActionStatus::RankDeficient);
+    }
+    auto reacting = binary();
+    reacting.reactions = {ReactionSpec{"source isomerization", {-1, 1}, 1.0, {}, {}, ReactionReference{}}};
+    for (const bool energy : {false, true}) {
+        auto request = reacting;
+        request.temperature = FreeValue::variable(181);
+        if (energy) request.internal_energy_j = 1000;
+        else request.volume_m3_per_mol = 0.001;
+        const auto refused = recording_support::refusal([&] { compile_problem(mixture, request); });
+        CHECK(refused.find("system-pressure reaction reference with a volume or internal-energy specification: source isomerization") != std::string::npos);
+        request.reactions[0].reference->reference_pressure_pa = 1e5;
+        const auto fixed = recording_support::refusal([&] { compile_problem(mixture, request); });
+        CHECK(fixed.find("neutral nonreacting free phases") != std::string::npos);
+    }
+}
 // The identical ethane pair A=B at 300 K, 1 MPa: h_B-h_A = 5000 J/mol and equal c_p; the reaction law by kind
 // (0 affinity, 1 constant K, 2 ln K polynomial on the EOS standard state).
 std::pair<ThermochemistryRecord,EquilibriumProblem> ethane_reaction(int kind) {

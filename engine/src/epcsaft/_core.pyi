@@ -3175,8 +3175,14 @@ class CompiledSystem:
     -----
     The model must outlive this compiled object. The full point has d = primal_size + rank + charge_row_count entries: each fluid phase's log compositions, free amount when present and log packing; then free-solid amounts in solid declaration order; then mode and free-intensive coordinates where present; then dimensionless conserved and electrical multipliers. Free amounts use mol, free temperature uses K and free pressure uses Pa. See ALG-EQUILIBRIUM and equilibrium/formulation.md.
     """
-    rows: list[Row]
-    """Ordered defining/classification rows; this order owns residual and Jacobian rows."""
+    @property
+    def rows(self) -> list[Row]:
+        """Ordered defining/classification rows; this order owns residual and Jacobian rows."""
+        ...
+    @property
+    def flash_pair(self) -> bool:
+        """Whether targets select a state on the Gibbs equilibrium manifold for PV, PU, TH, TS, TU or HS."""
+        ...
     pinned_count: int
     """Number of pinned fluid phases."""
     free_intensive_count: int

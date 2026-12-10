@@ -623,7 +623,7 @@ std::vector<double> controls(const CompiledSystem& c, const PhasePoint& at) {
 }
 
 std::size_t phase_stride(const CompiledSystem& c) {
-    return 4 + c.component_count() + c.model->active_parameters().size() + 3 * c.has_caloric_condition() + (c.mode_count ? 2 * c.component_count() : 0);
+    return 4 + c.component_count() + c.model->active_parameters().size() + 3 * c.caloric_count() + (c.mode_count ? 2 * c.component_count() : 0);
 }
 
 AD standard_series(const StandardTerm& standard, std::size_t i, const AD& t, const AD& p, const std::vector<AD>& theta) {
@@ -700,8 +700,7 @@ CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& 
     std::vector<std::vector<AD>> x;
     for (std::size_t i = 0; i < m; ++i) g.push_back(standard_series(standard, i, dt, dp, dtheta));
     AD material = 0.0;
-    const bool h = bool(problem.enthalpy_j), internal = bool(problem.internal_energy_j);
-    const AD caloric_scale = total * (h || internal ? rt : AD(gas_constant));
+    const bool internal = bool(problem.internal_energy_j);
     for (std::size_t p = 0; p < c.shape.size(); ++p) {
         x.push_back(fractions(c, y, p));
         const auto& xp = x.back();
@@ -724,16 +723,25 @@ CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& 
                 ideal = evaluate_ideal_mixture(caloric_intervals(c, p, at.temperature), model.thermochemistry()->standard_pressure,
                     T, AD(1.0) / vp, supported, std::vector<bool>(support.size(), true));
             }
-            const AD weight = amount * gas_constant / caloric_scale;
-            conditions.back() += amount * (internal ? ideal.internal_energy : h ? ideal.enthalpy : ideal.entropy) / caloric_scale;
             if (entropy) {
                 const double rt0 = gas_constant * at.temperature;
-                conditions.back() += amount * (-ideal.internal_energy / caloric_scale
+                // UV entropy Lagrangian freezes the endpoint multipliers 1/T and P/T.
+                const AD scale = total * rt;
+                conditions.back() += amount * ideal.internal_energy / scale;
+                conditions.back() += amount * (-ideal.internal_energy / scale
                     - ideal.entropy / gas_constant + (ideal.internal_energy + at.pressure * vp) / rt0);
                 for (const auto i : support) material -= amount * entropy_mu[i] * xp[i];
                 output.insert(output.end(), {amount, amount * T * (1.0 - T / at.temperature), AD(0.0)});
-            } else output.insert(output.end(), {h || internal ? AD(0.0) : AD(-weight),
-                h || internal ? AD(-weight * T * T) : AD(-weight * T), h ? AD(-weight * T * vp) : AD(0.0)});
+            } else for (std::size_t r = 0; r < c.rows.size(); ++r) {
+                const auto kind = c.rows[r].kind;
+                if (!caloric_row(kind)) continue;
+                const bool h = kind == RowKind::Enthalpy, s = kind == RowKind::Entropy;
+                const AD scale = total * (s ? AD(gas_constant) : rt);
+                const AD weight = amount * gas_constant / scale;
+                conditions[r] += amount * (s ? ideal.entropy : h ? ideal.enthalpy : ideal.internal_energy) / scale;
+                output.insert(output.end(), {s ? AD(-weight) : AD(0.0),
+                    s ? AD(-weight * T) : AD(-weight * T * T), h ? AD(-weight * T * vp) : AD(0.0)});
+            }
         }
         if (c.mode_count) {
             const auto mode = c.mode_row();
@@ -753,7 +761,6 @@ CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& 
         affinity.push_back(solution_plane(c, y, solid.balance) - gs);
         solid_output.insert(solid_output.end(), {solid.column ? y[*solid.column] : AD(0.0), affinity.back()});
     }
-    if (c.has_caloric_condition() && !entropy) conditions.back() -= y[internal ? y.size() - 1 : n + width + !h] / caloric_scale;
     const auto pinned = problem.phases[0].is_pinned() ? 0u : 1u;
     const auto log_ratio = [&](std::size_t i) { return y[c.shape[pinned].x[i]] - y[c.shape[1 - pinned].x[i]]; };
     if (problem.loading) conditions.back() = (P - problem.loading->pressure) / problem.loading->pressure;
@@ -767,6 +774,11 @@ CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& 
     const AD volume_target = problem.volume_m3 ? y[y.size() - 1 - internal] : AD(1.0);
     for (std::size_t r = 0; r < c.rows.size(); ++r) {
         const auto& row = c.rows[r];
+        if (!entropy && caloric_row(row.kind)) {
+            const bool s = row.kind == RowKind::Entropy;
+            const auto target = row.kind == RowKind::InternalEnergy ? y.size() - 1 : n + width + s;
+            conditions[r] -= y[target] / (total * (s ? AD(gas_constant) : rt));
+        }
         AD inventory = 0.0;
         if (row.kind == RowKind::Moiety)
             inventory = std::inner_product(c.B[row.index].begin(), c.B[row.index].end(), feed.begin(), AD(0.0));
@@ -790,12 +802,8 @@ template<class Base> double feed_scale(const CompiledSystem& c, const PhasePoint
 void admit_calorics(const CompiledSystem& c, double T) {
     if (!c.has_caloric_condition()) return;
     const auto& p = c.problem;
-    if (int(bool(p.enthalpy_j)) + int(bool(p.entropy_j_per_k)) + int(bool(p.internal_energy_j)) != 1)
-        throw std::invalid_argument("one extensive caloric condition required");
-    if (!p.temperature.free || p.pressure.free != bool(p.internal_energy_j) || c.pinned_count || !p.topology_declared || p.discovery)
-        throw std::invalid_argument("PH/PS requires declared free amounts, free T and fixed P");
-    if (!std::isfinite(p.internal_energy_j ? *p.internal_energy_j : p.enthalpy_j ? *p.enthalpy_j : *p.entropy_j_per_k))
-        throw std::invalid_argument("nonfinite caloric target");
+    for (const auto& target : {p.enthalpy_j, p.entropy_j_per_k, p.internal_energy_j})
+        if (target && !std::isfinite(*target)) throw std::invalid_argument("nonfinite caloric target");
     if (!c.model->thermochemistry()) throw std::invalid_argument("missing thermochemistry for caloric condition");
     if (!c.anchored_calorics())
         for (std::size_t phase = 0; phase < c.shape.size(); ++phase) (void)caloric_intervals(c, phase, T);
@@ -922,9 +930,11 @@ PhasePointValues<Base> CompiledSystem::prepare_values(const std::vector<Base>& p
         result.volume[phase] = result.packing[phase].coefficient / result.eta[phase];
         result.amount[phase] = layout.amount.has_value()
             ? point[*layout.amount] : phase_amount(problem.phases[phase]);
+        // H, S and U consume residual Helmholtz temperature derivatives even at fixed T.
+        const bool thermal = problem.temperature.free || has_caloric_condition();
         const auto order = !state_only ? (parameter_actions ? DerivativeOrder::Hessian : DerivativeOrder::FixedParameterHessian)
-            : problem.temperature.free ? (gradient_only ? DerivativeOrder::PhaseGradient : DerivativeOrder::PhaseHessian)
-                                       : (gradient_only ? DerivativeOrder::IsothermalPhaseGradient : DerivativeOrder::IsothermalPhaseHessian);
+            : thermal ? (gradient_only ? DerivativeOrder::PhaseGradient : DerivativeOrder::PhaseHessian)
+                      : (gradient_only ? DerivativeOrder::IsothermalPhaseGradient : DerivativeOrder::IsothermalPhaseHessian);
         if constexpr (std::is_same_v<Base, double>) {
         if (state_only && one_component_two_density_eligible(*this)) {
             result.pure.push_back(model->pure_isothermal(result.temperature, result.volume[phase], total));
@@ -939,7 +949,7 @@ PhasePointValues<Base> CompiledSystem::prepare_values(const std::vector<Base>& p
     result.standard = fixed_standard ? *fixed_standard : standard_term(
         *this, double(result.temperature), double(result.pressure), 2, problem.pressure.free, problem.temperature.free);
     if constexpr (std::is_same_v<Base, double>) if (anchored_calorics())
-        result.calorics = caloric_reference(*this, result.temperature, result.pressure);
+        result.calorics = caloric_reference(*this, result.temperature, result.pressure, problem.pressure.free);
     return result;
 }
 
@@ -1003,15 +1013,16 @@ PointEvaluationValues<Base> CompiledSystem::evaluate_at(const PhasePointValues<B
         double g = 0.0;
         for (std::size_t i = 0; i < standard.size(); ++i) g = double(g + standard[i] * x[p][i]);
         result.objective += amount[p] * (prepared.derivative[p].value + ideal_mechanical_helmholtz(x[p], volume[p], Base(1))
-            + (problem.volume_m3 ? Base(0.0) : Base(prepared.pressure * volume[p] / rt)) + g);
+            + (isochoric_cell() ? Base(0.0) : Base(prepared.pressure * volume[p] / rt)) + g);
     }
     if constexpr (std::is_same_v<Base, double>) {
         for (std::size_t s = 0; s < solids.size(); ++s)
             if (solids[s].column) result.objective += point[*solids[s].column] * solid_gibbs(prepared, s);
-        if (problem.internal_energy_j) {
+        if (isochoric_cell() && problem.internal_energy_j) {
             auto entropy = *this;
             entropy.problem.internal_energy_j.reset();
             entropy.problem.entropy_j_per_k = 0.0;
+            entropy.rows.back().kind = RowKind::Entropy;
             result.objective = -entropy.row_series(prepared, {point}, std::vector<double>(control_width()), 0).rows[0].back() * feed;
         }
     }
@@ -1049,7 +1060,7 @@ RowUncertaintyValues<Base> CompiledSystem::row_uncertainty_at(const PhasePointVa
                 if (solid.column) magnitude += wide_math::abs(solid.balance[row.index] * at.point[*solid.column]);
             out.terms[r] = magnitude / total;
         } else if (row.kind == RowKind::Pressure) out.inner[r] = wide_math::abs(at.volume[p]) * error(p, 1);
-        else if (row.kind == RowKind::Enthalpy || row.kind == RowKind::Entropy || row.kind == RowKind::InternalEnergy)
+        else if (caloric_row(row.kind))
             for (std::size_t j = 0; j < at.amount.size(); ++j)
                 out.inner[r] += at.amount[j] / total * (at.temperature * error(j, 0) + at.volume[j] * error(j, 1));
     }
@@ -1466,7 +1477,8 @@ std::vector<double> CompiledSystem::hessian_at(
 }
 
 namespace {
-std::vector<double> caloric_hessian(const CompiledSystem&, const PhasePoint&, double, bool = false, std::vector<double>* = nullptr);
+std::vector<double> caloric_hessian(const CompiledSystem&, const PhasePoint&, const std::vector<double>&, bool = false,
+    std::vector<double>* = nullptr);
 std::vector<double> critical_hessian(const CompiledSystem&, const PhasePoint&, const std::vector<double>&);
 // Map the state basis into physical coordinates, then contract D3F with the given gradient weight.
 std::vector<std::vector<double>> phase_directions(const std::vector<double>& jacobian, std::size_t offset,
@@ -1513,7 +1525,7 @@ std::vector<double> pinned_hessian(
     for (std::size_t i = 0; i < compiled.rows.size(); ++i) {
         const auto& row = compiled.rows[i];
         // The caloric and mode rows each supply their complete curvature below.
-        if ((compiled.mode_count && i >= compiled.mode_row()) || (compiled.has_caloric_condition() && i + 1 == compiled.rows.size())) continue;
+        if ((compiled.mode_count && i >= compiled.mode_row()) || caloric_row(row.kind)) continue;
         weights[row_offset + i] = multipliers[i];
         if (row.held_column) continue;
         if (row.kind == RowKind::Chemical) fluid[row.phase][2 + row.index] = multipliers[i];
@@ -1548,7 +1560,7 @@ std::vector<double> pinned_hessian(
     const auto analytic = geometry.Hessian(point, weights);
     for (std::size_t i = 0; i < result.size(); ++i) result[i] += analytic[i];
     if (compiled.has_caloric_condition()) {
-        const auto caloric = caloric_hessian(compiled, prepared, multipliers.back());
+        const auto caloric = caloric_hessian(compiled, prepared, multipliers);
         for (std::size_t i = 0; i < result.size(); ++i) result[i] += caloric[i];
     }
     if (problem.critical || problem.spinodal) {
@@ -1557,12 +1569,19 @@ std::vector<double> pinned_hessian(
     }
     return result;
 }
-std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhasePoint& prepared, double weight, bool entropy, std::vector<double>* magnitude) {
+std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhasePoint& prepared,
+    const std::vector<double>& multipliers, bool entropy, std::vector<double>* magnitude) {
     const std::size_t n = prepared.point.size();
     std::vector<double> result(n * n, 0.0);
-    if (weight == 0.0) return result;
     const std::size_t width = compiled.control_width();
-    const std::size_t stride = width + 5;
+    const auto stride = phase_stride(compiled), row_offset = stride * prepared.shape.size();
+    std::vector<std::pair<std::size_t, double>> active;
+    for (std::size_t r = 0; r < compiled.rows.size(); ++r) {
+        if (!caloric_row(compiled.rows[r].kind)) continue;
+        const double weight = entropy ? 1.0 : multipliers[r];
+        if (weight != 0.0) active.emplace_back(r, weight);
+    }
+    if (active.empty()) return result;
     auto geometry = record_geometry(compiled, prepared, prepared.standard, entropy, false, true);
     using AD = CppAD::AD<double>;
     std::vector<AD> q(prepared.point.begin(), prepared.point.end());
@@ -1570,7 +1589,21 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
     const auto theta = compiled.model->active_parameter_values();
     auto active_geometry = geometry.base2ad();
     const auto mapped = active_geometry.Forward(0, q);
-    AD value = entropy ? mapped[mapped.size()-2] + mapped.back() : mapped.back();
+    AD value = entropy ? mapped.back() : AD(0.0);
+    for (const auto& [r, weight] : active) value += weight * mapped[row_offset + r];
+    const auto weights_at = [&](const auto& coefficients, std::size_t p) {
+        using Scalar = typename std::decay_t<decltype(coefficients)>::value_type;
+        std::array<Scalar, 3> weights{Scalar(0), Scalar(0), Scalar(0)};
+        auto offset = p * stride + width + 2;
+        for (std::size_t r = 0; r < compiled.rows.size(); ++r) {
+            if (!caloric_row(compiled.rows[r].kind)) continue;
+            const double weight = entropy ? 1.0 : multipliers[r];
+            if (weight != 0.0)
+                for (std::size_t k = 0; k < weights.size(); ++k) weights[k] += weight * coefficients[offset + k];
+            offset += 3;
+        }
+        return weights;
+    };
     for (std::size_t p = 0; p < prepared.shape.size(); ++p) {
         const auto& d = prepared.derivative[p];
         std::vector<double> phase_center = {prepared.temperature, prepared.volume[p]};
@@ -1586,8 +1619,8 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
             for (std::size_t j = 0; j < width; ++j)
                 energy += 0.5 * d.hessian[i * width + j] * delta[i] * delta[j];
         }
-        value += mapped[p * stride + width + 2] * energy
-            + mapped[p * stride + width + 3] * gt + mapped[p * stride + width + 4] * gv;
+        const auto weights = weights_at(mapped, p);
+        value += weights[0] * energy + weights[1] * gt + weights[2] * gv;
     }
     CppAD::ADFun<double> pullback(q, std::vector<AD>{value, entropy ? mapped.back() : AD(0.0)});
     result = pullback.Hessian(prepared.point, 0);
@@ -1620,8 +1653,9 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
     const auto jac = geometry.Jacobian(prepared.point);
     for (std::size_t p = 0; p < prepared.shape.size(); ++p) {
         std::vector<double> b(width, 0.0);
-        b[0] = values[p * stride + width + 3];
-        b[1] = values[p * stride + width + 4];
+        const auto weights = weights_at(values, p);
+        b[0] = weights[1];
+        b[1] = weights[2];
         const auto directions = phase_directions(jac, p * stride, n, width);
         const auto status = phase_curvature(compiled, prepared, p, b, directions,
             [&](std::size_t i, std::size_t j, double value) {
@@ -1631,7 +1665,6 @@ std::vector<double> caloric_hessian(const CompiledSystem& compiled, const PhaseP
         if (status != PropertyActionStatus::Available)
             throw std::domain_error(std::string("caloric constraint curvature: ") + solved_state_status_name(solved_state_status(status)));
     }
-    for (auto& v : result) v *= weight;
     return result;
 }
 
@@ -1670,7 +1703,7 @@ std::vector<double> critical_hessian(const CompiledSystem& compiled, const Phase
 } // namespace
 
 std::vector<double> CompiledSystem::entropy_hessian_at(const PhasePoint& prepared, std::vector<double>* magnitude) const {
-    return caloric_hessian(*this, prepared, 1.0, true, magnitude);
+    return caloric_hessian(*this, prepared, {}, true, magnitude);
 }
 
 namespace {
@@ -1784,9 +1817,14 @@ void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSerie
             for (std::size_t i = 0; i < width; ++i) for (std::size_t j = 0; j < width; ++j)
                 energy.c[k] += H(i, j) * p[1][i] * p[k - 1][j] * (k == 2 ? 0.5 : 1.0);
         if (order == 3) energy.c[3] += contract({p[1], p[1], p[1]}) / 6.0;
-        add_series(result.rows, c.rows.size() - 1, coefficients(tape, extra) * energy
-            + coefficients(tape, extra + 1) * coefficients(series.gradient, 0)
-            + coefficients(tape, extra + 2) * coefficients(series.gradient, 1));
+        auto weight = extra;
+        for (std::size_t r = 0; r < c.rows.size(); ++r) {
+            if (!caloric_row(c.rows[r].kind)) continue;
+            add_series(result.rows, r, coefficients(tape, weight) * energy
+                + coefficients(tape, weight + 1) * coefficients(series.gradient, 0)
+                + coefficients(tape, weight + 2) * coefficients(series.gradient, 1));
+            weight += 3;
+        }
     }
     if (c.mode_count) {
         Coefficients w(order + 1, std::vector<double>(width));
@@ -1936,18 +1974,16 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
         if (k == 1) {
             std::copy_n(control.begin(), width, input.begin() + static_cast<std::ptrdiff_t>(n));
             if (control.size() == extended) {
-                const auto target = extended - 2 - problem.volume_m3.has_value() - problem.internal_energy_j.has_value();
-                if (problem.volume_m3) input[input.size()-1-problem.internal_energy_j.has_value()] = control[target+2];
-                if (problem.internal_energy_j) input.back() = control.back();
-                if (has_caloric_condition()) { input[n+width] = control[target]; input[n+width+1] = control[target+1]; }
+                if (problem.volume_m3) input[input.size()-1-problem.internal_energy_j.has_value()] = control[target_control(2)];
+                if (problem.internal_energy_j) input.back() = control[target_control(3)];
+                if (has_caloric_condition()) { input[n+width] = control[target_control(0)]; input[n+width+1] = control[target_control(1)]; }
             }
         }
         // Coefficients of (N_feed + t dN_feed)(target_molar + t dtarget_molar).
         if (molar && (k == 1 || k == 2)) {
-            const auto target = extended - 2 - problem.volume_m3.has_value() - problem.internal_energy_j.has_value();
             for (std::size_t i = 0; i < molar_targets.size(); ++i) {
                 if (!molar_targets[i]) continue;
-                const double dmolar = control.size() == extended ? control[target + i] : 0.0;
+                const double dmolar = control.size() == extended ? control[target_control(i)] : 0.0;
                 const auto index = i < 2 ? n + width + i : input.size() - 1 - (i == 2 && problem.internal_energy_j.has_value());
                 input[index] = k == 1 ? feed_total * dmolar + *molar_targets[i] * dfeed : dfeed * dmolar;
             }

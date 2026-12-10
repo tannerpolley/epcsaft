@@ -747,7 +747,7 @@ def test_flash_spec_syntax(package: capeopen.PropertyPackage, first: Any, second
 
 @pytest.mark.parametrize(("first", "second", "solution", "category", "reason"), (
     (("notAProperty", None, "Overall"), _PRESSURE, "Unspecified", capeopen.ECapeInvalidArgument, "identifier"),
-    (_TEMPERATURE, ("enthalpy", None, "Overall"), "Unspecified", capeopen.ECapeLimitedImpl, "caloric targets"),
+    (_QUALITY, ("enthalpy", None, "Overall"), "Unspecified", capeopen.ECapeLimitedImpl, "caloric targets"),
     (_TEMPERATURE, _PRESSURE, "Retrograde", capeopen.ECapeLimitedImpl, "Retrograde"),
     (_TEMPERATURE, _PRESSURE, "normal", capeopen.ECapeLimitedImpl, "normal"),
     (_TEMPERATURE, ("phaseFraction", "Mass", "Vapor"), "Unspecified", capeopen.ECapeLimitedImpl, "Mole"),
@@ -1240,7 +1240,7 @@ def test_reacting_vapor_density_missing_phase_and_pv_reason(
     with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcSinglePhaseProp: .*Cape_AtEquilibrium"):
         reacting.CalcSinglePhaseProp(["density"], "Vapor")
 
-    # P-V on a Gibbs-configured neutral package must surface StatePoint's P-V refusal reason, not chemistry.
+    # The CAPE-OPEN volume routes require an unconfigured neutral package.
     gibbs = capeopen.PropertyPackage(
         package._model,
         phases=[Phase("Liquid", kind="liquid"), Phase("Vapor", kind="vapor")],
@@ -1249,7 +1249,7 @@ def test_reacting_vapor_density_missing_phase_and_pv_reason(
     flash_material(gibbs)
     volume_spec = ("volume", "Mole", "Overall")
     assert not gibbs.CheckEquilibriumSpec(_PRESSURE, volume_spec, "Unspecified")
-    with pytest.raises(capeopen.ECapeLimitedImpl, match="native volume targets require free pressure"):
+    with pytest.raises(capeopen.ECapeLimitedImpl, match="neutral nonreacting"):
         gibbs.CalcEquilibrium(_PRESSURE, volume_spec, "Unspecified")
     assert not gibbs.CheckEquilibriumSpec(_TEMPERATURE, volume_spec, "Unspecified")
     with pytest.raises(capeopen.ECapeLimitedImpl, match="neutral nonreacting"):

@@ -106,14 +106,11 @@ class _PairRoute(Enum):
     TRHO = auto()
     QUALITY = auto()
     CALORIC = auto()
+    FLASH = auto()
     TV = auto()
     UV = auto()
 
 
-_CALORIC_REFUSAL = "caloric targets require free temperature, fixed pressure and free phase amounts"
-_VOLUME_REFUSAL = "native volume targets require free pressure and either fixed temperature or internal energy"
-_DENSITY_REFUSAL = "density requires fixed temperature"
-_ENERGY_REFUSAL = "internal energy requires a native U–V declaration"
 # Admitted rows give the route and an optional native target name. Refused rows give the reason.
 _INPUT_ROUTES = (
     ("temperature pressure", _PairRoute.TP, ""),
@@ -121,14 +118,17 @@ _INPUT_ROUTES = (
     ("temperature phaseFraction", _PairRoute.QUALITY, ""),
     ("pressure phaseFraction", _PairRoute.QUALITY, ""),
     *((f"pressure {name}", _PairRoute.CALORIC, target) for name, target in _CALORIC_INPUTS.items()),
+    *((pair, _PairRoute.FLASH, "") for pair in (
+        "pressure volume", "pressure density", "pressure internalEnergy", "temperature enthalpy",
+        "temperature entropy", "temperature internalEnergy", "enthalpy entropy",
+    )),
     ("temperature volume", _PairRoute.TV, ""),
     ("internalEnergy volume", _PairRoute.UV, ""),
 )
 _PAIR_REFUSALS = (
-    (_VOLUME_REFUSAL, ("pressure volume",)),
-    (_CALORIC_REFUSAL, ("temperature enthalpy", "temperature entropy", "enthalpy entropy", "phaseFraction enthalpy", "phaseFraction entropy")),
-    (_ENERGY_REFUSAL, ("temperature internalEnergy", "pressure internalEnergy", "entropy internalEnergy")),
-    (_DENSITY_REFUSAL, ("pressure density", "density enthalpy", "density entropy", "phaseFraction density")),
+    ("caloric targets cannot be paired with phaseFraction", ("phaseFraction enthalpy", "phaseFraction entropy")),
+    ("entropy and internal energy do not form an admitted pair", ("entropy internalEnergy",)),
+    ("density requires fixed temperature or pressure", ("density enthalpy", "density entropy", "phaseFraction density")),
 )
 STATE_INPUT_PAIRS: Mapping[frozenset[str], tuple[_PairRoute, str] | str] = {
     **{frozenset(pair.split()): (route, target) for pair, route, target in _INPUT_ROUTES},
@@ -278,10 +278,10 @@ def admit_state_input_pair(
         labels = [p.name for p in (*declared, *solids)]
         if len(set(labels)) != len(labels):
             raise StatePointError(f"phase labels must be distinct: {labels}")
-    if route in (_PairRoute.TV, _PairRoute.UV):
+    if route in (_PairRoute.FLASH, _PairRoute.TV, _PairRoute.UV):
         assert isinstance(declared, tuple)
         if chemistry.get("reactions") or any(model.parameters.charge_numbers):
-            raise StatePointError(f"{tuple(pair)}: volume pairs require a neutral nonreacting declaration")
+            raise StatePointError(f"{tuple(pair)}: this pair requires a neutral nonreacting declaration")
         if route is _PairRoute.TV and len(declared) != 2:
             raise StatePointError(f"{tuple(pair)}: declare two fluid phases")
         if route is _PairRoute.UV and len(declared) > 2:
@@ -459,6 +459,7 @@ class StatePoint(_Reads):
         self._composition: tuple[float, ...] | None = None
         self.result: eq.EquilibriumResult | None = None
         self._compiled: _core.CompiledSystem | None = None
+        self._density_target: float | None = None
         self._phases: dict[str, _Phase] = {}
         self.property_results: dict[str, eq.SolvedStateActionResult] = {}
         if spec:
@@ -503,7 +504,17 @@ class StatePoint(_Reads):
                 raise StatePointError(f"{key}_guess: {key} is fixed by {tuple(pair)}")
         if route is _PairRoute.QUALITY:
             declared = _quality_phases(pair["phaseFraction"])
-        targets = {_MOLAR_TARGETS[key]: pair[key] for key in ("volume", "internalEnergy") if key in pair}
+        targets = {_MOLAR_TARGETS[key]: pair[key] for key in pair if key in _MOLAR_TARGETS}
+        density_target = None
+        if route is _PairRoute.FLASH:
+            for key, guess in guesses.items():
+                if key not in pair and guess is None:
+                    raise StatePointError(f"{tuple(pair)}: supply {key}_guess for the free intensive")
+            if "density" in pair:
+                density_target = float(pair["density"])
+                if not isfinite(density_target) or density_target <= 0:
+                    raise StatePointError("density: expected a positive finite molar density")
+                targets[_MOLAR_TARGETS["volume"]] = 1.0 / density_target
         if target:
             targets[target] = next(value for key, value in pair.items() if key != "pressure")
         feed = self._feed if fraction is None and self._feed is not None else self._mole_fractions(fraction)
@@ -551,6 +562,7 @@ class StatePoint(_Reads):
                 compiled = prepared if prepared is not None else eq.compile_problem(self._model, result.declaration)
                 phases = self._solved_phases(result, compiled, isinstance(declared, eq.Discover))
         self._feed, self._composition, self._phases, self.result, self._compiled = feed, x, phases, result, compiled
+        self._density_target = density_target
         self.property_results = {}
 
     def _solved_phases(self, result: eq.EquilibriumResult, compiled: _core.CompiledSystem, discovered: bool) -> dict[str, _Phase]:
@@ -679,6 +691,11 @@ class StatePoint(_Reads):
             name = _NAMES.get(wrt.lower(), wrt)
             if name in _INTENSIVE_DIRECTIONS and not getattr(declaration, name).free:
                 return _INTENSIVE_DIRECTIONS[name]
+            if name == "density" and self._density_target is not None:
+                return eq.SolvedStateActionDirection(
+                    0.0, 0.0, [0.0] * len(self._model.component_ids), [0.0] * len(self._model.active_parameter_values),
+                    volume_m3_per_mol=-(1.0 / self._density_target) / self._density_target,
+                )
             target = _MOLAR_TARGETS.get(name, name)
             if target in (*_MOLAR_TARGETS.values(), *_MOLAR_CALORIC_TOTALS.values()):
                 if getattr(declaration, target) is not None:

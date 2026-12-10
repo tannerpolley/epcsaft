@@ -484,7 +484,9 @@ static void build_layout(CompiledSystem& c, const CompiledSystem* prepared = nul
             add(RowKind::SolidAffinity, 0, s);
         }
         if (p.volume_m3) add(RowKind::Volume);
-        if (c.has_caloric_condition()) add(p.internal_energy_j ? RowKind::InternalEnergy : p.enthalpy_j ? RowKind::Enthalpy : RowKind::Entropy);
+        if (p.enthalpy_j) add(RowKind::Enthalpy);
+        if (p.entropy_j_per_k) add(RowKind::Entropy);
+        if (p.internal_energy_j) add(RowKind::InternalEnergy);
         if (p.critical || p.spinodal) {
             c.mode_count = c.component_count();
             for (std::size_t i = 0; i < c.mode_count; ++i) add(p.spinodal ? RowKind::SpinodalMode : RowKind::CriticalMode, 0, i);
@@ -571,9 +573,17 @@ static CompiledSystem compile_with_basis(
     const std::vector<std::vector<double>>* trial_basis, const CompiledSystem* prepared = nullptr,
     bool reaction_relaxed_split = false
 ) {
+    if (request.volume_m3 || request.volume_m3_per_mol || request.internal_energy_j || request.internal_energy_j_per_mol)
+        for (std::size_t i = 0; i < request.reactions.size(); ++i)
+            if (request.reactions[i].reference && !request.reactions[i].reference->reference_pressure_pa)
+                throw std::invalid_argument("system-pressure reaction reference with a volume or internal-energy specification: "
+                    + reaction_name(request.reactions[i], i));
+    const bool ideal_rank_case = request.pressure.free && !request.temperature.free
+        && (request.enthalpy_j || request.enthalpy_j_per_mol || request.internal_energy_j || request.internal_energy_j_per_mol);
     if (model.parameters().ideal_gas && (request.phases.size() != 1 || request.phases[0].kind != PhaseKind::Vapor
-        || request.temperature.free || request.pressure.free || !request.solids.empty() || request.discovery
-        || request.enthalpy_j || request.entropy_j_per_k || request.internal_energy_j || has_molar_targets(request) || request.source_reference || request.critical || request.spinodal || request.envelope
+        || request.temperature.free || (!ideal_rank_case && (request.pressure.free || request.enthalpy_j
+            || request.entropy_j_per_k || request.internal_energy_j || has_molar_targets(request)))
+        || !request.solids.empty() || request.discovery || request.source_reference || request.critical || request.spinodal || request.envelope
         || request.azeotrope || request.has_reaction_reference() || request.phases[0].packing_guess))
         throw std::invalid_argument("ideal-gas equilibrium requires one vapor at fixed T/P; calorics and phase searches deferred");
     if (std::any_of(request.reactions.begin(), request.reactions.end(), [](const auto& r) { return r.uses_species_thermochemistry(); })
@@ -748,24 +758,40 @@ static CompiledSystem compile_with_basis(
     if (!request.solids.empty() && (request.temperature.free || request.pressure.free))
         throw std::invalid_argument("solids require fixed T and P");
     const auto& phases = compiled.problem.phases;
-    compiled.free_intensive_count = request.temperature.free + request.pressure.free;
-    const std::size_t caloric_count = compiled.has_caloric_condition();
-    const auto& volume = compiled.problem.volume_m3;
-    const auto& internal = compiled.problem.internal_energy_j;
-    if (volume && (!std::isfinite(*volume) || *volume <= 0.0
-        || request.temperature.free != internal.has_value() || !request.pressure.free || compiled.pinned_count
-        || !request.topology_declared || request.discovery || compiled.has_reaction || (caloric_count && !internal)
-        || request.source_reference || !request.solids.empty() || request.critical || request.envelope || request.azeotrope
-        || std::any_of(z.begin(), z.end(), [](int v) { return v != 0; })))
-        throw std::invalid_argument("TV requires positive total volume, fixed T, free P and declared neutral nonreacting free phases");
-    if (internal && (!volume || phases.size() > 2))
-        throw std::invalid_argument("UV requires volume and one or two declared phases");
+    const auto& p = compiled.problem;
+    compiled.free_intensive_count = p.temperature.free + p.pressure.free;
+    const bool h = p.enthalpy_j.has_value(), s = p.entropy_j_per_k.has_value();
+    const bool v = p.volume_m3.has_value(), u = p.internal_energy_j.has_value();
+    const std::size_t target_count = h + s + v + u;
+    const bool isochoric = compiled.isochoric_cell();
+    if (target_count) {
+        const bool ph_ps = target_count == 1 && (h || s) && p.temperature.free && !p.pressure.free;
+        const bool tv_uv = isochoric && target_count == 1 + std::size_t(u) && p.temperature.free == u;
+        compiled.flash_pair = (target_count == 1 && compiled.free_intensive_count == 1
+                && ((v && !isochoric) || u || ((h || s) && p.pressure.free)))
+            || (target_count == 2 && h && s && compiled.free_intensive_count == 2);
+        if (u && p.temperature.free && p.pressure.free && !v)
+            throw std::invalid_argument("UV requires volume with internal energy when both T and P are free");
+        if ((!ph_ps && !tv_uv && !compiled.flash_pair) || compiled.pinned_count || p.discovery
+            || p.loading || p.critical || p.spinodal || p.envelope || p.azeotrope)
+            throw std::invalid_argument("unsupported flash specification: declare free phase amounts and an admitted T/P, "
+                "volume, enthalpy, entropy or internal-energy pair");
+        if (!ph_ps && (compiled.has_reaction || p.source_reference || !p.solids.empty()
+            || std::any_of(z.begin(), z.end(), [](int charge) { return charge != 0; })))
+            throw std::invalid_argument("volume and new caloric pairs require declared neutral nonreacting free phases");
+        if (compiled.flash_pair && ((p.temperature.free && !(request.temperature.value > 0.0))
+            || (p.pressure.free && !(request.pressure.value > 0.0))))
+            throw std::invalid_argument("flash specification requires an explicit guess for each free temperature or pressure");
+        if (v && (!std::isfinite(*p.volume_m3) || *p.volume_m3 <= 0.0))
+            throw std::invalid_argument("volume specification requires positive finite total volume");
+        if (isochoric && u && phases.size() > 2)
+            throw std::invalid_argument("UV requires volume and one or two declared phases");
+    }
     admit_conditions(compiled);
     // Scalar conditions e: a caloric row, two net critical equations or an envelope row.
-    const auto condition_count = compiled.has_caloric_condition() + volume.has_value()
+    const auto condition_count = target_count
         + 2 * request.critical.has_value() + request.spinodal.has_value() + request.envelope.has_value();
     if (compiled.free_intensive_count != compiled.pinned_count + condition_count) {
-        if (caloric_count) throw std::invalid_argument("PH/PS requires declared free amounts, free T and fixed P");
         if (compiled.free_intensive_count < compiled.pinned_count)  // so at least one phase is pinned
             throw std::invalid_argument("pinned phase " + std::find_if(phases.begin(), phases.end(), [](const auto& phase) { return phase.is_pinned(); })->name
                                         + " requires a free T or P");
@@ -773,7 +799,7 @@ static CompiledSystem compile_with_basis(
             "free temperature or pressure requires a pinned phase amount"
         );
     }
-    if (compiled.problem.phases.size() - compiled.pinned_count > compiled.rank + caloric_count + volume.has_value()) {
+    if (compiled.problem.phases.size() - compiled.pinned_count > compiled.rank + target_count) {
         const auto cause = "phase count exceeds balance rank for phase "
             + compiled.problem.phases.back().name + "; pin a phase or free T or P";
         if (reaction_relaxed_split) throw std::domain_error(cause);
