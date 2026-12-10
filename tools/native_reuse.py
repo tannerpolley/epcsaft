@@ -11,7 +11,11 @@ import shlex
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
+from functools import cache, partial
+from multiprocessing import get_context
 from pathlib import Path
 
 
@@ -55,6 +59,7 @@ class UnsavedFile(C.Structure):
 P = C.c_void_p
 Visit = C.CFUNCTYPE(C.c_uint, Cursor, Cursor, P)
 FieldVisit = C.CFUNCTYPE(C.c_uint, Cursor, P)
+InclusionVisit = C.CFUNCTYPE(None, P, C.POINTER(Location), C.c_uint, P)
 
 
 class Clang:
@@ -107,6 +112,7 @@ class Clang:
                 [Location, C.POINTER(P), C.POINTER(C.c_uint), P, P],
             ),
             ("getFileName", String, [P]),
+            ("getInclusions", None, [P, InclusionVisit, P]),
             ("Location_isInSystemHeader", C.c_int, [Location]),
             ("Cursor_isNull", C.c_int, [Cursor]),
             ("Cursor_getStorageClass", C.c_uint, [Cursor]),
@@ -272,17 +278,13 @@ class Operand:
 
 
 class Inventory:
-    def __init__(self, clang, native, exports=None):
-        self.exports = exports
+    def __init__(self, clang, native, directory, exported_readers):
         self.clang = clang
         self.native = str(native) + "/"
-        self.directory = native.parent
+        self.directory = directory
+        self.exported_readers = exported_readers
+        self.facts = UnitFacts()
         self.locations = {}
-        self.record_operands = defaultdict(set)
-        self.storage = {}
-        self.parameters = {}
-        self.uses = set()
-        self.expressions = set()
         self.occurrences = Counter()
         self.aliases = {}
 
@@ -470,6 +472,19 @@ class Inventory:
                 return self.identity(ref)
         return None
 
+    def observe_export(self, cursor, kind, owner, file):
+        name = owner.partition(" [")[0]
+        if name not in self.exported_readers:
+            return
+        clang = self.clang
+        if kind == "FunctionTemplate":
+            offset = C.c_uint()
+            clang.getExpansionLocation(clang.getCursorLocation(cursor), None, None, None, C.byref(offset))
+            self.facts.export_templates[name, Path(self.native, file), offset.value] = owner
+        else:
+            symbol = clang.string(clang.Cursor_getMangling(cursor))
+            self.facts.export_owners[symbol].add(owner)
+
     def visit(self, cursor, function="", call="", target="", record=""):
         clang = self.clang
         kind = clang.kind(cursor)
@@ -480,8 +495,8 @@ class Inventory:
             record = self.identity(cursor)
         if kind in FUNCTION:
             function = self.identity(cursor)
-            if self.exports is not None:
-                self.exports.observe(self, cursor, function, file)
+            if self.exported_readers:
+                self.observe_export(cursor, kind, function, file)
             call = target = ""
             parameters = [child for child in clang.children(cursor) if clang.kind(child) == "ParmDecl"]
             operands = [self.operand(child) for child in parameters]
@@ -495,7 +510,7 @@ class Inventory:
             for position, (child, operand) in enumerate(zip(parameters, operands), 1):
                 arg_file, arg_line = self.location(child)
                 omit = single_system and bool(re.fullmatch(r"const (?:\w+::)*CompiledSystem &", operand.type))
-                self.parameters.setdefault(
+                self.facts.parameters.setdefault(
                     (clang.usr(cursor), position), (function, position, operand, arg_file, arg_line, omit)
                 )
         if kind in {"FieldDecl", "C++ base class specifier"} or (kind == "VarDecl" and self.is_static(cursor)):
@@ -503,7 +518,7 @@ class Inventory:
             if kind == "VarDecl":
                 ty = clang.getCanonicalType(clang.getCursorType(cursor))
                 if not (clang.isConstQualifiedType(ty) and self.immutable_element(ty, set())):
-                    self.storage.setdefault(
+                    self.facts.storage.setdefault(
                         clang.usr(cursor),
                         (
                             "static",
@@ -514,8 +529,8 @@ class Inventory:
                         ),
                     )
             else:
-                self.record_operands[record].update(operand.records)
-                self.storage.setdefault(
+                self.facts.record_operands[record].update(operand.records)
+                self.facts.storage.setdefault(
                     clang.usr(cursor) or (record, operand, file, line), ("member", record, operand, file, line)
                 )
         elif kind == "VarDecl" and function:
@@ -538,16 +553,16 @@ class Inventory:
                 operand = self.operand(ref)
                 if operand.records:
                     source = self.identity(clang.getCursorSemanticParent(ref))
-                    self.uses.add(self.occurrence(cursor, (function, source, operand, call, file, line)))
+                    self.facts.uses.add(self.occurrence(cursor, (function, source, operand, call, file, line)))
         if kind == "DeclRefExpr" and function and call:
             for source, operand in self.aliases.get(clang.usr(clang.getCursorReferenced(cursor)), ()):
-                self.uses.add(self.occurrence(cursor, (function, source, operand, call, file, line)))
+                self.facts.uses.add(self.occurrence(cursor, (function, source, operand, call, file, line)))
         target = self.callable_target(cursor, target)
         children = clang.children(cursor)
         if kind == "ConditionalOperator" and function and len(children) == 3:
             field = self.retained_default(children[0], children[1:])
             if field:
-                self.expressions.add(
+                self.facts.expressions.add(
                     self.occurrence(cursor, Site("default", function, f"{field} selects an alternative", file, line))
                 )
         if kind == "LambdaExpr" and function and target:
@@ -555,10 +570,32 @@ class Inventory:
                 clang.getCanonicalType(clang.getCursorType(field)).kind in {101, 103, 104}
                 for field in clang.fields(clang.getCursorType(cursor))
             ):
-                self.expressions.add(self.occurrence(cursor, Site("callback", function, target, file, line)))
+                self.facts.expressions.add(self.occurrence(cursor, Site("callback", function, target, file, line)))
             target = ""
         for child in children:
             self.visit(child, function, call, target, record)
+
+
+class UnitFacts:
+    def __init__(self):
+        self.record_operands = defaultdict(set)
+        self.storage = {}
+        self.parameters = {}
+        self.uses = set()
+        self.expressions = set()
+        self.inclusions = set()
+        self.export_owners = defaultdict(set)
+        self.export_templates = {}
+
+    def merge(self, unit):
+        for record, operands in unit.record_operands.items():
+            self.record_operands[record].update(operands)
+        for key, declaration in unit.storage.items():
+            self.storage.setdefault(key, declaration)
+        for key, parameter in unit.parameters.items():
+            self.parameters.setdefault(key, parameter)
+        self.uses.update(unit.uses)
+        self.expressions.update(unit.expressions)
 
     def sites(self):
         storage = self.storage.values()
@@ -659,52 +696,89 @@ def production_commands(root, build):
         commands.append((directory, source, tuple(compile_args)))
     if seen != declared:
         raise RuntimeError(f"production compile database coverage differs from Meson: {sorted(seen ^ declared)}")
-    return sorted(set(commands))
+    return list(dict.fromkeys(commands))
 
 
-def scan(root, commands, overlays=None, exports=None):
-    clang = Clang()
-    resource = subprocess.check_output(["clang++-18", "-print-resource-dir"], text=True).strip()
-    inventory = Inventory(clang, root / "engine/native", exports)
-    unsaved = (UnsavedFile * len(overlays or {}))(
-        *(UnsavedFile(str(path).encode(), contents, len(contents)) for path, contents in (overlays or {}).items())
+@cache
+def clang_library():
+    return Clang()
+
+
+def extract_unit(root, resource, overlays, exported_readers, track_inclusions, command):
+    directory, source, args = command
+    clang = clang_library()
+    inventory = Inventory(clang, root / "engine/native", directory, exported_readers)
+    unsaved = (UnsavedFile * len(overlays))(
+        *(UnsavedFile(str(path).encode(), contents, len(contents)) for path, contents in overlays.items())
     )
+    arguments = [f"-working-directory={directory}", f"-resource-dir={resource}", *args]
+    argv = (C.c_char_p * len(arguments))(*(arg.encode() for arg in arguments))
     index = clang.createIndex(0, 0)
     try:
-        for directory, source, args in commands:
-            if exports is not None:
-                exports.command = directory, source, args
-            inventory.directory = directory
-            inventory.locations.clear()
-            inventory.occurrences.clear()
-            inventory.aliases.clear()
-            arguments = [
-                f"-working-directory={directory}",
-                f"-resource-dir={resource}",
-                *args,
-            ]
-            argv = (C.c_char_p * len(arguments))(*(arg.encode() for arg in arguments))
-            unit = clang.parseTranslationUnit(index, str(source).encode(), argv, len(argv), unsaved, len(unsaved), 0)
-            if not unit:
-                raise RuntimeError(f"Clang could not inspect {source.relative_to(root)}")
-            try:
-                errors = []
-                for i in range(clang.getNumDiagnostics(unit)):
-                    diagnostic = clang.getDiagnostic(unit, i)
-                    if clang.getDiagnosticSeverity(diagnostic) >= 3:  # CXDiagnostic_Error
-                        errors.append(clang.string(clang.formatDiagnostic(diagnostic, 0)))
-                    clang.disposeDiagnostic(diagnostic)
-                if errors:
-                    raise RuntimeError(f"Clang could not inspect {source.relative_to(root)}: " + "\n".join(errors))
-                inventory.visit(clang.getTranslationUnitCursor(unit))
-            finally:
-                clang.disposeTranslationUnit(unit)
+        unit = clang.parseTranslationUnit(index, str(source).encode(), argv, len(argv), unsaved, len(unsaved), 0)
+        if not unit:
+            raise RuntimeError(f"Clang could not inspect {source.relative_to(root)}")
+        try:
+            errors = []
+            for i in range(clang.getNumDiagnostics(unit)):
+                diagnostic = clang.getDiagnostic(unit, i)
+                if clang.getDiagnosticSeverity(diagnostic) >= 3:  # CXDiagnostic_Error
+                    errors.append(clang.string(clang.formatDiagnostic(diagnostic, 0)))
+                clang.disposeDiagnostic(diagnostic)
+            if errors:
+                raise RuntimeError(f"Clang could not inspect {source.relative_to(root)}: " + "\n".join(errors))
+            inventory.visit(clang.getTranslationUnitCursor(unit))
+            if track_inclusions:
+                @InclusionVisit
+                def record_inclusion(file, stack, depth, data):
+                    name = clang.string(clang.getFileName(file))
+                    inventory.facts.inclusions.add((directory / name).resolve())
+
+                clang.getInclusions(unit, record_inclusion, None)
+            return inventory.facts
+        finally:
+            clang.disposeTranslationUnit(unit)
     finally:
         clang.disposeIndex(index)
-    return inventory.sites()
 
 
-def inspect(root: Path, build: Path, revision: str | None = None, exports=None) -> tuple[int, list[Site]]:
+def extract_units(root, commands, overlays, jobs, *, exported_readers=(), track_inclusions=False):
+    if not commands:
+        return
+    resource = subprocess.check_output(["clang++-18", "-print-resource-dir"], text=True).strip()
+    extract = partial(extract_unit, root, resource, overlays, exported_readers, track_inclusions)
+    workers = 1
+    if jobs != 1 and len(commands) > 1:
+        limit = int(subprocess.check_output([Path(__file__).with_name("build-jobs"), "1024"], text=True))
+        workers = min(limit, jobs or limit, len(commands))
+    if workers == 1:
+        yield from map(extract, commands)
+    else:
+        # The first declaration wins in the merge, so yield in compile database order.
+        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+            yield from pool.map(extract, commands)
+
+
+def scan(root, commands, overlays=None, exports=None, *, jobs=None, baseline=None):
+    overlays = overlays or {}
+    unchanged = {
+        command: unit
+        for command, unit in (baseline or {}).items()
+        if command[1] not in overlays and unit.inclusions.isdisjoint(overlays)
+    }
+    pending = [command for command in commands if command not in unchanged]
+    readers = exports.readers if exports is not None else ()
+    facts = UnitFacts()
+    with closing(extract_units(root, pending, overlays, jobs, exported_readers=readers)) as updated:
+        for command in commands:
+            unit = unchanged[command] if command in unchanged else next(updated)
+            facts.merge(unit)
+            if exports is not None:
+                exports.merge(command, unit)
+    return facts.sites()
+
+
+def inspect(root: Path, build: Path, revision: str | None = None, exports=None, *, jobs=None) -> tuple[int, list[Site]]:
     commands = production_commands(root, build)
     overlays = {}
     if revision:
@@ -729,7 +803,7 @@ def inspect(root: Path, build: Path, revision: str | None = None, exports=None) 
                 raise RuntimeError("the requested revision needs a production compile database of its own")
             if status != "A":
                 overlays[root / path] = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=root)
-    return len(commands), scan(root, commands, overlays, exports)
+    return len(commands), scan(root, commands, overlays, exports, jobs=jobs)
 
 
 def table(revision: str, units: int, sites: list[Site]) -> str:
@@ -806,7 +880,7 @@ def classify(path, sites, update=False):
     return failures
 
 
-def self_test(root, build):
+def self_test(root, build, *, jobs=None):
     commands = production_commands(root, build)
 
     entries = json.loads((build / "compile_commands.json").read_text())
@@ -822,14 +896,25 @@ def self_test(root, build):
             raise AssertionError("omitted native ASL translation unit was accepted")
     yield "compile database missing the production ASL translation unit refused"
 
-    def additions(file, mutate):
-        selected = [command for command in commands if command[1].name == file]
+    # The production controls each compare one source file, under all its compile commands.
+    mutation_files = {"fit.cpp", "phase_boundary.cpp", "observations.cpp", "helmholtz_model.cpp"}
+    mutation_commands = [command for command in commands if command[1].name in mutation_files]
+    baseline = dict(zip(
+        mutation_commands, extract_units(root, mutation_commands, {}, jobs, track_inclusions=True), strict=True
+    ))
+
+    def compare(file, mutate):
+        selected = [command for command in mutation_commands if command[1].name == file]
         assert selected, f"missing mutation translation unit {file}"
         source = selected[0][1]
-        before = scan(root, selected)
-        after = scan(root, selected, {source: mutate(source.read_text()).encode()})
-        baseline = Counter(site.key for site in before)
-        growth = Counter(site.key for site in after) - baseline
+        before = scan(root, selected, baseline=baseline)
+        after = scan(root, selected, {source: mutate(source.read_text()).encode()}, jobs=jobs, baseline=baseline)
+        return before, after
+
+    def additions(file, mutate):
+        before, after = compare(file, mutate)
+        counts = Counter(site.key for site in before)
+        growth = Counter(site.key for site in after) - counts
         return [site for site in after if site.key in growth]
 
     for name in ("column_buffer", "trial_dimension"):
@@ -952,11 +1037,8 @@ double replay_activity(const Prediction& prediction) {
         assert marker in text
         return text.replace(marker, "\n" + marker, 1)
 
-    selected = [entry for entry in commands if entry[1].name == "helmholtz_model.cpp"]
-    source = selected[0][1]
-    before = Counter(site.key for site in scan(root, selected))
-    after = scan(root, selected, {source: move_lambda(source.read_text()).encode()})
-    assert before == Counter(site.key for site in after)
+    before, after = compare("helmholtz_model.cpp", move_lambda)
+    assert Counter(site.key for site in before) == Counter(site.key for site in after)
     assert not any(str(root) in part for site in after for part in site.key)
     yield "moving cppad_initialized by a line preserves all production keys and counts"
 
@@ -1012,7 +1094,8 @@ inline auto copied(int State::* p) { return [p](State s) { return s.*p; }; }
         first.write_text('#include "fixture.hpp"\nvoid epcsaft::read_state(const State&) {}\n')
         second.write_text('#include "fixture.hpp"\n')
         two = [(native, path, ("-std=c++20",)) for path in (first, second)]
-        sites = scan(fixture, two)
+        baseline = dict(zip(two, extract_units(fixture, two, {}, jobs, track_inclusions=True), strict=True))
+        sites = scan(fixture, two, baseline=baseline)
 
         def matching(kind, owner, operand=""):
             return [s for s in sites if s.kind == kind and owner in s.owner and operand in s.operand]
@@ -1022,7 +1105,7 @@ inline auto copied(int State::* p) { return [p](State s) { return s.*p; }; }
         for owner, field in (("::copied_system ", "::system"), ("::prepared_value ", "::prepared")):
             assert len(matching("forward", owner, field)) == 1, f"missing retained-field alias in {owner}"
         duplicate = header.read_text().replace("read(alias);", "read(alias); read(alias);")
-        planted = scan(fixture, two, {header: duplicate.encode()})
+        planted = scan(fixture, two, {header: duplicate.encode()}, jobs=jobs, baseline=baseline)
         key = matching("forward", "::replay ", "::system")[0].key
         assert Counter(s.key for s in planted)[key] == 4
         yield "two translation units count one reader, a local alias and both macro evaluations; duplicate call increases count"
