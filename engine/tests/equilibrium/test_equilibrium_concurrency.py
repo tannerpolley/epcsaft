@@ -11,7 +11,7 @@ from threading import Barrier, Event
 
 import pytest
 
-from epcsaft import Mixture, Parameters, _core
+from epcsaft import Mixture, Parameters, _core, trace
 from epcsaft.equilibrium import Amounts, EquilibriumStart, EquilibriumWorkLimits, Free, Phase, Pinned, Problem
 from tests.packets import parameters_json
 
@@ -162,15 +162,25 @@ def hold_sparse_ipopt() -> Iterator[None]:
         guard.epcsaft_sparse_ipopt_unlock()
 
 
-def test_sparse_initialize_preserves_log_until_lock_acquired(binary: Mixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # The options file takes precedence over the dense environment override.
-    monkeypatch.setenv("EPCSAFT_IPOPT_LINEAR_SOLVER", "dense")
-    log = tmp_path / "ipopt.log"
-    options = tmp_path / "ipopt.opt"
-    options.write_text(f'linear_solver mumps\noutput_file "{log}"\nfile_print_level 5\n', encoding="utf-8")
-    monkeypatch.setenv("EPCSAFT_IPOPT_OPTIONS_FILE", str(options))
+@pytest.mark.parametrize("from_file", [False, True], ids=["trace", "options-file"])
+def test_sparse_initialize_preserves_log_until_lock_acquired(
+    binary: Mixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, from_file: bool,
+) -> None:
+    trace_log = tmp_path / "trace.log"
+    log = trace_log
+    monkeypatch.delenv("EPCSAFT_IPOPT_OPTIONS_FILE", raising=False)
+    monkeypatch.setenv("EPCSAFT_IPOPT_LINEAR_SOLVER", "mumps")
+    if from_file:
+        # The options file takes precedence over the dense override and the trace destination.
+        log = tmp_path / "ipopt.log"
+        options = tmp_path / "ipopt.opt"
+        options.write_text(f'linear_solver mumps\noutput_file "{log}"\nfile_print_level 5\n', encoding="utf-8")
+        monkeypatch.setenv("EPCSAFT_IPOPT_OPTIONS_FILE", str(options))
+        monkeypatch.setenv("EPCSAFT_IPOPT_LINEAR_SOLVER", "dense")
     sentinel = "previous journal contents\n"
-    log.write_text(sentinel, encoding="utf-8")
+    if from_file:
+        log.write_text(sentinel, encoding="utf-8")
+    trace_log.write_text(sentinel, encoding="utf-8")
     problem = Problem(
         phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))],
         T=180.0, P=Free(1e5), feed=Amounts({"methane": 0.5, "ethane": 0.5}),
@@ -178,21 +188,31 @@ def test_sparse_initialize_preserves_log_until_lock_acquired(binary: Mixture, mo
     entered = Event()
 
     def solve() -> _core.EquilibriumStartsResult:
-        entered.set()
-        return _core.solve_equilibrium_starts(binary._model, problem, [EquilibriumStart()], EquilibriumWorkLimits())
+        with trace(ipopt_log=str(trace_log), ipopt_print_level=5):
+            entered.set()
+            result = _core.solve_equilibrium_starts(binary._model, problem, [EquilibriumStart()], EquilibriumWorkLimits())
+        return result
 
     with ThreadPoolExecutor(1) as pool:
         with hold_sparse_ipopt():
             worker = pool.submit(solve)
             assert entered.wait(15)
             assert not wait([worker], timeout=0.3).done
-            assert log.read_text(encoding="utf-8") == sentinel
+            waiting_trace = trace_log.read_text(encoding="utf-8")
+            if from_file:
+                assert log.read_text(encoding="utf-8") == sentinel
+            if not from_file:
+                # The waiting attempt has selected MUMPS. A new attempt should select dense.
+                monkeypatch.setenv("EPCSAFT_IPOPT_LINEAR_SOLVER", "dense")
         result, = worker.result(timeout=15).results
-    assert result is not None and result.success and result.linear_solver == "mumps"
+    assert result is not None and result.success
+    assert (waiting_trace, result.linear_solver) == (sentinel, "mumps")
     text = log.read_text(encoding="utf-8")
     assert "EXIT: Optimal Solution Found." in text and sentinel not in text
     print("sparse Initialize: journal contents preserved while blocked, complete solve log after release")
-    monkeypatch.delenv("EPCSAFT_IPOPT_OPTIONS_FILE")
+    if from_file:
+        assert trace_log.read_text(encoding="utf-8") == sentinel
+        monkeypatch.delenv("EPCSAFT_IPOPT_OPTIONS_FILE")
     with ThreadPoolExecutor(1) as pool:
         with hold_sparse_ipopt():
             dense, = pool.submit(solve).result(timeout=15).results
