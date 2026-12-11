@@ -512,8 +512,8 @@ structure = [
 
 [package.metadata]
 requires-dist = [
-    { name = "idaes-pse", marker = "extra == 'idaes'", specifier = "==2.12.0" },
-    { name = "pyomo", marker = "extra == 'idaes'", specifier = "==6.10.1" },
+    { name = "idaes-pse", marker = "extra == 'idaes'", specifier = ">=2.12.0,<3" },
+    { name = "pyomo", marker = "extra == 'idaes'", specifier = ">=6.10.1,<7" },
     { name = "rdkit", marker = "extra == 'structure'", specifier = "==2025.9.6" },
 ]
 provides-extras = ["idaes", "structure"]
