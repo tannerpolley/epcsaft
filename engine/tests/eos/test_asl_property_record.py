@@ -550,7 +550,7 @@ def test_multisalt_zero_weight_matches_finite_differences(evidence: Any) -> None
     # These six directions span the physical chart. The charge-null identity
     # checks the remaining linear combination of each raw gradient and Hessian.
     directions = np.array([*np.eye(7)[:3], [0, 0, 0, 1, 0, 0, 1], [0, 0, 0, 0, 1, 0, 1], [0, 0, 0, 0, 0, 1, 2]])
-    steps = (1e-3, 80.0, 1e-5, 1e-5, 2e-6, 1e-5)
+    steps = (1e-3, 160.0, 1e-5, 1e-5, 2e-6, 1e-5)
     eps = np.finfo(float).eps
     for row, reference in enumerate(values):
         f0, _, _ = property_fgh(text, q, row, 0)
@@ -574,14 +574,9 @@ def test_multisalt_zero_weight_matches_finite_differences(evidence: Any) -> None
             difference = (stencil @ operands) / (2.0 * h)
             exact = np.array([g @ d, *(H @ d)])
             bound = np.array([1e-6, *([1e-5] * len(q))]) * abs(exact) + 10.0 * eps * (abs(stencil) @ abs(operands)) / (2.0 * h)
-            # Mixed (composition, P) entries are verified along their composition directions; a small P step of an O(1)
-            # composition gradient is roundoff-limited (same rule as test_charged_derivatives_match_central_differences).
-            checked = slice(0, 3) if d[1] else slice(None)
-            evidence.observe(f"asl-zero-potassium-{row}-{d.tolist()}", exact=exact[checked].tolist(),
-                             difference=difference[checked].tolist(), error_bound=bound[checked].tolist())
-            assert np.isfinite(difference[checked]).all() and np.all(abs(difference[checked] - exact[checked]) <= bound[checked]), (
-                row, d, difference[checked], exact[checked], bound[checked]
-            )
+            evidence.observe(f"asl-zero-potassium-{row}-{d.tolist()}", exact=exact.tolist(),
+                             difference=difference.tolist(), error_bound=bound.tolist())
+            assert np.isfinite(difference).all() and np.all(abs(difference - exact) <= bound), (row, d, difference, exact, bound)
 
 
 def test_nacl_single_ion_projector_consistency(evidence: Any) -> None:
