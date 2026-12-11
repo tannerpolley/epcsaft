@@ -3259,13 +3259,27 @@ the regular part with the Born contribution, using the same site equations and
 pressure closure. Density, caloric residuals and solvent fugacity admit a first
 salt action and a mixed action with a direction tangent to the ion-free face.
 Two salt directions give a singular curvature. A charged species fugacity
-contains a $\sqrt{I}$ term, so even its first salt action is singular. These
-actions report `ionic_insertion` and preserve the central value. Ionic
+contains a $\sqrt{I}$ term with amplitude proportional to
+$\sqrt{\rho/(T\epsilon_{r,\mathrm{bulk}})^3}$ at fixed composition directions.
+The first salt action is singular. A second action with one salt direction
+is finite when the other direction leaves this amplitude stationary on the
+pressure chart. Its regular screening coefficient comes from the quadratic
+term in ionic number densities. With $S=\sum_i n_i z_i^2$,
+$D=\sum_i n_i z_i^2 d_i$ and $C=\sum_i n_i z_i d_i$, use the finite-size
+diameter for Debye–Hückel and the segment diameter $\sigma_i$ for MSA.
+The quadratic term in $\beta A/V$ is $\pi\ell_B^2 S D$ for Debye–Hückel and
+$\pi\ell_B^2 S D-\pi\ell_B C^2/2$ for MSA. The first follows by expanding
+`debye_finite_size_chi`. In `primitive_msa_helmholtz`, the leading root
+$\Gamma_0^2=\pi\ell_B S$ makes the cubic energy stationary in $\Gamma$, so
+the first correction to $\Gamma$ cancels at quadratic order.
+Singular actions report `ionic_insertion` and preserve the central value. Ionic
 insertions that would activate cation mixing without its solvent are also
 refused.
 
-Ideal and Total entropy report `support_change` when a direction enters an
-absent species, through `x ln x`. Neutral insertions in models with a multipole
+Ideal and Total entropy report `support_change` when all requested directions
+act on the same absent species, through `x ln x`. A tangent to that species'
+zero-weight face removes this singular term from the mixed action. The tape
+keeps the regular thermal and density terms for each species. Neutral insertions in models with a multipole
 term keep their `support_change` refusal, since the A2-only branch with every
 dipole absent omits A3 (full EOS 4.1).
 

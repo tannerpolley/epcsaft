@@ -252,7 +252,8 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     const std::vector<Fixed>& mole_fractions,
     const std::vector<double>& reference_mole_fractions,
     const ParameterSet& parameters,
-    const std::vector<Fixed>* segment_sizes = nullptr
+    const std::vector<Fixed>* segment_sizes = nullptr,
+    bool ion_free_regular_part = false
 ) {
     if (std::none_of(parameters.charge_number.begin(), parameters.charge_number.end(), [](int z) { return z != 0; }))
         return {};
@@ -281,19 +282,36 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     if constexpr (std::is_same_v<Scalar, double>) {
         if (!(bulk_permittivity > 0.0) || !std::isfinite(bulk_permittivity))
             throw core::FluidDomainError("bulk relative permittivity is nonpositive");
-        if (charge_square_sum == 0.0) return {bulk_permittivity, Scalar(0.0)};
+        if (charge_square_sum == 0.0 && !ion_free_regular_part) return {bulk_permittivity, Scalar(0.0)};
     }
-    if (reference_charge == 0.0) return {bulk_permittivity, Scalar(0.0)};
+    if (reference_charge == 0.0 && !ion_free_regular_part) return {bulk_permittivity, Scalar(0.0)};
 
-    if (msa_screening(parameters.electrolyte_form)) {
+    const bool msa = msa_screening(parameters.electrolyte_form);
+    if (msa || reference_charge == 0.0) {
         const Scalar number_density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
         if (permittivity_primal(scalar_lead(number_density)) == 0.0)
             return {bulk_permittivity, Scalar(0.0)};
-        const auto evaluated = segment_sizes ? std::vector<Fixed>{} : segment_sigma(temperature, parameters);
+        const auto evaluated = msa && !segment_sizes ? segment_sigma(temperature, parameters) : std::vector<Fixed>{};
         const auto& sigma = segment_sizes ? *segment_sizes : evaluated;
         const Scalar bjerrum_length = Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
             / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
             / (bulk_permittivity * temperature);
+        if (reference_charge == 0.0) {
+            // Quadratic terms after the universal Debye limiting term. In DH, chi(r)=1-3r/4+O(r²).
+            // In MSA the O(I) correction to gamma cancels in the energy at the leading screening root.
+            Fixed charge_square{}, size_moment{}, charge_size{};
+            for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
+                const int z = parameters.charge_number[i];
+                if (z == 0) continue;
+                const auto charge = mole_fractions[i] * z;
+                const auto size = msa ? sigma[i] : parameters.debye_huckel_diameter_angstrom[i];
+                charge_square += charge * z;
+                size_moment += charge * z * size;
+                if (msa) charge_size += charge * size;
+            }
+            return {bulk_permittivity, (PI * number_density * bjerrum_length)
+                * (bjerrum_length * charge_square * size_moment - 0.5 * charge_size * charge_size)};
+        }
         std::vector<Scalar> inputs{bjerrum_length};
         for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
             if (parameters.charge_number[i] == 0) continue;

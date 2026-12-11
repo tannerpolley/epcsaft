@@ -606,8 +606,11 @@ neutral weight follows the exact infinite-dilution limit when the weights sum
 to a positive value. A zero ion weight has smooth ordinary property derivatives
 when ionic strength is positive. At an ion-free solvent, density, enthalpy and
 solvent fugacity admit first salt actions and mixed salt–tangent actions. Ion
-fugacity salt slopes and two-salt curvatures are singular, so an ASL request for
-one of these entries returns `support_insertion` for the selected row. Marking
+fugacity salt slopes and two-salt curvatures are singular. Native mixed ion
+fugacity actions are finite if the tangent leaves the leading screening
+amplitude stationary. Native ideal and total entropy admit temperature–salt
+actions because the singular ideal mixing term is temperature-independent.
+An ASL request for a singular entry returns `support_insertion` for the selected row. Marking
 salt weights constant retains the values and tangent Hessians. A resolved
 opposite-side root is refused. A sole unclassified root is admitted
 for ordinary property records; `require_phase_identity=True` refuses it for the
@@ -623,9 +626,11 @@ the cause one of `invalid_input`, `support_insertion`, `no_density_root`,
 owned thermochemistry endpoint keeps its value while its temperature derivative is
 unavailable. A record with charged components first refuses weights whose
 normalized charge sum exceeds the native electroneutrality tolerance
-(`invalid_input: non-electroneutral composition`), then uses
-`x = Pw / sum(Pw)` with `P = I - z z^T / z^T z`, the projector onto the
-charge-null space. Each weight column therefore differentiates along a sum- and
+(`invalid_input: non-electroneutral composition`). At the central point the
+callback removes charge roundoff from the excess charge group before normalization
+and preserves exact zero weights. The weight derivatives use
+`P = I - z z^T / z^T z`, the projector onto the charge-null space.
+Each weight column therefore differentiates along a sum- and
 charge-free native direction; a single-ion column is the derivative of `f(Pw)`
 (for NaCl, half the salt derivative). Only neutral combinations of single-ion
 `ln(phi_i)` rows are physical. `epcsaft.idaes.property_configuration` declares

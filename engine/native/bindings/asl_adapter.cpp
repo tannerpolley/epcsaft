@@ -535,8 +535,9 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
     return rows.values[row];
 }
 
-// Pressure-chart property callback (#73): q = (T, P, w_1..w_C, theta_1..theta_m), u = Pw with P = I - zz'/z'z the charge-null projector
-// (identity for a neutral record), s = sum(u), x = u/s. Native pressure actions along the O(1), sum- and charge-free
+// Pressure-chart property callback (#73): q = (T, P, w_1..w_C, theta_1..theta_m). At the admitted center,
+// u is w with support-preserving charge roundoff removed, s = sum(u), x = u/s. Weight derivatives use
+// P = I - zz'/z'z (identity for a neutral record). Native actions along the O(1), sum- and charge-free
 // directions b_j = Pe_j - x sigma_j, sigma_j = 1'Pe_j, supply the value and actions; only dx/dw_j = b_j/s and the exact
 // chain d2x/dw_j dw_k = -(sigma_k dx/dw_j + sigma_j dx/dw_k)/s are applied here. Rows: 0 density, 1 total enthalpy,
 // 2 + i ln(phi_i), 2 + C + s the solid row l_s. A theta column is one native parameter direction at fixed (T, P, x); x does
@@ -607,8 +608,20 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
         const double total = std::accumulate(u.begin(), u.end(), 0.0);
         for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / total;
         context.model->validate_electroneutrality(x);
-        const double zw = std::inner_product(z.begin(), z.end(), u.begin(), 0.0), z1 = std::accumulate(z.begin(), z.end(), 0.0);
-        for (std::size_t i = 0; i < c; ++i) u[i] -= z[i] * zw / zz, sigma[i] = 1.0 - z[i] * z1 / zz;
+        const double z1 = std::accumulate(z.begin(), z.end(), 0.0);
+        double positive = 0.0, negative = 0.0;
+        for (std::size_t i = 0; i < c; ++i) {
+            const double charge = z[i] * u[i];
+            positive += std::max(0.0, charge);
+            negative += std::max(0.0, -charge);
+            sigma[i] = 1.0 - z[i] * z1 / zz;
+        }
+        // Shrink the excess charge group proportionally so trace and zero weights stay nonnegative.
+        if (positive != negative) {
+            const double factor = std::min(positive, negative) / std::max(positive, negative);
+            for (std::size_t i = 0; i < c; ++i)
+                if (u[i] > 0.0 && (positive > negative ? z[i] > 0 : z[i] < 0)) u[i] *= factor;
+        }
     }
     const double sum = std::accumulate(u.begin(), u.end(), 0.0);
     for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / sum;

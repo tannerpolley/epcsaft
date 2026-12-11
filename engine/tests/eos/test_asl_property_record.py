@@ -12,7 +12,7 @@ import os
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, cast
+from typing import Any, Callable, Iterable, cast
 
 import numpy as np
 import pytest
@@ -447,27 +447,119 @@ def test_born_insertion_enthalpy_mixed_parameter(evidence: Any) -> None:
     assert abs(fine - exact) <= abs(coarse - fine)
 
 
+@pytest.mark.parametrize("family", (ParameterFamily.BornDiameter, ParameterFamily.DebyeHuckelDiameter, ParameterFamily.SigmaConstant))
+def test_figiel_ion_fugacity_mixed_diameter_salt(family: ParameterFamily, evidence: Any) -> None:
+    parameters = charged("Born").parameters
+    if family == ParameterFamily.SigmaConstant:
+        # Use the same parameters in a manufactured MSA variant to exercise its separate screening limit.
+        document = document_mapping(parameters)
+        for item in cast(list[dict[str, Any]], document["model_families"]):
+            if item["kind"] == "electrolyte":
+                item["choice"] = "msa-born"
+        parameters = Parameters.from_mapping(document, components=BRINE)
+    model = Mixture(parameters, active_parameters=[ActiveParameter(family, (1,))])
+    salt = PressureActionDirection(0.0, 0.0, [-2.0, 1.0, 1.0])
+    diameter = PressureActionDirection(0.0, 0.0, [0.0] * 3, [ParameterActionDirection(family, [1], 1.0)])
+    status = _core.PropertyActionStatus
+
+    def sodium(h: float, *directions: PressureActionDirection) -> Any:
+        return model.pressure_actions(298.15, 1e5, x=[1.0 - 2.0 * h, h, h], phase="liquid",
+                                      observables=[PropertyObservable.LogFugacityCoefficient],
+                                      directions=list(directions)).results[1]
+
+    for directions in ((salt,), (salt, salt)):
+        refused = sodium(0.0, *directions)
+        assert refused.status == status.IonicInsertion and refused.action is None and np.isfinite(refused.value)
+    mixed = sodium(0.0, diameter, salt)
+    assert mixed.status == status.Available and np.isfinite(mixed.action)
+    reverse = sodium(0.0, salt, diameter)
+    assert reverse.status == status.Available
+    assert reverse.action == pytest.approx(mixed.action, rel=1e-10)
+    steps = (1e-4, 1e-5, 1e-6)
+    center = sodium(0.0, diameter).action
+    differences = np.array([(sodium(h, diameter).action - center) / h for h in steps])
+    errors = abs(differences - mixed.action)
+    evidence.observe(f"figiel-ion-fugacity-{family}-salt", exact=mixed.action, steps=steps,
+                     differences=differences.tolist())
+    assert np.all(errors[1:] < errors[:-1])
+    # After a tenfold step reduction, the fine O(sqrt(h)) error is about 0.46 of the stencil change.
+    assert errors[-1] < 0.6 * abs(differences[-1] - differences[-2])
+    if family == ParameterFamily.BornDiameter:
+        assert mixed.action == pytest.approx(-2.34120503, abs=1e-7)
+
+
+def test_held_ion_free_mixed_observables(evidence: Any) -> None:
+    form = p3_forms()["polynomial"]
+    model = held(thermochemistry=record(form, form, form))
+    observables = list(cast(Iterable[PropertyObservable], PropertyObservable))
+    salt = PressureActionDirection(0.0, 0.0, [-2.0, 1.0, 1.0])
+    temperature = PressureActionDirection(1.0, 0.0, [0.0] * 3)
+    pressure = PressureActionDirection(0.0, 1.0, [0.0] * 3)
+    status = _core.PropertyActionStatus
+
+    def actions(h: float, *directions: PressureActionDirection) -> Any:
+        return model.pressure_actions(298.15, 1e5, x=[1.0 - 2.0 * h, h, h], phase="liquid",
+                                      observables=observables, directions=list(directions)).results
+
+    entropy = (PropertyObservable.IdealEntropy, PropertyObservable.TotalEntropy)
+    regular_ideal = (PropertyObservable.IdealEnthalpy, PropertyObservable.IdealInternalEnergy,
+                     PropertyObservable.IdealIsobaricHeatCapacity, PropertyObservable.IdealIsochoricHeatCapacity)
+    for directions in ((salt,), (temperature, salt), (pressure, salt), (salt, salt)):
+        rows = actions(0.0, *directions)
+        assert len(rows) == len(observables) + 2  # ln(phi) supplies three component rows.
+        for row in rows:
+            expected = status.Available
+            if row.component in (1, 2) or (directions == (salt, salt) and row.observable not in regular_ideal):
+                expected = status.IonicInsertion
+            elif directions == (salt,) and row.observable in entropy:
+                expected = status.SupportChange
+            assert row.status == expected and np.isfinite(row.value), (directions, row.observable, row.component)
+            assert (row.action is not None and np.isfinite(row.action)) == (expected == status.Available)
+
+    index = observables.index(PropertyObservable.TotalEntropy)
+    exact = actions(0.0, temperature, salt)[index].action
+    center = actions(0.0, temperature)[index].action
+    steps = (1e-4, 1e-5, 1e-6)
+    differences = np.array([(actions(h, temperature)[index].action - center) / h for h in steps])
+    errors = abs(differences - exact)
+    evidence.observe("held-total-entropy-temperature-salt", exact=exact, steps=steps, differences=differences.tolist())
+    assert np.all(errors[1:] < errors[:-1])
+    assert errors[-1] < 0.6 * abs(differences[-1] - differences[-2])
+
+
+def test_held_mixed_density_without_observables(evidence: Any) -> None:
+    batch = held().pressure_actions(298.15, 1e5, x=[1.0, 0.0, 0.0], phase="liquid", observables=[],
+                                    directions=[PressureActionDirection(1.0, 0.0, [0.0] * 3),
+                                                PressureActionDirection(0.0, 0.0, [-2.0, 1.0, 1.0])])
+    assert batch.density_status == _core.PropertyActionStatus.Available
+    assert not batch.results and batch.density_mixed_action is not None
+    same(evidence, "held-density-only-temperature-salt", batch.density_mixed_action, -88.99796775, atol=1e-8, rtol=0)
+
+
 def test_multisalt_zero_weight_matches_finite_differences(evidence: Any) -> None:
     form = p3_forms()["polynomial"]
-    ids = ("water", "sodium-cation", "potassium-cation", "chloride-anion")
+    ids = ("water", "sodium-cation", "potassium-cation", "magnesium-cation", "chloride-anion")
     model = Mixture(Parameters.from_json(parameters_json("held-2014-strategy2", 1), components=ids),
-                    thermochemistry=record(form, form, form, form))
+                    thermochemistry=record(*([form] * len(ids))))
     text = property_asl_record(model)
-    q = np.array([298.15, 1e5, 1.0, 0.04, 0.0, 0.04])
+    q = np.array([298.15, 1e5, 1.0, 0.1, 0.0, 0.1, 0.3])
     central = model.state(q[0], P=q[1], x=q[2:] / q[2:].sum(), phase="liquid")
     assert central.log_fugacity_coefficient is not None
     values = [central.molar_density, central.total_enthalpy, *central.log_fugacity_coefficient]
-    z = np.array([0, 0, 0, 1, 1, -1])
-    # These five directions span the physical chart. The charge-null identity
+    z = np.array([0, 0, 0, 1, 1, 2, -1])
+    # These six directions span the physical chart. The charge-null identity
     # checks the remaining linear combination of each raw gradient and Hessian.
-    directions = np.array([*np.eye(6)[:3], [0, 0, 0, 1, 0, 1], [0, 0, 0, 0, 1, 1]])
-    steps = (1e-3, 80.0, 1e-5, 1e-5, 2e-6)
+    directions = np.array([*np.eye(7)[:3], [0, 0, 0, 1, 0, 0, 1], [0, 0, 0, 0, 1, 0, 1], [0, 0, 0, 0, 0, 1, 2]])
+    steps = (1e-3, 80.0, 1e-5, 1e-5, 2e-6, 1e-5)
     eps = np.finfo(float).eps
-    for row in range(6):
+    for row, reference in enumerate(values):
+        f0, _, _ = property_fgh(text, q, row, 0)
+        f1, g1, _ = property_fgh(text, q, row, 1)
         f, g, H = property_fgh(text, q, row, 2)
         assert np.isfinite(f) and np.isfinite(g).all() and np.isfinite(H).all()
-        assert values[row] is not None
-        same(evidence, f"asl-zero-potassium-value-{row}", f, values[row], atol=0.0, rtol=1e-10)
+        assert reference is not None
+        assert f0 == f1 == f and np.array_equal(g1, g)
+        same(evidence, f"asl-zero-potassium-value-{row}", f, reference, atol=0.0, rtol=1e-10)
         assert abs(g @ z) <= 1e-10 * (abs(g) @ abs(z))
         assert np.all(abs(H @ z) <= 1e-10 * (abs(H) @ abs(z)))
         for d, h in zip(directions, steps, strict=True):
