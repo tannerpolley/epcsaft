@@ -104,10 +104,16 @@ identity, license and provenance. Installed copies are in epcsaft/data/packets.
 * feos-gross-sadowski-2001/1 and feos-gross-sadowski-2002/1: FeOs MIT
   distributions. Each packet.toml retains the FeOs copyright, permission
   and disclaimer. Gross and Sadowski are cited for the numerical values.
-* nasa-glenn-2002-ideal-gas/1: 17 ideal-gas records from the pinned NASA
-  CEA machine-readable distribution under Apache-2.0. Preserve the full
-  upstream terms and attribution in sources/LICENSE.txt and sources/NOTICE.txt.
-  The technical publication NASA/TP-2002-211556 is cited separately.
+* feos-gross-sadowski-2002-binary/1: nine binary interaction coefficients
+  from the FeOs MIT distribution. The upstream copyright, permission and
+  disclaimer are in sources/LICENSE. Gross and Sadowski are cited for the
+  numerical values.
+* nasa-glenn-2002-ideal-gas/1 and /2 (17 and 1,269 ideal-gas records),
+  and nasa-cea-condensed-thermochemistry/1 (834 condensed thermochemistry
+  records): pinned NASA CEA machine-readable distributions under Apache-2.0.
+  Each packet retains the upstream terms and attribution in
+  sources/LICENSE.txt and sources/NOTICE.txt. The technical publication
+  NASA/TP-2002-211556 is cited separately.
 
 Retained data
 

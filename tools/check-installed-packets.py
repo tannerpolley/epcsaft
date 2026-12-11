@@ -86,6 +86,7 @@ def check_installed():
     matches = epcsaft.find_packets("CCO")
     assert [(row.packet, row.component_id, row.loadable) for row in matches] == [
         ("feos-gross-sadowski-2002/1", "ethanol", True),
+        ("feos-gross-sadowski-2002-binary/1", "ethanol", True),
     ], matches.message
     check_pure(root)
     check_binary(root)
