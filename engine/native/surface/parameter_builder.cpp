@@ -365,7 +365,6 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (!fitted || family == fixed) return;
         const auto [target, size] = detail::family_values(*fitted, family);
         if (slot >= size || !std::memcmp(target + slot, &decoded, sizeof(double))) return;
-        if (family == F::PathwayWeight) reject("fitted pathway_weight cannot be written to the document");
         if (!output)
             reject("fitted " + e.field + " slot " + std::to_string(slot) + " does not round-trip in " + e.unit);
         output->entries[&e - d.entries.data()].magnitude = target[slot] / scale;
@@ -583,8 +582,6 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             if (family == fixed) continue;
             const auto [target, size] = detail::family_values(*fitted, family);
             const auto [got, count] = detail::family_values(p, family);
-            if (size != count && family == F::PathwayWeight)
-                reject("fitted pathway_weight cannot be written to the document");
             if (size != count) reject("fitted " + std::string(f.name) + " slot count differs from the document's");
             for (std::size_t i = 0; i < size; ++i)
                 if (std::memcmp(target + i, got + i, sizeof(double)))

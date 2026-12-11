@@ -34,7 +34,7 @@ _FAMILIES = _enum_members(
     "born_c_dielectric ionic_region_relative_permittivity segment_count packing_diameter debye_huckel_diameter "
     "born_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij "
     "association_energy_over_k association_volume k_ij_reciprocal_temperature_slope dielectric_volume "
-    "dielectric_temperature temperature_law_coefficient cation_pair_mixing cation_triple_mixing",
+    "dielectric_temperature temperature_law_coefficient cation_pair_mixing cation_triple_mixing pathway_weight",
     aliases={"segment_diameter": "SigmaConstant", "k_ij": "Kij", "l_ij": "Lij",
              "k_ij_reciprocal_temperature_slope": "KijReciprocalTemperatureSlope"},
 )
@@ -176,7 +176,7 @@ def _index(ids: Sequence[object], name: object, what: str) -> int:
 
 
 def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
-    """Native slot indices of one target: a component, a mirrored component pair or a site pair."""
+    """Native slot indices of one parameter target."""
     if family not in _FAMILIES:
         raise ParameterError(f"unknown parameter family {family}; expected one of {', '.join(_FAMILIES)}")
     if family.startswith("cation_"):
@@ -192,6 +192,8 @@ def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
         return [0]
     if family == "temperature_law_coefficient":
         return [_index(parameters._native.temperature_law_coefficient_identities, target, "temperature-law coefficient")]
+    if family == "pathway_weight":
+        return [_index((0, 1, 2), target, "pathway weight term")]
     if family not in _PAIRS and family not in _SITE_PAIRS:
         return [_index(parameters.component_ids, target, "component")]
     if not isinstance(target, tuple) or len(target) != 2:
@@ -215,6 +217,8 @@ def active_parameter(parameters: Parameters, family: str, target: object) -> _co
     target : object
         Component identifier, unordered component pair, association-site pair,
         temperature-law coefficient identity, or ``None`` for a global scalar.
+        For ``pathway_weight``, use term index 0 (intercept), 1 (loading slope),
+        or 2 (temperature slope).
 
     Returns
     -------
@@ -247,7 +251,7 @@ def coordinate(parameters: Parameters, targets: Sequence[tuple[str, object, floa
     parameters : epcsaft.parameters.Parameters
         Names and native slots to resolve.
     targets : sequence of tuple
-        (Family, component/pair/coefficient identity or None, coefficient).
+        (Family, target as in ``active_parameter``, coefficient).
         A target's value is coefficient times physical coordinate q; the
         coefficient converts q units into the native target-family unit.
     origin : float

@@ -9,7 +9,9 @@ from epcsaft import (
     WorkLimit, regression,
 )
 from epcsaft.equilibrium import Amounts, Continuation, Discover, EquilibriumWorkLimits, Phase, Problem, asl_record, solve_equilibrium
+from epcsaft.parameters import document_mapping
 
+from tests.eos.test_pathway_weight import L_STATE, document as pathway_document
 from tests.native_inputs import ETHANE, ROWS, bubble, budget, aqueous_electrolyte, associating_binary, p3_forms, parameters, record, same, surface_model
 
 METHANE = (16.043, 1.0, 3.7039, 150.03)
@@ -123,6 +125,46 @@ def test_public_recovery_matches_the_native_rows(evidence: Any) -> None:
     fitted = Mixture(regression.fitted_parameters(start, result))
     for item, value in zip(observations, result.predictions):
         assert math.isclose(regression.predict(fitted, item).value or 0.0, value, rel_tol=1.0e-9)
+
+
+def test_fitted_pathway_weight_document_round_trip(evidence: Any) -> None:
+    pathways = ("sym", "single")
+    truth = Parameters.from_mapping(pathway_document(pathways))
+    start = Parameters.from_mapping(pathway_document(pathways, intercept=1.5))
+    model = Mixture(truth)
+    temperature, density, x = L_STATE
+    pressure = model.state(temperature, rho=density, x=x).pressure
+    observations = []
+    for composition in (x, [x[0], x[1] + 0.02, x[2] - 0.02]):
+        problem = Problem(T=temperature, P=pressure, feed=Amounts(dict(zip(truth.component_ids, composition, strict=True))),
+                          phases=[Phase("L", kind="liquid")])
+        row = regression.observation(truth, "association_site_fraction", problem, phase="L", site=("co2", "r/0"),
+                                     observed=1.0, form="log_ratio")
+        prediction = regression.predict(model, row)
+        assert prediction.status == regression.ObservationStatus.Available and prediction.value is not None
+        row.observed = prediction.value
+        observations.append(row)
+
+    for term in range(3):
+        active = regression.active_parameter(start, "pathway_weight", term)
+        assert active.family == ParameterFamily.PathwayWeight and active.indices == [term]
+    intercept = regression.coordinate(start, [("pathway_weight", 0, 1.0)], origin=1.5, scale=1.0, bounds=(0.0, 3.0))
+    result = regression.fit(start, [intercept], observations, controls=budget())
+    assert result.status == "converged" and result.usable and result.trial_failures == 0
+    assert result.final_cost < result.initial_cost
+    fitted = regression.fitted_parameters(start, result)
+    exported = document_mapping(fitted)
+    weight_record: Any = exported["pathway_weight"]
+    assert [row["value"]["magnitude"].hex() for row in weight_record["coefficients"]] == [
+        result.physical[0].hex(), (-10.0).hex(), (-1.5).hex(),
+    ]
+    reloaded = Parameters.from_mapping(exported)
+    fitted_weight = Mixture(fitted).state(temperature, rho=density, x=x).pathway_weight
+    assert fitted_weight is not None
+    reloaded_weight = Mixture(reloaded).state(temperature, rho=density, x=x).pathway_weight
+    evidence.observe("pathway-weight/fit-round-trip", intercept=result.physical[0], initial_cost=result.initial_cost,
+                     final_cost=result.final_cost, fitted_weight=fitted_weight, reloaded_weight=reloaded_weight)
+    assert reloaded_weight == fitted_weight
 
 
 def test_public_density_actions_match_the_native_rows(evidence: Any) -> None:
