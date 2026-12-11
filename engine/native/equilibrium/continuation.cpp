@@ -112,7 +112,7 @@ std::vector<double> tangent(const CompiledSystem& c, const PhasePoint& at,
         return solve_implicit(c, at, rhs, &failure, std::move(jacobian));
     }
     const auto rows = c.row_series(at, {at.point, std::vector<double>(at.point.size())}, controls, 1, false, false, {}, true);
-    return solve_implicit(c, at, rows.rows[1], &failure);
+    return solve_implicit(c, at, rows, &failure);
 }
 
 bool admit(const CompiledSystem& c, EquilibriumResult& state, const std::vector<double>& anchors,

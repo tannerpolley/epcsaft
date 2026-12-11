@@ -700,6 +700,22 @@ static CompiledSystem compile_with_basis(
         for (const auto& row : compiled.B) certify(row);
         for (auto i : all) if (absent[i]) compiled.removed_species.push_back(i);
     }
+    if (!trial_basis && !request.temperature.free && !request.pressure.free) {
+        for (const auto i : compiled.removed_species) {
+            if (compiled.n_feed[i] != 0.0 || participant[i]) continue;
+            std::optional<std::size_t> destination;
+            for (std::size_t p = 0; p < compiled.problem.phases.size(); ++p) {
+                const auto& phase = compiled.problem.phases[p];
+                if (phase.is_zero_pinned() || std::find(phase.support.begin(), phase.support.end(), i) == phase.support.end()) continue;
+                if (destination) {
+                    destination.reset();
+                    break;
+                }
+                destination = p;
+            }
+            if (destination) compiled.conserved_traces.emplace_back(i, *destination);
+        }
+    }
     for (auto& phase : compiled.problem.phases) {
         phase.support_declared = true;
         const auto support_before = phase.support;
@@ -812,6 +828,11 @@ static CompiledSystem compile_with_basis(
     // central_reference_reactions refuses supplied standard Gibbs with a source reference.
     compiled.standard_gibbs = standard_state_series(temperature_guess, components, central_reactions, request.standard_gibbs_j_per_mol, 0, model.thermochemistry() ? &*model.thermochemistry() : nullptr, nullptr, &compiled).front();
     admit_solids(compiled, covered);
+    auto& traces = compiled.conserved_traces;
+    traces.erase(std::remove_if(traces.begin(), traces.end(), [&](const auto& trace) {
+        return std::any_of(request.solids.begin(), request.solids.end(),
+            [&](const auto& solid) { return solid.stoichiometry[trace.first] != 0.0; });
+    }), traces.end());
     if (request.loading) {
         const auto& a = *request.loading;
         if (request.temperature.free || !request.pressure.free || !request.solids.empty() || request.critical

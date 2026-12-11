@@ -639,6 +639,7 @@ public:
     EPC_API std::pair<PropertyActionStatus, std::vector<double>> contracted_energy_hessian(double, double, const std::vector<double>&,
         const std::vector<double>&, const std::vector<std::vector<double>>&) const;
     EPC_API ResidualEnergyAction residual_energy_action(double, double, const std::vector<double>&, const std::vector<std::vector<double>>&) const;
+    PropertyActionStatus residual_insertion_status(const std::vector<double>& amounts, std::size_t species) const;
     // D3F[v, v, e_k] for the coordinates k of [T, V, n, active parameters], one direction v of that width.
     EPC_API ResidualEnergyGradient repeated_direction_energy_gradient(double, double, const std::vector<double>&,
         const std::vector<double>&, const std::vector<std::size_t>&) const;
@@ -678,10 +679,13 @@ public:
         std::optional<double> anchor_density = std::nullopt,
         bool derived_properties = false, bool fixed_parameters = false
     ) const;
+    // RegularPart omits only -R x log(x) of absent species. The caller owns its contribution along the composed path.
+    enum class AbsentIdealMixing { Include, RegularPart };
     EPC_API PropertyActionBatch density_actions(
         double, double, const std::vector<double>&,
         const std::vector<PropertyObservable>&,
-        const std::vector<DensityActionDirection>&
+        const std::vector<DensityActionDirection>&,
+        AbsentIdealMixing = AbsentIdealMixing::Include
     ) const;
     EPC_API PropertyActionBatch pressure_actions(
         double, double, const std::vector<double>&, DensityBranch,
@@ -779,7 +783,7 @@ private:
     PropertyActionBatch pressure_action_at_root(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&,
         const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&,
         const std::vector<double>&, const DensityRoot&, PressureActionCenter*) const;
-    PropertyActionBatch directional_actions(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
+    PropertyActionBatch directional_actions(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr, AbsentIdealMixing = AbsentIdealMixing::Include) const;
     bool ensure_tape(detail::HelmholtzWorkspace&, const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
         const IdealIntervals&, double, bool, bool ion_free_insertion = false) const;
     HelmholtzDerivatives state_derivatives(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, bool,

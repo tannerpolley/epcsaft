@@ -578,6 +578,8 @@ S equation(const CompiledSystem& c, const Row& row, const std::vector<S>& y, con
         case RowKind::Normalization: {
             S value = 0.0;
             for (const auto k : problem.phases[p].support) value += composition_weight(c, row, k) * x[p][k];
+            for (const auto& [species, phase] : c.conserved_traces)
+                if (phase == p) value += composition_weight(c, row, species) * x[p][species];
             return row.kind == RowKind::Normalization ? S(value - 1.0) : value;
         }
         default: return condition();
@@ -668,7 +670,7 @@ AD solid_series(const CompiledSolid& solid, const StandardTerm& standard, std::s
 
 // Outputs: phase geometry and residual-energy weights, analytic rows, solids, then optional projections.
 CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& at, const StandardTerm& standard,
-    bool entropy = false, bool plane = false, bool state_only = false) {
+    bool entropy = false, bool plane = false, bool state_only = false, bool lift_traces = false) {
     const auto& problem = c.problem;
     const auto& model = *c.model;
     const auto m = c.component_count(), n = at.point.size(), width = 2 + m + model.active_parameters().size();
@@ -706,10 +708,13 @@ CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& 
     const bool internal = bool(problem.internal_energy_j);
     for (std::size_t p = 0; p < c.shape.size(); ++p) {
         x.push_back(fractions(c, y, p));
+        const AD amount = phase_amount(c, y, p, total);
+        if (lift_traces)
+            for (const auto& [species, phase] : c.conserved_traces)
+                if (phase == p) x.back()[species] = feed[species] / amount;
         const auto& xp = x.back();
         const AD eta = exponential(y[c.shape[p].volume]);
         const AD vp = (parameters.ideal_gas ? AD(1.0) : packing_fraction_from_geometry(AD(1.0), xp, parameters, diameter)) / eta;
-        const AD amount = phase_amount(c, y, p, total);
         v.push_back(vp);
         N.push_back(amount);
         output.insert(output.end(), {T, vp});
@@ -1340,9 +1345,13 @@ std::vector<double> CompiledSystem::lever_jacobian(const std::vector<double>& po
             state[1][primal_size - free_intensive_count] = 1.0;
         if (column == 1 && problem.pressure.free)
             state[1][primal_size - 1] = 1.0;
-        const auto series = row_series(workspace, state, control, 1, false, false, {}, true);
+        RowSeries series;
+        series.energy = feed_support_status(control);
+        if (series.energy == PropertyActionStatus::Available)
+            series = row_series(workspace, state, control, 1, false, false, {}, true);
         for (std::size_t row = 0; row < rows.size(); ++row)
-            result[row * width + column] = series.rows[1][row];
+            result[row * width + column] = series.energy == PropertyActionStatus::Available
+                ? series.rows[1][row] : std::numeric_limits<double>::quiet_NaN();
         control[column] = 0.0;
         std::fill(state[1].begin(), state[1].end(), 0.0);
     }
@@ -1872,12 +1881,30 @@ void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSerie
 
 struct RecordedRows {
     // The workspace binds the center. A changed source-column request or caloric expansion needs its own tape.
-    using Key = std::tuple<const CompiledSystem*, std::shared_ptr<const ReferenceCalorics>, bool, std::optional<std::size_t>, bool, bool,
+    using Key = std::tuple<const CompiledSystem*, std::shared_ptr<const ReferenceCalorics>, bool, bool, std::optional<std::size_t>, bool, bool,
         std::vector<std::size_t>, std::vector<std::size_t>, std::vector<std::size_t>>;
     Key key;
     CppAD::ADFun<double> tape;
     std::vector<double> inputs, state, values;
 };
+
+PropertyActionStatus CompiledSystem::feed_support_status(const std::vector<double>& control) const {
+    if (std::none_of(removed_species.begin(), removed_species.end(),
+        [&](std::size_t species) { return control[2 + species] != 0.0; }))
+        return PropertyActionStatus::Available;
+    std::vector<double> feed(control.begin() + 2, control.begin() + 2 + n_feed.size());
+    for (const auto& trace : conserved_traces) feed[trace.first] = 0.0;
+    if (!inventory_restrictions.empty() && std::all_of(inventory_restrictions.begin(), inventory_restrictions.end(),
+        [&](const auto& restriction) { return exact_zero_dot(restriction, feed); }))
+        return PropertyActionStatus::Available;
+    PropertyActionStatus status = PropertyActionStatus::Available;
+    for (const auto species : removed_species) {
+        if (feed[species] == 0.0) continue;
+        if (model->parameters().charge_number[species] != 0) return PropertyActionStatus::IonicInsertion;
+        status = PropertyActionStatus::SupportChange;
+    }
+    return status;
+}
 
 RowSeries CompiledSystem::row_series(
     const PhasePoint& prepared, const std::vector<std::vector<double>>& state,
@@ -1949,7 +1976,18 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
     const bool ordinary = reference_diagnostics.empty() && solids.empty();
     const bool centered = (ordinary && (prepared.standard.derivative.size() > order || !temperature_jets))
         || (reuse && parameters.empty());
-    RecordedRows::Key key{this, prepared.calorics, plane, centered ? std::nullopt : std::optional(order),
+    bool lift_traces = false;
+    if (order) for (const auto& [species, phase] : conserved_traces) {
+        if (control[2 + species] == 0.0) continue;
+        const auto status = model->residual_insertion_status(prepared.composition[phase], species);
+        if (status != PropertyActionStatus::Available) {
+            RowSeries refused;
+            refused.energy = status;
+            return refused;
+        }
+        lift_traces = true;
+    }
+    RecordedRows::Key key{this, prepared.calorics, plane, lift_traces, centered ? std::nullopt : std::optional(order),
         !ordinary && !centered && pressure_jets, !ordinary && !centered && temperature_jets,
         ordinary || centered ? std::vector<std::size_t>{} : mapped ? parameter_union : parameters,
         ordinary || centered ? std::vector<std::size_t>{} : pairs,
@@ -1963,7 +2001,7 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
         auto next = std::make_shared<RecordedRows>();
         next->key = std::move(key);
         next->inputs = controls(*this, prepared);
-        next->tape = record_geometry(*this, prepared, standard, false, plane);
+        next->tape = record_geometry(*this, prepared, standard, false, plane, false, lift_traces);
         record = std::move(next);
     }
     auto& geometry = record->tape;

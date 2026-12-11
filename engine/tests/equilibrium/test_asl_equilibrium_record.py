@@ -709,6 +709,52 @@ def test_halite_record_refusals() -> None:
     assert solid.value == central.solid_amounts[0] and solid.action is not None and solid.action < 0.0
 
 
+def test_conserved_ionic_trace_in_solid_liquid_equilibrium() -> None:
+    """Add LiCl to a halite-saturated liquid with zero Li and a positive NaCl background."""
+    lithium = "lithium-cation"
+    species = (*HALITE_SPECIES, lithium)
+    model = Mixture(Parameters.from_json(parameters_json("held-2014-strategy2", 1), components=species))
+    q0 = [*H_Q0[:4], 0.0]
+    matrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]]
+
+    def problem(salt: float, support: tuple[str, ...] = species) -> eq.Problem:
+        target = halite_problem(q0)
+        target.phases = [eq.Phase("L", kind="liquid", support=support)]
+        target.neutral_reference = eq.NeutralReference(solvent=species[0],
+            solute_molality_ratios={species[1]: 1.0, species[2]: 2.0, lithium: 1.0}, standard_molality_mol_per_kg=1.0)
+        w, nacl = q0[2:4]
+        target.feed = eq.Amounts(dict(zip(species, (w, nacl, nacl + salt, salt), strict=True)))
+        return target
+
+    def make_record(anchor: float, support: tuple[str, ...] = species) -> str:
+        return eq.asl_record(model, problem(anchor, support), OPTIONS, [0.0] * 4, matrix, [*q0[2:4], anchor], 0, 0.0)
+
+    def rows(text: str) -> list[list[float]]:
+        return [callback_row(text, q0, row, 4, 1) for row in (3, 4)]
+
+    text = make_record(0.0)
+    trace, solid = rows(text)
+    assert trace == [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, *([0.0] * 15)]
+    assert np.asarray(rows(make_record(0.1))).tobytes() == np.asarray([trace, solid]).tobytes()
+    with pytest.raises(RuntimeError, match="epcsaft_equilibrium:ionic_insertion:"):
+        rows(make_record(0.0, HALITE_SPECIES))
+    with pytest.raises(RuntimeError, match="epcsaft_equilibrium:missing_thermochemistry:system.enthalpy:"):
+        fgh(text, q0, None, 2, 4, 1)
+    assert np.asarray(rows(text)).tobytes() == np.asarray([trace, solid]).tobytes()
+
+    # The two second-order one-sided stencils use independently solved interior states.
+    def differences(h: float) -> np.ndarray:
+        values = [eq.solve_equilibrium(model, problem(i * h)) for i in range(4)]
+        assert all(r.success and r.requested_tolerance_met for r in values)
+        a, b, c, d = (r.solid_amounts[0] for r in values)
+        return np.array([(-3 * a + 4 * b - c) / (2 * h), (2 * a - 5 * b + 4 * c - d) / h**2])
+
+    exact = np.array([solid[5], solid[-1]])
+    wide, narrow = differences(0.04), differences(0.02)
+    np.testing.assert_allclose(narrow, exact, rtol=1e-4, atol=0.0)
+    assert np.all(np.abs(wide - exact) > 3 * np.abs(narrow - exact))
+
+
 def raw(function: str, arguments: list[Any], order: int) -> Any:
     """The wrapper's raw call with every argument variable and a buffer for each derivative order through `order`."""
     from epcsaft.idaes import PropertyExternalFunction, asl_library

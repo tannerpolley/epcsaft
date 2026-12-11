@@ -1220,8 +1220,152 @@ void check_e5_thermal() {
         typed, recording_support::fields({recording_support::field("status", status_field(missing_batch, 0))}));
 }
 
+namespace {
+
+void check_conserved_trace_lever() {
+    using namespace e5;
+    auto problem = equilibrium_support::flash(2);
+    problem.feed.values = {2.0, 0.0};
+    problem.temperature = FreeValue::fixed(260.0);
+    problem.pressure = FreeValue::fixed(3.0e6);
+    const epcsaft::HelmholtzModel model(e2::identical_ethane_pair());
+    const auto compiled = epcsaft::equilibrium::compile_problem(model, problem);
+    const auto state = epcsaft::equilibrium::solve_equilibrium(model, problem);
+    CHECK(state.success);
+    const auto direct = epcsaft::equilibrium::sensitivity(compiled, state.coordinates, {0.0, 0.0, 0.0, 1.0});
+    CHECK(direct.size() == state.coordinates.size());
+    const auto levers = compiled.lever_jacobian(state.coordinates);
+    const auto j = compiled.jacobian(state.coordinates);
+    const auto n = static_cast<Eigen::Index>(direct.size());
+    using RowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    const Eigen::Map<const RowMatrix> jacobian(j.data(), n, n), columns(levers.data(), n, 4);
+    const Eigen::VectorXd from_lever = jacobian.fullPivLu().solve(-columns.col(3));
+    const auto actions = epcsaft::equilibrium::solved_state_actions(compiled, state,
+        {{obs(Kind::PhaseMoleFraction, 0, 0), obs(Kind::PhaseAmount)}, {direction(0.0, 0.0, {0.0, 1.0})}});
+    const auto& layout = compiled.shape.front();
+    const std::array coordinates{layout.x.front(), *layout.amount};
+    const std::array reference{-0.5, 1.0};  // x0 = 2/(2 + n1), N = 2 + n1 at n1 = 0.
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        const auto column = coordinates[i];
+        const auto& item = actions.results[i];
+        CHECK(item.status == SolvedStateActionStatus::Available && item.action && item.value);
+        const double projected = i == 0 ? *item.action / *item.value : *item.action;
+        const auto id = i == 0 ? "e5-8/conserved-trace/log-x0" : "e5-8/conserved-trace/amount";
+        recording_support::compare(id, "direct_sensitivity", i == 0 ? "1/mol" : "mol/mol", direct[column], reference[i],
+            recording_support::Rule::Absolute, STRUCTURAL_ZERO, 0.0, "conserved-amount",
+            recording_support::fields({
+                recording_support::field("lever_jacobian", from_lever[static_cast<Eigen::Index>(column)]),
+                recording_support::field("solved_state_actions", projected)}));
+        CHECK(std::abs(from_lever[static_cast<Eigen::Index>(column)] - reference[i]) <= STRUCTURAL_ZERO);
+        CHECK(std::abs(projected - reference[i]) <= STRUCTURAL_ZERO);
+    }
+}
+
+void check_trace_refusal(const char* id, const epcsaft::HelmholtzModel& model,
+                         const e5::EquilibriumProblem& problem) {
+    using namespace e5;
+    const auto compiled = epcsaft::equilibrium::compile_problem(model, problem);
+    const auto state = epcsaft::equilibrium::solve_equilibrium(model, problem);
+    CHECK(state.success && std::all_of(state.amounts.begin(), state.amounts.end(), [](double amount) { return amount > 0.0; }));
+
+    const auto batch = epcsaft::equilibrium::solved_state_actions(compiled, state,
+        {{obs(Kind::PhaseAmount)}, {direction(0.0, 0.0, {0.0, 0.0, 1.0})}});
+    std::optional<epcsaft::core::Convergence> failure;
+    const auto direct = epcsaft::equilibrium::sensitivity(compiled, state.coordinates, {0.0, 0.0, 0.0, 0.0, 1.0}, &failure);
+    const auto levers = compiled.lever_jacobian(state.coordinates);
+    const auto width = compiled.control_width();
+    CHECK(levers.size() == compiled.rows.size() * width);
+    std::size_t refused_rows = 0;
+    for (std::size_t row = 0; row < compiled.rows.size(); ++row)
+        refused_rows += std::isnan(levers[row * width + 4]);
+    const auto& item = batch.results.front();
+    record_bool(id, item.status == SolvedStateActionStatus::SupportChange && item.value && !item.action
+        && direct.empty() && failure && failure->cause == "support_change" && refused_rows == compiled.rows.size(),
+        recording_support::fields({recording_support::field("solved_state_actions", status_field(batch, 0)),
+            recording_support::field("direct_cause", failure ? failure->cause : ""),
+            recording_support::field("direct_coordinates", direct.size()),
+            recording_support::field("lever_nan_count", refused_rows), recording_support::field("lever_rows", compiled.rows.size())}));
+}
+
+void check_trace_actions() {
+    using namespace e5;
+    auto parameters = properties_support::neutral_ternary();
+    parameters.segment_count[2] = parameters.segment_count[1];
+    parameters.sigma_constant[2] = parameters.sigma_constant[1];
+    parameters.dispersion_energy_over_k[2] = parameters.dispersion_energy_over_k[1];
+    parameters.molar_mass_kg_per_mol[2] = parameters.molar_mass_kg_per_mol[1];
+    constexpr double reference_pressure = 1e5;
+    const epcsaft::IdealInterval interval{100, 500, true, true,
+        {epcsaft::IdealPolynomial{{33.59}, 298.15, 0.0, 0.0}, reference_pressure}};
+    const epcsaft::ThermochemistryRecord calorics{reference_pressure, {{interval}, {interval}, {interval}}};
+    const epcsaft::HelmholtzModel model(parameters, {}, calorics);
+    auto liquid = equilibrium_support::flash(3);
+    liquid.temperature.value = 245.0;
+    liquid.pressure.value = 4e6;
+    liquid.feed.values = {0.4, 1.6, 0.0};
+
+    const auto entropy = obs(Kind::PhaseProperty, 0, 0, PropertyObservable::TotalEntropy);
+    const auto thermal = direction(1.0, 0.0, {0.0, 0.0, 0.0});
+    const auto trace = direction(0.0, 0.0, {0.0, 0.0, 1.0});
+    const auto at = [&](const EquilibriumProblem& problem, const SolvedStateActionRequest& request) {
+        const auto state = epcsaft::equilibrium::solve_equilibrium(model, problem);
+        CHECK(state.success && std::all_of(state.amounts.begin(), state.amounts.end(), [](double amount) { return amount > 0.0; }));
+        return epcsaft::equilibrium::solved_state_actions(epcsaft::equilibrium::compile_problem(model, problem), state, request);
+    };
+    auto excluded = liquid;
+    excluded.phases.front().support = {0, 1};
+    check_trace_refusal("e5-8/trace/structurally-excluded", model, excluded);
+
+    auto reacting = liquid;
+    reacting.feed.values = {0.0, 2.0, 0.0};
+    reacting.reactions = {{"trace-exchange", {-1.0, 0.0, 1.0}, 1.0, {}, {}, {}}};
+    check_trace_refusal("e5-8/trace/reacting", model, reacting);
+
+    auto split = liquid;
+    split.temperature.value = 250.0;
+    split.pressure.value = 3.75e6;
+    split.feed.values = {0.3, 0.7, 0.0};
+    split.phases.push_back(equilibrium_support::phase("V", PhaseKind::Vapor));
+    check_trace_refusal("e5-8/trace/two-eligible-phases", model, split);
+
+    const auto center = at(liquid, {{entropy}, {thermal, trace}});
+    const auto slope = [&](double amount) {
+        auto perturbed = liquid;
+        perturbed.feed.values[2] = amount;
+        const auto single = at(perturbed, {{entropy}, {thermal}});
+        CHECK(single.results[0].status == SolvedStateActionStatus::Available && single.results[0].action);
+        return *single.results[0].action;
+    };
+    constexpr double step = 1e-5;  // mol
+    const double s0 = slope(0.0), s1 = slope(step), s2 = slope(2.0 * step);
+    const double one_sided = (s1 - s0) / step;
+    const double extrapolated = (4.0 * (s1 - s0) - (s2 - s0)) / (2.0 * step);
+    auto interior = liquid;
+    interior.feed.values[2] = step;
+    const auto interior_action = at(interior, {{entropy}, {thermal, trace}});
+    recording_support::compare("e5-8/trace/thermal-molar-entropy", "temperature-trace", "J/(mol^2 K^2)",
+        center.results[0].action.value_or(NAN), extrapolated, recording_support::Rule::Absolute, 1e-8, 0.0,
+        "second-order-one-sided-difference", recording_support::fields({recording_support::field("status", status_field(center, 0)),
+            recording_support::field("step_mol", step), recording_support::field("first_order_reference", one_sided),
+            recording_support::field("interior_action", interior_action.results[0].action.value_or(NAN))}));
+
+    split.phases[1].support = {0, 1};  // Only the liquid can accept the trace label.
+    const auto amount = at(split, {{obs(Kind::PhaseAmount)}, {thermal}});
+    const double amount_slope = amount.results[0].action.value_or(NAN);
+    const auto mixed = at(split, {{entropy}, {thermal, trace}});
+    record_bool("e5-8/trace/moving-phase-molar-entropy",
+        std::isfinite(amount_slope) && std::abs(amount_slope) > 1e-6
+            && mixed.results[0].status == SolvedStateActionStatus::SupportChange && !mixed.results[0].action,
+        recording_support::fields({recording_support::field("dN_L_per_dT_mol_K", amount_slope),
+            recording_support::field("status", status_field(mixed, 0))}));
+}
+
+}  // namespace
+
 void check_e5_refusals() {
     using namespace e5;
+    check_conserved_trace_lever();
+    check_trace_actions();
     const auto fixture = neutral_case();
     const auto model = fixture.model();
     const auto compiled = epcsaft::equilibrium::compile_problem(model, fixture.problem);
@@ -1287,9 +1431,10 @@ void check_e5_refusals() {
     record_bool("e5-8/typed/central-unavailable",
         !exact_central.success && not_run.results[0].status == SolvedStateActionStatus::CentralSolveUnavailable && !not_run.results[0].value.has_value(),
         recording_support::fields({recording_support::field("solver_status", exact_central.solver_status)}));
-    // Exact inventory faces admit central states; insertion directions change that support,
-    // while a fixed intensive control retains its direct action.
+    // Exact inventory faces admit central states. A structurally excluded species has no
+    // insertion action, while a fixed intensive control retains its direct action.
     auto sparse = equilibrium_support::flash(3); sparse.feed.values = {0.5, 0.5, 0.0}; sparse.temperature.value = 180.0; sparse.pressure.value = 2.0e6;
+    sparse.phases.front().support = {0, 1};
     const auto sparse_compiled = epcsaft::equilibrium::compile_problem(model, sparse);
     const auto sparse_central = epcsaft::equilibrium::solve_equilibrium(model, sparse);
     SolvedStateActionRequest insertion;

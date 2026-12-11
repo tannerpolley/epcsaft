@@ -535,6 +535,8 @@ struct CompiledSystem final {
     std::size_t generic_nullity = 0;
     bool feasible = false;
     std::vector<std::size_t> removed_species;
+    // (species, phase) for zero inventories whose entire increment has one fluid destination.
+    std::vector<std::pair<std::size_t, std::size_t>> conserved_traces;
     double feed_total = 0.0;
     bool has_ions = false;
     bool has_reaction = false;
@@ -596,6 +598,7 @@ struct CompiledSystem final {
     EPC_API std::vector<double> jacobian(const std::vector<double>& point) const;
     std::vector<double> jacobian_at(const PhasePoint& prepared, bool constraints_only = false) const;
     EPC_API std::vector<double> lever_jacobian(const std::vector<double>& point) const;
+    PropertyActionStatus feed_support_status(const std::vector<double>& control) const;
     EPC_API std::vector<double> objective_gradient(const std::vector<double>& point) const;
     std::vector<double> objective_gradient_at(const PhasePoint& prepared) const;
     EPC_API std::vector<double> hessian(
