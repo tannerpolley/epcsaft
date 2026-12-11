@@ -536,7 +536,8 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
 }
 
 // Pressure-chart property callback (#73): q = (T, P, w_1..w_C, theta_1..theta_m), u = Pw with P = I - zz'/z'z the charge-null projector
-// (identity for a neutral record), s = sum(u), x = u/s. Native pressure actions along the O(1), sum- and charge-free
+// (identity for a neutral record; IEEE summation roundoff at electroneutral points is removed on active ions so exact zeros stay zero),
+// s = sum(u), x = u/s. Native pressure actions along the O(1), sum- and charge-free
 // directions b_j = Pe_j - x sigma_j, sigma_j = 1'Pe_j, supply the value and actions; only dx/dw_j = b_j/s and the exact
 // chain d2x/dw_j dw_k = -(sigma_k dx/dw_j + sigma_j dx/dw_k)/s are applied here. Rows: 0 density, 1 total enthalpy,
 // 2 + i ln(phi_i), 2 + C + s the solid row l_s. A theta column is one native parameter direction at fixed (T, P, x); x does
@@ -603,12 +604,21 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
     const auto& z = context.model->parameters().charge_number;
     const double zz = std::inner_product(z.begin(), z.end(), z.begin(), 0.0);
     std::vector<double> u(q.begin() + 2, q.begin() + 2 + c), x(c), sigma(c, 1.0);
-    if (zz > 0.0) {  // admit within the native tolerance, then remove only the rounding below it
+    if (zz > 0.0) {  // admit within the native tolerance, then apply P = I - zz'/z'z (removing pure IEEE roundoff on active ions)
         const double total = std::accumulate(u.begin(), u.end(), 0.0);
         for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / total;
         context.model->validate_electroneutrality(x);
         const double zw = std::inner_product(z.begin(), z.end(), u.begin(), 0.0), z1 = std::accumulate(z.begin(), z.end(), 0.0);
-        for (std::size_t i = 0; i < c; ++i) u[i] -= z[i] * zw / zz, sigma[i] = 1.0 - z[i] * z1 / zz;
+        double z_abs = 0.0, weighted_charge = 0.0;
+        for (std::size_t i = 0; i < c; ++i) {
+            z_abs += std::abs(z[i]) * u[i];
+            weighted_charge += u[i] * z[i] * z[i];
+            sigma[i] = 1.0 - z[i] * z1 / zz;
+        }
+        if (std::abs(zw) <= static_cast<double>(c) * std::numeric_limits<double>::epsilon() * z_abs && weighted_charge > 0.0)
+            for (std::size_t i = 0; i < c; ++i) u[i] -= u[i] * z[i] * zw / weighted_charge;
+        else
+            for (std::size_t i = 0; i < c; ++i) u[i] -= z[i] * zw / zz;
     }
     const double sum = std::accumulate(u.begin(), u.end(), 0.0);
     for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / sum;
@@ -639,7 +649,7 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
         [&](const HelmholtzModel::PressureAction& evaluate) {
             const auto run = [&](const std::vector<epcsaft::PressureActionDirection>& directions) {
                 const auto batch = evaluate(directions);
-                if (batch.density_status != Status::Available || !batch.molar_density) {
+                if (batch.density_status == Status::DensityUnavailable || !batch.molar_density) {
                     const auto& m = batch.density_message;
                     std::string root = batch.density_convergence ? "inner_iteration_failure" : "unavailable_derivative";
                     if (m.find("ambiguous") != std::string::npos) root = "ambiguous_branch";
@@ -660,7 +670,7 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                 const auto fail = [&](std::size_t row, int k, Status status) {
                     if (k < branch.failures[row].first)
                         branch.failures[row] = {k, "epcsaft_property:" + cause(status, status == Status::MissingThermochemistry ? "MissingThermochemistry" : status == Status::OutsideInterval ? "OutsideInterval" : "unavailable_derivative") + ":"
-                            + std::to_string(static_cast<int>(status)) + ":" + std::to_string(row)
+                            + std::to_string(static_cast<int>(status)) + ":" + (row == 0 ? "density" : std::to_string(row))
                             + ((status == Status::ThermalBoundary || status == Status::OutsideInterval) ? ": thermochemistry interval at T=" + epcsaft::core::optional_number(q[0]) + " K" : "")
                             + ((status == Status::OutsideInterval || status == Status::MissingThermochemistry) ? "" : "; site rank " + std::to_string(batch.diagnostics.site_rank)
                             + "; pivot ratio " + epcsaft::core::optional_number(batch.diagnostics.site_pivot_ratio)
@@ -671,7 +681,12 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                 const bool first = !anchor && branch.order < 0;
                 if (!anchor) anchor = *batch.molar_density;
                 if (first) branch.values[0] = *anchor;
-                if (!directions.empty()) actions[0] = directions.size() == 1 ? batch.density_action.at(0) : batch.density_mixed_action.value();
+                if (!directions.empty()) {
+                    const auto density = directions.size() == 1 && !batch.density_action.empty()
+                        ? std::optional{batch.density_action.front()} : batch.density_mixed_action;
+                    if (batch.density_status == Status::Available && density) actions[0] = *density;
+                    else fail(0, static_cast<int>(directions.size()), batch.density_status);
+                }
                 for (std::size_t row = 1; row < rows; ++row) {
                     const auto& item = batch.results[row - 1];
                     if (first && item.value) branch.values[row] = *item.value;  // an owned thermochemistry endpoint keeps its value

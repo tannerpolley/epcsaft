@@ -3267,14 +3267,36 @@ known fixed
 parameter slots project to zero, while unknown slots are input errors. A separate
 retained design specifies the qualification cases and numerical limits.
 
-A direction entering a zero-fraction neutral component follows the exact
-infinite-dilution limit, with three exceptions
-that report their cause and no action. The Ideal and Total entropy are singular
-through `x ln x` (`support_change`). In a model with the dipolar term every result
-keeps `support_change`: with every dipole absent the term's A2-only branch omits
-A3 beyond second composition order (full EOS 4.1). Any direction entering a
-charged component is `ionic_insertion` for every result, including the entropy,
-when a neutral insertion accompanies it.
+At positive ionic strength the ordinary property tape admits directions through
+zero-fraction ions. At an ion-free solvent with defined permittivity, the
+Debye–Hückel and MSA screening energies start at $I^{3/2}$. The tape evaluates
+the regular part with the Born contribution, using the same site equations and
+pressure closure. Density, caloric residuals and solvent fugacity admit a first
+salt action and a mixed action with a direction tangent to the ion-free face.
+Two salt directions give a singular curvature. A charged species fugacity
+contains a $\sqrt{I}$ term with amplitude proportional to
+$\sqrt{\rho/(T\epsilon_{r,\mathrm{bulk}})^3}$ at fixed composition directions.
+The first salt action is singular. A second action with one salt direction
+is finite when the other direction leaves this amplitude stationary on the
+pressure chart. Its regular screening coefficient comes from the quadratic
+term in ionic number densities. With $S=\sum_i n_i z_i^2$,
+$D=\sum_i n_i z_i^2 d_i$ and $C=\sum_i n_i z_i d_i$, use the finite-size
+diameter for Debye–Hückel and the segment diameter $\sigma_i$ for MSA.
+The quadratic term in $\beta A/V$ is $\pi\ell_B^2 S D$ for Debye–Hückel and
+$\pi\ell_B^2 S D-\pi\ell_B C^2/2$ for MSA. The first follows by expanding
+`debye_finite_size_chi`. In `primitive_msa_helmholtz`, the leading root
+$\Gamma_0^2=\pi\ell_B S$ makes the cubic energy stationary in $\Gamma$, so
+the first correction to $\Gamma$ cancels at quadratic order.
+Singular actions report `ionic_insertion` and preserve the central value. Ionic
+insertions that would activate cation mixing without its solvent are also
+refused.
+
+Ideal and Total entropy report `support_change` when all requested directions
+act on the same absent species, through `x ln x`. A tangent to that species'
+zero-weight face removes this singular term from the mixed action. The tape
+keeps the regular thermal and density terms for each species. Neutral insertions in models with a multipole
+term keep their `support_change` refusal, since the A2-only branch with every
+dipole absent omits A3 (full EOS 4.1).
 
 Polarization mixes each direction with the relative-`T`, relative-`V` and
 unit-amount labels. Each direction is therefore divided by the power of two
@@ -3307,11 +3329,11 @@ paths and the total density actions. In the dense methane/ethane liquid at
 relative, against its 1e-10 criterion. With the prescribed-pressure form, every
 `T` and `P` sum identity there and at 180 K, 3 MPa holds within 4.5e-14, except
 the third-order `(T,P,P)` sum in the dense liquid: 5.2e-10 against its 1e-9
-criterion; Gibbs-Duhem holds within 1.4e-12 of its term scale. Without
-charged species the ion rows are `ionic_insertion` with no value,
-as in the state. With two or three directions the batch also carries the mixed
-density action `d^k rho`. Equilibrium solved-state requests do not admit this
-observable.
+criterion; Gibbs-Duhem holds within 1.4e-12 of its term scale. At an ion-free
+solvent the ordinary pressure chart supplies the ion fugacity limit and its
+tangent actions. With two or three directions the batch carries an admitted
+mixed density action `d^k rho`. Equilibrium solved-state requests do not admit
+this observable.
 
 `Model.log_fugacity_terms(T, rho, x)` splits the same `d(A_res/RT)/dn_i` by residual
 Helmholtz term (EqID: `log_fugacity_coefficient_terms`). It records one tape of
@@ -3581,8 +3603,7 @@ path and extends its site response through the requested order. The shared
 contributions supply the Born radial coefficient at zero ionic strength,
 where the first Debye–Hückel insertion is zero. The signed tape calculation
 handles zero dispersion energies, where the Taylor square root has a zero
-central denominator, and supplies explicit wider error estimates. Ordinary
-ionic-insertion admission remains unchanged.
+central denominator, and supplies explicit wider error estimates.
 Within one reaction-reference batch, an exact state, exact direction, order,
 insertion mode and error request share the pressure-closed volume path and site
 factorization. The batch is bound to its immutable model and active values;
@@ -4336,7 +4357,9 @@ absent. ASL never computes an estimate during conversion. Compare successful
 native and ASL actions in the same $(T,P,w)$ coordinates, including the
 normalization chain rule for $x=Pw/\mathbf 1^\top Pw$, where
 $P=I-zz^\top/z^\top z$ projects onto the charge-null space and is the identity
-for a neutral record; raw composition actions have a different basis.
+for a neutral record (IEEE summation roundoff at electroneutral points is
+removed on active ions so exact-zero ion weights stay nonnegative); raw
+composition actions have a different basis.
 
 1. Retain the exact declaration, parameter/library identity, units, starts,
    requested criteria, work budgets and default result. Read final convergence

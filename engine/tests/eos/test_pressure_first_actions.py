@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import math
 import struct
 from pathlib import Path
 from typing import Any, cast
@@ -205,7 +206,7 @@ def test_pressure_first_actions_match_singletons(anchored: bool) -> None:
     )
 
 
-def test_pressure_first_actions_keep_columns_after_ionic_insertion() -> None:
+def test_pressure_first_actions_include_zero_ion_at_positive_ionic_strength() -> None:
     model, x, directions = mea_f1()
     x[MEAH] -= x[OH]
     x[WATER] += 2 * x[OH]
@@ -216,13 +217,8 @@ def test_pressure_first_actions_keep_columns_after_ionic_insertion() -> None:
     )
     requested = [directions[i] for i in (0, 3, 8, 1)]
     scalar = [model.pressure_actions(T, P, **state, directions=[d]) for d in requested]
-    assert [batch.density_status for batch in scalar] == [
-        PropertyActionStatus.Available
-    ] * 2 + [
-        PropertyActionStatus.IonicInsertion,
-        PropertyActionStatus.Available,
-    ]
-    assert not scalar[2].density_action
+    assert all(batch.density_status == PropertyActionStatus.Available for batch in scalar)
+    assert len(scalar[2].density_action) == 1 and math.isfinite(scalar[2].density_action[0])
     compare_columns(
         model.pressure_first_actions(T, P, **state, directions=requested), scalar
     )

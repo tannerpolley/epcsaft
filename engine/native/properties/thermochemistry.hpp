@@ -70,9 +70,10 @@ IdealMixtureValue<Scalar> evaluate_ideal_mixture(
         result.enthalpy += mole_fractions[i] * thermal.h;
         // EqID: ideal_heat_capacity_cp
         result.isobaric_heat_capacity += mole_fractions[i] * thermal.cp;
-        if (supported[i]) result.entropy += mole_fractions[i] * (thermal.s
-            - gas_constant * scalar_log(mole_fractions[i] * molar_density
-                * gas_constant * temperature / Scalar(pressure)));
+        // Only x_i log(x_i) is singular. Its derivative along a support-preserving label vanishes.
+        const Scalar mixing = supported[i] ? mole_fractions[i] : Scalar(1.0);
+        result.entropy += mole_fractions[i] * (thermal.s - gas_constant
+            * scalar_log(mixing * molar_density * gas_constant * temperature / Scalar(pressure)));
     }
     result.internal_energy = result.enthalpy - gas_constant * temperature;
     // EqID: ideal_heat_capacity_cv

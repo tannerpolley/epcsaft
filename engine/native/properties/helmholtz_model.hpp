@@ -781,7 +781,7 @@ private:
         const std::vector<double>&, const DensityRoot&, PressureActionCenter*) const;
     PropertyActionBatch directional_actions(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
     bool ensure_tape(detail::HelmholtzWorkspace&, const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
-        const IdealIntervals&, double, bool) const;
+        const IdealIntervals&, double, bool, bool ion_free_insertion = false) const;
     HelmholtzDerivatives state_derivatives(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, bool,
         detail::StateContributions* = nullptr) const;
     struct EnergyActionCenter;

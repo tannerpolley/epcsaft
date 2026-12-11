@@ -471,6 +471,7 @@ member	epcsaft::detail::HelmholtzTape	contribution_offset: unsigned long	1	false
 member	epcsaft::detail::HelmholtzTape	function: CppAD::ADFun<double>	1	confined	The model owns this taped function and its predicate and expansion-point metadata under the evaluation lock.
 member	epcsaft::detail::HelmholtzTape	ideal_available: bool	1	confined	The model owns this taped function and its predicate and expansion-point metadata under the evaluation lock.
 member	epcsaft::detail::HelmholtzTape	ideal_offset: unsigned long	1	confined	The model owns this taped function and its predicate and expansion-point metadata under the evaluation lock.
+member	epcsaft::detail::HelmholtzTape	ion_free_insertion: bool	1	confined	The tape cache matches the ion-free insertion recording mode along with the composition predicates.
 member	epcsaft::detail::HelmholtzTape	packed_input: std::vector<double>	1	confined	The packed coefficient buffer is repopulated by degree before the current tape sweep.
 member	epcsaft::detail::HelmholtzTape	predicates: std::vector<unsigned char>	1	confined	The model owns this taped function and its predicate and expansion-point metadata under the evaluation lock.
 member	epcsaft::detail::HelmholtzTape	quotient_model: const epcsaft::HelmholtzModel *	1	confined	The model owns this taped function and its predicate and expansion-point metadata under the evaluation lock.

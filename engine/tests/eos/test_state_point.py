@@ -1196,9 +1196,11 @@ def test_pint_property_quantities(benzene: Pure) -> None:
             assert wrapped.magnitude == point[key]
     brine = StatePoint(held(), fraction=(1.0, 0.0, 0.0), temperature=298.15, pressure=1e5, phase="Liquid")
     for view in (brine, brine.phase("L")):
+        value = view.quantity("logFugacityCoefficient")
+        assert isinstance(value, tuple) and value[0] is not None and value[1:] == (None, None)
         partial = view.quantity("logFugacityCoefficient.Dpressure")
-        assert isinstance(partial, tuple) and partial[0] is not None and partial[1] is None and partial[2] is None
-        assert partial[0].to("1/bar").magnitude == pytest.approx(view["logFugacityCoefficient.Dpressure"][0] * 1e5, rel=1e-13)
+        assert partial.units == registry.Unit("1/Pa") and np.isfinite(partial.magnitude).all()
+        np.testing.assert_array_equal(partial.magnitude, view["logFugacityCoefficient.Dpressure"])
 
 
 def test_pint_refusals_before_native_and_state_preservation(benzene: Pure, monkeypatch: pytest.MonkeyPatch) -> None:

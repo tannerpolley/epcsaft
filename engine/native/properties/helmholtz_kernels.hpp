@@ -57,8 +57,8 @@ template <typename Scalar, class ParameterSet, typename Fixed>
 std::pair<ElectrolyteResult<Scalar>, Scalar> supported_electrostatics(const Fixed& temperature,
     const Scalar& density,
     const std::vector<Fixed>& composition, const std::vector<double>& reference,
-    const ParameterSet& parameters, const std::vector<Fixed>* sigma = nullptr) {
-    const auto electrolyte = electrolyte_contribution(temperature, density, composition, reference, parameters, sigma);
+    const ParameterSet& parameters, const std::vector<Fixed>* sigma = nullptr, bool ion_free_regular_part = false) {
+    const auto electrolyte = electrolyte_contribution(temperature, density, composition, reference, parameters, sigma, ion_free_regular_part);
     return {electrolyte, charged_support(reference, parameters)
         ? born_contribution(temperature, composition, parameters, electrolyte.bulk_relative_permittivity) : Scalar(0)};
 }

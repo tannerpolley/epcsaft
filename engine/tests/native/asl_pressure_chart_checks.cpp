@@ -3,6 +3,54 @@
 
 namespace {
 
+void check_zero_salt_masks(epcsaft::ElectrolyteForm form) {
+    auto& records = prepared_records.property.contexts;
+    auto context = std::make_unique<PropertyContext>();
+    auto parameters = properties_support::aqueous_electrolyte();
+    parameters.electrolyte_form = form;
+    context->model = std::make_unique<HelmholtzModel>(std::move(parameters));
+    const char* strings[]{"zero-salt-mask-test", "3", "0"};
+    records.emplace(strings[0], std::move(context));
+    int map[]{0, 1, 2, 3, 4, -1, -2, -3};
+    double q[]{298.15, 1e5, 1.0, 0.0, 0.0};
+    std::array<double, 5> gradient;
+    std::array<double, 15> hessian;
+    char fixed[]{0, 0, 0, 1, 1};
+    arglist args{};
+    args.n = 8; args.nr = 5; args.at = map; args.ra = q; args.sa = strings; args.dig = fixed;
+    args.derivs = gradient.data(); args.hes = hessian.data();
+    const auto evaluate = [&] { return dispatch(&args, property_kind, EquilibriumOrder::Exact); };
+    gradient.fill(9.0);
+    hessian.fill(9.0);
+    const double value = evaluate();
+    CHECK(std::isfinite(value) && !args.Errmsg);
+    CHECK(gradient[3] == 9.0 && gradient[4] == 9.0);
+    CHECK(std::all_of(hessian.begin() + 6, hessian.end(), [](double entry) { return entry == 9.0; }));
+    const auto before_gradient = gradient;
+    const auto before_hessian = hessian;
+
+    fixed[3] = 0;
+    args.hes = nullptr;
+    CHECK(std::isnan(evaluate()) && args.Errmsg && std::string_view(args.Errmsg).find("support_insertion:5:3") != std::string_view::npos);
+    CHECK(std::all_of(gradient.begin(), gradient.begin() + 4, [](double entry) { return std::isnan(entry); }));
+    CHECK(gradient[4] == 9.0);
+    strings[1] = "0";
+    CHECK(std::isfinite(evaluate()) && !args.Errmsg && std::isfinite(gradient[3]));
+    args.derivs = nullptr;
+    args.hes = hessian.data();
+    CHECK(std::isnan(evaluate()) && args.Errmsg && std::string_view(args.Errmsg).find("support_insertion:5:density") != std::string_view::npos);
+    CHECK(std::all_of(hessian.begin(), hessian.begin() + 10, [](double entry) { return std::isnan(entry); }));
+    CHECK(std::all_of(hessian.begin() + 10, hessian.end(), [](double entry) { return entry == 9.0; }));
+    fixed[3] = 1;
+    args.derivs = gradient.data();
+    strings[1] = "3";
+    gradient.fill(9.0);
+    hessian.fill(9.0);
+    CHECK(epcsaft::core::bitwise_equal(evaluate(), value) && !args.Errmsg);
+    CHECK(gradient == before_gradient && hessian == before_hessian);
+    records.erase(strings[0]);
+}
+
 void check_ionic_reference_masks() {
     auto& records = prepared_records.ionic_reference.contexts;
     auto model = std::make_unique<HelmholtzModel>(properties_support::aqueous_electrolyte());
@@ -50,6 +98,8 @@ int main(int argc, char** argv) {
             CHECK(std::signbit(evaluate_property(context, 1, point, live, 0).q.back()));
             CHECK(evaluate_property(context, 1, point, live, 0).hessians.empty());  // value-only states hold no derivative rows
             CHECK(evaluate_property(context, 1, point, std::vector<bool>(point.size(), true), 2).hessians.size() == 4);
+            for (const auto form : {epcsaft::ElectrolyteForm::DebyeHuckelBorn, epcsaft::ElectrolyteForm::MsaBorn})
+                check_zero_salt_masks(form);
         }},
         {{"native.regression.asl-pressure-center-counts", "ASLPressureCenterCounts"}, [] {
             HelmholtzModel model(properties_support::associating_binary());
