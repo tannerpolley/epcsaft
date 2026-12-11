@@ -1785,8 +1785,9 @@ file; otherwise the driver reports an error naming the variable and path before
 initialization. An unset or empty variable disables file loading.
 Relative paths resolve from the working directory. The named file can override
 the driver's solver options, including iteration limits; unset the variable after
-the experiment. Iterate logging uses `output_file <log-path>` and
-`file_print_level 12` in that file, leaving any `trace(ipopt_log=...)` path untouched.
+the experiment. When a nonempty options file is active, `output_file` selects the
+log destination and `file_print_level` (for example `12`) controls verbosity; any
+`trace(ipopt_log=...)` argument is ignored.
 
 The same owner selects Ipopt's linear solver per attempt while keeping validated
 dynamically loaded solver libraries pinned for the life of the process (preventing
