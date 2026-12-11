@@ -176,7 +176,51 @@ struct ReferencePoint {
             out.status = ActionStatus::Nonfinite;
         return out;
     }
+
+    ResidualEnergyAction ionic_log_fugacity(const std::vector<double> &insertion, double pressure, Column column) const {
+        auto result = contract(insertion, column, true);
+        if (!result.action) return result;
+        // C_i includes -ln(v_s). Subtract ln(P/(RT)) in the same pressure chart.
+        const double inv_t = 1 / temperature, inv_p = 1 / pressure;
+        const std::array t_shift{0.0, inv_t, -inv_t * inv_t};
+        const std::array p_shift{0.0, -inv_p, inv_p * inv_p};
+        const double shift = column.t && column.p ? 0.0
+            : column.t || column.p ? t_shift.at(column.t) + p_shift.at(column.p)
+                                   : -std::log(pressure / (GAS_CONSTANT_J_PER_MOL_K * temperature));
+        *result.action += shift;
+        if (!std::isfinite(*result.action)) {
+            result.action.reset();
+            result.status = ActionStatus::Nonfinite;
+        }
+        return result;
+    }
 };
+
+double reference_solvent_mass(const std::vector<double> &x, const Parameters &p,
+                              const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu) {
+    const auto [a, b] = ions;
+    const auto &z = p.charge_number;
+    const auto &masses = p.molar_mass_kg_per_mol;
+    if (x.size() != masses.size() || x.size() != z.size() || a >= x.size() || b >= x.size() || a == b ||
+        nu[0] <= 0 || nu[1] <= 0)
+        throw std::invalid_argument("reference requires one solvent fraction per component, two distinct ions "
+                                    "and positive stoichiometry");
+    if (!z[a] || !z[b] || std::int64_t(nu[0]) * z[a] + std::int64_t(nu[1]) * z[b] != 0)
+        throw std::invalid_argument("reference formula must be charge neutral with two ions");
+    double mass = 0, sum = 0, charge = 0;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (!std::isfinite(x[i]) || x[i] < 0 || !std::isfinite(masses[i]) || (x[i] > 0 && masses[i] <= 0))
+            throw std::invalid_argument("invalid reference solvent fractions");
+        mass += x[i] * masses[i];
+        sum += x[i];
+        charge += x[i] * z[i];
+    }
+    const double tolerance = policy::COMPOSITION_SUM_TOLERANCE.value;
+    if (std::abs(sum - 1) > tolerance || x[a] != 0 || x[b] != 0 || !(mass > 0) || !std::isfinite(mass) ||
+        std::abs(charge) > tolerance)
+        throw std::invalid_argument("invalid reference solvent composition or molar mass");
+    return mass;
+}
 
 } // namespace
 
@@ -268,29 +312,13 @@ std::vector<double> formula_composition(const std::vector<double> &x, const Para
     // EqID: formula_unit_composition, on a one kilogram solvent basis.
     const auto [a, b] = ions;
     const auto &z = p.charge_number;
-    const auto &masses = p.molar_mass_kg_per_mol;
-    if (x.size() != masses.size() || x.size() != z.size() || a >= x.size() || b >= x.size() || a == b || nu[0] <= 0 ||
-        nu[1] <= 0 || !std::isfinite(molality) || molality <= 0)
-        throw std::invalid_argument(
-            "invalid reference composition inputs: need one solvent fraction per component, two "
-            "distinct ions, positive stoichiometry and finite molality > 0 (got molality " +
-            core::optional_number(molality) + ")");
-    if (!z[a] || !z[b] || std::int64_t(nu[0]) * z[a] + std::int64_t(nu[1]) * z[b] != 0)
-        throw std::invalid_argument("reference formula must be charge neutral with two ions");
+    if (!std::isfinite(molality) || molality <= 0)
+        throw std::invalid_argument("invalid reference composition inputs: need finite molality > 0 (got molality " +
+                                    core::optional_number(molality) + ")");
+    const double mass = reference_solvent_mass(x, p, ions, nu);
     const double tolerance = policy::COMPOSITION_SUM_TOLERANCE.value;
-    double mass = 0, sum = 0, charge = 0;
-    for (std::size_t i = 0; i < x.size(); ++i) {
-        if (!std::isfinite(x[i]) || x[i] < 0 || !std::isfinite(masses[i]) || (x[i] > 0 && masses[i] <= 0))
-            throw std::invalid_argument("invalid reference solvent fractions");
-        mass += x[i] * masses[i];
-        sum += x[i];
-        charge += x[i] * z[i];
-    }
-    if (std::abs(sum - 1) > tolerance || x[a] != 0 || x[b] != 0 || !(mass > 0) || !std::isfinite(mass) ||
-        std::abs(charge) > tolerance)
-        throw std::invalid_argument("invalid reference solvent composition or molar mass");
-
     auto n = x;
+    double sum = 0;
     if (!molalities) {
         n[a] = nu[0] * mass * molality;
         n[b] = nu[1] * mass * molality;
@@ -304,7 +332,7 @@ std::vector<double> formula_composition(const std::vector<double> &x, const Para
         if (z[solvent] != 0 || m[solvent] != 0)
             throw std::invalid_argument(
                 "full solute molalities require an uncharged solvent with zero solute molality");
-        charge = sum = 0;
+        double charge = 0;
         for (std::size_t i = 0; i < m.size(); ++i) {
             if (!std::isfinite(m[i]) || m[i] < 0)
                 throw std::invalid_argument("full solute molalities must be finite and nonnegative");
@@ -684,16 +712,34 @@ InfiniteDilutionReference solvent_reference(const HelmholtzModel &model, double 
     return out;
 }
 
+void validate_ionic_reference(const Parameters &parameters, const std::vector<double> &x,
+                              const std::array<std::size_t, 2> &ions, const std::array<int, 2> &stoichiometry) {
+    if (x.size() == parameters.component_count())
+        for (std::size_t i = 0; i < x.size(); ++i)
+            if (x[i] > 0 && parameters.charge_number[i] != 0)
+                throw IonicReferenceBackground("IonicReferenceBackground: infinite dilution requires an ion-free solvent");
+    (void)reference_solvent_mass(x, parameters, ions, stoichiometry);
+}
+
+IonicReferencePoint::IonicReferencePoint(const HelmholtzModel &model, double t, double p, const std::vector<double> &x)
+    : model_(model), temperature_(t), pressure_(p),
+      state_(reference_state(model, t, p, x, Branch::Liquid, std::nullopt, false)), batch_(model.identity()) {}
+
+double IonicReferencePoint::log_fugacity(std::size_t component, std::size_t nt, std::size_t np) {
+    const auto result = ReferencePoint{model_, temperature_, state_, batch_, {}}.ionic_log_fugacity(
+        unit(state_.composition.size(), component), pressure_, {nt, np});
+    if (!result.action)
+        throw std::runtime_error("infinite-dilution insertion unavailable: " + std::to_string(int(result.status)));
+    return *result.action;
+}
+
 InfiniteDilutionReference infinite_dilution_reference(const HelmholtzModel &model, double t, double p,
                                                       const std::vector<double> &x,
                                                       const std::array<std::size_t, 2> &ions,
                                                       const std::array<int, 2> &stoichiometry,
                                                       std::optional<double> anchor) {
     core::Scope scope("infinite_dilution_reference");
-    (void)formula_composition(x, model.parameters(), ions, stoichiometry, 1);
-    for (std::size_t i = 0; i < x.size(); ++i)
-        if (x[i] > 0 && model.parameters().charge_number[i] != 0)
-            throw IonicReferenceBackground("IonicReferenceBackground: infinite dilution requires an ion-free solvent");
+    validate_ionic_reference(model.parameters(), x, ions, stoichiometry);
     auto out = reference_record(model, t, p, x);
     out.ion_indices = ions;
     out.solvent_state = reference_state(model, t, p, x, Branch::Liquid, anchor, false);
@@ -704,10 +750,10 @@ InfiniteDilutionReference infinite_dilution_reference(const HelmholtzModel &mode
     out.parameter_derivative.resize(values.size());
     for (std::size_t i = 0; i < ions.size(); ++i) {
         const auto insertion = unit(x.size(), ions[i]);
-        const auto central = point.contract(insertion, {}, true);
+        const auto central = point.ionic_log_fugacity(insertion, p, {});
         if (!central.action)
             throw std::runtime_error("infinite-dilution insertion unavailable: " + std::to_string(int(central.status)));
-        out.log_fugacity[i] = *central.action - std::log(p / (GAS_CONSTANT_J_PER_MOL_K * t));
+        out.log_fugacity[i] = *central.action;
         out.diagnostics[i] = central.diagnostics;
         for (std::size_t j = 0; j < values.size(); ++j)
             out.parameter_derivative[j][i] = point.contract(insertion, {0, 0, j}, true);

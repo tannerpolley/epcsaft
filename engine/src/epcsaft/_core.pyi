@@ -4501,6 +4501,10 @@ def property_asl_record(document: ParameterDocument, model: HelmholtzModel, requ
                         solids: Sequence[SolidSpec], neutral_reference: NeutralReferenceDeclaration | None) -> str:
     """Serialize ``document`` with the model's native declarations; ``epcsaft.eos.property_asl_record`` owns the arguments."""
     ...
+def ionic_reference_asl_record(document: ParameterDocument, model: HelmholtzModel, solvent_fractions: Sequence[float],
+                               ions: tuple[int, int], stoichiometry: tuple[int, int]) -> str:
+    """Serialize the model snapshot and ion-free solvent declaration for ASL."""
+    ...
 def sensitivity(compiled: CompiledSystem, point: Sequence[float], lever: Sequence[float]) -> list[float]:
     """Solve the native implicit first-sensitivity equations.
 

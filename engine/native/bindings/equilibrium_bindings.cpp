@@ -152,6 +152,16 @@ void register_equilibrium(nb::module_& module) {
             require_phase_identity, solids, neutral_reference);
     }, "document"_a, "model"_a, "require_phase_identity"_a, "solids"_a,
        "neutral_reference"_a.none());
+    module.def("ionic_reference_asl_record", [](const ParameterDocument& document, const HelmholtzModel& model,
+            const std::vector<double>& solvent, const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry) {
+        validate_ionic_reference(model.parameters(), solvent, ions, stoichiometry);
+        AslRecordWriter writer;
+        AslModelRecord snapshot{document, model.active_parameters(), model.thermochemistry()};
+        auto options = model.solver_options();
+        AslIonicReference reference{solvent, ions, stoichiometry};
+        visit(writer, snapshot, options, reference);
+        return writer.finish();
+    }, "document"_a, "model"_a, "solvent_fractions"_a, "ions"_a, "stoichiometry"_a);
     module.attr("IDEAL_MOLE_FRACTION_STANDARD_STATE_ID") = IDEAL_MOLE_FRACTION_STANDARD_STATE_ID;
     module.attr("IDEAL_MOLARITY_STANDARD_STATE_ID") = IDEAL_MOLARITY_STANDARD_STATE_ID;
     EPCSAFT_CLASS(module, IdealMoleFraction)

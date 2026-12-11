@@ -97,6 +97,34 @@ def property_asl_record(model: Mixture, require_phase_identity: bool | None = No
 
 
 
+def ionic_reference_asl_record(
+    model: Mixture,
+    *,
+    solvent_fractions: Sequence[float],
+    ions: tuple[str, str],
+    stoichiometry: tuple[int, int],
+) -> str:
+    """Serialize a fixed model and ion-free solvent for the ionic reference ASL callback.
+
+    Call `epcsaft_ionic_reference(T, P, record, selector)` with T in K,
+    P in Pa, and selector `"0"` or `"1"` in the declared ion order. It
+    returns the selected infinite-dilution log fugacity coefficient and
+    provides its exact T and P derivatives through second order.
+
+    Supply normalized solvent mole fractions in model component order and
+    positive stoichiometric counts for a charge-balanced ion pair. The
+    callback uses the same liquid root and single-ion convention as
+    :meth:`Mixture.reference`. A solvent with any ionic content is refused.
+    """
+    first, second = ions
+    if first not in model.component_ids or second not in model.component_ids:
+        raise ParameterError(f"unknown ion component in {ions}")
+    indices = (model.component_ids.index(first), model.component_ids.index(second))
+    return _core.ionic_reference_asl_record(
+        _record_document(model.parameters), model._model, solvent_fractions, indices, stoichiometry,
+    )
+
+
 def solid_calorics(intervals: Sequence[Mapping[str, Any]], source_pressure: float) -> list[_core.IdealInterval]:
     """Map a source Shomate solid record to the native caloric intervals."""
     result = []

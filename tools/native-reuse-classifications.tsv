@@ -180,9 +180,14 @@ member	(bindings/asl_adapter.cpp)::EquilibriumContext::State	rows: (anonymous na
 member	(bindings/asl_adapter.cpp)::EquilibriumContext::State::Rows	gradients: std::vector<double>	1	contract	The matched ASL state owns these columns by observable family, derivative degree and requested control index.
 member	(bindings/asl_adapter.cpp)::EquilibriumContext::State::Rows	hessians: std::vector<double>	1	contract	The matched ASL state owns these columns by observable family, derivative degree and requested control index.
 member	(bindings/asl_adapter.cpp)::EquilibriumContext::State::Rows	values: std::vector<double>	1	confined	The synchronized ASL callback looks up the serialized model context and fills rows for its current coordinates and requested derivatives.
+member	(bindings/asl_adapter.cpp)::IonicReferenceContext	center: std::unique_ptr<epcsaft::IonicReferencePoint>	1	confined	Owns the regular liquid root and its Taylor preparations for the current T and P of the admitted record.
+member	(bindings/asl_adapter.cpp)::IonicReferenceContext	coordinates: std::array<double, 2>	1	confined	The callback matches both physical coordinates before reusing the center for either ion.
+member	(bindings/asl_adapter.cpp)::IonicReferenceContext	model: const std::unique_ptr<const epcsaft::HelmholtzModel>	1	confined	The ASL context owns the immutable model reconstructed from the complete record.
+member	(bindings/asl_adapter.cpp)::IonicReferenceContext	reference: const epcsaft::equilibrium::AslIonicReference	1	confined	The context retains the validated solvent fractions and formula for the lifetime of the model snapshot.
 member	(bindings/asl_adapter.cpp)::Prepared	contexts: map<std::basic_string<char>, unique_ptr<type-parameter-0-0, default_delete<type-parameter-0-0>>, std::less<void>, allocator<pair<const std::basic_string<char>, unique_ptr<type-parameter-0-0, default_delete<type-parameter-0-0>>>>>	1	contract	Dispatch locks each registry and selects a context by the complete serialized record.
 member	(bindings/asl_adapter.cpp)::Prepared	mutex: std::mutex	1	confined	The synchronized ASL callback looks up the serialized model context and fills rows for its current coordinates and requested derivatives.
 member	(bindings/asl_adapter.cpp)::PreparedRecords	equilibrium: (anonymous namespace)::Prepared<(anonymous namespace)::EquilibriumContext>	1	contract	Dispatch locks each registry and selects a context by the complete serialized record.
+member	(bindings/asl_adapter.cpp)::PreparedRecords	ionic_reference: (anonymous namespace)::Prepared<(anonymous namespace)::IonicReferenceContext>	1	contract	Dispatch locks the registry and looks up the context by the complete serialized ionic reference record.
 member	(bindings/asl_adapter.cpp)::PreparedRecords	property: (anonymous namespace)::Prepared<(anonymous namespace)::PropertyContext>	1	contract	Dispatch locks each registry and selects a context by the complete serialized record.
 member	(bindings/asl_adapter.cpp)::PropertyContext	model: std::unique_ptr<epcsaft::HelmholtzModel>	1	confined	The synchronized ASL callback looks up the serialized model context and fills rows for its current coordinates and requested derivatives.
 member	(bindings/asl_adapter.cpp)::PropertyContext	reference: std::optional<epcsaft::NeutralReferenceDeclaration>	1	confined	The synchronized ASL callback looks up the serialized model context and fills rows for its current coordinates and requested derivatives.
@@ -275,6 +280,11 @@ member	epcsaft::IdealPolynomial	reference_entropy: double	1	false positive	Model
 member	epcsaft::IdealPolynomial	reference_temperature: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealShomate	coefficients: std::array<double, 8>	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealShomate	formation_enthalpy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IonicReferencePoint	batch_: epcsaft::ReferenceTaylorBatch	1	contract	Retains Taylor path preparations for the same model, solvent point, and requested directions across both ion insertions.
+member	epcsaft::IonicReferencePoint	model_: const epcsaft::HelmholtzModel &	1	confined	The reference point retains the immutable model used to close its liquid solvent root.
+member	epcsaft::IonicReferencePoint	pressure_: const double	1	confined	The pressure of the admitted solvent root sets the pressure-dependent ideal correction.
+member	epcsaft::IonicReferencePoint	state_: const epcsaft::State	1	confined	The shared liquid root fixes the composition and density at which the requested contractions are evaluated.
+member	epcsaft::IonicReferencePoint	temperature_: const double	1	confined	The temperature of the admitted solvent root sets each directional scale and ideal correction.
 member	epcsaft::MsaScreeningAtomic	CppAD::atomic_four<double>: CppAD::atomic_four<double>	1	false positive	CppAD atomic operator registration supplies the screening operation.
 member	epcsaft::NeutralReferenceDeclaration	solute_molality_ratios: std::vector<double>	1	false positive	Defines the standard-state reference used to construct the current reaction calculation.
 member	epcsaft::NeutralReferenceDeclaration	solvent_index: std::optional<unsigned long>	1	false positive	Defines the standard-state reference used to construct the current reaction calculation.
@@ -514,6 +524,9 @@ member	epcsaft::equilibrium::AslFeedMap	matrix: std::vector<std::vector<double>>
 member	epcsaft::equilibrium::AslFeedMap	minimum_gap: double	1	false positive	Declares the coordinate-to-feed map for the serialized ASL model.
 member	epcsaft::equilibrium::AslFeedMap	offset: std::vector<double>	1	false positive	Declares the coordinate-to-feed map for the serialized ASL model.
 member	epcsaft::equilibrium::AslFeedMap	warm_start: bool	1	false positive	Declares the coordinate-to-feed map for the serialized ASL model.
+member	epcsaft::equilibrium::AslIonicReference	ions: std::array<unsigned long, 2>	1	confined	Serialized in declaration order, validated against model charges, and indexed by the ion selector.
+member	epcsaft::equilibrium::AslIonicReference	solvent_fractions: std::vector<double>	1	confined	Serialized in model order and validated as normalized and ion-free before closing any root.
+member	epcsaft::equilibrium::AslIonicReference	stoichiometry: std::array<int, 2>	1	confined	Serialized in ion order and used to admit a charge-balanced declared formula.
 member	epcsaft::equilibrium::CompiledSolid	balance: std::vector<double>	1	confined	Compilation builds this chart from the model and declaration. Consumers of a retained solution check its compiled origin.
 member	epcsaft::equilibrium::CompiledSolid	column: std::optional<unsigned long>	1	confined	Compilation builds this chart from the model and declaration. Consumers of a retained solution check its compiled origin.
 member	epcsaft::equilibrium::CompiledSolid	log_k: double	1	confined	Compilation builds this chart from the model and declaration. Consumers of a retained solution check its compiled origin.

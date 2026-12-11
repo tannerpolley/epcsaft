@@ -883,6 +883,23 @@ struct EPC_EXCEPTION IonicReferenceBackground final : std::invalid_argument {
     using std::invalid_argument::invalid_argument;
 };
 
+EPC_API void validate_ionic_reference(const Parameters&, const std::vector<double>& solvent_fractions,
+    const std::array<std::size_t, 2>& ion_indices, const std::array<int, 2>& stoichiometry);
+
+// One regular liquid solvent root and its shared Taylor preparations.
+class IonicReferencePoint final {
+public:
+    IonicReferencePoint(const HelmholtzModel&, double temperature, double pressure,
+        const std::vector<double>& solvent_fractions);
+    double log_fugacity(std::size_t component, std::size_t temperature_order, std::size_t pressure_order);
+
+private:
+    const HelmholtzModel& model_;
+    const double temperature_, pressure_;
+    const State state_;
+    ReferenceTaylorBatch batch_;
+};
+
 struct InfiniteDilutionReference final {
     bool matches(const HelmholtzModel&, double, double, const std::vector<double>&) const;
     policy::SolverOptions solver_options;

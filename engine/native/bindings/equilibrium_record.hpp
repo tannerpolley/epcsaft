@@ -4,6 +4,7 @@
 #include "surface/parameter_builder.hpp"
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <sstream>
 #include <type_traits>
 
@@ -363,5 +364,20 @@ inline std::string asl_property_record(ParameterDocument d, std::vector<ActivePa
     AslModelRecord model{std::move(d), std::move(active), std::move(t)};
     visit(w, model, require_phase_identity, solver_options, solids, reference);
     return w.finish();
+}
+
+struct AslIonicReference {
+    std::vector<double> solvent_fractions;
+    std::array<std::size_t, 2> ions{};
+    std::array<int, 2> stoichiometry{};
+};
+
+template <class A> void visit(A& a, AslModelRecord& model, policy::SolverOptions& options, AslIonicReference& reference) {
+    a.tag("epcsaft.asl.ionic_reference.v1");
+    document(a, model.document);
+    model.visit_tail(a, options);
+    field_list(a, "solvent_fractions", reference.solvent_fractions, numbers(a));
+    field_list(a, "ions", reference.ions, wholes(a));
+    field_list(a, "stoichiometry", reference.stoichiometry, wholes(a, std::numeric_limits<int>::max()));
 }
 }  // namespace epcsaft::equilibrium

@@ -793,12 +793,68 @@ double property_value(arglist* arguments, EquilibriumOrder maximum, Prepared<Pro
     return branch.values[r];
 }
 
-// Keep one registry with separate locks for property and equilibrium callbacks.
+struct IonicReferenceContext {
+    IonicReferenceContext(std::unique_ptr<HelmholtzModel> snapshot, eq::AslIonicReference declaration)
+        : model(std::move(snapshot)), reference(std::move(declaration)) {}
+
+    const std::unique_ptr<const HelmholtzModel> model;
+    const eq::AslIonicReference reference;
+    std::array<double, 2> coordinates{};
+    std::unique_ptr<epcsaft::IonicReferencePoint> center;
+};
+
+std::unique_ptr<IonicReferenceContext> prepare_ionic_reference(std::string_view record) {
+    RecordReader reader(record);
+    eq::AslModelRecord snapshot;
+    epcsaft::policy::SolverOptions options;
+    eq::AslIonicReference reference;
+    eq::visit(reader, snapshot, options, reference);
+    reader.finish();
+    auto model = snapshot.make_model(options);
+    epcsaft::validate_ionic_reference(model->parameters(), reference.solvent_fractions, reference.ions,
+                                      reference.stoichiometry);
+    return std::make_unique<IonicReferenceContext>(std::move(model), std::move(reference));
+}
+
+// Keep one registry with a separate lock for each callback family.
 struct PreparedRecords {
     Prepared<EquilibriumContext> equilibrium;
     Prepared<PropertyContext> property;
+    Prepared<IonicReferenceContext> ionic_reference;
 } prepared_records;
 auto& equilibrium_contexts = prepared_records.equilibrium;
+
+double ionic_reference_value(arglist* arguments) {
+    if (arguments) arguments->Errmsg = nullptr;
+    try {
+        const int n = argument_count(arguments, 2, "ionic reference callback requires T, P, record and ion selector");
+        if (n != 2) reject("ionic reference requires exactly two real arguments");
+        const std::array q{arguments->ra[0], arguments->ra[1]};
+        for (double coordinate : q)
+            if (!(coordinate > 0) || !std::isfinite(coordinate)) reject("T and P must be finite and positive");
+        const auto record = record_text(string_argument(arguments, n));
+        const auto ion = selector(arguments, n + 1, 2);
+        auto& prepared = prepared_records.ionic_reference;
+        const std::lock_guard lock(prepared.mutex);
+        auto& context = prepared.find(record, "ionic_reference", [&] { return prepare_ionic_reference(record); });
+        if (!context.center || context.coordinates != q) {
+            context.center = std::make_unique<epcsaft::IonicReferencePoint>(
+                *context.model, q[0], q[1], context.reference.solvent_fractions);
+            context.coordinates = q;
+        }
+        const auto component = context.reference.ions[ion];
+        const double value = context.center->log_fugacity(component, 0, 0);
+        const Derivatives derivatives{arguments};
+        derivatives.write(derivatives.order(EquilibriumOrder::Exact), [&](int degree, int i, int j, std::size_t) {
+            const int nt = (i == 0) + (degree == 2 && j == 0);
+            return context.center->log_fugacity(component, nt, degree - nt);
+        });
+        return value;
+    } catch (const std::exception& error) {
+        callback_error = std::string("epcsaft_ionic_reference:") + error.what();
+    }
+    return report_failure(arguments, "epcsaft_ionic_reference");
+}
 
 constexpr int property_kind = 3;
 
@@ -858,7 +914,8 @@ extern "C" void funcadd_ASL(AmplExports* exports) {
         {"epcsaft_equilibrium_system_enthalpy_value", callback<1, Order::Value>, -3},
         {"epcsaft_equilibrium_solid_amount_value", callback<2, Order::Value>, -4},
         {"epcsaft_pressure_property", callback<property_kind, Order::Exact>, -7},
-        {"epcsaft_pressure_property_first_order", callback<property_kind, Order::First>, -7}};
+        {"epcsaft_pressure_property_first_order", callback<property_kind, Order::First>, -7},
+        {"epcsaft_ionic_reference", ionic_reference_value, 4}};
     for (const auto& [name, function, count] : functions)
         exports->Addfunc(name, function, FUNCADD_REAL_VALUED | FUNCADD_STRING_ARGS, count, nullptr, exports);
 }
