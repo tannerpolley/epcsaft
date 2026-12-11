@@ -1,6 +1,7 @@
 #include "regression/fit.hpp"
 #include "regression/bootstrap.hpp"
 #include "regression/profile.hpp"
+#include "regression/design.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 
 #include "core/trace.hpp"
@@ -55,6 +56,17 @@ FitRequest point_request(const Parameters& parameters, std::vector<Coordinate> c
                          std::vector<Observation> observations, std::optional<ThermochemistryRecord> thermochemistry, const nb::object& solver_options, CalibrationLaws calibration_laws) {
     FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations), {},
         {point_options(solver_options)}, std::move(holds)};
+    request.calibration_laws = std::move(calibration_laws);
+    return request;
+}
+
+FitRequest objective_request(const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
+    std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+    const FitControls& controls, std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
+    std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
+    FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations), std::move(weights),
+        controls, std::move(holds), {}, {}, false, std::move(minimax), std::move(uncertainty)};
+    request.priors = std::move(priors);
     request.calibration_laws = std::move(calibration_laws);
     return request;
 }
@@ -289,6 +301,48 @@ void register_regression(nb::module_& module) {
         "base"_a, "coordinate"_a, "grid"_a, "thresholds"_a, "noise_scale"_a, "seconds"_a, "point_iterations"_a,
         "holds"_a, "checks"_a, "baseline"_a.none(), "minimax"_a.none(), "uncertainty"_a.none(), "groups"_a,
         "priors"_a, "calibration_laws"_a);
+    EPCSAFT_ENUM(module, DesignStatus, Available, OutsideBounds, EvaluationFailed, CandidateNotIndependent, SingularBaseInformation);
+    EPCSAFT_ENUM(module, TargetColumnRole, Coordinate, MeasuredInput);
+    const auto status = [](const auto& result) { return design_status_name(result.outcome, result.failure); };
+    EPCSAFT_RESULT(module, LogTargetResult, outcome, failure, target_kind, data_term, prior_term, log_target,
+        column_roles, gradient, base_gradient)
+        .def_prop_ro("status", [status](const LogTargetResult& result) { return status(result); });
+    EPCSAFT_CLASS(module, LogTargetEvaluator)
+        .def("__init__", [](LogTargetEvaluator* self, const Parameters& parameters,
+            std::optional<ThermochemistryRecord> thermochemistry, std::vector<Coordinate> coordinates,
+            std::vector<Observation> observations, std::vector<double> weights, const FitControls& controls,
+            std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
+            std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
+            new (self) LogTargetEvaluator(objective_request(parameters, std::move(thermochemistry), std::move(coordinates),
+                std::move(observations), std::move(weights), controls, std::move(holds), std::move(minimax), std::move(uncertainty),
+                std::move(priors), std::move(calibration_laws)));
+        }, "parameters"_a, "thermochemistry"_a.none(), "coordinates"_a, "observations"_a, "weights"_a, "controls"_a,
+            "holds"_a, "minimax"_a.none(), "uncertainty"_a.none(), "priors"_a, "calibration_laws"_a)
+        .def("__call__", [](LogTargetEvaluator& evaluator, const std::vector<double>& point) {
+            return fit_entry([&] { return evaluator.evaluate(point); });
+        }, "point"_a);
+    EPCSAFT_RESULT(module, DesignCandidate, observation, weight, measurement_row)
+        .def("__init__", [](DesignCandidate* self, Observation observation, double weight, std::optional<std::size_t> measurement_row) {
+            new (self) DesignCandidate{std::move(observation), weight, measurement_row};
+        }, "observation"_a, "weight"_a = 1.0, "measurement_row"_a = nb::none());
+    EPCSAFT_RESULT(module, DesignScore, outcome, failure, row, delta_d, lambda_min, g)
+        .def_prop_ro("status", [status](const DesignScore& result) { return status(result); });
+    EPCSAFT_RESULT(module, DesignStep, candidate, log_determinant, lambda_min, g);
+    EPCSAFT_RESULT(module, DesignResult, outcome, failure, rank, log_determinant, lambda_min, g, candidates, predictions, greedy)
+        .def_prop_ro("status", [status](const DesignResult& result) { return status(result); });
+    module.def("score_design", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
+        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        const FitControls& controls, std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
+        std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws,
+        const std::vector<double>& point, const std::vector<DesignCandidate>& candidates,
+        const std::optional<std::vector<DesignCandidate>>& prediction_set, std::size_t greedy_count) {
+        auto request = objective_request(parameters, std::move(thermochemistry), std::move(coordinates), std::move(observations),
+            std::move(weights), controls, std::move(holds), std::move(minimax), std::move(uncertainty), std::move(priors),
+            std::move(calibration_laws));
+        return fit_entry([&] { return score_design(std::move(request), point, candidates, prediction_set, greedy_count); });
+    }, "parameters"_a, "thermochemistry"_a.none(), "coordinates"_a, "observations"_a, "weights"_a, "controls"_a,
+        "holds"_a, "minimax"_a.none(), "uncertainty"_a.none(), "priors"_a, "calibration_laws"_a,
+        "point"_a, "candidates"_a, "prediction_set"_a.none(), "greedy_count"_a);
     module.def("observations_at", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         const std::vector<double>& errors, std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options, CalibrationLaws calibration_laws) {

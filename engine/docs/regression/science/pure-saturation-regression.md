@@ -641,6 +641,14 @@ threshold crossings support the declared statistical interpretation.
 Constrained minimax estimation uses the request below with its own feasibility
 and stationarity diagnostics.
 
+The [joint log target and local experimental design](../../science/algorithms.md#joint-log-target-and-local-experimental-design)
+use the same observation actions at a caller-supplied point. The joint target
+includes the Gaussian prior and measured-input terms when declared. Design
+scores use the Gaussian information in the declared observation and prior
+scales. A candidate contributes its residual-chart derivative at fixed
+inputs. The resulting D, E and G scores compare prospective measurements
+around that point under the declared uncertainty model.
+
 ## Native constrained estimation
 
 An explicit `MinimaxRequest` declares target rows, objective scale $q$, one

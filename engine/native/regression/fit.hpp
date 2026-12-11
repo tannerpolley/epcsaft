@@ -297,6 +297,37 @@ private:
     ObservationEvaluator(const FitRequest&, FitResult&, const std::vector<std::size_t>&, bool admitted);
     std::shared_ptr<Impl> impl_;
 };
+// Point clients share the fit's objective, optimizer chart and accepted state.
+struct FitPoint final {
+    double cost = 0.0, data_cost = 0.0, prior_cost = 0.0;
+    std::vector<double> gradient;
+    std::optional<TrialFailure> failure;
+    bool outside_bounds = false;
+};
+
+class FitPointEvaluator final {
+public:
+    explicit FitPointEvaluator(FitRequest request, bool design = false,
+        const std::vector<Observation>* coordinate_sources = nullptr);
+    ~FitPointEvaluator();
+    FitPointEvaluator(const FitPointEvaluator&) = delete;
+    FitPointEvaluator& operator=(const FitPointEvaluator&) = delete;
+
+    FitPoint evaluate(const std::vector<double>& point, bool gradient);
+    std::string target_kind() const;
+    std::vector<double> scales() const;
+    std::pair<std::size_t, std::vector<double>> information_rows() const;
+    bool independent_measurement(std::size_t row) const;
+    FitPoint design_row(Observation row, double weight, const std::vector<double>& point) const;
+
+private:
+    FitResult diagnostics_;
+    std::unique_ptr<ObservationEvaluator::Impl> evaluator_;
+    std::pair<std::vector<double>, std::vector<double>> bounds_;
+};
+
+std::size_t fit_jacobian_rank(const double* singular_values, std::size_t count);
+
 EPC_API std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored);
 std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored, FitResult* final,
     const std::vector<Observation>* reconciled = nullptr);

@@ -47,6 +47,22 @@ epcsaft.regression
 
 .. autoapiclass:: epcsaft.regression.ProfileLimit
 
+.. autoapifunction:: epcsaft.regression.log_target_evaluator
+
+.. autoapiclass:: epcsaft.regression.LogTargetEvaluator
+
+.. autoapiclass:: epcsaft.regression.LogTargetResult
+
+.. autoapifunction:: epcsaft.regression.score_design
+
+.. autoapiclass:: epcsaft.regression.DesignCandidate
+
+.. autoapiclass:: epcsaft.regression.DesignResult
+
+.. autoapiclass:: epcsaft.regression.DesignScore
+
+.. autoapiclass:: epcsaft.regression.DesignStep
+
 .. autoapifunction:: epcsaft.regression.fitted_parameters
 
 .. autoapifunction:: epcsaft.regression.electrolyte

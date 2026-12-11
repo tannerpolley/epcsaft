@@ -24,6 +24,7 @@ from ._core import (
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
     MeasuredInputKind, MeasuredInput, MeasurementGroup, MeasurementUncertainty, InputReconciliation,
     ProfileResult, ProfilePoint, ProfileInterval, ProfileLimit,
+    LogTargetEvaluator, LogTargetResult, TargetColumnRole, DesignCandidate, DesignResult, DesignScore, DesignStatus, DesignStep,
     BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
 )
 from .eos import Mixture, Pure, ThermochemistryRecord, _branch
@@ -76,7 +77,9 @@ __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "Observ
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
            "measured_input", "measurement_group", "saturation_pressure_observation", "BootstrapRecord", "BootstrapResult",
            "RefitRange", "RefitStart", "RefitStatistics", "bootstrap_multiplicities", "summarize_bootstrap",
-           "profile_likelihood", "ProfileResult", "ProfilePoint", "ProfileInterval", "ProfileLimit")
+           "profile_likelihood", "ProfileResult", "ProfilePoint", "ProfileInterval", "ProfileLimit",
+           "log_target_evaluator", "LogTargetEvaluator", "LogTargetResult", "TargetColumnRole",
+           "score_design", "DesignCandidate", "DesignResult", "DesignScore", "DesignStatus", "DesignStep")
 
 
 def measured_input(parameters: Parameters, kind: str, *, sigma: float, bounds: tuple[float, float],
@@ -1137,6 +1140,56 @@ def profile_likelihood(
         () if point_iterations is None else point_iterations, () if holds is None else holds,
         () if checks is None else checks, None if baseline is None else baseline._native, minimax, uncertainty,
         () if groups is None else groups, () if priors is None else priors, dict(calibration_laws or {}))
+
+
+def log_target_evaluator(
+        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        controls: FitControls, weights: Sequence[float] | None = None,
+        thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
+        minimax: MinimaxRequest | None = None, uncertainty: MeasurementUncertainty | None = None,
+        priors: Sequence[GaussianPrior] | None = None, calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None,
+) -> LogTargetEvaluator:
+    """Build a native joint log-target evaluator for one sampler thread.
+
+    Call it with a complete optimizer point, in declared coordinate order
+    followed by the active measured inputs. Results carry the target kind, the
+    two unnormalized terms, the exact gradient and its base-unit counterpart.
+    Inspect the returned status before using a value. Stability and minimax
+    are refused. Fit iteration and wall-time budgets do not apply here.
+    """
+    return logged(
+        _core.LogTargetEvaluator, parameters._native, thermochemistry, coordinates, observations,
+        () if weights is None else weights, controls, () if holds is None else holds, minimax, uncertainty,
+        () if priors is None else priors, dict(calibration_laws or {}))
+
+
+def score_design(
+        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        point: Sequence[float], candidates: Sequence[DesignCandidate], controls: FitControls,
+        prediction_set: Sequence[DesignCandidate] | None = None, greedy_count: int | None = None,
+        weights: Sequence[float] | None = None, thermochemistry: ThermochemistryRecord | None = None,
+        holds: Sequence[HydrationHold] | None = None, minimax: MinimaxRequest | None = None,
+        uncertainty: MeasurementUncertainty | None = None, priors: Sequence[GaussianPrior] | None = None,
+        calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None,
+) -> DesignResult:
+    """Score independent candidate measurements using local Gaussian information.
+
+    The point uses the same complete optimizer chart as the log target.
+    Candidates specify an observation and weight. Set measurement_row for
+    candidates linked to a row in the base measurement declaration. Measured
+    inputs and covariance couplings are refused for linked candidates.
+    G uses the explicit prediction set and requires every row to be available.
+    The default prediction set comprises the available candidates.
+    Greedy selection adds up to greedy_count rows with replication.
+
+    E is available even for singular bases. D gains are invariant under affine
+    changes of the optimizer chart. E and absolute log determinants are chart
+    dependent. All scores are local to the declared point.
+    """
+    return logged(
+        _core.score_design, parameters._native, thermochemistry, coordinates, observations,
+        () if weights is None else weights, controls, () if holds is None else holds, minimax, uncertainty,
+        () if priors is None else priors, dict(calibration_laws or {}), point, candidates, prediction_set, 0 if greedy_count is None else greedy_count)
 
 
 def fitted_parameters(start: Parameters, result: FitResult) -> Parameters:

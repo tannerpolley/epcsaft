@@ -3304,6 +3304,38 @@ F_{\rm PL}(q)=\min_{v\in\mathcal B:\ q_k(v)=q}F(v),
 \qquad \mathcal I_\alpha=\{q:\Delta(q)<\Delta_\alpha\}.
 $$
 
+## `regression_log_target`
+
+- Section: Parameter regression / Joint log target
+- Status: Implementation convention
+- Source: [#475 design addendum §1](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7568062908).
+- Description: The joint unnormalized target uses EqID: `robust_fit_objective` on data, reconciled inputs and priors. The optimizer chart includes both parameter and active measured-input columns, with scale $d_j$ for each column.
+- Change note: Return the two terms and exact gradient at the supplied point in the shared fit chart.
+
+$$
+\ell_{\rm data}=-\tfrac12\sum_{i\in D}m_i\rho(s_i)-F_{\rm input},\qquad
+\ell_{\rm prior}=-\tfrac12\sum_b r_b^{\mathsf T}r_b,\qquad
+\ell=\ell_{\rm data}+\ell_{\rm prior}=-F(v),\qquad
+\nabla_v\ell=-\nabla_v F,\qquad \partial_{q_j}\ell=d_j^{-1}\partial_{v_j}\ell .
+$$
+
+## `regression_design_information`
+
+- Section: Parameter regression / Local experimental design
+- Status: Exact derivation
+- Source: [#475 design §§6, 8](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903) and the [E-score amendment](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7568176932).
+- Description: $J$ and $P$ are the Gaussian weighted data and prior blocks. With measured inputs, project the joint parameter block, including the priors, onto the orthogonal complement of the whitened input-coordinate block before forming $M_0$. Candidate row $a_c$ uses the residual chart and declared weight at the supplied point. $X$ is the set of admitted prediction rows.
+- Change note: The Jacobian SVD supplies rank before any squaring. For $p$ parameter columns, rank below $p$ in the augmented Jacobian gives $E=0$.
+
+$$
+\begin{aligned}
+M_0&=J^{\mathsf T}J+P^{\mathsf T}P,& a_c&=\sqrt{w_c}\,\nabla_v r_c,& M_c&=M_0+a_c a_c^{\mathsf T},\\
+\Delta_D(c)&=\ln\det M_c-\ln\det M_0=\ln(1+a_c^{\mathsf T}M_0^{-1}a_c),&
+E(M_c)&=\lambda_{\min}(M_c),&
+G(M)&=\max_{x\in X}a_x^{\mathsf T}M^{-1}a_x.
+\end{aligned}
+$$
+
 ## `group_bootstrap_weighted_objective`
 
 - Section: Parameter regression / Group resampling
