@@ -21,18 +21,100 @@ from pyomo.environ import ConcreteModel, Constraint, ExternalFunction, value  # 
 from epcsaft import ActiveParameter, IdealDIPPR107, IdealNASA7, IdealNASA9, IdealPolynomial, IdealShomate, Mixture, Parameters, Pure
 from epcsaft import _core, regression
 from epcsaft.parameters import document_mapping
-from epcsaft.eos import DensityBranch, ParameterActionDirection, ParameterError, PressureActionDirection, PropertyObservable, property_asl_record
+from epcsaft.eos import (
+    DensityBranch, ParameterActionDirection, ParameterError, PressureActionDirection, PropertyObservable,
+    ionic_reference_asl_record, property_asl_record,
+)
 from epcsaft.equilibrium import solve_equilibrium
-from epcsaft.idaes import asl_library
+from epcsaft.idaes import PropertyExternalFunction, asl_library
 from tests.equilibrium import test_cross_association_declarations as cross_association
 from tests.native_inputs import (
-    HALITE_PARAMETERS, WATER_MOLAR_MASS, halite_in_water, held, held_parameters, p3_forms, record,
+    HALITE_PARAMETERS, WATER_MOLAR_MASS, halite_in_water, held, held_parameters, p3_forms, record, same,
 )
 from tests.packets import parameters_json
 from tests.regression.test_temperature_laws import _document
 
 SELECTIONS = Path(__file__).resolve().parents[3] / "engine/tests/cases/dielectric-alternatives/inputs/selections"
 BRINE = ("water", "sodium-cation", "chloride-anion")
+
+
+def test_ionic_reference_asl_closed_derivatives(evidence: Any) -> None:
+    model = held()
+    x, ions, formula = (1.0, 0.0, 0.0), BRINE[1:], (1, 1)
+    text = ionic_reference_asl_record(model, solvent_fractions=x, ions=ions, stoichiometry=formula)
+    callback = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_ionic_reference")
+    t, p = 298.15, 1e5
+
+    def closed(dt: float, dp: float) -> Any:
+        return np.array(model.reference(t + dt, p + dp, solvent_fractions=x, ions=ions,
+                                        stoichiometry=formula).log_fugacity)
+
+    center = closed(0, 0)
+    analytic = []
+    for i, expected in enumerate((4.128834398840324, 3.26426928359555)):
+        v, g, h = callback.evaluate_fgh([t, p, text, str(i)], fgh=2)
+        same(evidence, f"asl-ionic-reference-{i}-native", v, center[i], atol=0, rtol=1e-10)
+        same(evidence, f"asl-ionic-reference-{i}-held", v, expected, atol=0, rtol=1e-10)
+        analytic.append((*g[:2], *h[:3]))
+
+    differences = []
+    for dt, dp in ((2.0, 8000.0), (1.0, 4000.0), (0.5, 2000.0)):
+        th, tl = closed(dt, 0), closed(-dt, 0)
+        ph, pl = closed(0, dp), closed(0, -dp)
+        hh, hl, lh, ll = (closed(s * dt, r * dp) for s, r in ((1, 1), (1, -1), (-1, 1), (-1, -1)))
+        differences.append(np.array(((th - tl) / (2 * dt), (ph - pl) / (2 * dp),
+                                     (th - 2 * center + tl) / dt**2, (hh - hl - lh + ll) / (4 * dt * dp),
+                                     (ph - 2 * center + pl) / dp**2)).T)
+    coarse, medium, fine = differences
+    columns = ("T", "P", "TT", "TP", "PP")
+    for i, ion in enumerate(ions):
+        for j, column in enumerate(columns):
+            evidence.observe(f"asl-ionic-reference-{ion}-{column}", exact=analytic[i][j],
+                             centered=[float(row[i, j]) for row in differences])
+    # Centered stencils have O(h²) truncation error. Compare the exact columns against the fine stencil's
+    # error estimated by step-halving, and check that the step changes contract before using that estimate.
+    assert np.all(np.abs(fine - medium) < np.abs(medium - coarse))
+    for i, ion in enumerate(ions):
+        for j, column in enumerate(columns):
+            same(evidence, f"asl-ionic-reference-{ion}-{column}-fine", analytic[i][j], fine[i, j],
+                 atol=abs(fine[i, j] - medium[i, j]) / 2, rtol=0)
+
+
+def test_ionic_reference_asl_uses_constructed_parameters(evidence: Any) -> None:
+    model = held()
+    model.parameters = held_parameters(("component/water/dispersion_energy_over_k", 10.0))
+    t, p = 298.15, 1e5
+    x, ions, formula = (1.0, 0.0, 0.0), BRINE[1:], (1, 1)
+    ref = model.reference(t, p, solvent_fractions=x, ions=ions, stoichiometry=formula)
+    text = ionic_reference_asl_record(model, solvent_fractions=x, ions=ions, stoichiometry=formula)
+    callback = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_ionic_reference")
+    v, _, _ = callback.evaluate_fgh([t, p, text, "0"], fgh=0)
+    same(evidence, "asl-ionic-reference-constructed-parameters", v, ref.log_fugacity[0], atol=0, rtol=1e-10)
+
+
+def test_ionic_reference_asl_mixed_solvent_and_charged_refusal(evidence: Any) -> None:
+    components = (*BRINE, "ethanol")
+    model = Mixture(Parameters.from_json(parameters_json("figiel-2025-reference-electrolytes", 4), components=components))
+    x = (0.8, 0.0, 0.0, 0.2)
+    ions = ("chloride-anion", "sodium-cation")
+    text = ionic_reference_asl_record(model, solvent_fractions=x, ions=ions, stoichiometry=(1, 1))
+    callback = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_ionic_reference")
+    ref = model.reference(298.15, 1e5, solvent_fractions=x, ions=ions, stoichiometry=(1, 1))
+    for i, expected in enumerate(ref.log_fugacity):
+        v, g, h = callback.evaluate_fgh([298.15, 1e5, text, str(i)], fgh=2)
+        same(evidence, f"asl-ionic-reference-mixed-{i}", v, expected, atol=0, rtol=1e-10)
+        assert np.isfinite((*g[:2], *h[:3])).all()
+
+    charged = (0.5, 0.125, 0.125, 0.25)
+    with pytest.raises(_core.IonicReferenceBackground, match="requires an ion-free solvent"):
+        ionic_reference_asl_record(model, solvent_fractions=charged, ions=ions, stoichiometry=(1, 1))
+
+    # The reader must also reject a net-neutral charged background in a record produced outside Python.
+    field = "17:solvent_fractions,1:4,"
+    prefix, suffix = text.split(field, 1)
+    bad_text = prefix + field + "6:0x1p-1,6:0x1p-3,6:0x1p-3,6:0x1p-2," + suffix.split(",", 4)[4]
+    with pytest.raises(RuntimeError, match="IonicReferenceBackground"):
+        callback.evaluate_fgh([298.15, 1e5, bad_text, "0"], fgh=2)
 
 
 def entries(document: _core.ParameterDocument) -> list[tuple[Any, ...]]:

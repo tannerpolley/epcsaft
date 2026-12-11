@@ -392,6 +392,7 @@ class ParameterDocument:
     """Declared polar contribution identifier."""
     entries: list[ParameterEntry]
     """Source-identified scalar entries with explicit indices and units."""
+    @overload
     def __init__(self) -> None:
         """Initialize ParameterDocument from the declared inputs.
 
@@ -400,6 +401,10 @@ class ParameterDocument:
         None
             None.
         """
+        ...
+    @overload
+    def __init__(self, source: ParameterDocument) -> None:
+        """Copy a parameter document and all its entries."""
         ...
 
 class Parameters:
@@ -4504,6 +4509,10 @@ def equilibrium_asl_record(document: ParameterDocument, model: HelmholtzModel, p
 def property_asl_record(document: ParameterDocument, model: HelmholtzModel, require_phase_identity: bool,
                         solids: Sequence[SolidSpec], neutral_reference: NeutralReferenceDeclaration | None) -> str:
     """Serialize ``document`` with the model's native declarations; ``epcsaft.eos.property_asl_record`` owns the arguments."""
+    ...
+def ionic_reference_asl_record(document: ParameterDocument, model: HelmholtzModel, solvent_fractions: Sequence[float],
+                               ions: tuple[int, int], stoichiometry: tuple[int, int]) -> str:
+    """Serialize the model snapshot and ion-free solvent declaration for ASL."""
     ...
 def sensitivity(compiled: CompiledSystem, point: Sequence[float], lever: Sequence[float]) -> list[float]:
     """Solve the native implicit first-sensitivity equations.
