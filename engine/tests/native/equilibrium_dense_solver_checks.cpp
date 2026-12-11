@@ -162,8 +162,13 @@ void bubble_dispatch(const std::filesystem::path& scratch) {
         CHECK(state.topology_event == TopologyEvent::None && state.amounts[0] > 0 && state.amounts[1] == 0);
     };
 
-    select(solver_env, "dense");
+    select(solver_env, nullptr);
     select(file_env, nullptr);
+    const auto crossover = policy::EQUILIBRIUM_DENSE_KKT_MAX_DIMENSION;
+    const auto fallback = linear_solver();
+    CHECK(fallback == "mumps" || fallback == "ma57");
+    CHECK(select_ipopt_linear_solver(nullptr, crossover) == "dense");
+    CHECK(select_ipopt_linear_solver(nullptr, crossover + 1) == fallback);
     const auto dense = observe_bubble(model, bubble);
     CHECK(dense.state.linear_solver == "dense" && dense.factorizations > 0 && dense.dimension > 0);
     CHECK((dense.options == std::vector<double>{1e-12, 0, 0}));
@@ -172,6 +177,7 @@ void bubble_dispatch(const std::filesystem::path& scratch) {
     const OptionsFile options{scratch / "equilibrium-dense-override.opt"};
     options.write("linear_solver mumps\n");
     select(file_env, options.path.string().c_str());
+    select(solver_env, "dense");
     const auto sparse = observe_bubble(model, bubble);
     CHECK(sparse.state.linear_solver == "mumps" && sparse.factorizations == 0);
     CHECK(sparse.options == dense.options);

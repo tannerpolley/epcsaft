@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include "core/numerical_policy.hpp"
 #include <stdexcept>
 #include <string>
@@ -69,7 +70,8 @@ inline std::string application_return_name(Ipopt::ApplicationReturnStatus code) 
     }
 }
 
-std::string select_ipopt_linear_solver(Ipopt::OptionsList* options);
+std::string select_ipopt_linear_solver(Ipopt::OptionsList* options,
+    std::optional<std::size_t> augmented_bound = {});
 
 Ipopt::ApplicationReturnStatus optimize_dense_kkt(Ipopt::IpoptApplication& app,
     const Ipopt::SmartPtr<Ipopt::TNLP>& nlp, core::Scope& scope);
@@ -139,7 +141,7 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     set("dual_inf_tol", dual_tolerance);
     set("acceptable_iter", 0);
     set("max_iter", iterations);
-    if (seconds > 0.0) set("max_cpu_time", seconds);
+    if (seconds > 0.0) set("max_wall_time", seconds);
     if (!exact) {
         set("limited_memory_update_type", "bfgs");
         set("compl_inf_tol", tolerance);
@@ -161,9 +163,51 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
             return {Ipopt::Invalid_Option, Ipopt::Invalid_Option};
         }
     }
-    const std::string backend = select_ipopt_linear_solver(options);
+    std::string ma57_option;
+    if (from_file) {
+        for (const auto& [name, setting] : app->RegOptions()->RegisteredOptionsList()) {
+            if (name.compare(0, 5, "ma57_") != 0) continue;
+            for (const std::string& prefix : {std::string{}, std::string{"resto."}}) {
+                Ipopt::Index integer;
+                Ipopt::Number number;
+                std::string value;
+                const bool specified = setting->Type() == Ipopt::OT_Integer ? options->GetIntegerValue(name, integer, prefix)
+                    : setting->Type() == Ipopt::OT_Number ? options->GetNumericValue(name, number, prefix)
+                    : options->GetStringValue(name, value, prefix);
+                if (specified) {
+                    ma57_option = prefix + name;
+                    break;
+                }
+            }
+            if (!ma57_option.empty()) break;
+        }
+    }
+    bool dense_bound_applies = exact && ma57_option.empty();
+    if (from_file && dense_bound_applies) {
+        // Exact Gibbs has equality rows only. These Ipopt settings can add rows
+        // or require a different linear system implementation.
+        std::string hessian_mode, fixed_variables, scaling;
+        bool replace_bounds = false, inexact_algorithm = false;
+        options->GetStringValue("hessian_approximation", hessian_mode, "");
+        options->GetStringValue("fixed_variable_treatment", fixed_variables, "");
+        options->GetBoolValue("replace_bounds", replace_bounds, "");
+        if (from_file && app->RegOptions()->RegisteredOptionsList().count("inexact_algorithm"))
+            options->GetBoolValue("inexact_algorithm", inexact_algorithm, "");
+        const bool external_scaling = options->GetStringValue("linear_system_scaling", scaling, "") && scaling != "none";
+        const bool restoration_scaling = options->GetStringValue("linear_system_scaling", scaling, "resto.") && scaling != "none";
+        dense_bound_applies = hessian_mode == "exact" && fixed_variables != "make_constraint" && !replace_bounds
+            && !inexact_algorithm && !external_scaling && !restoration_scaling;
+    }
+    std::optional<std::size_t> augmented_bound;
+    if (dense_bound_applies) {
+        Ipopt::Index variables = 0, equalities = 0, jacobian = 0, hessian = 0;
+        Ipopt::TNLP::IndexStyleEnum style;
+        if (nlp->get_nlp_info(variables, equalities, jacobian, hessian, style))
+            augmented_bound = static_cast<std::size_t>(variables) + static_cast<std::size_t>(equalities);
+    }
+    const std::string backend = select_ipopt_linear_solver(options, augmented_bound);
     const bool dense = backend == "dense";
-    if (!dense) {
+    if (!dense || from_file) {
         epcsaft_sparse_ipopt_lock();
         sparse_attempt.held = true;
     }
@@ -193,20 +237,8 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     }
     const auto initialized = app->Initialize("");
     if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
-    if (from_file && backend != "ma57") {
-        for (const auto& [name, setting] : app->RegOptions()->RegisteredOptionsList()) {
-            if (name.compare(0, 5, "ma57_") != 0) continue;
-            Ipopt::Index integer;
-            Ipopt::Number number;
-            std::string value;
-            for (const std::string& prefix : {std::string{}, std::string{"resto."}}) {
-                const bool specified = setting->Type() == Ipopt::OT_Integer ? options->GetIntegerValue(name, integer, prefix)
-                    : setting->Type() == Ipopt::OT_Number ? options->GetNumericValue(name, number, prefix)
-                    : options->GetStringValue(name, value, prefix);
-                if (specified) throw IpoptOptionsFileError("Ipopt option " + prefix + name + " requires MA57");
-            }
-        }
-    }
+    if (!ma57_option.empty() && backend != "ma57")
+        throw IpoptOptionsFileError("Ipopt option " + ma57_option + " requires MA57");
     if (dense) {
         std::string scaling;
         for (const auto* prefix : {"", "resto."})

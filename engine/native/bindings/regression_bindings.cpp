@@ -28,6 +28,15 @@ thread_local std::optional<nb::python_error> interrupted_error;
 template <typename Function>
 auto fit_entry(Function&& function) {
     interrupted_error.reset();
+    struct Poll {
+        FitInterruptPoll previous = set_fit_interrupt_poll([] {
+            nb::gil_scoped_acquire acquire;
+            if (PyErr_CheckSignals() == 0) return false;
+            interrupted_error.emplace();
+            return true;
+        });
+        ~Poll() { set_fit_interrupt_poll(previous); }
+    } poll;
     auto result = [&] {
         nb::gil_scoped_release release;
         return function();
@@ -50,55 +59,6 @@ FitRequest point_request(const Parameters& parameters, std::vector<Coordinate> c
 }  // namespace
 
 void register_regression(nb::module_& module) {
-    FitHost host;
-#ifdef _WIN32
-    if (const nb::object python = nb::module_::import_("sys").attr("executable"); !python.is_none() && nb::len(python) > 0)
-        host.worker = {nb::cast<std::string>(python), "-I", "-c", R"(import ctypes, os, sys, msvcrt, importlib.util as u
-channel, extension, native = map(int, sys.argv[1:4])
-p, n = sys.argv[4:6]
-for handle, path in ((extension, p), (native, n)):
-    fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
-    a, b = os.stat(path), os.fstat(fd)
-    if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
-        raise RuntimeError('fit worker image identity changed')
-directories = [os.add_dll_directory(os.path.dirname(p))]
-bin = os.path.join(sys.prefix, 'Library', 'bin')
-if os.path.isdir(bin):
-    directories.append(os.add_dll_directory(bin))
-library = ctypes.CDLL(n)
-spec = u.spec_from_file_location('epcsaft._core', p)
-m = u.module_from_spec(spec)
-spec.loader.exec_module(m)
-m._serve_fit(channel)
-)"};
-#else
-    if (const nb::object python = nb::module_::import_("sys").attr("executable"); !python.is_none() && nb::len(python) > 0)
-#ifdef __APPLE__
-        // No /proc on macOS: F_GETPATH names each held image, whose identity must match before and after loading.
-        host.worker = {nb::cast<std::string>(python), "-I", "-c", "import ctypes, fcntl, os, importlib.machinery as i, importlib.util as u; "
-            "p, n = (os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b'\\0')[0]) for fd in (3, 4)); "
-            "same = lambda: [os.stat(x)[1:3] for x in (p, n)] == [os.fstat(fd)[1:3] for fd in (3, 4)]; "
-            "same() or os._exit(1); native = ctypes.CDLL(n, mode=ctypes.RTLD_GLOBAL); "
-            "s = u.spec_from_loader('epcsaft._core', i.ExtensionFileLoader('epcsaft._core', p)); "
-            "m = u.module_from_spec(s); s.loader.exec_module(m); same() or os._exit(1); m._serve_fit()"};
-#else
-        // The native library loads by its installed path, so its $ORIGIN search path finds bundled libraries; a path that no
-        // longer names the held file (an editable relink replaced it) refuses the worker.
-        host.worker = {nb::cast<std::string>(python), "-I", "-c", "import ctypes, os, importlib.machinery as i, importlib.util as u; "
-            "p = os.readlink('/proc/self/fd/4'); s, f = os.stat(p), os.fstat(4); "
-            "(s.st_dev, s.st_ino) == (f.st_dev, f.st_ino) or os._exit(1); "
-            "native = ctypes.CDLL(p, mode=ctypes.RTLD_GLOBAL); "
-            "s = u.spec_from_loader('epcsaft._core', i.ExtensionFileLoader('epcsaft._core', '/proc/self/fd/3')); "
-            "m = u.module_from_spec(s); s.loader.exec_module(m); m._serve_fit()"};
-#endif
-#endif
-    host.interrupted = [] {
-        nb::gil_scoped_acquire acquire;
-        if (PyErr_CheckSignals() == 0) return false;
-        interrupted_error.emplace();  // Capture and clear before native worker cleanup.
-        return true;
-    };
-    set_fit_host(std::move(host), reinterpret_cast<const void*>(&register_regression));
     nb::register_exception_translator([](const std::exception_ptr& error, void*) {
         try { if (error) std::rethrow_exception(error); } catch (const FitInterrupted&) {
             if (interrupted_error) {
@@ -107,11 +67,6 @@ m._serve_fit(channel)
             } else PyErr_SetString(PyExc_RuntimeError, "fit interruption has no saved Python exception");
         }
     });
-#ifdef _WIN32
-    module.def("_serve_fit", [](std::uintptr_t channel) { serve_fit(channel); });
-#else
-    module.def("_serve_fit", [] { serve_fit(0); });
-#endif
     module.def("formula_composition", [](const std::vector<double>& solvent, const Parameters& parameters,
         const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry, double molality) {
         core::Scope scope("formula_composition");

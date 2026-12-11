@@ -51,6 +51,36 @@ def mumps(bubble: tuple[Mixture, Problem]) -> tuple[EquilibriumResult, float]:
     return result, elapsed_ms
 
 
+def test_automatic_small_equilibrium_is_dense(
+    bubble: tuple[Mixture, Problem], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(SOLVER_ENV, raising=False)
+    monkeypatch.delenv(OPTIONS_ENV, raising=False)
+    result, _ = solve_bubble(bubble)
+    assert result.success and result.requested_tolerance_met and result.linear_solver == "dense", result.message
+
+
+@pytest.mark.parametrize(("file_options", "configured", "expected"), [
+    ("print_level 0", None, ("dense",)),
+    ("print_level 0", "mumps", ("mumps",)),
+    ("linear_solver mumps", "dense", ("mumps",)),
+    ("fixed_variable_treatment make_constraint", None, ("ma57", "mumps")),
+])
+def test_small_equilibrium_options_file(
+    file_options: str, configured: str | None, expected: tuple[str, ...], bubble: tuple[Mixture, Problem],
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    if configured is None:
+        monkeypatch.delenv(SOLVER_ENV, raising=False)
+    else:
+        monkeypatch.setenv(SOLVER_ENV, configured)
+    options = tmp_path / "ipopt.opt"
+    options.write_text(file_options + "\n", encoding="utf-8")
+    monkeypatch.setenv(OPTIONS_ENV, str(options))
+    result, _ = solve_bubble(bubble)
+    assert result.success and result.requested_tolerance_met and result.linear_solver in expected, result.message
+
+
 def _log_reports_solver(log_text: str, solver: str) -> bool:
     return re.search(rf"running with linear solver {re.escape(solver)}\b", log_text, re.IGNORECASE) is not None
 

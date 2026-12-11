@@ -158,8 +158,13 @@ and uploads the logs if the build fails.
 
 Set `EPCSAFT_IPOPT_LINEAR_SOLVER` to select `dense`, `mumps`, `ma27`, `ma57`,
 `ma77`, `ma86`, `ma97`, or `pardiso`. The `pardisomkl`, `spral`, and `wsmp`
-choices require an Ipopt build linked with the corresponding solver. By default
-the Engine uses MA57 when available and MUMPS otherwise.
+choices require an Ipopt build linked with the corresponding solver. By default,
+the Engine uses dense for exact Gibbs solves through 131 augmented rows. Above
+that cutoff, or when the formulation or options require the sparse policy, it
+uses MA57 when available and MUMPS otherwise. A `linear_solver` entry in
+`EPCSAFT_IPOPT_OPTIONS_FILE` takes precedence over
+`EPCSAFT_IPOPT_LINEAR_SOLVER`. Both take precedence over automatic selection.
+Logging options leave automatic solver selection in effect.
 
 Supply your own compatible CoinHSL shared library via `EPCSAFT_HSL_LIBRARY` or
 Panua/Basel Pardiso library via `EPCSAFT_PARDISO_LIBRARY`. The Linux loader
@@ -734,8 +739,9 @@ the native point readers) accept the association, density and row names.
 For example, `Pure(parameters, solver_options={"DENSITY_ROOT_RESIDUAL": 1e-8})`
 requests less density refinement. Model settings are immutable. A declaration
 inherits its model's row setting; an explicit default value resets an inherited
-custom value. Fit settings reach every constructed model and worker process;
-individual observation declarations can still override their own row target.
+custom value. Fit settings reach every constructed model and in-process C++
+worker thread. Individual observation declarations can still override their own
+row target.
 Changing association stopping does not change the independent density default.
 
 Values must be finite positive numbers, at most the largest representable
