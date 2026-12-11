@@ -317,7 +317,7 @@ class Mixture:
         derived_properties : bool, optional
             Request the scalar derived properties on every row.
         workers : int, optional
-            Positive number of native workers. Omit for one worker.
+            Number of native workers. Use zero for hardware concurrency or omit for one worker.
 
         Returns
         -------
@@ -331,7 +331,7 @@ class Mixture:
         ------
         ParameterError
             Structural inputs disagree, composition is missing, phase is unknown,
-            or workers is less than one.
+            or workers is negative.
         TypeError
             Numeric arrays cannot be converted to the declared shapes.
 
@@ -341,8 +341,8 @@ class Mixture:
         continuation or global phase-stability claim.
         """
         workers = 1 if workers is None else workers
-        if workers < 1:
-            raise ParameterError("workers must be at least 1")
+        if workers < 0:
+            raise ParameterError("workers must be nonnegative")
         value, branch = _state_coordinate(rho, P), _branch(phase)
         values = cast(Sequence[float], value) if hasattr(value, "__iter__") else (cast(float, value),)
         matrix = x is not None and not isinstance(x, Mapping) and len(x) > 0 and hasattr(x[0], "__iter__")
@@ -648,11 +648,11 @@ class Mixture:
         Inputs and units follow ``pressure_actions``. Supply one or more directions.
         Each direction returns one batch in input order, with the same values,
         actions and availability as a singleton ``pressure_actions`` request.
-        Supply a positive worker count or omit it for one worker.
+        Use zero for hardware concurrency or omit the worker count for one worker.
         """
         workers = 1 if workers is None else workers
-        if workers < 1:
-            raise ParameterError("workers must be at least 1")
+        if workers < 0:
+            raise ParameterError("workers must be nonnegative")
         return self._pressure_action(
             self._model.pressure_first_actions, T, P, x, phase, observables, directions, anchor, workers=workers,
         )

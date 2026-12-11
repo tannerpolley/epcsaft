@@ -219,7 +219,7 @@ member	epcsaft::AssociationWorkspace	partial: Eigen::PartialPivLU<Eigen::Matrix<
 member	epcsaft::AssociationWorkspace	products: std::pair<std::vector<double>, std::vector<double>>	1	confined	Association evaluation fills this workspace for its current system of site equations and factorization.
 member	epcsaft::AssociationWorkspace	step: Eigen::Matrix<double, -1, 1>	1	confined	Association evaluation fills this workspace for its current system of site equations and factorization.
 member	epcsaft::AssociationWorkspace	strength: epcsaft::AssociationStrengthWorkspace<double>	1	confined	Association evaluation fills this workspace for its current system of site equations and factorization.
-member	epcsaft::DensityScanCache	nodes: std::map<double, std::tuple<epcsaft::Taylor<3>, double, std::vector<double>>>	1	confined	Only the density batch constructs this scan cache and shares it between branches of its fixed isotherm.
+member	epcsaft::DensityScanCache	nodes: std::map<double, std::pair<epcsaft::Taylor<3>, double>>	1	confined	Only a worker's fixed-isotherm chunk reuses these evaluations. The scan mesh remains local to each solve.
 member	epcsaft::DomainBound	bound: double	1	false positive	A source-declared domain bound is read to diagnose the current physical inputs.
 member	epcsaft::DomainBound	domain_id: std::basic_string<char>	1	false positive	A source-declared domain bound is read to diagnose the current physical inputs.
 member	epcsaft::DomainBound	limit: epcsaft::DomainLimit	1	false positive	A source-declared domain bound is read to diagnose the current physical inputs.

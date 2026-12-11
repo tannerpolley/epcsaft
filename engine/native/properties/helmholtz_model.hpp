@@ -42,12 +42,12 @@ class HelmholtzWorkspaceLease;
 struct HelmholtzWorkspaceChecks;
 struct StateContributions;
 }
-// Successful third-order volume evaluations for one model, temperature and composition.
+// Reusable unseeded volume evaluations for one model, temperature and composition.
 class DensityScanCache final {
     friend class HelmholtzModel;
     explicit DensityScanCache() = default;
 public:
-    std::map<double, std::tuple<Taylor<3>, double, std::vector<double>>> nodes;
+    std::map<double, std::pair<Taylor<3>, double>> nodes;
 };
 
 EPC_API void density_conditioning(core::Convergence& record, double density, double derivative, bool final = false, const char* point_kind = "last_linearization");

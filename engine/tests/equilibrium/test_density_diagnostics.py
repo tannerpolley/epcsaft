@@ -167,7 +167,9 @@ def test_log_scan_keeps_both_loop_witnesses() -> None:
     assert not result.success and "liquid branch not admitted" in result.message
 
 
-def _charged_density_model(segments: float = 8.0, solver_options: dict[str, float] | None = None) -> Mixture:
+def _charged_density_model(
+    segments: float = 8.0, solver_options: dict[str, float] | None = None, *, solvent_site_pair: bool = False,
+) -> Mixture:
     species = ((16.0, segments, 3.8, 200.0), (22.98977, 1.0, 2.8232, 230.0), (35.4527, 1.0, 2.756, 170.0))
     diameters = [(name, (i,), value, "angstrom") for i, diameter, born in ((1, 2.484416, 3.445), (2, 2.42528, 4.1))
                  for name, value in (("packing_diameter", diameter), ("debye_huckel_diameter", diameter), ("born_diameter", born))]
@@ -180,7 +182,10 @@ def _charged_density_model(segments: float = 8.0, solver_options: dict[str, floa
         *(("solvation_factor", (i,), value, "dimensionless") for i, value in enumerate((1.5, 1.0, 1.0))),
         *diameters,
     ]
-    return Mixture(parameters(species, [("k_ij", ij, 0.0) for ij in ((0, 1), (0, 2), (1, 2))],
+    pairs = [("k_ij", ij, 0.0) for ij in ((0, 1), (0, 2), (1, 2))]
+    if solvent_site_pair:
+        pairs.extend([("association_energy_over_k", (0, 1), 1.0), ("association_volume", (0, 1), 0.01)])
+    return Mixture(parameters(species, pairs, sites=((0, 0), (1, 1)) if solvent_site_pair else ((), ()),
                               charges=(0, 1, -1), extra=extra,
                               choices=("born", "exclude-same-sign-ion-pairs", "ion-fraction-suppression")),
                    solver_options=solver_options)
