@@ -20,7 +20,7 @@ from ._log import logged
 from ._core import (
     MinimaxRequest, MinimaxResult, MinimaxRow, ObservationEvaluation, HydrationHold, HoldResult, EvaluatedCoordinates, CheckMetric, CheckGroup, CheckResult,
     CoordinateTarget, Coordinate, CoordinateSet, FitControls, FitCovariance, FitLoss, FitResult, GaussianPrior, LossKind,
-    Observation, PredictionUncertainty, ObservationKind,
+    Observation, PredictionUncertainty, ObservationKind, ReactionLogPolynomial,
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
     MeasuredInputKind, MeasuredInput, MeasurementGroup, MeasurementUncertainty, InputReconciliation,
     BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
@@ -70,7 +70,7 @@ _KINDS = {
 __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitLoss", "FitResult", "GaussianPrior", "LossKind", "PredictionUncertainty", "Observation", "ObservationKind",
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
            "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity", "differentiate", "fit", "fitted_parameters", "observation",
-           "predict", "log_linear", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
+           "predict", "log_linear", "cell_potential", "ReactionLogPolynomial", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
            "measured_input", "measurement_group", "saturation_pressure_observation", "BootstrapRecord", "BootstrapResult",
@@ -294,12 +294,12 @@ def _reaction_coordinate(origin: float, scale: float, bounds: tuple[float, float
 
 def reaction_coordinate(name: str, coefficient: str, *, origin: float, scale: float,
                         bounds: tuple[float, float] | None = None) -> Coordinate:
-    """Declare a fitted coefficient of a named source-basis reaction law.
+    """Declare a fitted coefficient of a named reaction or cell calibration law.
 
     Parameters
     ----------
     name : str
-        Reaction name shared by the fitted observation declarations.
+        Reaction name shared by the fitted observations or a key in calibration_laws.
     coefficient : {'a', 'b', 'c', 'd'}
         Coefficient of natural ln K(T) = a + b/T + c*ln(T/T_ref) + d*T.
         Units are dimensionless, K, dimensionless and 1/K respectively.
@@ -662,6 +662,23 @@ def log_linear(terms: Sequence[tuple[float, Observation]], *, observed: float,
                                log_terms=list(terms)), observed, form, scale, False)
 
 
+def cell_potential(terms: Sequence[tuple[float, Observation]], *, calibration_law: str,
+                   electron_count: float, observed: float, scale: float) -> Observation:
+    """Declare a cell potential in volts for one liquid at fixed temperature and pressure.
+
+    Pair each signed stoichiometric coefficient with a solute ln activity or
+    solvent activity selector on the same problem. The terms must be charge
+    neutral. Supply the named law through ``calibration_laws`` when evaluating
+    or fitting. Give the observed potential corrected to reference gas
+    fugacity and the difference residual scale, both in volts.
+    """
+    if not terms:
+        raise ParameterError("cell potential needs activity terms")
+    return _finish(_set_fields(Observation(), kind=ObservationKind.CellPotential, problem=terms[0][1].problem,
+                               reaction=calibration_law, electron_count=electron_count, log_terms=list(terms)),
+                   observed, "difference", scale, False)
+
+
 def countercurrent_concentration(
     parameters: Parameters, stages: Sequence[Problem], *, fixed_feeds: Sequence[Mapping[str, float]],
     aqueous_transfer: Mapping[str, Mapping[str, float]], organic_transfer: Mapping[str, Mapping[str, float]],
@@ -814,6 +831,7 @@ def addition_enthalpy(parameters: Parameters, initial: Problem, final: Problem, 
 def predict(
     model: Mixture | Pure, item: Observation, *, supplied_trials: _core.PreparedSuppliedTrials | None = None,
     start: Prediction | None = None, work_limits: _core.EquilibriumWorkLimits | None = None,
+    calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None,
 ) -> Prediction:
     """Evaluate one observation using the model's shared native calculations.
 
@@ -833,6 +851,9 @@ def predict(
         Per-run and shared optimizer iteration limits and a deadline for the
         equilibrium solves of the same observation kinds.
 
+    calibration_laws : mapping of str to ReactionLogPolynomial, optional
+        Named four-coefficient laws for cell potential rows.
+
     Returns
     -------
     prediction : Prediction
@@ -849,14 +870,16 @@ def predict(
     Inspect the returned prediction cause before consuming its value. Failed
     trials are not observations of zero (ALG-FIT).
     """
-    return _core.predict(model._model, item, supplied_trials, model.component_ids, start=start, work_limits=work_limits)
+    return _core.predict(model._model, item, supplied_trials, model.component_ids, start=start, work_limits=work_limits,
+                         calibration_laws=dict(calibration_laws or {}))
 
 
 def differentiate(model: Mixture | Pure | Parameters, item: Observation | Sequence[Coordinate],
                   observations: Sequence[Observation] | None = None, *, optimizer: Sequence[float] | None = None,
                   thermochemistry: ThermochemistryRecord | None = None,
                   holds: Sequence[HydrationHold] | None = None,
-                  solver_options: Mapping[str, float] | None = None) -> Any:
+                  solver_options: Mapping[str, float] | None = None,
+                  calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None) -> Any:
     """Evaluate exact native prediction or coordinate-aware residual derivatives.
 
     Parameters
@@ -877,6 +900,9 @@ def differentiate(model: Mixture | Pure | Parameters, item: Observation | Sequen
         Dependent Born-diameter constraints for coordinate evaluation.
     solver_options : mapping of str to float, optional
         Native tolerances and work budgets for coordinate evaluation.
+
+    calibration_laws : mapping of str to ReactionLogPolynomial, optional
+        Named four-coefficient laws for cell potential rows.
 
     Returns
     -------
@@ -908,10 +934,11 @@ def differentiate(model: Mixture | Pure | Parameters, item: Observation | Sequen
         if isinstance(item, Observation) or observations is None or optimizer is None:
             raise ParameterError("coordinate differentiation needs coordinates and observations")
         return _core.evaluate_observations(model._native, list(item), list(optimizer), list(holds or ()),
-                                           list(observations), thermochemistry, solver_options=solver_options)
+                                           list(observations), thermochemistry, solver_options=solver_options,
+                                           calibration_laws=dict(calibration_laws or {}))
     if not isinstance(item, Observation):
         raise ParameterError("model differentiation needs one observation")
-    return _core.differentiate(model._model, item)
+    return _core.differentiate(model._model, item, dict(calibration_laws or {}))
 
 
 @overload
@@ -921,7 +948,8 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, singular_vectors: bool | None = None,
         minimax: MinimaxRequest | None = None, uncertainty: MeasurementUncertainty | None = None,
         prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None,
-        priors: Sequence[GaussianPrior] | None = None) -> FitResult: ...
+        priors: Sequence[GaussianPrior] | None = None,
+        calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None) -> FitResult: ...
 
 
 @overload
@@ -933,7 +961,8 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         shared_seconds: float | None = None, minimax: MinimaxRequest | None = None,
         uncertainty: MeasurementUncertainty | None = None,
         prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None,
-        priors: Sequence[GaussianPrior] | None = None) -> list[FitResult]: ...
+        priors: Sequence[GaussianPrior] | None = None,
+        calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None) -> list[FitResult]: ...
 
 
 @overload
@@ -943,7 +972,8 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None,
         starts: Sequence[Sequence[float]] | None = None, groups: Sequence[int],
         bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]],
-        prediction_rows: Sequence[Observation] | None = None, priors: Sequence[GaussianPrior] | None = None) -> BootstrapResult: ...
+        prediction_rows: Sequence[Observation] | None = None, priors: Sequence[GaussianPrior] | None = None,
+        calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None) -> BootstrapResult: ...
 
 
 def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
@@ -956,6 +986,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         prediction_rows: Sequence[Observation] | None = None, groups: Sequence[int] | None = None,
         bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None,
         priors: Sequence[GaussianPrior] | None = None,
+        calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None,
 ) -> FitResult | list[FitResult] | BootstrapResult:
     """Fit physical parameters with native least squares or declared guarded minimax.
 
@@ -1008,6 +1039,9 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         Each supplied start gets the full controls budget. With no supplied
         starts, every draw begins at the fitted base point. Observable ranges
         propagate parameter variation at fixed inputs.
+    calibration_laws : mapping of str to ReactionLogPolynomial, optional
+        Named four-coefficient laws for cell potentials. Use reaction coordinates
+        A through D to fit their coefficients. Laws are separate from equilibrium reactions.
     priors : sequence of GaussianPrior, optional
         Gaussian blocks on distinct declared base coordinates, with means and
         positive-definite covariances in their physical units. A prior assumes
@@ -1047,7 +1081,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         list(holds or ()), list(checks or ()), None if baseline is None else baseline._native, bool(singular_vectors),
         None if starts is None else [list(start) for start in starts], shared_iterations, shared_seconds, minimax, uncertainty,
         () if prediction_rows is None else prediction_rows, () if groups is None else groups, bootstrap,
-        () if priors is None else priors)
+        () if priors is None else priors, dict(calibration_laws or {}))
 
 
 def fitted_parameters(start: Parameters, result: FitResult) -> Parameters:
@@ -1280,7 +1314,8 @@ def evaluate_coordinates(parameters: Parameters, coordinates: Sequence[Coordinat
 
 
 def evaluate_checks(parameters: Parameters, observations: Sequence[Observation], checks: Sequence[CheckGroup],
-                    baseline: Parameters | None = None, solver_options: Mapping[str, float] | None = None) -> list[CheckResult]:
+                    baseline: Parameters | None = None, solver_options: Mapping[str, float] | None = None, *,
+                    calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None) -> list[CheckResult]:
     """Evaluate unweighted final physical metrics on stored parameters.
 
     Parameters
@@ -1296,6 +1331,9 @@ def evaluate_checks(parameters: Parameters, observations: Sequence[Observation],
         Comparison physical parameter set for baseline checks.
     solver_options : mapping of str to float, optional
         Native solver tolerances and work budgets.
+
+    calibration_laws : mapping of str to ReactionLogPolynomial, optional
+        Named four-coefficient laws for cell potential rows.
 
     Returns
     -------
@@ -1313,7 +1351,8 @@ def evaluate_checks(parameters: Parameters, observations: Sequence[Observation],
     No hydration holds are re-solved. These metrics evaluate stored physical
     parameters, separately from weighted fit objectives (ALG-FIT).
     """
-    return _core.evaluate_checks(parameters._native, list(observations), list(checks), None if baseline is None else baseline._native, solver_options)
+    return _core.evaluate_checks(parameters._native, list(observations), list(checks), None if baseline is None else baseline._native,
+                                 solver_options, dict(calibration_laws or {}))
 
 
 def saturation_pressure_observation(parameters: Parameters, *, component: str, T: float,

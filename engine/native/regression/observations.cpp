@@ -3,6 +3,7 @@
 #include "core/bitwise_equal.hpp"
 #include "core/linear_error.hpp"
 #include "core/numerical_policy.hpp"
+#include "core/physical_constants.hpp"
 #include "core/scalar.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium/stoichiometry.hpp"
@@ -82,11 +83,12 @@ constexpr Spec inventory[] = {
     {O::EnthalpyOfVaporization, Owner::Equilibrium, "J/mol", None, Kind::PhaseProperty, Formula::Vaporization},
     {O::SolidAmount, Owner::Equilibrium, "mol", CanHaveSolids, Kind::SolidAmount},
     {O::SolidSaturationIndex, Owner::Equilibrium, "decades", CanHaveSolids, Kind::SolidSaturationIndex},
+    {O::CellPotential, Owner::Equilibrium, "V", None, Kind::Temperature, Formula::LogLinear},
 };
 static_assert([] {
     for (std::size_t i = 0; i < std::size(inventory); ++i)
         if (static_cast<std::size_t>(inventory[i].kind) != i) return false;
-    return std::size(inventory) == static_cast<std::size_t>(O::SolidSaturationIndex) + 1;
+    return std::size(inventory) == static_cast<std::size_t>(O::CellPotential) + 1;
 }());
 static const Spec& spec(O kind) {
     const auto i = static_cast<std::size_t>(kind);
@@ -227,7 +229,7 @@ bool same_state(const Observation& left, const Observation& right) {
 
 static bool positive(double value) { return std::isfinite(value) && value > 0.0; }
 
-bool validate_declaration(const Observation& row, const HelmholtzModel& model) {
+bool validate_declaration(const Observation& row, const HelmholtzModel& model, const CalibrationLaws& calibration_laws) {
     const auto& parameters = model.parameters();
     const auto components = parameters.component_count();
     const auto k = row.kind;
@@ -247,16 +249,40 @@ bool validate_declaration(const Observation& row, const HelmholtzModel& model) {
         "solids only for phase mole fraction, amount ratio, partial pressure, phase density, log-linear, solid amount or solid saturation index");
     require(row.solvent.has_value() == (k == O::PhaseSoluteActivity)
         && (!row.negative_log10 || row.solvent), "solute activity reference");
-    require((k == O::LogLinear) == !row.log_terms.empty(), "log-linear terms");
+    const bool cell = k == O::CellPotential;
+    require((spec(k).formula == Formula::LogLinear) == !row.log_terms.empty(), "log-linear terms");
     require((k == O::CountercurrentConcentration) == row.countercurrent.has_value(), "countercurrent stages");
     if (k == O::PhaseSoluteActivity)
         require(row.form == ResidualForm::Difference, "solute log activity uses Difference");
-    if (k == O::LogLinear) for (const auto& [weight, term] : row.log_terms) {
+    if (cell) {
+        const auto& problem = row.problem;
+        require(positive(row.electron_count), "cell electron count must be finite and positive");
+        require(row.form == ResidualForm::Difference && row.phase == 0
+            && !problem.temperature.free && !problem.temperature.absent && positive(problem.temperature.value)
+            && !problem.pressure.free && !problem.pressure.absent && positive(problem.pressure.value)
+            && problem.phases.size() == 1 && problem.phases.front().kind == PhaseKind::Liquid,
+            "cell potential requires Difference and one liquid at fixed T/P");
+        const auto law = calibration_laws.find(row.reaction);
+        require(law != calibration_laws.end(), "cell potential requires a named calibration law");
+        (void)evaluate_reaction_properties(law->second, problem.temperature.value);
+    }
+    double charge = 0.0, magnitude = 0.0;
+    for (const auto& [weight, term] : row.log_terms) {
         require(std::isfinite(weight) && weight != 0.0 && term.kind != O::LogLinear && spec(term.kind).owner == Owner::Equilibrium
             && term.log_terms.empty() && !term.countercurrent && same_problem_state(row.problem, term.problem),
             "log-linear terms must select positive quantities of one solved problem");
         (void)validate_declaration(term, model);
+        if (cell) {
+            require((term.kind == O::PhaseSoluteActivity || term.kind == O::PhaseSolventActivity)
+                && term.phase == 0 && term.species.size() == 1 && term.species.front() < components
+                && !term.negative_log10, "cell terms require solute ln activity or solvent activity");
+            const double term_charge = weight * parameters.charge_number[term.species.front()];
+            charge += term_charge;
+            magnitude += std::abs(term_charge);
+        }
     }
+    require(!cell || (std::isfinite(magnitude) && std::abs(charge) <= 8 * std::numeric_limits<double>::epsilon() * magnitude),
+        "cell terms must be charge-neutral");
     require(k != O::PhaseBulkRelativePermittivity || parameters.permittivity_form.declared(),
         "bulk relative permittivity requires a declared permittivity form");
     require(row.site.has_value() == (k == O::AssociationSiteFraction),
@@ -405,8 +431,15 @@ static void validate_compiled(const Observation& row, const HelmholtzModel& mode
         require(compiled.admits_apparent_cp(), "apparent Cp requires driven T/P or free T with a fixed-P enthalpy target");
         return;
     }
-    if (k == O::LogLinear) {
-        for (const auto& [weight, term] : row.log_terms) validate_compiled(term, model, &compiled);
+    if (spec(k).formula == Formula::LogLinear) {
+        for (const auto& [weight, term] : row.log_terms) {
+            if (k == O::CellPotential) {
+                const auto& support = compiled.problem.phases.front().support;
+                require(std::find(support.begin(), support.end(), term.species.front()) != support.end(),
+                    "cell activity is nonpositive: species outside the liquid support");
+            }
+            validate_compiled(term, model, &compiled);
+        }
         return;
     }
     if (k == O::SolidAmount || k == O::SolidSaturationIndex) {
@@ -469,8 +502,8 @@ static void validate_compiled(const Observation& row, const HelmholtzModel& mode
     if (k == O::PhaseAmountRatio) check_species(row.denominator_phase, row.denominator_species);
 }
 
-void validate(const Observation& row, const HelmholtzModel& model, const CompiledSystem* prepared) {
-    if (!validate_declaration(row, model)) return;
+void validate(const Observation& row, const HelmholtzModel& model, const CompiledSystem* prepared, const CalibrationLaws& calibration_laws) {
+    if (!validate_declaration(row, model, calibration_laws)) return;
     if (row.kind == O::Stability && row.pressure_reference)
         validate_compiled(pressure_reference_row(row), model, nullptr);
     validate_compiled(row, model, prepared);
@@ -626,7 +659,7 @@ static Prediction predict_countercurrent(const HelmholtzModel& model, const Obse
 
 Prediction predict_validated(const HelmholtzModel& model, const Observation& observation,
     std::shared_ptr<const equilibrium::PreparedSuppliedTrials> supplied, const Prediction* start,
-    const equilibrium::EquilibriumWorkLimits* limits, std::vector<std::string> component_ids) {
+    const equilibrium::EquilibriumWorkLimits* limits, std::vector<std::string> component_ids, const CalibrationLaws& calibration_laws) {
     using Clock = std::chrono::steady_clock;
     const auto kind = observation.kind;
     const bool restartable = kind == O::EquilibriumPressure
@@ -657,12 +690,13 @@ Prediction predict_validated(const HelmholtzModel& model, const Observation& obs
     }
     Prediction result;
     try {
-        validate(observation, model);
+        if (!calibration_laws.empty()) validate_calibration_laws(calibration_laws, {observation});
+        validate(observation, model, nullptr, calibration_laws);
         if (start && start->status != Status::Available) throw std::invalid_argument("start: unavailable prediction");
         if (start && !start->solved) throw std::invalid_argument("start: prediction carries no solved state (worker replies omit it)");
         if (start && start->component_ids != component_ids) throw std::invalid_argument("start: component order differs");
         result = predict(model, observation, {}, {}, nullptr, nullptr, nullptr, false,
-            Clock::time_point::max(), {}, true, start, work ? &*work : nullptr);
+            Clock::time_point::max(), {}, true, start, work ? &*work : nullptr, calibration_laws);
     } catch (const std::domain_error& failure) {
         result = unavailable_solve({}, failure);
         result.refused_operation = Operation::declaration;
@@ -880,7 +914,16 @@ static Dual eval(const Observation& row, const EquilibriumResult& state, const P
     case Formula::LogLinear: {
         Dual value;
         for (const auto& [weight, term] : row.log_terms) {
+            const bool cell = row.kind == O::CellPotential;
+            if (cell && fraction(term.phase, term.species.front()) <= 0.0) {
+                fail(Status::NonpositiveLogArgument, "cell activity is nonpositive");
+                return dual(NAN);
+            }
             const auto operand = eval(term, state, parameters, read, reference, fail);
+            if (cell && term.kind == O::PhaseSoluteActivity) {
+                value += operand * weight;
+                continue;
+            }
             if (!std::isfinite(operand.c[0])) fail(Status::Nonfinite, "the predicted value is not finite");
             else if (operand.c[0] <= 0.0) fail(Status::NonpositiveLogArgument, "log-linear term is nonpositive");
             value += scalar_log(operand) * weight;
@@ -1036,14 +1079,27 @@ static double solved_center(const HelmholtzModel& model, const Observation& row,
     return NAN;
 }
 
-static void project_solved(const HelmholtzModel& model, const Observation& row, Prediction& result) {
+// EqID: regression_cell_potential
+static Dual cell_potential(const Observation& row, const ReactionLogPolynomial& law, Dual temperature,
+    Dual log_quotient, const ReactionCoordinate* coordinate = nullptr) {
+    auto ln_k = reaction_log_value(law, temperature);
+    if (coordinate && coordinate->name == row.reaction) {
+        const auto d = reaction_direction(*coordinate);
+        ln_k.c[1] += reaction_log_value(
+            ReactionLogPolynomial{d[0], d[1], d[2], d[3], law.reference_temperature, 0, 0, {}}, temperature.c[0]);
+    }
+    return (ln_k - log_quotient) * temperature * (GAS_CONSTANT_J_PER_MOL_K / (row.electron_count * FARADAY_C_PER_MOL));
+}
+
+static void project_solved(const HelmholtzModel& model, const Observation& row, Prediction& result,
+    const CalibrationLaws& calibration_laws) {
     const auto& state = *result.solved;
     const auto& compiled = *result.compiled;
     result.unit = row.mass_basis ? "kg/m^3" : spec(row.kind).unit;
     result.status = Status::Available;
     // A log-linear row may use independent solvent and caloric references for its terms.
     Prediction nested;
-    auto& center = row.kind == O::LogLinear ? nested : result;
+    auto& center = spec(row.kind).formula == Formula::LogLinear ? nested : result;
     center.status = Status::Available;
     const Observation* current = nullptr;
     std::optional<SolvedStateActionBatch> vaporization;
@@ -1077,7 +1133,7 @@ static void project_solved(const HelmholtzModel& model, const Observation& row, 
         return dual(center.status == Status::Available ? activity_shift(model, leaf, state, center) : NAN);
     }, [&](Status status, const char* message) {
         if (center.status == Status::Available) refuse(center, status, message);
-    }).c[0];
+    });
     if (&center == &nested) {
         core::retain_first(result.first_numerical_failure, nested.first_numerical_failure);
         if (nested.status != Status::Available) {
@@ -1086,19 +1142,21 @@ static void project_solved(const HelmholtzModel& model, const Observation& row, 
         }
     }
     if (result.status != Status::Available) return;
+    const double projected = row.kind == O::CellPotential
+        ? cell_potential(row, calibration_laws.at(row.reaction), dual(*state.temperature), value).c[0] : value.c[0];
     if (row.kind == O::PhaseSolventActivity) {
         result.analytical_osmotic_coefficient.reset();
         result.analytical_osmotic_cause.clear();
         if (row.analytical_solute_molality > 0.0)
-            result.analytical_osmotic_coefficient = -std::log(value)
+            result.analytical_osmotic_coefficient = -std::log(projected)
                 / (model.parameters().molar_mass_kg_per_mol[row.species.front()] * row.analytical_solute_molality);
         else result.analytical_osmotic_cause = "OsmoticUndefinedPureSolvent";
     }
-    finish(result, row, value);
+    finish(result, row, projected);
 }
 
 
-void project_prediction(const HelmholtzModel& model, const Observation& row, Prediction& result) {
+void project_prediction(const HelmholtzModel& model, const Observation& row, Prediction& result, const CalibrationLaws& calibration_laws) {
     const auto owner = spec(row.kind).owner;
     if (owner == Owner::Electrolyte) return project_electrolyte(model, row, result);
     if (owner != Owner::Equilibrium && owner != Owner::Stability) return;
@@ -1111,7 +1169,7 @@ void project_prediction(const HelmholtzModel& model, const Observation& row, Pre
         result.analytical_osmotic_coefficient.reset();
         return refuse(result, Status::CentralSolveUnavailable, "central solved state unavailable");
     }
-    if (owner == Owner::Equilibrium) return project_solved(model, row, result);
+    if (owner == Owner::Equilibrium) return project_solved(model, row, result, calibration_laws);
     result.stability = std::make_shared<StabilityMeasure>(stability_measure(*result.compiled, *result.solved, row.stability_options));
     for (auto& trial : result.stability->report.trials) {
         trial.optimizer.prepared_endpoint.reset();
@@ -1293,6 +1351,7 @@ struct ObservationPredictor {
     ReferenceCache* references;
     std::chrono::steady_clock::time_point deadline;
     const DriverLimits* limits;
+    const CalibrationLaws& calibration_laws;
     void bind() const { if (references) references->bind(model); }
 
     Prediction equilibrium(const Observation&, const Point&, Compiled, const Rows&, bool, const Prediction*) const;
@@ -1330,7 +1389,7 @@ Prediction ObservationPredictor::equilibrium(const Observation& row, const Point
                     break;
                 }
             if (!result.pressure_reference) {
-                const ObservationPredictor single{model, nullptr, deadline, nullptr};
+                const ObservationPredictor single{model, nullptr, deadline, nullptr, calibration_laws};
                 auto evaluated = single.equilibrium(reference, {}, {}, admission.empty() ? Rows{} : Rows{&reference}, recover, nullptr);
                 if (references && evaluated.value) references->pressures.emplace_back(reference, evaluated);
                 result.pressure_reference = std::make_shared<Prediction>(std::move(evaluated));
@@ -1393,7 +1452,7 @@ Prediction ObservationPredictor::equilibrium(const Observation& row, const Point
     }
     result.solved = std::move(state);
     result.solved_request = result.compiled->source_request();
-    project_prediction(model, row, result);
+    project_prediction(model, row, result, calibration_laws);
     return result;
 }
 
@@ -1454,7 +1513,7 @@ Prediction ObservationPredictor::addition(const Observation& declaration, const 
         final_system = compile_problem(model, row.final_problem);
         for (const auto* item : admission) validate_compiled(*item, model, &*prepared, &*final_system);
     }
-    const ObservationPredictor single{model, nullptr, deadline, limits};
+    const ObservationPredictor single{model, nullptr, deadline, limits, calibration_laws};
     const Point empty;
     const auto& initial_start = capped && earlier ? earlier->solved : start;
     const auto endpoint = [&](Endpoint end) {
@@ -1483,7 +1542,7 @@ Prediction ObservationPredictor::addition(const Observation& declaration, const 
         final.solved = cap.saturation->candidates[*cap.saturation->accepted].state;
         final.compiled = compile_problem(model, *final.solved->declaration);
         final.solved_request = final.compiled->source_request();
-        project_solved(model, item, final);
+        project_solved(model, item, final, calibration_laws);
     } else {
         if (!final_system) final_system = compile_problem(model, item.problem);
         const auto& a = initial.compiled->problem.phases;
@@ -1628,8 +1687,9 @@ Prediction ObservationPredictor::pressure(const Observation& row, const Predicti
 Prediction predict(const HelmholtzModel& model, const Observation& row, const std::optional<EquilibriumResult>& start,
     std::optional<CompiledSystem> prepared, ReferenceCache* references, const Prediction* previous,
     const HelmholtzModel* previous_model, bool same_parameters, std::chrono::steady_clock::time_point deadline,
-    const std::vector<const Observation*>& admission, bool recover, const Prediction* earlier, const DriverLimits* limits) {
-    const ObservationPredictor predictor{model, references, deadline, limits};
+    const std::vector<const Observation*>& admission, bool recover, const Prediction* earlier, const DriverLimits* limits,
+    const CalibrationLaws& calibration_laws) {
+    const ObservationPredictor predictor{model, references, deadline, limits, calibration_laws};
     predictor.bind();
     switch (spec(row.kind).owner) {
     case Owner::Countercurrent: return predict_countercurrent(model, row, previous, deadline);
@@ -2039,7 +2099,8 @@ static double activity_shift_action(const HelmholtzModel& model, const Observati
 }
 
 static std::vector<PredictionGradient> solved_gradients(const HelmholtzModel& model, const std::vector<const Observation*>& rows,
-    const Prediction& center, const std::vector<SolvedStateActionDirection>& directions) {
+    const Prediction& center, const std::vector<SolvedStateActionDirection>& directions,
+    const std::vector<ReactionCoordinate>& reactions, const CalibrationLaws& calibration_laws) {
     if (!center.solved || !center.compiled)
         return std::vector(rows.size(), directions.empty() ? unavailable_gradient(Status::Available, "")
             : unavailable_gradient(Status::ActionUnavailable, "central solved state unavailable"));
@@ -2099,9 +2160,14 @@ static std::vector<PredictionGradient> solved_gradients(const HelmholtzModel& mo
                 }
                 return dual(offset, activity_shift_action(model, leaf, state, *sample.reference, directions[k], k, result));
             };
-            const auto derivative = eval(row, state, parameters, read, reference, [&](Status status, const char* message) {
+            const auto value = eval(row, state, parameters, read, reference, [&](Status status, const char* message) {
                 if (result.status == Status::Available) refuse(result, status, message);
-            }).c[1];
+            });
+            const auto active = model.active_parameters().size();
+            const auto* coordinate = k >= active && k - active < reactions.size() ? &reactions[k - active] : nullptr;
+            const double derivative = row.kind == O::CellPotential
+                ? cell_potential(row, calibration_laws.at(row.reaction),
+                    dual(*state.temperature, directions[k].temperature_k), value, coordinate).c[1] : value.c[1];
             if (result.status != Status::Available || !std::isfinite(derivative)) {
                 if (result.status == Status::Available) refuse(result, Status::ActionUnavailable, "nonfinite observation action");
                 result.value.clear();
@@ -2116,7 +2182,7 @@ static std::vector<PredictionGradient> solved_gradients(const HelmholtzModel& mo
 
 std::vector<PredictionGradient> differentiate_group(const HelmholtzModel& model, const std::vector<const Observation*>& rows,
     const Prediction& center, const CoordinateSet& coordinates, const std::vector<ObservationInputDirection>& inputs,
-    const std::function<void(const double*, double*)>& optimizer_action, ReferenceCache* references) {
+    const std::function<void(const double*, double*)>& optimizer_action, ReferenceCache* references, const CalibrationLaws& calibration_laws) {
     if (references) references->bind(model);
     if (rows.empty()) return {};
     const auto& row = *rows.front();
@@ -2145,13 +2211,13 @@ std::vector<PredictionGradient> differentiate_group(const HelmholtzModel& model,
     case Owner::Stability: return {stability_gradient(model, row, center, coordinates, inputs, optimizer_action, std::move(directions), parameter_width)};
     case Owner::Addition: return {addition_gradient(model, row, center, coordinates, directions, std::move(reactions),
         references ? &references->heat : nullptr, references ? &references->reaction_columns : nullptr)};
-    default: return solved_gradients(model, rows, center, directions);
+    default: return solved_gradients(model, rows, center, directions, reactions, calibration_laws);
     }
 }
 
-PredictionGradient differentiate(const HelmholtzModel& model, const Observation& row, const Prediction& center) {
+PredictionGradient differentiate(const HelmholtzModel& model, const Observation& row, const Prediction& center, const CalibrationLaws& calibration_laws) {
     if (!electrolyte_observation(row.kind) && center.status != Status::Available) return unavailable_gradient(center);
-    return differentiate_group(model, {&row}, center).front();
+    return differentiate_group(model, {&row}, center, {}, {}, {}, nullptr, calibration_laws).front();
 }
 
 } // namespace epcsaft::regression

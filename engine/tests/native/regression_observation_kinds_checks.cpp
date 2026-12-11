@@ -1,6 +1,7 @@
 #include "regression_checks_shared.hpp"
 #include "caloric_specification_inputs.hpp"
 #include "core/bitwise_equal.hpp"
+#include "core/physical_constants.hpp"
 
 namespace regression_checks {
 namespace {
@@ -25,8 +26,15 @@ void verify_columns(const std::string& id, const FitRequest& request, const Obse
             const auto value = [&](double h) {
                 std::vector<double> u(columns, 0.0);
                 u[k] = h;
-                const auto prediction = predict(HelmholtzModel(request.coordinates.apply(request.parameters, u), {}, request.thermochemistry),
-                                                request.observations[r]);
+                const HelmholtzModel model(request.coordinates.apply(request.parameters, u), {}, request.thermochemistry);
+                auto calibration = request.calibration_laws;
+                const auto& row = request.observations[r];
+                if (!calibration.empty()) {
+                    std::vector<Observation> rows;
+                    request.coordinates.apply(rows, u, true, &calibration);
+                }
+                const auto prediction = calibration.empty() ? predict(model, row)
+                    : predict_validated(model, row, {}, nullptr, nullptr, {}, calibration);
                 CHECK(prediction.status == ObservationStatus::Available && prediction.value);
                 return *prediction.value;
             };
@@ -124,10 +132,121 @@ void check_caloric_observation_kinds() {
 }
 }
 
+namespace regression_checks {
+void check_cell_potential() {
+    FitRequest request;
+    request.parameters = properties_support::aqueous_electrolyte();
+    // Manufactured HCl fixture reusing the charged geometry of the aqueous property checks.
+    request.parameters.molar_mass_kg_per_mol[1] = 0.00100794;
+    request.controls = budgeted_controls();
+    auto& options = request.controls.solver_options.values;
+    options[policy::function] = 1e-16;
+    options[policy::gradient] = 1e-14;
+    options[policy::parameter] = 1e-12;
+    constexpr double molality = 0.1;
+    constexpr std::array coefficients{6.0, 120.0, 1.2, 0.0};
+    constexpr std::array scales{1.0, 300.0, 1.0, 0.003};
+    const std::string name = "HCl cell";
+    request.calibration_laws.emplace(name, ReactionLogPolynomial{coefficients[0], coefficients[1], coefficients[2], coefficients[3],
+        300.0, 250.0, 450.0, "Harned"});
+    for (std::size_t i = 0; i < coefficients.size(); ++i)
+        request.coordinates.coordinates.push_back({{}, coefficients[i], scales[i], -HUGE_VAL, HUGE_VAL,
+            ReactionCoordinate{name, static_cast<ReactionCoefficient>(i)}});
+    const HelmholtzModel model(request.parameters);
+    const auto read = [&](const auto& row) {
+        return predict_validated(model, row, {}, nullptr, nullptr, {}, request.calibration_laws);
+    };
+    for (const double temperature : {280.0, 320.0, 370.0}) {
+        auto problem = equilibrium_support::flash(3);
+        problem.temperature = FreeValue::fixed(temperature);
+        const double salt = molality * request.parameters.molar_mass_kg_per_mol[0];
+        problem.feed.values = {1.0, salt, salt};
+        auto cell = solved(O::CellPotential, problem);
+        cell.form = ResidualForm::Difference;
+        cell.electron_count = 1.0;
+        cell.reaction = name;
+        for (const auto ion : {1U, 2U}) {
+            auto term = solved(O::PhaseSoluteActivity, problem, 0, {ion});
+            term.form = ResidualForm::Difference;
+            term.solvent = 0;
+            cell.log_terms.emplace_back(1.0, std::move(term));
+        }
+        request.observations.push_back(cell);
+        const auto voltage = read(cell);
+        CHECK(voltage.status == ObservationStatus::Available && voltage.value && voltage.solved && voltage.unit == "V");
+        Observation gamma;
+        gamma.kind = O::MeanIonicActivityCoefficient;
+        gamma.temperature = temperature;
+        gamma.pressure = problem.pressure.value;
+        gamma.composition = {1, 0, 0};
+        gamma.ion_indices = {1, 2};
+        gamma.stoichiometry = {1, 1};
+        gamma.molality = molality;
+        gamma.branch = DensityBranch::Liquid;
+        const auto mean = predict(model, gamma);
+        CHECK(mean.value);
+        const auto expected = GAS_CONSTANT_J_PER_MOL_K * temperature / FARADAY_C_PER_MOL
+            * (coefficients[0] + coefficients[1] / temperature + coefficients[2] * std::log(temperature / 300.0) - 2 * std::log(molality * *mean.value));
+        CHECK(agree("cell/identity/" + std::to_string(temperature), "potential", "V", *voltage.value, expected, 0, 1e-10, ""));
+        const auto liquid = equilibrium::solve_equilibrium(model, problem);
+        CHECK(liquid.success && core::bitwise_equal(voltage.solved->mole_fractions, liquid.mole_fractions)
+            && core::bitwise_equal(voltage.solved->molar_densities, liquid.molar_densities)
+            && core::bitwise_equal(voltage.solved->amounts, liquid.amounts));
+    }
+
+    auto derivative_request = request;
+    derivative_request.coordinates.coordinates.push_back({{{ParameterFamily::DispersionEnergyOverK, {0}}},
+        request.parameters.dispersion_energy_over_k[0], 10.0, -HUGE_VAL, HUGE_VAL, {}});
+    auto solvent_cell = request.observations.front();
+    solvent_cell.electron_count = 2.0;
+    solvent_cell.log_terms.emplace_back(-0.5, solved(O::PhaseSolventActivity, solvent_cell.problem, 0, {0}));
+    derivative_request.observations.push_back(solvent_cell);
+    verify_columns("cell/jacobian", derivative_request, evaluated_columns(derivative_request, std::vector<double>(5, 0.0)));
+
+    request.observations = observations_at(request, std::vector<double>(4, 0.0), std::vector<double>(3, 0.0));
+    const auto deficient = fit_from_start(request, {0.2, -0.2, 0.2, 0.1});
+    CHECK(truth("cell/deficient", deficient.usable && deficient.covariance.outcome == FitCovarianceStatus::RankDeficient
+        && deficient.covariance.rank == 3, fields({field("rank", deficient.covariance.rank)})));
+    request.coordinates.coordinates.resize(3);
+    request.controls.workers = 1;
+    const auto one = fit_from_start(request, {0.2, -0.2, 0.2});
+    request.controls.workers = 2;
+    const auto two = fit_from_start(request, {0.2, -0.2, 0.2});
+    CHECK(one.usable && one.status == "converged" && one.covariance.rank == 3);
+    for (std::size_t i = 0; i < one.physical.size(); ++i)
+        CHECK(agree("cell/recovery/" + std::to_string(i), "coefficient", "native", one.physical[i],
+            coefficients[i], 0, 1e-6, fields({field("cost", one.final_cost)})));
+    CHECK(core::bitwise_equal(one.physical, two.physical) && core::bitwise_equal(one.predictions, two.predictions)
+        && core::bitwise_equal(one.residuals, two.residuals) && core::bitwise_equal(one.optimizer_jacobian, two.optimizer_jacobian)
+        && one.status == two.status && one.termination == two.termination && one.statuses == two.statuses);
+
+    auto invalid = request.observations.front();
+    invalid.log_terms.pop_back();
+    CHECK(recording_support::refusal([&] { (void)read(invalid); }).find("charge-neutral") != std::string::npos);
+    invalid = request.observations.front();
+    invalid.electron_count = 0.0;
+    CHECK(recording_support::refusal([&] { (void)read(invalid); }).find("electron count") != std::string::npos);
+    invalid = request.observations.front();
+    invalid.problem.feed.values = {1.0, 0.0, 0.0};
+    for (auto& term : invalid.log_terms) term.second.problem = invalid.problem;
+    CHECK(recording_support::refusal([&] { (void)read(invalid); }).find("cell activity is nonpositive") != std::string::npos);
+    auto collision = request;
+    auto colliding_row = solved(O::PhaseDensity, invalid.problem);
+    equilibrium::ReactionSpec reaction;
+    reaction.name = name;
+    colliding_row.problem.reactions.push_back(reaction);
+    collision.observations.push_back(colliding_row);
+    CHECK(fit(collision).message.find("collides with an equilibrium reaction") != std::string::npos);
+    request.coordinates.coordinates.front().reaction = ReactionCoordinate{name, ReactionCoefficient::EnthalpyShift, 300.0};
+    CHECK(fit(request).message.find("shift on a calibration law") != std::string::npos);
+}
+}
+
 int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},
         {{"native.regression.caloric-observation-kinds", "caloric"}, check_caloric_observation_kinds},
+        {{"native.regression.cell-potential", "cell"}, check_cell_potential},
     });
 }

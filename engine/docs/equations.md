@@ -2147,6 +2147,20 @@ a=\ln(10)A_1+A_4\ln[T_{ref}/(1\,\mathrm K)],\quad b=\ln(10)A_3,\quad c=A_4,\quad
 \end{gathered}
 $$
 
+## `regression_cell_potential`
+
+- Section: Regression / Observations
+- Status: Source equation
+- Source: Nernst equation for the declared cell reaction, with the natural-log correlation `reaction_constant_ln_polynomial` and the solved liquid activity conventions.
+- Description: Cell voltage on a reference gas fugacity basis for the reaction written as a reduction at the right-hand electrode.
+- Change note: The mole-based gas constant $R$ and Faraday constant $F$ give volts, with $n>0$ electrons and all activities dimensionless. The calibration law uses coefficients A through D and enters only the observation. Ion activities use the molal infinite-dilution standard and solvent activity uses the pure liquid standard. The weighted charge sum must vanish so the single-ion convention cancels. Normalize measurements to the reference gas fugacity before fitting. For a hydrogen electrode with the stated sign convention, use $E_{\mathrm{meas}}-(RT/2F)\ln(f_{\mathrm{H}_2}/f^\circ)$.
+
+$$
+E^\circ(T)=\frac{RT}{nF}\ln K_{\mathrm{cal}}(T),\qquad
+E=\frac{RT}{nF}\left[\ln K_{\mathrm{cal}}(T)-\sum_k \nu_k\ln a_k\right],
+\qquad \sum_k\nu_k z_k=0.
+$$
+
 ## `reaction_constant_coordinate_derivative`
 
 - Section: Equilibrium / Reaction standard states

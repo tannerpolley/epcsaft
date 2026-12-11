@@ -426,7 +426,8 @@ struct ObservationEvaluator::Impl final {
     static FitRequest prepare(FitRequest request, bool validate_rows) {
         if (validate_rows) {
             const HelmholtzModel model(request.parameters, request.coordinates.active_parameters(), request.thermochemistry, request.controls.solver_options);
-            for (const auto& row : request.observations) validate_declaration(row, model);
+            validate_calibration_laws(request.calibration_laws, request.observations);
+            for (const auto& row : request.observations) validate_declaration(row, model, request.calibration_laws);
         }
         auto& options = request.controls.solver_options;
         options = options.resolved({});
@@ -560,7 +561,10 @@ struct ObservationEvaluator::Impl final {
                 request.thermochemistry, request.controls.solver_options);
         if (reactions || latent) {
             auto rows = std::make_shared<std::vector<Observation>>(request.observations);
-            if (reactions) chart.reaction_laws = request.coordinates.apply(*rows, coordinates);
+            if (reactions) {
+                auto calibration = request.calibration_laws;
+                chart.reaction_laws = request.coordinates.apply(*rows, coordinates, true, &calibration);
+            }
             measurement.apply(request, point, *rows);
             trial.observations = std::move(rows);
         }
@@ -576,6 +580,10 @@ struct ObservationEvaluator::Impl final {
                     && std::abs(a - b) / std::max({1.0, std::abs(a), std::abs(b)}) <= policy::FIT_DENSITY_PARAMETER_FRACTION.value;
             })) return &*accepted;
         return nullptr;
+    }
+
+    const CalibrationLaws& calibration_laws(const Trial& trial) const {
+        return reactions && !request.calibration_laws.empty() ? trial.rows.chart.reaction_laws : request.calibration_laws;
     }
 
     Prediction solve_row(const Trial& trial, Trial::Partition& cache, std::size_t partition,
@@ -596,9 +604,9 @@ struct ObservationEvaluator::Impl final {
         set_previous_initial(cache.references, previous);
         auto value = predict(*trial.model, row, start, {}, &cache.references,
             seed ? &seed->partitions[partition].centers.at(g).prediction : nullptr, seed ? seed->model.get() : nullptr,
-            seed && core::bitwise_equal(trial.rows.chart.physical, seed->rows.chart.physical), deadline, admission);
+            seed && core::bitwise_equal(trial.rows.chart.physical, seed->rows.chart.physical), deadline, admission, false, nullptr, nullptr, calibration_laws(trial));
         if (value.status != ObservationStatus::Available && start && row.kind != K::SaturationCappedAdditionEnthalpy && row.kind != K::Stability) {
-            auto retry = predict(*trial.model, row, {}, std::move(value.compiled), &cache.references, nullptr, nullptr, false, deadline, admission);
+            auto retry = predict(*trial.model, row, {}, std::move(value.compiled), &cache.references, nullptr, nullptr, false, deadline, admission, false, nullptr, nullptr, calibration_laws(trial));
             core::retain_first(retry.first_numerical_failure, value.first_numerical_failure, true);
             return retry;
         }
@@ -636,7 +644,7 @@ struct ObservationEvaluator::Impl final {
         }
         if (pressure_closed(row.kind) && directions.empty()) return {differentiate(*trial.model, row, value)};
         return differentiate_group(*trial.model, graph.select(graph.anchor[i], rows, &weights), value, request.coordinates, directions,
-            [&](const double* gradient, double* mapped) { chain(request, trial.rows.chart.map, 1, gradient, mapped); }, &cache.references);
+            [&](const double* gradient, double* mapped) { chain(request, trial.rows.chart.map, 1, gradient, mapped); }, &cache.references, calibration_laws(trial));
     }
 
     void record_row(ObservationEvaluation& out, std::size_t j, std::size_t i, const Prediction& value) const {
@@ -682,7 +690,7 @@ struct ObservationEvaluator::Impl final {
                 auto& center = terminal && single ? scratch : cache.centers[g];
                 auto& value = center.prediction;
                 if (!value.value) value = solve_row(trial, cache, partition, rows, i, seed);
-                else if (center.row != i) project_prediction(*trial.model, rows[i], value);
+                else if (center.row != i) project_prediction(*trial.model, rows[i], value, calibration_laws(trial));
                 center.row = i;
                 retain(value.first_numerical_failure);
                 record_row(out, j, i, value);
@@ -955,7 +963,7 @@ ObservationEvaluator::ObservationEvaluator(const FitRequest& request, FitResult&
     const std::vector<std::size_t>& rows, bool admitted) {
     for (const auto& coordinate : request.coordinates.coordinates)
         if (coordinate.reaction && coordinate.reaction->shift()) {
-            validate(request.coordinates, request.parameters, request.observations, request.thermochemistry);
+            validate(request.coordinates, request.parameters, request.observations, request.thermochemistry, request.calibration_laws);
             break;
         }
     std::vector<double> selection(request.observations.size(), 0.0);
@@ -1465,6 +1473,7 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
 std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parameters& stored, FitResult* final,
     const std::vector<Observation>* reconciled) {
     validate_checks(request);
+    validate_calibration_laws(request.calibration_laws, request.observations);
     std::vector<bool> selected(request.observations.size(), false);
     const auto refreshed = [&](std::size_t i) {
         return final && (final->statuses[i] == ObservationStatus::NotEvaluated || (!request.weights.empty() && request.weights[i] == 0.0));
@@ -1482,10 +1491,11 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
         for (std::size_t i = 0; i < selected.size(); ++i) if (selected[i]) {
             const auto g = graph.anchor[i];
             auto& center = centers[g];
-            validate(observations[i], owner, center.compiled ? &*center.compiled : nullptr);
+            validate(observations[i], owner, center.compiled ? &*center.compiled : nullptr, request.calibration_laws);
             if (center.status != ObservationStatus::Available)
-                center = predict(owner, observations[i], {}, {}, &references);
-            else project_prediction(owner, observations[i], center);
+                center = predict(owner, observations[i], {}, {}, &references, nullptr, nullptr, false,
+                    std::chrono::steady_clock::time_point::max(), {}, false, nullptr, nullptr, request.calibration_laws);
+            else project_prediction(owner, observations[i], center, request.calibration_laws);
             result[i] = {center.value.value_or(NAN), center.residual, center.status, center.unit};
             if (i == graph.members[g].back()) centers.erase(g);
         }
@@ -1606,7 +1616,7 @@ void publish_candidate(FitResult& result, ObservationEvaluation final, const std
 FitAcceptance finish_checks(FitResult& result, const FitRequest& request, const std::vector<Observation>* reconciled) {
     if (has_reaction_coordinates(request.coordinates)) {
         auto applied = request;
-        request.coordinates.apply(applied.observations, result.optimizer);
+        request.coordinates.apply(applied.observations, result.optimizer, true, &applied.calibration_laws);
         result.checks = evaluate_checks(applied, result.parameters, &result, reconciled);
     } else result.checks = evaluate_checks(request, result.parameters, &result, reconciled);
     auto acceptance = FitAcceptance::Pass;
@@ -1660,12 +1670,12 @@ void validate_fit_request(const FitRequest& request, bool optimizing) {
     require(request.groups.empty() || !request.uncertainty, "group sandwich with measurement uncertainty is unsupported");
     require(request.groups.empty() || !request.minimax, "group sandwich with minimax is unsupported");
     validate_checks(request);
-    validate(set, request.parameters, request.observations, request.thermochemistry);
+    validate(set, request.parameters, request.observations, request.thermochemistry, request.calibration_laws);
     const HelmholtzModel model(request.parameters, set.active_parameters(), request.thermochemistry, request.controls.solver_options);
     require(n > 0, "needs observations");
     for (const auto& observation : request.observations) try {
         if (interrupted()) throw FitInterrupted{};
-        validate(observation, model);
+        validate(observation, model, nullptr, request.calibration_laws);
         if (observation.kind == ObservationKind::Stability) require(!request.minimax, "stability penalty rows require least squares");
     } catch (const std::domain_error& error) {
         throw std::invalid_argument("observation " + std::to_string(&observation - request.observations.data())
@@ -1689,7 +1699,7 @@ void validate_fit_request(const FitRequest& request, bool optimizing) {
 }
 
 std::vector<double> fit_start(const FitRequest& request) {
-    auto point = request.coordinates.start(request.parameters, request.observations, request.thermochemistry);
+    auto point = request.coordinates.start(request.parameters, request.observations, request.thermochemistry, request.calibration_laws);
     if (!request.start) return point;
     require(request.start->size() == point.size(), "fit start width");
     for (std::size_t c = 0; c < point.size(); ++c) {
@@ -1918,7 +1928,7 @@ static std::vector<RefitPrediction> admit_predictions(const FitRequest& request,
     admitted.reserve(rows.size());
     const auto admit_laws = [&](const auto& declarations) {
         for (const auto& coordinate : request.coordinates.coordinates) if (coordinate.reaction)
-            admit_reaction_law(*coordinate.reaction, request.parameters.component_count(), declarations, request.thermochemistry);
+            admit_reaction_law(*coordinate.reaction, request.parameters.component_count(), declarations, request.thermochemistry, request.calibration_laws);
     };
     std::vector<Observation> declarations;
     if (has_reaction_coordinates(request.coordinates)) {
@@ -1942,7 +1952,8 @@ static std::vector<RefitPrediction> admit_predictions(const FitRequest& request,
         try {
             admit_laws(declarations);
             if (!model) model.emplace(request.parameters, request.coordinates.active_parameters(), request.thermochemistry, request.controls.solver_options);
-            validate_declaration(row, *model);
+            if (!request.calibration_laws.empty()) validate_calibration_laws(request.calibration_laws, {row});
+            validate_declaration(row, *model, request.calibration_laws);
             admitted.emplace_back(std::move(row));
         } catch (const std::logic_error& error) {
             admitted.emplace_back(PredictionUncertainty{FitCovarianceStatus::Unavailable, error.what(), {}, {}, ObservationStatus::InadmissibleTrial});
@@ -1978,6 +1989,7 @@ static void predict_fit(const FitRequest& request, const std::vector<RefitPredic
         if (!count) return;
         FitRequest point{request.parameters, request.thermochemistry, request.coordinates, {}, {}, request.controls, request.holds};
         point.controls.loss = {};
+        point.calibration_laws = request.calibration_laws;
         point.observations.reserve(count);
         for (auto j = begin; j < end; ++j) point.observations.push_back(std::get<Observation>(rows[selected[j]]));
         FitResult failures;
@@ -2033,7 +2045,7 @@ FitResult fit_from_start(FitRequest request, const std::vector<double>& start) {
     try {
         request.parameters = evaluate_coordinates(request.parameters, request.coordinates, start, request.holds,
             request.thermochemistry, request.controls.solver_options).parameters;
-        request.coordinates.apply(request.observations, start, false);
+        request.coordinates.apply(request.observations, start, false, &request.calibration_laws);
         request.start = start;
         return fit_parameters(request);
     } catch (const std::invalid_argument& error) {

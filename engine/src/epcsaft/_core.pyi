@@ -4885,6 +4885,8 @@ class ObservationKind:
     """Solved amount in mol of the selected Free solid."""
     SolidSaturationIndex: ObservationKind
     """Saturation index in decades for the selected Pinned(0) solid at fixed T."""
+    CellPotential: ObservationKind
+    """Reference-fugacity cell potential in volts for a fixed-T/P liquid."""
     IsobaricHeatCapacity: ObservationKind
     """Total homogeneous molar Cp at fixed composition, J/(mol K)."""
     EquilibriumIsobaricHeatCapacity: ObservationKind
@@ -5021,8 +5023,10 @@ class Observation:
     """Optional length-n reference solvent composition, dimensionless in component order; used for
     transfer A or a relative-permittivity denominator.
     """
+    electron_count: float
+    """Positive electron number for CellPotential."""
     reaction: str
-    """Named source reaction for LogEquilibriumConstant, matched within problem.reactions."""
+    """Named reaction source for LogEquilibriumConstant or calibration law for CellPotential."""
     kind: ObservationKind
     """Observation quantity, unit and native consumer; see ObservationKind."""
     temperature: float
@@ -5262,7 +5266,8 @@ class CoordinateSet:
             Optimizer-coordinate index per physical EOS/reaction row in native physical-row order; held rows arise only during evaluation.
         """
         ...
-    def start(self, parameters: Parameters, observations: list[Observation] = ..., thermochemistry: Optional[ThermochemistryRecord] = ...) -> list[float]:
+    def start(self, parameters: Parameters, observations: list[Observation] = ..., thermochemistry: Optional[ThermochemistryRecord] = ...,
+              calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> list[float]:
         """Read dimensionless optimizer starts from current physical parameters and source laws.
 
         Parameters
@@ -5908,7 +5913,8 @@ class FitResult:
 
 def predict(model: HelmholtzModel, observation: Observation, supplied_trials: Optional[PreparedSuppliedTrials] = None,
             component_ids: Sequence[str] = (), *, start: Optional[Prediction] = None,
-            work_limits: Optional[EquilibriumWorkLimits] = None) -> Prediction:
+            work_limits: Optional[EquilibriumWorkLimits] = None,
+            calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> Prediction:
     """Evaluate one declared physical observation natively.
 
     Parameters
@@ -5928,7 +5934,8 @@ def predict(model: HelmholtzModel, observation: Observation, supplied_trials: Op
     Native validation precedes state/reference/equilibrium evaluation. A failed physical state is unavailable, not a zero prediction or residual.
     """
     ...
-def differentiate(model: HelmholtzModel, observation: Observation) -> PredictionGradient:
+def differentiate(model: HelmholtzModel, observation: Observation,
+                  calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> PredictionGradient:
     """Evaluate exact first columns of one declared physical prediction.
 
     Parameters
@@ -6027,7 +6034,7 @@ def fit(parameters: Parameters, thermochemistry: Optional[ThermochemistryRecord]
         uncertainty: MeasurementUncertainty | None = ...,
         prediction_rows: Sequence[Observation] = ..., groups: Sequence[int] = ...,
         bootstrap: tuple[FitResult, Sequence[Sequence[int]], Sequence[float]] | None = None,
-        priors: Sequence[GaussianPrior] = ...
+        priors: Sequence[GaussianPrior] = ..., calibration_laws: Mapping[str, ReactionLogPolynomial] = ...
         ) -> FitResult | list[FitResult] | BootstrapResult:
     """Estimate bounded parameters with native least squares or explicitly requested minimax.
 
@@ -6274,7 +6281,8 @@ def evaluate_coordinates(parameters: Parameters, set: CoordinateSet, optimizer: 
     The exact map includes target coefficients and implicit held-diameter derivatives; failed inner admission is not replaced by a guessed value.
     """
     ...
-def evaluate_checks(stored: Parameters, observations: Sequence[Observation], checks: Sequence[CheckGroup], baseline: Parameters | None = ..., solver_options: Mapping[str, float] | None = None) -> list[CheckResult]:
+def evaluate_checks(stored: Parameters, observations: Sequence[Observation], checks: Sequence[CheckGroup], baseline: Parameters | None = ..., solver_options: Mapping[str, float] | None = None,
+    calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> list[CheckResult]:
     """Re-evaluate final check groups at stored physical parameters.
 
     Parameters
@@ -6302,7 +6310,8 @@ def evaluate_checks(stored: Parameters, observations: Sequence[Observation], che
     ...
 
 def observations_at(parameters: Parameters, coordinates: Sequence[Coordinate], optimizer: Sequence[float], holds: Sequence[HydrationHold], observations: Sequence[Observation], errors: Sequence[float],
-    thermochemistry: Optional[ThermochemistryRecord] = None, solver_options: Mapping[str, float] | None = None) -> list[Observation]:
+    thermochemistry: Optional[ThermochemistryRecord] = None, solver_options: Mapping[str, float] | None = None,
+    calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> list[Observation]:
     """Construct observation values at a declared native parameter point with signed errors.
 
     Parameters
@@ -6390,7 +6399,8 @@ class ObservationEvaluation:
 def evaluate_observations(parameters: Parameters, coordinates: Sequence[Coordinate], optimizer: Sequence[float],
     holds: Sequence[HydrationHold], observations: Sequence[Observation],
     thermochemistry: Optional[ThermochemistryRecord] = None,
-    uncertainty: MeasurementUncertainty | None = ..., solver_options: Mapping[str, float] | None = None) -> ObservationEvaluation:
+    uncertainty: MeasurementUncertainty | None = ..., solver_options: Mapping[str, float] | None = None,
+    calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> ObservationEvaluation:
     """Evaluate declared predictions and exact point columns without optimizing.
 
     Parameters
@@ -6424,7 +6434,8 @@ def evaluate_observations(parameters: Parameters, coordinates: Sequence[Coordina
     ...
 def evaluate_minimax(parameters: Parameters, coordinates: Sequence[Coordinate], optimizer: Sequence[float],
     holds: Sequence[HydrationHold], observations: Sequence[Observation], checks: Sequence[CheckGroup],
-    baseline: Parameters | None, minimax: MinimaxRequest, thermochemistry: Optional[ThermochemistryRecord] = None, solver_options: Mapping[str, float] | None = None) -> FitResult:
+    baseline: Parameters | None, minimax: MinimaxRequest, thermochemistry: Optional[ThermochemistryRecord] = None, solver_options: Mapping[str, float] | None = None,
+    calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> FitResult:
     """Evaluate the native minimax rows at the declared starting point without optimizing.
 
     Parameters

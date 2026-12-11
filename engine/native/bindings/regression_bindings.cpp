@@ -51,9 +51,11 @@ policy::SolverOptions point_options(const nb::object& options) {
 
 // The point readers' request: fit's model inputs at a declared point, without optimizer controls.
 FitRequest point_request(const Parameters& parameters, std::vector<Coordinate> coordinates, std::vector<HydrationHold> holds,
-                         std::vector<Observation> observations, std::optional<ThermochemistryRecord> thermochemistry, const nb::object& solver_options) {
-    return {parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations), {},
+                         std::vector<Observation> observations, std::optional<ThermochemistryRecord> thermochemistry, const nb::object& solver_options, CalibrationLaws calibration_laws) {
+    FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations), {},
         {point_options(solver_options)}, std::move(holds)};
+    request.calibration_laws = std::move(calibration_laws);
+    return request;
 }
 
 }  // namespace
@@ -76,7 +78,7 @@ void register_regression(nb::module_& module) {
             TransferGibbsEnergy, BulkRelativePermittivity, IsobaricHeatCapacity, EquilibriumIsobaricHeatCapacity,
             LogEquilibriumConstant, Density, PhaseDensity, EquilibriumPressure, EquilibriumTemperature,
             PhaseMoleFraction, PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, Stability, PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration,
-            IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex);
+            IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential);
     EPCSAFT_ENUM(module, ResidualForm, Difference, LogRatio);
     EPCSAFT_ENUM(module, ObservationStatus, NotEvaluated, ReferenceUnavailable, Available, ThermochemistryUnavailable,
             DensityUnavailable, CentralSolveUnavailable, TopologyEvent, MissingMolarMass, NonpositiveLogArgument,
@@ -84,7 +86,7 @@ void register_regression(nb::module_& module) {
     EPCSAFT_RECORD_AS(module, Countercurrent, "_Countercurrent", stages, fixed_feeds, aqueous_transfer, organic_transfer, volume_m3, link_tolerance, max_sweeps);
     EPCSAFT_RECORD(module, Observation, kind, temperature, pressure, composition, ion_indices, stoichiometry, molality, analytical_solute_molality, finite_solute_molalities,
             reference_composition, branch, problem, final_problem, feed_amount, basis_amount, loading_cap, loading_bounds, loading_grid, reaction, phase, species,
-            denominator_phase, denominator_species, mass_basis, observed, form, scale, stability_options, pressure_reference, pressure_ratio, site, solvent, negative_log10)
+            denominator_phase, denominator_species, mass_basis, observed, form, scale, stability_options, pressure_reference, pressure_ratio, site, solvent, negative_log10, electron_count)
         EPCSAFT_COPIED(Observation, log_terms, countercurrent);
     EPCSAFT_ENUM(module, CheckMetric, AbsoluteDifference, AbsoluteLog10Ratio);
     EPCSAFT_RECORD(module, HydrationHold, reference, lower, upper, energy_tolerance, diameter_tolerance,
@@ -124,7 +126,7 @@ void register_regression(nb::module_& module) {
         .def("active", [](const CoordinateSet& set) { return set.active_parameters(); })
         .def("tie", [](const CoordinateSet& set) { return set.tie(); })
         .def("start", &CoordinateSet::start, "parameters"_a, "observations"_a = std::vector<Observation>{},
-             "thermochemistry"_a = std::optional<ThermochemistryRecord>{});
+             "thermochemistry"_a = std::optional<ThermochemistryRecord>{}, "calibration_laws"_a = CalibrationLaws{});
     nb::enum_<LossKind>(module, "LossKind").value("None_", LossKind::None).value("Huber", LossKind::Huber)
         .value("SoftLOne", LossKind::SoftLOne).value("Cauchy", LossKind::Cauchy).value("Arctan", LossKind::Arctan);
     EPCSAFT_RECORD(module, FitLoss, kind, scale)
@@ -204,16 +206,16 @@ void register_regression(nb::module_& module) {
     }, "source"_a, "base"_a, "records"_a, "levels"_a);
     module.def("predict", [](const HelmholtzModel& model, const Observation& observation,
             std::shared_ptr<const equilibrium::PreparedSuppliedTrials> supplied, std::vector<std::string> component_ids,
-            const Prediction* start, const equilibrium::EquilibriumWorkLimits* limits) {
+            const Prediction* start, const equilibrium::EquilibriumWorkLimits* limits, const CalibrationLaws& calibration_laws) {
         core::Scope scope("predict");
-        return predict_validated(model, observation, std::move(supplied), start, limits, std::move(component_ids));
+        return predict_validated(model, observation, std::move(supplied), start, limits, std::move(component_ids), calibration_laws);
     }, "model"_a, "observation"_a, "supplied_trials"_a = nullptr,
         "component_ids"_a = std::vector<std::string>{}, nb::kw_only(),
-        "start"_a = nullptr, "work_limits"_a = nullptr);
-    module.def("differentiate", [](const HelmholtzModel& model, const Observation& observation) {
+        "start"_a = nullptr, "work_limits"_a = nullptr, "calibration_laws"_a = CalibrationLaws{});
+    module.def("differentiate", [](const HelmholtzModel& model, const Observation& observation, const CalibrationLaws& calibration_laws) {
         core::Scope scope("differentiate");
-        return differentiate(model, observation, predict_validated(model, observation));
-    }, "model"_a, "observation"_a);
+        return differentiate(model, observation, predict_validated(model, observation, {}, nullptr, nullptr, {}, calibration_laws), calibration_laws);
+    }, "model"_a, "observation"_a, "calibration_laws"_a = CalibrationLaws{});
     module.def("fit", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
                          std::vector<Coordinate> coordinates, std::vector<Observation> observations,
                          std::vector<double> weights, const FitControls& controls, std::vector<HydrationHold> holds,
@@ -222,13 +224,14 @@ void register_regression(nb::module_& module) {
                          std::optional<MinimaxRequest> minimax, std::optional<MeasurementUncertainty> uncertainty, std::vector<Observation> prediction_rows,
                          std::vector<std::size_t> groups,
                          const std::optional<std::tuple<const FitResult*, Multiplicities, std::vector<double>>>& bootstrap,
-                         std::vector<GaussianPrior> priors) {
+                         std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
         core::Scope scope("fit");
         FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations),
                     std::move(weights), controls, std::move(holds), std::move(checks), std::move(baseline), singular_vectors,
                     std::move(minimax), std::move(uncertainty)};
         request.groups = std::move(groups);
         request.priors = std::move(priors);
+        request.calibration_laws = std::move(calibration_laws);
         if (bootstrap) {
             const FitResult* base_ptr = std::get<0>(*bootstrap);
             if (!base_ptr) throw std::invalid_argument("bootstrap needs a fitted base result");
@@ -247,52 +250,53 @@ void register_regression(nb::module_& module) {
        "checks"_a = std::vector<CheckGroup>{}, "baseline"_a = std::nullopt, "singular_vectors"_a = false,
        "starts"_a = std::nullopt, "iterations"_a = std::nullopt, "seconds"_a = std::nullopt,
        "minimax"_a = std::nullopt, "uncertainty"_a = std::nullopt, "prediction_rows"_a = std::vector<Observation>{},
-       "groups"_a = std::vector<std::size_t>{}, "bootstrap"_a = std::nullopt, "priors"_a = std::vector<GaussianPrior>{});
+       "groups"_a = std::vector<std::size_t>{}, "bootstrap"_a = std::nullopt, "priors"_a = std::vector<GaussianPrior>{}, "calibration_laws"_a = CalibrationLaws{});
     module.def("observations_at", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
-        const std::vector<double>& errors, std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options) {
+        const std::vector<double>& errors, std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options, CalibrationLaws calibration_laws) {
         return observations_at(point_request(parameters, std::move(coordinates), std::move(holds), std::move(observations),
-            std::move(thermochemistry), solver_options), optimizer, errors);
+            std::move(thermochemistry), solver_options, std::move(calibration_laws)), optimizer, errors);
     }, "parameters"_a, "coordinates"_a, "optimizer"_a, "holds"_a, "observations"_a,
-       "errors"_a, "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none());
+       "errors"_a, "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none(), "calibration_laws"_a = CalibrationLaws{});
     EPCSAFT_CLASS(module, ObservationEvaluation)
         EPCSAFT_SOLVER_OPTIONS(ObservationEvaluation, ALL_SCOPE)
         EPCSAFT_READONLY(ObservationEvaluation, data_cost, stability_cost, stability_predictions, saturation_predictions, predictions, gradient, optimizer_gradient, chart,
             residual_optimizer_gradient, statuses, reconciliation, state_densities, reference_values, first_numerical_failure, first_numerical_failure_observation);
     module.def("evaluate_observations", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
-        std::optional<ThermochemistryRecord> thermochemistry, std::optional<MeasurementUncertainty> uncertainty, nb::object solver_options) {
+        std::optional<ThermochemistryRecord> thermochemistry, std::optional<MeasurementUncertainty> uncertainty, nb::object solver_options, CalibrationLaws calibration_laws) {
         core::Scope scope("evaluate_observations");
         auto request = point_request(parameters, std::move(coordinates), std::move(holds), std::move(observations),
-            std::move(thermochemistry), solver_options);
+            std::move(thermochemistry), solver_options, std::move(calibration_laws));
         request.uncertainty = std::move(uncertainty);
         std::vector<std::size_t> rows(request.observations.size()); std::iota(rows.begin(), rows.end(), 0);
         FitResult failures; ObservationEvaluator evaluator(request, failures, rows); ObservationEvaluation out;
         if (!evaluator.evaluate(optimizer, true, out)) throw std::invalid_argument(failures.failures.back().message);
         return out;
     }, "parameters"_a, "coordinates"_a, "optimizer"_a, "holds"_a, "observations"_a,
-       "thermochemistry"_a = std::nullopt, "uncertainty"_a = std::nullopt, "solver_options"_a = nb::none());
+       "thermochemistry"_a = std::nullopt, "uncertainty"_a = std::nullopt, "solver_options"_a = nb::none(), "calibration_laws"_a = CalibrationLaws{});
     module.def("evaluate_minimax", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         std::vector<CheckGroup> checks, std::optional<Parameters> baseline, const MinimaxRequest& minimax,
-        std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options) {
+        std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options, CalibrationLaws calibration_laws) {
         core::Scope scope("evaluate_minimax");
         auto request = point_request(parameters, std::move(coordinates), std::move(holds), std::move(observations),
-            std::move(thermochemistry), solver_options);
+            std::move(thermochemistry), solver_options, std::move(calibration_laws));
         request.checks = std::move(checks); request.baseline = std::move(baseline); request.minimax = minimax;
         return fit_entry([&] { return fit_minimax(request, optimizer); });
     }, "parameters"_a, "coordinates"_a, "optimizer"_a, "holds"_a, "observations"_a,
-       "checks"_a, "baseline"_a, "minimax"_a, "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none());
+       "checks"_a, "baseline"_a, "minimax"_a, "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none(), "calibration_laws"_a = CalibrationLaws{});
     module.def("evaluate_coordinates", [](const Parameters& p, const CoordinateSet& c, const std::vector<double>& u,
         const std::vector<HydrationHold>& h, const std::optional<ThermochemistryRecord>& t, nb::object options) {
         return evaluate_coordinates(p, c, u, h, t, point_options(options));
     }, "parameters"_a, "set"_a, "optimizer"_a,
         "holds"_a, "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none());
     module.def("evaluate_checks", [](const Parameters& stored, std::vector<Observation> observations,
-        std::vector<CheckGroup> checks, std::optional<Parameters> baseline, nb::object solver_options) {
+        std::vector<CheckGroup> checks, std::optional<Parameters> baseline, nb::object solver_options, CalibrationLaws calibration_laws) {
         FitRequest request; request.controls.solver_options = point_options(solver_options); request.observations = std::move(observations); request.checks = std::move(checks); request.baseline = std::move(baseline);
+        request.calibration_laws = std::move(calibration_laws);
         return evaluate_checks(request, stored);
-    }, "stored"_a, "observations"_a, "checks"_a, "baseline"_a = std::nullopt, "solver_options"_a = nb::none());
+    }, "stored"_a, "observations"_a, "checks"_a, "baseline"_a = std::nullopt, "solver_options"_a = nb::none(), "calibration_laws"_a = CalibrationLaws{});
 }
 
 }  // namespace epcsaft::regression

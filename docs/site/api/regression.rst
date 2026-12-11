@@ -27,6 +27,8 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.log_linear
 
+.. autoapifunction:: epcsaft.regression.cell_potential
+
 .. autoapifunction:: epcsaft.regression.addition_enthalpy
 
 .. autoapifunction:: epcsaft.regression.predict
@@ -73,6 +75,7 @@ Re-exported names
 * ``epcsaft.regression.PredictionUncertainty`` → :py:obj:`epcsaft._core.PredictionUncertainty`
 * ``epcsaft.regression.FitResult`` → :py:obj:`epcsaft._core.FitResult`
 * ``epcsaft.regression.Observation`` → :py:obj:`epcsaft._core.Observation`
+* ``epcsaft.regression.ReactionLogPolynomial`` → :py:obj:`epcsaft._core.ReactionLogPolynomial`
 * ``epcsaft.regression.ObservationKind`` → :py:obj:`epcsaft._core.ObservationKind`
 * ``epcsaft.regression.ObservationStatus`` → :py:obj:`epcsaft._core.ObservationStatus`
 * ``epcsaft.regression.Prediction`` → :py:obj:`epcsaft._core.Prediction`

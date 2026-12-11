@@ -121,8 +121,26 @@ std::vector<Observation> prediction_reaction_basis(const CoordinateSet& set, con
     return basis;
 }
 
+void validate_calibration_laws(const CalibrationLaws& laws, const std::vector<Observation>& observations) {
+    if (laws.empty()) return;
+    for (const auto& [name, law] : laws) {
+        require(!name.empty(), "calibration law name is empty");
+        require(law.e == 0.0 && law.f == 0.0, "calibration law requires coefficients A through D only");
+        (void)evaluate_reaction_properties(law, law.temperature_min);
+    }
+    for (const auto& row : observations)
+        visit_problems(row, true, [&](const auto& problem) {
+            for (const auto& reaction : problem.reactions)
+                if (laws.count(reaction.name) != 0)
+                    throw std::invalid_argument("calibration law " + reaction.name + " collides with an equilibrium reaction");
+            for (const auto& solid : problem.solids)
+                if (laws.count(solid.name) != 0)
+                    throw std::invalid_argument("calibration law " + solid.name + " collides with a solid equilibrium reaction");
+        });
+}
+
 double admit_reaction_law(const ReactionCoordinate& target, std::size_t components,
-    const std::vector<Observation>& observations, const std::optional<ThermochemistryRecord>& thermochemistry) {
+    const std::vector<Observation>& observations, const std::optional<ThermochemistryRecord>& thermochemistry, const CalibrationLaws& calibration_laws) {
     const auto check = [&](bool ok, const char* cause) {
         if (!ok) throw std::invalid_argument("reaction coordinate " + target.name + ": " + cause);
     };
@@ -130,13 +148,19 @@ double admit_reaction_law(const ReactionCoordinate& target, std::size_t componen
         require(target.name.empty() && target.log_shifts.size() >= 2, "log shift needs at least two named reactions");
         for (const auto& [name, weight] : target.log_shifts) {
             require(!name.empty() && std::isfinite(weight) && weight != 0.0, "log shift reaction name and coefficient");
-            (void)admit_reaction_law({name}, components, observations, thermochemistry);
+            require(calibration_laws.count(name) == 0, "shift on a calibration law");
+            (void)admit_reaction_law({name}, components, observations, thermochemistry, calibration_laws);
         }
         return 0.0;
     }
     require(target.log_shifts.empty(), "log shift targets require a log shift");
     const bool shift = target.shift();
     (void)reaction_direction(target);
+    if (const auto found = calibration_laws.find(target.name); found != calibration_laws.end()) {
+        check(!shift, "shift on a calibration law");
+        auto law = found->second;
+        return coefficient(law, target.coefficient);
+    }
     std::optional<std::pair<equilibrium::ReactionSpec, double>> prior;  // the first law and its solid volume (-1 for a reaction)
     const equilibrium::EquilibriumProblem* prior_problem = nullptr;
     const auto admit_problem = [&](const equilibrium::EquilibriumProblem& problem) {
@@ -190,8 +214,9 @@ double admit_reaction_law(const ReactionCoordinate& target, std::size_t componen
 }
 
 std::vector<double> CoordinateSet::start(const Parameters& parameters, const std::vector<Observation>& observations,
-    const std::optional<ThermochemistryRecord>& thermochemistry) const {
+    const std::optional<ThermochemistryRecord>& thermochemistry, const CalibrationLaws& calibration_laws) const {
     core::Scope scope("coordinate_start");
+    validate_calibration_laws(calibration_laws, observations);
     const auto bounds = optimizer_bounds();
     std::vector<double> result;
     std::set<std::pair<std::string, ReactionCoefficient>> seen;
@@ -206,7 +231,7 @@ std::vector<double> CoordinateSet::start(const Parameters& parameters, const std
             if (target.coefficient == ReactionCoefficient::LogShift) {
                 for (const auto& entry : target.log_shifts) unique(entry.first);
             } else unique(target.name);
-            first = admit_reaction_law(target, parameters.component_count(), observations, thermochemistry);
+            first = admit_reaction_law(target, parameters.component_count(), observations, thermochemistry, calibration_laws);
         } else {
             for (const auto& target : coordinate.targets) detail::validate_active_screening_coordinate(parameters, target.family);
             const auto& initial = coordinate.targets.front();
@@ -303,7 +328,7 @@ Parameters CoordinateSet::apply(Parameters parameters, const std::vector<double>
 }
 
 std::map<std::string, ReactionLogPolynomial> CoordinateSet::apply(std::vector<Observation>& observations,
-    const std::vector<double>& optimizer, bool shifts) const {
+    const std::vector<double>& optimizer, bool shifts, CalibrationLaws* calibration_laws) const {
     (void)optimizer_bounds();
     require(optimizer.size() == coordinates.size(), "optimizer width");
     struct Rewrite {
@@ -326,6 +351,18 @@ std::map<std::string, ReactionLogPolynomial> CoordinateSet::apply(std::vector<Ob
         }
     }
     std::map<std::string, ReactionLogPolynomial> laws;
+    if (calibration_laws) {
+        for (auto& [name, law] : *calibration_laws) {
+            const auto found = destinations.find(name);
+            if (found == destinations.end()) continue;
+            for (const auto& [target, value] : found->second) {
+                require(!target->shift(), "shift on a calibration law");
+                coefficient(law, target->coefficient) = value;
+            }
+            destinations.erase(found);
+        }
+        laws = *calibration_laws;
+    }
     if (destinations.empty()) return laws;
     const auto rewrite = [&](auto& reaction) {
         const auto found = destinations.find(reaction.name);
@@ -354,9 +391,9 @@ std::map<std::string, ReactionLogPolynomial> CoordinateSet::apply(std::vector<Ob
 }
 
 void validate(const CoordinateSet& set, const Parameters& parameters, const std::vector<Observation>& observations,
-              const std::optional<ThermochemistryRecord>& thermochemistry) {
+              const std::optional<ThermochemistryRecord>& thermochemistry, const CalibrationLaws& calibration_laws) {
     require(!set.coordinates.empty(), "set is empty");
-    (void)set.start(parameters, observations, thermochemistry);
+    (void)set.start(parameters, observations, thermochemistry, calibration_laws);
     (void)HelmholtzModel(parameters, set.active_parameters(), thermochemistry);
 }
 

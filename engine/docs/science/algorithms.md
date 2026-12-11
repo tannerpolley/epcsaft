@@ -4081,6 +4081,17 @@ source record directly (EqID: `source_log_equilibrium_constant_observation`).
 It skips equilibrium compilation, reference transfer and solving; its exact
 columns reuse the coefficient basis above, with zero EOS/other-reaction columns.
 It admits Difference residuals only and shares named-coordinate admission.
+`CellPotential` admits one fixed-T/P liquid problem and a Difference residual in
+volts (EqID: `regression_cell_potential`). It batches the selected activities
+with the other solved-state actions. The activity quotient reuses the log-linear
+contraction, taking the existing solute selectors directly in natural log
+units and the natural log of the solvent activity. Charge imbalance,
+nonpositive activity and nonpositive electron count are refused.
+`FitRequest.calibration_laws` holds the named polynomial declarations outside
+equilibrium. A–D reaction coordinates bind to those declarations through
+the usual coefficient mapping. Shift coordinates and names shared with an
+equilibrium reaction are refused. The exact row subtracts the quotient
+action from the polynomial coefficient action and applies the voltage factor.
 `PhaseSolventActivity` evaluates the fixed-T/P liquid solvent activity relative to
 its pure liquid using the solved-state EOS log activity and the existing
 pressure-closed pure-solvent fugacity reference. Its exact parameter action
