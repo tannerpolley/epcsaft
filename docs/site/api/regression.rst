@@ -49,7 +49,12 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.log_target_evaluator
 
-.. autoapiclass:: epcsaft.regression.LogTargetEvaluator
+.. py:class:: LogTargetEvaluator
+   :module: epcsaft.regression
+
+   Create an evaluator with :py:func:`epcsaft.regression.log_target_evaluator`.
+
+.. autoapimethod:: epcsaft.regression.LogTargetEvaluator.__call__
 
 .. autoapiclass:: epcsaft.regression.LogTargetResult
 
