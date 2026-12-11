@@ -389,6 +389,7 @@ class ParameterDocument:
     """Declared polar contribution identifier."""
     entries: list[ParameterEntry]
     """Source-identified scalar entries with explicit indices and units."""
+    @overload
     def __init__(self) -> None:
         """Initialize ParameterDocument from the declared inputs.
 
@@ -397,6 +398,10 @@ class ParameterDocument:
         None
             None.
         """
+        ...
+    @overload
+    def __init__(self, source: ParameterDocument) -> None:
+        """Copy a parameter document and all its entries."""
         ...
 
 class Parameters:

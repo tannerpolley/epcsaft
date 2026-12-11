@@ -114,14 +114,18 @@ def ionic_reference_asl_record(
     Supply normalized solvent mole fractions in model component order and
     positive stoichiometric counts for a charge-balanced ion pair. The
     callback uses the same liquid root and single-ion convention as
-    :meth:`Mixture.reference`. A solvent with any ionic content is refused.
+    :meth:`Mixture.reference` and the parameter document captured when the
+    mixture was constructed. A solvent with any ionic content is refused.
     """
     first, second = ions
     if first not in model.component_ids or second not in model.component_ids:
         raise ParameterError(f"unknown ion component in {ions}")
     indices = (model.component_ids.index(first), model.component_ids.index(second))
+    document = model._ionic_reference_document
+    if isinstance(document, str):
+        raise ValueError(document)
     return _core.ionic_reference_asl_record(
-        _record_document(model.parameters), model._model, solvent_fractions, indices, stoichiometry,
+        document, model._model, solvent_fractions, indices, stoichiometry,
     )
 
 
@@ -272,12 +276,13 @@ class Mixture:
     and property-action requests also require electroneutrality.
     """
 
-    __slots__ = ("_model", "component_ids", "parameters", "site_ids")
+    __slots__ = ("_ionic_reference_document", "_model", "component_ids", "parameters", "site_ids")
 
     parameters: Parameters
     component_ids: tuple[str, ...]
     site_ids: tuple[tuple[str, str], ...]
     _model: _core.HelmholtzModel
+    _ionic_reference_document: _core.ParameterDocument | str
 
     def __init__(
         self,
@@ -314,6 +319,12 @@ class Mixture:
         self.component_ids = parameters.component_ids
         self.site_ids = parameters.site_ids
         self._model = _core.HelmholtzModel(parameters._native, active_parameters or (), thermochemistry, solver_options, parameters._bounds)
+        try:
+            document = _record_document(parameters)
+        except ValueError as refusal:
+            self._ionic_reference_document = str(refusal)
+        else:
+            self._ionic_reference_document = _core.ParameterDocument(document)
 
     def outside_domains(self, x: Sequence[float], *, T: float | None = None,
                         P: float | None = None) -> list[_core.OutsideDomain]:

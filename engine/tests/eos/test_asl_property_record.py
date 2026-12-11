@@ -80,6 +80,18 @@ def test_ionic_reference_asl_closed_derivatives(evidence: Any) -> None:
                  atol=abs(fine[i, j] - medium[i, j]) / 2, rtol=0)
 
 
+def test_ionic_reference_asl_uses_constructed_parameters(evidence: Any) -> None:
+    model = held()
+    model.parameters = held_parameters(("component/water/dispersion_energy_over_k", 10.0))
+    t, p = 298.15, 1e5
+    x, ions, formula = (1.0, 0.0, 0.0), BRINE[1:], (1, 1)
+    ref = model.reference(t, p, solvent_fractions=x, ions=ions, stoichiometry=formula)
+    text = ionic_reference_asl_record(model, solvent_fractions=x, ions=ions, stoichiometry=formula)
+    callback = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_ionic_reference")
+    v, _, _ = callback.evaluate_fgh([t, p, text, "0"], fgh=0)
+    same(evidence, "asl-ionic-reference-constructed-parameters", v, ref.log_fugacity[0], atol=0, rtol=1e-10)
+
+
 def test_ionic_reference_asl_mixed_solvent_and_charged_refusal(evidence: Any) -> None:
     components = (*BRINE, "ethanol")
     model = Mixture(Parameters.from_json(parameters_json("figiel-2025-reference-electrolytes", 4), components=components))
