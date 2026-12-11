@@ -401,6 +401,34 @@ def test_zuber_mixed_solvent_document_refusals(defect: str, cause: str) -> None:
         Parameters.from_mapping(document)
 
 
+def test_zuber_mixed_solvent_dry_gas() -> None:
+    document = _zuber_document(_MIXED_SUPPRESSION, mixed=True)
+    packet_path = SELECTIONS.parents[5] / "data/packets/schick-2023-co2-thf/1/parameters/parameters.json"
+    packet = json.loads(packet_path.read_text())
+    co2 = next(c for c in packet["components"] if c["component_id"] == "co2")
+    co2["coefficients"].append(_zuber_coefficient("co2/solvation_factor", "solvation_factor", 1.0))
+    document["components"].append(co2)
+    document["sources"].extend(packet["sources"])
+    document["domains"].extend(packet["domains"])
+    for name in (*COMPONENTS, "methanol"):
+        document["pairs"].append({"component_id_a": "co2", "component_id_b": name,
+                                  "coefficients": [_zuber_coefficient(f"co2/{name}/k_ij", "k_ij", 0.0)]})
+    components = (*COMPONENTS, "methanol", "co2")
+    suppressed = Mixture(Parameters.from_mapping(document, components=components))
+    next(f for f in document["model_families"] if f["kind"] == "permittivity")["choice"] = "solvent-volume-weighting"
+    for pair in document["pairs"]:
+        pair["coefficients"] = [c for c in pair["coefficients"] if c["family"] != _PAIR_SUPPRESSION]
+    unsuppressed = Mixture(Parameters.from_mapping(document, components=components))
+
+    dry_gas = (0.0, 0.0, 0.0, 0.0, 1.0)
+    expected = unsuppressed.state(318.15, rho=30.0, x=dry_gas)
+    actual = suppressed.state(318.15, rho=30.0, x=dry_gas)
+    assert actual.bulk_relative_permittivity == expected.bulk_relative_permittivity == 0.0
+    assert math.isfinite(expected.pressure) and math.isclose(actual.pressure, expected.pressure, rel_tol=1e-10)
+    with pytest.raises(ValueError, match="invalid permittivity has no solvent denominator"):
+        suppressed.state(318.15, rho=100.0, x=(0.0, 0.5, 0.5, 0.0, 0.0))
+
+
 def test_zuber_mixed_solvent_state_domain() -> None:
     document = _zuber_document(_MIXED_SUPPRESSION)
     for pair in document["pairs"]:
@@ -421,6 +449,7 @@ def test_zuber_mixed_solvent_state_domain() -> None:
         (T, (0.0, 0.5, 0.5), "no solvent denominator"),
         (T, (0.75, 0.125, 0.125), "invalid permittivity suppression denominator"),
         (T + 20.0, X, "invalid bulk relative permittivity"),
+        (T + 20.0, (1.0, 0.0, 0.0), "invalid bulk relative permittivity"),
     ):
         with pytest.raises(ValueError, match=cause):
             model.state(temperature, rho=1000.0, x=x)
