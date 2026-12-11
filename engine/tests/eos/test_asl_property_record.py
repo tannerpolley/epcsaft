@@ -546,9 +546,11 @@ def test_multisalt_zero_weight_matches_finite_differences(evidence: Any) -> None
     central = model.state(q[0], P=q[1], x=q[2:] / q[2:].sum(), phase="liquid")
     assert central.log_fugacity_coefficient is not None
     values = [central.molar_density, central.total_enthalpy, *central.log_fugacity_coefficient]
-    z = np.array([0, 0, 0, 1, 1, 2, -1])
-    # These six directions span the physical chart. The charge-null identity
-    # checks the remaining linear combination of each raw gradient and Hessian.
+    z = np.array([0.0, 0.0, 0.0, 1.0, 1.0, 2.0, -1.0])
+    alpha = q * z / float(np.dot(q[2:], z[2:] ** 2))
+    # These six directions span the physical chart. The smooth support-preserving
+    # charge-null map has null direction alpha_i = w_i z_i / D, so g @ alpha == 0,
+    # and every raw column matches its own one-sided finite differences.
     directions = np.array([*np.eye(7)[:3], [0, 0, 0, 1, 0, 0, 1], [0, 0, 0, 0, 1, 0, 1], [0, 0, 0, 0, 0, 1, 2]])
     steps = (1e-3, 80.0, 1e-5, 1e-5, 2e-6, 1e-5)
     eps = np.finfo(float).eps
@@ -560,8 +562,7 @@ def test_multisalt_zero_weight_matches_finite_differences(evidence: Any) -> None
         assert reference is not None
         assert f0 == f1 == f and np.array_equal(g1, g)
         same(evidence, f"asl-zero-potassium-value-{row}", f, reference, atol=0.0, rtol=1e-10)
-        assert abs(g @ z) <= 1e-10 * (abs(g) @ abs(z))
-        assert np.all(abs(H @ z) <= 1e-10 * (abs(H) @ abs(z)))
+        assert abs(g @ alpha) <= 1e-10 * (abs(g) @ abs(alpha))
         for d, h in zip(directions, steps, strict=True):
             fp, gp, _ = property_fgh(text, q + h * d, row, 1)
             if d[4]:  # KCl enters the absent potassium slot. Use a second-order one-sided difference.
@@ -577,6 +578,44 @@ def test_multisalt_zero_weight_matches_finite_differences(evidence: Any) -> None
             evidence.observe(f"asl-zero-potassium-{row}-{d.tolist()}", exact=exact.tolist(),
                              difference=difference.tolist(), error_bound=bound.tolist())
             assert np.isfinite(difference).all() and np.all(abs(difference - exact) <= bound), (row, d, difference, exact, bound)
+        # Single-column positive perturbation into zero potassium and two-sided perturbation on live Na+ (within 1e-12 charge tolerance).
+        if row in (0, 1):
+            for col, h_col, one_sided in ((3, 1e-12, False), (4, 1e-12, True)):
+                e = np.eye(7)[col]
+                fp, gp, _ = property_fgh(text, q + h_col * e, row, 1)
+                if one_sided:
+                    slope = (fp - f) / h_col
+                    h_col_fd = (gp - g) / h_col
+                    assert abs(slope - g[col]) <= 1e-4 * abs(g[col]) + 100.0 * eps * (abs(fp) + abs(f)) / h_col
+                    assert np.all(abs(h_col_fd - H[:, col]) <= 1e-3 * abs(H[:, col]) + 100.0 * eps * (abs(gp) + abs(g)) / h_col)
+                else:
+                    fm, gm, _ = property_fgh(text, q - h_col * e, row, 1)
+                    for side in ((fp - f) / h_col, (f - fm) / h_col):
+                        assert abs(side - g[col]) <= 1e-4 * abs(g[col]) + 100.0 * eps * (abs(fp) + abs(fm) + abs(f)) / h_col
+                    h_col_fd = (gp - gm) / (2.0 * h_col)
+                    assert np.all(abs(h_col_fd - H[:, col]) <= 1e-3 * abs(H[:, col]) + 100.0 * eps * (abs(gp) + abs(gm)) / (2.0 * h_col))
+
+
+def test_dilute_nacl_single_ion_one_sided_matches_gradient_and_hessian(evidence: Any) -> None:
+    """Both +h and -h single-ion perturbations within charge admission match the smooth ASL gradient and Hessian."""
+    form = p3_forms()["polynomial"]
+    model = held(thermochemistry=record(form, form, form))
+    text = property_asl_record(model)
+    q = np.array([298.15, 1e5, 1.0, 1e-8, 1e-8])
+    e_na = np.array([0.0, 0.0, 0.0, 1.0, 0.0])
+    f, g, H = property_fgh(text, q, 3, 2)  # Na+ ln phi
+    for h in (4e-13, 2e-13):
+        fp, gp, _ = property_fgh(text, q + h * e_na, 3, 1)
+        fm, gm, _ = property_fgh(text, q - h * e_na, 3, 1)
+        slope_plus = (fp - f) / h
+        slope_minus = (f - fm) / h
+        hess_fd = (gp - gm) / (2.0 * h)
+        evidence.observe(f"asl-dilute-nacl-na-h-{h}", exact=float(g[3]), plus=float(slope_plus), minus=float(slope_minus),
+                         exact_hess_na=float(H[3, 3]), fd_hess_na=float(hess_fd[3]))
+        assert abs(slope_plus - g[3]) <= 1e-4 * abs(g[3])
+        assert abs(slope_minus - g[3]) <= 1e-4 * abs(g[3])
+        assert abs(hess_fd[3] - H[3, 3]) <= 1e-7 * abs(H[3, 3])
+        assert abs(hess_fd[4] - H[4, 3]) <= 1e-7 * abs(H[4, 3])
 
 
 def test_non_electroneutral_weights_are_refused() -> None:
