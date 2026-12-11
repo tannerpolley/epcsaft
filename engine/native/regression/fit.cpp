@@ -1701,7 +1701,7 @@ void validate_fit_request(const FitRequest& request, bool optimizing) {
 std::vector<double> fit_start(const FitRequest& request) {
     auto point = request.coordinates.start(request.parameters, request.observations, request.thermochemistry, request.calibration_laws);
     if (!request.start) return point;
-    require(request.start->size() == point.size(), "fit start width");
+    require(request.start->size() >= point.size(), "fit start width");
     for (std::size_t c = 0; c < point.size(); ++c) {
         const auto& reaction = request.coordinates.coordinates[c].reaction;
         if (reaction && reaction->shift()) point[c] = (*request.start)[c];
@@ -1752,7 +1752,15 @@ static FitResult fit_parameters(const FitRequest& request) {
     const std::size_t width = evaluator.width();
     evaluator.start_workers(request.controls.workers);
     std::vector<double> optimizer = fit_start(request);
-    optimizer.resize(width, 0.0);
+    if (request.start && request.start->size() > optimizer.size()) {
+        const auto [lower, upper] = evaluator.bounds();
+        require(request.start->size() == width, "fit start width");
+        for (std::size_t i = optimizer.size(); i < width; ++i) {
+            const double value = (*request.start)[i];
+            require(std::isfinite(value) && value >= lower[i] && value <= upper[i], "measured-input start outside bounds");
+            optimizer.push_back(value);
+        }
+    } else optimizer.resize(width, 0.0);
     FitOutcome outcome;
     ObservationEvaluation rejected;
     if (!evaluator.evaluate(optimizer, true, rejected, false)) {
@@ -2043,9 +2051,12 @@ FitResult fit(const FitRequest& request, const std::vector<Observation>& predict
 
 FitResult fit_from_start(FitRequest request, const std::vector<double>& start) {
     try {
-        request.parameters = evaluate_coordinates(request.parameters, request.coordinates, start, request.holds,
+        const auto width = request.coordinates.coordinates.size();
+        require(start.size() >= width && (start.size() == width || request.uncertainty), "fit start width");
+        const std::vector<double> parameters_start(start.begin(), start.begin() + width);
+        request.parameters = evaluate_coordinates(request.parameters, request.coordinates, parameters_start, request.holds,
             request.thermochemistry, request.controls.solver_options).parameters;
-        request.coordinates.apply(request.observations, start, false, &request.calibration_laws);
+        request.coordinates.apply(request.observations, parameters_start, false, &request.calibration_laws);
         request.start = start;
         return fit_parameters(request);
     } catch (const std::invalid_argument& error) {

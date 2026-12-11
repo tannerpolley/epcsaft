@@ -198,6 +198,7 @@ else
     'native/regression/coordinates.cpp',
     'native/regression/observations.cpp',
     'native/regression/fit.cpp',
+    'native/regression/profile.cpp',
     'native/regression/bootstrap.cpp',
     'native/regression/minimax.cpp',
   )
@@ -540,6 +541,14 @@ regression_association_site_checks = executable(
   kwargs: check_kwargs,
 )
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
+
+regression_profile_checks = executable(
+  'regression_profile_checks',
+  'tests/native/regression_profile_checks.cpp',
+  dependencies: [eigen_dep, cppad_headers_dep] + quadmath_dep,
+  kwargs: check_kwargs,
+)
+test('regression/Automatic_fast/profile', regression_profile_checks)
 
 regression_observation_kinds_checks = executable(
   'regression_observation_kinds_checks',

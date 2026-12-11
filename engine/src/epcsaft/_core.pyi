@@ -6026,6 +6026,55 @@ def bootstrap_multiplicities(groups: int, draws: int, seed: int) -> list[list[in
 def summarize_bootstrap(source: BootstrapResult, base: FitResult, records: Sequence[BootstrapRecord],
                         levels: Sequence[float]) -> BootstrapResult: ...
 
+class ProfileNoiseScale:
+    Known: ProfileNoiseScale
+    Estimated: ProfileNoiseScale
+
+class ProfilePoint:
+    q_k: float
+    F_PL: float | None
+    delta: float | None
+    delta_scaled: float | None
+    optimizer: list[float]
+    physical: list[float]
+    status: str
+    termination: str
+    message: str
+    usable: bool
+    iterations: int
+    trial_failures: int
+    stability_cost: float
+    stability_penalty_active: bool
+
+class ProfileLimit:
+    status: str
+    bracket: list[float] | None
+    interpolated: float | None
+
+class ProfileInterval:
+    threshold: float
+    lower: ProfileLimit
+    upper: ProfileLimit
+
+class ProfileResult:
+    base_q: float
+    profile_kind: str
+    chi_square_calibrated: bool
+    time_limit_reached: bool
+    points: list[ProfilePoint]
+    intervals: list[ProfileInterval]
+    largest_delta: float | None
+    lower_minimum_found: bool
+    lower_minimum_point: int | None
+
+def profile_likelihood(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
+        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        controls: FitControls, base: FitResult, coordinate: int, grid: Sequence[float], thresholds: Sequence[float],
+        noise_scale: ProfileNoiseScale, seconds: float, point_iterations: Sequence[int], holds: Sequence[HydrationHold],
+        checks: Sequence[CheckGroup], baseline: Parameters | None, minimax: MinimaxRequest | None,
+        uncertainty: MeasurementUncertainty | None, groups: Sequence[int], priors: Sequence[GaussianPrior],
+        calibration_laws: Mapping[str, ReactionLogPolynomial]) -> ProfileResult: ...
+
 def fit(parameters: Parameters, thermochemistry: Optional[ThermochemistryRecord], coordinates: Sequence[Coordinate],
         observations: Sequence[Observation], weights: Sequence[float], controls: FitControls, holds: Sequence[HydrationHold] = ...,
         checks: Sequence[CheckGroup] = ..., baseline: Parameters | None = ..., singular_vectors: bool = ...,

@@ -3290,6 +3290,20 @@ C&=A^{-1},& C_R&=A^{-1}\left(\sum_g u_g u_g^\mathsf{T}\right)A^{-1}.
 \end{aligned}
 $$
 
+## `parameter_profile_objective`
+
+- Section: Parameter regression / Profile scans
+- Status: Implementation convention
+- Source: [Raue et al. 2009](https://doi.org/10.1093/bioinformatics/btp358).
+- Description: Hold the base coordinate $q_k$ at $q$, reoptimize all nuisance coordinates in the original box $\mathcal B$, and compare the complete fitted objective to its value at the base fit $\hat v$.
+- Change note: Each numerical grid point is a warm-started local fit and supplies an upper bound on the minimized objective. Crossings describe the connected interval around the base along the sampled branch.
+
+$$
+F_{\rm PL}(q)=\min_{v\in\mathcal B:\ q_k(v)=q}F(v),
+\qquad \Delta(q)=2\,[F_{\rm PL}(q)-F(\hat v)],
+\qquad \mathcal I_\alpha=\{q:\Delta(q)<\Delta_\alpha\}.
+$$
+
 ## `group_bootstrap_weighted_objective`
 
 - Section: Parameter regression / Group resampling
