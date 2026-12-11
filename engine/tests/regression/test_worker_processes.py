@@ -132,13 +132,17 @@ def thread_count(pid: int) -> int:
 
 def _cleanup_host() -> None:
     signal.signal(getattr(signal, "SIGBREAK", signal.SIGINT), signal.default_int_handler)
-    fit(8)  # Warm imports and numerical pools before counting threads.
+    fit(1)  # Warm imports and numerical pools on the caller without spawning transient fit threads.
     before = thread_count(os.getpid())
     print(f"ready {before}", flush=True)
     try:
         while True:
             fit(8, 1000)
     except KeyboardInterrupt:
+        # On Linux, /proc/<pid>/task reaping can briefly lag pthread_join() completion.
+        deadline = time.monotonic() + 2.0
+        while thread_count(os.getpid()) > before and time.monotonic() < deadline:
+            time.sleep(0.005)
         print(json.dumps(["KeyboardInterrupt", thread_count(os.getpid())]), flush=True)
         sys.stdin.readline()  # The supervisor inspects the thread count while the host stays alive.
         subsequent = fit(8)
