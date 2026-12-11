@@ -600,6 +600,7 @@ struct CompiledSystem final {
     EPC_API std::vector<double> jacobian(const std::vector<double>& point) const;
     std::vector<double> jacobian_at(const PhasePoint& prepared, bool constraints_only = false) const;
     EPC_API std::vector<double> lever_jacobian(const std::vector<double>& point) const;
+    PropertyActionStatus feed_support_status(const std::vector<double>& control) const;
     EPC_API std::vector<double> objective_gradient(const std::vector<double>& point) const;
     std::vector<double> objective_gradient_at(const PhasePoint& prepared) const;
     EPC_API std::vector<double> hessian(

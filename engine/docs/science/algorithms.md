@@ -3220,15 +3220,19 @@ packing and residual Helmholtz rows. The defining Jacobian stays on the
 solved face with no trace ideal $\ln x_i^p$ row. Differentiating the active
 rows transmits the trace perturbation to the remaining fluid and solid
 amounts and the active chemical potentials. Actions still require a regular
-branch and every consumed derivative. Unresolved phase allocation,
-phase disappearance, singular insertion and missing thermochemistry retain
-their refusals.
+branch and every consumed derivative. Solved-state actions, direct sensitivity
+and the compiled lever Jacobian share the inventory check for unsupported
+insertions. A refused lever column contains NaNs. Phase disappearance, singular
+insertion and missing thermochemistry retain their refusals.
 
 For second-order entropy actions, separate each absent species' ideal mixing
 term into $-R n_i^pln n_i^p$ and $R n_i^pln N_p$ with amounts in mol.
 The first term depends only on that species' feed and has zero mixed action
 if either original direction leaves the feed fixed. For molar entropy the
-other direction must also leave the $1/N_p$ factor fixed. The remaining
+other direction must also leave the $1/N_p$ factor fixed. At fixed total feed,
+phase pins fix their amounts and conservation fixes the sole free fluid
+phase's amount if reactions preserve total moles and no solid is present.
+These identities hold regardless of roundoff in the row solve. The remaining
 smooth terms use the ordinary property and solved-state Taylor calculations.
 
 `CompiledSystem::lever_jacobian` assembles the first row-series coefficients

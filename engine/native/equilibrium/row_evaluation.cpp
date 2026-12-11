@@ -1345,7 +1345,10 @@ std::vector<double> CompiledSystem::lever_jacobian(const std::vector<double>& po
             state[1][primal_size - free_intensive_count] = 1.0;
         if (column == 1 && problem.pressure.free)
             state[1][primal_size - 1] = 1.0;
-        const auto series = row_series(workspace, state, control, 1, false, false, {}, true);
+        RowSeries series;
+        series.energy = feed_support_status(control);
+        if (series.energy == PropertyActionStatus::Available)
+            series = row_series(workspace, state, control, 1, false, false, {}, true);
         for (std::size_t row = 0; row < rows.size(); ++row)
             result[row * width + column] = series.energy == PropertyActionStatus::Available
                 ? series.rows[1][row] : std::numeric_limits<double>::quiet_NaN();
@@ -1884,6 +1887,24 @@ struct RecordedRows {
     CppAD::ADFun<double> tape;
     std::vector<double> inputs, state, values;
 };
+
+PropertyActionStatus CompiledSystem::feed_support_status(const std::vector<double>& control) const {
+    if (std::none_of(removed_species.begin(), removed_species.end(),
+        [&](std::size_t species) { return control[2 + species] != 0.0; }))
+        return PropertyActionStatus::Available;
+    std::vector<double> feed(control.begin() + 2, control.begin() + 2 + n_feed.size());
+    for (const auto& trace : conserved_traces) feed[trace.first] = 0.0;
+    if (!inventory_restrictions.empty() && std::all_of(inventory_restrictions.begin(), inventory_restrictions.end(),
+        [&](const auto& restriction) { return exact_zero_dot(restriction, feed); }))
+        return PropertyActionStatus::Available;
+    PropertyActionStatus status = PropertyActionStatus::Available;
+    for (const auto species : removed_species) {
+        if (feed[species] == 0.0) continue;
+        if (model->parameters().charge_number[species] != 0) return PropertyActionStatus::IonicInsertion;
+        status = PropertyActionStatus::SupportChange;
+    }
+    return status;
+}
 
 RowSeries CompiledSystem::row_series(
     const PhasePoint& prepared, const std::vector<std::vector<double>>& state,

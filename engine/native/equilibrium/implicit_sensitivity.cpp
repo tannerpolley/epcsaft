@@ -196,7 +196,10 @@ Series sensitivity(const CompiledSystem& c, const Series& point, const Series& l
     if (lever.size() != c.control_width() && lever.size() != c.extended_control_width())
         throw std::invalid_argument("lever must contain T, P, feed, and active parameter weights");
     const auto at = c.prepare(point, false, nullptr, {}, {}, true);
-    const auto path = c.row_series(at, {point, Series(point.size())}, lever, 1, false, false, {}, true);
+    RowSeries path;
+    path.energy = c.feed_support_status(lever);
+    if (path.energy == PropertyActionStatus::Available)
+        path = c.row_series(at, {point, Series(point.size())}, lever, 1, false, false, {}, true);
     return solve_implicit(c, at, path, failure);
 }
 
@@ -787,22 +790,15 @@ Status Context::admission(const std::vector<Direction>& directions, std::size_t 
     if (center.gate != Status::Available) return center.gate;
     const auto& z = c.model->parameters().charge_number;
     const Series charges(z.begin(), z.end());
-    bool insertion = false;
+    Status support = Status::Available;
     for (const auto& d : directions) {
-        Series feed(d.control.begin() + 2, d.control.begin() + 2 + c.n_feed.size());
+        const Series feed(d.control.begin() + 2, d.control.begin() + 2 + c.n_feed.size());
         if (!exact_zero_dot(charges, feed)) return Status::IonicInsertion;
-        for (const auto& trace : c.conserved_traces) feed[trace.first] = 0.0;
-        const bool changes_inventory = c.inventory_restrictions.empty()
-            || std::any_of(c.inventory_restrictions.begin(), c.inventory_restrictions.end(),
-                [&](const auto& restriction) { return !exact_zero_dot(restriction, feed); });
-        if (!changes_inventory) continue;
-        for (const auto species : c.removed_species) {
-            if (feed[species] == 0.0) continue;
-            if (z[species] != 0) return Status::IonicInsertion;
-            insertion = true;
-        }
+        const auto status = solved_state_status(c.feed_support_status(d.control));
+        if (status == Status::IonicInsertion) return status;
+        if (status != Status::Available) support = status;
     }
-    if (insertion) return Status::SupportChange;
+    if (support != Status::Available) return support;
     if (!center.factor) {
         center.jacobian = matrix(c.jacobian_at(center.at), c.rows.size(), center.at.point.size());
         center.factor.emplace(center.jacobian);
@@ -887,8 +883,19 @@ bool Context::mixed_entropy_singular(const SolvedStateObservable& o, const std::
         if (u && v) return true;
         if (u == v || o.kind == Kind::SystemEntropy) continue;
         const std::size_t other = u ? 1 : 0;
+        const auto& d = directions[other];
+        const Series feed(d.control.begin() + 2, d.control.begin() + 2 + c.n_feed.size());
+        const Series ones(feed.size(), 1.0);
+        // Pinned phases hold a fraction of the feed. With no mole-changing reaction or
+        // other mobile material phase, the remaining phase holds the balance exactly.
+        if (exact_zero_dot(ones, feed)
+            && (c.problem.phases[phase].is_pinned()
+                || (c.problem.phases.size() - c.pinned_count == 1
+                    && std::none_of(c.solids.begin(), c.solids.end(), [](const auto& solid) { return solid.present; })
+                    && std::all_of(c.problem.reactions.begin(), c.problem.reactions.end(),
+                        [&](const auto& reaction) { return exact_zero_dot(ones, reaction.stoichiometry); }))))
+            continue;
         if (!tangent[other]) {
-            const auto& d = directions[other];
             Series control = d.control;
             for (double& value : control) value /= d.magnitude;
             tangent[other] = follow(control, 1, false);
