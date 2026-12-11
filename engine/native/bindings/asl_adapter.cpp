@@ -535,13 +535,12 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
     return rows.values[row];
 }
 
-// Pressure-chart property callback (#73): q = (T, P, w_1..w_C, theta_1..theta_m). For charged records with
-// D = sum_i w_i z_i^2 > 0, the smooth support-preserving charge-null map is u = w - alpha (z'w) with
-// alpha_i = w_i z_i / D, s = sum(u), x = u/s; at the ion-free face D = 0 (or neutral records), P = I - zz'/z'z
-// (identity for neutral). Native actions along the O(1), sum- and charge-free directions
-// b_j = (du/dw_j) - x sigma_j, sigma_j = 1'(du/dw_j), supply the value and actions; the exact chain rule
-// d2x/dw_j dw_k = -(sigma_k dx/dw_j + sigma_j dx/dw_k)/s - (D > 0 ? z_j z_k (dx/dw_j + dx/dw_k)/D : 0)
-// is applied here. Rows: 0 density, 1 total enthalpy, 2 + i ln(phi_i), 2 + C + s the solid row l_s. A theta column is one native parameter direction at fixed (T, P, x); x does
+// Pressure-chart property callback (#73): q = (T, P, w_1..w_C, theta_1..theta_m), u = Pw with P = I - zz'/z'z the charge-null projector
+// (identity for a neutral record; IEEE summation roundoff at electroneutral points is removed on active ions so exact zeros stay zero),
+// s = sum(u), x = u/s. Native pressure actions along the O(1), sum- and charge-free
+// directions b_j = Pe_j - x sigma_j, sigma_j = 1'Pe_j, supply the value and actions; only dx/dw_j = b_j/s and the exact
+// chain d2x/dw_j dw_k = -(sigma_k dx/dw_j + sigma_j dx/dw_k)/s are applied here. Rows: 0 density, 1 total enthalpy,
+// 2 + i ln(phi_i), 2 + C + s the solid row l_s. A theta column is one native parameter direction at fixed (T, P, x); x does
 // not depend on theta.
 struct PropertyContext final {
     bool require_phase_identity = false;
@@ -604,46 +603,31 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
     if (!bitwise_equal(theta, context.model->active_parameter_values())) context.model = model_at(*context.model, theta);
     const auto& z = context.model->parameters().charge_number;
     const double zz = std::inner_product(z.begin(), z.end(), z.begin(), 0.0);
-    std::vector<double> u(q.begin() + 2, q.begin() + 2 + c), x(c), sigma(c, 1.0), alpha(c, 0.0);
-    double weighted_charge = 0.0, charge_residual = 0.0;
-    if (zz > 0.0) {  // admit within the native tolerance, then apply the smooth support-preserving charge-null map
+    std::vector<double> u(q.begin() + 2, q.begin() + 2 + c), x(c), sigma(c, 1.0);
+    if (zz > 0.0) {  // admit within the native tolerance, then apply P = I - zz'/z'z (removing pure IEEE roundoff on active ions)
         const double total = std::accumulate(u.begin(), u.end(), 0.0);
         for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / total;
         context.model->validate_electroneutrality(x);
+        const double zw = std::inner_product(z.begin(), z.end(), u.begin(), 0.0), z1 = std::accumulate(z.begin(), z.end(), 0.0);
+        double z_abs = 0.0, weighted_charge = 0.0;
         for (std::size_t i = 0; i < c; ++i) {
+            z_abs += std::abs(z[i]) * u[i];
             weighted_charge += u[i] * z[i] * z[i];
-            charge_residual += z[i] * u[i];
+            sigma[i] = 1.0 - z[i] * z1 / zz;
         }
-        if (weighted_charge > 0.0) {
-            double alpha_sum = 0.0;
-            for (std::size_t i = 0; i < c; ++i) {
-                alpha[i] = u[i] * z[i] / weighted_charge;
-                alpha_sum += alpha[i];
-                u[i] -= alpha[i] * charge_residual;
-            }
-            const double ratio = charge_residual / weighted_charge;
-            for (std::size_t j = 0; j < c; ++j)
-                sigma[j] = (1.0 - z[j] * ratio) - alpha_sum * (z[j] - z[j] * z[j] * ratio);
-        } else {
-            const double z1 = std::accumulate(z.begin(), z.end(), 0.0);
-            for (std::size_t j = 0; j < c; ++j) sigma[j] = 1.0 - z[j] * z1 / zz;
-        }
+        if (std::abs(zw) <= static_cast<double>(c) * std::numeric_limits<double>::epsilon() * z_abs && weighted_charge > 0.0)
+            for (std::size_t i = 0; i < c; ++i) u[i] -= u[i] * z[i] * zw / weighted_charge;
+        else
+            for (std::size_t i = 0; i < c; ++i) u[i] -= z[i] * zw / zz;
     }
     const double sum = std::accumulate(u.begin(), u.end(), 0.0);
     for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / sum;
     std::vector<epcsaft::PressureActionDirection> basis(rows, {0.0, 0.0, std::vector<double>(c, 0.0), {}});
     basis[0].temperature = 1.0;
     basis[1].pressure = 1.0;
-    const double ratio = weighted_charge > 0.0 ? charge_residual / weighted_charge : 0.0;
-    for (std::size_t j = 0; j < c; ++j) {
-        const double cj = z[j] - z[j] * z[j] * ratio;
-        for (std::size_t i = 0; i < c; ++i) {
-            const double du = weighted_charge > 0.0
-                ? (i == j ? 1.0 - z[i] * ratio : 0.0) - alpha[i] * cj
-                : (i == j ? 1.0 : 0.0) - (zz > 0.0 ? z[i] * z[j] / zz : 0.0);
-            basis[2 + j].composition[i] = du - x[i] * sigma[j];
-        }
-    }
+    for (std::size_t j = 0; j < c; ++j)
+        for (std::size_t i = 0; i < c; ++i)
+            basis[2 + j].composition[i] = (i == j ? 1.0 : 0.0) - (zz > 0.0 ? z[i] * z[j] / zz : 0.0) - x[i] * sigma[j];
     for (const auto& a : active) basis.push_back({0.0, 0.0, std::vector<double>(c, 0.0), {{a.family, a.indices, 1.0}}});
     const std::vector<epcsaft::PropertyObservable> observables = {
         epcsaft::PropertyObservable::TotalEnthalpy, epcsaft::PropertyObservable::LogFugacityCoefficient};
@@ -723,10 +707,6 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                         derivatives[row][packed] = actions[row] / denominator
                             - (degree == 2 && weight(i) && weight(j)
                                 ? (sigma[j - 2] * branch.gradients[row][i] + sigma[i - 2] * branch.gradients[row][j]) / sum
-                                    + (weighted_charge > 0.0
-                                        ? z[i - 2] * z[j - 2] / weighted_charge
-                                            * (branch.gradients[row][i] + branch.gradients[row][j])
-                                        : 0.0)
                                 : 0.0);
                 });
         });

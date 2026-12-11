@@ -4341,12 +4341,11 @@ column-then-row equilibrated defining Jacobian, $RJC$. Rank refusal precedes
 the inverse-condition estimate and Taylor solves, so absent operands stay
 absent. ASL never computes an estimate during conversion. Compare successful
 native and ASL actions in the same $(T,P,w)$ coordinates, including the
-normalization chain rule for $x=u(w)/\mathbf 1^\top u(w)$: at positive ionic
-strength ($D=\sum_i w_i z_i^2>0$), $u_i(w)=w_i-(w_i z_i/D)(z^\top w)$ is a
-smooth support-preserving charge-null map whose derivatives agree with the
-value map on every live weight column; at the ion-free face ($D=0$) or for a
-neutral record, $u(w)=Pw$ with $P=I-zz^\top/z^\top z$ (identity when neutral).
-Raw composition actions have a different basis.
+normalization chain rule for $x=Pw/\mathbf 1^\top Pw$, where
+$P=I-zz^\top/z^\top z$ projects onto the charge-null space and is the identity
+for a neutral record (IEEE summation roundoff at electroneutral points is
+removed on active ions so exact-zero ion weights stay nonnegative); raw
+composition actions have a different basis.
 
 1. Retain the exact declaration, parameter/library identity, units, starts,
    requested criteria, work budgets and default result. Read final convergence
