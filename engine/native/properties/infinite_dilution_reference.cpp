@@ -197,7 +197,8 @@ struct ReferencePoint {
 };
 
 double reference_solvent_mass(const std::vector<double> &x, const Parameters &p,
-                              const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu) {
+                              const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu,
+                              bool require_ion_free = false) {
     const auto [a, b] = ions;
     const auto &z = p.charge_number;
     const auto &masses = p.molar_mass_kg_per_mol;
@@ -208,16 +209,22 @@ double reference_solvent_mass(const std::vector<double> &x, const Parameters &p,
     if (!z[a] || !z[b] || std::int64_t(nu[0]) * z[a] + std::int64_t(nu[1]) * z[b] != 0)
         throw std::invalid_argument("reference formula must be charge neutral with two ions");
     double mass = 0, sum = 0, charge = 0;
+    bool has_ion = false;
     for (std::size_t i = 0; i < x.size(); ++i) {
-        if (!std::isfinite(x[i]) || x[i] < 0 || !std::isfinite(masses[i]) || (x[i] > 0 && masses[i] <= 0))
+        if (!std::isfinite(x[i]) || x[i] < 0 || !std::isfinite(masses[i]) ||
+            (x[i] > 0 && (!require_ion_free || z[i] == 0) && masses[i] <= 0))
             throw std::invalid_argument("invalid reference solvent fractions");
         mass += x[i] * masses[i];
         sum += x[i];
         charge += x[i] * z[i];
+        has_ion = has_ion || (x[i] > 0 && z[i] != 0);
     }
     const double tolerance = policy::COMPOSITION_SUM_TOLERANCE.value;
-    if (std::abs(sum - 1) > tolerance || x[a] != 0 || x[b] != 0 || !(mass > 0) || !std::isfinite(mass) ||
-        std::abs(charge) > tolerance)
+    if (std::abs(sum - 1) > tolerance || std::abs(charge) > tolerance)
+        throw std::invalid_argument("invalid reference solvent composition or molar mass");
+    if (require_ion_free && has_ion)
+        throw IonicReferenceBackground("IonicReferenceBackground: infinite dilution requires an ion-free solvent");
+    if (x[a] != 0 || x[b] != 0 || !(mass > 0) || !std::isfinite(mass))
         throw std::invalid_argument("invalid reference solvent composition or molar mass");
     return mass;
 }
@@ -714,11 +721,7 @@ InfiniteDilutionReference solvent_reference(const HelmholtzModel &model, double 
 
 void validate_ionic_reference(const Parameters &parameters, const std::vector<double> &x,
                               const std::array<std::size_t, 2> &ions, const std::array<int, 2> &stoichiometry) {
-    if (x.size() == parameters.component_count())
-        for (std::size_t i = 0; i < x.size(); ++i)
-            if (x[i] > 0 && parameters.charge_number[i] != 0)
-                throw IonicReferenceBackground("IonicReferenceBackground: infinite dilution requires an ion-free solvent");
-    (void)reference_solvent_mass(x, parameters, ions, stoichiometry);
+    (void)reference_solvent_mass(x, parameters, ions, stoichiometry, true);
 }
 
 IonicReferencePoint::IonicReferencePoint(const HelmholtzModel &model, double t, double p, const std::vector<double> &x)
