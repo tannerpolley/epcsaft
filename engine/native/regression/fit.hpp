@@ -120,7 +120,7 @@ struct FitRequest final {
     bool singular_vectors = false;
     std::optional<MinimaxRequest> minimax{};
     std::optional<MeasurementUncertainty> uncertainty{};
-    // Engine-internal (fit_sequence): optimizer start; only enthalpy-shift entries are read (see fit_start).
+    // Engine-internal start: shifted coordinates and optional measured-input columns (see fit_from_start).
     std::optional<std::vector<double>> start{};
     std::vector<std::size_t> groups{};  // declared labels, one per observation
     std::vector<GaussianPrior> priors{};

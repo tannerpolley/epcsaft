@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, overload
+from typing import Any, Literal, overload
 
 from . import _core
 from ._declarations import enum_members as _enum_members, set_fields as _set_fields
@@ -23,6 +23,7 @@ from ._core import (
     Observation, PredictionUncertainty, ObservationKind, ReactionLogPolynomial,
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
     MeasuredInputKind, MeasuredInput, MeasurementGroup, MeasurementUncertainty, InputReconciliation,
+    ProfileResult, ProfilePoint, ProfileInterval, ProfileLimit,
     BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
 )
 from .eos import Mixture, Pure, ThermochemistryRecord, _branch
@@ -74,7 +75,8 @@ __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "Observ
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
            "measured_input", "measurement_group", "saturation_pressure_observation", "BootstrapRecord", "BootstrapResult",
-           "RefitRange", "RefitStart", "RefitStatistics", "bootstrap_multiplicities", "summarize_bootstrap")
+           "RefitRange", "RefitStart", "RefitStatistics", "bootstrap_multiplicities", "summarize_bootstrap",
+           "profile_likelihood", "ProfileResult", "ProfilePoint", "ProfileInterval", "ProfileLimit")
 
 
 def measured_input(parameters: Parameters, kind: str, *, sigma: float, bounds: tuple[float, float],
@@ -1082,6 +1084,59 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         None if starts is None else [list(start) for start in starts], shared_iterations, shared_seconds, minimax, uncertainty,
         () if prediction_rows is None else prediction_rows, () if groups is None else groups, bootstrap,
         () if priors is None else priors, dict(calibration_laws or {}))
+
+
+def profile_likelihood(
+        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        base: FitResult, coordinate: int, grid: Sequence[float], thresholds: Sequence[float],
+        noise_scale: Literal["known", "estimated"], controls: FitControls, seconds: float,
+        point_iterations: Sequence[int] | None = None, weights: Sequence[float] | None = None,
+        thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
+        checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, minimax: MinimaxRequest | None = None,
+        uncertainty: MeasurementUncertainty | None = None, groups: Sequence[int] | None = None,
+        priors: Sequence[GaussianPrior] | None = None, calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None,
+) -> ProfileResult:
+    """Scan a single declared coordinate through a converged base fit.
+
+    Supply the same fit declarations used for ``base``. The zero-based
+    ``coordinate`` indexes the declared coordinates, and ``grid`` is in that
+    coordinate's base units (before target coefficients). Grid entries must
+    be finite, distinct and within its inclusive bounds. Results retain grid
+    and threshold input order. Each side walks outward from the base, using
+    the last usable converged fit on that side as the next nuisance start.
+
+    ``thresholds`` are positive objective-difference levels for
+    ``delta = 2 * (F_PL - base.final_cost)``. Declare whether the noise scale
+    is ``known`` or ``estimated``. A calibrated one-degree-of-freedom chi-square
+    profile commonly uses 1.0, 2.705543, 3.841459 or 6.634897. A positive base
+    variance factor also yields ``delta_scaled``.
+
+    ``seconds`` bounds the run, including both branch chains. The optional
+    ``point_iterations`` supplies one positive maximum per grid entry.
+    Otherwise each point gets the iteration maximum in ``controls``.
+    Points retain their termination and candidate cost. Unfinished points
+    and active stability penalties withhold delta and block interpolation.
+    The base is the zero-delta anchor for each side.
+
+    A converged grid point gives a local upper bound on the profiled
+    objective. ``lower_minimum_found`` flags a grid fit below the base beyond
+    the function tolerance. The interval records describe the first outward
+    crossing on each side of the base. See ALG-FIT for calibration conditions.
+    """
+    if noise_scale == "known":
+        scale = _core.ProfileNoiseScale.Known
+    elif noise_scale == "estimated":
+        scale = _core.ProfileNoiseScale.Estimated
+    else:
+        raise ParameterError("profile noise_scale must be known or estimated")
+    if coordinate < 0:
+        raise ParameterError("profile coordinate must be a zero-based declared base coordinate")
+    return logged(
+        _core.profile_likelihood, parameters._native, thermochemistry, coordinates, observations,
+        () if weights is None else weights, controls, base, coordinate, grid, thresholds, scale, seconds,
+        () if point_iterations is None else point_iterations, () if holds is None else holds,
+        () if checks is None else checks, None if baseline is None else baseline._native, minimax, uncertainty,
+        () if groups is None else groups, () if priors is None else priors, dict(calibration_laws or {}))
 
 
 def fitted_parameters(start: Parameters, result: FitResult) -> Parameters:

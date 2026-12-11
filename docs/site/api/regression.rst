@@ -37,6 +37,16 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.fit
 
+.. autoapifunction:: epcsaft.regression.profile_likelihood
+
+.. autoapiclass:: epcsaft.regression.ProfileResult
+
+.. autoapiclass:: epcsaft.regression.ProfilePoint
+
+.. autoapiclass:: epcsaft.regression.ProfileInterval
+
+.. autoapiclass:: epcsaft.regression.ProfileLimit
+
 .. autoapifunction:: epcsaft.regression.fitted_parameters
 
 .. autoapifunction:: epcsaft.regression.electrolyte

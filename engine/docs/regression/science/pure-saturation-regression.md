@@ -633,11 +633,13 @@ verification input generation, not a calibrated parameter dataset.
 
 Singular vectors label independent optimizer and objective-row orders. SVD,
 rank, bounds and projected gradient are local diagnostics. Gamma and Phi are
-related by Gibbs-Duhem, so independent-error covariance is conditional sensitivity,
-not measurement uncertainty or structural identifiability. This electrolyte
-least-squares construction provides no likelihood profiles; constrained minimax
-estimation is the separate request below, with its own feasibility and
-stationarity diagnostics and no covariance.
+related by Gibbs-Duhem, so independent-error covariance is conditional sensitivity
+with the uncertainty and identifiability limits of the declared model.
+For nonlinear sensitivity use the native [one-coordinate profile scan](../../science/algorithms.md#one-coordinate-profile-scans).
+It reoptimizes nuisance coordinates along the sampled branch and reports which
+threshold crossings support the declared statistical interpretation.
+Constrained minimax estimation uses the request below with its own feasibility
+and stationarity diagnostics.
 
 ## Native constrained estimation
 

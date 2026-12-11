@@ -4158,8 +4158,8 @@ where declared. Least-squares objective results retain their accepted warm-start
 only zero-weight reports replace their final values. Unevaluated trial rows remain
 explicitly unavailable. Report-only failures do not change acceptance. A failed check
 is no proof of infeasibility. Singular vectors and the projected weighted
-gradient describe local conditioning; dependent-target uncertainty, profiles,
-parameter Hessians and physical validation are not supplied.
+gradient describe local conditioning. Dependent-target uncertainty, parameter
+Hessians and physical validation are outside the fit diagnostics.
 
 ### Robust losses and Gaussian priors
 
@@ -4200,6 +4200,47 @@ Either curvature refusal withholds both matrices and keeps rank evidence.
 Full-rank positive curvature is inverted in the scaled right-singular chart.
 Only the parameter block is mapped back to physical rows after accounting for
 measured-input directions.
+
+### One-coordinate profile scans
+
+EqID: `parameter_profile_objective` defines the objective difference and level
+set. Supply the same request and a usable converged base fit. The coordinate
+indexes the declared optimizer chart. Its grid values use base-coordinate units,
+before multiplication by target coefficients. Dependent held rows and
+measured-input columns cannot be scanned. A minimax fit cannot be profiled.
+
+Split the grid at the base and traverse each side outward. Give each point one
+native `fit_from_start` call with equal physical lower and upper bounds on that
+coordinate. Start from the last usable converged nuisance point on that side,
+initially the base. A grid entry at the base gets its own fit. Keep the results
+in declaration order. Each iteration budget is fixed before the scan and each
+fit gets at most the remaining run wall time. A time-truncated run retains
+unstarted entries and is excluded from worker-count comparisons.
+
+The base gives a zero-difference anchor for each side. A usable converged fit
+without a stability penalty supplies the objective difference when the base
+also has zero stability cost. Publish the difference divided by the base
+variance factor when positive. Retain unfinished candidates with their costs
+and stopping causes. An unresolved point ends the search for a crossing on that
+side, but later points are still attempted. Report the first crossing with its
+bracket in outward order and a linear interpolation. If the declared grid ends
+before crossing, distinguish reaching the physical bound from ending earlier.
+
+With absolute Gaussian residual scales and zero stability cost, a scan without
+a prior is a likelihood profile. The usual one-degree-of-freedom chi-square
+calibration additionally requires an interior base with full data rank, using
+the fit's active-bound and data-rank diagnostics. Declare numeric thresholds,
+for example 1.0, 2.705543, 3.841459 or 6.634897 for a calibrated scan. Estimated
+Gaussian scales and active Gaussian stability penalties give an objective scan.
+With a prior the kind is penalized. Without a prior, Huber, SoftLOne and Cauchy
+with scale greater than one give non-Gaussian likelihoods at the stated scale.
+Arctan and Cauchy with scale at most one give robust scores. These crossings
+are declared objective levels and carry no ordinary chi-square calibration.
+
+Each fit follows one local branch and supplies an upper bound on the objective
+minimized over nuisance coordinates. The lowest usable converged grid fit below
+the base by more than the relative function tolerance is reported as a lower
+minimum found. A flat grid shows numerical insensitivity on the sampled branch.
 
 ### Group sandwich and bootstrap refits
 

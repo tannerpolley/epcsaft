@@ -1,5 +1,6 @@
 #include "regression/fit.hpp"
 #include "regression/bootstrap.hpp"
+#include "regression/profile.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 
 #include "core/trace.hpp"
@@ -251,6 +252,43 @@ void register_regression(nb::module_& module) {
        "starts"_a = std::nullopt, "iterations"_a = std::nullopt, "seconds"_a = std::nullopt,
        "minimax"_a = std::nullopt, "uncertainty"_a = std::nullopt, "prediction_rows"_a = std::vector<Observation>{},
        "groups"_a = std::vector<std::size_t>{}, "bootstrap"_a = std::nullopt, "priors"_a = std::vector<GaussianPrior>{}, "calibration_laws"_a = CalibrationLaws{});
+    EPCSAFT_ENUM(module, ProfileNoiseScale, Known, Estimated);
+    EPCSAFT_RESULT(module, ProfilePoint, q_k, delta, delta_scaled, optimizer, physical, status, termination, message,
+        usable, iterations, trial_failures, stability_cost, stability_penalty_active)
+        .def_ro("F_PL", &ProfilePoint::cost);
+    EPCSAFT_RESULT(module, ProfileLimit, bracket, interpolated)
+        .def_prop_ro("status", [](const ProfileLimit& value) {
+            return std::array{"crossed", "open_at_grid_end", "open_at_bound", "unresolved"}[std::size_t(value.kind)];
+        });
+    EPCSAFT_RESULT(module, ProfileInterval, threshold, lower, upper);
+    EPCSAFT_RESULT(module, ProfileResult, base_q, chi_square_calibrated, time_limit_reached, points, intervals,
+        largest_delta, lower_minimum_point)
+        .def_prop_ro("profile_kind", [](const ProfileResult& result) {
+            return std::array{"likelihood", "non_gaussian_likelihood", "robust_score", "penalized", "objective"}[std::size_t(result.kind)];
+        })
+        .def_prop_ro("lower_minimum_found", [](const ProfileResult& result) { return result.lower_minimum_point.has_value(); });
+    module.def("profile_likelihood", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
+        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        const FitControls& controls, const FitResult& base, std::size_t coordinate, const std::vector<double>& grid,
+        const std::vector<double>& thresholds, ProfileNoiseScale noise_scale, double seconds,
+        const std::vector<int>& point_iterations, std::vector<HydrationHold> holds, std::vector<CheckGroup> checks,
+        std::optional<Parameters> baseline, std::optional<MinimaxRequest> minimax,
+        std::optional<MeasurementUncertainty> uncertainty, std::vector<std::size_t> groups,
+        std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
+        core::Scope scope("profile_likelihood");
+        FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations),
+            std::move(weights), controls, std::move(holds), std::move(checks), std::move(baseline), false,
+            std::move(minimax), std::move(uncertainty)};
+        request.groups = std::move(groups);
+        request.priors = std::move(priors);
+        request.calibration_laws = std::move(calibration_laws);
+        return fit_entry([&] {
+            return profile_likelihood(request, base, coordinate, grid, thresholds, noise_scale, seconds, point_iterations);
+        });
+    }, "parameters"_a, "thermochemistry"_a, "coordinates"_a, "observations"_a, "weights"_a, "controls"_a,
+        "base"_a, "coordinate"_a, "grid"_a, "thresholds"_a, "noise_scale"_a, "seconds"_a, "point_iterations"_a,
+        "holds"_a, "checks"_a, "baseline"_a.none(), "minimax"_a.none(), "uncertainty"_a.none(), "groups"_a,
+        "priors"_a, "calibration_laws"_a);
     module.def("observations_at", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         const std::vector<double>& errors, std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options, CalibrationLaws calibration_laws) {

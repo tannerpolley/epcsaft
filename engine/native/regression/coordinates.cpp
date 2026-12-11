@@ -232,10 +232,14 @@ std::vector<double> CoordinateSet::start(const Parameters& parameters, const std
                 for (const auto& entry : target.log_shifts) unique(entry.first);
             } else unique(target.name);
             first = admit_reaction_law(target, parameters.component_count(), observations, thermochemistry, calibration_laws);
+            if (target.shift() && coordinate.lower == coordinate.upper) first = coordinate.lower;
         } else {
             for (const auto& target : coordinate.targets) detail::validate_active_screening_coordinate(parameters, target.family);
             const auto& initial = coordinate.targets.front();
-            first = checked_family(parameters, initial)[initial.indices.front()] / initial.coefficient;
+            const double stored_first = checked_family(parameters, initial)[initial.indices.front()];
+            first = stored_first / initial.coefficient;
+            if (coordinate.lower == coordinate.upper && stored_first == initial.coefficient * coordinate.lower)
+                first = coordinate.lower;
             require(std::isfinite(first), "nonfinite base start");
             const bool identity = std::all_of(coordinate.targets.begin(), coordinate.targets.end(),
                 [](const auto& target) { return target.coefficient == 1.0; });
