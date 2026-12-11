@@ -28,9 +28,16 @@ struct HelmholtzSpectrum final {
 };
 HelmholtzSpectrum helmholtz_spectrum(const HelmholtzDerivatives&, const std::vector<double>&,
     const std::vector<std::size_t>&, const std::vector<double>& normalization = {});
-EPC_API SpinodalSearch spinodal_search(const CompiledSystem&, const DriverLimits* = nullptr, double anchor = NAN, const SpinodalSearch* carried = nullptr, SpinodalSearch* attempted = nullptr);
-EPC_API CompiledSystem spinodal_corrector(const CompiledSystem&, const DriverLimits*, double anchor, const SpinodalSearch* carried, SpinodalSearch& attempted);
-EPC_API EquilibriumResult spinodal_search_failure(const CompiledSystem&, EquilibriumResult, const std::string&, const SpinodalSearch* attempted = nullptr);
+// One solve or continuation corrector owns the selection and its partial diagnostics.
+struct SpinodalKey;
+struct SpinodalWorkspace final {
+    core::Retained<SpinodalKey, SpinodalSearch> selection;
+    std::optional<SpinodalSearch> diagnostics;
+    bool corrector = false;
+};
+EPC_API SpinodalSearch spinodal_search(const CompiledSystem&, const DriverLimits* = nullptr, double anchor = NAN, const SpinodalSearch* carried = nullptr, SpinodalSearch* attempted = nullptr, SpinodalWorkspace* = nullptr);
+EPC_API void spinodal_corrector(const CompiledSystem&, const DriverLimits*, double anchor, const SpinodalSearch* carried, SpinodalWorkspace&);
+EPC_API EquilibriumResult spinodal_search_failure(EquilibriumResult, const std::string&, const SpinodalSearch&);
 // Returned work is accumulated unless the retry caller requests invocation work.
 enum class Work : std::uint8_t { Accumulated, Invocation };
 struct StageWork final {  // the work of the sub-solves that seed a solve, failed ones included
@@ -109,7 +116,7 @@ EquilibriumResult continue_compiled(const CompiledSystem&, const std::optional<E
 // `speciate` false: a supplied composition replaces the start's, so a reacting phase is not speciated.
 // A `packed` phase's packing guess is supplied by the caller and replaces its density root.
 EPC_API std::vector<double> boundary_start(const CompiledSystem& compiled, bool speciate = true, const DriverLimits* limits = nullptr,
-                                   StageWork* stages = nullptr, const std::vector<bool>& packed = {}, bool correct_dense = false);
+                                   StageWork* stages = nullptr, const std::vector<bool>& packed = {}, bool correct_dense = false, SpinodalWorkspace* = nullptr);
 struct OneComponentTwoDensityPoint final {
     PhasePoint phase;
     std::vector<double> rows, jacobian;
@@ -156,7 +163,7 @@ struct BranchCheck final {
     std::string message;
 };
 
-BranchCheck admit_null_mode(const CompiledSystem&, EquilibriumResult&);
+BranchCheck admit_null_mode(const CompiledSystem&, EquilibriumResult&, SpinodalWorkspace* = nullptr);
 const char* phase_packing_order_refusal(const CompiledSystem&, const PhasePoint&);
 BranchCheck check_density_branches(
     const CompiledSystem& compiled, const EquilibriumResult& result,
@@ -270,7 +277,7 @@ EquilibriumResult run_driver(
     std::vector<double> initial, EquilibriumResult result, core::Scope& scope,
     std::vector<double>* attempt = nullptr, const DriverLimits* limits = nullptr, Attempt kind = Attempt::Cold,
     std::shared_ptr<const OptimizerState> warm = {}, bool predicted = false, bool refine_trial = false, Retry runs = Retry::PhysicalAmounts,
-    EquilibriumAttemptReporting reporting = {}
+    EquilibriumAttemptReporting reporting = {}, SpinodalWorkspace* spinodal = nullptr
 );
 // One physical-mol attempt; null restart rebuilds the original declaration, otherwise coordinates are immutable.
 EquilibriumResult recover_physical_amounts(
@@ -285,7 +292,7 @@ EquilibriumResult recover_physical_amounts(
 // remains the public solve.
 EquilibriumResult solve_equilibrium_from_coordinates(
     const CompiledSystem&, const std::vector<double>&, std::vector<double>* = nullptr,
-    const DriverLimits* = nullptr, std::shared_ptr<const OptimizerState> = {});
+    const DriverLimits* = nullptr, std::shared_ptr<const OptimizerState> = {}, SpinodalWorkspace* = nullptr);
 EquilibriumResult solve_equilibrium_from_coordinates(
     const HelmholtzModel&, const EquilibriumProblem&, const std::vector<double>&, std::vector<double>* = nullptr,
     const DriverLimits* = nullptr, std::shared_ptr<const OptimizerState> = {});

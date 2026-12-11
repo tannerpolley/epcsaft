@@ -12,7 +12,8 @@ class GibbsMinimizer final : public Ipopt::TNLP {
 public:
     EPC_API GibbsMinimizer(const CompiledSystem& compiled, std::vector<double> start,
                    core::Scope* scope = nullptr, const DriverLimits* limits = nullptr, bool physical_amounts = false,
-                   std::optional<std::pair<std::size_t, double>> log_packing_lower_bound = {});
+                   std::optional<std::pair<std::size_t, double>> log_packing_lower_bound = {},
+                   SpinodalWorkspace* spinodal = nullptr);
     EPC_API ~GibbsMinimizer() override;
     EPC_API bool get_nlp_info(Ipopt::Index& n, Ipopt::Index& m,
                       Ipopt::Index& nnz_jac_g, Ipopt::Index& nnz_h_lag,
@@ -99,6 +100,7 @@ private:
     const PointEvaluation& rows_at(Ipopt::Index n, const Ipopt::Number* x);
 
     const CompiledSystem& compiled_;
+    SpinodalWorkspace* spinodal_;
     std::vector<double> start_, lower_multipliers_, warm_lower_, warm_upper_, warm_lambda_;
     std::shared_ptr<const OptimizerState> endpoint_;
     bool warm_ = false, restored_ = false;

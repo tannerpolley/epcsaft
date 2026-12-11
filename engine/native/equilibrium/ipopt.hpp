@@ -1,6 +1,7 @@
 #pragma once
 #include "core/convergence.hpp"
 #include "equilibrium/problem.hpp"
+#include "equilibrium/sparse_ipopt_lock.hpp"
 #include "core/trace.hpp"
 #include <IpIpoptApplication.hpp>
 #include <algorithm>
@@ -99,29 +100,23 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
             + core::optional_number(tolerance) + " or dual_inf_tol=" + core::optional_number(dual_tolerance));
     core::Scope lifecycle("ipopt_application");
     const char* options_file = std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE");
+    const bool from_file = options_file && *options_file;
+    // Keep the guard alive through application and journal teardown.
+    struct SparseAttempt {
+        bool held = false;
+        ~SparseAttempt() { if (held) epcsaft_sparse_ipopt_unlock(); }
+    } sparse_attempt;
     // Clones share this thread's option registry and journalist (#646); an options file's output_file must not.
     thread_local const Ipopt::SmartPtr<Ipopt::IpoptApplication> base = ::IpoptApplicationFactory();
     Ipopt::SmartPtr<Ipopt::IpoptApplication> logged;
-    if (auto* trace = core::current_trace(); trace && trace->ipopt_log) {
-        auto& request = *trace->ipopt_log;
-        using Application = Ipopt::SmartPtr<Ipopt::IpoptApplication>;
-        if (!request.attempted) {
-            request.attempted = true;
-            auto holder = std::make_shared<Application>(::IpoptApplicationFactory());
-            if ((*holder)->OpenOutputFile(request.destination, Ipopt::EJournalLevel(request.print_level))) {
-                (*holder)->Jnlst()->GetJournal("OutputFile:" + request.destination)->SetPrintLevel(Ipopt::J_MAIN,
-                    Ipopt::EJournalLevel(std::min(request.print_level, int(Ipopt::J_ITERSUMMARY))));
-                request.application = std::move(holder);
-            } else {
-                request.error = "Ipopt log could not be opened";
-                trace->incomplete = true;
-            }
-        }
-        if (request.application) logged = *std::static_pointer_cast<Application>(request.application);
+    Ipopt::SmartPtr<Ipopt::IpoptApplication> app;
+    // Stage options before cloning so backend selection cannot open the trace journal.
+    Ipopt::OptionsList pending(base->RegOptions(), base->Jnlst());
+    auto* options = &pending;
+    if (from_file) {
+        app = ::IpoptApplicationFactory();
+        options = Ipopt::GetRawPtr(app->Options());
     }
-    const Ipopt::SmartPtr<Ipopt::IpoptApplication> app = options_file && *options_file ? ::IpoptApplicationFactory()
-        : Ipopt::IsValid(logged) ? logged->clone() : base->clone();
-    const auto options = app->Options();
     const auto admit = [](bool ok, const char* name) {
         if (!ok) throw std::invalid_argument(std::string("Ipopt option rejected: ") + name);
     };
@@ -149,19 +144,55 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
         set("limited_memory_update_type", "bfgs");
         set("compl_inf_tol", tolerance);
     }
-    if (options_file && *options_file) {
-        std::error_code error;
-        if (!std::filesystem::is_regular_file(options_file, error) || !std::ifstream(options_file).good())
-            throw IpoptOptionsFileError(std::string("EPCSAFT_IPOPT_OPTIONS_FILE must name a readable regular file: ") + options_file);
-    }
-    // Lock both triggers before Initialize reads a diagnostic file: rollback invalidates the saved amount base.
+    // Lock both triggers before parsing a diagnostic file: rollback invalidates the saved amount base.
     if (amount_limited) for (const auto* name : {"watchdog_shortened_iter_trigger", "resto.watchdog_shortened_iter_trigger"})
         admit(options->SetIntegerValue(name, 0, false), name);
-    const auto initialized = app->Initialize(options_file ? options_file : "");
-    if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
-    const std::string backend = select_ipopt_linear_solver(Ipopt::GetRawPtr(options));
+    if (from_file) {
+        std::error_code error;
+        std::ifstream input;
+        if (std::filesystem::is_regular_file(options_file, error)) input.open(options_file);
+        if (!input.is_open() || !input.good())
+            throw IpoptOptionsFileError(std::string("EPCSAFT_IPOPT_OPTIONS_FILE must name a readable regular file: ") + options_file);
+        try {
+            // Use Ipopt's own parser before Initialize opens the diagnostic output file.
+            options->ReadFromStream(*app->Jnlst(), input);
+        } catch (const Ipopt::OPTION_INVALID& error) {
+            error.ReportException(*app->Jnlst(), Ipopt::J_ERROR);
+            return {Ipopt::Invalid_Option, Ipopt::Invalid_Option};
+        }
+    }
+    const std::string backend = select_ipopt_linear_solver(options);
     const bool dense = backend == "dense";
-    const bool from_file = options_file && *options_file;
+    if (!dense) {
+        epcsaft_sparse_ipopt_lock();
+        sparse_attempt.held = true;
+    }
+    if (!from_file) {
+        if (auto* trace = core::current_trace(); trace && trace->ipopt_log) {
+            auto& request = *trace->ipopt_log;
+            using Application = Ipopt::SmartPtr<Ipopt::IpoptApplication>;
+            if (!request.attempted) {
+                request.attempted = true;
+                auto holder = std::make_shared<Application>(::IpoptApplicationFactory());
+                if ((*holder)->OpenOutputFile(request.destination, Ipopt::EJournalLevel(request.print_level))) {
+                    (*holder)->Jnlst()->GetJournal("OutputFile:" + request.destination)->SetPrintLevel(Ipopt::J_MAIN,
+                        Ipopt::EJournalLevel(std::min(request.print_level, int(Ipopt::J_ITERSUMMARY))));
+                    request.application = std::move(holder);
+                } else {
+                    request.error = "Ipopt log could not be opened";
+                    trace->incomplete = true;
+                }
+            }
+            if (request.application) logged = *std::static_pointer_cast<Application>(request.application);
+        }
+        app = Ipopt::IsValid(logged) ? logged->clone() : base->clone();
+        options = Ipopt::GetRawPtr(app->Options());
+        *options = pending;
+        options->SetRegisteredOptions(app->RegOptions());
+        options->SetJournalist(app->Jnlst());
+    }
+    const auto initialized = app->Initialize("");
+    if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
     if (from_file && backend != "ma57") {
         for (const auto& [name, setting] : app->RegOptions()->RegisteredOptionsList()) {
             if (name.compare(0, 5, "ma57_") != 0) continue;
@@ -205,7 +236,7 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     if (consumed) options->GetNumericValue("bound_push", (*consumed)["bound_push"], "");  // populated when unset; false then
     if (warm) {
         double cap = 0.0;
-        if (!options_file || !*options_file) options->GetNumericValue("warm_start_mult_init_max", cap, "");
+        if (!from_file) options->GetNumericValue("warm_start_mult_init_max", cap, "");
         if (warm(cap)) {
             set("warm_start_init_point", "yes");
             for (const auto* name : {"warm_start_bound_push", "warm_start_bound_frac", "warm_start_mult_bound_push",

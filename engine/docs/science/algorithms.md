@@ -1778,14 +1778,16 @@ satisfies it.
 <a id="ipopt-diagnostic-options"></a>
 The shared Ipopt driver ignores an incidental `ipopt.opt` in the working directory.
 For deliberate diagnostics, set `EPCSAFT_IPOPT_OPTIONS_FILE` to an options-file path;
-the driver passes that path to `Initialize` for both exact-Hessian equilibrium and
+the driver parses that file into the attempt's options before resolving the linear
+solver and calling `Initialize` for both exact-Hessian equilibrium and
 limited-memory parameter fitting. A nonempty path must name a readable regular
 file; otherwise the driver reports an error naming the variable and path before
 initialization. An unset or empty variable disables file loading.
 Relative paths resolve from the working directory. The named file can override
 the driver's solver options, including iteration limits; unset the variable after
-the experiment. Iterate logging can use `output_file <log-path>` and
-`file_print_level 12` in that file.
+the experiment. When a nonempty options file is active, `output_file` selects the
+log destination and `file_print_level` (for example `12`) controls verbosity; any
+`trace(ipopt_log=...)` argument is ignored.
 
 The same owner selects Ipopt's linear solver per attempt while keeping validated
 dynamically loaded solver libraries pinned for the life of the process (preventing
@@ -1809,7 +1811,9 @@ runs with its own scaling (`ma57_automatic_scaling yes`, ICNTL(15)) because,
 unscaled, a trace moiety row reads as dependent; an options file can override
 it, while explicit `ma57_*` options on a non-MA57 backend are checked after
 Ipopt's `Initialize` reads the options file and rejected before optimization
-starts. Opt-in `dense` runs the native thread-safe LAPACK Bunch–Kaufman
+starts. The effective sparse backend runs under a common recursive lock from
+dispatch through application teardown. Minimax callbacks may reenter the driver
+on the same thread. Opt-in `dense` runs concurrently through the native LAPACK Bunch–Kaufman
 (`dsytrf`/`dsytrs`) symmetric dense solver (`DenseKktSolver`) with symmetric
 diagonal equilibration, exact-zero/non-finite 1×1 and 2×2 pivot-block
 singularity detection (plus a finite-solution guard returning
@@ -3985,10 +3989,11 @@ Worker k owns every k-th non-electrolyte state group in row order for the whole 
 share's warm starts and same-point centers; electrolyte rows, which share one reference cache,
 stay in the fit's own process. The fit merges rows in observation order and reports the
 one-process sweep's first failure, and every process publishes starts and its cache only when
-the whole evaluation succeeds, so the worker count does not change the evaluation. Processes,
-not threads: Ipopt drives MUMPS 5.6, whose Fortran modules and C I/O state are
-process-global. A Python KeyboardInterrupt stops the fit between rows only
-when it runs on Python's main thread, which alone receives signals; elsewhere it runs to its end. Named scalar ln K and stored
+the whole evaluation succeeds, so the worker count does not change the evaluation.
+Process workers isolate unqualified sparse Ipopt backends. The Python binding
+releases the GIL during native fitting and reacquires it for signal polling.
+On Python's main thread, cancellation raises `KeyboardInterrupt` after the
+worker supervisor finishes cleanup. Named scalar ln K and stored
 `ReactionLogPolynomial` a/b/c/d coordinates share the affine chart with EOS
 coordinates. Every matching observation must declare the same reaction,
 coefficients and source basis; temperature bounds may differ. Rebuild each trial with those values, preserving

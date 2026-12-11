@@ -23,7 +23,7 @@ if not defined JOBS exit /b 1
 "%TOOLS_PYTHON%" -m mesonbuild.mesonmain compile -C "%NATIVE_BUILD%" -j%JOBS% -v
 if errorlevel 1 exit /b 1
 mkdir "%STAGE%\cppad"
-for %%F in (epcsaft_native.dll epcsaft_native.lib epcsaft_asl.dll epcsaft_asl.lib) do (
+for %%F in (epcsaft_native.dll epcsaft_native.lib epcsaft_asl.dll epcsaft_asl.lib epcsaft_ipopt_lock.dll epcsaft_ipopt_lock.lib) do (
     copy "%NATIVE_BUILD%\%%F" "%STAGE%\"
     if errorlevel 1 exit /b 1
 )
