@@ -234,6 +234,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                    {"ion-specific-suppression", V::IonSuppression},
                    {"solvent-mole-weighting", V::SolventMoleWeighting},
                    {"solvent-volume-weighting", V::SolventVolumeWeighting},
+                   {"solvent-volume-weighting-ion-specific-suppression", V::SolventVolumeWeightingIonSuppression},
                    {"full-species-mole-weighting", V::FullSpeciesMoleWeighting},
                    {"component-permittivity-mixing", V::ComponentMixing},
                    {"solvent-density-temperature", V::DensityTemperature},
@@ -255,7 +256,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
     const bool born = born_charging(p.electrolyte_form),
                density = density_temperature_permittivity(p.permittivity_form);
     const bool dipolar = p.permittivity_form.is(V::DipolarPerturbation),
-               volume = p.permittivity_form.is(V::SolventVolumeWeighting);
+               volume = volume_weighted_permittivity(p.permittivity_form),
+               mixed_suppression = p.permittivity_form.is(V::SolventVolumeWeightingIonSuppression);
     const bool mole = p.permittivity_form.is(V::SolventMoleWeighting),
                full = p.permittivity_form.is(V::FullSpeciesMoleWeighting);
     const bool bulk = perm == "ion-fraction-suppression",
@@ -298,6 +300,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"solvation_factor", component, one, &P::solvation_factor, born_input},
         {"born_solvent", component, one, &P::born_solvation_membership, born ? boolean : forbidden},
         {"ion_suppression_coefficient", component, one, F::IonSuppressionCoefficient, suppressionUse},
+        {"ion_solvent_suppression_coefficient", pair, one,
+         mixed_suppression ? &P::ion_solvent_suppression_coefficient : nullptr, mixed_suppression ? optional : forbidden},
         {"relative_permittivity", component, one, &P::relative_permittivity, dielectric},
         {"permittivity_reference_temperature", component, K, &P::permittivity_reference_temperature_k, dielectric},
         {"solvent_molar_volume", component, "liter / mole", volume ? &P::solvent_molar_volume_m3_per_mol : nullptr,
@@ -549,13 +553,25 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             const auto &thermal = p.permittivity_term_component;
             const bool law = constant || std::find(thermal.begin(), thermal.end(), int(i)) != thermal.end();
             if (volume) p.permittivity_solvent[i] = rows["solvent_molar_volume"].count({i});
+            if (mixed_suppression && law && !p.permittivity_solvent[i]) reject("missing " + path + "solvent_molar_volume");
             if ((mole || volume) && law != bool(p.permittivity_solvent[i]))
                 reject("missing or unconsumed solvent dielectric law");
             if (full && !(p.charge_number[i] ? constant : law)) reject("missing " + path + "relative_permittivity");
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            const bool ion = p.charge_number[i] != 0;
             for (auto j = i + 1; j < n; ++j) {
                 const auto slot = i * n + j;
                 const auto ids = std::minmax(names[i], names[j]);
                 const auto path = "pair/" + ids.first + "/" + ids.second;
+                if (mixed_suppression) {
+                    const auto &coefficients = rows["ion_solvent_suppression_coefficient"];
+                    const bool present = coefficients.count({i, j});
+                    const bool needed = (ion != (p.charge_number[j] != 0)) &&
+                        p.permittivity_solvent[ion ? j : i];
+                    if (present != needed)
+                        reject(std::string(present ? "unconsumed " : "missing ") + path + "/ion_solvent_suppression_coefficient");
+                }
                 const bool excluded = p.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) &&
                                       (static_cast<long long>(p.charge_number[i]) * p.charge_number[j] > 0) &&
                                       !(p.molecular_ion[i] && p.molecular_ion[j]);
@@ -579,6 +595,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             p.permittivity_form = {};
             p.ionic_dispersion = {};
             p.permittivity_solvent.clear();
+            p.ion_solvent_suppression_coefficient.clear();
             p.permittivity_solvent_normalized = false;
         }
     }

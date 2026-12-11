@@ -1318,6 +1318,22 @@ $$
 \varepsilon=\frac{\varepsilon_{\mathrm{sf}}}{1+\sum_i\alpha_i x_i}.
 $$
 
+## `mixed_solvent_ion_suppressed_bulk_permittivity`
+
+- Section: Electrolyte dielectric and Debye--Huckel relations
+- Status: Source equation
+- Source: Zuber et al. (2014), DOI 10.1016/j.fluid.2014.05.037, Eqs. (5), (6), and (8)
+- Description: Volume-weighted solvent permittivities and ion–solvent suppression coefficients on the solvent set $S$.
+- Change note: The Engine holds the declared pure-liquid molar volumes $v_s$ fixed at their common reference temperature and pressure. Zuber evaluates $v_s(T)$ by the Rackett equation.
+
+$$
+\varepsilon_r =
+\frac{\sum_{s\in S}\phi_s\varepsilon_{r,s}(T)}
+     {1+\sum_{i\in\mathrm{ions}}x_i\sum_{s\in S}\alpha_{i,s}\phi_s},
+\qquad
+\phi_s = \frac{x_sv_s}{\sum_{j\in S}x_jv_j}.
+$$
+
 ## `ion_suppressed_density_correlated_bulk_permittivity`
 
 - Section: Electrolyte dielectric and Debye--Huckel relations

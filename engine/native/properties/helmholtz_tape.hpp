@@ -40,7 +40,7 @@ struct HelmholtzTape final {
     std::vector<double> site_values;
     std::vector<double> zero_point, zero_value, site_zero_point;
     std::vector<double> taylor_input, packed_input, residual_scales;
-    const HelmholtzModel* quotient_model = nullptr;
+    const HelmholtzModel* permittivity_domain_model = nullptr;
 
     static std::unique_ptr<HelmholtzTape> record(
         const HelmholtzModel& model,
@@ -108,24 +108,31 @@ struct HelmholtzTape final {
         tape->ideal_offset = ideal_offset;
         tape->contribution_offset = contributions ? 1 + sites : 0;
         if (include_residual) tape->site_values = site_fractions;
-        if (include_residual && density_temperature_ion_suppression(p.permittivity_form)) tape->quotient_model = &model;
+        if (include_residual && (density_temperature_ion_suppression(p.permittivity_form)
+            || p.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)))
+            tape->permittivity_domain_model = &model;
         return tape;
     }
 
     const std::vector<double>& forward_zero(const std::vector<double>& point, std::size_t* forward_count = nullptr) {
         if (!core::bitwise_equal(zero_point, point)) {
-            if (quotient_model) {
-                const auto& parameters = quotient_model->parameters();
-                const auto& active = quotient_model->active_parameters();
+            if (permittivity_domain_model) {
+                const auto& parameters = permittivity_domain_model->parameters();
                 const auto end = point.begin() + 2 + parameters.component_count();
                 std::vector<double> composition(point.begin() + 2, end);
                 const double total = std::accumulate(composition.begin(), composition.end(), 0.0);
                 for (auto& x : composition) x /= total;
-                const auto evaluate = [&](const Parameters& mapped) {
-                    return bulk_relative_permittivity(point[0], total / point[1], composition, mapped);
-                };
-                if (regular_count == 2 + parameters.component_count()) evaluate(parameters);
-                else evaluate(make_tape_parameters<double>(parameters, active, {end, point.begin() + regular_count}));
+                bool has_electrolyte_support = charged_support(composition, parameters);
+                for (std::size_t i = 0; i < composition.size() && !has_electrolyte_support; ++i)
+                    has_electrolyte_support = composition[i] > 0.0 && dielectric_solvent_component(i, parameters);
+                if (has_electrolyte_support) {
+                    const auto evaluate = [&](const Parameters& mapped) {
+                        return bulk_relative_permittivity(point[0], total / point[1], composition, mapped);
+                    };
+                    const auto& active = permittivity_domain_model->active_parameters();
+                    if (regular_count == 2 + parameters.component_count()) evaluate(parameters);
+                    else evaluate(make_tape_parameters<double>(parameters, active, {end, point.begin() + regular_count}));
+                }
             }
             zero_point.clear();
             zero_value = function.Forward(0, point);
