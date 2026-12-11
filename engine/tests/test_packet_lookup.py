@@ -206,6 +206,7 @@ def test_canonical_smiles() -> None:
     matches = epcsaft.find_packets("OCC", structure=True)
     assert [(row.packet, row.component_id, row.loadable) for row in matches] == [
         ("feos-gross-sadowski-2002/1", "ethanol", True),
+        ("feos-gross-sadowski-2002-binary/1", "ethanol", True),
     ]
     assert [row.component_id for row in epcsaft.find_packets("COC", structure=True)] == ["dimethyl ether"]
     assert not epcsaft.find_packets("[13CH3]CO", structure=True)

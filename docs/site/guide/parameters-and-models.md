@@ -105,7 +105,10 @@ as unknown; the [limits](../limits.md) explain this distinction.
 
 Wheels and Conda packages include `feos-gross-sadowski-2001/1` for
 nonassociating fluids, `feos-gross-sadowski-2002/1` for associating fluids,
-and `nasa-glenn-2002-ideal-gas/1` for ideal-gas calorics.
+and `feos-gross-sadowski-2002-binary/1` for nine binary interaction pairs.
+They also include `nasa-glenn-2002-ideal-gas/1` and
+`nasa-glenn-2002-ideal-gas/2` for ideal-gas calorics, and
+`nasa-cea-condensed-thermochemistry/1` for condensed thermochemistry.
 `epcsaft.installed_packet_root()` returns their filesystem root.
 A misspelled component name raises `ParameterError` that points to the valid names.
 
@@ -126,7 +129,8 @@ ionic charge, so `Ca2+` and `Ca+2` find calcium ions. Search individual ions
 for an electrolyte.
 
 Literal SMILES lookup preserves case and trims leading and trailing whitespace.
-`epcsaft.find_packets("CCO")` finds the bundled ethanol record. Install
+`epcsaft.find_packets("CCO")` finds ethanol in both the
+`feos-gross-sadowski-2002/1` and `feos-gross-sadowski-2002-binary/1` packets. Install
 `epcsaft[structure]` to compare canonical isomeric SMILES, for example
 `epcsaft.find_packets("OCC", structure=True)`. This mode preserves isotopes,
 stereochemistry, charge and fragments. It raises `ValueError` for malformed
@@ -187,7 +191,7 @@ component. The [EOS theory](../theory/eos.md) describes the contribution.
 
 ## Caloric data availability
 
-Both installed FeOs packets supply residual EOS parameters and omit ideal-gas
+The installed FeOs packets supply residual EOS parameters and omit ideal-gas
 thermal records. The downloadable Held, Cameretti and Sadowski NaCl packet
 also omits them. Total enthalpy requires an ideal-gas thermal record for each
 component. The [propane quickstart](../quickstart.md#pure-propane-saturation)
@@ -199,6 +203,11 @@ records at 1 bar for 17 species, including benzene and toluene. Construct
 `select` with the same ordered species IDs as the EOS parameters. The
 [methane caloric example](../examples/methane-caloric-properties.ipynb)
 shows how to attach the methane record and read total and residual properties.
+
+`nasa-glenn-2002-ideal-gas/2` expands the ideal-gas catalog to 1,269 NASA9
+records. `nasa-cea-condensed-thermochemistry/1` contains 834 source records
+for condensed products and reactants. Select ideal-gas calorics from one of the
+ideal-gas packets.
 
 ## Parameter domain warnings
 
