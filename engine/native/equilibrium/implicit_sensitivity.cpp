@@ -306,14 +306,14 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
         double sum = 0.0, charge = 0.0, count = 0.0, z1 = 0.0, zz = 0.0;
         for (std::size_t i = 0; i < x.size(); ++i) {
             d.composition.push_back(k ? m.x[i].c[k] : 0.0);
-            if (x[i] <= 0.0) continue;
             sum += d.composition[i];
             charge += z[i] * d.composition[i];
+            if (x[i] <= 0.0) continue;
             ++count;
             z1 += z[i];
             zz += z[i] * z[i];
         }
-        // P4 consumes exactly normalized, electroneutral directions on the positive support.
+        // Correct roundoff on the positive support, retaining the trace coefficients.
         const double det = count * zz - z1 * z1;
         const double a = det ? (sum * zz - charge * z1) / det : sum / count;
         const double b = det ? (count * charge - z1 * sum) / det : 0.0;
@@ -353,8 +353,11 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
     if (kind < 2) ideal = gibbs(ph, 0, 0) - t * gibbs(ph, 1, 0);
     else if (kind == 2) {
         ideal = R - gibbs(ph, 1, 0);
-        for (const auto& xi : m.x)
+        for (const auto& xi : m.x) {
             if (xi.c[0] > 0.0) ideal -= R * xi * scalar_log(xi * m.density);
+            else if (moves(Series(xi.c.begin() + 1, xi.c.begin() + order + 1)))
+                throw Unavailable(Status::SupportChange, "ideal mixing entropy has no finite trace derivative");
+        }
     } else ideal = -t * gibbs(ph, 2, 0);
 
     const auto& shifts = path.reaction_shift;
@@ -661,7 +664,7 @@ struct Tangent {
 
 struct Center {
     PhasePoint at;
-    RowSeriesWorkspace geometry{at};
+    RowSeriesWorkspace geometry{at, true};
     std::optional<EquilibratedFactor> factor;
     Matrix jacobian;
     std::optional<RowSeries> origin;
@@ -762,19 +765,26 @@ Status Context::admission(const std::vector<Direction>& directions, std::size_t 
     if (center.gate != Status::Available) return center.gate;
     const auto& z = c.model->parameters().charge_number;
     const Series charges(z.begin(), z.end());
-    bool changes_inventory = c.inventory_restrictions.empty();
-    for (const auto& d : directions) {
-        const Series feed(d.control.begin() + 2, d.control.begin() + 2 + c.n_feed.size());
-        if (!exact_zero_dot(charges, feed)) return Status::IonicInsertion;
-        for (const auto& restriction : c.inventory_restrictions) changes_inventory |= !exact_zero_dot(restriction, feed);
-    }
     bool insertion = false;
-    for (const auto& d : directions)
-        for (auto species : c.removed_species)
-            if (changes_inventory && d.control[2 + species] != 0.0) {
-                if (z[species] != 0) return Status::IonicInsertion;
-                insertion = true;
-            }
+    for (const auto& d : directions) {
+        Series feed(d.control.begin() + 2, d.control.begin() + 2 + c.n_feed.size());
+        if (!exact_zero_dot(charges, feed)) return Status::IonicInsertion;
+        for (const auto& [species, phase] : c.conserved_traces) {
+            if (feed[species] == 0.0) continue;
+            const auto status = c.model->residual_insertion_status(center.at.composition[phase], species);
+            if (status != PropertyActionStatus::Available) return solved_state_status(status);
+            feed[species] = 0.0;
+        }
+        const bool changes_inventory = c.inventory_restrictions.empty()
+            || std::any_of(c.inventory_restrictions.begin(), c.inventory_restrictions.end(),
+                [&](const auto& restriction) { return !exact_zero_dot(restriction, feed); });
+        if (!changes_inventory) continue;
+        for (const auto species : c.removed_species) {
+            if (feed[species] == 0.0) continue;
+            if (z[species] != 0) return Status::IonicInsertion;
+            insertion = true;
+        }
+    }
     if (insertion) return Status::SupportChange;
     if (!center.factor) {
         center.jacobian = matrix(c.jacobian_at(center.at), c.rows.size(), center.at.point.size());
@@ -806,7 +816,8 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
                                      parameters[intensive_group(control)], true);
             info.maximum_energy_order = std::max(info.maximum_energy_order, path.maximum_energy_order);
             if (path.energy != PropertyActionStatus::Available)
-                throw Unavailable(path.energy == PropertyActionStatus::Nonfinite ? Status::NonfiniteJacobian : solved_state_status(path.energy));
+                throw Unavailable(path.energy == PropertyActionStatus::Nonfinite ? Status::NonfiniteJacobian : solved_state_status(path.energy),
+                    "residual Helmholtz row contraction");
             return path;
         } catch (const ReferenceUnavailable& e) {
             throw Unavailable(Status::ReferenceUnavailable, e.what());
@@ -821,7 +832,7 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
         state.emplace_back(center.at.point.size());
         const auto partial = rows();
         const Vector rhs = -factor.row.cwiseProduct(vector(partial.rows[k]));
-        if (!rhs.allFinite()) throw Unavailable(Status::NonfiniteJacobian);
+        if (!rhs.allFinite()) throw Unavailable(Status::NonfiniteJacobian, "nonfinite defining row Taylor coefficient");
         const Vector x = factor.solve_scaled(rhs);
         const Vector physical = factor.column.cwiseProduct(x);
         if (!physical.allFinite()) throw Unavailable(Status::NonfiniteJacobian);
@@ -926,7 +937,7 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
     const auto refuse = [&](Status status, std::optional<std::string> message = {}) {
         for (std::size_t i = 0; i < os.size(); ++i) {
             auto& item = batch.results[i];
-            if (deferred[i] || driven(item.observable.kind, c.problem)) continue;
+            if (item.status != Status::Available || driven(item.observable.kind, c.problem)) continue;
             item.status = status;
             item.diagnostic_message = message;
             item.action.reset();
@@ -989,6 +1000,11 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                     auto& item = batch.results[i];
                     if (item.status != Status::Available || driven(os[i].kind, c.problem) || os[i].kind == Kind::EquilibriumIsobaricHeatCapacity) continue;
                     try {
+                        if (os[i].kind == Kind::SpeciesStandardMinusPlane && std::any_of(
+                            c.conserved_traces.begin(), c.conserved_traces.end(), [&](const auto& trace) {
+                                return trace.first == os[i].component && control[2 + trace.first] != 0.0;
+                            }))
+                            throw Unavailable(Status::SupportChange, "the trace species' supporting potential contains its ideal log fraction");
                         if (system_caloric(os[i].kind) && std::any_of(ds.begin(), ds.end(), [](const auto& d) { return moves(d.solid_log_k); }))
                             throw Unavailable(Status::ReferenceUnavailable, "solid ln K direction carries no temperature slope; system calorics need d(delta ln K_s)/dT");
                         actions[i] += weight * projection.get(item).c[order];
@@ -1005,7 +1021,12 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
     for (std::size_t i = 0; i < os.size(); ++i) {
         auto& item = batch.results[i];
         if (item.status != Status::Available || item.action || os[i].kind == Kind::EquilibriumIsobaricHeatCapacity) continue;
-        const auto value = actions[i] / static_cast<double>(paths) * magnitude;
+        const auto& o = os[i];
+        const bool trace_amount = o.kind == Kind::PhaseComponentAmount
+            && std::find(c.conserved_traces.begin(), c.conserved_traces.end(), std::pair{o.component, o.phase}) != c.conserved_traces.end();
+        const auto value = trace_amount
+            ? (order == 1 ? controls[0].control[2 + o.component] : 0.0)
+            : actions[i] / static_cast<double>(paths) * magnitude;
         if (item.value && std::isfinite(value)) item.action = value;
         else item.status = Status::Nonfinite;
     }
@@ -1026,6 +1047,8 @@ std::optional<double> Context::adjoint(const Direction& d, const Tangent* ordina
     const auto run = [&]() -> std::optional<double> {
         if (c.problem.temperature.free || c.problem.pressure.free || c.has_caloric_condition() || c.problem.critical ||
             c.problem.spinodal || !c.solids.empty() || center.plane || d.control[0] != 0 || d.control[1] != 0 ||
+            std::any_of(c.conserved_traces.begin(), c.conserved_traces.end(),
+                [&](const auto& trace) { return d.control[2 + trace.first] != 0.0; }) ||
             std::any_of(d.control.begin() + width, d.control.end(), [](double v) { return v != 0.0; })) return {};
         reason = "ordinary tangent unavailable";
         if (!ordinary) return {};

@@ -3208,11 +3208,21 @@ own pressure lift. A failed density closure supplies its complete failure
 record to every column, and after closure each column retains its own causes.
 
 The bounded exact-inventory incipient extension in ALG-EQUILIBRIUM changes
-central support admission only. Existing regular fixed-face actions retain
-their support and vanished-inventory restrictions; insertion directions,
-charged insertion properties and derivatives across a support change remain
-outside that qualification. No new boundary enthalpy or derivative order follows
-from an admitted pressure.
+central support admission only. Its fixed-face actions retain the same support
+and vanished-inventory restrictions.
+
+At fixed T/P, a zero-feed species outside every reaction and solid can enter
+the solved-state Taylor path if exactly one present fluid phase admits it.
+Conservation gives $n_i^p=n_i^\mathrm{feed}$ and $x_i^p=n_i^\mathrm{feed}/N_p$.
+Its first phase-amount action is the feed increment and all higher actions are
+zero. Its fraction enters the shared normalization, inventory, charge,
+packing and residual Helmholtz rows. The defining Jacobian stays on the
+solved face with no trace ideal $\ln x_i^p$ row. Differentiating the active
+rows transmits the trace perturbation to the remaining fluid and solid
+amounts and the active chemical potentials. Actions still require a regular
+branch and every consumed derivative. Unresolved phase allocation,
+phase disappearance, singular insertion and missing thermochemistry retain
+their refusals.
 
 `CompiledSystem::lever_jacobian` assembles the first row-series coefficients
 along unit T, P, feed-amount and active-parameter directions at one prepared

@@ -1400,6 +1400,17 @@ ResidualEnergyAction HelmholtzModel::residual_energy_action(double temperature, 
     return energy_action(workspace, temperature, volume, amounts, directions);
 }
 
+PropertyActionStatus HelmholtzModel::residual_insertion_status(const std::vector<double>& amounts, std::size_t species) const {
+    using Status = PropertyActionStatus;
+    if (parameters_.charge_number[species] != 0) {
+        // A complete Taylor expansion of the residual gradient requires a regular screening branch.
+        if (!detail::charged_support(amounts, parameters_) || cation_mixing_insertion(parameters_, amounts, species, true))
+            return Status::IonicInsertion;
+    } else if (!parameters_.dipole_count.empty() || !parameters_.quadrupole_count.empty())
+        return Status::SupportChange;
+    return Status::Available;
+}
+
 ResidualEnergyGradient HelmholtzModel::repeated_direction_energy_gradient(double temperature, double volume,
     const std::vector<double>& amounts, const std::vector<double>& direction, const std::vector<std::size_t>& coordinates) const {
     const detail::HelmholtzWorkspaceLease lease(*this);
@@ -1424,27 +1435,27 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
     const double total = std::accumulate(amounts.begin(), amounts.end(), 0.0);
     auto normalized = directions;
     std::vector<double> scales(order);
-    std::vector<ActionDirection> insertion;
     for (std::size_t j = 0; j < order; ++j) {
         auto& motion = normalized[j];
         require(motion.size() == width && all_finite(motion), "direction");
-        insertion.push_back({0, 0, {motion.begin() + 2, motion.begin() + 2 + nc}, {}});
         for (std::size_t i = 0; i < width; ++i) {
             const double size = i == 0 ? t : i == 1 ? v : i < 2 + nc ? total : std::max(1.0, std::abs(point[i]));
             scales[j] = std::max(scales[j], std::abs(motion[i]) / size);
         }
         for (double& value : motion) value /= std::max(scales[j], std::numeric_limits<double>::min());
     }
-    if (coordinates) {
-        insertion.push_back({0, 0, std::vector<double>(nc), {}});
-        for (auto i : *coordinates) {
-            require(i < width, "coordinate");
-            if (i >= 2 && i < 2 + nc) insertion.back().composition[i - 2] = 1.0;
-        }
-    }
+    if (coordinates) for (const auto i : *coordinates) require(i < width, "coordinate");
     ResidualEnergyAction out;
-    out.status = composition_motion(*this, amounts, insertion).support_status();
-    if (out.status != Status::Available) return out;
+    out.status = Status::Available;
+    for (std::size_t i = 0; i < nc; ++i) {
+        if (amounts[i] != 0.0) continue;
+        const bool needed = coordinates && std::find(coordinates->begin(), coordinates->end(), 2 + i) != coordinates->end();
+        if (!needed && std::none_of(directions.begin(), directions.end(), [i](const auto& motion) {
+                return motion[2 + i] != 0.0;
+            })) continue;
+        out.status = residual_insertion_status(amounts, i);
+        if (out.status != Status::Available) return out;
+    }
 
     EnergyActionCenter local;
     auto& center = shared ? *shared : local;

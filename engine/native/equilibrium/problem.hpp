@@ -440,8 +440,10 @@ using PhasePoint = PhasePointValues<double>;
 struct RecordedRows;
 struct RowSeriesWorkspace final {
     const PhasePoint& center;
+    const bool lift_conserved_traces;
     std::shared_ptr<RecordedRows> recorded;
-    explicit RowSeriesWorkspace(const PhasePoint& point) : center(point) {}
+    explicit RowSeriesWorkspace(const PhasePoint& point, bool lift_traces = false)
+        : center(point), lift_conserved_traces(lift_traces) {}
 };
 
 // Taylor series of one phase along a path: point[k] is the k-th coefficient of the phase as
@@ -537,6 +539,8 @@ struct CompiledSystem final {
     std::size_t generic_nullity = 0;
     bool feasible = false;
     std::vector<std::size_t> removed_species;
+    // (species, phase) for zero inventories whose entire increment has one fluid destination.
+    std::vector<std::pair<std::size_t, std::size_t>> conserved_traces;
     double feed_total = 0.0;
     bool has_ions = false;
     bool has_reaction = false;

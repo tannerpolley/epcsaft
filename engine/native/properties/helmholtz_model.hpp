@@ -631,6 +631,7 @@ public:
     EPC_API std::pair<PropertyActionStatus, std::vector<double>> contracted_energy_hessian(double, double, const std::vector<double>&,
         const std::vector<double>&, const std::vector<std::vector<double>>&) const;
     EPC_API ResidualEnergyAction residual_energy_action(double, double, const std::vector<double>&, const std::vector<std::vector<double>>&) const;
+    PropertyActionStatus residual_insertion_status(const std::vector<double>& amounts, std::size_t species) const;
     // D3F[v, v, e_k] for the coordinates k of [T, V, n, active parameters], one direction v of that width.
     EPC_API ResidualEnergyGradient repeated_direction_energy_gradient(double, double, const std::vector<double>&,
         const std::vector<double>&, const std::vector<std::size_t>&) const;

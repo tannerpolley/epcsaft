@@ -578,6 +578,8 @@ S equation(const CompiledSystem& c, const Row& row, const std::vector<S>& y, con
         case RowKind::Normalization: {
             S value = 0.0;
             for (const auto k : problem.phases[p].support) value += composition_weight(c, row, k) * x[p][k];
+            for (const auto& [species, phase] : c.conserved_traces)
+                if (phase == p) value += composition_weight(c, row, species) * x[p][species];
             return row.kind == RowKind::Normalization ? S(value - 1.0) : value;
         }
         default: return condition();
@@ -668,7 +670,7 @@ AD solid_series(const CompiledSolid& solid, const StandardTerm& standard, std::s
 
 // Outputs: phase geometry and residual-energy weights, analytic rows, solids, then optional projections.
 CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& at, const StandardTerm& standard,
-    bool entropy = false, bool plane = false, bool state_only = false) {
+    bool entropy = false, bool plane = false, bool state_only = false, bool lift_traces = false) {
     const auto& problem = c.problem;
     const auto& model = *c.model;
     const auto m = c.component_count(), n = at.point.size(), width = 2 + m + model.active_parameters().size();
@@ -706,10 +708,13 @@ CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& 
     const bool internal = bool(problem.internal_energy_j);
     for (std::size_t p = 0; p < c.shape.size(); ++p) {
         x.push_back(fractions(c, y, p));
+        const AD amount = phase_amount(c, y, p, total);
+        if (lift_traces)
+            for (const auto& [species, phase] : c.conserved_traces)
+                if (phase == p) x.back()[species] = feed[species] / amount;
         const auto& xp = x.back();
         const AD eta = exponential(y[c.shape[p].volume]);
         const AD vp = (parameters.ideal_gas ? AD(1.0) : packing_fraction_from_geometry(AD(1.0), xp, parameters, diameter)) / eta;
-        const AD amount = phase_amount(c, y, p, total);
         v.push_back(vp);
         N.push_back(amount);
         output.insert(output.end(), {T, vp});
@@ -1872,7 +1877,7 @@ void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSerie
 
 struct RecordedRows {
     // The workspace binds the center. A changed source-column request or caloric expansion needs its own tape.
-    using Key = std::tuple<const CompiledSystem*, std::shared_ptr<const ReferenceCalorics>, bool, std::optional<std::size_t>, bool, bool,
+    using Key = std::tuple<const CompiledSystem*, std::shared_ptr<const ReferenceCalorics>, bool, bool, std::optional<std::size_t>, bool, bool,
         std::vector<std::size_t>, std::vector<std::size_t>, std::vector<std::size_t>>;
     Key key;
     CppAD::ADFun<double> tape;
@@ -1949,7 +1954,11 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
     const bool ordinary = reference_diagnostics.empty() && solids.empty();
     const bool centered = (ordinary && (prepared.standard.derivative.size() > order || !temperature_jets))
         || (reuse && parameters.empty());
-    RecordedRows::Key key{this, prepared.calorics, plane, centered ? std::nullopt : std::optional(order),
+    const bool lift_traces = workspace.lift_conserved_traces && order
+        && std::any_of(conserved_traces.begin(), conserved_traces.end(), [&](const auto& trace) {
+            return control[2 + trace.first] != 0.0;
+        });
+    RecordedRows::Key key{this, prepared.calorics, plane, lift_traces, centered ? std::nullopt : std::optional(order),
         !ordinary && !centered && pressure_jets, !ordinary && !centered && temperature_jets,
         ordinary || centered ? std::vector<std::size_t>{} : mapped ? parameter_union : parameters,
         ordinary || centered ? std::vector<std::size_t>{} : pairs,
@@ -1963,7 +1972,7 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
         auto next = std::make_shared<RecordedRows>();
         next->key = std::move(key);
         next->inputs = controls(*this, prepared);
-        next->tape = record_geometry(*this, prepared, standard, false, plane);
+        next->tape = record_geometry(*this, prepared, standard, false, plane, false, lift_traces);
         record = std::move(next);
     }
     auto& geometry = record->tape;

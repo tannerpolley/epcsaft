@@ -1287,9 +1287,10 @@ void check_e5_refusals() {
     record_bool("e5-8/typed/central-unavailable",
         !exact_central.success && not_run.results[0].status == SolvedStateActionStatus::CentralSolveUnavailable && !not_run.results[0].value.has_value(),
         recording_support::fields({recording_support::field("solver_status", exact_central.solver_status)}));
-    // Exact inventory faces admit central states; insertion directions change that support,
-    // while a fixed intensive control retains its direct action.
+    // Exact inventory faces admit central states. A structurally excluded species has no
+    // insertion action, while a fixed intensive control retains its direct action.
     auto sparse = equilibrium_support::flash(3); sparse.feed.values = {0.5, 0.5, 0.0}; sparse.temperature.value = 180.0; sparse.pressure.value = 2.0e6;
+    sparse.phases.front().support = {0, 1};
     const auto sparse_compiled = epcsaft::equilibrium::compile_problem(model, sparse);
     const auto sparse_central = epcsaft::equilibrium::solve_equilibrium(model, sparse);
     SolvedStateActionRequest insertion;
