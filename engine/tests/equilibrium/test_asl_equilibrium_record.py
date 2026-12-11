@@ -95,6 +95,50 @@ def check_equilibrium_row(got: list[float], want: list[float], context: Any) -> 
     assert got == pytest.approx(want, rel=1e-10, abs=1e-10 * max(map(abs, want))), context
 
 
+def test_sparse_asl_and_python_share_attempt_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+
+    from tests.equilibrium.test_equilibrium_concurrency import hold_sparse_ipopt
+
+    monkeypatch.delenv("EPCSAFT_IPOPT_OPTIONS_FILE", raising=False)
+    monkeypatch.setenv("EPCSAFT_IPOPT_LINEAR_SOLVER", "mumps")
+    model = water_isobutanol(active=False)
+    problem = water_isobutanol_problem(G0)
+    text = record(model)
+    fgh(text, [*TP0, *G0], 0, 0)  # Prepare the record while leaving the moved iterate uncached.
+    q = [*TP0, *G1]
+    reference = eq.solve_equilibrium(model, water_isobutanol_problem(G1))
+    assert reference.success, reference.message
+    want = reference.amounts[0] * reference.mole_fractions[0]
+    log = tmp_path / "asl-ipopt.log"
+    options = tmp_path / "asl-ipopt.opt"
+    options.write_text(f'output_file "{log}"\nfile_print_level 5\n', encoding="utf-8")
+    monkeypatch.setenv("EPCSAFT_IPOPT_OPTIONS_FILE", str(options))
+    python_entered, asl_entered = Event(), Event()
+
+    def python_call() -> eq.EquilibriumStartsResult:
+        python_entered.set()
+        return eq.solve_equilibrium_starts(model, problem, [eq.EquilibriumStart()], eq.EquilibriumWorkLimits())
+
+    def asl_call() -> float:
+        asl_entered.set()
+        return fgh(text, q, 0, 0)[0]
+
+    with ThreadPoolExecutor(2) as pool:
+        with hold_sparse_ipopt():
+            native = pool.submit(python_call)
+            asl = pool.submit(asl_call)
+            assert python_entered.wait(15) and asl_entered.wait(15)
+            assert not wait([asl], timeout=0.3).done and not native.done()
+            assert not log.exists()
+        result, = native.result(timeout=30).results
+        assert result is not None and result.success and result.linear_solver == "mumps"
+        assert asl.result(timeout=30) == pytest.approx(want, rel=1e-10)
+    assert "EXIT: Optimal Solution Found." in log.read_text(encoding="utf-8")
+    print("cross-DSO sparse guard: Python and ASL both waited and solved after release")
+
+
 def test_callback_admits_maximum_real_argument_count() -> None:
     text = record(water_isobutanol())
     q = [*TP0, *G0, *THETA0]

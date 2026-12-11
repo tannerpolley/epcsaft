@@ -401,9 +401,9 @@ bool GibbsMinimizer::initialize_warm(const OptimizerState& state, double cap, bo
 
 GibbsMinimizer::GibbsMinimizer(
     const CompiledSystem& compiled, std::vector<double> start, core::Scope* scope, const DriverLimits* limits,
-    bool physical_amounts, std::optional<std::pair<std::size_t, double>> log_packing_lower_bound
+    bool physical_amounts, std::optional<std::pair<std::size_t, double>> log_packing_lower_bound, SpinodalWorkspace* spinodal
 )
-    : compiled_(compiled), start_(std::move(start)), scope_(scope), limits_(limits), log_packing_lower_bound_(log_packing_lower_bound) {
+    : compiled_(compiled), spinodal_(spinodal), start_(std::move(start)), scope_(scope), limits_(limits), log_packing_lower_bound_(log_packing_lower_bound) {
     for (std::size_t row = 0; row < compiled_.rows.size(); ++row)
         if (compiled_.feasibility_cell() || !stationarity_row(compiled_.rows[row].kind)) constraint_rows_.push_back(row);
     for (const auto& phase : compiled_.shape)
@@ -478,7 +478,7 @@ bool GibbsMinimizer::get_bounds_info(
         }
         if (compiled_.problem.spinodal) {
             const double coefficient = compiled_.model->packing_fraction_coefficient(compiled_.seed_temperature(), compiled_.feed_composition);
-            const auto& scan = spinodal_search(compiled_, limits_);
+            const auto scan = spinodal_search(compiled_, limits_, NAN, nullptr, nullptr, spinodal_);
             x_l[offset] = std::max(x_l[offset], std::log(coefficient * scan.lower));
             x_u[offset] = std::min(x_u[offset], std::log(coefficient * scan.upper));
         }
@@ -1280,12 +1280,11 @@ EquilibriumResult publish_candidate(const CompiledSystem& c, const PhasePoint& a
     return admit_and_publish(c, at, std::move(result), scope, limits, check_topology(c, at.point));
 }
 
-EquilibriumResult spinodal_search_failure(const CompiledSystem& compiled, EquilibriumResult result, const std::string& cause, const SpinodalSearch* attempted) {
+EquilibriumResult spinodal_search_failure(EquilibriumResult result, const std::string& cause, const SpinodalSearch& attempted) {
     refuse(result);
     result.message = cause; result.convergence.stop = core::Stop::left_domain;
     result.spinodal.emplace();
-    if (attempted) result.spinodal->search = *attempted;
-    else if (compiled.spinodal_diagnostics()) result.spinodal->search = *compiled.spinodal_diagnostics();
+    result.spinodal->search = attempted;
     core::retain_failure(result.first_numerical_failure, cause, "spinodal search");
     return result;
 }
@@ -1532,10 +1531,11 @@ bool classify_held(CompiledSystem& c, CorrectorPoint& point, EquilibriumResult& 
     return true;
 }
 
-bool admit_branch(const CompiledSystem& c, EquilibriumResult& result, core::Scope& scope, const DriverLimits* limits) {
+bool admit_branch(const CompiledSystem& c, EquilibriumResult& result, core::Scope& scope, const DriverLimits* limits,
+    SpinodalWorkspace* spinodal = nullptr) {
     if (!result.success) return false;
     try {
-        const auto branch = c.mode_count ? admit_null_mode(c, result) : check_density_branches(c, result, {}, true, scope, limits);
+        const auto branch = c.mode_count ? admit_null_mode(c, result, spinodal) : check_density_branches(c, result, {}, true, scope, limits);
         if (branch.accepted) return true;
         result.message = branch.message;
         core::retain_failure(result.first_numerical_failure, branch.message, "density branch admission");
@@ -1576,7 +1576,7 @@ struct StageState {
 EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std::vector<double>& initial,
     EquilibriumResult result, core::Scope& scope, std::vector<double>* attempt, const DriverLimits* limits, Attempt kind,
     const std::shared_ptr<const OptimizerState>& warm, bool predicted, bool trial, EquilibriumAttemptReporting reporting,
-    int handoff_iterations = 0) {
+    int handoff_iterations = 0, SpinodalWorkspace* spinodal = nullptr) {
     auto& record = result.convergence;
     record.residual = NAN;
     core::stopping_criterion(record, declared.problem.solver_options, policy::row);
@@ -1592,8 +1592,8 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
             ++limits->attempts;
         }
         if (core::CalculationWork::stop_at("driver attempt")) throw BudgetExhausted("calculation work budget");
-        if (declared.problem.spinodal) spinodal_search(declared, limits);
-        nlp = new GibbsMinimizer(declared, initial, &scope, limits, physical, reporting.log_packing_lower_bound);
+        if (declared.problem.spinodal) spinodal_search(declared, limits, NAN, nullptr, nullptr, spinodal);
+        nlp = new GibbsMinimizer(declared, initial, &scope, limits, physical, reporting.log_packing_lower_bound, spinodal);
         Ipopt::SolverReturn status = Ipopt::SUCCESS;
         bool fatal = false;
         const auto cap = limits ? limits->attempt_iterations : static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value);
@@ -1710,7 +1710,7 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
         }
         result = admit_and_publish(c, at.phase, std::move(result), scope, limits, endpoint_topology(c, at.phase.point, &at.phase));
         if (result.success && unheld) {
-            if (admit_branch(declared, result, scope, limits) && attempt) *attempt = at.phase.point;
+            if (admit_branch(declared, result, scope, limits, spinodal) && attempt) *attempt = at.phase.point;
         }
         if (!result.success) {
             if (result.attempt == Attempt::Warm && status == Ipopt::MAXITER_EXCEEDED && declared.has_reaction
@@ -1789,19 +1789,21 @@ EquilibriumResult recover_physical_amounts(const CompiledSystem& c, EquilibriumR
 
 EquilibriumResult run_driver(const CompiledSystem& c, std::vector<double> initial, EquilibriumResult structural,
     core::Scope& scope, std::vector<double>* attempt, const DriverLimits* limits, Attempt kind,
-    std::shared_ptr<const OptimizerState> warm, bool predicted, bool trial, Retry runs, EquilibriumAttemptReporting reporting) {
+    std::shared_ptr<const OptimizerState> warm, bool predicted, bool trial, Retry runs, EquilibriumAttemptReporting reporting, SpinodalWorkspace* spinodal) {
+    SpinodalWorkspace local;
+    if (!spinodal && c.problem.spinodal) spinodal = &local;
     DriverLimits shared{static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value), std::chrono::steady_clock::time_point::max()};
     if (kind == Attempt::Newton) warm.reset();
     const auto* work = limits ? limits : warm ? &shared : nullptr;
     std::optional<core::Scope> warm_scope;
     if (warm) warm_scope.emplace("equilibrium_warm_attempt");
-    auto result = run_ipopt_or_newton(c, initial, structural, warm_scope ? *warm_scope : scope, attempt, work, kind, warm, predicted, trial, reporting);
+    auto result = run_ipopt_or_newton(c, initial, structural, warm_scope ? *warm_scope : scope, attempt, work, kind, warm, predicted, trial, reporting, 0, spinodal);
     warm_scope.reset();
     if (!result.success && warm && (result.attempt == Attempt::Warm || result.failure)
         && !core::CalculationWork::stop_at("warm fallback") && !work->expired()) {
         StageState stages;
         stages.add(result);
-        auto cold = run_ipopt_or_newton(c, initial, std::move(structural), scope, attempt, work, kind, {}, predicted, trial, reporting);
+        auto cold = run_ipopt_or_newton(c, initial, std::move(structural), scope, attempt, work, kind, {}, predicted, trial, reporting, 0, spinodal);
         if (cold.success && !result.vanished_composition.empty()) {
             cold.vanished_amount = result.vanished_amount;
             cold.vanished_composition = std::move(result.vanished_composition);
@@ -1814,7 +1816,7 @@ EquilibriumResult run_driver(const CompiledSystem& c, std::vector<double> initia
     return result;
 }
 
-BranchCheck admit_null_mode(const CompiledSystem& compiled, EquilibriumResult& result) {
+BranchCheck admit_null_mode(const CompiledSystem& compiled, EquilibriumResult& result, SpinodalWorkspace* spinodal) {
     using Dense = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
     const auto n = static_cast<Eigen::Index>(result.coordinates.size()), c = static_cast<Eigen::Index>(compiled.mode_count);
     const auto jacobian = compiled.jacobian(result.coordinates);
@@ -1843,10 +1845,9 @@ BranchCheck admit_null_mode(const CompiledSystem& compiled, EquilibriumResult& r
         SpinodalSearch attempted;
         const auto* carried = result.spinodal ? &result.spinodal->search : nullptr;
         try {
-            attempted = spinodal_search(compiled, nullptr, result.molar_densities[0], carried, &attempted);
+            attempted = spinodal_search(compiled, nullptr, result.molar_densities[0], carried, &attempted, spinodal);
         } catch (const std::exception& error) {
             rethrow_driver_defect(error);
-            if (!carried && compiled.spinodal_diagnostics()) attempted = *compiled.spinodal_diagnostics();
             result.spinodal.emplace();
             result.spinodal->search = std::move(attempted);
             core::retain_failure(result.first_numerical_failure, error, "spinodal search");
@@ -2528,19 +2529,19 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
     core::Scope& scope, const DriverLimits* limits, std::shared_ptr<const OptimizerState> warm,
     bool recover, const EquilibriumResult& structural, StageWork work, std::optional<std::vector<double>> original,
     std::shared_ptr<const EquilibriumResult>, bool select_endpoint, EquilibriumAttemptReporting reporting) {
-    std::optional<CompiledSystem> crossing;
+    SpinodalWorkspace spinodal;
+    const auto& c = declared;
+    auto* scan = c.problem.spinodal ? &spinodal : nullptr;
     if (declared.problem.spinodal && start && start->has_state() && start->spinodal && start->belongs_to(*declared.model)
         && start->declaration && start->declaration->spinodal && valid_previous_phase(*start, 0, declared.component_count())
         && declaration_difference(*start->declaration, declared.problem).empty()) {
-        SpinodalSearch scan;
         try {
-            crossing = spinodal_corrector(declared, limits, start->molar_densities[0], &start->spinodal->search, scan);
+            spinodal_corrector(c, limits, start->molar_densities[0], &start->spinodal->search, spinodal);
         } catch (const std::exception& error) {
             rethrow_driver_defect(error);
-            return spinodal_search_failure(declared, structural, error.what(), &scan);
+            return spinodal_search_failure(structural, error.what(), *spinodal.diagnostics);
         }
     }
-    const auto& c = crossing ? *crossing : declared;
     const bool reduced = one_component_two_density_eligible(c);
     const bool pure_source = reduced && start && start->success && limits && limits->recovery;
     const bool prescribed = c.problem.prescribed_liquid_composition.has_value();
@@ -2566,8 +2567,8 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
                     for (std::size_t p = 0; p < start->phase_count; ++p)
                         if (valid_previous_phase(*start, p, c.component_count()))
                             cold.problem.phases[p].declared_composition_guess = false;
-                    initial = boundary_start(cold, !valid_previous_phase(*start, 0, c.component_count()), limits, &stages.work);
-                } else initial = boundary_start(c, true, limits, &stages.work);
+                    initial = boundary_start(cold, !valid_previous_phase(*start, 0, c.component_count()), limits, &stages.work, {}, false, scan);
+                } else initial = boundary_start(c, true, limits, &stages.work, {}, false, scan);
                 if (density_start) {
                     const double coefficient = c.model->packing_fraction_coefficient(c.seed_temperature(), {1.0});
                     for (std::size_t p = 0; p < c.shape.size(); ++p)
@@ -2588,8 +2589,8 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
         } catch (const std::exception& error) {
             rethrow_driver_defect(error);
             core::retain_failure(result.first_numerical_failure, error, "solve initialization");
-            if (c.problem.spinodal && c.spinodal_diagnostics())
-                result = spinodal_search_failure(c, std::move(result), error.what());
+            if (spinodal.diagnostics)
+                result = spinodal_search_failure(std::move(result), error.what(), *spinodal.diagnostics);
             else {
                 result.message = error.what();
                 result.failure = std::current_exception();
@@ -2618,9 +2619,9 @@ EquilibriumResult continue_compiled(const CompiledSystem& declared, const std::o
             }
             stages.add(fast);
         }
-        result = run_driver(c, std::move(initial), structural, scope, nullptr, limits, Attempt::Cold, warm, false, false, Retry::None, reporting);
+        result = run_driver(c, std::move(initial), structural, scope, nullptr, limits, Attempt::Cold, warm, false, false, Retry::None, reporting, scan);
         if (result.success) {
-            if (admit_branch(c, result, scope, limits)) break;
+            if (admit_branch(c, result, scope, limits, scan)) break;
             branch_refused = true;
         }
         if (!preferred || original) break;
@@ -2869,7 +2870,7 @@ EquilibriumResult solve_compiled(const CompiledSystem& compiled, const std::opti
 
 
 namespace {
-std::vector<double> ordered_seed(const CompiledSystem& c, const EquilibriumStart& seed, const DriverLimits& work, StageWork& stages) {
+std::vector<double> ordered_seed(const CompiledSystem& c, const EquilibriumStart& seed, const DriverLimits& work, StageWork& stages, SpinodalWorkspace* spinodal) {
     const auto require = [](bool ok, const std::string& field) {
         if (!ok) throw std::domain_error("invalid declared seed: " + field);
     };
@@ -2927,7 +2928,7 @@ std::vector<double> ordered_seed(const CompiledSystem& c, const EquilibriumStart
         const bool speciate = std::none_of(compositions.begin(), compositions.end(), [](bool supplied) { return supplied; });
         auto chemistry = !complete && speciate ? speciated_start(seeded, &work, stages) : std::nullopt;
         point = complete ? seeded.generic_point() : chemistry ? std::move(*chemistry)
-            : boundary_start(seeded, speciate, &work, &stages, packings);
+            : boundary_start(seeded, speciate, &work, &stages, packings, false, spinodal);
         for (std::size_t p = 0; p < phases; ++p) {
             const auto& shape = c.shape[p];
             if (compositions[p]) for (std::size_t j = 0; j < shape.x.size(); ++j)
@@ -3109,6 +3110,8 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model, co
     if (!exhausted()) {
         const auto c = compile_problem(model, problem);
         const auto declaration = c.declaration();
+        SpinodalWorkspace spinodal;
+        auto* scan = c.problem.spinodal ? &spinodal : nullptr;
         for (const auto& seed : starts) if (seed.previous) {
             const auto& old = *seed.previous;
             if (!old.declaration || !old.belongs_to(model)) throw std::invalid_argument("previous start model/parameters or declaration differs");
@@ -3132,7 +3135,7 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model, co
             StageState stages;
             auto& result = out.results[i];
             try {
-                auto point = ordered_seed(c, starts[i], work, stages.work);
+                auto point = ordered_seed(c, starts[i], work, stages.work, scan);
                 if (work.iterations_spent()) throw BudgetExhausted("iteration budget exhausted by the seed solves");
                 result = structural_result(c, scope);
                 if (c.feasible) {
@@ -3142,9 +3145,10 @@ EquilibriumStartsResult solve_equilibrium_starts(const HelmholtzModel& model, co
                         else stages.add(reduced);
                     }
                     if (!result->success) {
-                        *result = run_driver(c, std::move(point), *result, scope, nullptr, &work);
+                        *result = run_driver(c, std::move(point), *result, scope, nullptr, &work,
+                            Attempt::Cold, {}, false, false, Retry::PhysicalAmounts, {}, scan);
                         if (result->failure) std::rethrow_exception(result->failure);
-                        admit_branch(c, *result, scope, &work);
+                        admit_branch(c, *result, scope, &work, scan);
                     }
                 }
                 work.check("elapsed work budget exhausted in admission");
@@ -3188,14 +3192,14 @@ EquilibriumResult solve_equilibrium_from_coordinates(
 
 EquilibriumResult solve_equilibrium_from_coordinates(
     const CompiledSystem& compiled, const std::vector<double>& coordinates, std::vector<double>* attempt,
-    const DriverLimits* limits, std::shared_ptr<const OptimizerState> warm
+    const DriverLimits* limits, std::shared_ptr<const OptimizerState> warm, SpinodalWorkspace* spinodal
 ) {
     core::Scope scope("solve_equilibrium");
     EquilibriumResult result = structural_result(compiled, scope);
     if (!compiled.feasible) return result;
     if (coordinates.size() != compiled.unknown_count() || !all_numeric(coordinates))
         throw std::invalid_argument("continuation coordinates do not match the compiled layout");
-    return run_driver(compiled, coordinates, std::move(result), scope, attempt, limits, Attempt::Cold, std::move(warm), true);
+    return run_driver(compiled, coordinates, std::move(result), scope, attempt, limits, Attempt::Cold, std::move(warm), true, false, Retry::PhysicalAmounts, {}, spinodal);
 }
 
 }  // namespace epcsaft::equilibrium

@@ -280,8 +280,8 @@ m._serve_fit(channel)
             return nb::cast(fit_entry([&] { return bootstrap_fit(std::move(request), *base, draws, levels, starts, prediction_rows); }));
         }
         if (starts) return nb::cast(fit_entry([&] {
-            return fit_sequence(request, *starts, iterations.value_or(controls.maximum_iterations),
-                seconds.value_or(controls.maximum_elapsed_time_seconds), prediction_rows);
+            return fit_sequence(request, *starts, iterations.value_or(request.controls.maximum_iterations),
+                seconds.value_or(request.controls.maximum_elapsed_time_seconds), prediction_rows);
         }));
         return nb::cast(fit_entry([&] { return fit(request, prediction_rows); }));
     }, "parameters"_a, "thermochemistry"_a, "coordinates"_a, "observations"_a,

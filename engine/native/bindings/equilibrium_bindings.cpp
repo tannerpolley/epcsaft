@@ -382,11 +382,13 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_RESULT(module, StabilityMeasure, report, raw_minimum, value, uncertainty, minimizing_trial, minima, cause, event, available);
     EPCSAFT_RESULT(module, DiscoveryRecord, mode, termination, unsearched, declaration, candidate, rounds, declarations, declaration_roles,
             declaration_attempt_coordinates, work);
-    module.def("stability_measure", &stability_measure, "compiled"_a, "result"_a, "options"_a = StabilityOptions{},
-        nb::call_guard<nb::gil_scoped_release>());
+    module.def("stability_measure", [](const CompiledSystem& compiled, const EquilibriumResult& result, StabilityOptions options) {
+        return native_solve([&] { return stability_measure(compiled, result, options); });
+    }, "compiled"_a, "result"_a, "options"_a = StabilityOptions{});
     module.def("cooling_onset", traced("cooling_onset", &cooling_onset), "compiled"_a, nb::call_guard<nb::gil_scoped_release>());
-    module.def("stability_test", &stability_test, "compiled"_a, "central"_a,
-        "options"_a = StabilityOptions{}, nb::call_guard<nb::gil_scoped_release>());
+    module.def("stability_test", [](const CompiledSystem& compiled, const EquilibriumResult& central, StabilityOptions options) {
+        return native_solve([&] { return stability_test(compiled, central, options); });
+    }, "compiled"_a, "central"_a, "options"_a = StabilityOptions{});
     nb::enum_<TopologyEvent>(module, "TopologyEvent")
         .value("None_", TopologyEvent::None)
         EPCSAFT_VALUES(TopologyEvent, PhaseDisappeared, PhasesCoalesced, BranchEnd);
@@ -431,15 +433,15 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_DOMAIN_CLASS(module, EquilibriumStartsResult)
         EPCSAFT_READONLY(EquilibriumStartsResult, selected, results, causes, attempt_seconds, iterations, seconds,
             overrun_seconds, budget_exhausted);
-    module.def("solve_equilibrium_starts", [](const HelmholtzModel& model, const EquilibriumProblem& problem,
-        const std::vector<EquilibriumStart>& starts, const EquilibriumWorkLimits& limits) {
+    module.def("solve_equilibrium_starts", [](const HelmholtzModel& model, EquilibriumProblem problem,
+        const std::vector<EquilibriumStart>& starts, EquilibriumWorkLimits limits) {
         auto result = native_solve([&] { return solve_equilibrium_starts(model, problem, starts, limits); });
         return bindings::domain_result(std::move(result), &model,
             [&](auto& rows, const EquilibriumStartsResult& r) {
                 for (std::size_t i = 0; i < r.results.size(); ++i) if (r.results[i]) phase_domains(rows, model, *r.results[i], i);
             });
     }, "model"_a, "problem"_a, "starts"_a, "limits"_a);
-    module.def("continue_equilibrium", [](const HelmholtzModel& model, const ContinuationRequest& request) {
+    module.def("continue_equilibrium", [](const HelmholtzModel& model, ContinuationRequest request) {
         auto result = native_solve([&] { return continue_equilibrium(model, request); });
         return bindings::domain_result(std::move(result), &model, [&](auto& rows, const ContinuationResult& r) {
             for (std::size_t i = 0; i < r.states.size(); ++i) phase_domains(rows, model, r.states[i], i);
@@ -533,7 +535,7 @@ void register_equilibrium(nb::module_& module) {
         if (failure) throw core::ConvergenceFailure(*failure);
         return result;
     }, "compiled"_a, "point"_a, "lever"_a);
-    module.def("solve_equilibrium", [](const HelmholtzModel& model, const EquilibriumProblem& problem,
+    module.def("solve_equilibrium", [](const HelmholtzModel& model, EquilibriumProblem problem,
         const std::optional<EquilibriumResult>& start, const std::vector<std::string>& ids,
         std::optional<std::size_t> work_limit, std::optional<std::size_t> branch_end_work_limit,
         const CompiledSystem* prepared) {
@@ -547,8 +549,9 @@ void register_equilibrium(nb::module_& module) {
         "model"_a, "problem"_a, "start"_a = std::nullopt, "component_ids"_a = std::vector<std::string>{},
         "work_limit"_a = std::nullopt, nb::kw_only(), "branch_end_work_limit"_a = std::nullopt,
         "prepared"_a.none() = nb::none(), nb::keep_alive<0, 1>());
-    module.def("solve_equilibrium", nb::overload_cast<const IdealMoleFraction&, const EquilibriumProblem&, const std::optional<EquilibriumResult>&>(&solve_equilibrium),
-        "model"_a, "problem"_a, "start"_a = std::nullopt, nb::keep_alive<0, 1>(), nb::call_guard<nb::gil_scoped_release>());
+    module.def("solve_equilibrium", [](const IdealMoleFraction& model, EquilibriumProblem problem, const std::optional<EquilibriumResult>& start) {
+        return native_solve([&] { return solve_equilibrium(model, problem, start); });
+    }, "model"_a, "problem"_a, "start"_a = std::nullopt, nb::keep_alive<0, 1>());
 }
 
 }  // namespace epcsaft::equilibrium

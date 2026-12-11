@@ -1,6 +1,7 @@
 #pragma once
 #include "core/convergence.hpp"
 #include "equilibrium/problem.hpp"
+#include "equilibrium/sparse_ipopt_lock.hpp"
 #include "core/trace.hpp"
 #include <IpIpoptApplication.hpp>
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <mutex>
 #include "core/numerical_policy.hpp"
 #include <stdexcept>
 #include <string>
@@ -100,7 +100,10 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
             + core::optional_number(tolerance) + " or dual_inf_tol=" + core::optional_number(dual_tolerance));
     core::Scope lifecycle("ipopt_application");
     const char* options_file = std::getenv("EPCSAFT_IPOPT_OPTIONS_FILE");
-    std::unique_lock<std::recursive_mutex> sparse_attempt;
+    struct SparseAttempt {
+        bool held = false;
+        ~SparseAttempt() { if (held) epcsaft_sparse_ipopt_unlock(); }
+    } sparse_attempt;
     // Clones share this thread's option registry and journalist (#646); an options file's output_file must not.
     thread_local const Ipopt::SmartPtr<Ipopt::IpoptApplication> base = ::IpoptApplicationFactory();
     Ipopt::SmartPtr<Ipopt::IpoptApplication> logged;
@@ -151,25 +154,36 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
         set("limited_memory_update_type", "bfgs");
         set("compl_inf_tol", tolerance);
     }
-    if (options_file && *options_file) {
-        std::error_code error;
-        if (!std::filesystem::is_regular_file(options_file, error) || !std::ifstream(options_file).good())
-            throw IpoptOptionsFileError(std::string("EPCSAFT_IPOPT_OPTIONS_FILE must name a readable regular file: ") + options_file);
-    }
-    // Lock both triggers before Initialize reads a diagnostic file: rollback invalidates the saved amount base.
+    // Lock both triggers before parsing a diagnostic file: rollback invalidates the saved amount base.
     if (amount_limited) for (const auto* name : {"watchdog_shortened_iter_trigger", "resto.watchdog_shortened_iter_trigger"})
         admit(options->SetIntegerValue(name, 0, false), name);
-    const auto initialized = app->Initialize(options_file ? options_file : "");
+    const bool from_file = options_file && *options_file;
+    if (from_file) {
+        std::error_code error;
+        std::ifstream input;
+        if (std::filesystem::is_regular_file(options_file, error)) input.open(options_file);
+        if (!input.is_open() || !input.good())
+            throw IpoptOptionsFileError(std::string("EPCSAFT_IPOPT_OPTIONS_FILE must name a readable regular file: ") + options_file);
+        try {
+            // Use Ipopt's own parser before Initialize opens the diagnostic output file.
+            options->ReadFromStream(*app->Jnlst(), input);
+        } catch (const Ipopt::OPTION_INVALID& error) {
+            error.ReportException(*app->Jnlst(), Ipopt::J_ERROR);
+            return {Ipopt::Invalid_Option, Ipopt::Invalid_Option};
+        }
+    }
+    const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
+    std::string requested;
+    if (!options->GetStringValue("linear_solver", requested, "") && forced) requested = forced;
+    // Declare the guard before the application so its journal and solver tear down under the lock.
+    if (requested != "dense") {
+        epcsaft_sparse_ipopt_lock();
+        sparse_attempt.held = true;
+    }
+    const auto initialized = app->Initialize("");
     if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
     const std::string backend = select_ipopt_linear_solver(Ipopt::GetRawPtr(options));
     const bool dense = backend == "dense";
-    // Initialize reads options before backend dispatch. Keep the guard through application destruction.
-    if (!dense) {
-        // Sparse backends share process state. Minimax callbacks can reenter on this thread.
-        static std::recursive_mutex sparse_attempt_mutex;
-        sparse_attempt = std::unique_lock(sparse_attempt_mutex);
-    }
-    const bool from_file = options_file && *options_file;
     if (from_file && backend != "ma57") {
         for (const auto& [name, setting] : app->RegOptions()->RegisteredOptionsList()) {
             if (name.compare(0, 5, "ma57_") != 0) continue;

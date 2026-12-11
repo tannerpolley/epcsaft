@@ -403,28 +403,22 @@ struct SpinodalKey final {
     static bool admits(const Request& r, const SpinodalSearch& result) {
         return std::isfinite(result.seed) && !(r.limits && r.limits->expired());
     }
-    static void publish(const CompiledSystem& c, const SpinodalSearch& scan) {
+    static void publish(SpinodalWorkspace& workspace, const CompiledSystem& c, const SpinodalSearch& scan) {
         const auto& s = *c.problem.spinodal;
-        c.spinodal_selection_ = core::Retained<SpinodalKey, SpinodalSearch>::publish(
+        workspace.selection = core::Retained<SpinodalKey, SpinodalSearch>::publish(
             {c.model->identity(), c.seed_temperature(), s.density_guess_mol_per_m3, c.feed_composition,
                 s.density_nodes, c.problem.phases[0].support}, scan);
     }
-    static SpinodalSearch scan(const CompiledSystem& c, const DriverLimits* limits, double anchor,
-        const SpinodalSearch* carried, SpinodalSearch* attempted);
-    static CompiledSystem corrector(CompiledSystem c, const SpinodalSearch& attempted) {
-        c.spinodal_diagnostics_ = attempted;
-        c.spinodal_corrector_ = true;
-        publish(c, attempted);
-        return c;
-    }
+    static SpinodalSearch scan(const CompiledSystem&, const DriverLimits*, double anchor,
+        const SpinodalSearch* carried, SpinodalSearch* attempted, SpinodalWorkspace*);
 };
 
 SpinodalSearch SpinodalKey::scan(const CompiledSystem& c, const DriverLimits* limits, double anchor,
-    const SpinodalSearch* carried, SpinodalSearch* attempted) {
-    if (!carried) {
-        if (const auto cached = c.spinodal_selection_.resolve(Request{c, limits})) return *cached;
-        c.spinodal_diagnostics_.emplace();
-        if (c.spinodal_corrector_) {
+    const SpinodalSearch* carried, SpinodalSearch* attempted, SpinodalWorkspace* workspace) {
+    if (!carried && workspace) {
+        if (const auto cached = workspace->selection.resolve(Request{c, limits})) return *cached;
+        workspace->diagnostics.emplace();
+        if (workspace->corrector) {
             if (limits) limits->check();
             throw std::domain_error("spinodal corrector crossing unavailable");
         }
@@ -432,7 +426,7 @@ SpinodalSearch SpinodalKey::scan(const CompiledSystem& c, const DriverLimits* li
     const auto saved = carried && carried == attempted ? std::optional(*carried) : std::nullopt;
     if (saved) carried = &*saved;
     SpinodalSearch local;
-    auto& out = carried ? (attempted ? *attempted : local) : *c.spinodal_diagnostics_;
+    auto& out = attempted ? *attempted : !carried && workspace ? *workspace->diagnostics : local;
     out = {};
     const auto& declared = *c.problem.spinodal;
     if (!carried) anchor = declared.density_guess_mol_per_m3;
@@ -498,19 +492,21 @@ SpinodalSearch SpinodalKey::scan(const CompiledSystem& c, const DriverLimits* li
     }
     if (limits) limits->check();
     out.seed = seed;
-    if (!carried) publish(c, out);
+    if (!carried && workspace) publish(*workspace, c, out);
     return out;
 }
 
 SpinodalSearch spinodal_search(const CompiledSystem& c, const DriverLimits* limits, double anchor,
-    const SpinodalSearch* carried, SpinodalSearch* attempted) {
-    return SpinodalKey::scan(c, limits, anchor, carried, attempted);
+    const SpinodalSearch* carried, SpinodalSearch* attempted, SpinodalWorkspace* workspace) {
+    return SpinodalKey::scan(c, limits, anchor, carried, attempted, workspace);
 }
 
-CompiledSystem spinodal_corrector(const CompiledSystem& c, const DriverLimits* limits, double anchor,
-    const SpinodalSearch* carried, SpinodalSearch& attempted) {
-    attempted = spinodal_search(c, limits, anchor, carried, &attempted);
-    return SpinodalKey::corrector(c, attempted);
+void spinodal_corrector(const CompiledSystem& c, const DriverLimits* limits, double anchor,
+    const SpinodalSearch* carried, SpinodalWorkspace& workspace) {
+    auto& attempted = workspace.diagnostics.emplace();
+    spinodal_search(c, limits, anchor, carried, &attempted);
+    workspace.corrector = true;
+    SpinodalKey::publish(workspace, c, attempted);
 }
 
 namespace {
@@ -673,7 +669,7 @@ bool caloric_seed(const CompiledSystem& c, std::vector<double>& point, const Dri
 } // namespace
 
 std::vector<double> boundary_start(const CompiledSystem& c, bool speciate, const DriverLimits* limits,
-    StageWork* stages, const std::vector<bool>& packed, bool correct_dense) {
+    StageWork* stages, const std::vector<bool>& packed, bool correct_dense, SpinodalWorkspace* spinodal) {
     if (limits) limits->check();
     auto point = c.generic_point();
     const auto& problem = c.problem;
@@ -684,7 +680,7 @@ std::vector<double> boundary_start(const CompiledSystem& c, bool speciate, const
         return std::log(rho * (model.parameters().ideal_gas ? 1 : model.packing_fraction_coefficient(t, x)));
     };
     if (c.mode_count || (problem.volume_m3 && c.shape.size() == 1)) {
-        const double rho = problem.spinodal ? spinodal_search(c, limits).seed
+        const double rho = problem.spinodal ? spinodal_search(c, limits, NAN, nullptr, nullptr, spinodal).seed
             : c.mode_count ? c.mode_seed().density_guess_mol_per_m3 : c.feed_total / *problem.volume_m3;
         auto guess = z;
         write_guess(c, 0, guess, point);

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <future>
 
@@ -67,6 +68,32 @@ void concurrent_bubbles(unsigned repeats) {
     }
 }
 
+void concurrent_spinodals() {
+    const HelmholtzModel model(properties_support::neutral_binary());
+    auto problem = equilibrium_support::bubble_at(250.0);
+    problem.phases.resize(1);
+    problem.spinodal.emplace();
+    problem.spinodal->density_guess_mol_per_m3 = 4000.0;
+    for (int k = 0; k <= 1000; ++k)
+        problem.spinodal->density_nodes.push_back(100.0 * std::pow(200.0, k / 1000.0));
+    const auto cell = compile_problem(model, problem);
+    const auto serial = solve_compiled(cell);
+    CHECK(serial.success && serial.spinodal);
+    std::array<std::future<EquilibriumResult>, 8> workers;
+    std::promise<void> launch;
+    const auto ready = launch.get_future().share();
+    for (auto& worker : workers)
+        worker = std::async(std::launch::async, [&] { ready.wait(); return solve_compiled(cell); });
+    launch.set_value();
+    for (auto& worker : workers) {
+        const auto state = worker.get();
+        CHECK(state.success && state.spinodal && state.spinodal->search.evaluations == serial.spinodal->search.evaluations);
+        CHECK(state.coordinates == serial.coordinates && state.pressure == serial.pressure);
+    }
+    std::printf("%s: 8 identical shared spinodal states, %zu scan evaluations each\n",
+        linear_solver().c_str(), serial.spinodal->search.evaluations);
+}
+
 void nested_minimax() {
     using namespace regression;
     FitRequest request;
@@ -113,4 +140,5 @@ void nested_minimax() {
 int main(int argc, char** argv) {
     concurrent_bubbles(argc > 1 ? std::stoul(argv[1]) : 1);
     nested_minimax();
+    concurrent_spinodals();
 }
