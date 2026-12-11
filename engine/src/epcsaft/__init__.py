@@ -93,6 +93,8 @@ def trace(diagnostics: bool | None = None, ipopt_log: str | None = None, ipopt_p
         Record detailed observations as well as work spans (default: no).
     ipopt_log : str, optional
         Absolute path of a file receiving every Ipopt run in the block (default: none).
+        Ignored when ``EPCSAFT_IPOPT_OPTIONS_FILE`` is set; in that case the options
+        file's own ``output_file`` setting governs logging and this path is left untouched.
     ipopt_print_level : int, optional
         Ipopt journal level of that file (J_MAIN is capped at 5). Default: 12 when the
         ``epcsaft`` logger is enabled for DEBUG, else 5 (one summary line per iteration).

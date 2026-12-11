@@ -1778,14 +1778,15 @@ satisfies it.
 <a id="ipopt-diagnostic-options"></a>
 The shared Ipopt driver ignores an incidental `ipopt.opt` in the working directory.
 For deliberate diagnostics, set `EPCSAFT_IPOPT_OPTIONS_FILE` to an options-file path;
-the driver passes that path to `Initialize` for both exact-Hessian equilibrium and
+the driver parses that file into the attempt's options before resolving the linear
+solver and calling `Initialize` for both exact-Hessian equilibrium and
 limited-memory parameter fitting. A nonempty path must name a readable regular
 file; otherwise the driver reports an error naming the variable and path before
 initialization. An unset or empty variable disables file loading.
 Relative paths resolve from the working directory. The named file can override
 the driver's solver options, including iteration limits; unset the variable after
-the experiment. Iterate logging can use `output_file <log-path>` and
-`file_print_level 12` in that file.
+the experiment. Iterate logging uses `output_file <log-path>` and
+`file_print_level 12` in that file, leaving any `trace(ipopt_log=...)` path untouched.
 
 The same owner selects Ipopt's linear solver per attempt while keeping validated
 dynamically loaded solver libraries pinned for the life of the process (preventing
