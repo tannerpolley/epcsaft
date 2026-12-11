@@ -4242,6 +4242,39 @@ minimized over nuisance coordinates. The lowest usable converged grid fit below
 the base by more than the relative function tolerance is reported as a lower
 minimum found. A flat grid shows numerical insensitivity on the sampled branch.
 
+### Joint log target and local experimental design
+
+EqID: `regression_log_target` uses the same complete objective and analytic
+gradient as the fit. The declared parameter coordinates precede the reconciled
+input coordinates. The two terms omit additive normalizing constants. Without
+a prior, Gaussian, Huber, SoftLOne and Cauchy with scale greater than one
+declare a likelihood kernel. Arctan and Cauchy with scale at most one declare a
+robust score. Adding a prior gives a posterior or a generalized posterior,
+respectively. The evaluator refuses stability and minimax at setup. An
+out-of-box point or a failed value or action has a status and no target value.
+Each evaluator serves one thread. Its warm starts follow call history, and
+values can differ at solve tolerance between histories. The Engine does not
+check normalizability in the parameters.
+
+EqID: `regression_design_information` scores fixed-input independent rows using
+Gaussian expected information for the base, regardless of the fit loss.
+Reuse the fit's positive-weight data rows, joint whitening and prior Jacobian.
+An orthogonal factorization eliminates reconciled inputs from the whitened
+Jacobian. Each candidate uses the native residual chart evaluated at its
+prediction. A candidate linked through a measurement declaration with measured
+inputs or covariance coupling is refused. Failed predictions and actions
+retain their cause. G uses the declared prediction set and requires each of
+its rows to be available. The default prediction set comprises the available
+candidates.
+
+SVD rank of the reduced base Jacobian determines D and G availability. The
+augmented SVD gives E, with exactly zero for incomplete rank in the full
+parameter space. Greedy D selection adds the largest gain each step, breaking
+ties by lower candidate index, and admits replication. It reports cumulative
+log determinant, minimum eigenvalue and G after each addition. D differences
+are invariant to affine coordinate changes. E and absolute log determinants
+depend on parameter scales. These are local scores at the declared point.
+
 ### Group sandwich and bootstrap refits
 
 The caller declares one group label per observation for grouping or bootstrap.

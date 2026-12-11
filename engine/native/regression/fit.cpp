@@ -273,6 +273,7 @@ struct Trial {
     std::vector<Partition> partitions;
     ObservationEvaluation rows;
     std::vector<double> point;
+    double data_and_input_cost = 0.0;
     bool columns = false;
 };
 
@@ -469,7 +470,7 @@ struct ObservationEvaluator::Impl final {
     std::optional<Trial> accepted;
     std::vector<std::pair<std::vector<double>, Prediction>> stability_history;
     std::size_t trials = 0;
-    bool terminal = false, poll_cancel = false;
+    bool terminal = false, poll_cancel = false, design_row = false;
     using Clock = std::chrono::steady_clock;
     Clock::time_point deadline = request.controls.maximum_elapsed_time_seconds > 0
         ? Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(request.controls.maximum_elapsed_time_seconds))
@@ -803,6 +804,7 @@ struct ObservationEvaluator::Impl final {
         if (request.uncertainty)
             if (const char* cause = measurement.reconcile(out, trial.point, parameters, trial.columns))
                 return Failure{n, n, ObservationStatus::Nonfinite, trial.columns, cause};
+        trial.data_and_input_cost = out.cost;
         if (!request.priors.empty()) {
             prior.append(request, trial.point, out, trial.columns);
             if (!std::isfinite(out.cost))
@@ -911,7 +913,13 @@ struct ObservationEvaluator::Impl final {
             std::fill(field.begin() + (failure->row + 1) * stride, field.end(), typename std::decay_t<decltype(field)>::value_type{});
         });
         if (!same_point) transitions(trial);
-        if (!failure) failure = objective(trial);
+        if (!failure && design_row) {
+            rows.optimizer_gradient.resize(width());
+            map_gradient(rows, rows.chart, 0, weights.front() * residual_slope(request.observations.front(), rows.predictions.front()),
+                rows.optimizer_gradient.data());
+            if (!all_finite(rows.optimizer_gradient))
+                failure = Failure{0, 0, ObservationStatus::Nonfinite, true, "optimizer Jacobian not finite"};
+        } else if (!failure) failure = objective(trial);
         const bool keep = !failure && (!accept || accept(rows));
         if (failure) {
             if (rows.first_numerical_failure_observation > failure->row) rows.first_numerical_failure.reset();
@@ -1205,8 +1213,7 @@ private:
 };
 
 Eigen::Index jacobian_rank(const Eigen::VectorXd& singular) {
-    if (singular.size() == 0) return 0;
-    return (singular.array() > policy::FIT_RANK_RECIPROCAL_CONDITION.value * singular[0]).count();
+    return static_cast<Eigen::Index>(fit_jacobian_rank(singular.data(), singular.size()));
 }
 
 double spectral_norm(const Eigen::MatrixXd& rows) {
@@ -1660,7 +1667,13 @@ void label(FitResult& result, const FitOutcome& outcome) {
         : a == FitAcceptance::Unavailable ? "unavailable" : "not_evaluated";
 }
 
-void validate_fit_request(const FitRequest& request, bool optimizing) {
+std::size_t fit_jacobian_rank(const double* singular_values, std::size_t count) {
+    if (count == 0) return 0;
+    const auto floor = policy::FIT_RANK_RECIPROCAL_CONDITION.value * singular_values[0];
+    return std::count_if(singular_values, singular_values + count, [floor](double value) { return value > floor; });
+}
+
+static void validate_request(const FitRequest& request, bool optimizing, const std::vector<Observation>* point_sources) {
     const auto& set = request.coordinates;
     const auto n = request.observations.size();
     validate_objective(request);
@@ -1670,12 +1683,14 @@ void validate_fit_request(const FitRequest& request, bool optimizing) {
     require(request.groups.empty() || !request.uncertainty, "group sandwich with measurement uncertainty is unsupported");
     require(request.groups.empty() || !request.minimax, "group sandwich with minimax is unsupported");
     validate_checks(request);
-    validate(set, request.parameters, request.observations, request.thermochemistry, request.calibration_laws);
+    validate(set, request.parameters, point_sources ? *point_sources : request.observations,
+        request.thermochemistry, request.calibration_laws);
     const HelmholtzModel model(request.parameters, set.active_parameters(), request.thermochemistry, request.controls.solver_options);
-    require(n > 0, "needs observations");
+    require(point_sources || n > 0, "needs observations");
     for (const auto& observation : request.observations) try {
         if (interrupted()) throw FitInterrupted{};
-        validate(observation, model, nullptr, request.calibration_laws);
+        if (point_sources) validate_declaration(observation, model, request.calibration_laws);
+        else validate(observation, model, nullptr, request.calibration_laws);
         if (observation.kind == ObservationKind::Stability) require(!request.minimax, "stability penalty rows require least squares");
     } catch (const std::domain_error& error) {
         throw std::invalid_argument("observation " + std::to_string(&observation - request.observations.data())
@@ -1696,6 +1711,130 @@ void validate_fit_request(const FitRequest& request, bool optimizing) {
             && controls.maximum_elapsed_time_seconds > 0.0,
             "controls: maximum_iterations and maximum_elapsed_time_seconds must be set and positive");
     }
+}
+
+void validate_fit_request(const FitRequest& request, bool optimizing) {
+    validate_request(request, optimizing, nullptr);
+}
+
+static std::vector<double> objective_weights(const FitRequest& request) {
+    std::vector<double> weights(request.observations.size(), 1.0);
+    for (std::size_t i = 0; i < request.weights.size(); ++i) weights[i] = std::sqrt(request.weights[i]);
+    for (std::size_t i = 0; i < request.multiplicities.size(); ++i)
+        if (request.multiplicities[i] == 0) weights[i] = 0.0;
+    return weights;
+}
+
+FitPointEvaluator::FitPointEvaluator(FitRequest request, bool design, const std::vector<Observation>* coordinate_sources) {
+    require(!request.minimax, "point objective refuses minimax");
+    require(design || std::none_of(request.observations.begin(), request.observations.end(),
+        [](const auto& row) { return row.kind == ObservationKind::Stability; }), "point objective refuses stability rows");
+    if (empty_uncertainty(request)) request.uncertainty.reset();
+    validate_request(request, false, coordinate_sources ? coordinate_sources : &request.observations);
+    auto weights = objective_weights(request);
+    if (design)
+        for (std::size_t i = 0; i < weights.size(); ++i)
+            if (request.observations[i].kind == ObservationKind::Stability) weights[i] = 0.0;
+    MeasurementChart measurement(request);
+    evaluator_ = std::make_unique<ObservationEvaluator::Impl>(std::move(request), diagnostics_, std::move(weights), std::move(measurement));
+    evaluator_->deadline = ObservationEvaluator::Impl::Clock::time_point::max();
+    evaluator_->start_workers(evaluator_->request.controls.workers);
+    bounds_ = evaluator_->bounds();
+}
+
+FitPointEvaluator::~FitPointEvaluator() = default;
+
+FitPoint FitPointEvaluator::evaluate(const std::vector<double>& point, bool gradient) {
+    require(point.size() == evaluator_->width(), "complete optimizer width");
+    FitPoint result;
+    for (std::size_t i = 0; i < point.size(); ++i) {
+        if (!std::isfinite(point[i]) || point[i] < bounds_.first[i] || point[i] > bounds_.second[i]) {
+            result.outside_bounds = true;
+            return result;
+        }
+    }
+    diagnostics_.failures.clear();
+    const auto* rows = evaluator_->evaluated_point(point, true);
+    if (rows && (!gradient || evaluator_->gradient_at(point, result.gradient))) {
+        result.cost = rows->cost;
+        result.data_cost = evaluator_->accepted->data_and_input_cost;
+        result.prior_cost = rows->prior_cost;
+    } else {
+        result.gradient.clear();
+        result.failure = std::move(diagnostics_.failures.back());
+    }
+    return result;
+}
+
+std::string FitPointEvaluator::target_kind() const { return regression::target_kind(evaluator_->request); }
+
+std::vector<double> FitPointEvaluator::scales() const {
+    std::vector<double> scales;
+    for (const auto& coordinate : evaluator_->request.coordinates.coordinates) scales.push_back(coordinate.scale);
+    for (const auto& column : evaluator_->measurement.columns) scales.push_back(column.affine.scale);
+    return scales;
+}
+
+std::pair<std::size_t, std::vector<double>> FitPointEvaluator::information_rows() const {
+    const auto& accepted = evaluator_->accepted.value().rows;
+    const auto& request = evaluator_->request;
+    const auto width = evaluator_->width();
+    auto indices = objective_rows(request, evaluator_->latent, false);
+    for (Eigen::Index i = 0; i < evaluator_->prior.jacobian.rows(); ++i)
+        indices.push_back(evaluator_->n + evaluator_->latent + i);
+    std::vector<double> jacobian;
+    jacobian.reserve(indices.size() * width);
+    for (auto row : indices) {
+        const auto first = accepted.optimizer_gradient.begin() + row * width;
+        jacobian.insert(jacobian.end(), first, first + width);
+    }
+    return {width, std::move(jacobian)};
+}
+
+bool FitPointEvaluator::independent_measurement(std::size_t row) const {
+    const auto& request = evaluator_->request;
+    require(row < request.observations.size(), "candidate measurement row index");
+    if (!request.uncertainty) return true;
+    for (const auto& group : request.uncertainty->groups)
+        if (!group.inputs.empty() && std::find(group.rows.begin(), group.rows.end(), row) != group.rows.end()) return false;
+    const auto& uncertainty = *request.uncertainty;
+    const auto& matrix = uncertainty.covariance ? uncertainty.covariance : uncertainty.correlation;
+    if (!matrix) return true;
+    const auto& rows = evaluator_->measurement.rows;
+    const auto found = std::find(rows.begin(), rows.end(), row);
+    if (found == rows.end()) return true;
+    const auto i = static_cast<std::size_t>(found - rows.begin());
+    for (std::size_t j = 0; j < rows.size(); ++j)
+        if (i != j && ((*matrix)[i * rows.size() + j] != 0.0 || (*matrix)[j * rows.size() + i] != 0.0)) return false;
+    return true;
+}
+
+FitPoint FitPointEvaluator::design_row(Observation row, double weight, const std::vector<double>& point) const {
+    require(std::isfinite(weight) && weight >= 0.0, "design candidate weight");
+    const auto& base = evaluator_->request;
+    FitPoint result;
+    // The target is irrelevant to the residual chart's slope. Supply a valid reference for prediction.
+    row.observed = row.form == ResidualForm::LogRatio ? 1.0 : 0.0;
+    try {
+        require(row.kind != ObservationKind::Stability, "design refuses stability rows");
+        FitRequest request{base.parameters, base.thermochemistry, base.coordinates, {std::move(row)}, {}, base.controls, base.holds};
+        request.controls.loss = {};
+        request.controls.maximum_elapsed_time_seconds = 0.0;
+        request.calibration_laws = base.calibration_laws;
+        FitResult diagnostics;
+        ObservationEvaluator::Impl evaluator(std::move(request), diagnostics, {weight == 0.0 ? 1.0 : std::sqrt(weight)});
+        evaluator.terminal = true;
+        evaluator.design_row = true;
+        ObservationEvaluation evaluated;
+        const std::vector<double> coordinates(point.begin(), point.begin() + evaluator.parameters);
+        if (evaluator.evaluate(coordinates, true, evaluated)) {
+            result.gradient = std::move(evaluated.optimizer_gradient);
+            if (weight == 0.0) std::fill(result.gradient.begin(), result.gradient.end(), 0.0);
+        } else result.failure = std::move(diagnostics.failures.back());
+    } catch (const std::logic_error& error) {
+        result.failure = TrialFailure{0, 0, point, ObservationStatus::InadmissibleTrial, error.what(), true, {}, {}};
+    }
+    return result;
 }
 
 std::vector<double> fit_start(const FitRequest& request) {
@@ -1735,14 +1874,10 @@ static FitResult fit_parameters(const FitRequest& request) {
     result.target_kind = target_kind(request);
     const auto& set = request.coordinates;
     const std::size_t n = request.observations.size();
-    std::vector<double> sqrt_weights(n, 1.0);
     std::unique_ptr<ObservationEvaluator::Impl> owned;
     try {
         validate_fit_request(request);
-        for (std::size_t i = 0; i < request.weights.size(); ++i) sqrt_weights[i] = std::sqrt(request.weights[i]);
-        for (std::size_t i = 0; i < request.multiplicities.size(); ++i)
-            if (request.multiplicities[i] == 0) sqrt_weights[i] = 0.0;
-        owned = std::make_unique<ObservationEvaluator::Impl>(request, result, sqrt_weights, MeasurementChart(request));
+        owned = std::make_unique<ObservationEvaluator::Impl>(request, result, objective_weights(request), MeasurementChart(request));
     } catch (const std::invalid_argument& error) {
         core::retain_failure(result.first_numerical_failure, error, "fit setup");
         result.message = error.what();

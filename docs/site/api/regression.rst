@@ -47,6 +47,27 @@ epcsaft.regression
 
 .. autoapiclass:: epcsaft.regression.ProfileLimit
 
+.. autoapifunction:: epcsaft.regression.log_target_evaluator
+
+.. py:class:: LogTargetEvaluator
+   :module: epcsaft.regression
+
+   Create an evaluator with :py:func:`epcsaft.regression.log_target_evaluator`.
+
+.. autoapimethod:: epcsaft.regression.LogTargetEvaluator.__call__
+
+.. autoapiclass:: epcsaft.regression.LogTargetResult
+
+.. autoapifunction:: epcsaft.regression.score_design
+
+.. autoapiclass:: epcsaft.regression.DesignCandidate
+
+.. autoapiclass:: epcsaft.regression.DesignResult
+
+.. autoapiclass:: epcsaft.regression.DesignScore
+
+.. autoapiclass:: epcsaft.regression.DesignStep
+
 .. autoapifunction:: epcsaft.regression.fitted_parameters
 
 .. autoapifunction:: epcsaft.regression.electrolyte

@@ -6069,6 +6069,78 @@ class ProfileResult:
     lower_minimum_found: bool
     lower_minimum_point: int | None
 
+class DesignStatus:
+    Available: DesignStatus
+    OutsideBounds: DesignStatus
+    EvaluationFailed: DesignStatus
+    CandidateNotIndependent: DesignStatus
+    SingularBaseInformation: DesignStatus
+
+class TargetColumnRole:
+    Coordinate: TargetColumnRole
+    MeasuredInput: TargetColumnRole
+
+class LogTargetResult:
+    outcome: DesignStatus
+    status: str
+    failure: TrialFailure | None
+    target_kind: str
+    data_term: float | None
+    prior_term: float | None
+    log_target: float | None
+    column_roles: list[TargetColumnRole]
+    gradient: list[float]
+    base_gradient: list[float]
+
+class LogTargetEvaluator:
+    def __init__(self, parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
+        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        controls: FitControls, holds: Sequence[HydrationHold], minimax: MinimaxRequest | None,
+        uncertainty: MeasurementUncertainty | None, priors: Sequence[GaussianPrior],
+        calibration_laws: Mapping[str, ReactionLogPolynomial]) -> None: ...
+    def __call__(self, point: Sequence[float]) -> LogTargetResult: ...
+
+class DesignCandidate:
+    observation: Observation
+    weight: float
+    measurement_row: int | None
+    def __init__(self, observation: Observation, weight: float = 1.0, measurement_row: int | None = None) -> None: ...
+
+class DesignScore:
+    outcome: DesignStatus
+    status: str
+    failure: TrialFailure | None
+    row: list[float]
+    delta_d: float | None
+    lambda_min: float | None
+    g: float | None
+
+class DesignStep:
+    candidate: int
+    log_determinant: float
+    lambda_min: float
+    g: float | None
+
+class DesignResult:
+    outcome: DesignStatus
+    status: str
+    failure: TrialFailure | None
+    rank: int
+    log_determinant: float | None
+    lambda_min: float | None
+    g: float | None
+    candidates: list[DesignScore]
+    predictions: list[DesignScore]
+    greedy: list[DesignStep]
+
+def score_design(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
+        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        controls: FitControls, holds: Sequence[HydrationHold], minimax: MinimaxRequest | None,
+        uncertainty: MeasurementUncertainty | None, priors: Sequence[GaussianPrior],
+        calibration_laws: Mapping[str, ReactionLogPolynomial], point: Sequence[float],
+        candidates: Sequence[DesignCandidate], prediction_set: Sequence[DesignCandidate] | None,
+        greedy_count: int) -> DesignResult: ...
+
 def profile_likelihood(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
         coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
         controls: FitControls, base: FitResult, coordinate: int, grid: Sequence[float], thresholds: Sequence[float],
