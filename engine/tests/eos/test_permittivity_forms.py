@@ -289,3 +289,138 @@ def test_solvent_mole_weighting_declaration(mode: str) -> None:
         next(f for f in document["model_families"] if f["kind"] == "permittivity").update(normalization="unknown")
         with pytest.raises(ValueError):
             Parameters.from_mapping(document)
+
+
+_MIXED_SUPPRESSION = "solvent-volume-weighting-ion-specific-suppression"
+_PAIR_SUPPRESSION = "ion_solvent_suppression_coefficient"
+_ZUBER_ALPHA = {"water": (3.62, 6.80), "methanol": (17.78, 13.29)}  # Tables 2 and 3
+_ZUBER_VOLUME = {"water": 0.01807, "methanol": 0.0407}  # rounded test volumes (L/mol), 298.15 K and 1 bar
+
+
+def _zuber_coefficient(identity: str, family: str, magnitude: float, unit: str = "dimensionless") -> dict[str, Any]:
+    return {"identity": identity, "family": family, "value": {"magnitude": magnitude, "unit": unit}}
+
+
+def _zuber_document(choice: str, mixed: bool = False) -> dict[str, Any]:
+    document = _document("ion-fraction-suppression")
+    permittivity = next(f for f in document["model_families"] if f["kind"] == "permittivity")
+    permittivity["choice"] = choice
+    document["model_coefficients"] = [r for r in document["model_coefficients"]
+                                      if r["family"] != "ion_fraction_suppression_coefficient"]
+    components = {c["component_id"]: c for c in document["components"]}
+    if mixed:
+        packet_path = SELECTIONS.parents[5] / "data/packets/held-2012-alcohols/1/parameters/methanol.json"
+        packet = json.loads(packet_path.read_text())
+        methanol = components["methanol"] = packet["components"][0]
+        document["components"].append(methanol)
+        document["sources"].extend(packet["sources"])
+        document["domains"].extend(packet["domains"])
+        document["correlations"].extend(packet["correlations"])
+        methanol["coefficients"].append(_zuber_coefficient("methanol/solvation_factor", "solvation_factor", 1.0))
+        for name in COMPONENTS:
+            document["pairs"].append({"component_id_a": "methanol", "component_id_b": name,
+                                      "coefficients": [_zuber_coefficient(f"methanol/{name}/k_ij", "k_ij", 0.0)]})
+
+    if choice == _MIXED_SUPPRESSION:
+        permittivity.update(reference_temperature={"magnitude": T, "unit": "kelvin"},
+                            reference_pressure={"magnitude": 1e5, "unit": "pascal"})
+        for solvent in ("water", "methanol") if mixed else ("water",):
+            components[solvent]["coefficients"].append(
+                _zuber_coefficient(f"{solvent}/volume", "solvent_molar_volume", _ZUBER_VOLUME[solvent], "liter / mole"))
+            for ion, alpha in zip(COMPONENTS[1:], _ZUBER_ALPHA[solvent]):
+                pair = next(p for p in document["pairs"] if {p["component_id_a"], p["component_id_b"]} == {solvent, ion})
+                pair["coefficients"].append(_zuber_coefficient(f"{ion}/{solvent}/alpha", _PAIR_SUPPRESSION, alpha))
+    else:
+        for ion, alpha in zip(COMPONENTS[1:], _ZUBER_ALPHA["water"]):
+            components[ion]["coefficients"].append(
+                _zuber_coefficient(f"{ion}/alpha", "ion_specific_suppression_coefficient", alpha))
+    return document
+
+
+def test_zuber_mixed_solvent_value_and_reductions() -> None:
+    legacy = Mixture(Parameters.from_mapping(_zuber_document("ion-specific-suppression"), components=COMPONENTS))
+    single = Mixture(Parameters.from_mapping(_zuber_document(_MIXED_SUPPRESSION), components=COMPONENTS))
+    mixed_document = _zuber_document(_MIXED_SUPPRESSION, mixed=True)
+    mixed = Mixture(Parameters.from_mapping(mixed_document, components=(*COMPONENTS, "methanol")))
+    reduction = max(abs(single.state(T, rho=rho, x=x).bulk_relative_permittivity
+                        - legacy.state(T, rho=rho, x=x).bulk_relative_permittivity)
+                    for rho in (1000.0, RHO) for x in (X, (0.8, 0.1, 0.1)))
+    assert reduction <= 1e-12
+
+    xw, xi, xm = 0.61, 0.02, 0.35
+    phi_w = xw * _ZUBER_VOLUME["water"] / (xw * _ZUBER_VOLUME["water"] + xm * _ZUBER_VOLUME["methanol"])
+    epsilon_methanol = next(c["constant"]["value"]["magnitude"] for c in mixed_document["correlations"]
+                            if c["component_id"] == "methanol" and c["family"] == "relative_permittivity")
+    expected = (phi_w * 78.09 + (1 - phi_w) * epsilon_methanol) / (
+        1 + xi * (phi_w * (3.62 + 6.80) + (1 - phi_w) * (17.78 + 13.29)))
+    # Equation (8) is evaluated on the volumes' reference basis. At fixed T and x
+    # the permittivity is independent of the density fed to the EOS.
+    mixed_x = (xw, xi, xi, xm)
+    at_reference = mixed.state(T, P=1e5, phase="liquid", x=mixed_x).bulk_relative_permittivity
+    hand_error = abs(at_reference - expected)
+    assert hand_error <= 1e-12
+    assert abs(mixed.state(T, rho=1000.0, x=mixed_x).bulk_relative_permittivity - at_reference) <= 1e-12
+
+    limit = mixed.state(T, rho=RHO, x=(*X, 0.0))
+    reference = legacy.state(T, rho=RHO, x=X)
+    fields = ("bulk_relative_permittivity", "residual_helmholtz", "pressure", "compressibility_factor",
+              "residual_internal_energy", "debye_huckel", "born")
+    limit_errors = {name: abs(getattr(limit, name) - getattr(reference, name)) for name in fields}
+    assert max(error / max(1.0, abs(getattr(reference, name))) for name, error in limit_errors.items()) <= 1e-12
+    assert limit_errors["bulk_relative_permittivity"] <= 1e-12
+    print(f"Zuber reduction={reduction:.17g}, Eq. 8={expected:.17g}, hand error={hand_error:.17g}, zero solvent={limit_errors}")
+
+
+@pytest.mark.parametrize("defect, cause", [
+    ("missing-pair", "missing .*ion_solvent_suppression_coefficient"),
+    ("neutral-pair", "unconsumed .*ion_solvent_suppression_coefficient"),
+    ("ion-pair", "unconsumed .*ion_solvent_suppression_coefficient"),
+    ("unknown-pair", "ion_solvent_suppression_coefficient on unknown pair"),
+    ("unconsumed", "unconsumed .*alpha"),
+    ("missing-volume", "missing .*solvent_molar_volume"),
+])
+def test_zuber_mixed_solvent_document_refusals(defect: str, cause: str) -> None:
+    document = _zuber_document(_MIXED_SUPPRESSION, mixed=True)
+    if defect == "missing-pair":
+        pair = next(p for p in document["pairs"] if {p["component_id_a"], p["component_id_b"]} == {"water", COMPONENTS[1]})
+        pair["coefficients"] = [r for r in pair["coefficients"] if r["family"] != _PAIR_SUPPRESSION]
+    elif defect in ("neutral-pair", "ion-pair", "unknown-pair"):
+        a, b = {"neutral-pair": ("water", "methanol"), "ion-pair": COMPONENTS[1:],
+                "unknown-pair": ("water", "unknown")}[defect]
+        pair = next((p for p in document["pairs"] if {p["component_id_a"], p["component_id_b"]} == {a, b}), None)
+        if pair is None:
+            pair = {"component_id_a": a, "component_id_b": b, "coefficients": []}
+            document["pairs"].append(pair)
+        pair["coefficients"].append(_zuber_coefficient(f"{a}/{b}/{_PAIR_SUPPRESSION}", _PAIR_SUPPRESSION, 0.0))
+    elif defect == "unconsumed":
+        next(f for f in document["model_families"] if f["kind"] == "permittivity")["choice"] = "solvent-volume-weighting"
+    else:
+        water = next(c for c in document["components"] if c["component_id"] == "water")
+        water["coefficients"] = [r for r in water["coefficients"] if r["family"] != "solvent_molar_volume"]
+    with pytest.raises(ValueError, match=cause):
+        Parameters.from_mapping(document)
+
+
+def test_zuber_mixed_solvent_state_domain() -> None:
+    document = _zuber_document(_MIXED_SUPPRESSION)
+    for pair in document["pairs"]:
+        for coefficient in pair["coefficients"]:
+            if coefficient["family"] == _PAIR_SUPPRESSION:
+                # Explicit zero is consumed, and negative alpha is allowed until the denominator vanishes.
+                coefficient["value"]["magnitude"] = -10.0 if COMPONENTS[1] in (
+                    pair["component_id_a"], pair["component_id_b"]) else 0.0
+    water = next(c for c in document["correlations"] if c["family"] == "relative_permittivity")
+    water.update(form="constant-plus-polynomial-in-temperature", independent_variables=["temperature"],
+                 reference_temperature={"magnitude": T, "unit": "kelvin"}, terms=[{
+                     "power": 1, "coefficient": {"identity": "water/epsilon/slope",
+                                                  "value": {"magnitude": -4.0, "unit": "1 / kelvin"}},
+                 }])
+    model = Mixture(Parameters.from_mapping(document, components=COMPONENTS))
+    model.state(T, rho=1000.0, x=X)
+    for temperature, x, cause in (
+        (T, (0.0, 0.5, 0.5), "no solvent denominator"),
+        (T, (0.75, 0.125, 0.125), "invalid permittivity suppression denominator"),
+        (T + 20.0, X, "invalid bulk relative permittivity"),
+    ):
+        with pytest.raises(ValueError, match=cause):
+            model.state(temperature, rho=1000.0, x=x)

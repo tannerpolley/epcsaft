@@ -40,7 +40,7 @@ struct HelmholtzTape final {
     std::vector<double> site_values;
     std::vector<double> zero_point, zero_value, site_zero_point;
     std::vector<double> taylor_input, packed_input, residual_scales;
-    const HelmholtzModel* quotient_model = nullptr;
+    const HelmholtzModel* permittivity_domain_model = nullptr;
 
     static std::unique_ptr<HelmholtzTape> record(
         const HelmholtzModel& model,
@@ -108,15 +108,17 @@ struct HelmholtzTape final {
         tape->ideal_offset = ideal_offset;
         tape->contribution_offset = contributions ? 1 + sites : 0;
         if (include_residual) tape->site_values = site_fractions;
-        if (include_residual && density_temperature_ion_suppression(p.permittivity_form)) tape->quotient_model = &model;
+        if (include_residual && (density_temperature_ion_suppression(p.permittivity_form)
+            || p.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)))
+            tape->permittivity_domain_model = &model;
         return tape;
     }
 
     const std::vector<double>& forward_zero(const std::vector<double>& point, std::size_t* forward_count = nullptr) {
         if (!core::bitwise_equal(zero_point, point)) {
-            if (quotient_model) {
-                const auto& parameters = quotient_model->parameters();
-                const auto& active = quotient_model->active_parameters();
+            if (permittivity_domain_model) {
+                const auto& parameters = permittivity_domain_model->parameters();
+                const auto& active = permittivity_domain_model->active_parameters();
                 const auto end = point.begin() + 2 + parameters.component_count();
                 std::vector<double> composition(point.begin() + 2, end);
                 const double total = std::accumulate(composition.begin(), composition.end(), 0.0);

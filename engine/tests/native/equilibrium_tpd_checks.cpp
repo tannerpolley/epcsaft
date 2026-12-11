@@ -3536,8 +3536,10 @@ void check_condensed_trial_recovery() {
     StabilityOptions options;
     options.trials = std::vector<PhaseSpec>{l, v};
     const auto slot = [](const StabilityReport& report, const std::string& seed) {
-        return *std::find_if(report.trials.begin(), report.trials.end(), [&](const auto& t) {
+        const auto trial = std::find_if(report.trials.begin(), report.trials.end(), [&](const auto& t) {
             return t.phase.kind == PhaseKind::Liquid && t.seed == seed; });
+        CHECK(trial != report.trials.end());
+        return *trial;
     };
     const auto second_pass = [](const StabilityTrial& t) {
         return t.message.find("condensed domain") != std::string::npos && t.message.find("second pass") != std::string::npos;
@@ -3580,6 +3582,27 @@ void check_condensed_trial_recovery() {
         const auto endpoint = slot(report, "positive-neutral-base");
         CHECK(endpoint.evidence == "unresolved" && second_pass(endpoint));
         CHECK(report.work.at("recovery_guard_refusals") > 0 && report.work.at("recovery_density_credits") > 0);
+    }
+    {
+        auto mixed = model.parameters();
+        const auto count = mixed.component_count();
+        mixed.permittivity_form = PermittivityForm::SolventVolumeWeightingIonSuppression;
+        mixed.permittivity_solvent_normalized = true;
+        mixed.permittivity_solvent.assign(count, 0);
+        mixed.solvent_molar_volume_m3_per_mol.assign(count, 0.0);
+        mixed.ion_solvent_suppression_coefficient.assign(count * count, 0.0);
+        // Use volumes proportional to the original solvent masses to isolate the stability rule.
+        for (std::size_t solvent : {1U, 2U}) {
+            mixed.permittivity_solvent[solvent] = 1;
+            mixed.solvent_molar_volume_m3_per_mol[solvent] = mixed.molar_mass_kg_per_mol[solvent] / 1000.0;
+        }
+        const HelmholtzModel mixed_model(mixed);
+        const auto compiled = compile_problem(mixed_model, problem);
+        const auto parent = solve_compiled(compiled);
+        const auto report = stability_test(compiled, parent, options);
+        const auto recovered = slot(report, "near-pure-0");
+        tpd_compare("mixed-solvent-suppression/condensed-trial-recovery", second_pass(recovered), 1.0, 0.0,
+            recording_support::field("evidence", recovered.evidence));
     }
     // A second pass with no work, one exhausted during its optimizer, and the full allowance keep the original witnesses.
     problem.pressure = FreeValue::fixed(3210.7051705127587);

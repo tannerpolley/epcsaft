@@ -436,6 +436,51 @@ void properties_thermochemistry_p3() {
 }
 
 
+void mixed_solvent_suppression_actions(epcsaft::ParameterDocument document) {
+    using namespace epcsaft;
+    document.permittivity_choice = "solvent-volume-weighting-ion-specific-suppression";
+    document.entries.insert(document.entries.end(), {
+        {"a/Na", "ion_solvent_suppression_coefficient", {0, 2}, 3.62, "dimensionless"},
+        {"a/Cl", "ion_solvent_suppression_coefficient", {0, 3}, 6.80, "dimensionless"},
+        {"b/Na", "ion_solvent_suppression_coefficient", {1, 2}, 17.78, "dimensionless"},
+        {"b/Cl", "ion_solvent_suppression_coefficient", {1, 3}, 13.29, "dimensionless"},
+        {"a/T", "permittivity_term_coefficient", {0, 0, 1}, -0.25, "1 / kelvin"},
+        {"a/T0", "permittivity_reference_temperature", {0}, 298.15, "kelvin"},
+    });
+    const HelmholtzModel model(build_parameters(document));
+    using AD = CppAD::AD<double>;
+    std::vector<AD> path{0.0};
+    CppAD::Independent(path);
+    const AD t = 298.15 + 10.0 * path[0], salt = .02 + .03 * path[0];
+    const AD a = .6 - .2 * path[0], b = 1.0 - a - 2.0 * salt;
+    const auto epsilon = bulk_relative_permittivity(t, AD(9000.0), {a, b, salt, salt}, model.parameters());
+    CppAD::ADFun<double> tape(path, std::vector<AD>{epsilon});
+    const auto derivative = [&](double point, int order) {
+        double value = tape.Forward(0, std::vector<double>{point})[0];
+        for (int k = 1; k <= order; ++k)
+            value = tape.Forward(k, std::vector<double>{k == 1 ? 1.0 : 0.0})[0];
+        return value * (order == 3 ? 6.0 : order == 2 ? 2.0 : 1.0);
+    };
+    const std::vector<double> steps{.04, .02, .01, .005, .0025, .00125, .000625, .0003125};
+    for (int order : {1, 2, 3}) {
+        const double exact = derivative(0.0, order);
+        std::vector<double> differences, errors;
+        for (double h : steps) {
+            const double difference = (derivative(h, order - 1) - derivative(-h, order - 1)) / (2.0 * h);
+            differences.push_back(difference);
+            errors.push_back(std::abs(difference - exact) / std::max(1.0, std::abs(exact)));
+        }
+        const auto best = std::min_element(errors.begin(), errors.end()) - errors.begin();
+        CHECK(errors[0] <= 1e-6 || errors[1] <= .35 * errors[0]);
+        recording_support::compare("mixed-solvent-suppression/order-" + std::to_string(order),
+            "permittivity directional derivative", "1", differences[best], exact, recording_support::Rule::ReferenceOrOne,
+            0.0, 1e-6, "central differences of preceding derivative",
+            recording_support::fields({recording_support::field("steps", steps),
+                recording_support::field("normalized_errors", errors),
+                recording_support::field("rung_ratio", errors[1] / errors[0])}));
+    }
+}
+
 void solvent_mixture_permittivity() {
     const auto document = [](const char* choice, double mass_a, double mass_b) {
         epcsaft::ParameterDocument doc;
@@ -494,6 +539,7 @@ void solvent_mixture_permittivity() {
         {"volume T", "solvent_volume_reference_temperature", {}, temperature, "kelvin"},
         {"volume P", "solvent_volume_reference_pressure", {}, 1.e5, "pascal"},
     });
+    mixed_solvent_suppression_actions(volume_doc);
     const epcsaft::HelmholtzModel volume(epcsaft::build_parameters(volume_doc));
     const double phi = 1. / (1. + (1. - fraction) / fraction * v_b / v_a);
     const double volume_reference = butanol + phi * (methanol - butanol);

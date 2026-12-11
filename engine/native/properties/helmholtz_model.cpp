@@ -918,7 +918,7 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(p.permittivity_solvent.size() == nc, "permittivity solvent size");
         require(std::count(p.permittivity_solvent.begin(), p.permittivity_solvent.end(), 1) > 0, "permittivity solvent set");
         const auto& volumes = p.solvent_molar_volume_m3_per_mol;
-        const bool weighted = p.permittivity_form.is(PermittivityForm::SolventVolumeWeighting);
+        const bool weighted = volume_weighted_permittivity(p.permittivity_form);
         if (weighted) require(volumes.size() == nc && all_finite(volumes) && p.permittivity_solvent_normalized, "permittivity solvent volumes");
         for (std::size_t i = 0; i < nc; ++i) {
             const auto member = p.permittivity_solvent[i];
@@ -928,6 +928,16 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
             if (weighted) require(member ? volumes[i] > 0.0 : volumes[i] == 0.0, "permittivity solvent volume");
         }
     }
+    const auto& suppression = p.ion_solvent_suppression_coefficient;
+    if (p.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)) {
+        check(pairs, {{suppression, "ion_solvent_suppression_coefficient"}});
+        require(symmetric(suppression, nc), "ion_solvent_suppression_coefficient symmetry");
+        for (std::size_t i = 0; i < nc; ++i)
+            for (std::size_t j = 0; j < nc; ++j)
+                require(suppression[i * nc + j] == 0.0
+                    || (p.charge_number[i] && p.permittivity_solvent[j])
+                    || (p.charge_number[j] && p.permittivity_solvent[i]), "unconsumed ion_solvent_suppression_coefficient");
+    } else require(suppression.empty(), "unconsumed ion_solvent_suppression_coefficient");
     require(!p.permittivity_form.declared() || ion_only_permittivity(p.permittivity_form)
         || std::count(p.charge_number.begin(), p.charge_number.end(), 0), "dielectric solvent");
     require(ions == p.ionic_dispersion.declared(), "ionic_dispersion");
@@ -1043,7 +1053,9 @@ void HelmholtzModel::validate_point(
     for (double amount : amounts) total += amount;
     require(std::isfinite(total) && total > 0.0, "total amount");
     if (solvent_weighted_permittivity(parameters_.permittivity_form)
-        && parameters_.permittivity_solvent_normalized && detail::charged_support(amounts, parameters_)) {
+        && parameters_.permittivity_solvent_normalized
+        && (parameters_.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)
+            || detail::charged_support(amounts, parameters_))) {
         double solvent = 0.0;
         for (std::size_t i = 0; i < amounts.size(); ++i)
             if (parameters_.permittivity_solvent[i]) solvent += amounts[i];
