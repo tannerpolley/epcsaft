@@ -3224,6 +3224,13 @@ branch and every consumed derivative. Unresolved phase allocation,
 phase disappearance, singular insertion and missing thermochemistry retain
 their refusals.
 
+For second-order entropy actions, separate each absent species' ideal mixing
+term into $-R n_i^pln n_i^p$ and $R n_i^pln N_p$ with amounts in mol.
+The first term depends only on that species' feed and has zero mixed action
+if either original direction leaves the feed fixed. For molar entropy the
+other direction must also leave the $1/N_p$ factor fixed. The remaining
+smooth terms use the ordinary property and solved-state Taylor calculations.
+
 `CompiledSystem::lever_jacobian` assembles the first row-series coefficients
 along unit T, P, feed-amount and active-parameter directions at one prepared
 center. Its free T/P columns drive the corresponding state coordinate; the

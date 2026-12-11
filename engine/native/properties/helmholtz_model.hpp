@@ -671,10 +671,13 @@ public:
         std::optional<double> anchor_density = std::nullopt,
         bool derived_properties = false, bool fixed_parameters = false
     ) const;
+    // RegularPart omits only -R x log(x) of absent species. The caller owns its contribution along the composed path.
+    enum class AbsentIdealMixing { Include, RegularPart };
     EPC_API PropertyActionBatch density_actions(
         double, double, const std::vector<double>&,
         const std::vector<PropertyObservable>&,
-        const std::vector<DensityActionDirection>&
+        const std::vector<DensityActionDirection>&,
+        AbsentIdealMixing = AbsentIdealMixing::Include
     ) const;
     EPC_API PropertyActionBatch pressure_actions(
         double, double, const std::vector<double>&, DensityBranch,
@@ -765,7 +768,7 @@ private:
     PropertyActionBatch pressure_action(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double>, std::optional<DensityRoot>*, PressureActionCenter*) const;
-    PropertyActionBatch directional_actions(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
+    PropertyActionBatch directional_actions(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr, AbsentIdealMixing = AbsentIdealMixing::Include) const;
     bool ensure_tape(detail::HelmholtzWorkspace&, const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
         const IdealIntervals&, double, bool, bool ion_free_insertion = false) const;
     HelmholtzDerivatives state_derivatives(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, bool,

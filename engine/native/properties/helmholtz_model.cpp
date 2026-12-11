@@ -1718,7 +1718,8 @@ struct HelmholtzModel::PressureActionCenter {
 
 PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspace& workspace, double t, double rho, const std::vector<double>& x,
     const std::vector<PropertyObservable>& observables, const std::vector<DensityActionDirection>& directions,
-    const DensityRoot* root, const std::vector<double>& dp, double pressure, PressureActionCenter* shared) const {
+    const DensityRoot* root, const std::vector<double>& dp, double pressure, PressureActionCenter* shared,
+    AbsentIdealMixing mixing) const {
     using Status = PropertyActionStatus;
     std::array<bool, 5> ideal{}, residual{};
     const auto count = directions.size();
@@ -1995,7 +1996,8 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         else if (thermal && endpoint && thermal_motion) row.status = Status::ThermalBoundary;
         else if ((!only_ideal || (root && kind == 2)) &&
             (singular_density || (ion_row && singular_ion_fugacity))) row.status = Status::IonicInsertion;
-        else if (thermal && kind == 2 && singular_entropy) row.status = Status::SupportChange;
+        else if (thermal && kind == 2 && singular_entropy && mixing == AbsentIdealMixing::Include)
+            row.status = Status::SupportChange;
         else if (smooth_support != Status::Available) row.status = smooth_support;
         else if ((!only_ideal || (root && kind == 2)) && (!available || defect))
             row.status = available ? Status::AssociationResidual : association_status;
@@ -2035,7 +2037,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
 PropertyActionBatch HelmholtzModel::density_actions(
     double temperature, double molar_density, const std::vector<double>& mole_fractions,
     const std::vector<PropertyObservable>& observables,
-    const std::vector<DensityActionDirection>& directions
+    const std::vector<DensityActionDirection>& directions, AbsentIdealMixing mixing
 ) const {
     require(std::isfinite(temperature) && temperature > 0.0, "temperature");
     require_molar_density(molar_density);
@@ -2044,7 +2046,8 @@ PropertyActionBatch HelmholtzModel::density_actions(
     validate_action_request(*this, observables, directions);
     const detail::HelmholtzWorkspaceLease lease(*this);
     auto& workspace = lease.get();
-    return directional_actions(workspace, temperature, molar_density, mole_fractions, observables, directions);
+    return directional_actions(workspace, temperature, molar_density, mole_fractions, observables, directions,
+                               nullptr, {}, 0.0, nullptr, mixing);
 }
 
 // ALG-ACTIONS verification: neighbors stay on the central root through its anchor; a moved root is "branch_changed".

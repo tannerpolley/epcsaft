@@ -185,12 +185,19 @@ bool check_held_responses(const CompiledSystem& c, const std::function<Matrix()>
     return true;
 }
 
+Series solve_implicit(const CompiledSystem& c, const PhasePoint& at, const RowSeries& path,
+                      std::optional<core::Convergence>* failure) {
+    if (path.energy == PropertyActionStatus::Available) return solve_implicit(c, at, path.rows[1], failure);
+    if (failure) core::retain_first(*failure, core::refusal(solved_state_status_name(solved_state_status(path.energy))));
+    return {};
+}
+
 Series sensitivity(const CompiledSystem& c, const Series& point, const Series& lever, std::optional<core::Convergence>* failure) {
     if (lever.size() != c.control_width() && lever.size() != c.extended_control_width())
         throw std::invalid_argument("lever must contain T, P, feed, and active parameter weights");
     const auto at = c.prepare(point, false, nullptr, {}, {}, true);
     const auto path = c.row_series(at, {point, Series(point.size())}, lever, 1, false, false, {}, true);
-    return solve_implicit(c, at, path.rows[1], failure);
+    return solve_implicit(c, at, path, failure);
 }
 
 namespace {
@@ -236,6 +243,10 @@ bool caloric_observable(const SolvedStateObservable& o) {
            (o.kind == Kind::PhaseProperty && caloric_property(o.property));
 }
 
+bool phase_entropy(const SolvedStateObservable& o) {
+    return o.kind == Kind::PhaseProperty && caloric_property(o.property) && property_kind(o.property) == 2;
+}
+
 struct Projection {
     const CompiledSystem& c;
     const PhasePoint& at;
@@ -243,6 +254,7 @@ struct Projection {
     const ReferenceCalorics* ref;
     std::size_t order;
     SolvedStateActionDiagnostics& diagnostics;
+    bool regular_entropy = false;
     Polynomial t = polynomial(path.temperature), p = polynomial(path.pressure);
     std::vector<PhaseMap> phase;
 
@@ -324,7 +336,9 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
     }
     std::array<Polynomial, 3> value;
     const auto add = [&](std::size_t k, double weight, std::vector<DensityActionDirection> ds) {
-        const auto actions = model.density_actions(t.c[0], m.density.c[0], x, requested, ds);
+        const auto mixing = regular_entropy ? HelmholtzModel::AbsentIdealMixing::RegularPart
+                                            : HelmholtzModel::AbsentIdealMixing::Include;
+        const auto actions = model.density_actions(t.c[0], m.density.c[0], x, requested, ds, mixing);
         if (k == order) item.property_diagnostics = actions.diagnostics;
         diagnostics.maximum_energy_order = std::max(diagnostics.maximum_energy_order, actions.maximum_energy_order);
         for (std::size_t i = 0; i < requested.size(); ++i) {
@@ -346,15 +360,21 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
         }
         if (k <= 1) break;
     }
-    if (!referenced) return value[0];
-
     const double R = GAS_CONSTANT_J_PER_MOL_K;
     Polynomial ideal;
+    if (regular_entropy) {
+        // -R x_i log(x_i) = -R n_i log(n_i)/N + R x_i log(N), with amounts in mol.
+        for (const auto& [species, phase] : c.conserved_traces)
+            if (phase == ph) ideal += R * m.x[species] * scalar_log(m.amount);
+    }
+    if (!referenced) return regular_entropy ? value[0] + ideal : value[0];
+
     if (kind < 2) ideal = gibbs(ph, 0, 0) - t * gibbs(ph, 1, 0);
     else if (kind == 2) {
-        ideal = R - gibbs(ph, 1, 0);
+        ideal += R - gibbs(ph, 1, 0);
         for (const auto& xi : m.x) {
             if (xi.c[0] > 0.0) ideal -= R * xi * scalar_log(xi * m.density);
+            else if (regular_entropy) ideal -= R * xi * scalar_log(m.density);
             else if (moves(Series(xi.c.begin() + 1, xi.c.begin() + order + 1)))
                 throw Unavailable(Status::SupportChange, "ideal mixing entropy has no finite trace derivative");
         }
@@ -664,7 +684,7 @@ struct Tangent {
 
 struct Center {
     PhasePoint at;
-    RowSeriesWorkspace geometry{at, true};
+    RowSeriesWorkspace geometry{at};
     std::optional<EquilibratedFactor> factor;
     Matrix jacobian;
     std::optional<RowSeries> origin;
@@ -702,6 +722,8 @@ struct Context {
     void cp(SolvedStateActionBatch&, const std::vector<SolvedStateObservable>&, const SolvedStateActionDirection&);
     std::optional<double> adjoint(const Direction&, const Tangent*, const Direction&);
     Status admission(const std::vector<Direction>&, std::size_t order);
+    bool mixed_entropy_singular(const SolvedStateObservable&, const std::vector<Direction>&,
+                                std::array<std::optional<RowSeries>, 2>&);
 };
 
 int intensive_group(const Series& control) { return (control[0] != 0.0) + 2 * (control[1] != 0.0); }
@@ -769,12 +791,7 @@ Status Context::admission(const std::vector<Direction>& directions, std::size_t 
     for (const auto& d : directions) {
         Series feed(d.control.begin() + 2, d.control.begin() + 2 + c.n_feed.size());
         if (!exact_zero_dot(charges, feed)) return Status::IonicInsertion;
-        for (const auto& [species, phase] : c.conserved_traces) {
-            if (feed[species] == 0.0) continue;
-            const auto status = c.model->residual_insertion_status(center.at.composition[phase], species);
-            if (status != PropertyActionStatus::Available) return solved_state_status(status);
-            feed[species] = 0.0;
-        }
+        for (const auto& trace : c.conserved_traces) feed[trace.first] = 0.0;
         const bool changes_inventory = c.inventory_restrictions.empty()
             || std::any_of(c.inventory_restrictions.begin(), c.inventory_restrictions.end(),
                 [&](const auto& restriction) { return !exact_zero_dot(restriction, feed); });
@@ -857,6 +874,28 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
     if (cache_first && order == 1)
         last = &center.first.try_emplace(control, std::move(coefficients_[1])).first->second;
     return path;
+}
+
+bool Context::mixed_entropy_singular(const SolvedStateObservable& o, const std::vector<Direction>& directions,
+                                     std::array<std::optional<RowSeries>, 2>& tangent) {
+    // The omitted extensive term is -R n_i log(n_i). Only the trace feed moves n_i.
+    // On a molar row the other direction can also differentiate its 1/N prefactor.
+    for (const auto& [species, phase] : c.conserved_traces) {
+        if (o.kind != Kind::SystemEntropy && o.phase != phase) continue;
+        const bool u = directions[0].control[2 + species] != 0.0;
+        const bool v = directions[1].control[2 + species] != 0.0;
+        if (u && v) return true;
+        if (u == v || o.kind == Kind::SystemEntropy) continue;
+        const std::size_t other = u ? 1 : 0;
+        if (!tangent[other]) {
+            const auto& d = directions[other];
+            Series control = d.control;
+            for (double& value : control) value /= d.magnitude;
+            tangent[other] = follow(control, 1, false);
+        }
+        if (tangent[other]->phase[phase].amount[1] != 0.0) return true;
+    }
+    return false;
 }
 
 SolvedStateActionBatch empty_batch(const CompiledSystem& c, const std::vector<SolvedStateObservable>& os, std::size_t order) {
@@ -983,6 +1022,24 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
     const std::size_t paths = std::size_t(1) << (order - 1);
     Series actions(os.size());
     if (magnitude != 0.0 && (use_adjoint || os.size() > 1 || os.front().kind != Kind::EquilibriumIsobaricHeatCapacity)) {
+        const bool mixed_trace = order == 2 && std::any_of(c.conserved_traces.begin(), c.conserved_traces.end(),
+            [&](const auto& trace) {
+                return controls[0].control[2 + trace.first] != 0.0 || controls[1].control[2 + trace.first] != 0.0;
+            });
+        std::vector<bool> regular_entropy(os.size());
+        std::array<std::optional<RowSeries>, 2> tangent;
+        if (mixed_trace) for (std::size_t i = 0; i < os.size(); ++i) {
+            auto& item = batch.results[i];
+            if (item.status != Status::Available || (os[i].kind != Kind::SystemEntropy && !phase_entropy(os[i]))) continue;
+            try {
+                if (mixed_entropy_singular(os[i], controls, tangent))
+                    throw Unavailable(Status::SupportChange, "ideal mixing entropy has no finite trace derivative");
+                regular_entropy[i] = true;
+            } catch (const Unavailable& e) {
+                item.status = e.status;
+                item.diagnostic_message = e.what();
+            }
+        }
         const bool pairs = std::count_if(ds.begin(), ds.end(), eos_motion) > 1;
         for (std::size_t mask = 0; mask < paths; ++mask) {
             Series control(c.extended_control_width());
@@ -1007,6 +1064,7 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                             throw Unavailable(Status::SupportChange, "the trace species' supporting potential contains its ideal log fraction");
                         if (system_caloric(os[i].kind) && std::any_of(ds.begin(), ds.end(), [](const auto& d) { return moves(d.solid_log_k); }))
                             throw Unavailable(Status::ReferenceUnavailable, "solid ln K direction carries no temperature slope; system calorics need d(delta ln K_s)/dT");
+                        projection.regular_entropy = regular_entropy[i];
                         actions[i] += weight * projection.get(item).c[order];
                     } catch (const Unavailable& e) {
                         item.status = e.status;

@@ -440,10 +440,8 @@ using PhasePoint = PhasePointValues<double>;
 struct RecordedRows;
 struct RowSeriesWorkspace final {
     const PhasePoint& center;
-    const bool lift_conserved_traces;
     std::shared_ptr<RecordedRows> recorded;
-    explicit RowSeriesWorkspace(const PhasePoint& point, bool lift_traces = false)
-        : center(point), lift_conserved_traces(lift_traces) {}
+    explicit RowSeriesWorkspace(const PhasePoint& point) : center(point) {}
 };
 
 // Taylor series of one phase along a path: point[k] is the k-th coefficient of the phase as

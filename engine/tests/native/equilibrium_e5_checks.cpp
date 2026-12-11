@@ -1220,8 +1220,52 @@ void check_e5_thermal() {
         typed, recording_support::fields({recording_support::field("status", status_field(missing_batch, 0))}));
 }
 
+namespace {
+
+void check_conserved_trace_lever() {
+    using namespace e5;
+    auto problem = equilibrium_support::flash(2);
+    problem.feed.values = {2.0, 0.0};
+    problem.temperature = FreeValue::fixed(260.0);
+    problem.pressure = FreeValue::fixed(3.0e6);
+    const epcsaft::HelmholtzModel model(e2::identical_ethane_pair());
+    const auto compiled = epcsaft::equilibrium::compile_problem(model, problem);
+    const auto state = epcsaft::equilibrium::solve_equilibrium(model, problem);
+    CHECK(state.success);
+    const auto direct = epcsaft::equilibrium::sensitivity(compiled, state.coordinates, {0.0, 0.0, 0.0, 1.0});
+    CHECK(direct.size() == state.coordinates.size());
+    const auto levers = compiled.lever_jacobian(state.coordinates);
+    const auto j = compiled.jacobian(state.coordinates);
+    const auto n = static_cast<Eigen::Index>(direct.size());
+    using RowMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    const Eigen::Map<const RowMatrix> jacobian(j.data(), n, n), columns(levers.data(), n, 4);
+    const Eigen::VectorXd from_lever = jacobian.fullPivLu().solve(-columns.col(3));
+    const auto actions = epcsaft::equilibrium::solved_state_actions(compiled, state,
+        {{obs(Kind::PhaseMoleFraction, 0, 0), obs(Kind::PhaseAmount)}, {direction(0.0, 0.0, {0.0, 1.0})}});
+    const auto& layout = compiled.shape.front();
+    const std::array coordinates{layout.x.front(), *layout.amount};
+    const std::array reference{-0.5, 1.0};  // x0 = 2/(2 + n1), N = 2 + n1 at n1 = 0.
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        const auto column = coordinates[i];
+        const auto& item = actions.results[i];
+        CHECK(item.status == SolvedStateActionStatus::Available && item.action && item.value);
+        const double projected = i == 0 ? *item.action / *item.value : *item.action;
+        const auto id = i == 0 ? "e5-8/conserved-trace/log-x0" : "e5-8/conserved-trace/amount";
+        recording_support::compare(id, "direct_sensitivity", i == 0 ? "1/mol" : "mol/mol", direct[column], reference[i],
+            recording_support::Rule::Absolute, STRUCTURAL_ZERO, 0.0, "conserved-amount",
+            recording_support::fields({
+                recording_support::field("lever_jacobian", from_lever[static_cast<Eigen::Index>(column)]),
+                recording_support::field("solved_state_actions", projected)}));
+        CHECK(std::abs(from_lever[static_cast<Eigen::Index>(column)] - reference[i]) <= STRUCTURAL_ZERO);
+        CHECK(std::abs(projected - reference[i]) <= STRUCTURAL_ZERO);
+    }
+}
+
+}  // namespace
+
 void check_e5_refusals() {
     using namespace e5;
+    check_conserved_trace_lever();
     const auto fixture = neutral_case();
     const auto model = fixture.model();
     const auto compiled = epcsaft::equilibrium::compile_problem(model, fixture.problem);

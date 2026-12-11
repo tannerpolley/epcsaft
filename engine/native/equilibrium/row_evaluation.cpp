@@ -1347,7 +1347,8 @@ std::vector<double> CompiledSystem::lever_jacobian(const std::vector<double>& po
             state[1][primal_size - 1] = 1.0;
         const auto series = row_series(workspace, state, control, 1, false, false, {}, true);
         for (std::size_t row = 0; row < rows.size(); ++row)
-            result[row * width + column] = series.rows[1][row];
+            result[row * width + column] = series.energy == PropertyActionStatus::Available
+                ? series.rows[1][row] : std::numeric_limits<double>::quiet_NaN();
         control[column] = 0.0;
         std::fill(state[1].begin(), state[1].end(), 0.0);
     }
@@ -1954,10 +1955,17 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
     const bool ordinary = reference_diagnostics.empty() && solids.empty();
     const bool centered = (ordinary && (prepared.standard.derivative.size() > order || !temperature_jets))
         || (reuse && parameters.empty());
-    const bool lift_traces = workspace.lift_conserved_traces && order
-        && std::any_of(conserved_traces.begin(), conserved_traces.end(), [&](const auto& trace) {
-            return control[2 + trace.first] != 0.0;
-        });
+    bool lift_traces = false;
+    if (order) for (const auto& [species, phase] : conserved_traces) {
+        if (control[2 + species] == 0.0) continue;
+        const auto status = model->residual_insertion_status(prepared.composition[phase], species);
+        if (status != PropertyActionStatus::Available) {
+            RowSeries refused;
+            refused.energy = status;
+            return refused;
+        }
+        lift_traces = true;
+    }
     RecordedRows::Key key{this, prepared.calorics, plane, lift_traces, centered ? std::nullopt : std::optional(order),
         !ordinary && !centered && pressure_jets, !ordinary && !centered && temperature_jets,
         ordinary || centered ? std::vector<std::size_t>{} : mapped ? parameter_union : parameters,

@@ -340,6 +340,9 @@ std::vector<double> solve_implicit(
     const PhasePoint& prepared,
     const std::vector<double>& column, std::optional<core::Convergence>* failure = nullptr, std::vector<double> jacobian = {}
 );
+std::vector<double> solve_implicit(
+    const CompiledSystem&, const PhasePoint&, const RowSeries&, std::optional<core::Convergence>* failure
+);
 bool check_held_responses(const CompiledSystem&, const std::function<Eigen::MatrixXd()>&,
     const Eigen::VectorXd&, EquilibriumResult&);
 
