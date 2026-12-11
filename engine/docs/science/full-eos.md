@@ -390,6 +390,10 @@ convention) is not one fluid model. A nonzero or active `loading_slope` is
 refused at a zero loading-denominator amount. Which reactive-partner site bonds
 the reactive sites is a declaration, never inferred from species.
 
+Regression addresses `pathway_weight` terms 0, 1 and 2 as the intercept,
+loading slope and temperature slope, respectively. Export writes fitted
+coefficients into the declared record in their original units.
+
 The corrected term is not stationary in `X`: the site chain below is complete
 for it, and the energy's error estimate uses the signed site gradient
 (algorithms.md, ALG-ASSOCIATION).

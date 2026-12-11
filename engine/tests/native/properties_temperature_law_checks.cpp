@@ -605,6 +605,28 @@ void asymmetric_rule_keys() {
     compare("volume-source", p);
 }
 
+void fitted_pathway_weight_document() {
+    auto without_weight = binary_document(true);
+    without_weight.entries.push_back(entry("k01", "k_ij", {0, 1}, 0.0, "dimensionless"));
+    without_weight.entries.push_back(entry("no-cross", "no_cross_association", {0, 1}, 0.0, "dimensionless"));
+    self_edge(without_weight, 0, 2200.0, 0.08);
+    self_edge(without_weight, 2, 2400.0, 0.04);
+    auto document = without_weight;
+    for (std::size_t site = 0; site < 4; ++site)
+        document.entries.push_back(entry("", "site_pathway", {site}, site < 2 ? 1.0 : 2.0, "dimensionless"));
+    document.entries.push_back(entry("loading", "pathway_loading", {0, 1}, 0.0, "dimensionless"));
+    for (const std::size_t term : {2, 0, 1})
+        document.entries.push_back(entry("weight/" + std::to_string(term), "pathway_weight", {term}, 0.5, "dimensionless"));
+    auto parameters = epcsaft::build_parameters(document);
+    parameters.pathway_weight = {1.7, -10.0, -0.0};
+    const auto written = epcsaft::fitted_document(document, parameters);
+    const auto reloaded = epcsaft::build_parameters(written);
+    CHECK(reloaded.pathway_weight == parameters.pathway_weight);
+    CHECK(std::signbit(reloaded.pathway_weight.at(2)));
+    CHECK(recording_support::refusal([&] { (void)epcsaft::fitted_document(without_weight, parameters); })
+          .find("fitted pathway_weight slot count differs") != std::string::npos);
+}
+
 }  // namespace
 
 void temperature_laws() {
@@ -614,6 +636,7 @@ void temperature_laws() {
     clapeyron_association_rules();
     induced_and_derivative_rules();
     asymmetric_rule_keys();
+    fitted_pathway_weight_document();
     using recording_support::fields;
     // 1. Published laws. Held 2014 Table 2 water/Na+ 2.37999 - 0.007981 T/K is recentred exactly at 298.15 K:
     // a0 = 2.37999 - 0.007981(298.15) = 0.00045485. Derived values are equation values, not observations.
