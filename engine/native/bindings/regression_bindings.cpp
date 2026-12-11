@@ -275,9 +275,12 @@ m._serve_fit(channel)
         request.groups = std::move(groups);
         request.priors = std::move(priors);
         if (bootstrap) {
-            const auto& [base, draws, levels] = *bootstrap;
-            if (!base) throw std::invalid_argument("bootstrap needs a fitted base result");
-            return nb::cast(fit_entry([&] { return bootstrap_fit(std::move(request), *base, draws, levels, starts, prediction_rows); }));
+            const FitResult* base_ptr = std::get<0>(*bootstrap);
+            if (!base_ptr) throw std::invalid_argument("bootstrap needs a fitted base result");
+            const FitResult base_snapshot = *base_ptr;
+            const auto& draws = std::get<1>(*bootstrap);
+            const auto& levels = std::get<2>(*bootstrap);
+            return nb::cast(fit_entry([&] { return bootstrap_fit(std::move(request), base_snapshot, draws, levels, starts, prediction_rows); }));
         }
         if (starts) return nb::cast(fit_entry([&] {
             return fit_sequence(request, *starts, iterations.value_or(request.controls.maximum_iterations),
