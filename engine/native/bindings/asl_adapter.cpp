@@ -828,7 +828,7 @@ double ionic_reference_value(arglist* arguments) {
     if (arguments) arguments->Errmsg = nullptr;
     try {
         const int n = argument_count(arguments, 2, "ionic reference callback requires T, P, record and ion selector");
-        if (n != 2) reject("ionic reference requires exactly two real arguments");
+        if (!arguments || !arguments->ra || n != 2) reject("ionic reference requires exactly two real arguments");
         const std::array q{arguments->ra[0], arguments->ra[1]};
         for (double coordinate : q)
             if (!(coordinate > 0) || !std::isfinite(coordinate)) reject("T and P must be finite and positive");
