@@ -278,6 +278,10 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                                    : forbidden;
     const Use dielectric = density || dipolar ? forbidden : optional, perturbation = dipolar ? required : forbidden;
     const Use born_input = born ? required : forbidden;
+    const bool declared_msa_diameter = msa_screening(p.electrolyte_form) &&
+        std::any_of(d.entries.begin(), d.entries.end(), [](const Entry &e) { return e.field == "msa_diameter"; });
+    const Use msa_diameter = declared_msa_diameter ? Use{charged, charged, Positive} : forbidden;
+    if (declared_msa_diameter) p.msa_diameter_angstrom.resize(n);
     const Field fields[] = {
         {"charge_number", component, p.ideal_gas ? one : "elementary-charge", &P::charge_number,
          p.ideal_gas ? optional : required},
@@ -290,6 +294,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"debye_huckel_diameter", component, length, F::DebyeHuckelDiameter,
          msa_screening(p.electrolyte_form) ? optional : ion},
         {"born_diameter", component, length, F::BornDiameter, born ? ion : forbidden},
+        {"msa_diameter", component, length, F::MsaDiameter, msa_diameter},
         {"solvation_factor", component, one, &P::solvation_factor, born_input},
         {"born_solvent", component, one, &P::born_solvation_membership, born ? boolean : forbidden},
         {"ion_suppression_coefficient", component, one, F::IonSuppressionCoefficient, suppressionUse},
@@ -348,7 +353,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (p.ideal_gas && t.integers != &P::charge_number && t.values != &P::molar_mass_kg_per_mol) continue;
         schema[f.name] = &f;
         if (f.law >= 0) schema[f.name + suffix] = &f;
-        if (t.values && &f.layout != &weight && f.law < volume_correction_target) (p.*t.values).resize(f.layout.size);
+        if (t.values && &f.layout != &weight && t.family != F::MsaDiameter && f.law < volume_correction_target)
+            (p.*t.values).resize(f.layout.size);
     }
     p.charge_number.resize(n);
     if (!p.ideal_gas) p.molecular_ion.resize(n);

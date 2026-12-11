@@ -178,6 +178,7 @@ struct ParameterRecord final : FixedParameters {
     Scalar born_c_dielectric = Scalar(0.0);
     std::vector<Scalar> packing_diameter_angstrom;
     std::vector<Scalar> debye_huckel_diameter_angstrom;
+    std::vector<Scalar> msa_diameter_angstrom;  // empty unless declared for every ion
     std::vector<Scalar> born_diameter_angstrom;
     std::vector<Scalar> ion_suppression_coefficient;
     std::vector<Scalar> segment_count;

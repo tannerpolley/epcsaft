@@ -32,7 +32,7 @@ from .parameters import ParameterError, Parameters
 _FAMILIES = _enum_members(
     _core.ParameterFamily,
     "born_c_dielectric ionic_region_relative_permittivity segment_count packing_diameter debye_huckel_diameter "
-    "born_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij "
+    "born_diameter msa_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij "
     "association_energy_over_k association_volume k_ij_reciprocal_temperature_slope dielectric_volume "
     "dielectric_temperature temperature_law_coefficient cation_pair_mixing cation_triple_mixing pathway_weight",
     aliases={"segment_diameter": "SigmaConstant", "k_ij": "Kij", "l_ij": "Lij",

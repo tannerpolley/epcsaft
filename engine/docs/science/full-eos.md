@@ -638,8 +638,12 @@ and `msa-born` includes the existing Born term. The `fully-dissociated-debye-huc
 and `born` choices select DH screening. The separate permittivity and ionic
 dispersion declarations still supply their respective terms.
 
-MSA uses the segment size $\sigma_i$ as the additive contact diameter, including
-a declared temperature correlation. It describes charged hard spheres in the
+For `msa` or `msa-born`, declare `msa_diameter` as a positive constant in Å for
+every ion to set the additive MSA contact diameters independently. If no ion
+declares it, MSA uses the segment size $\sigma_i(T)$, including any temperature
+correlation. The declared diameter is an active parameter coordinate and also
+sets the ion packing limit. The hard-chain and Born terms use their own
+diameters. It describes charged hard spheres in the
 resolved dielectric continuum while PC-SAFT supplies the reference fluid. Its
 packing sum includes only ions. The density search and diagnostic grid use the
 smaller of the PC-SAFT and MSA density limits. DH uses its declared contact

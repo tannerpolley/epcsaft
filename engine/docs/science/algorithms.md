@@ -3302,7 +3302,7 @@ is finite when the other direction leaves this amplitude stationary on the
 pressure chart. Its regular screening coefficient comes from the quadratic
 term in ionic number densities. With $S=\sum_i n_i z_i^2$,
 $D=\sum_i n_i z_i^2 d_i$ and $C=\sum_i n_i z_i d_i$, use the finite-size
-diameter for Debye–Hückel and the segment diameter $\sigma_i$ for MSA.
+diameter for Debye–Hückel and the selected contact diameter $D_i$ for MSA (see `primitive_msa_auxiliaries`).
 The quadratic term in $\beta A/V$ is $\pi\ell_B^2 S D$ for Debye–Hückel and
 $\pi\ell_B^2 S D-\pi\ell_B C^2/2$ for MSA. The first follows by expanding
 `debye_finite_size_chi`. In `primitive_msa_helmholtz`, the leading root

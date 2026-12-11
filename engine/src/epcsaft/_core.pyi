@@ -907,6 +907,8 @@ class ParameterFamily:
     """Declared cation-triple mixing coefficient in kg^2/mol^2; slot in sorted cation-pair order."""
     PathwayWeight: ParameterFamily
     """Pathway weight coefficient b_0, b_alpha or b_T, dimensionless; slots 0, 1, 2."""
+    MsaDiameter: ParameterFamily
+    """Independent MSA contact diameter in Å; one slot per ion."""
 
 class ActiveParameter:
     """One independent parameter value assigned to native storage slots."""

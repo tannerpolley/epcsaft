@@ -837,7 +837,8 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(positive_vector(p.molar_mass_kg_per_mol), "ideal-gas molar masses");
         require(!ions, "ideal-gas neutral species");
         require(active_.empty() && p.segment_count.empty() && p.sigma_constant.empty() && p.dispersion_energy_over_k.empty()
-            && ns == 0 && !p.electrolyte_form.declared() && !p.permittivity_form.declared(), "ideal-gas unconsumed residual inputs");
+            && p.msa_diameter_angstrom.empty() && ns == 0 && !p.electrolyte_form.declared() && !p.permittivity_form.declared(),
+            "ideal-gas unconsumed residual inputs");
         return;
     }
     using Values = std::vector<double>;
@@ -893,13 +894,20 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(p.association_energy_over_k[i] >= 0.0, "association_energy_over_k");
         require(p.association_volume[i] >= 0.0, "association_volume");
     }
-    const bool born = born_charging(p.electrolyte_form);
+    const bool born = born_charging(p.electrolyte_form), msa = msa_screening(p.electrolyte_form);
+    const auto& msa_diameter = p.msa_diameter_angstrom;
+    if (!msa_diameter.empty()) {
+        require(msa && ions, "unconsumed msa_diameter");
+        check(nc, {{msa_diameter, "msa_diameter"}});
+    }
     for (std::size_t i = 0; i < nc; ++i) {
+        if (!msa_diameter.empty())
+            require(p.charge_number[i] ? msa_diameter[i] > 0.0 : msa_diameter[i] == 0.0, "msa_diameter");
         const auto mass = p.molar_mass_kg_per_mol[i];
         require(mass >= 0.0 && (p.charge_number[i] || mass > 0.0), "molar_mass");
         if (!p.charge_number[i]) continue;
         require(molecular_ion(p, i) || p.packing_diameter_angstrom[i] > 0.0, "packing_diameter");
-        require(msa_screening(p.electrolyte_form) || p.debye_huckel_diameter_angstrom[i] > 0.0, "debye_huckel_diameter");
+        require(msa || p.debye_huckel_diameter_angstrom[i] > 0.0, "debye_huckel_diameter");
         require(!born || p.born_diameter_angstrom[i] > 0.0, "born_diameter");
     }
     require(std::isfinite(p.ionic_region_relative_permittivity) && (!born || p.ionic_region_relative_permittivity > 0.0),

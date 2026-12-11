@@ -245,6 +245,12 @@ Scalar finite_size_chi(const Scalar& reduced, bool use_series) {
         / (reduced * reduced * reduced);
 }
 
+template <typename Fixed, class ParameterSet>
+Fixed msa_contact_diameter(const std::vector<Fixed>& sigma, const ParameterSet& parameters, std::size_t i) {
+    const auto& declared = parameters.msa_diameter_angstrom;
+    return declared.empty() ? sigma[i] : Fixed(declared[i]);
+}
+
 template <typename Scalar, class ParameterSet, typename Fixed>
 ElectrolyteResult<Scalar> electrolyte_contribution(
     const Fixed& temperature,
@@ -291,7 +297,8 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         const Scalar number_density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
         if (permittivity_primal(scalar_lead(number_density)) == 0.0)
             return {bulk_permittivity, Scalar(0.0)};
-        const auto evaluated = msa && !segment_sizes ? segment_sigma(temperature, parameters) : std::vector<Fixed>{};
+        const auto evaluated = msa && parameters.msa_diameter_angstrom.empty() && !segment_sizes
+            ? segment_sigma(temperature, parameters) : std::vector<Fixed>{};
         const auto& sigma = segment_sizes ? *segment_sizes : evaluated;
         const Scalar bjerrum_length = Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
             / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
@@ -304,7 +311,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
                 const int z = parameters.charge_number[i];
                 if (z == 0) continue;
                 const auto charge = mole_fractions[i] * z;
-                const auto size = msa ? sigma[i] : parameters.debye_huckel_diameter_angstrom[i];
+                const Fixed size = msa ? msa_contact_diameter(sigma, parameters, i) : Fixed(parameters.debye_huckel_diameter_angstrom[i]);
                 charge_square += charge * z;
                 size_moment += charge * z * size;
                 if (msa) charge_size += charge * size;
@@ -316,7 +323,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
             if (parameters.charge_number[i] == 0) continue;
             inputs.push_back(number_density * mole_fractions[i]);
-            inputs.emplace_back(sigma[i]);
+            inputs.emplace_back(msa_contact_diameter(sigma, parameters, i));
             inputs.emplace_back(static_cast<double>(parameters.charge_number[i]));
         }
         const Scalar gamma = msa_gamma(inputs);

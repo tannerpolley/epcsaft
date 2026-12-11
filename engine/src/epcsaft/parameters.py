@@ -179,7 +179,7 @@ def _scalar(item: Mapping[str, object], field: str, index: Sequence[int], laws: 
 _FAMILY_DEFAULTS = dict.fromkeys(("base", "association", "electrolyte", "permittivity")) | {"polar": "none"}
 _FIELDS = {
     "component": dict.fromkeys(
-        ("segment_count dispersion_energy_over_k packing_diameter debye_huckel_diameter born_diameter "
+        ("segment_count dispersion_energy_over_k packing_diameter debye_huckel_diameter born_diameter msa_diameter "
          "solvation_factor relative_permittivity solvent_molar_volume dielectric_volume dielectric_temperature "
          "dipole_scaling polarizability_scaling correlation_integral_parameter dipole_moment dipole_count "
          "quadrupole_moment quadrupole_count").split()
