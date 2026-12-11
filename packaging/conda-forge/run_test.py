@@ -190,7 +190,8 @@ hexane = epcsaft.Parameters.from_packets(packet_root, [("feos-gross-sadowski-200
 assert hexane.component_ids == ("hexane",)
 water = epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-N")
 assert [(row.packet, row.component_id, row.loadable) for row in water] == [
-    ("feos-gross-sadowski-2002/1", "water", True)
+    ("feos-gross-sadowski-2002/1", "water", True),
+    ("feos-gross-sadowski-2002-binary/1", "water", True),
 ], water.message
 
 # The packaged lithium bicarbonate example builds from its installed JSON inputs.
