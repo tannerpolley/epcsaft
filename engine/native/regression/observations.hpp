@@ -24,7 +24,7 @@ enum class ObservationKind {
     Density, IsobaricHeatCapacity, EquilibriumIsobaricHeatCapacity, PhaseDensity, EquilibriumPressure, EquilibriumTemperature, PhaseMoleFraction,
     PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, LogEquilibriumConstant, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, SystemEnthalpy, FeedEnthalpy, Stability,
     PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration,
-    IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex
+    IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential
 };
 EPC_API bool addition(ObservationKind kind);
 EPC_API bool pressure_closed(ObservationKind kind);
@@ -65,7 +65,7 @@ struct Observation final {
     double basis_amount = 0, loading_cap = 0;
     std::array<double, 2> loading_bounds{};
     std::vector<double> loading_grid;
-    std::string reaction;  // LogEquilibriumConstant: named source record at problem.temperature.value.
+    std::string reaction;  // Named reaction source for LogEquilibriumConstant or calibration law for CellPotential.
     std::size_t phase = 0;
     std::vector<std::size_t> species;
     std::size_t denominator_phase = 0;
@@ -85,6 +85,7 @@ struct Observation final {
     bool negative_log10 = false;
     std::vector<std::pair<double, Observation>> log_terms{};  // selectors on this row's problem
     std::optional<Countercurrent> countercurrent;
+    double electron_count = 0.0;  // CellPotential only
 };
 
 struct HydrationHold final {
@@ -184,16 +185,17 @@ using equilibrium::same_reaction;
 EPC_API bool same_state(const Observation& left, const Observation& right);
 Observation pressure_reference_row(const Observation& observation);
 // Returns whether compiled predicates remain after declaration admission.
-EPC_API bool validate_declaration(const Observation&, const HelmholtzModel&);
+EPC_API bool validate_declaration(const Observation&, const HelmholtzModel&, const CalibrationLaws& = {});
 EPC_API void validate(const Observation& observation, const HelmholtzModel& model,
-              const equilibrium::CompiledSystem* prepared = nullptr);
-EPC_API void project_prediction(const HelmholtzModel& model, const Observation& observation, Prediction& prediction);
+              const equilibrium::CompiledSystem* prepared = nullptr, const CalibrationLaws& calibration_laws = {});
+EPC_API void project_prediction(const HelmholtzModel& model, const Observation& observation, Prediction& prediction,
+    const CalibrationLaws& calibration_laws = {});
 class ReferenceCache final {
 private:
     friend struct ObservationPredictor;
     friend EPC_API std::vector<PredictionGradient> differentiate_group(const HelmholtzModel&, const std::vector<const Observation*>&,
         const Prediction&, const CoordinateSet&, const std::vector<ObservationInputDirection>&,
-        const std::function<void(const double*, double*)>&, ReferenceCache*);
+        const std::function<void(const double*, double*)>&, ReferenceCache*, const CalibrationLaws&);
     friend void set_previous_initial(ReferenceCache&, const Prediction*);
     friend void clear_pressures(ReferenceCache&);
     std::vector<std::pair<Observation, InfiniteDilutionReference>> infinite_dilution;
@@ -226,19 +228,22 @@ EPC_API Prediction predict(
     bool same_parameters = false,
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
     const std::vector<const Observation*>& admission = {}, bool recover_bubble = false,
-    const Prediction* earlier = nullptr, const equilibrium::DriverLimits* limits = nullptr
+    const Prediction* earlier = nullptr, const equilibrium::DriverLimits* limits = nullptr, const CalibrationLaws& calibration_laws = {}
 );
 EPC_API Prediction predict_validated(const HelmholtzModel& model, const Observation& observation,
     std::shared_ptr<const equilibrium::PreparedSuppliedTrials> supplied = {}, const Prediction* start = nullptr,
-    const equilibrium::EquilibriumWorkLimits* limits = nullptr, std::vector<std::string> component_ids = {});
+    const equilibrium::EquilibriumWorkLimits* limits = nullptr, std::vector<std::string> component_ids = {},
+    const CalibrationLaws& calibration_laws = {});
 EPC_API PredictionGradient differentiate(
-    const HelmholtzModel& model, const Observation& observation, const Prediction& prediction
+    const HelmholtzModel& model, const Observation& observation, const Prediction& prediction,
+    const CalibrationLaws& calibration_laws = {}
 );
 EPC_API std::vector<PredictionGradient> differentiate_group(
     const HelmholtzModel& model, const std::vector<const Observation*>& observations, const Prediction& prediction,
     const CoordinateSet& coordinates = {},
     const std::vector<ObservationInputDirection>& inputs = {},
-    const std::function<void(const double*, double*)>& optimizer_action = {}, ReferenceCache* references = nullptr
+    const std::function<void(const double*, double*)>& optimizer_action = {}, ReferenceCache* references = nullptr,
+    const CalibrationLaws& calibration_laws = {}
 );
 enum class CheckMetric { AbsoluteDifference, AbsoluteLog10Ratio };
 EPC_API std::pair<double, double> check_error(CheckMetric metric, const Observation& row, double prediction);

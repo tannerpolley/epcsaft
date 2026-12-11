@@ -59,6 +59,7 @@ declared problem; a mass basis multiplies by the fixed molar masses.
 |---|---|---|---|
 | Density | $T$, $P$, normalized $\mathbf{x}$, declared branch | pressure closure `state_at_pressure`; the resolved branch and stable-root count are retained (one stable root is returned as Unspecified) | mol m$^{-3}$ or kg m$^{-3}$ |
 | LogEquilibriumConstant | fixed positive `problem.temperature.value`, named `reaction`, declared source record | `evaluate_reaction_properties` for a/b/c/d, or ln(scalar K); no equilibrium solve | 1 |
+| CellPotential | One fixed-T/P liquid, positive electron count, charge-neutral activity terms and named calibration law | Nernst potential using the solved liquid activities and a separate four-coefficient calibration law | V |
 | IsobaricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, fixed thermochemistry record | pressure closure `state_at_pressure`; total molar $c_p$ | J mol$^{-1}$ K$^{-1}$ |
 | IsochoricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, thermochemistry covering $T$ | pressure closure and Properties first actions for total molar $c_v$ (EqID: `total_heat_capacity_cv`) | J mol$^{-1}$ K$^{-1}$ |
 | EquilibriumIsobaricHeatCapacity | driven $T/P$ or PH (free $T$, fixed $P$, enthalpy target), declared equilibrium/feed, fixed record thermochemistry and source references | Equilibrium's extensive H thermal A1 divided by the feed sum and thermal increment (driven $T/P$), or the enthalpy increment over the feed sum and the temperature A1 along the enthalpy target (PH) (EqID: `equilibrium_isobaric_heat_capacity`) | J mol-feed$^{-1}$ K$^{-1}$ |
@@ -207,6 +208,16 @@ row = regression.observation(parameters, "pressure", problem,
 row.kind = regression.ObservationKind.LogEquilibriumConstant
 row.reaction = "named_reaction"
 ```
+
+Use `regression.cell_potential` for reference-fugacity cell measurements.
+Pass `calibration_laws` as a mapping from name to `ReactionLogPolynomial`
+to prediction, differentiation or fitting. The row takes the calibration
+name, electron count, observed voltage and residual scale in volts. Pair
+each signed stoichiometric coefficient with a solute or solvent activity
+selector on the same fixed-T/P liquid problem. The potential and the
+gas-fugacity correction follow [the cell equation](../../equations.md#regression_cell_potential).
+The calibration coefficients enter only the observation through A–D reaction
+coordinates. Read the fitted named laws from `result.chart.reaction_laws`.
 
 ## Stability requirement rows
 

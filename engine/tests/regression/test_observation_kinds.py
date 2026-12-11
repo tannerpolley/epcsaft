@@ -1,6 +1,6 @@
 """Public declarations and numerical falsifiers for regression observation kinds."""
 from dataclasses import replace
-from math import exp, isfinite
+from math import exp, isfinite, log
 from struct import pack
 from sys import float_info
 from typing import Any
@@ -9,7 +9,7 @@ import pytest
 
 from epcsaft import Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import regression as reg
-from epcsaft.equilibrium import Amounts, CriticalDeclaration, Free, Phase, Pinned, Problem, solve_equilibrium
+from epcsaft.equilibrium import Amounts, CriticalDeclaration, Free, Phase, Pinned, Problem, Reaction, solve_equilibrium
 from tests.native_inputs import ETHANE, HALITE_LN_K, HALITE_T, halite_in_water, held_parameters, p3_forms, parameters as synthetic_parameters, record
 from tests.packets import parameters_json
 
@@ -40,13 +40,15 @@ def saturation(component: str, T: float | Free, P: float | Free) -> Problem:
 
 
 def check_columns(evidence: Any, label: str, parameters: Parameters, rows: list[reg.Observation],
-                  coordinates: list[reg.Coordinate], thermal: Any = None) -> None:
+                  coordinates: list[reg.Coordinate], thermal: Any = None,
+                  calibration_laws: dict[str, reg.ReactionLogPolynomial] | None = None) -> None:
     size = len(coordinates)
 
     def point(k: int, h: float) -> reg.ObservationEvaluation:
         optimizer = [0.0] * size
         optimizer[k] = h
-        result = reg.differentiate(parameters, coordinates, rows, optimizer=optimizer, thermochemistry=thermal)
+        result = reg.differentiate(parameters, coordinates, rows, optimizer=optimizer, thermochemistry=thermal,
+                                   calibration_laws=calibration_laws)
         assert isinstance(result, reg.ObservationEvaluation)
         assert result.statuses == [STATUS.Available] * len(rows), result.statuses
         return result
@@ -64,7 +66,8 @@ def check_columns(evidence: Any, label: str, parameters: Parameters, rows: list[
             difference = abs(exact - richardson)
             tolerance = 1e-7 * abs(exact) + 16 * rounding
             evidence.observe(f"{label}/row-{i}/column-{k}", native=exact, richardson=richardson,
-                             difference=difference, limit=tolerance)
+                             difference=difference, limit=tolerance,
+                             relative_error=difference / abs(exact) if exact else None)
             assert difference <= tolerance
 
 
@@ -231,3 +234,117 @@ def test_halite_decades_absent_solid_columns_and_recovery(evidence: Any) -> None
     failure, = refused.failures
     assert refused.status == "initial_evaluation_failed" and failure.status == STATUS.ActionUnavailable
     assert "no admitted ln K temperature slope" in failure.message
+
+
+
+def test_cell_potential_calibration(evidence: Any) -> None:
+    water, proton, chloride = "water", "hydrogen-cation", "chloride-anion"
+    parameters = Parameters.from_json(parameters_json("figiel-yu-held-2025", 4), components=(water, proton, chloride))
+    model = Mixture(parameters)
+    law_name = "HCl cell"
+    gas_constant = _core.GAS_CONSTANT_J_PER_MOL_K
+    faraday = 6.02214076e23 * 1.602176634e-19
+    molality = 0.1
+    truth = (6.0, 120.0, 1.2, 0.0)
+    law = reg.ReactionLogPolynomial(*truth, 300.0, 250.0, 450.0, "Harned")
+    laws = {law_name: law}
+
+    def declaration(T: float, salt: float = molality) -> Problem:
+        return Problem(T=T, P=1e5, feed=Amounts({water: 1.0, proton: salt * parameters.molar_masses[0], chloride: salt * parameters.molar_masses[0]}),
+                       phases=[Phase("L", kind="liquid", support=[water, proton, chloride])])
+
+    def terms(problem: Problem) -> list[tuple[float, reg.Observation]]:
+        return [(1.0, row(parameters, "solute_activity", problem, phase="L", species=[ion], solvent=water))
+                for ion in (proton, chloride)]
+
+    def cell(activity_terms: list[tuple[float, reg.Observation]], n: float = 1.0) -> reg.Observation:
+        return reg.cell_potential(activity_terms, calibration_law=law_name, electron_count=n, observed=0, scale=1)
+
+    # The packet supplies numerical test parameters. The three temperatures test the law rank.
+    temperatures = (280.0, 320.0, 370.0)
+    problems = [declaration(T) for T in temperatures]
+    cells = [cell(terms(problem)) for problem in problems]
+    for T, problem, item in zip(temperatures, problems, cells, strict=True):
+        gamma = reg.electrolyte(parameters, "mean_ionic_activity_coefficient", T, 1e5, {water: 1.0},
+                                ions=(proton, chloride), stoichiometry=(1, 1), molality=molality,
+                                observed=1, form="difference", scale=1)
+        mean = available(model, gamma)
+        expected = gas_constant * T / faraday * (truth[0] + truth[1] / T + truth[2] * log(T / 300)
+                                                 - 2 * log(molality * mean))
+        prediction = reg.predict(model, item, calibration_laws=laws)
+        assert prediction.status == STATUS.Available and prediction.value is not None, prediction.message
+        assert prediction.unit == "V"
+        evidence.compare(f"cell/identity/{T}", prediction.value, expected, difference=prediction.value - expected)
+        assert prediction.value == pytest.approx(expected, rel=1e-10, abs=0)
+        reference = solve_equilibrium(model, problem)
+        assert prediction.solved is not None
+        for actual, baseline in (
+            (prediction.solved.mole_fractions, reference.mole_fractions),
+            (prediction.solved.molar_densities, reference.molar_densities),
+            (prediction.solved.amounts, reference.amounts),
+        ):
+            assert pack(f"{len(actual)}d", *actual) == pack(f"{len(baseline)}d", *baseline)
+
+    coefficients = [
+        reg.reaction_coordinate(law_name, letter, origin=value, scale=scale)
+        for letter, value, scale in zip("abcd", truth, (1.0, 300.0, 1.0, 0.003), strict=True)
+    ]
+    # Exercise a solvent term and a different electron count in the same solved-state action batch.
+    solvent = row(parameters, "solvent_activity", problems[0], phase="L", species=[water])
+    solvent_cell = cell([*terms(problems[0]), (-0.5, solvent)], n=2.0)
+    eos = reg.coordinate(parameters, [("dispersion_energy_over_k", water, 1.0)], origin=353.95, scale=20.0)
+    check_columns(evidence, "cell/jacobian", parameters, [*cells, solvent_cell],
+                  [eos, *coefficients], calibration_laws=laws)
+
+    observed = _core.observations_at(parameters._native, coefficients[:3], [0.0] * 3, [], cells, [0.0] * 3,
+                                     calibration_laws=laws)
+    def controls(workers: int) -> reg.FitControls:
+        return reg.FitControls(maximum_iterations=50, maximum_elapsed_time_seconds=60, workers=workers,
+                               function_tolerance=1e-16, gradient_tolerance=1e-14, parameter_tolerance=1e-12)
+
+    runs = []
+    for workers in (1, 2):
+        result, = reg.fit(parameters, coefficients[:3], observed, starts=[[0.2, -0.2, 0.2]], calibration_laws=laws,
+                          controls=controls(workers), prediction_rows=[solvent_cell])
+        assert result.usable and result.status == "converged", (result.status, result.message)
+        assert result.covariance.rank == 3
+        assert result.physical == pytest.approx(truth[:3], rel=1e-6, abs=0)
+        fitted = result.chart.reaction_laws[law_name]
+        assert (fitted.a, fitted.b, fitted.c) == tuple(result.physical)
+        predicted = result.prediction_uncertainty[0]
+        assert predicted.observation_status == STATUS.Available and predicted.value is not None
+        relative_errors = [abs(a - b) / abs(b) for a, b in zip(result.physical, truth[:3], strict=True)]
+        evidence.observe(f"cell/recovery/workers-{workers}", result=result.physical, relative_errors=relative_errors,
+                         rank=result.covariance.rank, cost=result.final_cost)
+        arrays = (result.physical, result.optimizer, result.predictions, result.residuals,
+                  result.optimizer_jacobian, [predicted.value])
+        runs.append((tuple(pack(f"{len(a)}d", *a) for a in arrays), result.statuses, result.status, result.termination))
+    assert runs[0] == runs[1]
+    evidence.observe("cell/worker-identity-and-state", worker_bit_identity=True, liquid_state_bit_identity=True)
+
+    deficient, = reg.fit(parameters, coefficients, observed, starts=[[0.2, -0.2, 0.2, 0.1]],
+                         calibration_laws=laws, controls=controls(1))
+    assert deficient.usable and deficient.covariance.status == "rank_deficient" and deficient.covariance.rank == 3
+    evidence.observe("cell/rank-deficiency", rank=deficient.covariance.rank, status=deficient.covariance.status)
+
+    with pytest.raises(ParameterError, match="charge-neutral"):
+        reg.predict(model, cell(terms(problems[0])[:1]), calibration_laws=laws)
+    with pytest.raises(ParameterError, match="electron count"):
+        reg.predict(model, cell(terms(problems[0]), n=0.0), calibration_laws=laws)
+    with pytest.raises(ParameterError, match="named calibration law"):
+        reg.predict(model, cells[0])
+    with pytest.raises(ParameterError, match="cell activity is nonpositive"):
+        reg.predict(model, cell(terms(declaration(280.0, 0.0))), calibration_laws=laws)
+
+    collision = replace(problems[0], reactions=[Reaction({water: -1.0, proton: 1.0, chloride: 1.0},
+                                                        name=law_name, equilibrium_constant=1.0)])
+    conflicting_row = row(parameters, "phase_density", collision, phase="L", mass_basis=False)
+    refused = reg.fit(parameters, coefficients[:3], [*observed, conflicting_row], calibration_laws=laws, controls=controls(1))
+    assert refused.status == "invalid_setup" and "collides with an equilibrium reaction" in refused.message
+    shift = reg.reaction_enthalpy_shift(law_name, pivot_temperature=300.0, origin=0, scale=1, bounds=(-1, 1))
+    log_shift = reg.reaction_log_shift({law_name: 1.0, "other": -1.0}, origin=0, scale=1, bounds=(-1, 1))
+    for coordinate in (shift, log_shift):
+        refused = reg.fit(parameters, [coordinate], observed, calibration_laws=laws, controls=controls(1))
+        assert refused.status == "invalid_setup" and "shift on a calibration law" in refused.message
+    evidence.observe("cell/refusals", charged_terms=True, electron_count=True, missing_law=True,
+                     nonpositive_activity=True, name_collision=True, enthalpy_shift=True, log_shift=True)

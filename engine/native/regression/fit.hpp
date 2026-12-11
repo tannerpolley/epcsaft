@@ -125,6 +125,7 @@ struct FitRequest final {
     std::vector<std::size_t> groups{};  // declared labels, one per observation
     std::vector<GaussianPrior> priors{};
     std::vector<std::size_t> multiplicities{};  // internal robust bootstrap replication, one count per observation
+    CalibrationLaws calibration_laws{};
 };
 
 // One rejected trial: the observation that failed, its typed cause and the optimizer point. A

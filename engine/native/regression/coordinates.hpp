@@ -15,6 +15,7 @@
 namespace epcsaft::regression {
 
 struct Observation;
+using CalibrationLaws = std::map<std::string, ReactionLogPolynomial>;
 enum class ReactionCoefficient { A, B, C, D, EnthalpyShift, LogShift };
 struct ReactionCoordinate final {
     std::string name;
@@ -65,7 +66,7 @@ struct CoordinateSet final {
     EPC_API std::vector<std::size_t> tie() const;
     // Optimizer values of the parameters' current physical values; tied slots must agree.
     EPC_API std::vector<double> start(const Parameters& parameters, const std::vector<Observation>& observations = {},
-                              const std::optional<ThermochemistryRecord>& thermochemistry = {}) const;
+                              const std::optional<ThermochemistryRecord>& thermochemistry = {}, const CalibrationLaws& calibration_laws = {}) const;
     // Mapped target value per physical row from v.
     EPC_API std::vector<double> physical(const std::vector<double>& optimizer) const;
     EPC_API bool within_bounds(const std::vector<double>& optimizer) const;
@@ -73,14 +74,15 @@ struct CoordinateSet final {
     EPC_API std::pair<std::vector<double>, std::vector<double>> optimizer_bounds() const;
     // A copy of `parameters` with every slot (both mirrored entries of a pair) rewritten.
     EPC_API Parameters apply(Parameters parameters, const std::vector<double>& optimizer) const;
-    EPC_API std::map<std::string, ReactionLogPolynomial> apply(std::vector<Observation>& observations, const std::vector<double>& optimizer, bool shifts = true) const;
+    EPC_API std::map<std::string, ReactionLogPolynomial> apply(std::vector<Observation>& observations, const std::vector<double>& optimizer, bool shifts = true, CalibrationLaws* calibration_laws = nullptr) const;
 };
 
 // Reject invalid charts, conflicting named reaction declarations and constants fixed by other inputs.
 EPC_API void validate(const CoordinateSet& set, const Parameters& parameters, const std::vector<Observation>& observations = {},
-              const std::optional<ThermochemistryRecord>& thermochemistry = {});
+              const std::optional<ThermochemistryRecord>& thermochemistry = {}, const CalibrationLaws& calibration_laws = {});
 std::vector<Observation> prediction_reaction_basis(const CoordinateSet&, const std::vector<Observation>& admitted);
 double admit_reaction_law(const ReactionCoordinate& target, std::size_t components,
-    const std::vector<Observation>& observations, const std::optional<ThermochemistryRecord>& thermochemistry);
+    const std::vector<Observation>& observations, const std::optional<ThermochemistryRecord>& thermochemistry, const CalibrationLaws& calibration_laws);
+void validate_calibration_laws(const CalibrationLaws&, const std::vector<Observation>&);
 
 }  // namespace epcsaft::regression
