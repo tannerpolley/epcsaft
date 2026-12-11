@@ -603,7 +603,13 @@ a value the model refuses returns `invalid_input`. IDAES `PressureProperties` de
 them as `epcsaft_active_parameter[k]` on the parameter block, dimensionless to Pyomo,
 fixed at the model's `active_parameter_values`; unfix them to estimate. A zero
 neutral weight follows the exact infinite-dilution limit when the weights sum
-to a positive value. A resolved opposite-side root is refused. A sole unclassified root is admitted
+to a positive value. A zero ion weight has smooth ordinary property derivatives
+when ionic strength is positive. At an ion-free solvent, density, enthalpy and
+solvent fugacity admit first salt actions and mixed salt–tangent actions. Ion
+fugacity salt slopes and two-salt curvatures are singular, so an ASL request for
+one of these entries returns `support_insertion` for the selected row. Marking
+salt weights constant retains the values and tangent Hessians. A resolved
+opposite-side root is refused. A sole unclassified root is admitted
 for ordinary property records; `require_phase_identity=True` refuses it for the
 initial classified-root VLE domain. Public `pressure_actions` diagnostics expose
 `branch`, `returned_branch` and `stable_root_count` for the endpoint audit.

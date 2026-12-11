@@ -1002,11 +1002,13 @@ void properties_p4() {
         support.action.value_or(std::numeric_limits<double>::quiet_NaN()), support_limit, "symmetric_close_1e-9_1e-12",
         support_change, "infinite-dilution-extrapolation", "neutral x=(1,0), dx=(-.01,.01), eps=1e-7");
     epcsaft::HelmholtzModel aqueous(properties_support::aqueous_electrolyte());
-    const auto ionic = aqueous.density_actions(300.0, 1000.0, {1.0, 0.0, 0.0}, {observables[5]},
-        {epcsaft::DensityActionDirection{0.0, 0.0, {-0.02, 0.01, 0.01}, {}}});
-    const bool ionic_insertion = ionic.results[0].status == epcsaft::PropertyActionStatus::IonicInsertion;
+    const epcsaft::DensityActionDirection salt{0.0, 0.0, {-0.02, 0.01, 0.01}, {}};
+    const auto ionic = aqueous.density_actions(300.0, 1000.0, {1.0, 0.0, 0.0}, {observables[5]}, {salt, salt});
+    const auto& curvature = ionic.results.front();
+    const bool ionic_insertion = curvature.status == epcsaft::PropertyActionStatus::IonicInsertion
+        && curvature.value && !curvature.action;
     recording_support::compare_custom("supplemental/ionic-insertion", "status", "bool", ionic_insertion ? 1.0 : 0.0,
-        1.0, "absolute", ionic_insertion, "ionic", "aqueous x=(1,0,0), dx=(-.02,.01,.01)");
+        1.0, "absolute", ionic_insertion, "ionic curvature", "aqueous x=(1,0,0), dx=(-.02,.01,.01) twice");
     epcsaft::HelmholtzModel endpoint_model(
         properties_support::ethane(), {}, p3_record(p3_forms()[0].second));
     const auto endpoint_action = endpoint_model.density_actions(250.0, 1000.0, {1.0},

@@ -741,30 +741,42 @@ std::vector<double> project_parameters(const HelmholtzModel& model, const std::v
     return result;
 }
 
-std::array<PropertyActionStatus, 2> support_status(
+struct CompositionMotion {
+    bool absent_neutral = false;
+    std::size_t ion_directions = 0;
+
+    PropertyActionStatus support_status() const {
+        if (ion_directions) return PropertyActionStatus::IonicInsertion;
+        return absent_neutral ? PropertyActionStatus::SupportChange : PropertyActionStatus::Available;
+    }
+};
+
+CompositionMotion composition_motion(
     const HelmholtzModel& model, const std::vector<double>& composition,
     const std::vector<ActionDirection>& directions
 ) {
-    bool support = false, ionic = false;
+    CompositionMotion support;
     for (const auto& direction : directions) {
+        bool ionic = false;
         for (std::size_t i = 0; i < composition.size(); ++i) {
             if (composition[i] != 0.0 || direction.composition[i] == 0.0) continue;
-            (model.parameters().charge_number[i] == 0 ? support : ionic) = true;
+            (model.parameters().charge_number[i] == 0 ? support.absent_neutral : ionic) = true;
         }
+        support.ion_directions += ionic;
     }
-    const auto status = [&](bool singular) { return ionic ? PropertyActionStatus::IonicInsertion
-        : singular ? PropertyActionStatus::SupportChange : PropertyActionStatus::Available; };
-    const auto& parameters = model.parameters();
-    const bool multipole = !parameters.dipole_count.empty() || !parameters.quadrupole_count.empty();
-    return {status(support), status(support && multipole)};
+    return support;
+}
+
+bool cation_mixing_insertion(const Parameters& p, const std::vector<double>& x, std::size_t component, bool ion_free = false) {
+    for (const auto& [s, i, j, k] : p.cation_mixing)
+        if (x[s] == 0.0 && x[component] == 0.0
+            && ((component == static_cast<std::size_t>(i) && (ion_free || x[j] > 0.0))
+                || (component == static_cast<std::size_t>(j) && (ion_free || x[i] > 0.0)))) return true;
+    return false;
 }
 
 bool ionic_insertion_value(const Parameters& p, const std::vector<double>& x, std::size_t component, bool charged) {
-    if (!charged && p.charge_number[component] != 0) return true;
-    for (const auto& [s, i, j, k] : p.cation_mixing)
-        if (x[s] == 0.0 && ((component == static_cast<std::size_t>(i) && x[i] == 0.0 && x[j] > 0.0)
-            || (component == static_cast<std::size_t>(j) && x[j] == 0.0 && x[i] > 0.0))) return true;
-    return false;
+    return (!charged && p.charge_number[component] != 0) || cation_mixing_insertion(p, x, component);
 }
 
 void validate_cation_mixing(const Parameters& p) {
@@ -1239,17 +1251,18 @@ HelmholtzDerivatives HelmholtzModel::evaluate_point(detail::HelmholtzWorkspace& 
 // ponytail: retain two signatures for alternating phases; widen only for measured multi-signature churn.
 bool HelmholtzModel::ensure_tape(detail::HelmholtzWorkspace& workspace, const std::vector<double>& point, const std::vector<double>& sites,
     const detail::PredicateSignature& signature, const IdealIntervals& correlations,
-    double ideal_pressure, bool residual) const {
+    double ideal_pressure, bool residual, bool born_insertion) const {
     const auto matches = [&](const auto& tape) {
         return tape != nullptr && tape->regular_count == point.size() && tape->predicates == signature && tape->residual_available == residual
-            && tape->ideal_available == !correlations.empty();
+            && tape->ideal_available == !correlations.empty() && tape->born_insertion == born_insertion;
     };
     if (matches(workspace.tape)) return false;
     if (matches(workspace.previous_tape)) {
         workspace.tape.swap(workspace.previous_tape);
         return false;
     }
-    workspace.previous_tape = detail::HelmholtzTape::record(*this, point, sites, signature, correlations, ideal_pressure, residual);
+    workspace.previous_tape = detail::HelmholtzTape::record(*this, point, sites, signature, correlations, ideal_pressure,
+        residual, false, born_insertion);
     workspace.tape.swap(workspace.previous_tape);
     ++workspace.counters.recordings;
     return true;
@@ -1427,7 +1440,7 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
         }
     }
     ResidualEnergyAction out;
-    out.status = support_status(*this, amounts, insertion)[0];
+    out.status = composition_motion(*this, amounts, insertion).support_status();
     if (out.status != Status::Available) return out;
 
     EnergyActionCenter local;
@@ -1530,7 +1543,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
         && std::isfinite(d.pressure) && d.composition.empty(), "reference path");
     require(!error || order <= 1, "reference error order");
     ReferenceTaylor out;
-    const auto support = support_status(*this, x, {{0, 0, nu, {}}})[0];
+    const auto support = composition_motion(*this, x, {{0, 0, nu, {}}}).support_status();
     if (dilute) require(!detail::charged_support(x, parameters_), "ion-free reference solvent required");
     else if (support != PropertyActionStatus::Available) { out.status = support; return out; }
 
@@ -1711,6 +1724,10 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     const bool need_residual = fugacity || std::any_of(residual.begin(), residual.end(), [](bool v) { return v; });
     const bool close_density = root && root->convergence.stop == core::Stop::converged &&
         (need_residual || ideal[2] || observables.empty());
+    const bool ion_free = parameters_.electrolyte_form.declared() && !detail::charged_support(x, parameters_);
+    bool undefined_insertion = ion_free;
+    for (std::size_t i = 0; undefined_insertion && i < x.size(); ++i)
+        if (x[i] > 0.0 && dielectric_solvent_component(i, parameters_)) undefined_insertion = false;
 
     IdealIntervals intervals;
     auto ideal_status = Status::MissingThermochemistry;
@@ -1756,9 +1773,10 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     const auto association_status = center.point.status;
     const bool available = association_status == Status::Available;
     const bool tape_residual = (need_residual || close_density) && !center.refusal;
+    const bool born_insertion = tape_residual && ion_free && !undefined_insertion && born_charging(parameters_.electrolyte_form);
     work.recordings = (tape_residual || !intervals.empty()) && ensure_tape(workspace, point, center.point.sites,
         predicate_signature(t, x, !intervals.empty()), intervals,
-        thermochemistry_ ? thermochemistry_->standard_pressure : 0.0, tape_residual);
+        thermochemistry_ ? thermochemistry_->standard_pressure : 0.0, tape_residual, born_insertion);
     if (work.recordings) center.paths.clear();
     if (tape_residual || !intervals.empty()) workspace.tape->site_values = center.point.sites;
     work.thermal_evaluations = std::count_if(intervals.begin(), intervals.end(), [](auto interval) { return interval != nullptr; });
@@ -1782,7 +1800,20 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         motion.push_back({d.temperature, d.molar_density, d.composition, project_parameters(*this, d.parameter)});
         scale[motion.size() - 1] = normalize(motion.back());
     }
-    const auto support = support_status(*this, x, motion);
+    const auto support = composition_motion(*this, x, motion);
+    const bool multipole = !parameters_.dipole_count.empty() || !parameters_.quadrupole_count.empty();
+    const auto smooth_support = support.absent_neutral && multipole ? Status::SupportChange : Status::Available;
+    const bool undefined_mixing = std::any_of(parameters_.cation_mixing.begin(), parameters_.cation_mixing.end(),
+        [&](const auto& term) {
+            return x[term[0]] == 0.0 && std::any_of(motion.begin(), motion.end(), [&](const auto& d) {
+                return (x[term[1]] == 0.0 && d.composition[term[1]] != 0.0)
+                    || (x[term[2]] == 0.0 && d.composition[term[2]] != 0.0);
+            });
+        });
+    // At the ion-free face the screening energy starts at I^(3/2) and its ion amount partial at sqrt(I).
+    // The recorded regular part gives the exact contractions with at most one ionic label.
+    const bool singular_density = (ion_free && support.ion_directions > 1)
+        || (undefined_insertion && support.ion_directions) || undefined_mixing;
     const auto empty = [&] { return ActionDirection{0.0, 0.0, std::vector<double>(x.size()), std::vector<double>(active_.size())}; };
     std::vector<std::size_t> ids(count);
     std::iota(ids.begin(), ids.end(), 0);
@@ -1831,7 +1862,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
                 motion.push_back(std::move(d));
             }
             out.molar_density = rho;
-            out.density_status = support[1];
+            out.density_status = singular_density ? Status::IonicInsertion : smooth_support;
         } else if (close_density && available) out.density_status = Status::PressureSingular;
         zero = std::any_of(ids.begin(), ids.end(), [&](auto i) {
             const auto& d = motion[i];
@@ -1917,7 +1948,6 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             for (std::size_t i = 0; i < rows.size(); ++i) if (rows[i].component && projected[i]) *projected[i] = *projected[i] - log_z;
         }
     }
-    const bool charged = detail::charged_support(x, parameters_);
     const bool thermal_motion = std::any_of(directions.begin(), directions.end(), [](const auto& d) { return d.temperature != 0; });
     const bool defect = work.association_residual > policy::ASSOCIATION_ACTION_RESIDUAL.value;
     const double product = std::accumulate(scale.begin(), scale.end(), 1.0, std::multiplies<>());
@@ -1926,12 +1956,16 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         const bool only_ideal = is_ideal(row.observable), thermal = only_ideal || is_total(row.observable);
         const auto kind = property_index(row.observable);
         auto& jet = projected[i];
-        if (row.component && ionic_insertion_value(parameters_, x, *row.component, charged)) {
+        const bool ion_row = row.component && parameters_.charge_number[*row.component] != 0;
+        if (row.component && ((undefined_insertion && ion_row) || cation_mixing_insertion(parameters_, x, *row.component, ion_free))) {
             row.status = Status::IonicInsertion;
             jet.reset();
         } else if (thermal && ideal_status != Status::Available) row.status = ideal_status;
         else if (thermal && endpoint && thermal_motion) row.status = Status::ThermalBoundary;
-        else if (support[thermal && kind == 2 ? 0 : 1] != Status::Available) row.status = support[thermal && kind == 2 ? 0 : 1];
+        else if ((!only_ideal || (root && kind == 2)) &&
+            (singular_density || (ion_free && ion_row && support.ion_directions))) row.status = Status::IonicInsertion;
+        else if (thermal && kind == 2 && (support.absent_neutral || support.ion_directions)) row.status = Status::SupportChange;
+        else if (smooth_support != Status::Available) row.status = smooth_support;
         else if ((!only_ideal || (root && kind == 2)) && (!available || defect))
             row.status = available ? Status::AssociationResidual : association_status;
         else if ((root || (!only_ideal && kind == 3)) && !(slope > 0.0 && std::isfinite(slope)))
@@ -2175,6 +2209,7 @@ PropertyActionBatch HelmholtzModel::pressure_action(
     }
     auto batch = directional_actions(workspace, temperature, root.molar_density, mole_fractions,
         observables, validation, &root, pressure_directions, pressure, center);
+    batch.molar_density = root.molar_density;
     batch.density_pressure_closure = root.pressure_closure;
     return batch;
 }

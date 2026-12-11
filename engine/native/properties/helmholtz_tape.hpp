@@ -36,7 +36,7 @@ struct HelmholtzTape final {
     CppAD::ADFun<double> function, site_equations;
     PredicateSignature predicates;
     std::size_t regular_count = 0, site_count = 0, ideal_offset = 0, contribution_offset = 0;
-    bool residual_available = true, ideal_available = false;
+    bool residual_available = true, ideal_available = false, born_insertion = false;
     std::vector<double> site_values;
     std::vector<double> zero_point, zero_value, site_zero_point;
     std::vector<double> taylor_input, packed_input, residual_scales;
@@ -50,7 +50,8 @@ struct HelmholtzTape final {
         const IdealIntervals& ideal_correlations = {},
         double ideal_pressure = 0.0,
         bool include_residual = true,
-        bool reference_insertion = false
+        bool reference_insertion = false,
+        bool born_insertion = false
     ) {
         const auto& p = model.parameters();
         const auto components = p.component_count(), width = point.size();
@@ -75,7 +76,8 @@ struct HelmholtzTape final {
                 std::vector<AD>(input.begin() + 2 + components, input.begin() + width));
             const auto sigma = segment_sigma(temperature, mapped), diameter = segment_diameter(temperature, mapped, sigma);
             auto [electro, born] = supported_electrostatics(temperature, density, x, reference, mapped, &sigma);
-            if (reference_insertion) born = born_contribution(temperature, x, mapped, electro.bulk_relative_permittivity);
+            if (reference_insertion || born_insertion)
+                born = born_contribution(temperature, x, mapped, electro.bulk_relative_permittivity);
             const std::vector<AD> fractions(input.begin() + width, input.end());
             const auto strength = p.ideal_gas ? std::vector<AD>{} : association_delta(temperature, density, x, mapped, sigma, diameter);
             const auto products = association_products(density, x, mapped, fractions, strength);
@@ -102,6 +104,7 @@ struct HelmholtzTape final {
         tape->site_count = sites;
         tape->residual_available = include_residual;
         tape->ideal_available = thermal;
+        tape->born_insertion = born_insertion;
         tape->ideal_offset = ideal_offset;
         tape->contribution_offset = contributions ? 1 + sites : 0;
         if (include_residual) tape->site_values = site_fractions;

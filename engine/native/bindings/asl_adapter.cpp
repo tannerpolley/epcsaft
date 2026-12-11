@@ -639,7 +639,7 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
         [&](const HelmholtzModel::PressureAction& evaluate) {
             const auto run = [&](const std::vector<epcsaft::PressureActionDirection>& directions) {
                 const auto batch = evaluate(directions);
-                if (batch.density_status != Status::Available || !batch.molar_density) {
+                if (batch.density_status == Status::DensityUnavailable || !batch.molar_density) {
                     const auto& m = batch.density_message;
                     std::string root = batch.density_convergence ? "inner_iteration_failure" : "unavailable_derivative";
                     if (m.find("ambiguous") != std::string::npos) root = "ambiguous_branch";
@@ -660,7 +660,7 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                 const auto fail = [&](std::size_t row, int k, Status status) {
                     if (k < branch.failures[row].first)
                         branch.failures[row] = {k, "epcsaft_property:" + cause(status, status == Status::MissingThermochemistry ? "MissingThermochemistry" : status == Status::OutsideInterval ? "OutsideInterval" : "unavailable_derivative") + ":"
-                            + std::to_string(static_cast<int>(status)) + ":" + std::to_string(row)
+                            + std::to_string(static_cast<int>(status)) + ":" + (row == 0 ? "density" : std::to_string(row))
                             + ((status == Status::ThermalBoundary || status == Status::OutsideInterval) ? ": thermochemistry interval at T=" + epcsaft::core::optional_number(q[0]) + " K" : "")
                             + ((status == Status::OutsideInterval || status == Status::MissingThermochemistry) ? "" : "; site rank " + std::to_string(batch.diagnostics.site_rank)
                             + "; pivot ratio " + epcsaft::core::optional_number(batch.diagnostics.site_pivot_ratio)
@@ -671,7 +671,12 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                 const bool first = !anchor && branch.order < 0;
                 if (!anchor) anchor = *batch.molar_density;
                 if (first) branch.values[0] = *anchor;
-                if (!directions.empty()) actions[0] = directions.size() == 1 ? batch.density_action.at(0) : batch.density_mixed_action.value();
+                if (!directions.empty()) {
+                    const auto density = directions.size() == 1 && !batch.density_action.empty()
+                        ? std::optional{batch.density_action.front()} : batch.density_mixed_action;
+                    if (batch.density_status == Status::Available && density) actions[0] = *density;
+                    else fail(0, static_cast<int>(directions.size()), batch.density_status);
+                }
                 for (std::size_t row = 1; row < rows; ++row) {
                     const auto& item = batch.results[row - 1];
                     if (first && item.value) branch.values[row] = *item.value;  // an owned thermochemistry endpoint keeps its value

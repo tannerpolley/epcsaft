@@ -121,8 +121,8 @@ void neutral_infinite_dilution_limit() {
     }
 }
 
-// Only the x ln x ideal entropy is singular at a neutral insertion; an ionic insertion is singular for
-// every action, so a simultaneous neutral insertion must not hide it (support_status precedence).
+// An insertion into an absent species makes ideal mixing entropy singular. At an ion-free
+// solvent, a first salt direction also makes the ion fugacity slope singular.
 void insertion_statuses() {
     const HelmholtzModel neutral(properties_support::neutral_binary(), {}, p3_binary_record());
     const std::vector<PropertyObservable> calorics = {PropertyObservable::IdealEntropy,
@@ -147,8 +147,7 @@ void insertion_statuses() {
     recording_support::compare_custom("log-fugacity/insertion/neutral", "status", "bool", neutral_ok ? 1.0 : 0.0, 1.0,
         "absolute", neutral_ok, "insertion-status",
         "methane/ethane x=(1,0), dx=(-.01,.01), T=300 K, rho=1000 mol/m3 and its pressure");
-    // MEA system: water/MEA with CO2 (neutral) and the MEAH+/MEACOO- pair entering together; the
-    // entropy rows carry the precedence (ionic before neutral).
+    // MEA system: CO2 (neutral) and MEAH+/MEACOO- enter the water/MEA mixture together.
     ThermochemistryRecord record;
     record.standard_pressure = 1.0e5;
     record.component_intervals.assign(9, {IdealInterval{250.0, 350.0, true, true, properties_support::p3_forms()[0].second}});
@@ -162,25 +161,30 @@ void insertion_statuses() {
     auto with_ln_phi = mixed;
     with_ln_phi.push_back(LOG_PHI);
     const auto ionic_p = mea.pressure_actions(313.15, 1.0e5, x, DensityBranch::Liquid, with_ln_phi, {{0.0, 0.0, dx, {}}});
-    bool ionic_ok = ionic_p.density_status == PropertyActionStatus::IonicInsertion && ionic_p.density_action.empty()
+    bool ionic_ok = ionic_p.density_status == PropertyActionStatus::Available && ionic_p.density_action.size() == 1
         && ionic_p.results.size() == mixed.size() + x.size();
     for (const auto* batch : {&ionic_rho, &ionic_p})
-        for (const auto& item : batch->results)
-            ionic_ok = ionic_ok && item.status == PropertyActionStatus::IonicInsertion && !item.action;
+        for (std::size_t k = 0; k < batch->results.size(); ++k) {
+            const auto& item = batch->results[k];
+            const bool ion = item.component && mea.parameters().charge_number[*item.component] != 0;
+            const auto expected = ion ? PropertyActionStatus::IonicInsertion : (k == 2 || k == 3)
+                ? PropertyActionStatus::SupportChange : PropertyActionStatus::Available;
+            ionic_ok = ionic_ok && item.status == expected && item.value && std::isfinite(*item.value)
+                && (expected == PropertyActionStatus::Available ? item.action && std::isfinite(*item.action) : !item.action);
+        }
     recording_support::compare_custom("log-fugacity/insertion/neutral-and-ionic", "status", "bool",
         ionic_ok ? 1.0 : 0.0, 1.0, "absolute", ionic_ok, "insertion-status",
         "nine-species x=(0.9,0.1,0...), dx=(-.03,0,.01,.01,.01,0...), 313.15 K, 0.1 MPa");
-    // Without charged species the state has no ion ln(phi_i); the neutral rows keep the state's values.
+    // All ordinary pressure-chart rows can follow a tangent on the solvent face.
     const auto neutral_state = mea.pressure_actions(313.15, 1.0e5, x, DensityBranch::Liquid, {LOG_PHI},
         {{1.0, 0.0, std::vector<double>(x.size(), 0.0), {}}});
     bool absent_ions = neutral_state.results.size() == x.size();
     for (std::size_t i = 0; absent_ions && i < x.size(); ++i) {
         const auto& item = neutral_state.results[i];
         const auto& reference = (*liquid.log_fugacity_coefficient)[i];
-        absent_ions = item.component == i && (reference
-            ? item.status == PropertyActionStatus::Available && item.action
-                && std::abs(*item.value - *reference) <= 1.0e-10 * std::max(1.0, std::abs(*reference))
-            : item.status == PropertyActionStatus::IonicInsertion && !item.value && !item.action);
+        absent_ions = item.component == i && item.status == PropertyActionStatus::Available
+            && item.value && std::isfinite(*item.value) && item.action && std::isfinite(*item.action)
+            && (!reference || std::abs(*item.value - *reference) <= 1.0e-10 * std::max(1.0, std::abs(*reference)));
     }
     recording_support::compare_custom("log-fugacity/insertion/absent-ions", "status", "bool", absent_ions ? 1.0 : 0.0,
         1.0, "absolute", absent_ions, "state-at-pressure", "nine-species x=(0.9,0.1,0...), dT=1, 313.15 K, 0.1 MPa");

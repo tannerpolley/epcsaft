@@ -461,6 +461,7 @@ member	epcsaft::detail::FamilyStorage	law: epcsaft::TemperatureLaw	1	false posit
 member	epcsaft::detail::FamilyStorage	layout: epcsaft::detail::SlotLayout	1	false positive	Immutable metadata describes the indexing layout of the selected parameter family.
 member	epcsaft::detail::FamilyStorage	scalar: decltype(Record::born_c_dielectric) type-parameter-0-0::*	1	false positive	The immutable member pointer selects the scalar field on the supplied parameter record.
 member	epcsaft::detail::FamilyStorage	values: vector<decltype(Record::born_c_dielectric), allocator<decltype(Record::born_c_dielectric)>> type-parameter-0-0::*	1	false positive	The immutable member pointer selects the vector field on the supplied parameter record.
+member	epcsaft::detail::HelmholtzTape	born_insertion: bool	1	confined	The tape cache matches the Born recording mode along with the composition predicates.
 member	epcsaft::detail::HelmholtzTape	contribution_offset: unsigned long	1	false positive	The offset indexes contribution outputs of its own immutable tape layout.
 member	epcsaft::detail::HelmholtzTape	function: CppAD::ADFun<double>	1	confined	The model owns this taped function and its predicate and expansion-point metadata under the evaluation lock.
 member	epcsaft::detail::HelmholtzTape	ideal_available: bool	1	confined	The model owns this taped function and its predicate and expansion-point metadata under the evaluation lock.

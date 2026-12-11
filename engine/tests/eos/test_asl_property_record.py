@@ -22,7 +22,7 @@ from epcsaft import ActiveParameter, IdealDIPPR107, IdealNASA7, IdealNASA9, Idea
 from epcsaft import _core, regression
 from epcsaft.parameters import document_mapping
 from epcsaft.eos import (
-    DensityBranch, ParameterActionDirection, ParameterError, PressureActionDirection, PropertyObservable,
+    DensityBranch, ParameterActionDirection, ParameterError, ParameterFamily, PressureActionDirection, PropertyObservable,
     ionic_reference_asl_record, property_asl_record,
 )
 from epcsaft.equilibrium import solve_equilibrium
@@ -337,6 +337,154 @@ def test_charged_derivatives_match_central_differences(name: str) -> None:
             pairs += [(a @ hessian @ d, a @ plus[1], a @ minus[1], 1e-5) for k, (a, _) in directions.items() if b != "P" or k == "P"]
             for exact, fp, fm, tau in pairs:
                 assert abs((fp - fm) / (2 * h) - exact) <= tau * abs(exact) + 10 * eps * (abs(fp) + abs(fm)) / (2 * h), (row, b)
+
+
+def test_held_zero_salt_actions_and_refusal_recovery(evidence: Any) -> None:
+    t, p = 298.15, 1e5
+    form = p3_forms()["polynomial"]
+    model = held(thermochemistry=record(form, form, form))
+    text = property_asl_record(model)
+    q, salt = np.array([t, p, 1.0, 0.0, 0.0]), np.array([0, 0, 0, 1, 1])
+    callback = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_pressure_property")
+    fixed_salt = [False, False, True, True, True, False, False, False]
+    obs = [PropertyObservable.TotalEnthalpy, PropertyObservable.LogFugacityCoefficient]
+    dt = PressureActionDirection(1.0, 0.0, [0.0] * 3)
+    dp = PressureActionDirection(0.0, 1.0, [0.0] * 3)
+    ds = PressureActionDirection(0.0, 0.0, [-2.0, 1.0, 1.0])
+
+    def native(directions: list[PressureActionDirection], anchor: float | None = None) -> Any:
+        return model._model.pressure_actions(t, p, [1.0, 0.0, 0.0], DensityBranch.Liquid, obs, directions, anchor)
+
+    first = native([dt])
+    anchor = first.molar_density
+
+    def actions(batch: Any, mixed: bool = False) -> Any:
+        density = batch.density_mixed_action if mixed else batch.density_action[0]
+        return np.array([density, *(item.action for item in batch.results)], dtype=float)
+
+    def masked(point: Any, order: int) -> Any:
+        rows = [callback._evaluate([*point, text, str(row), "0"], fixed_salt, order) for row in range(5)]
+        return np.array([[v, *g[:2], *(h[:3] if order == 2 else [])] for v, g, h in rows])
+
+    direct = np.column_stack((
+        [anchor, *(item.value for item in first.results)],
+        actions(first), actions(native([dp], anchor)),
+        *(actions(native(pair, anchor), mixed=True) for pair in ([dt, dt], [dt, dp], [dp, dp])),
+    ))
+    before = masked(q, 2)
+    assert np.isfinite(before).all() and before.tobytes() == direct.tobytes()
+    first_salt = actions(native([ds], anchor))[:3]
+    expected = np.column_stack((first_salt, actions(native([dt, ds], anchor), mixed=True)[:3],
+                                actions(native([dp, ds], anchor), mixed=True)[:3]))
+    for row in range(3):
+        value, gradient, _ = property_fgh(text, q, row, 1)
+        assert float(gradient @ salt).hex() == float(first_salt[row]).hex()
+        with pytest.raises(RuntimeError, match=r"support_insertion:5:"):
+            property_fgh(text, q, row, 2)
+        recovered, recovered_gradient, _ = property_fgh(text, q, row, 1)
+        assert recovered.hex() == value.hex() and recovered_gradient.tobytes() == gradient.tobytes()
+    for row in (3, 4):
+        with pytest.raises(RuntimeError, match=rf"support_insertion:5:{row}"):
+            property_fgh(text, q, row, 1)
+    after = masked(q, 2)
+    assert after.tobytes() == direct.tobytes()
+
+    # The one-sided stencils of f, f_T and f_P have a leading O(sqrt(h)) error.
+    steps = (6.25e-6, 1.5625e-6, 3.90625e-7)
+    differences = np.array([(masked(q + h * salt, 1)[:3] - before[:3, :3]) / h for h in steps])
+    errors = abs(differences - expected)
+    ratios = errors[:-1] / errors[1:]
+    evidence.observe("asl-held-first-and-tangent-salt", exact=expected.tolist(), steps=steps,
+                     differences=differences.tolist(), error_ratios=ratios.tolist())
+    assert np.isfinite(ratios).all() and np.all((1.7 < ratios) & (ratios < 2.2))
+
+    # Screened limits: ion slope ~ -C/sqrt(h), ion curvature ~ C/(2*h**1.5).
+    # Neutral density and solvent fugacity curvature grow more slowly, as 1/sqrt(h).
+    scaled = []
+    for h in steps[1:]:
+        _, g_na, h_na = property_fgh(text, q + h * salt, 3, 2)
+        _, g_cl, h_cl = property_fgh(text, q + h * salt, 4, 2)
+        _, _, h_rho = property_fgh(text, q + h * salt, 0, 2)
+        _, _, h_water = property_fgh(text, q + h * salt, 2, 2)
+        scaled.append(np.array([g_na @ salt, g_cl @ salt, h * (salt @ h_na @ salt),
+                                h * (salt @ h_cl @ salt), salt @ h_rho @ salt, salt @ h_water @ salt]) * np.sqrt(h))
+    evidence.observe("asl-held-screening-singularities", steps=steps[1:], scaled=[v.tolist() for v in scaled])
+    assert np.isfinite(scaled).all() and np.all(scaled[-1][:2] < 0.0) and np.all(scaled[-1][2:] > 0.0)
+    # The remaining O(sqrt(h)) correction at these steps is a few percent.
+    np.testing.assert_allclose(scaled[0], scaled[1], rtol=0.03, atol=0.0)
+    np.testing.assert_allclose(scaled[1][:2], -2.0 * scaled[1][2:4], rtol=0.02, atol=0.0)
+
+
+def test_born_insertion_enthalpy_mixed_parameter(evidence: Any) -> None:
+    # The Held strategy-2 packet has no Born term. The Figiel packet isolates it
+    # by varying a parameter used only for Born charging.
+    form = p3_forms()["polynomial"]
+    family = ParameterFamily.BornDiameter
+    model = Mixture(charged("Born").parameters, active_parameters=[ActiveParameter(family, (1,))],
+                    thermochemistry=record(form, form, form))
+    t, p, x = 298.15, 1e5, [1.0, 0.0, 0.0]
+    salt = PressureActionDirection(0.0, 0.0, [-2.0, 1.0, 1.0])
+    diameter = PressureActionDirection(0.0, 0.0, [0.0] * 3, [ParameterActionDirection(family, [1], 1.0)])
+    exact = model.pressure_actions(t, p, x=x, phase="liquid", observables=[PropertyObservable.TotalEnthalpy],
+                                   directions=[salt, diameter]).results[0].action
+    text = property_asl_record(model)
+    callback = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_pressure_property")
+
+    def born_gradient(h: float) -> float:
+        _, g, _ = callback._evaluate([t, p, 1.0 - 2.0 * h, h, h, *model.active_parameter_values, text, "1", "0"],
+                                     [True] * 5 + [False] * 4, 1)
+        return float(g[5])
+
+    center = born_gradient(0.0)
+    assert center == 0.0 and exact is not None and exact != 0.0
+    steps = (4e-5, 2e-5, 1e-5)
+    differences = np.array([(born_gradient(h) - center) / h for h in steps])
+    evidence.observe("asl-born-enthalpy-dsalt-ddiameter", exact=exact, steps=steps, differences=differences.tolist())
+    # Cancel the leading O(h) one-sided error, then use the change between
+    # successive extrapolations as the error bound.
+    assert np.isfinite(differences).all()
+    coarse, fine = 2.0 * differences[1:] - differences[:-1]
+    assert abs(fine - exact) <= abs(coarse - fine)
+
+
+def test_multisalt_zero_weight_matches_finite_differences(evidence: Any) -> None:
+    form = p3_forms()["polynomial"]
+    ids = ("water", "sodium-cation", "potassium-cation", "chloride-anion")
+    model = Mixture(Parameters.from_json(parameters_json("held-2014-strategy2", 1), components=ids),
+                    thermochemistry=record(form, form, form, form))
+    text = property_asl_record(model)
+    q = np.array([298.15, 1e5, 1.0, 0.04, 0.0, 0.04])
+    central = model.state(q[0], P=q[1], x=q[2:] / q[2:].sum(), phase="liquid")
+    assert central.log_fugacity_coefficient is not None
+    values = [central.molar_density, central.total_enthalpy, *central.log_fugacity_coefficient]
+    z = np.array([0, 0, 0, 1, 1, -1])
+    # These five directions span the physical chart. The charge-null identity
+    # checks the remaining linear combination of each raw gradient and Hessian.
+    directions = np.array([*np.eye(6)[:3], [0, 0, 0, 1, 0, 1], [0, 0, 0, 0, 1, 1]])
+    steps = (1e-3, 80.0, 1e-5, 1e-5, 2e-6)
+    eps = np.finfo(float).eps
+    for row in range(6):
+        f, g, H = property_fgh(text, q, row, 2)
+        assert np.isfinite(f) and np.isfinite(g).all() and np.isfinite(H).all()
+        assert values[row] is not None
+        same(evidence, f"asl-zero-potassium-value-{row}", f, values[row], atol=0.0, rtol=1e-10)
+        assert abs(g @ z) <= 1e-10 * (abs(g) @ abs(z))
+        assert np.all(abs(H @ z) <= 1e-10 * (abs(H) @ abs(z)))
+        for d, h in zip(directions, steps, strict=True):
+            fp, gp, _ = property_fgh(text, q + h * d, row, 1)
+            if d[4]:  # KCl enters the absent potassium slot. Use a second-order one-sided difference.
+                fm, gm, _ = property_fgh(text, q + 2.0 * h * d, row, 1)
+                stencil = np.array([-3.0, 4.0, -1.0])
+            else:
+                fm, gm, _ = property_fgh(text, q - h * d, row, 1)
+                stencil = np.array([0.0, 1.0, -1.0])
+            operands = np.array([[f, *g], [fp, *gp], [fm, *gm]])
+            difference = (stencil @ operands) / (2.0 * h)
+            exact = np.array([g @ d, *(H @ d)])
+            bound = np.array([1e-6, *([1e-5] * len(q))]) * abs(exact) + 10.0 * eps * (abs(stencil) @ abs(operands)) / (2.0 * h)
+            evidence.observe(f"asl-zero-potassium-{row}-{d.tolist()}", exact=exact.tolist(),
+                             difference=difference.tolist(), error_bound=bound.tolist())
+            assert np.isfinite(difference).all() and np.all(abs(difference - exact) <= bound), (row, d, difference, exact, bound)
 
 
 def test_non_electroneutral_weights_are_refused() -> None:
