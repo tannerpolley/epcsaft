@@ -138,11 +138,13 @@ breaks the ceiling, lacks either serial or fit arm, has nonfinite required
 times, or reports a failed fit is not eligible; host contention never waives
 the limit.
 
-`fit-cpu-A/` and `fit-cpu-B/` contain native per-process rows:
+`fit-cpu-A/` and `fit-cpu-B/` contain native per-worker rows:
 `evaluation,worker,jacobian,cpu_seconds`. The timer is off by default, with
 one branch in `compute` before its unchanged calculation. When enabled, it
-uses `CLOCK_PROCESS_CPUTIME_ID` around that calculation; file opening and output
-writing lie outside the interval. The #405/#498 quantity is
+uses the native worker's thread CPU clock (`CLOCK_THREAD_CPUTIME_ID` or
+`GetThreadTimes`) around its row sweep. The baseline process worker format
+uses process CPU. Profile I/O and the threaded fit's shared trial preparation
+lie outside the interval. The #405/#498 quantity is
 $C_{\mathrm{fit}}=\sum_e\max_w t_{e,w}$, the sum of each evaluation's slowest-worker
 compute CPU, not the slowest worker's whole-fit total. Missing, duplicated or
 nonfinite worker/evaluation records stop the run. This excludes controller,

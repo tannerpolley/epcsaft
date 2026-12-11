@@ -3,7 +3,6 @@
 #include "fixtures/association_stress.hpp"
 #include "fixtures/hong_pathway_weight.hpp"
 
-#include <filesystem>
 
 namespace regression_checks {
 namespace {
@@ -630,14 +629,6 @@ void fit_failure_records() {
 
 int main(int argc, char** argv) {
     using namespace regression_checks;
-    if (argc >= 2 && std::string_view(argv[1]) == "--fit-worker") {
-#ifdef _WIN32
-        serve_fit(std::stoull(argv[2]));
-#else
-        serve_fit(0);
-#endif
-    }
-    set_fit_host({{std::filesystem::absolute(argv[0]).string(), "--fit-worker"}}, reinterpret_cast<const void*>(&bubble_temperature));
     return recording_support::run(argc, argv, {
         {{"native.regression.kim-pure-water", "kim-pure-water"}, kim_pure_water},
         {{"native.regression.association-site-temperature", "temperature"}, bubble_temperature},

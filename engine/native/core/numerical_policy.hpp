@@ -154,6 +154,9 @@ EPC_POLICY_TABLE(const Tolerance*) ENTRIES[] = {EPC_TOLERANCES(EPC_POLICY_ENTRY,
 #undef EPC_POLICY_ENTRY
 #undef EPC_TOLERANCES
 
+// #477, ALG-EQUILIBRIUM: last measured augmented dimension where dense beat both sparse backends.
+inline constexpr std::size_t EQUILIBRIUM_DENSE_KKT_MAX_DIMENSION = 131;
+
 // Six stopping controls; defaults remain the policies above. Presence survives inheritance.
 enum SolverOption : std::size_t { association, density, row, function, gradient, parameter };
 EPC_POLICY_TABLE(std::array<const Tolerance*, 6>) SOLVER_POLICIES = {&ASSOCIATION_RESIDUAL,

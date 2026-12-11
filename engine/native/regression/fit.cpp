@@ -3,6 +3,7 @@
 
 #include "core/bitwise_equal.hpp"
 #include "core/numerical_policy.hpp"
+#include "core/parallel.hpp"
 #include "core/trace.hpp"
 #include "equilibrium/stoichiometry.hpp"
 
@@ -15,35 +16,15 @@
 #include <ceres/solver.h>
 #include <Eigen/Eigenvalues>
 #include <Eigen/SVD>
-#ifndef _WIN32
-#include <dlfcn.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/resource.h>
-#ifndef __APPLE__
-#include <sys/syscall.h>
-#include <sys/prctl.h>
-#endif
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#ifdef __APPLE__
-#include <crt_externs.h>
-#include <spawn.h>
-#endif
-#else
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
+#ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
-#include <sddl.h>
-#include <atomic>
+#else
+#include <unistd.h>
 #endif
 
 #include <algorithm>
-#include <cerrno>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <chrono>
@@ -52,6 +33,7 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iomanip>
 #include <iterator>
 #include <limits>
@@ -63,7 +45,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -285,8 +266,11 @@ struct Trial {
         Prediction prediction;
         std::size_t row = 0;
     };
-    std::map<std::size_t, Center> centers;
-    ReferenceCache references;
+    struct Partition {
+        std::map<std::size_t, Center> centers;
+        ReferenceCache references;
+    };
+    std::vector<Partition> partitions;
     ObservationEvaluation rows;
     std::vector<double> point;
     bool columns = false;
@@ -302,7 +286,7 @@ struct Failure {
     std::optional<core::Convergence> convergence{};
 };
 
-// Columns of one process's row block. Its fixed row indices are sent once at launch.
+// Columns of one partition's row block.
 struct RowLayout {
     std::size_t raw = 0, latent = 0;
     bool measured = false, stability = false, saturation = false;
@@ -320,16 +304,53 @@ struct RowLayout {
     }
 };
 
-FitHost fit_host;
+thread_local FitInterruptPoll fit_interrupt_poll = nullptr;
+thread_local const std::atomic<bool>* fit_cancellation = nullptr;
 
-bool interrupted() { return fit_host.interrupted && fit_host.interrupted(); }
-enum class FitWorkerMode { StateGroups, Refit };
-#include "fit_worker.hpp"
-std::size_t fit_workers(int requested) {
-    return core::current_trace() || fit_host.worker.empty() ? 0
-        : requested > 0 ? static_cast<std::size_t>(requested) : processors();
+bool interrupted() {
+    return fit_cancellation ? fit_cancellation->load(std::memory_order_relaxed)
+        : fit_interrupt_poll && fit_interrupt_poll();
 }
-[[noreturn]] void serve_refits(Channel fd, Reader& header);
+
+std::size_t fit_workers(int requested) {
+    if (core::current_trace() || core::CalculationWork::current() || core::AssociationObservations::current()) return 1;
+    return requested > 0 ? static_cast<std::size_t>(requested) : std::max(1u, std::thread::hardware_concurrency());
+}
+
+template<class Body>
+void run_fit_partitions(std::size_t count, std::size_t workers, const Body& body) {
+    if (count < 2 || workers < 2) {
+        for (std::size_t i = 0; i < count; ++i) body(i);
+        return;
+    }
+    std::atomic<bool> cancelled{false};
+    auto finished = std::async(std::launch::async, [&] {
+        core::parallel_for(count, static_cast<unsigned>(workers), [&](std::size_t first, std::size_t last) {
+            fit_cancellation = &cancelled;
+            for (auto i = first; i < last; ++i) {
+                if (interrupted()) throw FitInterrupted{};
+                body(i);
+            }
+        });
+    });
+    // Only the caller may poll the host. The future joins all native threads before cancellation escapes.
+    while (finished.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) {
+        if (interrupted()) {
+            cancelled.store(true, std::memory_order_relaxed);
+            throw FitInterrupted{};
+        }
+    }
+    if (interrupted()) throw FitInterrupted{};
+    finished.get();
+}
+
+unsigned long process_id() {
+#ifdef _WIN32
+    return GetCurrentProcessId();
+#else
+    return static_cast<unsigned long>(getpid());
+#endif
+}
 
 }  // namespace
 
@@ -380,27 +401,10 @@ StabilityTransition stability_transition(std::size_t row, const std::vector<doub
     return out;
 }
 
-void set_fit_host(FitHost host, const void* extension) {
-#ifdef _WIN32
-    auto image = open_image(extension);
-    if (!host.worker.empty() && (!image || !native_image)) throw std::runtime_error("fit worker images unavailable");
-    extension_image = std::move(image);
-#else
-    const int image = open_image(extension);
-    if (!host.worker.empty() && (image < 0 || native_image < 0)) {
-        if (image >= 0) close(image);
-        throw std::runtime_error("fit worker images unavailable");
-    }
-    if (extension_image >= 0) close(extension_image);
-    extension_image = image;
+FitInterruptPoll set_fit_interrupt_poll(FitInterruptPoll poll) { return std::exchange(fit_interrupt_poll, poll); }
 
-#endif
-    fit_host = std::move(host);
-}
-
-// One successful point owns its immutable model and compiled central states through later promotion.
-// Worker processes each evaluate a fixed share of the rows and keep that share's starts and centers;
-// every process publishes only when the whole evaluation succeeds.
+// A successful trial shares one immutable model and chart. Each partition owns its
+// warm starts, centers and reference cache until the full evaluation is accepted.
 struct ObservationEvaluator::Impl final {
     static FitRequest prepare(FitRequest request, bool validate_rows) {
         if (validate_rows) {
@@ -446,13 +450,12 @@ struct ObservationEvaluator::Impl final {
     RowLists partitions = indexed_rows(RowIndices(n), 1);
     std::optional<Trial> accepted;
     std::vector<std::pair<std::vector<double>, Prediction>> stability_history;
-    std::size_t process = 0, trials = 0, timed = 0;
+    std::size_t trials = 0;
     bool terminal = false, poll_cancel = false;
     using Clock = std::chrono::steady_clock;
     Clock::time_point deadline = request.controls.maximum_elapsed_time_seconds > 0
         ? Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(request.controls.maximum_elapsed_time_seconds))
         : Clock::time_point::max();
-    Workers workers;
 
     bool contains(ObservationKind kind) const {
         return std::any_of(request.observations.begin(), request.observations.end(), [&](const auto& row) { return row.kind == kind; });
@@ -520,12 +523,6 @@ struct ObservationEvaluator::Impl final {
             ++load[owner[i]];
         }
         partitions = indexed_rows(owner, *std::max_element(owner.begin(), owner.end()) + 1);
-        const auto setup = state_worker_request(request, measurement, weights);
-        for (std::size_t k = 1; k < partitions.size(); ++k) {
-            workers.start();
-            put(workers.sockets.back(), FitWorkerMode::StateGroups, setup);
-            put(workers.sockets.back(), partitions[k], k, deadline);
-        }
     }
 
     void prepare_model(Trial& trial, bool same_point) {
@@ -535,11 +532,11 @@ struct ObservationEvaluator::Impl final {
         if (same_point) {
             trial.model = accepted->model;
             trial.observations = accepted->observations;
-            trial.centers = accepted->centers;
-            trial.references = accepted->references;
+            trial.partitions = accepted->partitions;
             chart = accepted->rows.chart;
             return;
         }
+        trial.partitions.resize(partitions.size());
         const std::vector<double> coordinates(point.begin(), point.begin() + parameters);
         chart = accepted && core::bitwise_equal(point.data(), parameters, accepted->point.data(), parameters)
             ? accepted->rows.chart : evaluate_coordinates(request.parameters, request.coordinates, coordinates, request.holds,
@@ -564,10 +561,11 @@ struct ObservationEvaluator::Impl final {
         return nullptr;
     }
 
-    Prediction solve_row(Trial& trial, const std::vector<Observation>& rows, std::size_t i, const Trial* seed) {
+    Prediction solve_row(const Trial& trial, Trial::Partition& cache, std::size_t partition,
+                         const std::vector<Observation>& rows, std::size_t i, const Trial* seed) const {
         const auto& row = rows[i];
         const auto g = graph.anchor[i];
-        const auto* previous = accepted ? &accepted->centers.at(g).prediction : nullptr;
+        const auto* previous = accepted ? &accepted->partitions[partition].centers.at(g).prediction : nullptr;
         const auto& prior = seed && seed->observations ? (*seed->observations)[i] : row;
         using K = ObservationKind;
         const bool unchanged = row.kind == K::Stability || !request.uncertainty
@@ -578,17 +576,17 @@ struct ObservationEvaluator::Impl final {
         const auto admission = compiled_admission ? graph.select(g, rows) : std::vector<const Observation*>{};
         static const std::optional<equilibrium::EquilibriumResult> cold;
         const auto& start = previous ? previous->solved : cold;
-        set_previous_initial(trial.references, previous);
-        auto value = predict(*trial.model, row, start, {}, &trial.references,
-            seed ? &seed->centers.at(g).prediction : nullptr, seed ? seed->model.get() : nullptr,
+        set_previous_initial(cache.references, previous);
+        auto value = predict(*trial.model, row, start, {}, &cache.references,
+            seed ? &seed->partitions[partition].centers.at(g).prediction : nullptr, seed ? seed->model.get() : nullptr,
             seed && core::bitwise_equal(trial.rows.chart.physical, seed->rows.chart.physical), deadline, admission);
         if (value.status != ObservationStatus::Available && start && row.kind != K::SaturationCappedAdditionEnthalpy && row.kind != K::Stability) {
-            auto retry = predict(*trial.model, row, {}, std::move(value.compiled), &trial.references, nullptr, nullptr, false, deadline, admission);
+            auto retry = predict(*trial.model, row, {}, std::move(value.compiled), &cache.references, nullptr, nullptr, false, deadline, admission);
             core::retain_first(retry.first_numerical_failure, value.first_numerical_failure, true);
             return retry;
         }
         // Intermediate stability solves need the minimizing trial and tied action operands.
-        if (value.stability && (poll_cancel || process)) {
+        if (value.stability && poll_cancel) {
             auto& stability = *value.stability;
             for (std::size_t t = 0; t < stability.report.trials.size(); ++t) {
                 if (t == stability.minimizing_trial) continue;
@@ -606,8 +604,8 @@ struct ObservationEvaluator::Impl final {
         return value;
     }
 
-    std::vector<PredictionGradient> differentiate_rows(Trial& trial, const std::vector<Observation>& rows,
-                                                       std::size_t i, const Prediction& value) {
+    std::vector<PredictionGradient> differentiate_rows(const Trial& trial, Trial::Partition& cache,
+        const std::vector<Observation>& rows, std::size_t i, const Prediction& value) const {
         const auto& row = rows[i];
         std::vector<ObservationInputDirection> directions;
         for (const auto& column : measurement.columns) if (measurement.membership[i] == column.group) {
@@ -621,7 +619,7 @@ struct ObservationEvaluator::Impl final {
         }
         if (pressure_closed(row.kind) && directions.empty()) return {differentiate(*trial.model, row, value)};
         return differentiate_group(*trial.model, graph.select(graph.anchor[i], rows, &weights), value, request.coordinates, directions,
-            [&](const double* gradient, double* mapped) { chain(request, trial.rows.chart.map, 1, gradient, mapped); }, &trial.references);
+            [&](const double* gradient, double* mapped) { chain(request, trial.rows.chart.map, 1, gradient, mapped); }, &cache.references);
     }
 
     void record_row(ObservationEvaluation& out, std::size_t j, std::size_t i, const Prediction& value) const {
@@ -641,9 +639,8 @@ struct ObservationEvaluator::Impl final {
         }
     }
 
-    // The same sweep writes global slots in the parent and packed owned slots in a worker.
-    std::optional<Failure> sweep(Trial& trial, bool same_point) {
-        auto& out = trial.rows;
+    std::optional<Failure> sweep(Trial& trial, std::size_t partition, const Trial* seed,
+                                 ObservationEvaluation& out) const {
         std::size_t i = 0, j = 0;
         const auto retain = [&](const auto& failure) {
             if (failure && !out.first_numerical_failure) {
@@ -652,23 +649,22 @@ struct ObservationEvaluator::Impl final {
             }
         };
         try {
-            prepare_model(trial, same_point);
-            const auto* seed = same_point ? nullptr : density_seed(trial);
+            auto& cache = trial.partitions[partition];
             const auto& rows = trial.observations ? *trial.observations : request.observations;
-            const auto& owned = partitions.front();
-            layout(trial.columns).visit([&](auto member, std::size_t stride) { (out.*member).resize((process ? owned.size() : n) * stride); });
+            const auto& owned = partitions[partition];
+            layout(trial.columns).visit([&](auto member, std::size_t stride) { (out.*member).resize((partition ? owned.size() : n) * stride); });
             std::map<std::size_t, std::vector<PredictionGradient>> actions;
             for (std::size_t k = 0; k < owned.size(); ++k) {
                 i = owned[k];
-                j = process ? k : i;
+                j = partition ? k : i;
                 if (weights[i] == 0) continue;
                 if (poll_cancel && interrupted()) throw FitInterrupted{};
                 const auto g = graph.anchor[i];
                 const bool single = graph.members[g].size() == 1;
                 Trial::Center scratch;
-                auto& center = terminal && single ? scratch : trial.centers[g];
+                auto& center = terminal && single ? scratch : cache.centers[g];
                 auto& value = center.prediction;
-                if (!value.value) value = solve_row(trial, rows, i, seed);
+                if (!value.value) value = solve_row(trial, cache, partition, rows, i, seed);
                 else if (center.row != i) project_prediction(*trial.model, rows[i], value);
                 center.row = i;
                 retain(value.first_numerical_failure);
@@ -680,7 +676,7 @@ struct ObservationEvaluator::Impl final {
 
                 std::vector<PredictionGradient> scratch_columns;
                 auto& columns = single ? scratch_columns : actions[g];
-                if (columns.empty()) columns = differentiate_rows(trial, rows, i, value);
+                if (columns.empty()) columns = differentiate_rows(trial, cache, rows, i, value);
                 const auto& gradient = columns.at(graph.action_index[i]);
                 retain(gradient.first_numerical_failure);
                 if (gradient.status != ObservationStatus::Available)
@@ -688,7 +684,7 @@ struct ObservationEvaluator::Impl final {
                 if (value.stability && !gradient.raw_minimum.empty()) {
                     auto& mapped = out.stability_predictions[j]->stability_raw_gradient;
                     mapped.resize(width());
-                    chain(request, out.chart.map, 1, gradient.raw_minimum.data(), mapped.data());
+                    chain(request, trial.rows.chart.map, 1, gradient.raw_minimum.data(), mapped.data());
                 }
                 std::copy_n(gradient.value.begin(), std::min(raw, gradient.value.size()), out.gradient.begin() + j * raw);
                 std::size_t local = raw;
@@ -699,35 +695,42 @@ struct ObservationEvaluator::Impl final {
         } catch (const std::bad_alloc&) {
             throw;
         } catch (const std::exception& error) {
-            if (!out.first_numerical_failure) out.first_numerical_failure_observation = i;
-            retain_density_failure(out.first_numerical_failure, error, "fit trial");
-            const auto* cause = dynamic_cast<const core::ConvergenceFailure*>(&error);
-            return Failure{i, j < out.statuses.size() && out.statuses[j] == ObservationStatus::Available ? i : n,
-                ObservationStatus::InadmissibleTrial, trial.columns, error.what(), {}, cause ? std::optional(cause->record) : std::nullopt};
+            return trial_failure(trial, out, error, i, j);
         }
     }
 
-    std::optional<Failure> evaluate_rows(Trial& trial, bool same_point) {
-        if (!compute_cpu_directory) return sweep(trial, same_point);
-        // #405/#498: process CPU inside compute, excluding output setup and writing.
-        std::ofstream file(std::string(compute_cpu_directory) + "/" + std::to_string(process_id()) + ".csv", std::ios::app);
+    Failure trial_failure(const Trial& trial, ObservationEvaluation& out, const std::exception& error,
+                          std::size_t i, std::size_t j) const {
+        if (!out.first_numerical_failure) out.first_numerical_failure_observation = i;
+        retain_density_failure(out.first_numerical_failure, error, "fit trial");
+        const auto* cause = dynamic_cast<const core::ConvergenceFailure*>(&error);
+        return {i, j < out.statuses.size() && out.statuses[j] == ObservationStatus::Available ? i : n,
+            ObservationStatus::InadmissibleTrial, trial.columns, error.what(), {}, cause ? std::optional(cause->record) : std::nullopt};
+    }
+
+    std::optional<Failure> evaluate_rows(Trial& trial, std::size_t partition, const Trial* seed,
+                                         ObservationEvaluation& out) const {
+        if (!compute_cpu_directory) return sweep(trial, partition, seed, out);
+        // #405/#498: CPU charged to this worker, excluding profile setup and writing.
+        std::ofstream file(std::string(compute_cpu_directory) + "/" + std::to_string(process_id())
+            + "-" + std::to_string(partition) + ".csv", std::ios::app);
         if (!file) throw std::runtime_error("fit compute CPU output unavailable");
         const auto cpu = [] {
 #ifdef _WIN32
             FILETIME created, exited, kernel, user;
-            if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) throw std::runtime_error("fit compute CPU clock unavailable");
+            if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) throw std::runtime_error("fit compute CPU clock unavailable");
             const auto ticks = [](FILETIME t) { return (static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
             return double(ticks(kernel) + ticks(user)) * 1e-7;
 #else
             timespec value{};
-            if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &value)) throw std::runtime_error("fit compute CPU clock unavailable");
+            if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value)) throw std::runtime_error("fit compute CPU clock unavailable");
             return double(value.tv_sec) + double(value.tv_nsec) * 1e-9;
 #endif
         };
         const double start = cpu();
-        auto result = sweep(trial, same_point);
+        auto result = sweep(trial, partition, seed, out);
         const double elapsed = cpu() - start;
-        file << ++timed << ',' << process << ',' << trial.columns << ',' << std::setprecision(17) << elapsed << '\n';
+        file << trials << ',' << partition << ',' << trial.columns << ',' << std::setprecision(17) << elapsed << '\n';
         file.flush();
         if (!file) throw std::runtime_error("fit compute CPU output failed");
         return result;
@@ -800,24 +803,9 @@ struct ObservationEvaluator::Impl final {
     }
 
     void commit(Trial trial) {
-        if (trial.columns) clear_pressures(trial.references);
+        if (trial.columns)
+            for (auto& cache : trial.partitions) clear_pressures(cache.references);
         accepted = std::move(trial);
-    }
-    [[noreturn]] void serve(Channel fd) {
-        for (;;) {
-            Trial trial;
-            get(fd, trial.point, trial.columns);
-            auto failure = evaluate_rows(trial, at_point(trial.point));
-            put(fd, failure, trial.rows);
-            bool keep = false;
-            get(fd, keep);
-            if (keep) {
-                auto chart = std::move(trial.rows.chart);
-                trial.rows = {};
-                trial.rows.chart = std::move(chart);
-                commit(std::move(trial));
-            }
-        }
     }
 
     bool at_point(const std::vector<double>& point) const { return accepted && core::bitwise_equal(accepted->point, point); }
@@ -848,22 +836,41 @@ struct ObservationEvaluator::Impl final {
         }
         ++trials;
         ++(columns ? result.jacobian_evaluations : result.residual_evaluations);
-        for (auto fd : workers.sockets) put(fd, point, columns);
         Trial trial;
         trial.point = point;
         trial.columns = columns;
         auto& rows = trial.rows;
         rows.solver_options = request.controls.solver_options;
-        auto failure = evaluate_rows(trial, same_point);
-        for (std::size_t k = 0; k < workers.sockets.size(); ++k) {
+        std::optional<Failure> failure;
+        try {
+            prepare_model(trial, same_point);
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const std::exception& error) {
+            failure = trial_failure(trial, rows, error, 0, 0);
+        }
+        struct PartitionResult {
+            ObservationEvaluation rows;
+            std::optional<Failure> failure;
+        };
+        std::vector<PartitionResult> results(failure ? 0 : partitions.size() - 1);
+        if (!failure) {
+            const auto* seed = same_point ? nullptr : density_seed(trial);
+            run_fit_partitions(partitions.size(), partitions.size(), [&](std::size_t k) {
+                if (k == 0) failure = evaluate_rows(trial, k, seed, rows);
+                else {
+                    auto& part = results[k - 1];
+                    part.failure = evaluate_rows(trial, k, seed, part.rows);
+                }
+            });
+        }
+        for (std::size_t k = 0; k < results.size(); ++k) {
             const auto& indices = partitions[k + 1];
-            std::optional<Failure> remote;
-            ObservationEvaluation part;
-            get(workers.sockets[k], remote, part);
+            auto& remote = results[k].failure;
+            auto& part = results[k].rows;
             if (!rows.statuses.empty() && !(remote && part.statuses.empty())) layout(columns).visit([&](auto member, std::size_t stride) {
                 auto& source = part.*member;
                 auto& target = rows.*member;
-                if (source.size() != indices.size() * stride) throw std::runtime_error("fit worker reply size");
                 for (std::size_t j = 0; stride && j < indices.size(); ++j)
                     std::move(source.begin() + j * stride, source.begin() + (j + 1) * stride, target.begin() + indices[j] * stride);
             });
@@ -881,7 +888,6 @@ struct ObservationEvaluator::Impl final {
         if (!same_point) transitions(trial);
         if (!failure) failure = objective(trial);
         const bool keep = !failure && (!accept || accept(rows));
-        for (auto fd : workers.sockets) put(fd, keep);
         if (failure) {
             if (rows.first_numerical_failure_observation > failure->row) rows.first_numerical_failure.reset();
             if (!rows.saturation_predictions.empty()) result.saturation_predictions = rows.saturation_predictions;
@@ -925,41 +931,6 @@ struct ObservationEvaluator::Impl final {
             || fail(point, {count, count, ObservationStatus::Nonfinite, true, "weighted objective gradient not finite"}, *rows);
     }
 };
-
-// A worker never outlives the thread that started it; it reads its fit's request once, then serves it.
-// The socket names the fit's process (its creator), so a fit that died before the death signal was armed
-// shows as a different parent, including a subreaper's adoption, and the worker leaves without reading.
-#ifdef _WIN32
-void serve_fit(std::uintptr_t channel) {
-    const Channel fd{reinterpret_cast<HANDLE>(channel)};
-#else
-void serve_fit(int fd) {
-#ifdef __APPLE__
-    // No death signal on macOS: launchd (pid 1) adopts an orphan, so the worker leaves at entry or within 0.1 s.
-    if (getppid() == 1) _exit(1);
-    std::thread([] { while (getppid() != 1) std::this_thread::sleep_for(std::chrono::milliseconds(100)); _exit(1); }).detach();
-#else
-    ucred fit{};
-    socklen_t size = sizeof fit;
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &fit, &size) != 0 || prctl(PR_SET_PDEATHSIG, SIGKILL) != 0
-        || getppid() != fit.pid) _exit(1);
-#endif
-#endif
-    FitWorkerMode mode;
-    auto message = read_message(fd);
-    Reader header{message};
-    header(mode);
-    if (mode == FitWorkerMode::Refit) serve_refits(fd, header);
-    FitRequest request;
-    MeasurementChart measurement;
-    std::vector<double> sqrt_weights;
-    auto setup = state_worker_request(request, measurement, sqrt_weights);
-    header(setup);
-    FitResult result(request);
-    ObservationEvaluator::Impl evaluator(std::move(request), result, sqrt_weights, std::move(measurement));
-    get(fd, evaluator.partitions.front(), evaluator.process, evaluator.deadline);
-    evaluator.serve(fd);
-}
 
 ObservationEvaluator::ObservationEvaluator(const FitRequest& request, FitResult& failures, const std::vector<std::size_t>& rows)
     : ObservationEvaluator(request, failures, rows, false) {}
@@ -2117,61 +2088,6 @@ BootstrapRecord run_refit(FitRequest request, BootstrapRecord draw, const std::v
     return draw;
 }
 
-[[noreturn]] void serve_refits(Channel fd, Reader& header) {
-    FitRequest request;
-    std::vector<std::size_t> groups;
-    std::vector<std::vector<double>> starts;
-    std::vector<RefitPrediction> predictions;
-    header(request, groups, starts, predictions);
-    for (;;) {
-        BootstrapRecord draw;
-        get(fd, draw.index, draw.multiplicities);
-        put(fd, run_refit(request, std::move(draw), groups, starts, predictions));
-    }
-}
-
-void refit_in_workers(const FitRequest& request, const std::vector<std::size_t>& groups,
-    const std::vector<std::vector<double>>& starts, const std::vector<RefitPrediction>& predictions,
-    std::vector<BootstrapRecord>& records, std::size_t worker_count) {
-    struct Slot { std::unique_ptr<Workers> worker; BootstrapRecord* draw = nullptr; };
-    std::vector<Slot> slots(std::min(worker_count, records.size()));
-    std::size_t next = 0, finished = 0;
-    while (finished < records.size()) {
-        if (interrupted()) throw FitInterrupted{};
-        bool progress = false;
-        for (auto& slot : slots) {
-            try {
-                if (slot.draw) {
-                    const auto fd = slot.worker->sockets.front();
-                    if (!reply_ready(fd)) continue;
-                    BootstrapRecord reply;
-                    get(fd, reply);
-                    *slot.draw = std::move(reply);
-                } else {
-                    if (next == records.size()) continue;
-                    slot.draw = &records[next++];
-                    if (!slot.worker) {
-                        slot.worker = std::make_unique<Workers>();
-                        slot.worker->start();
-                        put(slot.worker->sockets.front(), FitWorkerMode::Refit, request, groups, starts, predictions);
-                    }
-                    put(slot.worker->sockets.front(), slot.draw->index, slot.draw->multiplicities);
-                    progress = true;
-                    continue;
-                }
-            } catch (const std::runtime_error& error) {
-                slot.draw->message = error.what();
-                if (!slot.worker->processes.empty()) slot.draw->message += "; " + slot.worker->exit_state();
-                slot.worker.reset();
-            }
-            slot.draw = nullptr;
-            ++finished;
-            progress = true;
-        }
-        if (!progress) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-}
-
 }  // namespace
 
 BootstrapResult bootstrap_fit(FitRequest request, const FitResult& base, const Multiplicities& draws,
@@ -2227,9 +2143,14 @@ BootstrapResult bootstrap_fit(FitRequest request, const FitResult& base, const M
     result.base_predictions = predict_refit(request, admission, base.optimizer);
     const auto workers = fit_workers(request.controls.workers);
     request.controls.workers = 1;
-    if (!workers) {
-        for (auto& record : result.records) record = run_refit(request, std::move(record), groups, starts, admission);
-    } else refit_in_workers(request, groups, starts, admission, result.records, workers);
+    run_fit_partitions(result.records.size(), workers, [&](std::size_t i) {
+        auto& record = result.records[i];
+        try {
+            record = run_refit(request, record, groups, starts, admission);
+        } catch (const std::runtime_error& error) {
+            record.message = error.what();
+        }
+    });
     return summarize_bootstrap(std::move(result), base, levels);
 }
 

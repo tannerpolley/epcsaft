@@ -2,22 +2,10 @@
 #include "regression/bootstrap.hpp"
 #include "core/bitwise_equal.hpp"
 
-#include <filesystem>
-
 epcsaft::Parameters water_isobutanol();
 
 namespace regression_checks {
 namespace {
-
-const char* worker_executable;
-
-struct BootstrapWorker {
-    BootstrapWorker() {
-        const auto executable = std::filesystem::absolute(worker_executable).u8string();
-        set_fit_host({{executable, "--bootstrap-worker"}}, &worker_executable);
-    }
-    ~BootstrapWorker() { set_fit_host({}, &worker_executable); }
-};
 
 FitRequest location(const std::vector<double>& y) {
     auto request = intercept_request(std::vector<double>(y.size(), 300.0), y, {});
@@ -73,18 +61,6 @@ void same_fit(const RefitStart& actual, const FitResult& expected) {
     std::cout << std::setprecision(17) << "point " << actual.optimizer.front() << " cost " << actual.cost
         << " iterations " << actual.iterations << '\n';
 }
-}
-
-void initialize_bootstrap_worker(int argc, char** argv) {
-    if (argc >= 2 && std::string_view(argv[1]) == "--bootstrap-worker") {
-#ifdef _WIN32
-        if (argc != 7) std::exit(2);
-        serve_fit(static_cast<std::uintptr_t>(std::stoull(argv[2])));
-#else
-        serve_fit(0);
-#endif
-    }
-    worker_executable = argv[0];
 }
 
 void check_bootstrap_location() {
@@ -202,18 +178,18 @@ void check_bootstrap_weighted_fit() {
     auto prepared = stability;
     prepared.stability_options.prepared_trials = prepare_supplied_trials(model, 293.15, {liquid});
     CHECK(prepared.stability_options.prepared_trials);
-    BootstrapWorker worker;
-    const auto prediction = bootstrap_fit(with_stability, bounded, {{2, 0}}, {.5}, {}, {prepared});
+    with_stability.controls.workers = 2;
+    const auto prediction = bootstrap_fit(with_stability, bounded, {{2, 0}, {2, 0}}, {.5}, {}, {prepared});
     const auto& draw_record = prediction.records.at(0);
-    CHECK(draw_record.process_id != retained.records.at(0).process_id && draw_record.outcome == RefitClass::Estimate);
+    CHECK(draw_record.outcome == RefitClass::Estimate);
     const auto& host = prediction.base_predictions.at(0);
     const auto& refit = draw_record.predictions.at(0);
-    std::cout << "prepared stability, worker " << draw_record.process_id << ", base " << host.message
+    std::cout << "prepared stability, base " << host.message
         << ", refit " << refit.message << ", refit value " << std::setprecision(17) << refit.value.value_or(NAN) << '\n';
     CHECK(host.observation_status == ObservationStatus::InadmissibleTrial && !host.value);
     CHECK(host.message.find("Full optimized stability trials") != std::string::npos);
     CHECK(refit.observation_status == host.observation_status && refit.message == host.message && !refit.value);
-    CHECK(prediction.predictions.at(0).missing == 1 && !prediction.predictions.at(0).ranges.at(0).refit);
+    CHECK(prediction.predictions.at(0).missing == 2 && !prediction.predictions.at(0).ranges.at(0).refit);
 }
 
 void check_bootstrap_starts() {
@@ -277,24 +253,27 @@ void check_bootstrap_prediction_refusal() {
     auto spinodal = declared;
     spinodal.problem.spinodal.emplace();
     const std::vector<Observation> predictions{declared, discovered, spinodal};
-    const auto serial = bootstrap_fit(request, base, {{1, 1}}, {.5}, {}, predictions);
-    BootstrapWorker worker;
-    const auto result = bootstrap_fit(request, base, {{1, 1}}, {.5}, {}, predictions);
+    const Multiplicities draws{{1, 1}, {1, 1}};
+    const auto serial = bootstrap_fit(request, base, draws, {.5}, {}, predictions);
+    request.controls.workers = 2;
+    const auto result = bootstrap_fit(request, base, draws, {.5}, {}, predictions);
     const auto& record = result.records.at(0);
-    CHECK(record.process_id != 0 && record.outcome == RefitClass::Estimate);
-    CHECK(record.process_id != serial.records.at(0).process_id);
+    CHECK(record.outcome == RefitClass::Estimate);
     CHECK(result.base_predictions.at(0).observation_status == ObservationStatus::Available);
     CHECK(record.predictions.at(0).observation_status == ObservationStatus::Available);
+    const auto expected = serial.records.at(0).predictions.at(0).value;
+    const auto threaded = record.predictions.at(0).value;
+    CHECK(expected && threaded && core::bitwise_equal(*expected, *threaded));
     for (const auto& [row, cause] : {std::pair{1, "declared phases"}, {2, "without spinodal conditions"}}) {
         const auto& host = result.base_predictions.at(row);
         const auto& worker = record.predictions.at(row);
-        std::cout << "row " << row << ", worker " << record.process_id << ", base " << host.message
+        std::cout << "row " << row << ", base " << host.message
             << ", refit " << worker.message << ", refit molar density " << std::setprecision(17)
             << worker.value.value_or(NAN) << '\n';
         CHECK(host.observation_status == ObservationStatus::InadmissibleTrial && !host.value);
         CHECK(host.message.find(cause) != std::string::npos);
         CHECK(worker.observation_status == host.observation_status && worker.message == host.message && !worker.value);
-        CHECK(result.predictions.at(row).missing == 1 && !result.predictions.at(row).ranges.at(0).refit);
+        CHECK(result.predictions.at(row).missing == 2 && !result.predictions.at(row).ranges.at(0).refit);
     }
 }
 

@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include "core/numerical_policy.hpp"
 #include <stdexcept>
 #include <string>
@@ -69,7 +70,8 @@ inline std::string application_return_name(Ipopt::ApplicationReturnStatus code) 
     }
 }
 
-std::string select_ipopt_linear_solver(Ipopt::OptionsList* options);
+std::string select_ipopt_linear_solver(Ipopt::OptionsList* options,
+    std::optional<std::size_t> augmented_bound = {});
 
 Ipopt::ApplicationReturnStatus optimize_dense_kkt(Ipopt::IpoptApplication& app,
     const Ipopt::SmartPtr<Ipopt::TNLP>& nlp, core::Scope& scope);
@@ -139,7 +141,7 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     set("dual_inf_tol", dual_tolerance);
     set("acceptable_iter", 0);
     set("max_iter", iterations);
-    if (seconds > 0.0) set("max_cpu_time", seconds);
+    if (seconds > 0.0) set("max_wall_time", seconds);
     if (!exact) {
         set("limited_memory_update_type", "bfgs");
         set("compl_inf_tol", tolerance);
@@ -161,9 +163,19 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
             return {Ipopt::Invalid_Option, Ipopt::Invalid_Option};
         }
     }
-    const std::string backend = select_ipopt_linear_solver(options);
+    std::optional<std::size_t> augmented_bound;
+    if (exact && !from_file) {
+        // The exact Gibbs TNLP has equality rows only. Ipopt's default fixed-variable
+        // treatment removes columns. Minimax and diagnostic options may add slacks or
+        // low-rank/fixed-variable augmentation, so those use sparse in automatic mode.
+        Ipopt::Index variables = 0, equalities = 0, jacobian = 0, hessian = 0;
+        Ipopt::TNLP::IndexStyleEnum style;
+        if (nlp->get_nlp_info(variables, equalities, jacobian, hessian, style))
+            augmented_bound = static_cast<std::size_t>(variables) + static_cast<std::size_t>(equalities);
+    }
+    const std::string backend = select_ipopt_linear_solver(options, augmented_bound);
     const bool dense = backend == "dense";
-    if (!dense) {
+    if (!dense || from_file) {
         epcsaft_sparse_ipopt_lock();
         sparse_attempt.held = true;
     }

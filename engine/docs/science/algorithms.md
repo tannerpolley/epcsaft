@@ -1804,16 +1804,26 @@ Any unrecognized nonempty value, or a forced solver whose library or required sy
 cannot load (or is not linked into Ipopt), is an error at the first Ipopt solve or
 `_core.linear_solver()` call, before that solve starts; a solve the free-amount
 Newton path finishes never reads the variable. When `EPCSAFT_IPOPT_LINEAR_SOLVER`
-is unset or empty, the driver checks whether MA57 is linked or loadable from
-`EPCSAFT_HSL_LIBRARY` (default `libhsl.<ext>`), uses MA57 with AMD ordering
-(`ma57_pivot_order 2`) when available, and falls back to MUMPS otherwise. MA57
+is unset or empty, the driver uses dense for exact Gibbs attempts with at most
+`EQUILIBRIUM_DENSE_KKT_MAX_DIMENSION` (131) augmented rows (#477, D2). The
+bound counts all TNLP variables and one multiplier per equality. Default
+fixed-variable elimination can only shrink it. Diagnostic options and the
+limited-memory minimax formulation can introduce slack or low-rank augmentation
+and use the sparse policy automatically. On single-threaded Ryzen 9 5900XT
+runs of PC-SAFT vapor equilibria, dense's median augmented solve time at 131
+rows was 1.81 ms versus 1.93 ms with MA57 and 2.81 ms with MUMPS. MA57 was
+faster at 163 rows. Each backend completed six paired samples per dimension
+with identical evaluation counts and solved densities.
+Above the bound the driver uses MA57 with AMD ordering (`ma57_pivot_order 2`)
+when linked or loadable from `EPCSAFT_HSL_LIBRARY` (default `libhsl.<ext>`).
+It falls back to MUMPS otherwise. MA57
 runs with its own scaling (`ma57_automatic_scaling yes`, ICNTL(15)) because,
 unscaled, a trace moiety row reads as dependent; an options file can override
 it, while explicit `ma57_*` options on a non-MA57 backend are checked after
 Ipopt's `Initialize` reads the options file and rejected before optimization
-starts. The effective sparse backend runs under a common recursive lock from
-dispatch through application teardown. Minimax callbacks may reenter the driver
-on the same thread. Opt-in `dense` runs concurrently through the native LAPACK Bunch–Kaufman
+starts. Sparse attempts and diagnostic options-file attempts run under the common
+recursive lock from dispatch through application teardown. Minimax callbacks may reenter the driver
+on the same thread. The `dense` backend runs concurrently through the native LAPACK Bunch–Kaufman
 (`dsytrf`/`dsytrs`) symmetric dense solver (`DenseKktSolver`) with symmetric
 diagonal equilibration, exact-zero/non-finite 1×1 and 2×2 pivot-block
 singularity detection (plus a finite-solution guard returning
@@ -1828,8 +1838,8 @@ https://www.hsl.rl.ac.uk/". An options file still overrides the configured
 choice (e.g., `linear_solver mumps` bypasses `dense` with zero dense
 factorizations). Each equilibrium and minimax result's `linear_solver` reads
 back the effective solver Ipopt ran (empty when the Newton path finished
-without Ipopt), and `_core.linear_solver()` records the configured policy that
-fits and predictions use.
+without Ipopt). Without attempt dimensions, `_core.linear_solver()` reports
+the explicit environment selection or the automatic sparse fallback.
 
 The caller supplies one dimensionless row tolerance per solve request; the
 named `EQUILIBRIUM_ROW_RESIDUAL` policy is its only default. That value alone
@@ -3979,21 +3989,20 @@ optimizer coordinates of EqID: `affine_parameter_coordinate_map`, a Ceres Levenb
 region with dense QR on one thread, the named `FIT_*` policy tolerances as the
 only defaults, exact owner actions for every Jacobian and a covariance that is
 withheld under rank deficiency or an active bound. A least-squares fit evaluates its state
-groups in `FitControls.workers` processes, its own included (0, the default, means one per
-hardware thread), at most one per non-electrolyte state group; minimax and the point readers
-use one. Workers are exec-started copies of the Python host's interpreter on the extension
-image the host loaded; each dies with its fit (a worker whose fit died before it armed that
-signal exits unread), reads the request once, and the fit kills and reaps them when it
-returns, fails or is interrupted. An active trace capture or a native host keeps one process.
-Worker k owns every k-th non-electrolyte state group in row order for the whole fit, with that
-share's warm starts and same-point centers; electrolyte rows, which share one reference cache,
-stay in the fit's own process. The fit merges rows in observation order and reports the
-one-process sweep's first failure, and every process publishes starts and its cache only when
-the whole evaluation succeeds, so the worker count does not change the evaluation.
-Process workers isolate unqualified sparse Ipopt backends. The Python binding
-releases the GIL during native fitting and reacquires it for signal polling.
-On Python's main thread, cancellation raises `KeyboardInterrupt` after the
-worker supervisor finishes cleanup. Named scalar ln K and stored
+groups on up to `FitControls.workers` native threads (0, the default, uses
+hardware concurrency). Minimax, point readers and fits with an active trace
+or calculation-work scope evaluate on the caller's thread. Each partition
+owns its warm starts, centers and reference cache and shares the immutable
+trial model and Helmholtz thread-local workspace contract. Electrolyte rows
+share a cache and stay in one partition. The fit merges rows, selects the first
+failure and reduces the objective in observation order. Every partition's
+trial starts and cache are committed together after the evaluation succeeds.
+Sparse Ipopt attempts are serialized by the common guard, including those
+selected by an explicit override. Bootstrap refits parallelize independent
+draws, with each draw running its fits on one thread. The Python binding
+releases the GIL during native fitting. Only the caller polls for Python
+signals, and `KeyboardInterrupt` reaches it after all of the fit's workers
+have joined. Named scalar ln K and stored
 `ReactionLogPolynomial` a/b/c/d coordinates share the affine chart with EOS
 coordinates. Every matching observation must declare the same reaction,
 coefficients and source basis; temperature bounds may differ. Rebuild each trial with those values, preserving
@@ -4181,11 +4190,10 @@ selected index, the two active-bound sides and draw order. A draw without an
 estimate counts once as missing. Among mixed outcomes the precedence is
 limit, negative curvature, converged unusable, rank deficient, then no candidate.
 
-The Python host uses the same exec-started workers in whole-refit mode.
-Each worker runs a fit with inner workers set to one and owns the model,
-compiled state and differentiation slot on its serving thread. Results are
-placed by draw index. Worker loss retains the draw and process exit state.
-A native host or active trace capture executes the same refits serially.
+Bootstrap uses the same native thread dispatch across draws. Each draw runs
+its inner fits on one thread and owns its model, compiled state and differentiation
+slot there. Results are placed by draw index. A failed refit retains its cause.
+An active trace or calculation-work scope executes the refits on the caller's thread.
 
 The native reduction publishes [type-7 refit and outer ranges](../equations.md#group_bootstrap_refit_range),
 moments and sample covariance. Bound mass is the fraction of all draws with

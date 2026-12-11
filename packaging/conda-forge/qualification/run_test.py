@@ -34,7 +34,6 @@ run('tolerance',[r/('qualification-tolerance'+EXE)])
 if 'dependency' not in EXCLUDED:run('dependency',[sys.executable,r/'dependency-test.py'])
 run('conda',[sys.executable,r/'conda-test.py'])
 run('native-caller',[r/('surface_example'+EXE)])
-if 'fit-processes' not in EXCLUDED:run('fit-processes',[r/('fit_windows_checks'+EXE)])
 source=r/'comparison-source'
 run('workers',[sys.executable,'-m','pytest','-s','-vv','tests/regression/test_worker_processes.py'],cwd=source/'engine')
 run('e2-solve',[r/('equilibrium_private_checks'+EXE),'E2-6'])
