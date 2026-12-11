@@ -202,16 +202,9 @@ else
     'native/regression/minimax.cpp',
   )
 
-  worker_platform_dep = []
-  if windows
-    worker_platform_dep = [cpp.find_library('advapi32')]
-  elif linux
-    worker_platform_dep = [cpp.find_library('dl')]
-  endif
-
   native_sources = ['native/core/trace.cpp', properties_sources, superancillary_table, surface_sources,
     equilibrium_sources, regression_sources, cppad_temp_file, highs_conf_file]
-  native_deps = [threads_dep, ipopt_dep, eigen_dep, ceres_dep, highs_dep, cppad_headers_dep, worker_platform_dep]
+  native_deps = [threads_dep, ipopt_dep, eigen_dep, ceres_dep, highs_dep, cppad_headers_dep]
 
   sparse_ipopt_lock = shared_library(
     'epcsaft_ipopt_lock',
@@ -347,7 +340,7 @@ private_check_deps = [
   ipopt_dep.partial_dependency(link_args: true, links: true),
   eigen_dep,
   ceres_dep.partial_dependency(link_args: true, links: true),
-  highs_dep, cppad_headers_dep, worker_platform_dep,
+  highs_dep, cppad_headers_dep,
 ] + quadmath_dep
 
 private_check_kwargs = {
@@ -463,7 +456,7 @@ endforeach
 equilibrium_source_iterate_checks = executable(
   'equilibrium_source_iterate_checks',
   'tests/native/equilibrium_source_iterate_checks.cpp',
-  dependencies: [eigen_dep, cppad_headers_dep] + (linux ? worker_platform_dep : []),
+  dependencies: [eigen_dep, cppad_headers_dep] + (linux ? [cpp.find_library('dl')] : []),
   export_dynamic: linux,
   kwargs: check_kwargs,
 )
@@ -609,10 +602,3 @@ specification_checks = executable(
   kwargs: private_check_kwargs,
 )
 test('specification', specification_checks)
-
-if host_machine.system() == 'windows'
-  fit_windows_checks = executable('fit_windows_checks', 'tests/native/fit_windows_checks.cpp',
-    cpp_args: native_warnings, include_directories: native_inc, dependencies: cpp.find_library('advapi32'),
-    install: false, build_by_default: false)
-  test('fit_windows_processes', fit_windows_checks, timeout: 60)
-endif

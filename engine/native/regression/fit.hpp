@@ -301,19 +301,10 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
     const std::vector<Observation>* reconciled = nullptr);
 EPC_API std::vector<Observation> observations_at(const FitRequest& request, const std::vector<double>& optimizer,
     const std::vector<double>& errors);  // signed native differences or decades, for manufactured recovery
-// The Python host's worker command (empty: a fit evaluates every row itself) and cancellation poll; a true
-// poll stops a least-squares fit by throwing FitInterrupted (#380).
-struct FitHost final {
-    std::vector<std::string> worker;
-    bool (*interrupted)() = nullptr;
-};
-EPC_API void set_fit_host(FitHost host, const void* extension);
+// The calling host may install a cancellation poll on its own thread.
+using FitInterruptPoll = bool (*)();
+EPC_API FitInterruptPoll set_fit_interrupt_poll(FitInterruptPoll poll);
 struct EPC_EXCEPTION FitInterrupted final {};
-#ifdef _WIN32
-[[noreturn]] EPC_API void serve_fit(std::uintptr_t channel);
-#else
-[[noreturn]] EPC_API void serve_fit(int fd);
-#endif  // a worker process: its rows of every evaluation, over fd
 EPC_API FitResult fit(const FitRequest& request, const std::vector<Observation>& prediction_rows = {});
 EPC_API FitResult fit_from_start(FitRequest request, const std::vector<double>& start);
 EPC_API std::vector<FitResult> fit_sequence(FitRequest request, const std::vector<std::vector<double>>& starts,

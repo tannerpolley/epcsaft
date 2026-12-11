@@ -1,9 +1,11 @@
 #include "regression_checks_shared.hpp"
+#include "core/bitwise_equal.hpp"
 
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <future>
 
 namespace {
@@ -17,7 +19,8 @@ void concurrent_bubbles(unsigned repeats) {
     std::array<EquilibriumProblem, cases> problems;
     for (std::size_t i = 0; i < problems.size(); ++i)
         problems[i] = equilibrium_support::bubble_at(178.0 + 0.1 * double(i));
-    const auto backend = linear_solver();
+    const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
+    const auto backend = forced && *forced ? linear_solver() : "dense";
     const std::vector<EquilibriumStart> starts(1);  // Enter Ipopt even if a neutral Newton shortcut is available.
     const auto solve = [&](std::size_t i) {
         auto batch = solve_equilibrium_starts(model, problems[i], starts, {});
@@ -94,29 +97,57 @@ void concurrent_spinodals() {
         linear_solver().c_str(), serial.spinodal->search.evaluations);
 }
 
-void nested_minimax() {
+regression::FitRequest reacting_fit(std::size_t groups) {
     using namespace regression;
     FitRequest request;
     request.controls = regression_checks::budgeted_controls();
     request.parameters = properties_support::neutral_binary();
     request.coordinates.coordinates = {{{{ParameterFamily::Kij, {1, 2}}}, 0, 0.01, -0.1, 0.1, std::nullopt}};
+    const HelmholtzModel model(request.parameters);
+    for (std::size_t i = 0; i < groups; ++i) {
+        auto problem = equilibrium_support::bubble_at(175.0 + 5.0 * double(i) / double(groups - 1));
+        problem.reactions = {{"iso", {-1.0, 1.0}, std::nullopt, std::nullopt,
+            ReactionLogPolynomial{-1.0, 0.0, 0.0, 0.0, 200.0, 150.0, 220.0, EOS_STANDARD_STATE_ID}, std::nullopt}};
+        auto row = regression_checks::solved(ObservationKind::EquilibriumPressure, problem);
+        const auto prediction = predict(model, row);
+        CHECK(prediction.status == ObservationStatus::Available && prediction.value && prediction.solved);
+        CHECK(prediction.solved->ipopt_diagnostics && prediction.solved->ipopt_diagnostics->callbacks > 0);
+        row.observed = *prediction.value * 1.01;
+        request.observations.push_back(std::move(row));
+    }
+    return request;
+}
+
+void concurrent_fits() {
+    auto request = reacting_fit(8);
+    request.controls.workers = 1;
+    const auto serial = regression::fit(request);
+    CHECK(serial.usable && serial.status == "converged" && serial.failures.empty());
+    CHECK(serial.predictions.size() == request.observations.size() && serial.jacobian_evaluations > 0);
+    for (const auto workers : {2, 4, 8}) {
+        request.controls.workers = workers;
+        const auto parallel = regression::fit(request);
+        CHECK(parallel.usable && parallel.status == serial.status && parallel.statuses == serial.statuses);
+        CHECK(parallel.failures.empty() && parallel.iterations == serial.iterations);
+        CHECK(parallel.residual_evaluations == serial.residual_evaluations
+            && parallel.jacobian_evaluations == serial.jacobian_evaluations);
+        CHECK(core::bitwise_equal(parallel.physical, serial.physical));
+        CHECK(core::bitwise_equal(parallel.predictions, serial.predictions));
+        CHECK(core::bitwise_equal(parallel.residuals, serial.residuals));
+        CHECK(core::bitwise_equal(parallel.optimizer_jacobian, serial.optimizer_jacobian));
+    }
+    std::printf("8 reacting equilibrium state groups bitwise identical with 1/2/4/8 fit workers\n");
+}
+
+void nested_minimax() {
+    using namespace regression;
+    auto request = reacting_fit(2);
     request.minimax.emplace();
     request.minimax->targets = {0, 1};
     request.minimax->q = 0.01;
     request.minimax->tolerance = 1e-8;
     request.minimax->activity_distance = 1e-6;
     request.minimax->margin = 0.1;
-    const HelmholtzModel model(request.parameters);
-    for (const double temperature : {175.0, 180.0}) {
-        auto problem = equilibrium_support::bubble_at(temperature);
-        problem.reactions = {{"iso", {-1.0, 1.0}, std::nullopt, std::nullopt,
-            ReactionLogPolynomial{-1.0, 0.0, 0.0, 0.0, 200.0, 150.0, 220.0, EOS_STANDARD_STATE_ID}, std::nullopt}};
-        auto row = regression_checks::solved(ObservationKind::EquilibriumPressure, problem);
-        const auto prediction = predict(model, row);
-        CHECK(prediction.status == ObservationStatus::Available && prediction.value);
-        row.observed = *prediction.value * 1.01;
-        request.observations.push_back(std::move(row));
-    }
 
     core::Capture capture;
     const auto fit = fit_minimax(request);
@@ -141,4 +172,5 @@ int main(int argc, char** argv) {
     concurrent_bubbles(argc > 1 ? std::stoul(argv[1]) : 1);
     nested_minimax();
     concurrent_spinodals();
+    concurrent_fits();
 }

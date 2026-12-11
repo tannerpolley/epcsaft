@@ -913,7 +913,7 @@ std::string probe_ipopt_library(const std::string& path, std::initializer_list<c
 }
 } // namespace
 
-std::string select_ipopt_linear_solver(Ipopt::OptionsList* options) {
+std::string select_ipopt_linear_solver(Ipopt::OptionsList* options, std::optional<std::size_t> augmented_bound) {
     const char* forced = std::getenv("EPCSAFT_IPOPT_LINEAR_SOLVER");
     std::string name;
     const bool from_file = options && options->GetStringValue("linear_solver", name, "");
@@ -921,7 +921,10 @@ std::string select_ipopt_linear_solver(Ipopt::OptionsList* options) {
     // An options file can exercise Ipopt's own rejection of an unsupplied custom solver.
     if (from_file && name == "custom") return name;
     const bool automatic = name.empty();
-    if (automatic) name = "ma57";
+    if (automatic) {
+        if (augmented_bound && *augmented_bound <= policy::EQUILIBRIUM_DENSE_KKT_MAX_DIMENSION) return "dense";
+        name = "ma57";
+    }
     const auto* backend = std::find_if(std::begin(ipopt_backends), std::end(ipopt_backends),
         [&](const auto& candidate) { return name == candidate.name; });
     if (backend == std::end(ipopt_backends)) {

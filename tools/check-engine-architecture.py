@@ -41,7 +41,7 @@ CONSTANTS_HOME = "core/physical_constants.hpp"
 # Declared stability requirements consume the existing measure through observations only.
 # The options cross worker transport; no fit owns trial search or discovery.
 STABILITY_SYMBOLS = ("stability_test", "discover_phases", "StabilityOptions", "stability_measure")
-STABILITY_HOMES = {"StabilityOptions": {"observations.hpp", "fit_worker.hpp"}, "stability_measure": {"observations.cpp"}}
+STABILITY_HOMES = {"StabilityOptions": {"observations.hpp"}, "stability_measure": {"observations.cpp"}}
 
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
 # Unanchored on purpose: a constexpr sharing a name across two translation

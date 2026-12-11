@@ -4462,12 +4462,12 @@ def solved_state_first_actions(compiled: CompiledSystem, central: EquilibriumRes
     """
     ...
 def linear_solver() -> str:
-    """Read the compiled native equilibrium linear-solver selection.
+    """Read the explicit solver selection or the automatic sparse fallback.
 
     Returns
     -------
     str
-        Linear solver name; a result.linear_solver separately records an actual solve.
+        Linear solver name. Each result records its effective per-attempt backend.
     """
     ...
 def salt_solute_molalities(model: HelmholtzModel, solvent: int, salts: Mapping[str, tuple[Mapping[int, int], float]]) -> list[float]:
@@ -5338,9 +5338,9 @@ class FitControls:
     maximum_elapsed_time_seconds: float
     """Required positive elapsed-time budget in seconds."""
     workers: int
-    """Requested native state-group process count including the caller; zero selects hardware
-    concurrency, bounded by eligible groups. Minimax/point readers and active trace capture use
-    one process.
+    """Requested native worker thread count. Zero selects hardware concurrency,
+    bounded by eligible groups or bootstrap draws. Minimax, point readers and runs
+    with an active trace use one thread.
     """
     loss: FitLoss
     """Optional per-observation robust loss. The default is ordinary least squares."""
@@ -5975,6 +5975,7 @@ class BootstrapRecord:
     """Retained multiplicities, starts and predictions for a draw."""
     index: int
     process_id: int
+    """ID of the process that owns the refit threads."""
     status: str
     message: str
     multiplicities: list[int]

@@ -15,7 +15,6 @@ VENV_PYTHON = 'Scripts/python.exe' if WINDOWS else 'bin/python'
 # Windows-only checks and why they are excluded elsewhere.
 EXCLUDED = {} if WINDOWS else {
     'dependency': 'HS071 qualified Ipopt before the Windows Engine could build (#936); here Ipopt and MUMPS run in engine-iterate-bounds',
-    'fit-processes': 'fit_windows_checks is built only for Windows process handles',
 }
 
 

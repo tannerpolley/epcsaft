@@ -12,7 +12,6 @@ void check_robust_prior_refusals();
 void check_bootstrap_location();
 void check_bootstrap_weighted_fit();
 void check_bootstrap_starts();
-void initialize_bootstrap_worker(int argc, char** argv);
 void check_bootstrap_prediction_refusal();
 void check_bootstrap_ranges();
 void check_bootstrap_undecided();
@@ -79,7 +78,6 @@ void check_held_species_observations();
 
 int main(int argc, char** argv) {
     using namespace regression_checks;
-    initialize_bootstrap_worker(argc, argv);
     return recording_support::run(argc, argv, {
         {{"native.regression.robust-location", "robust-location"}, check_robust_location, "loss-prior"},
         {{"native.regression.robust-leverage", "robust-leverage"}, check_robust_leverage, "loss-prior"},
