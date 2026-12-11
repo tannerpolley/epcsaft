@@ -6,11 +6,13 @@
 #include "solver_options.hpp"
 
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/string_view.h>
 #include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
@@ -18,6 +20,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string_view>
 #include <type_traits>
@@ -38,21 +41,72 @@ nb::list state_column(const StateBatch& batch, Getter get) {
     for (const auto& row : batch.rows) result.append(row ? nb::cast(std::invoke(get, *row)) : nb::none());
     return result;
 }
+template <class T>
+const T* available(const T& value) { return &value; }
+
+template <class T>
+const T* available(const std::optional<T>& value) { return value ? &*value : nullptr; }
+
+template <class T>
+double array_number(const T& value) {
+    const auto* number = available(value);
+    return number ? static_cast<double>(*number) : NAN;
+}
+
+struct StateColumns {
+    nb::class_<StateBatch>& batch;
+    std::map<std::string, std::function<nb::object(const StateBatch&)>, std::less<>> arrays;
+
+    template <class Getter>
+    void add(const char* name, Getter get, std::size_t StateBatch::*width = &StateBatch::components) {
+        batch.def_prop_ro(name, [get](const StateBatch& value) { return state_column(value, get); });
+        using Value = std::remove_const_t<std::remove_pointer_t<decltype(available(std::invoke(get, std::declval<const State&>())))>>;
+        constexpr bool scalar = std::is_arithmetic_v<Value>;
+        constexpr bool vector = std::is_same_v<Value, std::vector<double>>
+            || std::is_same_v<Value, std::vector<std::optional<double>>>;
+        if constexpr (scalar || vector) {
+            arrays.emplace(name, [get, width](const StateBatch& value) {
+                const auto shape = scalar ? nb::make_tuple(value.rows.size())
+                    : nb::make_tuple(value.rows.size(), value.*width);
+                auto result = nb::module_::import_("numpy").attr("empty")(shape, "float64");
+                auto out = nb::cast<nb::ndarray<nb::numpy, double, nb::c_contig>>(result, false).data();
+                for (const auto& row : value.rows) {
+                    if constexpr (scalar) {
+                        *out++ = row ? array_number(std::invoke(get, *row)) : NAN;
+                    } else {
+                        const auto size = value.*width;
+                        if (size == 0) continue;
+                        if (row) {
+                            const auto& column = std::invoke(get, *row);
+                            const auto* entries = available(column);
+                            if (entries && entries->size() == size) {
+                                out = std::transform(entries->begin(), entries->end(), out,
+                                    [](const auto& entry) { return array_number(entry); });
+                                continue;
+                            }
+                        }
+                        out = std::fill_n(out, size, NAN);
+                    }
+                }
+                return result;
+            });
+        }
+    }
+};
+
 template <class Value>
-void state_field(nb::class_<State>& scalar, nb::class_<StateBatch>& batch,
-    const char* name, Value State::*member) {
+void state_field(nb::class_<State>& scalar, StateColumns& columns, const char* name, Value State::*member,
+    std::size_t StateBatch::*width = &StateBatch::components) {
     scalar.def_ro(name, member);
-    batch.def_prop_ro(name, [member](const StateBatch& value) {
-        return state_column(value, [member](const State& row) { return row.*member; });
-    });
+    columns.add(name, member, width);
 }
+
 template <class Getter>
-void state_property(nb::class_<State>& scalar, nb::class_<StateBatch>& batch,
-    const char* name, Getter get) {
+void state_property(nb::class_<State>& scalar, StateColumns& columns, const char* name, Getter get) {
     scalar.def_prop_ro(name, get);
-    batch.def_prop_ro(name, [get](const StateBatch& value) { return state_column(value, get); });
+    columns.add(name, get);
 }
-#define STATE_FIELD(T, name) state_field(state, batch, #name, &T::name);
+#define STATE_FIELD(T, name) state_field(state, columns, #name, &T::name);
 
 // Physical input records: every field is required and transported unchanged; the native
 // model copies them at construction and native admission owns their consistency.
@@ -219,20 +273,23 @@ void register_eos(nb::module_& module) {
             core::Scope scope("free_energy");
             return row.free_energy(energy, entropy);
         }, nb::arg("energy").none(), nb::arg("entropy").none());
-    state_property(state, batch, "molar_volume", &State::molar_volume);
-    state_property(state, batch, "mass_density", &State::mass_density);
-    state_property(state, batch, "mass_residual_helmholtz", &State::mass_residual_helmholtz);
-    state_property(state, batch, "mass_volume", [](const State& row) { return row.mass_specific(row.molar_volume()); });
-    state_property(state, batch, "mass_total_helmholtz", [](const State& row) { return row.mass_specific(row.total_helmholtz); });
-    state_property(state, batch, "mass_total_gibbs", [](const State& row) { return row.mass_specific(row.total_gibbs); });
-    state_property(state, batch, "mass_residual_gibbs", [](const State& row) { return row.mass_specific(row.residual_gibbs); });
-    state_field(state, batch, "requested_density_branch", &State::requested_density_branch);
+    StateColumns columns{batch, {}};
+    state_field(state, columns, "site_fractions", &State::site_fractions, &StateBatch::sites);
+    state_field(state, columns, "log_fugacity_parameter_derivative", &State::log_fugacity_parameter_derivative,
+        &StateBatch::parameter_columns);
+    state_property(state, columns, "molar_volume", &State::molar_volume);
+    state_property(state, columns, "mass_density", &State::mass_density);
+    state_property(state, columns, "mass_residual_helmholtz", &State::mass_residual_helmholtz);
+    state_property(state, columns, "mass_volume", [](const State& row) { return row.mass_specific(row.molar_volume()); });
+    state_property(state, columns, "mass_total_helmholtz", [](const State& row) { return row.mass_specific(row.total_helmholtz); });
+    state_property(state, columns, "mass_total_gibbs", [](const State& row) { return row.mass_specific(row.total_gibbs); });
+    state_property(state, columns, "mass_residual_gibbs", [](const State& row) { return row.mass_specific(row.residual_gibbs); });
+    state_field(state, columns, "requested_density_branch", &State::requested_density_branch);
     const auto pressure_target = [](const State& row) -> std::optional<double> {
         if (row.density_pressure_closure) return row.requested_pressure;
         return std::nullopt;
     };
-    state.def_prop_ro("requested_pressure", pressure_target);
-    batch.def_prop_ro("requested_pressure", [pressure_target](const StateBatch& v) { return state_column(v, pressure_target); });
+    state_property(state, columns, "requested_pressure", pressure_target);
     batch.def_prop_ro("returned_density_branch", [](const StateBatch& v) {
         return state_column(v, [](const State& r) { return r.returned_density_branch(); });
     }).def_prop_ro("density_branch_mismatch", [](const StateBatch& v) {
@@ -246,7 +303,7 @@ void register_eos(nb::module_& module) {
             bulk_relative_permittivity, residual_helmholtz, compressibility_factor, pressure,
             // None for a charged component on an ion-free support; see component_property_status (IonicInsertion).
             residual_chemical_potential_over_rt, component_property_status,
-            log_fugacity_coefficient, log_fugacity_parameter_derivative, molar_density, pressure_density_derivative, site_fractions, pathway_weight,
+            log_fugacity_coefficient, molar_density, pressure_density_derivative, pathway_weight,
             density_convergence, density_pressure_closure, thermochemistry_status,
             // Unspecified and absent in the T-rho chart: no pressure-root search was performed.
             density_branch, stable_root_count)
@@ -260,11 +317,16 @@ void register_eos(nb::module_& module) {
         const auto get = [observable](const State& row) { return row.caloric(observable); };
         if (property_family(observable) == 1 && observable != PropertyObservable::ResidualIsobaricHeatCapacity) {
             state.def_prop_ro(name.c_str(), [get](const State& row) { return get(row).value(); });
-            batch.def_prop_ro(name.c_str(), [get](const StateBatch& value) { return state_column(value, get); });
-        } else state_property(state, batch, name.c_str(), get);
+            columns.add(name.c_str(), get);
+        } else state_property(state, columns, name.c_str(), get);
         if (property_family(observable) != 0)
-            state_property(state, batch, ("mass_" + name).c_str(), [get](const State& row) { return row.mass_specific(get(row)); });
+            state_property(state, columns, ("mass_" + name).c_str(), [get](const State& row) { return row.mass_specific(get(row)); });
     }
+    batch.def("array", [arrays = std::move(columns.arrays)](const StateBatch& value, std::string_view name) {
+        const auto it = arrays.find(name);
+        if (it == arrays.end()) throw nb::value_error("name must identify a numeric StateBatch column");
+        return it->second(value);
+    }, "name"_a, "Copy a numeric state column to an owned float64 NumPy array; missing entries become NaN.");
     EPCSAFT_CLASS(module, DensityDiagnosticPoint)
         EPCSAFT_READONLY(DensityDiagnosticPoint, molar_density, packing_fraction, pressure,
             pressure_density_derivative, lower, upper, residual, mechanical_sign, linked, declared, cause, stop,
@@ -311,15 +373,19 @@ void register_eos(nb::module_& module) {
             return domain_point(model.log_fugacity_terms(t, rho, x), model, x, t, std::nullopt, rho);
         }, "temperature"_a, "molar_density"_a, "mole_fractions"_a)
         .def("states", [](const HelmholtzModel& model, const std::vector<double>& t, const std::vector<double>& input,
-            const std::vector<std::vector<double>>& x, bool at_pressure, DensityBranch branch, bool derived) {
-            return domain_result(model.states(t, input, x, at_pressure, branch, derived), &model, [&](auto& rows, const StateBatch& r) {
+            const std::vector<std::vector<double>>& x, bool at_pressure, DensityBranch branch, bool derived, unsigned workers) {
+            auto batch = [&] {
+                nb::gil_scoped_release release;
+                return model.states(t, input, x, at_pressure, branch, derived, workers);
+            }();
+            return domain_result(std::move(batch), &model, [&](auto& rows, const StateBatch& r) {
                 for (std::size_t i = 0; i < r.rows.size(); ++i) if (r.rows[i]) {
                     const double pressure = at_pressure ? input[input.size() == 1 ? 0 : i] : r.rows[i]->pressure;
                     outside_domains(rows, model.parameters(), model.domains.get(), x[x.size() == 1 ? 0 : i], t[i], pressure, i);
                 }
             });
         }, "temperature"_a, "input"_a, "composition"_a, "at_pressure"_a, "branch"_a,
-             "derived_properties"_a)
+             "derived_properties"_a, "workers"_a = 1)
         .def("neutral_property", &HelmholtzModel::neutral_property, "temperature"_a, "molar_density"_a,
              "property"_a, "order"_a)
         .def("density_actions", [](const HelmholtzModel& model,
@@ -360,14 +426,18 @@ void register_eos(nb::module_& module) {
                                            const std::vector<double>& composition, DensityBranch branch,
                                            const std::vector<PropertyObservable>& observables,
                                            const std::vector<PressureActionDirection>& directions,
-                                           std::optional<double> anchor_density) {
-            core::Scope scope("pressure_first_actions");
-            model.validate_electroneutrality(composition);
-            return domain_point_if(model.pressure_first_actions(temperature, pressure, composition, branch, observables,
-                directions, anchor_density), model, composition, temperature, pressure, std::nullopt,
+                                           std::optional<double> anchor_density, unsigned workers) {
+            auto batches = [&] {
+                nb::gil_scoped_release release;
+                core::Scope scope("pressure_first_actions");
+                model.validate_electroneutrality(composition);
+                return model.pressure_first_actions(temperature, pressure, composition, branch, observables,
+                    directions, anchor_density, workers);
+            }();
+            return domain_point_if(std::move(batches), model, composition, temperature, pressure, std::nullopt,
                 bindings::any_available<&PropertyActionBatch::molar_density>);
         }, "temperature"_a, "pressure"_a, "mole_fractions"_a, "branch"_a,
-             "observables"_a, "directions"_a, "anchor_density"_a = std::nullopt)
+             "observables"_a, "directions"_a, "anchor_density"_a = std::nullopt, "workers"_a = 1)
         .def("pressure_action_difference", &HelmholtzModel::pressure_action_difference, "temperature"_a,
              "pressure"_a, "mole_fractions"_a, "branch"_a, "observables"_a, "direction"_a,
              "step"_a, "tau"_a, "kappa"_a)
