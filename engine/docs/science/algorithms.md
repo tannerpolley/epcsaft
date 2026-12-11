@@ -1807,9 +1807,10 @@ Newton path finishes never reads the variable. When `EPCSAFT_IPOPT_LINEAR_SOLVER
 is unset or empty, the driver uses dense for exact Gibbs attempts with at most
 `EQUILIBRIUM_DENSE_KKT_MAX_DIMENSION` (131) augmented rows (#477, D2). The
 bound counts all TNLP variables and one multiplier per equality. Default
-fixed-variable elimination can only shrink it. Diagnostic options and the
-limited-memory minimax formulation can introduce slack or low-rank augmentation
-and use the sparse policy automatically. On single-threaded Ryzen 9 5900XT
+fixed-variable elimination can only shrink it. Diagnostic options that alter
+the KKT size or require sparse solver support, and the limited-memory minimax
+formulation, use the sparse policy automatically. Logging options preserve
+the dimension-based default. On single-threaded Ryzen 9 5900XT
 runs of PC-SAFT vapor equilibria, dense's median augmented solve time at 131
 rows was 1.81 ms versus 1.93 ms with MA57 and 2.81 ms with MUMPS. MA57 was
 faster at 163 rows. Each backend completed six paired samples per dimension

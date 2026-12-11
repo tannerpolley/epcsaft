@@ -163,11 +163,43 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
             return {Ipopt::Invalid_Option, Ipopt::Invalid_Option};
         }
     }
+    std::string ma57_option;
+    if (from_file) {
+        for (const auto& [name, setting] : app->RegOptions()->RegisteredOptionsList()) {
+            if (name.compare(0, 5, "ma57_") != 0) continue;
+            for (const std::string& prefix : {std::string{}, std::string{"resto."}}) {
+                Ipopt::Index integer;
+                Ipopt::Number number;
+                std::string value;
+                const bool specified = setting->Type() == Ipopt::OT_Integer ? options->GetIntegerValue(name, integer, prefix)
+                    : setting->Type() == Ipopt::OT_Number ? options->GetNumericValue(name, number, prefix)
+                    : options->GetStringValue(name, value, prefix);
+                if (specified) {
+                    ma57_option = prefix + name;
+                    break;
+                }
+            }
+            if (!ma57_option.empty()) break;
+        }
+    }
+    bool dense_bound_applies = exact && ma57_option.empty();
+    if (from_file && dense_bound_applies) {
+        // Exact Gibbs has equality rows only. These Ipopt settings can add rows
+        // or require a different linear system implementation.
+        std::string hessian_mode, fixed_variables, scaling;
+        bool replace_bounds = false, inexact_algorithm = false;
+        options->GetStringValue("hessian_approximation", hessian_mode, "");
+        options->GetStringValue("fixed_variable_treatment", fixed_variables, "");
+        options->GetBoolValue("replace_bounds", replace_bounds, "");
+        if (from_file && app->RegOptions()->RegisteredOptionsList().count("inexact_algorithm"))
+            options->GetBoolValue("inexact_algorithm", inexact_algorithm, "");
+        const bool external_scaling = options->GetStringValue("linear_system_scaling", scaling, "") && scaling != "none";
+        const bool restoration_scaling = options->GetStringValue("linear_system_scaling", scaling, "resto.") && scaling != "none";
+        dense_bound_applies = hessian_mode == "exact" && fixed_variables != "make_constraint" && !replace_bounds
+            && !inexact_algorithm && !external_scaling && !restoration_scaling;
+    }
     std::optional<std::size_t> augmented_bound;
-    if (exact && !from_file) {
-        // The exact Gibbs TNLP has equality rows only. Ipopt's default fixed-variable
-        // treatment removes columns. Minimax and diagnostic options may add slacks or
-        // low-rank/fixed-variable augmentation, so those use sparse in automatic mode.
+    if (dense_bound_applies) {
         Ipopt::Index variables = 0, equalities = 0, jacobian = 0, hessian = 0;
         Ipopt::TNLP::IndexStyleEnum style;
         if (nlp->get_nlp_info(variables, equalities, jacobian, hessian, style))
@@ -205,20 +237,8 @@ inline std::pair<Ipopt::ApplicationReturnStatus, Ipopt::ApplicationReturnStatus>
     }
     const auto initialized = app->Initialize("");
     if (initialized != Ipopt::Solve_Succeeded) return {initialized, initialized};
-    if (from_file && backend != "ma57") {
-        for (const auto& [name, setting] : app->RegOptions()->RegisteredOptionsList()) {
-            if (name.compare(0, 5, "ma57_") != 0) continue;
-            Ipopt::Index integer;
-            Ipopt::Number number;
-            std::string value;
-            for (const std::string& prefix : {std::string{}, std::string{"resto."}}) {
-                const bool specified = setting->Type() == Ipopt::OT_Integer ? options->GetIntegerValue(name, integer, prefix)
-                    : setting->Type() == Ipopt::OT_Number ? options->GetNumericValue(name, number, prefix)
-                    : options->GetStringValue(name, value, prefix);
-                if (specified) throw IpoptOptionsFileError("Ipopt option " + prefix + name + " requires MA57");
-            }
-        }
-    }
+    if (!ma57_option.empty() && backend != "ma57")
+        throw IpoptOptionsFileError("Ipopt option " + ma57_option + " requires MA57");
     if (dense) {
         std::string scaling;
         for (const auto* prefix : {"", "resto."})

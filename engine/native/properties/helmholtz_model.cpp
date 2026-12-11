@@ -35,20 +35,28 @@ auto& cppad_slot_exit = *new std::condition_variable;
 bool cppad_parallel_enabled = false;
 bool cppad_in_parallel() { return cppad_parallel_enabled; }
 
-std::size_t cppad_thread_num() {
-    thread_local const std::size_t slot = [] {
+std::size_t try_cppad_thread_num() {
+    thread_local std::size_t slot = CPPAD_MAX_NUM_THREADS;
+    if (slot == cppad_slots.size()) {
         std::lock_guard<std::mutex> lock(cppad_slots_mutex);
         for (std::size_t index = 0; index < cppad_slots.size(); ++index) {
             std::unique_lock<std::mutex> reservation(cppad_slots[index], std::try_to_lock);
             if (reservation.owns_lock()) {
                 // Unlock after every TLS destructor, including earlier objects that use CppAD.
                 std::notify_all_at_thread_exit(cppad_slot_exit, std::move(reservation));
-                return index;
+                slot = index;
+                break;
             }
         }
+    }
+    return slot;
+}
+
+std::size_t cppad_thread_num() {
+    const auto slot = try_cppad_thread_num();
+    if (slot == cppad_slots.size())
         throw std::runtime_error("CppAD thread slots exhausted (maximum " +
             std::to_string(cppad_slots.size()) + " live threads)");
-    }();
     return slot;
 }
 
@@ -68,6 +76,23 @@ const bool cppad_initialized = [] {
 }  // namespace
 
 namespace epcsaft {
+
+bool detail::try_acquire_cppad_thread_slot() {
+    return try_cppad_thread_num() != cppad_slots.size();
+}
+
+std::size_t detail::available_cppad_helper_slots(std::size_t limit) {
+    const auto caller = try_cppad_thread_num();
+    if (caller == cppad_slots.size()) return 0;
+    const std::lock_guard lock(cppad_slots_mutex);
+    std::size_t available = 0;
+    for (std::size_t i = 0; i < cppad_slots.size() && available < limit; ++i) {
+        if (i == caller) continue;
+        const std::unique_lock probe(cppad_slots[i], std::try_to_lock);
+        if (probe.owns_lock()) ++available;
+    }
+    return available;
+}
 
 struct ReferenceTaylorPreparation final {
     std::vector<std::vector<double>> path;

@@ -3,9 +3,9 @@
 
 #include "core/bitwise_equal.hpp"
 #include "core/numerical_policy.hpp"
-#include "core/parallel.hpp"
 #include "core/trace.hpp"
 #include "equilibrium/stoichiometry.hpp"
+#include "properties/helmholtz_model.hpp"
 
 #include <set>
 #include <ceres/cost_function.h>
@@ -323,25 +323,42 @@ void run_fit_partitions(std::size_t count, std::size_t workers, const Body& body
         for (std::size_t i = 0; i < count; ++i) body(i);
         return;
     }
-    std::atomic<bool> cancelled{false};
-    auto finished = std::async(std::launch::async, [&] {
-        core::parallel_for(count, static_cast<unsigned>(workers), [&](std::size_t first, std::size_t last) {
-            fit_cancellation = &cancelled;
-            for (auto i = first; i < last; ++i) {
-                if (interrupted()) throw FitInterrupted{};
-                body(i);
-            }
-        });
-    });
-    // Only the caller may poll the host. The future joins all native threads before cancellation escapes.
-    while (finished.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready) {
-        if (interrupted()) {
-            cancelled.store(true, std::memory_order_relaxed);
-            throw FitInterrupted{};
+    const auto threads = 1 + epcsaft::detail::available_cppad_helper_slots(std::min(count, workers) - 1);
+    const auto run = [&](std::size_t chunk) {
+        const auto first = chunk * (count / threads) + std::min(chunk, count % threads);
+        const auto last = first + count / threads + (chunk < count % threads);
+        for (auto i = first; i < last; ++i) {
+            if (interrupted()) throw FitInterrupted{};
+            body(i);
         }
+    };
+    std::atomic<bool> cancelled{false};
+    std::vector<std::future<bool>> helpers;
+    helpers.reserve(threads - 1);
+    try {
+        for (std::size_t chunk = 1; chunk < threads; ++chunk) {
+            helpers.emplace_back(std::async(std::launch::async, [&, chunk] {
+                // An unrelated property caller can take a slot after the capacity check.
+                if (!epcsaft::detail::try_acquire_cppad_thread_slot()) return false;
+                fit_cancellation = &cancelled;
+                run(chunk);
+                return true;
+            }));
+        }
+        run(0);
+        // Only the caller polls the host, including while waiting for a helper's last row.
+        for (std::size_t i = 0; i < helpers.size(); ++i) {
+            auto& helper = helpers[i];
+            while (helper.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
+                if (interrupted()) throw FitInterrupted{};
+            if (interrupted()) throw FitInterrupted{};
+            if (!helper.get()) run(i + 1);
+        }
+        if (interrupted()) throw FitInterrupted{};
+    } catch (...) {
+        cancelled.store(true, std::memory_order_relaxed);
+        throw;  // Async futures join before the cancellation flag leaves scope.
     }
-    if (interrupted()) throw FitInterrupted{};
-    finished.get();
 }
 
 unsigned long process_id() {

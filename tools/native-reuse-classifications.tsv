@@ -1244,6 +1244,7 @@ static	(properties/helmholtz_model.cpp)	cppad_slot_exit: std::condition_variable
 static	(properties/helmholtz_model.cpp)	cppad_slots: std::array<std::mutex, 256> &	1	false positive	Mutexes reserve CppAD thread slots through thread exit.
 static	(properties/helmholtz_model.cpp)	cppad_slots_mutex: std::mutex	1	false positive	Serializes thread-slot reservations.
 static	(properties/helmholtz_model.cpp)::(lambda)::operator() [bool () const]	once: std::once_flag	1	false positive	One-time CppAD runtime initialization.
+static	(properties/helmholtz_model.cpp)::try_cppad_thread_num [unsigned long ()]	slot: unsigned long	1	confined	The calling thread retains its reserved CppAD slot until thread exit.
 static	epcsaft::(properties/helmholtz_model.cpp)	active_workspaces: epcsaft::(anonymous namespace)::WorkspaceRegistry *	1	confined	The calling thread owns the registry and its teardown metadata through its TLS lifetime.
 static	epcsaft::(properties/helmholtz_model.cpp)	workspace_registry_started: bool	1	confined	The calling thread owns the registry and its teardown metadata through its TLS lifetime.
 static	epcsaft::(properties/helmholtz_model.cpp)::thread_workspaces [epcsaft::(anonymous namespace)::WorkspaceRegistry &(std::unique_ptr<epcsaft::(anonymous namespace)::WorkspaceRegistry> &)]	registry: epcsaft::(anonymous namespace)::WorkspaceRegistry	1	confined	The calling thread owns the registry and its teardown metadata through its TLS lifetime.

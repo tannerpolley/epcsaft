@@ -47,6 +47,7 @@ def test_worker_numerical_agreement(failure: bool) -> None:
     a = record(fit(1, failure=failure))
     for workers in (2, 4, 8):
         b = record(fit(workers, failure=failure))
+        assert a["status"] == b["status"], b["failures"]
         assert a == b
         for name in ("optimizer", "physical", "residuals", "optimizer_jacobian", "predictions"):
             assert struct.pack(f"{len(a[name])}d", *a[name]) == struct.pack(f"{len(b[name])}d", *b[name])
@@ -54,6 +55,46 @@ def test_worker_numerical_agreement(failure: bool) -> None:
         assert a["failures"][0][0] == 1
     else:
         assert a["status"] == "converged"
+
+
+def _check_saturated_cppad_slots() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    from epcsaft import Pure
+    from tests.native_inputs import ETHANE, parameters
+
+    model = Pure(parameters((ETHANE,)))
+    # The importing caller owns one of the 256 slots. Keep all remaining
+    # property callers alive after a distinct state evaluation on each thread.
+    ready, release = Barrier(256, timeout=30), Event()
+
+    def hold_slot(i: int) -> None:
+        try:
+            model.state(300.0 + i, rho=100.0).pressure
+            ready.wait()
+            release.wait()
+        except BaseException:
+            ready.abort()
+            raise
+
+    with ThreadPoolExecutor(255) as pool:
+        holders = [pool.submit(hold_slot, i) for i in range(255)]
+        try:
+            ready.wait()
+            test_worker_numerical_agreement(False)
+        finally:
+            release.set()
+            for holder in holders:
+                holder.result()
+
+
+def test_worker_cppad_slot_saturation() -> None:
+    command = ("from tests.regression.test_worker_processes import _check_saturated_cppad_slots;"
+               " _check_saturated_cppad_slots()")
+    process = subprocess.run([sys.executable, "-c", command], capture_output=True, text=True, timeout=60,
+                             cwd=Path(__file__).resolve().parents[2])
+    assert process.returncode == 0, process.stderr
 
 
 def thread_count(pid: int) -> int:

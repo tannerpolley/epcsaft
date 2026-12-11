@@ -41,6 +41,8 @@ struct HelmholtzWorkspace;
 class HelmholtzWorkspaceLease;
 struct HelmholtzWorkspaceChecks;
 struct StateContributions;
+bool try_acquire_cppad_thread_slot();
+std::size_t available_cppad_helper_slots(std::size_t limit);
 }
 // Successful third-order volume evaluations for one model, temperature and composition.
 class DensityScanCache final {
