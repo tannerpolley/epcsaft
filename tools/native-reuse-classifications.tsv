@@ -219,7 +219,10 @@ member	epcsaft::AssociationWorkspace	partial: Eigen::PartialPivLU<Eigen::Matrix<
 member	epcsaft::AssociationWorkspace	products: std::pair<std::vector<double>, std::vector<double>>	1	confined	Association evaluation fills this workspace for its current system of site equations and factorization.
 member	epcsaft::AssociationWorkspace	step: Eigen::Matrix<double, -1, 1>	1	confined	Association evaluation fills this workspace for its current system of site equations and factorization.
 member	epcsaft::AssociationWorkspace	strength: epcsaft::AssociationStrengthWorkspace<double>	1	confined	Association evaluation fills this workspace for its current system of site equations and factorization.
-member	epcsaft::DensityScanCache	nodes: std::map<double, std::pair<epcsaft::Taylor<3>, double>>	1	confined	Only a worker's fixed-isotherm chunk reuses these evaluations. The scan mesh remains local to each solve.
+member	epcsaft::DensityScanCache	nodes: std::map<double, epcsaft::DensityScanCache::Sample>	1	confined	Only a worker's fixed-isotherm chunk reuses these evaluations. The scan mesh remains local to each solve.
+member	epcsaft::DensityScanCache::Sample	energy: epcsaft::Taylor<3>	1	confined	The unseeded Helmholtz coefficients belong to this worker's fixed isotherm and the exact density key.
+member	epcsaft::DensityScanCache::Sample	floor: double	1	confined	The evaluation floor belongs to the cached unseeded Helmholtz coefficients at the same density.
+member	epcsaft::DensityScanCache::Sample	sites: std::optional<std::vector<double>>	1	confined	The optional site coefficients come from the unseeded evaluation at the same density.
 member	epcsaft::DomainBound	bound: double	1	false positive	A source-declared domain bound is read to diagnose the current physical inputs.
 member	epcsaft::DomainBound	domain_id: std::basic_string<char>	1	false positive	A source-declared domain bound is read to diagnose the current physical inputs.
 member	epcsaft::DomainBound	limit: epcsaft::DomainLimit	1	false positive	A source-declared domain bound is read to diagnose the current physical inputs.

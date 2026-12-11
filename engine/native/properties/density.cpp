@@ -479,14 +479,17 @@ struct Isotherm {
         } else {
             charge();
             // Only this search's samples determine its mesh and evaluation budget.
-            auto *memo = !seed && !sites && !series.failure ? scan_cache : nullptr;
-            const std::pair<Taylor<3>, double> *cached = nullptr;
+            auto *memo = !seed && !series.failure ? scan_cache : nullptr;
+            const DensityScanCache::Sample *cached = nullptr;
             if (memo) {
                 const auto found = memo->nodes.find(rho);
-                if (found != memo->nodes.end()) cached = &found->second;
+                if (found != memo->nodes.end() && (!sites || found->second.sites))
+                    cached = &found->second;
             }
             if (cached) {
-                std::tie(energy, floor) = *cached;
+                energy = cached->energy;
+                floor = cached->floor;
+                if (sites) *sites = *cached->sites;
             } else {
                 std::vector<Taylor<3>> coefficients;
                 energy = series.energy<3>(1 / rho, series.total, floor, sites ? &coefficients : nullptr, seed);
@@ -496,7 +499,9 @@ struct Isotherm {
                     for (const auto &site : coefficients)
                         sites->insert(sites->end(), site.c.begin(), site.c.begin() + 3);
                 }
-                if (memo && !series.failure) memo->nodes.try_emplace(rho, energy, floor);
+                if (memo && !series.failure)
+                    memo->nodes.insert_or_assign(rho, DensityScanCache::Sample{
+                        energy, floor, sites ? std::optional{*sites} : std::nullopt});
             }
             if (!seed && !series.failure)
                 samples.try_emplace(rho, energy, floor, sites ? *sites : std::vector<double>{});

@@ -47,7 +47,12 @@ class DensityScanCache final {
     friend class HelmholtzModel;
     explicit DensityScanCache() = default;
 public:
-    std::map<double, std::pair<Taylor<3>, double>> nodes;
+    struct Sample {
+        Taylor<3> energy;
+        double floor;
+        std::optional<std::vector<double>> sites;
+    };
+    std::map<double, Sample> nodes;
 };
 
 EPC_API void density_conditioning(core::Convergence& record, double density, double derivative, bool final = false, const char* point_kind = "last_linearization");

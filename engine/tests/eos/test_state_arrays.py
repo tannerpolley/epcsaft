@@ -206,6 +206,22 @@ def test_charged_isotherm_dense_screening_is_independent_of_workers() -> None:
     assert serial.rows[2].molar_density == pytest.approx(3786.7653635871243)
 
 
+def test_coupled_isotherm_reuses_unseeded_site_coefficients() -> None:
+    model = model_for("association")
+    pressures = [1e5 + 1e5 * i / 99 for i in range(100)]
+
+    def evaluate(workers: int) -> StateBatch:
+        return model.states([300.0] * 100, P=pressures, x=[0.4, 0.6], phase="liquid", workers=workers)
+
+    with trace() as capture:
+        serial = evaluate(1)
+    assert serial.status == [StateStatus.Available] * 100
+    assert sum(span.name == "pressure_series_residual" for span in capture.spans) == 601
+    expected = state_snapshot(serial)
+    for workers in (2, 8, 0):
+        assert state_snapshot(evaluate(workers)) == expected
+
+
 @pytest.mark.parametrize("name", ["propane", "association", "salt"])
 def test_pressure_first_action_workers_preserve_columns(name: str) -> None:
     model = model_for(name)
