@@ -28,7 +28,10 @@ thread_local std::optional<nb::python_error> interrupted_error;
 template <typename Function>
 auto fit_entry(Function&& function) {
     interrupted_error.reset();
-    auto result = function();
+    auto result = [&] {
+        nb::gil_scoped_release release;
+        return function();
+    }();
     interrupted_error.reset();
     return result;
 }
@@ -90,6 +93,7 @@ m._serve_fit(channel)
 #endif
 #endif
     host.interrupted = [] {
+        nb::gil_scoped_acquire acquire;
         if (PyErr_CheckSignals() == 0) return false;
         interrupted_error.emplace();  // Capture and clear before native worker cleanup.
         return true;
@@ -264,20 +268,25 @@ m._serve_fit(channel)
                          std::vector<std::size_t> groups,
                          const std::optional<std::tuple<const FitResult*, Multiplicities, std::vector<double>>>& bootstrap,
                          std::vector<GaussianPrior> priors) {
-        return fit_entry([&]() -> nb::object {
-            core::Scope scope("fit");
-            FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations),
-                        std::move(weights), controls, std::move(holds), std::move(checks), std::move(baseline), singular_vectors,
-                        std::move(minimax), std::move(uncertainty)};
-            request.groups = std::move(groups);
-            request.priors = std::move(priors);
-            if (bootstrap) {
-                const auto& [base, draws, levels] = *bootstrap;
-                if (!base) throw std::invalid_argument("bootstrap needs a fitted base result");
-                return nb::cast(bootstrap_fit(std::move(request), *base, draws, levels, starts, prediction_rows));
-            }
-            return starts ? nb::cast(fit_sequence(request, *starts, iterations.value_or(controls.maximum_iterations), seconds.value_or(controls.maximum_elapsed_time_seconds), prediction_rows)) : nb::cast(fit(request, prediction_rows));
-        });
+        core::Scope scope("fit");
+        FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations),
+                    std::move(weights), controls, std::move(holds), std::move(checks), std::move(baseline), singular_vectors,
+                    std::move(minimax), std::move(uncertainty)};
+        request.groups = std::move(groups);
+        request.priors = std::move(priors);
+        if (bootstrap) {
+            const FitResult* base_ptr = std::get<0>(*bootstrap);
+            if (!base_ptr) throw std::invalid_argument("bootstrap needs a fitted base result");
+            const FitResult base_snapshot = *base_ptr;
+            const auto& draws = std::get<1>(*bootstrap);
+            const auto& levels = std::get<2>(*bootstrap);
+            return nb::cast(fit_entry([&] { return bootstrap_fit(std::move(request), base_snapshot, draws, levels, starts, prediction_rows); }));
+        }
+        if (starts) return nb::cast(fit_entry([&] {
+            return fit_sequence(request, *starts, iterations.value_or(request.controls.maximum_iterations),
+                seconds.value_or(request.controls.maximum_elapsed_time_seconds), prediction_rows);
+        }));
+        return nb::cast(fit_entry([&] { return fit(request, prediction_rows); }));
     }, "parameters"_a, "thermochemistry"_a, "coordinates"_a, "observations"_a,
        "weights"_a, "controls"_a, "holds"_a = std::vector<HydrationHold>{},
        "checks"_a = std::vector<CheckGroup>{}, "baseline"_a = std::nullopt, "singular_vectors"_a = false,
@@ -312,13 +321,11 @@ m._serve_fit(channel)
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         std::vector<CheckGroup> checks, std::optional<Parameters> baseline, const MinimaxRequest& minimax,
         std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options) {
-        return fit_entry([&] {
-            core::Scope scope("evaluate_minimax");
-            auto request = point_request(parameters, std::move(coordinates), std::move(holds), std::move(observations),
-                std::move(thermochemistry), solver_options);
-            request.checks = std::move(checks); request.baseline = std::move(baseline); request.minimax = minimax;
-            return fit_minimax(request, optimizer);
-        });
+        core::Scope scope("evaluate_minimax");
+        auto request = point_request(parameters, std::move(coordinates), std::move(holds), std::move(observations),
+            std::move(thermochemistry), solver_options);
+        request.checks = std::move(checks); request.baseline = std::move(baseline); request.minimax = minimax;
+        return fit_entry([&] { return fit_minimax(request, optimizer); });
     }, "parameters"_a, "coordinates"_a, "optimizer"_a, "holds"_a, "observations"_a,
        "checks"_a, "baseline"_a, "minimax"_a, "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none());
     module.def("evaluate_coordinates", [](const Parameters& p, const CoordinateSet& c, const std::vector<double>& u,

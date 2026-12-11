@@ -42,12 +42,17 @@ class HelmholtzWorkspaceLease;
 struct HelmholtzWorkspaceChecks;
 struct StateContributions;
 }
-// Successful third-order volume evaluations for one model, temperature and composition.
+// Reusable unseeded volume evaluations for one model, temperature and composition.
 class DensityScanCache final {
     friend class HelmholtzModel;
     explicit DensityScanCache() = default;
 public:
-    std::map<double, std::tuple<Taylor<3>, double, std::vector<double>>> nodes;
+    struct Sample {
+        Taylor<3> energy;
+        double floor;
+        std::optional<std::vector<double>> sites;
+    };
+    std::map<double, Sample> nodes;
 };
 
 EPC_API void density_conditioning(core::Convergence& record, double density, double derivative, bool final = false, const char* point_kind = "last_linearization");
@@ -383,6 +388,7 @@ struct LogFugacityTerms final {
 
 enum class StateStatus { Available, ParameterError, DeclarationError, ConvergenceError, DensityStructureError, EosError, DomainError, PressurePrecisionLimited };
 struct StateBatch final {
+    std::size_t components = 0, sites = 0, parameter_columns = 0;
     std::vector<std::optional<State>> rows;
     std::vector<StateStatus> status;
     std::vector<std::string> cause;
@@ -645,7 +651,7 @@ public:
     ) const;
     EPC_API StateBatch states(const std::vector<double>& temperature, const std::vector<double>& input,
         const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch,
-        bool derived_properties = false) const;
+        bool derived_properties = false, unsigned workers = 1) const;
     EPC_API std::vector<double> bulk_relative_permittivity_series(const std::vector<double>& temperature,
         const std::vector<double>& density, const std::vector<std::vector<double>>& composition,
         const std::vector<double>& parameter_direction = {}) const;
@@ -685,7 +691,7 @@ public:
     EPC_API std::vector<PropertyActionBatch> pressure_first_actions(
         double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
-        std::optional<double> = std::nullopt
+        std::optional<double> = std::nullopt, unsigned workers = 1
     ) const;
     // Consume the requested directions in order, using one thread-confined workspace for this state.
     using PressureAction = std::function<PropertyActionBatch(const std::vector<PressureActionDirection>&)>;
@@ -764,6 +770,13 @@ private:
     PropertyActionBatch pressure_action(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double>, std::optional<DensityRoot>*, PressureActionCenter*) const;
+    PropertyActionBatch unavailable_pressure_action(const std::runtime_error&, std::size_t, std::size_t,
+        const std::vector<PropertyObservable>&) const;
+    std::variant<DensityRoot, PropertyActionBatch> pressure_action_root(double, double, const std::vector<double>&,
+        DensityBranch, const std::vector<PropertyObservable>&, std::size_t, std::optional<double>) const;
+    PropertyActionBatch pressure_action_at_root(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&,
+        const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&,
+        const std::vector<double>&, const DensityRoot&, PressureActionCenter*) const;
     PropertyActionBatch directional_actions(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, const DensityRoot* = nullptr, const std::vector<double>& = {}, double = 0.0, PressureActionCenter* = nullptr) const;
     bool ensure_tape(detail::HelmholtzWorkspace&, const std::vector<double>&, const std::vector<double>&, const detail::PredicateSignature&,
         const IdealIntervals&, double, bool, bool ion_free_insertion = false) const;

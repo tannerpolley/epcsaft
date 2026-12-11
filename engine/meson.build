@@ -119,7 +119,7 @@ if build_mode == 'python'
   suffix = {'windows': '.dll', 'darwin': '.dylib'}.get(host_machine.system(), '.so')
   lib_prefix = windows ? '' : 'lib'
   staged_files = []
-  foreach name : ['epcsaft_native', 'epcsaft_asl']
+  foreach name : ['epcsaft_native', 'epcsaft_asl', 'epcsaft_ipopt_lock']
     staged_files += [staged / (lib_prefix + name + suffix)]
     if windows
       staged_files += [staged / (name + '.lib')]
@@ -213,11 +213,23 @@ else
     equilibrium_sources, regression_sources, cppad_temp_file, highs_conf_file]
   native_deps = [threads_dep, ipopt_dep, eigen_dep, ceres_dep, highs_dep, cppad_headers_dep, worker_platform_dep]
 
+  sparse_ipopt_lock = shared_library(
+    'epcsaft_ipopt_lock',
+    'native/equilibrium/sparse_ipopt_lock.cpp',
+    cpp_args: native_warnings + ['-DEPCSAFT_IPOPT_LOCK_BUILD'],
+    gnu_symbol_visibility: 'hidden',
+    dependencies: threads_dep,
+    include_directories: native_inc,
+    install: build_mode == 'all',
+    install_dir: build_mode == 'all' ? py.get_install_dir() / 'epcsaft' : false,
+  )
+  sparse_ipopt_lock_dep = declare_dependency(link_with: sparse_ipopt_lock)
+
   epcsaft_native = shared_library(
     'epcsaft_native',
     native_sources,
     cpp_args: native_warnings + native_export_args + native_release_args,
-    dependencies: native_deps,
+    dependencies: native_deps + [sparse_ipopt_lock_dep],
     include_directories: native_inc,
     link_args: ipopt_hide_args,
     link_depends: ipopt_hide_depends,
@@ -240,6 +252,7 @@ else
   endif
   epcsaft_private = static_library(
     'epcsaft_native', private_sources,
+    link_with: sparse_ipopt_lock,
     kwargs: private_options,
     install: false,
   )
@@ -254,6 +267,8 @@ else
     link_args: release_link_args + asl_link_args,
     kwargs: asl_export_options,
     link_with: epcsaft_private,
+    build_rpath: native_rpath,
+    install_rpath: native_rpath,
     install: build_mode == 'all',
     install_dir: build_mode == 'all' ? py.get_install_dir() / 'epcsaft' : false,
   )
@@ -409,6 +424,18 @@ equilibrium_dense_solver_checks = executable(
 foreach case : ['algebra', 'dispatch', 'source-recovery']
   test('equilibrium/Automatic_fast/dense-' + case, equilibrium_dense_solver_checks,
     args: [case, meson.current_build_dir()], timeout: 600)
+endforeach
+equilibrium_concurrency_checks = executable(
+  'equilibrium_concurrency_checks',
+  'tests/native/equilibrium_concurrency_checks.cpp',
+  dependencies: private_check_deps,
+  kwargs: private_check_kwargs,
+)
+foreach backend : ['', 'mumps', 'dense']
+  concurrency_env = environment({'EPCSAFT_IPOPT_LINEAR_SOLVER': backend})
+  concurrency_env.unset('EPCSAFT_IPOPT_OPTIONS_FILE')
+  test('equilibrium/Automatic_fast/concurrency-' + (backend == '' ? 'default' : backend),
+    equilibrium_concurrency_checks, env: concurrency_env, timeout: 120)
 endforeach
 equilibrium_private_checks = executable(
   'equilibrium_private_checks',

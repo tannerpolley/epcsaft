@@ -437,16 +437,14 @@ bool association_failure(const std::exception &error) {
            && failure->record.criterion->name == std::string_view(policy::ASSOCIATION_RESIDUAL.name);
 }
 
-using Samples = decltype(DensityScanCache::nodes);
-
 struct Isotherm {
     PressureSeries &series;
     double target, rt, cap;
     DensityDiagnosticRequest request;
     DensityDiagnostics result;
     core::Scope &scope;
-    Samples local_samples;
-    Samples &samples;
+    std::map<double, std::tuple<Taylor<3>, double, std::vector<double>>> samples;
+    DensityScanCache *scan_cache;
     properties::DensityLoopWitnesses loop;
     bool subdivide = false;
     bool has_marginal_fold = false;
@@ -454,9 +452,9 @@ struct Isotherm {
     std::optional<DenseFolds> secondary;
     std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
 
-    Isotherm(PressureSeries &preparation, double p, core::Scope &trace, Samples *cache = nullptr)
+    Isotherm(PressureSeries &preparation, double p, core::Scope &trace, DensityScanCache *cache = nullptr)
         : series(preparation), target(p), rt(GAS_CONSTANT_J_PER_MOL_K * series.temperature), cap(series.cap()),
-          scope(trace), samples(cache ? *cache : local_samples) {}
+          scope(trace), scan_cache(cache) {}
 
     double difference(const Sample &point) const { return point.fold_gap.value_or(point.pressure - target); }
     double reduced(const Sample &point) const { return difference(point) / (point.rho * rt); }
@@ -480,13 +478,30 @@ struct Isotherm {
             if (sites) *sites = std::get<2>(found->second);
         } else {
             charge();
-            std::vector<Taylor<3>> coefficients;
-            energy = series.energy<3>(1 / rho, series.total, floor, sites ? &coefficients : nullptr, seed);
-            if (!all_finite(energy.c)) throw std::runtime_error("nonfinite density evaluation");
-            if (sites) {
-                sites->clear();
-                for (const auto &site : coefficients)
-                    sites->insert(sites->end(), site.c.begin(), site.c.begin() + 3);
+            // Only this search's samples determine its mesh and evaluation budget.
+            auto *memo = !seed && !series.failure ? scan_cache : nullptr;
+            const DensityScanCache::Sample *cached = nullptr;
+            if (memo) {
+                const auto found = memo->nodes.find(rho);
+                if (found != memo->nodes.end() && (!sites || found->second.sites))
+                    cached = &found->second;
+            }
+            if (cached) {
+                energy = cached->energy;
+                floor = cached->floor;
+                if (sites) *sites = *cached->sites;
+            } else {
+                std::vector<Taylor<3>> coefficients;
+                energy = series.energy<3>(1 / rho, series.total, floor, sites ? &coefficients : nullptr, seed);
+                if (!all_finite(energy.c)) throw std::runtime_error("nonfinite density evaluation");
+                if (sites) {
+                    sites->clear();
+                    for (const auto &site : coefficients)
+                        sites->insert(sites->end(), site.c.begin(), site.c.begin() + 3);
+                }
+                if (memo && !series.failure)
+                    memo->nodes.insert_or_assign(rho, DensityScanCache::Sample{
+                        energy, floor, sites ? std::optional{*sites} : std::nullopt});
             }
             if (!seed && !series.failure)
                 samples.try_emplace(rho, energy, floor, sites ? *sites : std::vector<double>{});
@@ -1573,7 +1588,7 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
     if (!TrialStart && start && !positive(*start)) throw std::invalid_argument("invalid density anchor");
     model.validate_composition(x);
     PressureSeries series(model, t, x);
-    Isotherm iso(series, p, scope, cache ? &cache->nodes : nullptr);
+    Isotherm iso(series, p, scope, cache);
     iso.replay_pressure = replay_pressure;
     const double ideal = p / iso.rt;
     if (model.parameters().ideal_gas) {
