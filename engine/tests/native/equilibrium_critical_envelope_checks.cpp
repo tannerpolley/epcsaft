@@ -312,36 +312,38 @@ void spinodal() {
     spent.recovery = true; spent.consumed = spent.iterations;
     std::string cause;
     bool budget_exception = false;
-    try { spinodal_search(interrupted, &spent); }
+    SpinodalWorkspace interrupted_scan;
+    try { spinodal_search(interrupted, &spent, NAN, nullptr, nullptr, &interrupted_scan); }
     catch (const BudgetExhausted& error) { budget_exception = true; cause = error.what(); }
     catch (const std::exception& error) { cause = error.what(); }
-    const bool budget = budget_exception && cause == "elapsed work budget exhausted" && interrupted.spinodal_diagnostics()
-        && interrupted.spinodal_diagnostics()->evaluations == 0 && interrupted.spinodal_diagnostics()->finite_limits.empty();
+    const bool budget = budget_exception && cause == "elapsed work budget exhausted" && interrupted_scan.diagnostics
+        && interrupted_scan.diagnostics->evaluations == 0 && interrupted_scan.diagnostics->finite_limits.empty();
     recording_support::compare("spinodal/exhausted", "budget-cause", "1", budget ? 1.0 : 0.0, 1.0,
         recording_support::Rule::Absolute, 0.0, 0.0, "spinodal-search",
         recording_support::fields({recording_support::field("cause", cause),
             recording_support::field("budget_exception", budget_exception)}));
     const auto fresh = compile_problem(model, spinodal_cell(240, 4000));
     CHECK(spinodal_search(interrupted).seed == spinodal_search(fresh).seed);
-    const double anchor = spinodal_search(fresh).seed;
+    SpinodalWorkspace fresh_scan;
+    const double anchor = spinodal_search(fresh, nullptr, NAN, nullptr, nullptr, &fresh_scan).seed;
     const auto upper_cell = compile_problem(model, spinodal_cell(240, 13000));
     const auto upper = spinodal_search(upper_cell);
     CHECK(std::abs(upper.seed - reference[0][2]) < 1e-8);
     {
-        SpinodalSearch selected;
-        const auto corrector = spinodal_corrector(fresh, nullptr, upper.seed, &upper, selected);
-        const auto column = corrector.phase_offsets()[0] + corrector.feed_composition.size() + 1;
-        const double packing = model.packing_fraction_coefficient(240., corrector.feed_composition);
-        CHECK(selected.seed == upper.seed);
-        CHECK(boundary_start(corrector)[column] == std::log(packing * upper.seed));
+        SpinodalWorkspace corrector;
+        spinodal_corrector(fresh, nullptr, upper.seed, &upper, corrector);
+        const auto column = fresh.phase_offsets()[0] + fresh.feed_composition.size() + 1;
+        const double packing = model.packing_fraction_coefficient(240., fresh.feed_composition);
+        CHECK(corrector.diagnostics->seed == upper.seed);
+        CHECK(boundary_start(fresh, true, nullptr, nullptr, {}, false, &corrector)[column] == std::log(packing * upper.seed));
         auto copy = corrector;
-        CHECK(recording_support::refusal([&] { (void)spinodal_search(copy, &spent); }) == "elapsed work budget exhausted");
-        CHECK(copy.spinodal_diagnostics() && copy.spinodal_diagnostics()->evaluations == 0);
+        CHECK(recording_support::refusal([&] { (void)spinodal_search(fresh, &spent, NAN, nullptr, nullptr, &copy); }) == "elapsed work budget exhausted");
+        CHECK(copy.diagnostics && copy.diagnostics->evaluations == 0);
         const auto carried = spinodal_search(fresh, nullptr, upper.seed, &upper);
         CHECK(carried.seed == upper.seed);
         std::string refusal;
         try {
-            const auto start = boundary_start(corrector);
+            const auto start = boundary_start(fresh, true, nullptr, nullptr, {}, false, &corrector);
             std::cout << std::setprecision(17) << "corrector after revocation " << std::exp(start[column]) / packing
                 << " mol/m^3, fresh carried " << carried.seed << " mol/m^3\n";
             CHECK(start[column] == std::log(packing * carried.seed));
@@ -351,9 +353,9 @@ void spinodal() {
         }
         CHECK(refusal == "spinodal corrector crossing unavailable");
     }
-    auto diagnostic = *fresh.spinodal_diagnostics();
-    CHECK(spinodal_search(fresh, nullptr, upper.seed, &upper, &diagnostic).seed == upper.seed);
-    CHECK(diagnostic.seed == upper.seed && fresh.spinodal_diagnostics()->seed == anchor);
+    auto diagnostic = *fresh_scan.diagnostics;
+    CHECK(spinodal_search(fresh, nullptr, upper.seed, &upper, &diagnostic, &fresh_scan).seed == upper.seed);
+    CHECK(diagnostic.seed == upper.seed && fresh_scan.diagnostics->seed == anchor);
     CHECK(spinodal_search(fresh).seed == anchor);
     for (const auto& target : {compile_problem(model, spinodal_cell(240, 4000)), fresh}) {
         CHECK(spinodal_search(target, nullptr, upper.seed, &upper).seed == upper.seed);
@@ -454,22 +456,22 @@ static SpinodalGridCoverage run_spinodal_grid(const HelmholtzModel& model,
             const auto initial=solve_equilibrium(model,p);
             const bool covered=initial.success && std::abs(initial.molar_densities[0]-endpoints[0][branch])/endpoints[0][branch]<=1e-8;
             auto coverage=compile_problem(model,p);
-            try { spinodal_search(coverage); } catch (const std::domain_error& error) {
+            SpinodalSearch coverage_scan;
+            try { spinodal_search(coverage, nullptr, NAN, nullptr, &coverage_scan); } catch (const std::domain_error& error) {
                 if (std::string(error.what()) != "no resolved connected spinodal bracket in declared scan") throw;
             }
-            CHECK(coverage.spinodal_diagnostics());
-            const bool expected_coverage=std::any_of(coverage.spinodal_diagnostics()->brackets.begin(),coverage.spinodal_diagnostics()->brackets.end(),
+            const bool expected_coverage=std::any_of(coverage_scan.brackets.begin(),coverage_scan.brackets.end(),
                 [&](const auto& b) { return endpoints[0][branch]>=b.lower && endpoints[0][branch]<=b.upper; });
             CHECK(covered==expected_coverage);
             bool compatible=false;
             if (covered) {
                 auto compiled=compile_problem(model,target);
-                try { spinodal_search(compiled); } catch (const std::domain_error& error) {
+                SpinodalSearch target_scan;
+                try { spinodal_search(compiled, nullptr, NAN, nullptr, &target_scan); } catch (const std::domain_error& error) {
                     if (std::string(error.what()) != "no resolved connected spinodal bracket in declared scan") throw;
                 }
-                CHECK(compiled.spinodal_diagnostics());
                 const auto& before=initial.spinodal->search;
-                for (const auto& bracket:compiled.spinodal_diagnostics()->brackets)
+                for (const auto& bracket:target_scan.brackets)
                     if (endpoints[1][branch]>=bracket.lower && endpoints[1][branch]<=bracket.upper
                         && bracket.lower<=before.upper && bracket.upper>=before.lower) compatible=true;
             }
@@ -504,7 +506,7 @@ static SpinodalGridCoverage run_spinodal_grid(const HelmholtzModel& model,
                         CHECK(path.cause_stop==ContinuationStop::branch_lost);
                         CHECK(path.last_result && path.last_result->spinodal);
                         CHECK(path.last_result->spinodal->search.evaluations==grids[grid].size());
-                        CHECK(path.last_result->spinodal->search.brackets.size()==coverage.spinodal_diagnostics()->brackets.size());
+                        CHECK(path.last_result->spinodal->search.brackets.size()==coverage_scan.brackets.size());
                     } else {
                         counts.other_branch = true;
                         CHECK(path.success);

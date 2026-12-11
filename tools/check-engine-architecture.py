@@ -170,7 +170,9 @@ def rule_ipopt_is_hidden(build_dir: Path) -> list[str]:
     for image in (build_dir / "libepcsaft_native.so", build_dir / "libepcsaft_asl.so", *cores):
         dynamic = subprocess.check_output(["readelf", "-d", str(image)], text=True)
         for name in re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic):
-            if "ipopt" in name.lower() or (static_mumps and name.startswith(MUMPS_NEEDED)):
+            # Both Engine images import the mutex owner, which contains no Ipopt code.
+            ipopt_needed = "ipopt" in name.lower() and name != "libepcsaft_ipopt_lock.so"
+            if ipopt_needed or (static_mumps and name.startswith(MUMPS_NEEDED)):
                 bad.append(f"{image.name} needs {name}")
         symbols = subprocess.check_output(["nm", "-D", str(image)], text=True).split("\n")
         names = {line.split()[-1].split("@")[0] for line in symbols if line}

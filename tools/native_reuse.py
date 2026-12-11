@@ -1165,20 +1165,22 @@ double replay_activity(const Prediction& prediction) {
     yield "numeric fallback from an absent retained activity flagged"
 
     def shared_spinodal_output(text):
-        marker = "    static SpinodalSearch scan(const CompiledSystem& c, const DriverLimits* limits, double anchor,"
+        marker = "    static SpinodalSearch scan(const CompiledSystem&, const DriverLimits*, double anchor,"
         assert marker in text
         plant = """    static void shared_output(const CompiledSystem& c, const SpinodalSearch& carried) {
-        spinodal_search(c, nullptr, carried.seed, &carried, &*c.spinodal_diagnostics_);
+        static SpinodalWorkspace shared;
+        shared.diagnostics.emplace();
+        spinodal_search(c, nullptr, carried.seed, &carried, &*shared.diagnostics);
     }
 """
         return text.replace(marker, plant + marker, 1)
 
     sites = additions("phase_boundary.cpp", shared_spinodal_output)
     assert any(
-        site.kind == "forward" and "::shared_output " in site.owner and "::spinodal_diagnostics_" in site.operand
+        site.kind == "forward" and "::shared_output " in site.owner and "::SpinodalWorkspace::diagnostics" in site.operand
         for site in sites
     ), sites
-    yield "carried spinodal output forwarded into a compiled result slot flagged"
+    yield "carried spinodal output forwarded into shared diagnostics flagged"
 
     def move_lambda(text):
         marker = "const bool cppad_initialized ="

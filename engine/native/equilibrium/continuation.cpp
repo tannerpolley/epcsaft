@@ -116,7 +116,7 @@ std::vector<double> tangent(const CompiledSystem& c, const PhasePoint& at,
 }
 
 bool admit(const CompiledSystem& c, EquilibriumResult& state, const std::vector<double>& anchors,
-    bool supplied, core::Scope& scope, const DriverLimits* limits) {
+    bool supplied, core::Scope& scope, const DriverLimits* limits, SpinodalWorkspace* spinodal) {
     if (!state.has_state()) return false;
     if (!state.held_species.empty()) return false;
     if (supplied) {
@@ -141,7 +141,7 @@ bool admit(const CompiledSystem& c, EquilibriumResult& state, const std::vector<
         return false;
     }
     try {
-        const auto branch = c.mode_count ? admit_null_mode(c, state)
+        const auto branch = c.mode_count ? admit_null_mode(c, state, spinodal)
             : check_density_branches(c, state, anchors, anchors.empty(), scope, limits);
         if (branch.accepted) return true;
         state.message = "branch lost: " + branch.message;
@@ -153,9 +153,9 @@ bool admit(const CompiledSystem& c, EquilibriumResult& state, const std::vector<
 }
 
 EquilibriumResult correct(const CompiledSystem& c, std::vector<double> point,
-    const DriverLimits* limits, StageWork& work, const EquilibriumResult* previous) {
+    const DriverLimits* limits, StageWork& work, const EquilibriumResult* previous, SpinodalWorkspace* spinodal) {
     auto result = solve_equilibrium_from_coordinates(c, point, nullptr, limits,
-        previous ? previous->optimizer_state : nullptr);
+        previous ? previous->optimizer_state : nullptr, spinodal);
     work.add_counts(result.iterations, result.evaluations, result.hessian_calls);
     if (result.failure) with_failure(result.failure, [&](const std::exception& error) {
         if (dynamic_cast<const IpoptOptionsFileError*>(&error)) throw;
@@ -367,16 +367,17 @@ ContinuationResult trace_path(const HelmholtzModel& model, const ContinuationReq
     if (request.start_result && (request.start_result->coordinates.size() != current.unknown_count()
         || request.start_result->rows.size() != current.rows.size() || request.start_result->phase_count != a.phases.size()))
         return finish(ContinuationStop::invalid_path, "supplied start result layout differs");
+    SpinodalWorkspace initial_scan;
     try {
         initial = supplied ? *request.start_result : correct(current,
-            request.start_result ? request.start_result->coordinates : boundary_start(current, true, limits, &work),
-            limits, work);
+            request.start_result ? request.start_result->coordinates : boundary_start(current, true, limits, &work, {}, false, &initial_scan),
+            limits, work, nullptr, &initial_scan);
     } catch (const std::exception& error) {
         rethrow_driver_defect(error);
-        if (!current.problem.spinodal || !current.spinodal_diagnostics()) throw;
-        initial = spinodal_search_failure(current, structural_result(current, scope), error.what());
+        if (!initial_scan.diagnostics) throw;
+        initial = spinodal_search_failure(structural_result(current, scope), error.what(), *initial_scan.diagnostics);
     }
-    if (!admit(current, initial, initial_anchors, supplied, scope, limits)) {
+    if (!admit(current, initial, initial_anchors, supplied, scope, limits, &initial_scan)) {
         const auto cause = stop_of(initial);
         reject(std::move(initial), q, cause);
         return finish(cause == ContinuationStop::held_species ? cause : ContinuationStop::initial_failure, *out.cause_message);
@@ -485,24 +486,24 @@ ContinuationResult trace_path(const HelmholtzModel& model, const ContinuationReq
         EquilibriumResult candidate;
         bool accepted = false;
         if (inside_domain(next, predicted)) {
-            SpinodalSearch attempted;
+            SpinodalWorkspace scan;
             try {
                 if (next.problem.spinodal) {
-                    next = spinodal_corrector(next, limits, anchors[0], state.spinodal ? &state.spinodal->search : nullptr, attempted);
-                    predicted[next.shape[0].volume] = std::log(attempted.seed
+                    spinodal_corrector(next, limits, anchors[0], state.spinodal ? &state.spinodal->search : nullptr, scan);
+                    predicted[next.shape[0].volume] = std::log(scan.diagnostics->seed
                         * model.packing_fraction_coefficient(next.seed_temperature(), next.feed_composition));
                 }
-                candidate = correct(next, predicted, limits, work, retries ? nullptr : &state);
-                accepted = admit(next, candidate, anchors, false, scope, limits);
+                candidate = correct(next, predicted, limits, work, retries ? nullptr : &state, &scan);
+                accepted = admit(next, candidate, anchors, false, scope, limits, &scan);
                 if (!accepted && parameters_move && candidate.has_state()) {
                     const auto at = next.prepare(predicted, true);
                     for (std::size_t i = 0; i < anchors.size(); ++i) anchors[i] = chart_density(*next.model, at, i);
-                    accepted = admit(next, candidate, anchors, false, scope, limits);
+                    accepted = admit(next, candidate, anchors, false, scope, limits, &scan);
                 }
             } catch (const std::exception& error) {
                 rethrow_driver_defect(error);
                 if (next.problem.spinodal)
-                    candidate = spinodal_search_failure(next, structural_result(next, scope), error.what(), &attempted);
+                    candidate = spinodal_search_failure(structural_result(next, scope), error.what(), *scan.diagnostics);
                 else {
                     candidate.message = error.what();
                     candidate.convergence = core::refusal(error.what());

@@ -5,6 +5,7 @@
 #include "contributions/electrolyte.hpp"
 #include "contributions/helmholtz.hpp"
 #include "properties/helmholtz_tape.hpp"
+#include "core/parallel.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2113,7 +2114,7 @@ PropertyActionBatch HelmholtzModel::pressure_actions(
 std::vector<PropertyActionBatch> HelmholtzModel::pressure_first_actions(
     double temperature, double pressure, const std::vector<double>& mole_fractions,
     DensityBranch branch, const std::vector<PropertyObservable>& observables,
-    const std::vector<PressureActionDirection>& directions, std::optional<double> anchor_density
+    const std::vector<PressureActionDirection>& directions, std::optional<double> anchor_density, unsigned workers
 ) const {
     require(!directions.empty(), "directions");
     validate_action_request(*this, observables, {});
@@ -2126,20 +2127,25 @@ std::vector<PropertyActionBatch> HelmholtzModel::pressure_first_actions(
             throw std::invalid_argument("direction[" + std::to_string(i) + "]: " + error.what());
         }
     }
-    const detail::HelmholtzWorkspaceLease lease(*this);
-    auto& workspace = lease.get();
-    PressureActionCenter center;
-    // A single column needs no coefficient cache across actions.
-    auto* shared = directions.size() > 1 ? &center : nullptr;
-    std::optional<DensityRoot> root;
-    std::vector<PropertyActionBatch> batches;
-    batches.reserve(directions.size());
-    for (const auto& direction : directions) {
-        auto batch = pressure_action(workspace, temperature, pressure, mole_fractions, branch, observables,
-            {direction}, anchor_density, &root, shared);
-        if (!root) return std::vector<PropertyActionBatch>(directions.size(), batch);
-        batches.push_back(std::move(batch));
-    }
+    require(std::isfinite(temperature) && temperature > 0.0, "temperature");
+    require(std::isfinite(pressure) && pressure > 0.0, "pressure");
+    validate_composition(mole_fractions);
+    const auto resolved = pressure_action_root(temperature, pressure, mole_fractions, branch, observables, 1, anchor_density);
+    if (const auto* refusal = std::get_if<PropertyActionBatch>(&resolved))
+        return std::vector<PropertyActionBatch>(directions.size(), *refusal);
+    const auto& root = std::get<DensityRoot>(resolved);
+
+    std::vector<PropertyActionBatch> batches(directions.size());
+    core::parallel_for(directions.size(), workers, [&](std::size_t begin, std::size_t end) {
+        const detail::HelmholtzWorkspaceLease lease(*this);
+        PressureActionCenter center;
+        auto* shared = end - begin > 1 ? &center : nullptr;
+        for (auto i = begin; i < end; ++i) {
+            const auto& d = directions[i];
+            batches[i] = pressure_action_at_root(lease.get(), temperature, pressure, mole_fractions, observables,
+                {{d.temperature, 0.0, d.composition, d.parameter}}, {d.pressure}, root, shared);
+        }
+    });
     return batches;
 }
 
@@ -2192,26 +2198,44 @@ PropertyActionBatch HelmholtzModel::pressure_action(
         validation.push_back({direction.temperature, 0.0, direction.composition, direction.parameter});
     }
     validate_action_request(*this, observables, validation);
+    if (retained_root && *retained_root)
+        return pressure_action_at_root(workspace, temperature, pressure, mole_fractions,
+            observables, validation, pressure_directions, **retained_root, center);
+
+    auto resolved = pressure_action_root(temperature, pressure, mole_fractions, branch,
+        observables, directions.size(), anchor_density);
+    if (auto* refusal = std::get_if<PropertyActionBatch>(&resolved)) return std::move(*refusal);
+    const auto& root = std::get<DensityRoot>(resolved);
+    if (retained_root) *retained_root = root;
+    return pressure_action_at_root(workspace, temperature, pressure, mole_fractions,
+        observables, validation, pressure_directions, root, center);
+}
+
+PropertyActionBatch HelmholtzModel::unavailable_pressure_action(const std::runtime_error& error,
+    std::size_t count, std::size_t components, const std::vector<PropertyObservable>& observables) const {
+    PropertyActionBatch batch;
+    batch.maximum_energy_order = count + 2;
+    for (const auto observable : observables)
+        for (std::size_t i = 0; i < (is_fugacity(observable) ? components : 1); ++i)
+            batch.results.push_back({observable,
+                is_fugacity(observable) ? std::optional<std::size_t>(i) : std::nullopt,
+                std::nullopt, std::nullopt, PropertyActionStatus::DensityUnavailable,
+                count + (is_heat_capacity(observable) ? 2 : 1)});
+    batch.density_status = PropertyActionStatus::DensityUnavailable;
+    batch.solver_options = solver_options_;
+    batch.density_message = error.what();
+    retain_density_failure(batch.diagnostics.first_numerical_failure, error, "density closure");
+    return batch;
+}
+
+std::variant<DensityRoot, PropertyActionBatch> HelmholtzModel::pressure_action_root(double temperature, double pressure,
+    const std::vector<double>& mole_fractions, DensityBranch branch, const std::vector<PropertyObservable>& observables,
+    std::size_t count, std::optional<double> anchor_density) const {
     const auto unavailable = [&](const std::runtime_error& error) {
-        PropertyActionBatch batch;
-        batch.maximum_energy_order = directions.size() + 2;
-        for (const auto observable : observables)
-            for (std::size_t i = 0; i < (is_fugacity(observable) ? mole_fractions.size() : 1); ++i)
-                batch.results.push_back({observable,
-                    is_fugacity(observable) ? std::optional<std::size_t>(i) : std::nullopt,
-                    std::nullopt, std::nullopt, PropertyActionStatus::DensityUnavailable,
-                    directions.size() + (is_heat_capacity(observable) ? 2 : 1)});
-        batch.density_status = PropertyActionStatus::DensityUnavailable;
-        batch.solver_options = solver_options_;
-        batch.density_message = error.what();
-        retain_density_failure(batch.diagnostics.first_numerical_failure, error, "density closure");
-        return batch;
+        return unavailable_pressure_action(error, count, mole_fractions.size(), observables);
     };
-    DensityRoot root;
     try {
-        root = retained_root && *retained_root ? **retained_root
-            : solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density);
-        if (retained_root && !*retained_root) *retained_root = root;
+        return solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density);
     } catch (const DensityStructureError& error) {
         auto batch = unavailable(error);
         batch.density_convergence = error.first_numerical_failure;
@@ -2224,11 +2248,17 @@ PropertyActionBatch HelmholtzModel::pressure_action(
     } catch (const std::runtime_error& error) {
         return unavailable(error);
     }
+}
+
+PropertyActionBatch HelmholtzModel::pressure_action_at_root(detail::HelmholtzWorkspace& workspace,
+    double temperature, double pressure, const std::vector<double>& mole_fractions,
+    const std::vector<PropertyObservable>& observables, const std::vector<DensityActionDirection>& directions,
+    const std::vector<double>& pressure_directions, const DensityRoot& root, PressureActionCenter* center) const {
     if (root.convergence.stop != core::Stop::converged) {
         const core::ConvergenceFailure failure(root.convergence, root.first_numerical_failure);
         auto batch = root.convergence.stop == core::Stop::converged_to_floor && !observables.empty()
             ? directional_actions(workspace, temperature, root.molar_density, mole_fractions, observables, {}, &root, {}, pressure, center)
-            : unavailable(failure);
+            : unavailable_pressure_action(failure, directions.size(), mole_fractions.size(), observables);
         batch.density_status = PropertyActionStatus::DensityUnavailable;
         batch.density_message = failure.what();
         for (auto& row : batch.results)
@@ -2242,7 +2272,7 @@ PropertyActionBatch HelmholtzModel::pressure_action(
         return batch;
     }
     auto batch = directional_actions(workspace, temperature, root.molar_density, mole_fractions,
-        observables, validation, &root, pressure_directions, pressure, center);
+        observables, directions, &root, pressure_directions, pressure, center);
     batch.molar_density = root.molar_density;
     batch.density_pressure_closure = root.pressure_closure;
     return batch;
@@ -2301,7 +2331,7 @@ NeutralPropertyDerivatives HelmholtzModel::neutral_property(
 }
 
 StateBatch HelmholtzModel::states(const std::vector<double>& temperature, const std::vector<double>& input,
-    const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch, bool derived) const {
+    const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch, bool derived, unsigned workers) const {
     core::Scope scope("states");
     const auto count = temperature.size();
     require(input.size() == 1 || input.size() == count, "state input array length");
@@ -2314,40 +2344,45 @@ StateBatch HelmholtzModel::states(const std::vector<double>& temperature, const 
         }) && std::all_of(composition.begin() + 1, composition.end(), [&](const auto& x) {
             return x.empty() || std::memcmp(x.data(), composition.front().data(), x.size() * sizeof(double)) == 0;
         });
-    std::optional<DensityScanCache> scan = fixed_isotherm ? std::optional{DensityScanCache{}} : std::nullopt;
-    auto* scan_cache = scan ? &*scan : nullptr;
     StateBatch result;
+    result.components = parameters_.component_count();
+    result.sites = parameters_.site_count();
+    result.parameter_columns = result.components * active_.size();
     result.rows.resize(count); result.status.resize(count, StateStatus::Available); result.cause.resize(count);
     result.failure_record.resize(count); result.failure_first.resize(count);
-    for (std::size_t k = 0; k < count; ++k) {
-        const auto fail = [&](StateStatus status, const std::exception& error,
-            std::optional<core::Convergence> record = {}, std::optional<core::Convergence> first = {}) {
-            result.status[k] = status; result.cause[k] = error.what();
-            result.failure_record[k] = std::move(record); result.failure_first[k] = std::move(first);
-        };
-        try {
-            const auto& x = composition[composition.size() == 1 ? 0 : k];
-            validate_electroneutrality(x);
-            const double value = input[input.size() == 1 ? 0 : k];
-            result.rows[k] = at_pressure ? state_at_pressure_cached(temperature[k], value, x, branch, {}, derived,
-                false, scan_cache)
-                : state(temperature[k], value, x, derived, true);
-            const auto& row = *result.rows[k];
-            if (row.density_convergence && row.density_convergence->stop != core::Stop::converged) {
-                const auto& record = *row.density_convergence;
-                result.status[k] = record.stop == core::Stop::converged_to_floor
-                    ? StateStatus::PressurePrecisionLimited : StateStatus::ConvergenceError;
-                result.cause[k] = record.cause;
-                result.failure_record[k] = record;
-                result.failure_first[k] = row.first_numerical_failure;
-            }
-        } catch (const core::DeclarationError& e) { fail(StateStatus::DeclarationError, e, e.record);
-        } catch (const core::ConvergenceFailure& e) { fail(StateStatus::ConvergenceError, e, e.record, e.first_numerical_failure);
-        } catch (const DensityStructureError& e) { fail(StateStatus::DensityStructureError, e, e.first_numerical_failure, e.first_numerical_failure);
-        } catch (const std::invalid_argument& e) { fail(StateStatus::ParameterError, e);
-        } catch (const std::domain_error& e) { fail(StateStatus::DomainError, e);
-        } catch (const std::runtime_error& e) { fail(StateStatus::EosError, e); }
-    }
+    core::parallel_for(count, workers, [&](std::size_t begin, std::size_t end) {
+        DensityScanCache scan;
+        auto* scan_cache = fixed_isotherm ? &scan : nullptr;
+        for (std::size_t k = begin; k < end; ++k) {
+            const auto fail = [&](StateStatus status, const std::exception& error,
+                std::optional<core::Convergence> record = {}, std::optional<core::Convergence> first = {}) {
+                result.status[k] = status; result.cause[k] = error.what();
+                result.failure_record[k] = std::move(record); result.failure_first[k] = std::move(first);
+            };
+            try {
+                const auto& x = composition[composition.size() == 1 ? 0 : k];
+                validate_electroneutrality(x);
+                const double value = input[input.size() == 1 ? 0 : k];
+                result.rows[k] = at_pressure ? state_at_pressure_cached(temperature[k], value, x, branch, {}, derived,
+                    false, scan_cache)
+                    : state(temperature[k], value, x, derived, true);
+                const auto& row = *result.rows[k];
+                if (row.density_convergence && row.density_convergence->stop != core::Stop::converged) {
+                    const auto& record = *row.density_convergence;
+                    result.status[k] = record.stop == core::Stop::converged_to_floor
+                        ? StateStatus::PressurePrecisionLimited : StateStatus::ConvergenceError;
+                    result.cause[k] = record.cause;
+                    result.failure_record[k] = record;
+                    result.failure_first[k] = row.first_numerical_failure;
+                }
+            } catch (const core::DeclarationError& e) { fail(StateStatus::DeclarationError, e, e.record);
+            } catch (const core::ConvergenceFailure& e) { fail(StateStatus::ConvergenceError, e, e.record, e.first_numerical_failure);
+            } catch (const DensityStructureError& e) { fail(StateStatus::DensityStructureError, e, e.first_numerical_failure, e.first_numerical_failure);
+            } catch (const std::invalid_argument& e) { fail(StateStatus::ParameterError, e);
+            } catch (const std::domain_error& e) { fail(StateStatus::DomainError, e);
+            } catch (const std::runtime_error& e) { fail(StateStatus::EosError, e); }
+        }
+    });
     return result;
 }
 

@@ -492,8 +492,6 @@ struct SpinodalSearch final {
     std::size_t evaluations = 0;
 };
 
-struct SpinodalKey;
-
 struct CompiledSystem final {
     CompiledSystem() = default;
     explicit CompiledSystem(const EquilibriumProblem& request)
@@ -707,17 +705,11 @@ struct CompiledSystem final {
     double seed_temperature() const noexcept { return problem.temperature.is_positive() ? problem.temperature.value : 300.0; }
     double seed_pressure() const noexcept { return problem.pressure.is_positive() ? problem.pressure.value : 1.0e5; }
 
-    const std::optional<SpinodalSearch>& spinodal_diagnostics() const noexcept { return spinodal_diagnostics_; }
-
 private:
     friend CompiledSystem finish_compilation(CompiledSystem);
     struct CompiledOrigin;
     std::shared_ptr<const EquilibriumProblem> source_request_;
     std::shared_ptr<const CompiledOrigin> origin_;
-    friend SpinodalKey;
-    mutable core::Retained<SpinodalKey, SpinodalSearch> spinodal_selection_;
-    mutable std::optional<SpinodalSearch> spinodal_diagnostics_;
-    mutable bool spinodal_corrector_ = false;
 };
 
 EPC_API CompiledSystem compile_problem(

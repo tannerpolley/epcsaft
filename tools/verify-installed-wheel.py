@@ -30,6 +30,8 @@ NATIVE_ENTRYPOINTS = (
 )
 NATIVE_MEMBER_PREFIX = "epcsaft/_core."
 ASL_MEMBER = "epcsaft/libepcsaft_asl.so"
+NATIVE_MEMBER = "epcsaft/libepcsaft_native.so"
+SPARSE_LOCK_MEMBER = "epcsaft/libepcsaft_ipopt_lock.so"
 TRANSIENT_WHEEL_RUNPATH = b"/wheel/platlib/lib"
 
 
@@ -66,11 +68,12 @@ def verify(wheel: Path, *, public: bool = True) -> None:
             if member.startswith("epcsaft/") and member.endswith(".so")
         ]
         extensions = [member for member in matches if member.startswith(NATIVE_MEMBER_PREFIX)]
-        if (len(extensions) != 1 or ASL_MEMBER not in matches
-                or len(matches) != 2 + ("epcsaft/libepcsaft_native.so" in matches)):
-            raise SystemExit(
-                f"expected one epcsaft._core extension and {ASL_MEMBER}, found {matches}"
-            )
+        libraries = set(matches) - set(extensions)
+        expected = {ASL_MEMBER, NATIVE_MEMBER, SPARSE_LOCK_MEMBER}
+        if not public:
+            expected = {ASL_MEMBER} | (libraries & {NATIVE_MEMBER, SPARSE_LOCK_MEMBER})
+        if len(extensions) != 1 or libraries != expected:
+            raise SystemExit(f"expected one epcsaft._core extension and {sorted(expected)}, found {matches}")
         for member in matches:
             if TRANSIENT_WHEEL_RUNPATH in archive.read(member):
                 raise SystemExit(f"transient build runpath embedded in {member}")

@@ -82,9 +82,9 @@ std::vector<double> tangent(const CompiledSystem& c, const PhasePoint& at,
     const std::vector<double>& controls, std::optional<core::Convergence>& failure,
     const std::vector<double>& orientation = {});
 bool admit(const CompiledSystem& c, EquilibriumResult& state, const std::vector<double>& anchors,
-    bool supplied, core::Scope& scope, const DriverLimits* limits);
+    bool supplied, core::Scope& scope, const DriverLimits* limits, SpinodalWorkspace* spinodal = nullptr);
 EquilibriumResult correct(const CompiledSystem& c, std::vector<double> point,
-    const DriverLimits* limits, StageWork& work, const EquilibriumResult* previous = nullptr);
+    const DriverLimits* limits, StageWork& work, const EquilibriumResult* previous = nullptr, SpinodalWorkspace* spinodal = nullptr);
 
 // `limits` (recovery, #565) also caps attempted steps at max_steps; a supplied start with `anchors` is admitted on them.
 ContinuationResult trace_path(const HelmholtzModel& model, const ContinuationRequest& request,
