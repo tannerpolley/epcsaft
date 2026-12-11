@@ -149,19 +149,33 @@ Scalar bulk_relative_permittivity(
     const bool full = form.is(PermittivityForm::FullSpeciesMoleWeighting);
     if (solvent_weighted_permittivity(form) || full) {
         // EqID: solvent_volume_weighted_bulk_permittivity
-        const bool volume_weighted = form.is(PermittivityForm::SolventVolumeWeighting);
-        Fixed numerator = Fixed(0.0), denominator = Fixed(0.0);
-        for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
+        const bool volume_weighted = volume_weighted_permittivity(form);
+        const bool suppressed = form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
+        const auto count = mole_fractions.size();
+        Fixed numerator{}, denominator{}, suppression{};
+        for (std::size_t i = 0; i < count; ++i) {
             if (!full && !parameters.permittivity_solvent[i]) continue;
             const Fixed weight = volume_weighted
                 ? mole_fractions[i] * parameters.solvent_molar_volume_m3_per_mol[i] : mole_fractions[i];
             numerator += weight * relative_permittivity[i];
             if (!full) denominator += weight;
+            if (suppressed) {
+                for (std::size_t j = 0; j < count; ++j)
+                    if (parameters.charge_number[j] != 0)
+                        suppression += weight * mole_fractions[j] * parameters.ion_solvent_suppression_coefficient[i * count + j];
+            }
         }
         if (uses_solvent_ratio(parameters)) {
             if (!(permittivity_primal(scalar_lead(denominator)) > 0.0))
                 throw core::FluidDomainError("permittivity has no solvent denominator");
-            return numerator / denominator;
+            const Fixed solvent_bulk = numerator / denominator;
+            if (!suppressed) return solvent_bulk;
+            // EqID: mixed_solvent_ion_suppressed_bulk_permittivity
+            const Fixed factor = Fixed(1.0) + suppression / denominator;
+            require_positive_permittivity_operand(factor, "invalid permittivity suppression denominator");
+            const Fixed bulk = solvent_bulk / factor;
+            require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
+            return bulk;
         }
         return numerator;
     }
@@ -245,6 +259,12 @@ Scalar finite_size_chi(const Scalar& reduced, bool use_series) {
         / (reduced * reduced * reduced);
 }
 
+template <typename Fixed, class ParameterSet>
+Fixed msa_contact_diameter(const std::vector<Fixed>& sigma, const ParameterSet& parameters, std::size_t i) {
+    const auto& declared = parameters.msa_diameter_angstrom;
+    return declared.empty() ? sigma[i] : Fixed(declared[i]);
+}
+
 template <typename Scalar, class ParameterSet, typename Fixed>
 ElectrolyteResult<Scalar> electrolyte_contribution(
     const Fixed& temperature,
@@ -291,7 +311,8 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         const Scalar number_density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
         if (permittivity_primal(scalar_lead(number_density)) == 0.0)
             return {bulk_permittivity, Scalar(0.0)};
-        const auto evaluated = msa && !segment_sizes ? segment_sigma(temperature, parameters) : std::vector<Fixed>{};
+        const auto evaluated = msa && parameters.msa_diameter_angstrom.empty() && !segment_sizes
+            ? segment_sigma(temperature, parameters) : std::vector<Fixed>{};
         const auto& sigma = segment_sizes ? *segment_sizes : evaluated;
         const Scalar bjerrum_length = Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
             / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
@@ -304,7 +325,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
                 const int z = parameters.charge_number[i];
                 if (z == 0) continue;
                 const auto charge = mole_fractions[i] * z;
-                const auto size = msa ? sigma[i] : parameters.debye_huckel_diameter_angstrom[i];
+                const Fixed size = msa ? msa_contact_diameter(sigma, parameters, i) : Fixed(parameters.debye_huckel_diameter_angstrom[i]);
                 charge_square += charge * z;
                 size_moment += charge * z * size;
                 if (msa) charge_size += charge * size;
@@ -316,7 +337,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
             if (parameters.charge_number[i] == 0) continue;
             inputs.push_back(number_density * mole_fractions[i]);
-            inputs.emplace_back(sigma[i]);
+            inputs.emplace_back(msa_contact_diameter(sigma, parameters, i));
             inputs.emplace_back(static_cast<double>(parameters.charge_number[i]));
         }
         const Scalar gamma = msa_gamma(inputs);

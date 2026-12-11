@@ -696,7 +696,7 @@ $$
 - Status: Source equation
 - Source: [Blum and Høye 1977](https://doi.org/10.1021/j100528a019), Eqs. (2.13)–(2.18)
 - Description: Unequal-diameter auxiliary quantities of the unrestricted primitive model for an electroneutral mixture of additive charged hard spheres.
-- Change note: The sums include only ions, with particle number densities $n_i=N_A\rho x_i$. Use consistent length units for $n_i$, $D_i=\sigma_i$ and $\Gamma$. The model requires $\Delta>0$.
+- Change note: The sums include only ions, with particle number densities $n_i=N_A\rho x_i$. Use consistent length units for $n_i$, the contact diameter $D_i$ and $\Gamma$. For `msa` and `msa-born`, $D_i$ is the positive constant `msa_diameter` (declared in Å for every ion) or $\sigma_i(T)$ if no ion declares it. The model requires $\Delta>0$.
 
 $$
 h_i=1+\Gamma D_i,\quad
@@ -832,7 +832,7 @@ $$
 - Status: Exact derivation
 - Source: Exact inversion of Eqs.~`packing_fraction_coefficient` and `close_packing_fraction` with the domain in `primitive_msa_auxiliaries`
 - Description: Density boundary implied by close packing and the selected screening domain.
-- Change note: For MSA use the smaller of the PC-SAFT cap and $\rho_{\Delta=0}=6/(\pi N_A\sum_{i\in\mathcal{I}}x_i\sigma_i^3)$ in SI. An empty ion sum leaves the PC-SAFT cap.
+- Change note: For MSA use the smaller of the PC-SAFT cap and $\rho_{\Delta=0}=6/(\pi N_A\sum_{i\in\mathcal{I}}x_i D_i^3)$ in SI, with the selected MSA contact diameters $D_i$. An empty ion sum leaves the PC-SAFT cap.
 
 $$
 \rho_{\max}^{\rm PC-SAFT}=\frac{\eta_{\mathrm{cp}}}{c_\eta(T,\boldsymbol{x})}.
@@ -1316,6 +1316,22 @@ $$
 
 $$
 \varepsilon=\frac{\varepsilon_{\mathrm{sf}}}{1+\sum_i\alpha_i x_i}.
+$$
+
+## `mixed_solvent_ion_suppressed_bulk_permittivity`
+
+- Section: Electrolyte dielectric and Debye--Huckel relations
+- Status: Source equation
+- Source: Zuber et al. (2014), DOI 10.1016/j.fluid.2014.05.037, Eqs. (5), (6), and (8)
+- Description: Volume-weighted solvent permittivities and ion–solvent suppression coefficients on the solvent set $S$.
+- Change note: The Engine holds the declared pure-liquid molar volumes $v_s$ fixed at their common reference temperature and pressure. Zuber evaluates $v_s(T)$ by the Rackett equation.
+
+$$
+\varepsilon_r =
+\frac{\sum_{s\in S}\phi_s\varepsilon_{r,s}(T)}
+     {1+\sum_{i\in\mathrm{ions}}x_i\sum_{s\in S}\alpha_{i,s}\phi_s},
+\qquad
+\phi_s = \frac{x_sv_s}{\sum_{j\in S}x_jv_j}.
 $$
 
 ## `ion_suppressed_density_correlated_bulk_permittivity`

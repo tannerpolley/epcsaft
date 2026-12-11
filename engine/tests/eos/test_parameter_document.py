@@ -872,6 +872,31 @@ ADMITTED = {
     "held-2014-strategy2": "12", "held-cameretti-sadowski-2008": "34", "khudaida-2026-figure-2-electrolyte-lle": "67",
     "nasrifar-2010-mdea": "1", "schick-2023-co2-thf": "1"}
 AQUEOUS = ["water", "sodium-cation", "chloride-anion"]
+
+
+def msa_document(diameters: Sequence[float], choice: str = "msa-born") -> dict[str, Any]:
+    doc = packet("figiel-yu-held-2025/4")
+    next(f for f in doc["model_families"] if f["kind"] == "electrolyte")["choice"] = choice
+    for name, diameter in zip(AQUEOUS[1:], diameters):
+        component = next(c for c in doc["components"] if c["component_id"] == name)
+        component["coefficients"].append({
+            "identity": f"component/{name}/msa_diameter", "family": "msa_diameter",
+            "value": {"magnitude": diameter, "unit": "angstrom"},
+        })
+    return doc
+
+
+@pytest.mark.parametrize(("diameters", "choice", "message"), [
+    pytest.param((4.25,), "msa-born", "missing component/chloride-anion/msa_diameter", id="partial"),
+    pytest.param((4.25, 4.25), "born", "unconsumed component/sodium-cation/msa_diameter", id="debye-huckel"),
+    pytest.param((0.0, 4.25), "msa-born", "invalid component/sodium-cation/msa_diameter", id="zero"),
+    pytest.param((-1.0, 4.25), "msa-born", "invalid component/sodium-cation/msa_diameter", id="negative"),
+])
+def test_msa_diameter_admission(diameters: tuple[float, ...], choice: str, message: str) -> None:
+    with pytest.raises(ParameterError, match=message):
+        Parameters.from_mapping(msa_document(diameters, choice), components=AQUEOUS)
+
+
 def solvent_volume_weighting_document() -> dict[str, Any]:
     doc = deepcopy(packet("figiel-2025-reference-electrolytes/3"))
     doc["model_coefficients"] = [c for c in doc["model_coefficients"] if c["family"] == "ionic_region_relative_permittivity"]

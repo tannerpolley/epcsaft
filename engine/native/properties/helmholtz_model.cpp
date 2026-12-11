@@ -837,7 +837,8 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(positive_vector(p.molar_mass_kg_per_mol), "ideal-gas molar masses");
         require(!ions, "ideal-gas neutral species");
         require(active_.empty() && p.segment_count.empty() && p.sigma_constant.empty() && p.dispersion_energy_over_k.empty()
-            && ns == 0 && !p.electrolyte_form.declared() && !p.permittivity_form.declared(), "ideal-gas unconsumed residual inputs");
+            && p.msa_diameter_angstrom.empty() && ns == 0 && !p.electrolyte_form.declared() && !p.permittivity_form.declared(),
+            "ideal-gas unconsumed residual inputs");
         return;
     }
     using Values = std::vector<double>;
@@ -893,13 +894,20 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(p.association_energy_over_k[i] >= 0.0, "association_energy_over_k");
         require(p.association_volume[i] >= 0.0, "association_volume");
     }
-    const bool born = born_charging(p.electrolyte_form);
+    const bool born = born_charging(p.electrolyte_form), msa = msa_screening(p.electrolyte_form);
+    const auto& msa_diameter = p.msa_diameter_angstrom;
+    if (!msa_diameter.empty()) {
+        require(msa && ions, "unconsumed msa_diameter");
+        check(nc, {{msa_diameter, "msa_diameter"}});
+    }
     for (std::size_t i = 0; i < nc; ++i) {
+        if (!msa_diameter.empty())
+            require(p.charge_number[i] ? msa_diameter[i] > 0.0 : msa_diameter[i] == 0.0, "msa_diameter");
         const auto mass = p.molar_mass_kg_per_mol[i];
         require(mass >= 0.0 && (p.charge_number[i] || mass > 0.0), "molar_mass");
         if (!p.charge_number[i]) continue;
         require(molecular_ion(p, i) || p.packing_diameter_angstrom[i] > 0.0, "packing_diameter");
-        require(msa_screening(p.electrolyte_form) || p.debye_huckel_diameter_angstrom[i] > 0.0, "debye_huckel_diameter");
+        require(msa || p.debye_huckel_diameter_angstrom[i] > 0.0, "debye_huckel_diameter");
         require(!born || p.born_diameter_angstrom[i] > 0.0, "born_diameter");
     }
     require(std::isfinite(p.ionic_region_relative_permittivity) && (!born || p.ionic_region_relative_permittivity > 0.0),
@@ -910,7 +918,7 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(p.permittivity_solvent.size() == nc, "permittivity solvent size");
         require(std::count(p.permittivity_solvent.begin(), p.permittivity_solvent.end(), 1) > 0, "permittivity solvent set");
         const auto& volumes = p.solvent_molar_volume_m3_per_mol;
-        const bool weighted = p.permittivity_form.is(PermittivityForm::SolventVolumeWeighting);
+        const bool weighted = volume_weighted_permittivity(p.permittivity_form);
         if (weighted) require(volumes.size() == nc && all_finite(volumes) && p.permittivity_solvent_normalized, "permittivity solvent volumes");
         for (std::size_t i = 0; i < nc; ++i) {
             const auto member = p.permittivity_solvent[i];
@@ -920,6 +928,16 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
             if (weighted) require(member ? volumes[i] > 0.0 : volumes[i] == 0.0, "permittivity solvent volume");
         }
     }
+    const auto& suppression = p.ion_solvent_suppression_coefficient;
+    if (p.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)) {
+        check(pairs, {{suppression, "ion_solvent_suppression_coefficient"}});
+        require(symmetric(suppression, nc), "ion_solvent_suppression_coefficient symmetry");
+        for (std::size_t i = 0; i < nc; ++i)
+            for (std::size_t j = 0; j < nc; ++j)
+                require(suppression[i * nc + j] == 0.0
+                    || (p.charge_number[i] && p.permittivity_solvent[j])
+                    || (p.charge_number[j] && p.permittivity_solvent[i]), "unconsumed ion_solvent_suppression_coefficient");
+    } else require(suppression.empty(), "unconsumed ion_solvent_suppression_coefficient");
     require(!p.permittivity_form.declared() || ion_only_permittivity(p.permittivity_form)
         || std::count(p.charge_number.begin(), p.charge_number.end(), 0), "dielectric solvent");
     require(ions == p.ionic_dispersion.declared(), "ionic_dispersion");
@@ -1035,7 +1053,8 @@ void HelmholtzModel::validate_point(
     for (double amount : amounts) total += amount;
     require(std::isfinite(total) && total > 0.0, "total amount");
     if (solvent_weighted_permittivity(parameters_.permittivity_form)
-        && parameters_.permittivity_solvent_normalized && detail::charged_support(amounts, parameters_)) {
+        && parameters_.permittivity_solvent_normalized
+        && detail::charged_support(amounts, parameters_)) {
         double solvent = 0.0;
         for (std::size_t i = 0; i < amounts.size(); ++i)
             if (parameters_.permittivity_solvent[i]) solvent += amounts[i];

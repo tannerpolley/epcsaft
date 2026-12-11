@@ -451,6 +451,7 @@ explicitly requested alternative. Existing mass and density rules retain their a
 | `ion-fraction-suppression` or `ion-specific-suppression` | [Common or species-specific suppression](../equations.md#ion_suppressed_bulk_permittivity) | Figiel et al., Eq. (11), or Zuber et al., Eqs. (8)–(10) |
 | `component-permittivity-mixing` | [Solvent-mass and ion-mole weighting](../equations.md#component_mixed_bulk_permittivity) | Ascani and Held, Eq. (13) |
 | `solvent-density-temperature` | [Separate parameter averages](../equations.md#density_correlation_mixed_parameters) in the [density law](../equations.md#density_correlated_bulk_permittivity) | Yang et al., Eqs. (1a), (2a), and (2b) |
+| `solvent-volume-weighting-ion-specific-suppression` | [Volume-weighted ion–solvent suppression](../equations.md#mixed_solvent_ion_suppressed_bulk_permittivity) | Zuber et al., Eqs. (5), (6), and (8) |
 | `solvent-density-temperature-ion-specific-suppression` | [Density law divided by the suppression factor](../equations.md#ion_suppressed_density_correlated_bulk_permittivity) | Engine combination of Yang and Zuber relations |
 | `solvent-density-temperature-ion-specific-susceptibility-suppression` | [Susceptibility divided by the suppression factor](../equations.md#susceptibility_suppressed_density_correlated_bulk_permittivity) | Engine relation selected in #78 |
 | `dipolar-perturbation` | [Dipolar response](../equations.md#dipolar_perturbation_bulk_permittivity) | Rueben et al., Eqs. (4)–(6) |
@@ -565,10 +566,20 @@ Defining relation: [EqID: `ion_suppressed_bulk_permittivity`](../equations.md#io
 The water/Na+/Cl- comparison uses the Table 2 coefficients
 `alpha_Na+,water = 3.62` and `alpha_Cl-,water = 6.80`. These parameters are
 ion--solvent specific and are not replacements for Figiel's universal
-`C_epsilon = 7.01`. Zuber Eq. (8) requires solvent volume fractions for a
-mixed-solvent system. The current topology therefore admits exactly one
-neutral solvent and rejects a mixed-solvent selection rather than inventing
-volume data or a mixing rule.
+`C_epsilon = 7.01`.
+
+For mixed solvents, select `solvent-volume-weighting-ion-specific-suppression`
+to use [Zuber Eqs. (5), (6), and (8)](../equations.md#mixed_solvent_ion_suppressed_bulk_permittivity).
+Use the same `solvent_molar_volume` records and common reference temperature and pressure
+as for `solvent-volume-weighting`. Declare a fixed dimensionless
+`ion_solvent_suppression_coefficient` in the pair coefficients for every ion and
+declared solvent, including explicit zeros. The calculation requires positive total
+solvent volume, a positive suppression denominator, and positive bulk permittivity.
+It is density independent, so charged stability trials use the condensed-domain rule.
+
+Zuber et al. (2014) evaluates the pure-liquid molar volumes `v_s(T)` from the
+Rackett equation. With constant `solvent_molar_volume` records, this Engine choice
+reproduces Zuber Eq. (8) only at the declared reference temperature and pressure.
 
 ### 6.4 Rueben perturbation topology
 
@@ -638,8 +649,12 @@ and `msa-born` includes the existing Born term. The `fully-dissociated-debye-huc
 and `born` choices select DH screening. The separate permittivity and ionic
 dispersion declarations still supply their respective terms.
 
-MSA uses the segment size $\sigma_i$ as the additive contact diameter, including
-a declared temperature correlation. It describes charged hard spheres in the
+For `msa` or `msa-born`, declare `msa_diameter` as a positive constant in Å for
+every ion to set the additive MSA contact diameters independently. If no ion
+declares it, MSA uses the segment size $\sigma_i(T)$, including any temperature
+correlation. The declared diameter is an active parameter coordinate and also
+sets the ion packing limit. The hard-chain and Born terms use their own
+diameters. It describes charged hard spheres in the
 resolved dielectric continuum while PC-SAFT supplies the reference fluid. Its
 packing sum includes only ions. The density search and diagnostic grid use the
 smaller of the PC-SAFT and MSA density limits. DH uses its declared contact

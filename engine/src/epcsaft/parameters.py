@@ -177,15 +177,16 @@ def _scalar(item: Mapping[str, object], field: str, index: Sequence[int], laws: 
 
 
 _FAMILY_DEFAULTS = dict.fromkeys(("base", "association", "electrolyte", "permittivity")) | {"polar": "none"}
+_VOLUME_WEIGHTED_CHOICES = ("solvent-volume-weighting", "solvent-volume-weighting-ion-specific-suppression")
 _FIELDS = {
     "component": dict.fromkeys(
-        ("segment_count dispersion_energy_over_k packing_diameter debye_huckel_diameter born_diameter "
+        ("segment_count dispersion_energy_over_k packing_diameter debye_huckel_diameter born_diameter msa_diameter "
          "solvation_factor relative_permittivity solvent_molar_volume dielectric_volume dielectric_temperature "
          "dipole_scaling polarizability_scaling correlation_integral_parameter dipole_moment dipole_count "
          "quadrupole_moment quadrupole_count").split()
     ) | {"segment_diameter": "sigma_constant", "ion_specific_suppression_coefficient": "ion_suppression_coefficient"},
     "model": {"ionic_region_relative_permittivity": None, "ion_fraction_suppression_coefficient": "ion_suppression_coefficient"},
-    "pair": dict.fromkeys(("k_ij", "l_ij", "k_ij_reciprocal_temperature_slope", "k_ij_complement")),
+    "pair": dict.fromkeys(("k_ij", "l_ij", "k_ij_reciprocal_temperature_slope", "k_ij_complement", "ion_solvent_suppression_coefficient")),
     "cation_mixing": dict.fromkeys(("cation_pair_mixing", "cation_triple_mixing")),
     "pathway_weight": dict.fromkeys(("intercept", "loading_slope", "temperature_slope")),
 }
@@ -256,9 +257,9 @@ def _model_families(document: Mapping[str, Any], entries: _Entries, positions: M
     permittivity = records["permittivity"]
     mode = permittivity.get("normalization")
     match choices["permittivity_choice"]:
-        case "solvent-volume-weighting":
+        case choice if choice in _VOLUME_WEIGHTED_CHOICES:
             if permittivity.get("normalization", "solvent-normalized") != "solvent-normalized":
-                raise ParameterError("solvent-volume-weighting requires solvent-normalized weighting")
+                raise ParameterError(f"{choice} requires solvent-normalized weighting")
             for quantity in ("temperature", "pressure"):
                 field = f"solvent_volume_reference_{quantity}"
                 value = _mapping(permittivity.get(f"reference_{quantity}"), field)
@@ -437,7 +438,8 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
 _TOPOLOGY_KEYS = ("sites", "edges", "no_cross_association")
 _RECORD_KEYS = ("correlations", "pairs")
 _FAMILY_FIELDS = {
-    ("permittivity", "solvent-volume-weighting"): ("normalization", "reference_temperature", "reference_pressure"),
+    **{("permittivity", choice): ("normalization", "reference_temperature", "reference_pressure")
+       for choice in _VOLUME_WEIGHTED_CHOICES},
     ("permittivity", "solvent-mole-weighting"): ("solvents", "normalization"),
 }
 
@@ -463,7 +465,7 @@ def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
     else:
         fields = _FAMILY_FIELDS.get((kind, choice), ()) if isinstance(kind, str) and isinstance(choice, str) else ()
     key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in ("choice", *fields) if k in record}
-    if kind == "permittivity" and choice == "solvent-volume-weighting":
+    if kind == "permittivity" and choice in _VOLUME_WEIGHTED_CHOICES:
         key.setdefault("normalization", "solvent-normalized")
     if kind == "association" and isinstance(choice, str):
         scale = _association_volume_scale(record, choice)
@@ -888,10 +890,15 @@ class Parameters:
         _correlations(document, entries, positions)
         for index, pair in enumerate(_records(document.get("pairs", ()), "pair")):
             a, b = (_text(pair, key, f"pair[{index}]") for key in ("component_id_a", "component_id_b"))
+            coefficients = _records(pair.get("coefficients", ()), f"pair/{a}/{b} coefficients")
             if a not in positions or b not in positions:
+                if (a not in component_records or b not in component_records) and any(
+                    item.get("family") == "ion_solvent_suppression_coefficient" for item in coefficients
+                ):
+                    raise ParameterError(f"ion_solvent_suppression_coefficient on unknown pair {a}/{b}")
                 continue
             indices = (positions[a], positions[b])
-            for item in _records(pair.get("coefficients", ()), f"pair/{a}/{b} coefficients"):
+            for item in coefficients:
                 field = _field(item, "pair")
                 pair_identity = item.get("identity")
                 if not isinstance(pair_identity, str):

@@ -205,6 +205,72 @@ Difference centered(const Function& f, Point point, const Directions& directions
     return {(plus.value - minus.value) / (2 * h), (plus.floor + minus.floor) / (2 * h)};
 }
 
+void independent_contact_diameter() {
+    auto p = properties_support::aqueous_electrolyte();
+    p.electrolyte_form = ElectrolyteForm::MsaBorn;
+    constexpr double T = 390, rho = 600, V = 1 / rho, d = 4.25;
+    const std::vector<double> x{0.88, 0.06, 0.06};
+    const auto legacy = HelmholtzModel(p).state(T, rho, x);
+    p.msa_diameter_angstrom = {0, p.sigma_constant[1], p.sigma_constant[2]};
+    const auto matched = HelmholtzModel(p).state(T, rho, x);
+    compare("independent/equal-to-sigma", "maximum absolute difference", "native units", std::max({
+        std::abs(matched.residual_helmholtz - legacy.residual_helmholtz),
+        std::abs(matched.pressure - legacy.pressure), std::abs(matched.msa - legacy.msa),
+        std::abs(matched.born - legacy.born), std::abs(matched.hard_chain - legacy.hard_chain),
+        std::abs(matched.dispersion - legacy.dispersion)
+    }), 0, 1e-12, 0, "fixed-density-state");
+
+    p.msa_diameter_angstrom = {0, d, d};
+    const HelmholtzModel model(p, {{ParameterFamily::MsaDiameter, {1}}});
+    const auto state = model.state(T, rho, x);
+    const double density = rho * NUMBER_DENSITY_PER_ANGSTROM3, n = density * x[1];
+    const double ell = bjerrum_angstrom_kelvin / (T * state.bulk_relative_permittivity);
+    const double kappa = std::sqrt(4 * PI * ell * (2 * n));
+    const double exact = (std::sqrt(1 + 2 * kappa * d) - 1) / (2 * d);
+    const auto sigma = segment_sigma(T, p);
+    const std::vector<double> input{ell, n, msa_contact_diameter(sigma, p, 1), 1, n, msa_contact_diameter(sigma, p, 2), -1};
+    compare("independent/gamma", "Gamma", "1/angstrom", msa_gamma(input), exact, 0, root_rtol,
+        "equal-contact-closed-form");
+    compare("independent/energy", "beta A/V", "1/angstrom^3", state.msa * density,
+        -exact * exact * exact * (2 + 3 * exact * d) / (3 * PI), 0, roundoff, "equal-contact-closed-form");
+    CHECK(state.hard_chain == legacy.hard_chain && state.born == legacy.born);
+
+    const auto energy = [&](const Point& q) {
+        auto shifted = p;
+        shifted.msa_diameter_angstrom[1] = d * static_cast<double>(q[3]);
+        return Difference{HelmholtzModel(shifted).state(T * static_cast<double>(q[0]), rho, x).msa, 0};
+    };
+    const auto derivatives = model.evaluate(T, V, x, DerivativeOrder::Hessian);
+    const auto diameter = 2 + x.size();
+    const auto ladder = [&](const char* name, const Directions& axes, double reference) {
+        const std::vector<double> steps{0.08, 0.04, 0.02, 0.01, 0.005, 0.0025, 0.00125, 0.000625};
+        std::vector<double> errors;
+        for (double h : steps) {
+            const double difference = static_cast<double>(centered(energy, {1, 1, 1, 1}, axes, Wide(h)).value);
+            errors.push_back(std::abs(difference - reference) / std::max(1.0, std::abs(reference)));
+        }
+        const double best = *std::min_element(errors.begin(), errors.end());
+        const double ratio = errors[0] > 0 ? errors[1] / errors[0] : 0;
+        recording_support::compare_custom(std::string("msa/independent/") + name, "best normalized error", "1",
+            best, 1e-6, "best <= 1e-6 and (second <= 0.35 * first or first <= 1e-6)",
+            best <= 1e-6 && (errors[0] <= 1e-6 || errors[1] <= 0.35 * errors[0]), "centered-difference-ladder",
+            recording_support::fields({recording_support::field("steps", steps),
+                recording_support::field("normalized_errors", errors), recording_support::field("second_to_first", ratio)}));
+    };
+    ladder("diameter-action", {3}, d * derivatives.gradient[diameter]);
+    ladder("mixed-temperature-diameter-action", {0, 3}, T * d * derivatives.hessian[diameter]);
+
+    constexpr double large = 40.0;
+    p.msa_diameter_angstrom = {0, large, large};
+    const HelmholtzModel packing(p);
+    CHECK(msa_ion_volume(n, sigma[1]) + msa_ion_volume(n, sigma[2]) < 6 / PI);
+    CHECK(2 * msa_ion_volume(n, large) >= 6 / PI);
+    compare("independent/packing-cap", "strict MSA density cap", "mol/m^3", packing.molar_density_upper_bound(T, x),
+        6 / (PI * NUMBER_DENSITY_PER_ANGSTROM3 * (2 * msa_ion_volume(x[1], large))), 0, roundoff, "Delta-zero-density");
+    const auto refused = recording_support::refusal([&] { (void)packing.state(T, rho, x); });
+    CHECK(refused.find("MSA ion packing requires positive Delta") != std::string::npos);
+}
+
 template <class Function>
 void verify_derivative(const char* id, double actual, const Function& f, const Directions& axes,
                        double subtraction_scale = 0.0, const char* unit = "1") {
@@ -338,6 +404,7 @@ void primitive_msa() {
     primitive_values();
     dilute_limit();
     ion_only_density_closure();
+    independent_contact_diameter();
     derivatives_and_neutral_support();
 }
 

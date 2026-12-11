@@ -26,8 +26,9 @@ enum class ParameterFamily {
     CationPairMixing, CationTripleMixing,
     TemperatureLawCoefficient,  // a_p or s of a declared temperature law, by coefficient slot
     PathwayWeight,  // b_0, b_alpha, b_T of the declared pathway_weight
+    MsaDiameter,
 };
-constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::PathwayWeight) + 1;
+constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::MsaDiameter) + 1;
 
 inline void validate_active_screening_coordinate(const Parameters& parameters, ParameterFamily family) {
     if (family == ParameterFamily::DebyeHuckelDiameter && msa_screening(parameters.electrolyte_form))
@@ -71,6 +72,7 @@ const auto& family_storage(ParameterFamily family) {
         {&Record::cation_triple_mixing},
         {&Record::temperature_law_coefficient},
         {&Record::pathway_weight},
+        {&Record::msa_diameter_angstrom, nullptr, Slots::Charged},
     }};
     const auto index = static_cast<std::size_t>(family);
     if (index >= storage.size()) throw std::invalid_argument("invalid parameter family");

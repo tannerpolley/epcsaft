@@ -49,7 +49,7 @@ inline double density_upper_bound(double coefficient, const std::vector<double>&
     if (!msa_screening(parameters.electrolyte_form)) return pcsaft;
     double packing = 0.0;
     for (std::size_t i = 0; i < composition.size(); ++i)
-        if (parameters.charge_number[i] != 0) packing += msa_ion_volume(composition[i], sigma[i]);
+        if (parameters.charge_number[i] != 0) packing += msa_ion_volume(composition[i], msa_contact_diameter(sigma, parameters, i));
     return packing > 0.0 ? std::min(pcsaft, (6.0 / PI) / (packing * NUMBER_DENSITY_PER_ANGSTROM3)) : pcsaft;
 }
 

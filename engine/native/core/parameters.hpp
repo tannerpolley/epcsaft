@@ -27,10 +27,14 @@ enum class PermittivityForm {
     SolventVolumeWeighting,
     DensityTemperatureArithmetic,
     FullSpeciesMoleWeighting,
+    SolventVolumeWeightingIonSuppression,
 };
 
+inline bool volume_weighted_permittivity(core::Declared<PermittivityForm> form) {
+    return form.is(PermittivityForm::SolventVolumeWeighting) || form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
+}
 inline bool solvent_weighted_permittivity(core::Declared<PermittivityForm> form) {
-    return form.is(PermittivityForm::SolventMoleWeighting) || form.is(PermittivityForm::SolventVolumeWeighting);
+    return form.is(PermittivityForm::SolventMoleWeighting) || volume_weighted_permittivity(form);
 }
 inline bool ion_only_permittivity(core::Declared<PermittivityForm> form) {
     return form.is(PermittivityForm::ComponentMixing) || form.is(PermittivityForm::FullSpeciesMoleWeighting);
@@ -134,6 +138,7 @@ struct FixedParameters {
     std::vector<int> permittivity_solvent;
     bool permittivity_solvent_normalized = false;
     std::vector<double> solvent_molar_volume_m3_per_mol;
+    std::vector<double> ion_solvent_suppression_coefficient;  // symmetric component-pair slots
     std::vector<double> relative_permittivity;
     std::vector<int> permittivity_term_component;
     std::vector<double> permittivity_term_coefficient;
@@ -178,6 +183,7 @@ struct ParameterRecord final : FixedParameters {
     Scalar born_c_dielectric = Scalar(0.0);
     std::vector<Scalar> packing_diameter_angstrom;
     std::vector<Scalar> debye_huckel_diameter_angstrom;
+    std::vector<Scalar> msa_diameter_angstrom;  // empty unless declared for every ion
     std::vector<Scalar> born_diameter_angstrom;
     std::vector<Scalar> ion_suppression_coefficient;
     std::vector<Scalar> segment_count;

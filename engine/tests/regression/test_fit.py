@@ -11,6 +11,7 @@ from epcsaft import (
 from epcsaft.equilibrium import Amounts, Continuation, Discover, EquilibriumWorkLimits, Phase, Problem, asl_record, solve_equilibrium
 from epcsaft.parameters import document_mapping
 
+from tests.eos.test_parameter_document import AQUEOUS, msa_document
 from tests.eos.test_pathway_weight import L_STATE, document as pathway_document
 from tests.native_inputs import ETHANE, ROWS, bubble, budget, aqueous_electrolyte, associating_binary, p3_forms, parameters, record, same, surface_model
 
@@ -165,6 +166,38 @@ def test_fitted_pathway_weight_document_round_trip(evidence: Any) -> None:
     evidence.observe("pathway-weight/fit-round-trip", intercept=result.physical[0], initial_cost=result.initial_cost,
                      final_cost=result.final_cost, fitted_weight=fitted_weight, reloaded_weight=reloaded_weight)
     assert reloaded_weight == fitted_weight
+
+
+def test_fitted_msa_diameter_document_round_trip(evidence: Any) -> None:
+    truth = Parameters.from_mapping(msa_document((4.25, 4.25)), components=AQUEOUS)
+    start = Parameters.from_mapping(msa_document((3.5, 4.25)), components=AQUEOUS)
+    active = regression.active_parameter(start, "msa_diameter", "sodium-cation")
+    assert active.family == ParameterFamily.MsaDiameter and active.indices == [1]
+
+    composition = dict(zip(AQUEOUS, (0.94, 0.03, 0.03), strict=True))
+    row = regression.density(truth, 298.15, 100000, composition, phase="liquid",
+                             observed=1.0, form="difference", scale=1.0, mass_basis=False)
+    observed = regression.predict(Mixture(truth), row).value
+    assert observed is not None
+    row.observed = observed
+    coordinate = regression.coordinate(start, [("msa_diameter", "sodium-cation", 1.0)],
+                                       origin=3.5, scale=1.0, bounds=(2.0, 6.0))
+    result = regression.fit(start, [coordinate], [row], controls=budget())
+    assert result.usable and result.final_cost < result.initial_cost
+    assert result.physical[0] == pytest.approx(4.25, rel=1e-5)
+
+    fitted = regression.fitted_parameters(start, result)
+    document = document_mapping(fitted)
+    components: Any = document["components"]
+    cation = next(c for c in components if c["component_id"] == "sodium-cation")
+    diameter = next(c for c in cation["coefficients"] if c["family"] == "msa_diameter")["value"]
+    assert diameter["unit"] == "angstrom" and diameter["magnitude"].hex() == result.physical[0].hex()
+    reloaded = Parameters.from_mapping(document, components=AQUEOUS)
+    fitted_msa = Mixture(fitted).state(298.15, P=100000, x=composition, phase="liquid").msa
+    reloaded_msa = Mixture(reloaded).state(298.15, P=100000, x=composition, phase="liquid").msa
+    assert reloaded_msa == fitted_msa
+    evidence.observe("msa-diameter/fit-round-trip", diameter=result.physical[0], initial_cost=result.initial_cost,
+                     final_cost=result.final_cost, fitted_msa=fitted_msa, reloaded_msa=reloaded_msa)
 
 
 def test_public_density_actions_match_the_native_rows(evidence: Any) -> None:
