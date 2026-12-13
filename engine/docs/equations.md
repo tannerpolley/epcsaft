@@ -129,7 +129,7 @@ $$
 - Status: Implementation convention
 - Source: Native active-coordinate convention for explicit storage slots
 - Description: Define one linear active coordinate and its derivative identity over the slots it owns.
-- Change note: A symmetric unlike pair owns both reciprocal off-diagonal slots; fixed slots have zero coordinate derivative.
+- Change note: A symmetric unlike pair owns both reciprocal off-diagonal slots. A polar moment owns one component slot with fixed positive count and positive moment. An exponential diameter amplitude owns one term slot. Fixed slots have zero coordinate derivative.
 
 $$
 p_s(\theta_a)=\theta_a\;(s\in S_a),\qquad
@@ -2453,7 +2453,7 @@ $$
 - Status: Exact derivation
 - Source: Implicit differentiation of the pressure closure in an active EOS coordinate at fixed temperature, reference pressure and ion-free solvent composition of the neutral reaction reference
 - Description: First and mixed second derivatives in active EOS parameters theta_a, theta_b, at fixed temperature and reference pressure, of the returned reference limit. psi=Ares/(RT) is evaluated at N=1 mol and V=1/rho. ln K_src and the molality scale A are parameter independent, so the target slopes are -dC/dtheta_a and -d2C/dtheta_a dtheta_b. They map to species through the same minimum-norm owner as the value and enter each chemical row as the first- and second-order Taylor terms in theta at the solved state.
-- Change note: One or two active coordinates at ion-free solvent fractions; a pair column carries T/P order through two for caloric second-order actions and order zero otherwise. The parameter scale used in polarization is max(abs(theta),1) in native units, with max(abs(d_V),1e-3 m3/mol) for dielectric volume; a pair column scales by the product of its two coordinate scales. Scaling is restored after extraction; it introduces no approximation or column admission tolerance. The second derivatives are evaluated only for a second-order action with two or more parameter-bearing directions, and only on the coordinates those directions move; with one such direction the second-order term cancels between the polarised paths. Referenced enthalpy additionally consumes `standard_state_transfer_temperature_parameter_derivative`; heat capacity consumes `reference_mixed_temperature_pressure_derivatives`.
+- Change note: One or two active coordinates at ion-free solvent fractions; a pair column carries T/P order through two as required by the consuming rows or outputs. The parameter scale used in polarization is max(abs(theta),1) in native units, with max(abs(d_V),1e-3 m3/mol) for dielectric volume; a pair column scales by the product of its two coordinate scales. Scaling is restored after extraction; it introduces no approximation or column admission tolerance. Request second parameter derivatives for a second or third action with two parameter-bearing directions, only on the coordinates they move. With one such direction the second-parameter term cancels between the polarised paths. Referenced enthalpy additionally consumes `standard_state_transfer_temperature_parameter_derivative`; heat capacity consumes `reference_mixed_temperature_pressure_derivatives`.
 
 $$
 p_\theta=-RT\psi_{V\theta},\quad V_\theta=-p_\theta/p_V,\qquad
@@ -2819,10 +2819,12 @@ $$
 - Status: Bounded empirical relation
 - Source: Source-resulted component correlation represented by the EOS parameter fields
 - Description: Evaluate a component segment-size correlation from its constant and exponential terms.
-- Change note: Mirrors the general sparse correlation implemented by segment_sigma.
+- Change note: Each $A_q$ is in Å and its fixed $b_q$ in inverse kelvin. The mixed partials enter caloric actions through the same correlation.
 
 $$
-\sigma_i(T)=\sigma_{i,0}+\sum_{q\in\mathcal{Q}_i} A_q\exp(b_qT).
+\sigma_i(T)=\sigma_{i,0}+\sum_{q\in\mathcal{Q}_i} A_q\exp(b_qT),\qquad
+\frac{\partial}{\partial A_q}\frac{\partial^j\sigma_i}{\partial T^j}
+=b_q^j\exp(b_qT)\quad(q\in\mathcal{Q}_i,\ j=0,1,2).
 $$
 
 ## `single_ion_activity_coefficient`

@@ -238,6 +238,19 @@ coefficient 1e-3. Their values use `ParameterRecord<Scalar>`
 with the other active families. Charges, masses, formulation choices and Born
 correction/solvation factors remain fixed. No cross-family factor tie is added.
 
+For a declared residual polar term, `DipoleMoment` (debye) or
+`QuadrupoleMoment` (debye Å) selects one component. Require positive
+moment and count at entry and a positive minimum mapped moment over the
+entire coordinate interval. Zero entries remain fixed and outside the polar
+sum. Keep counts and the dielectric dipole scaling fixed.
+`SigmaTermAmplitude` (Å) selects one declared exponential by its amplitude
+identity. Resolve it to the term slot independently of component order.
+Keep its exponent and component fixed. Record the selected values on the
+common Helmholtz tape and seed the same slots in the virial series.
+At fixed temperature the mechanical action for an amplitude is the action
+for its component's constant diameter times $\exp(b_qT)$. Caloric actions
+also differentiate this factor under `segment_sigma_correlation`.
+
 Resolve source values into documented native units before constructing active
 coordinates. Native units are dimensionless for segment count, `k_ij`, `l_ij`,
 and association volume; Angstrom for sigma; and Kelvin for dispersion and
@@ -2125,9 +2138,12 @@ prepared point through T order three with a source reference (four without) and
 composed as a local Taylor polynomial in T, P and the active parameters. Row
 series add pressure and parameter columns on first need; a motion that reads an
 unavailable column is refused with its cause. The row uncertainty propagates the
-anchored g and g_T numerical errors. Such a cell admits at most one EOS-parameter
-direction and no reaction-law direction in an action, since its g carries one
-parameter coordinate and its row has no source-law shift. The seed takes the
+anchored g and g_T numerical errors. Extend the prepared columns to order k+1
+for a requested order-k H or S row, including both parameter indices when two
+directions move EOS parameters. Before solving each coefficient, evaluate the
+law increment at the moving T and complete its dimensional Gibbs and thermal
+increments in the same anchored gauge. Add the resulting enthalpy or entropy
+with the moving phase composition, amount and row normalization. The seed takes the
 anchored ideal part with the frozen residual fields, and its temperature admission
 is the anchored completion itself.
 
@@ -3637,9 +3653,11 @@ A2 admits EOS-parameter and coefficient increments in both directions. With two 
 carry the second parameter columns of ALG-REFERENCE, with the T/P orders the caloric standards consume, on the coordinates
 they move; with one, that term cancels between the paths and is not evaluated.
 A parameter-coefficient pair adds no term, because the law shift is exact and
-independent of the EOS parameters; a coefficient pair moves only the state. No Engine consumer of two-parameter A2 exists today.
-Feed-only
-A3 retains constant standards and frozen slopes at driven T/P. Free-intensive A1/A2 uses the same composition with its solved T/P coefficients.
+independent of the EOS parameters. The law still moves along a solved temperature.
+A3 retains constant standards and frozen slopes for feed-only motion at driven
+T/P. Other smooth A3 actions consume the cubic chemical and plane coefficients
+and the higher Gibbs derivatives required by each output. The same composition
+includes the solved temperature coefficients on fixed-pressure PH and PS.
 The prepared standard refreshes at each current T and system-reference P,
 including second row derivatives and requested T/P–parameter columns. The
 existing point-local parameter cache contains both mixed columns consumed by
@@ -3772,9 +3790,9 @@ pair. Restore the density standard from its limiting fugacity coefficient and
 use the species activity evaluator on the common molality basis. Report zero
 hydrogen activity with its cause and leave pH unavailable.
 
-Referenced solved-state third actions admit feed directions only at fixed T/P.
-Thermal and mixed thermal/feed third actions retain the Engine refusal;
-the solvent mole-weighting relation does not extend this derivative order.
+Referenced solved-state actions use the mixed derivative inventory below.
+A fixed source pressure cancels only derivatives of the transfer containing
+system pressure. The actual phase still follows the system pressure.
 
 Native fitting may supply solvent-reference and finite-activity density anchors.
 Each anchor is checked for regularity before use; an anchor failure is recorded
@@ -3980,10 +3998,13 @@ carry zero system-pressure derivatives; their compile-time values are reused at
 every point of the compiled problem, since model, temperature, declaration and
 source pressure are fixed there.
 Driven T/P state and record-anchored caloric composition follow ALG-ACTIONS:
-A1/A2 retain every consumed T/P/feed term and every parameter-bearing direction,
-including source coefficients evaluated at the path temperature. Driven feed-only
-A3 keeps the standards and frozen partials constant while composing the full
-amount/composition products. The defining rows retain their minimum-norm
+Through order three, map each consumed coefficient of −L to chemical rows
+and the supporting plane. For anchored calorics use the product rule of
+EqID: `reference_species_calorics` on the combined source and transfer.
+Count parameter-bearing directions before polarization. The reference supports
+two such directions and four total derivatives, including the extra thermal or
+pressure derivative for H/S/U and two for frozen capacities. Refuse a missing
+order only for consumers of that coefficient. The defining rows retain their minimum-norm
 representative; the caloric Gibbs completion retains the supplied record anchors.
 The two representatives preserve the same affinities but their T/P derivatives
 are not interchangeable (EqID: `reference_species_calorics`). PH/PS caloric rows
