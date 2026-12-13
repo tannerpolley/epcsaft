@@ -19,7 +19,7 @@ struct BoundaryActions final {
     std::optional<BoundaryLocation> location;
 };
 
-BoundaryActions boundary_actions(const CompiledSystem&, BoundaryEvent, const std::vector<SolvedStateObservable>&,
-                                 std::optional<BoundaryLocation> = {});
+EPC_API BoundaryActions boundary_actions(const CompiledSystem&, BoundaryEvent, const std::vector<SolvedStateObservable>&,
+                                         std::optional<BoundaryLocation> = {});
 
 }  // namespace epcsaft::equilibrium
