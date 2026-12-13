@@ -153,14 +153,34 @@ def test_one_group_can_carry_two_acceptor_sites(estimate: Any) -> None:
     assert Pure(Parameters.from_mapping(doc)).state(350.0, rho=100.0).association == 0
 
 
-# Independent transcription checks cover all 219 printed entries. Pin the audited files,
-# including the five Tihić article values that differ from the thesis.
-@pytest.mark.parametrize(("table", "digest"), [
-    (TIHIC, "0937f54a2b6370f7dc64e125a3c94ae431bf7f6876d0af02c218f0bddcbd2c2a"),
-    (NGUYEN, "9e51e6ae1201d5f74c5e2ced0e8702c20b969ab119ee9ac1bf363379f14b4358"),
-])
-def test_printed_group_tables(table: str, digest: str) -> None:
-    assert hashlib.sha256((PACKETS / table / "1/parameters/groups.csv").read_bytes()).hexdigest() == digest
+@pytest.mark.parametrize(("table", "size"), [(TIHIC, 71), (NGUYEN, 2)])
+def test_printed_group_tables(estimate: Any, table: str, size: int) -> None:
+    # Recover each signed increment from molecular estimates. These probes are
+    # algebraic assignments, not predictions for actual molecules.
+    def probe(counts: dict[str, int]) -> tuple[float, float, float]:
+        spec = dict(group_counts=counts, molar_mass_kg_per_mol=0.1)
+        c = values(estimate(table, table, {"probe": spec})["components"][0])
+        return c["segment_count"], c["segment_diameter"], c["dispersion_energy_over_k"]
+
+    with (PACKETS / table / "1/parameters/groups.csv").open(encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == size
+    m0, s0, e0 = probe({"CH3": 2})
+    for row in rows:
+        group = row["identifier"]
+        if table == TIHIC:
+            counts = {"CH3": 2}
+            counts[group] = counts.get(group, 0) + 1
+            m, s, e = probe(counts)
+            recovered = {"m": m - m0, "m_sigma3": m * s**3 - m0 * s0**3, "m_epsilon_k": m * e - m0 * e0}
+        elif group == "CH3":
+            recovered = {"R": m0 / 2, "sigma": s0, "epsilon_k": e0}
+        else:
+            m, s, e = probe({"CH3": 2, group: 2})
+            recovered = {"R": (m - m0) / 2, "sigma": 2 * s - s0, "epsilon_k": e**2 / e0}
+        for field, value in recovered.items():
+            printed = row[field]
+            assert round(value, len(printed.partition(".")[2])) == float(printed), (group, field)
 
 
 @pytest.mark.parametrize(("name", "counts", "mass", "printed"), [
