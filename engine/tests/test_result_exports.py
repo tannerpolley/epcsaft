@@ -168,3 +168,17 @@ for method in (result.to_numpy, result.to_pandas, result.to_xarray):
     else:
         raise AssertionError(method)
 """], cwd=Path(__file__).parents[1], check=True)
+
+
+def test_spinodal_export_keeps_inherited_mode_and_initial_guess() -> None:
+    declaration = eq.SpinodalDeclaration()
+    declaration.density_guess_mol_per_m3 = 4000.0
+    declaration.density_nodes = [100.0 * 200.0 ** (k / 80) for k in range(81)]
+    problem = replace(bubble(250.0), phases=[eq.Phase("F", kind="liquid")], spinodal=declaration, row_tolerance=1e-11)
+    result = eq.solve_equilibrium(mixture(), problem)
+    assert result.success and result.spinodal is not None, result.message
+    data = record(result)
+    assert data["spinodal"]["eigenvalues"] == result.spinodal.eigenvalues
+    assert data["spinodal"]["mode"] == result.spinodal.mode
+    assert data["spinodal"]["rank"] == result.spinodal.rank
+    assert data["declaration"]["spinodal"]["density_guess_mol_per_m3"] == declaration.density_guess_mol_per_m3
