@@ -3,6 +3,7 @@
 import hashlib
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -61,3 +62,26 @@ esac
     commit = git("rev-parse", "HEAD")
     assert publish() != 0
     assert (tmp_path / "calls").read_text().splitlines() == ["patch", "patch"]
+
+
+def test_private_qualification_inputs(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    script = root / "data/tools/qualification_inputs.py"
+    private = Path("data/packets/held-2014-strategy2/2/parameters/parameters.json")
+    retained = Path("data/packets/figiel-2025-chloride-activity-refit/1/packet.toml")
+    archive = subprocess.check_output(["git", "archive", "HEAD"], cwd=root)
+    subprocess.run(["tar", "-x", "-C", tmp_path], input=archive, check=True)
+    assert (tmp_path / retained).is_file() and not (tmp_path / private).exists()
+    check = [sys.executable, script, "check", tmp_path]
+    subprocess.run(check, check=True)
+    subprocess.run([sys.executable, tmp_path / "data/tools/validate_packets.py"], check=True, stdout=subprocess.DEVNULL)
+    # A renamed copy evades both export-ignore and packet manifest checks.
+    copy = tmp_path / "unlisted.json"
+    copy.write_bytes((root / private).read_bytes())
+    refusal = subprocess.run(check, check=False, capture_output=True, text=True)
+    assert refusal.returncode and "unlisted.json" in refusal.stderr
+    copy.unlink()
+    subprocess.run([sys.executable, script, "restore", tmp_path], check=True)
+    assert (tmp_path / private).read_bytes() == (root / private).read_bytes()
+    refusal = subprocess.run(check, check=False, capture_output=True, text=True)
+    assert refusal.returncode and "held-2014-strategy2" in refusal.stderr

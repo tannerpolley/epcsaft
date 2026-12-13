@@ -40,3 +40,18 @@ CLAUDE.md export-ignore
 /data/packets/feos-rehner-2023 export-ignore
 /analyses/reproduction/2025-figiel export-ignore
 /analyses/2026-neutral-solvent-densities/inputs/esper-parameters.json export-ignore
+
+# Held 2014 strategy 2 and parameter sets retaining its ion or pair values.
+/data/packets/held-2014-strategy2 export-ignore
+/data/packets/held-2014-nacl-temperature-refit export-ignore
+/data/packets/held-2014-chloride-activity-refit export-ignore
+/data/packets/held-2014-chloride-mixture-refit export-ignore
+/data/packets/figiel-2025-chloride-activity-refit/2 export-ignore
+/data/packets/figiel-2025-chloride-mixture-refit export-ignore
+/data/packets/iron-iii-chloride-fixed-geometry export-ignore
+/data/packets/sodium-acetate-butanol-reacting-lle export-ignore
+/engine/tests/cases/sodium-acetate-butanol-reacting-lle/inputs/parameters-hmf.json export-ignore
+/engine/tests/cases/competitor-cross-check/inputs/cases.json export-ignore
+/engine/tests/cases/competitor-cross-check/results/clapeyron-nacl-activity-rows.csv export-ignore
+/engine/tests/cases/competitor-cross-check/results/feos-nacl-activity-rows.csv export-ignore
+/data/tools/parameter_index.py export-subst
