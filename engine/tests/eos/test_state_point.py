@@ -993,7 +993,7 @@ def check_action(evidence: Any, name: str, action: Any, native: eq.SolvedStateAc
     )
 
 
-def test_homogeneous_derivatives(aromatics: Mixture) -> None:
+def test_homogeneous_derivatives(aromatics: Mixture, evidence: Any) -> None:
     parameter = regression.active_parameter(aromatics.parameters, "dispersion_energy_over_k", "benzene")
     packet = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-hda-species/1/parameters/nasa9-records.json")
     model = Mixture(aromatics.parameters, thermochemistry=packet.select(aromatics.component_ids),
@@ -1002,9 +1002,20 @@ def test_homogeneous_derivatives(aromatics: Mixture) -> None:
     point = StatePoint(model, fraction=x, temperature=450.0, pressure=3e6, phase="Liquid")
     for name in ("enthalpy", "entropy", "volume"):
         assert point[f"{name}.Dmoles".upper()] == getattr(point.state, f"partial_molar_{name}")
-    assert point["internalEnergy.Dmoles"] == point.state.partial_molar_internal_energy
-    assert point["heatCapacityCp.Dmoles"] == point.state.partial_molar_isobaric_heat_capacity
-    assert point["heatCapacityCv.Dmoles"] == point.state.partial_molar_isochoric_heat_capacity
+    u = point["internalEnergy.Dmoles"]
+    assert u and all(value is not None for value in u)
+    batch = model.states([450.0], rho=point.density, x=x, derived_properties=True)
+    assert batch.partial_molar_internal_energy == [u]
+    assert point.state.partial_molar_isobaric_heat_capacity is None and batch.partial_molar_isochoric_heat_capacity == [None]
+    ordinary = model.counters().directional_paths
+    cp, cv = point["heatCapacityCp.Dmoles"], point["heatCapacityCv.Dmoles"]
+    selected = model.counters().directional_paths
+    evidence.observe("state-point/partial-heat-capacities", ordinary_paths=ordinary, selected_paths=selected, cp=cp, cv=cv)
+    assert ordinary == 0 < selected
+    explicit = model.states([450.0], P=3e6, phase="liquid", x=x, partial_heat_capacities=True)
+    assert cp and cv and all(value is not None for value in cp + cv)
+    assert explicit.partial_molar_isobaric_heat_capacity == [cp]
+    assert explicit.partial_molar_isochoric_heat_capacity == [cv]
     props = {
         "pressure": PropertyObservable.Pressure,
         "compressibilityFactor": PropertyObservable.CompressibilityFactor,

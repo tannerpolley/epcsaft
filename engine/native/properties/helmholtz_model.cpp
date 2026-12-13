@@ -2626,7 +2626,8 @@ NeutralPropertyDerivatives HelmholtzModel::neutral_property(
 }
 
 StateBatch HelmholtzModel::states(const std::vector<double>& temperature, const std::vector<double>& input,
-    const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch, bool derived, unsigned workers) const {
+    const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch, bool derived, unsigned workers,
+    PartialHeatCapacities partial_heat_capacities) const {
     core::Scope scope("states");
     const auto count = temperature.size();
     require(input.size() == 1 || input.size() == count, "state input array length");
@@ -2659,8 +2660,8 @@ StateBatch HelmholtzModel::states(const std::vector<double>& temperature, const 
                 validate_electroneutrality(x);
                 const double value = input[input.size() == 1 ? 0 : k];
                 result.rows[k] = at_pressure ? state_at_pressure_cached(temperature[k], value, x, branch, {}, derived,
-                    false, scan_cache)
-                    : state(temperature[k], value, x, derived, true);
+                    false, scan_cache, partial_heat_capacities)
+                    : state(temperature[k], value, x, derived, true, false, partial_heat_capacities);
                 const auto& row = *result.rows[k];
                 if (row.density_convergence && row.density_convergence->stop != core::Stop::converged) {
                     const auto& record = *row.density_convergence;
@@ -2705,9 +2706,9 @@ State HelmholtzModel::state(
     double temperature,
     double molar_density,
     const std::vector<double>& mole_fractions,
-    bool derived_properties
+    bool derived_properties, PartialHeatCapacities partial_heat_capacities
 ) const {
-    return state(temperature, molar_density, mole_fractions, derived_properties, false, false);
+    return state(temperature, molar_density, mole_fractions, derived_properties, false, false, partial_heat_capacities);
 }
 
 double HelmholtzModel::pressure_density_slope(double t, double rho, double fvv) {
@@ -2790,7 +2791,7 @@ std::optional<double> HelmholtzModel::state_pressure(double t, double rho, const
 catch (const std::invalid_argument&) { return std::nullopt; }
 
 State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, bool derived, bool admitted,
-    bool fixed, const DensityRoot* root, properties::PressurePoint* pressure_sample) const {
+    bool fixed, PartialHeatCapacities partial_heat_capacities, const DensityRoot* root, properties::PressurePoint* pressure_sample) const {
     const detail::HelmholtzWorkspaceLease lease(*this);
     auto& workspace = lease.get();
     using Status = PropertyActionStatus;
@@ -2975,15 +2976,18 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     out.total_helmholtz = out.free_energy(out.caloric(PropertyObservable::TotalInternalEnergy), entropy);
     out.total_gibbs = out.free_energy(out.caloric(PropertyObservable::TotalEnthalpy), entropy);
     observations.merge(out.rank_records);
-    if (!derived) return out;
+    const bool capacities = partial_heat_capacities == PartialHeatCapacities::Include;
+    if (!derived && !capacities) return out;
 
     const double vt = -pt / pv;
     if (stable) {
         out.isothermal_compressibility = optional("isothermal_compressibility", 1.0 / (rho * slope));
         out.isobaric_expansivity = optional("isobaric_expansivity", pt / (rho * slope));
-    } else for (const char* name : {"isothermal_compressibility", "isobaric_expansivity", "partial_molar_volume",
-        "partial_molar_enthalpy", "partial_molar_entropy", "partial_molar_internal_energy",
-        "partial_molar_isobaric_heat_capacity", "partial_molar_isochoric_heat_capacity"}) out.unavailable_properties.emplace_back(name, Status::PressureSingular);
+    } else {
+        for (const char* name : {"isothermal_compressibility", "isobaric_expansivity", "partial_molar_volume",
+            "partial_molar_enthalpy", "partial_molar_entropy", "partial_molar_internal_energy"})
+            out.unavailable_properties.emplace_back(name, Status::PressureSingular);
+    }
     const double cp = out.caloric(PropertyObservable::TotalIsobaricHeatCapacity).value_or(0.0);
     const double cv = out.caloric(PropertyObservable::TotalIsochoricHeatCapacity).value_or(0.0);
     if (cp > 0.0) {
@@ -2999,13 +3003,18 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     auto& enthalpies = out.partial_molar_enthalpy.emplace(nc);
     auto& entropies = out.partial_molar_entropy.emplace(nc);
     auto& energies = out.partial_molar_internal_energy.emplace(nc);
-    auto& cps = out.partial_molar_isobaric_heat_capacity.emplace(nc);
-    auto& cvs = out.partial_molar_isochoric_heat_capacity.emplace(nc);
     PressureActionCenter center;
+    constexpr std::array capacity_names{"partial_molar_isobaric_heat_capacity", "partial_molar_isochoric_heat_capacity"};
+    if (capacities) {
+        out.partial_molar_isobaric_heat_capacity.emplace(nc);
+        out.partial_molar_isochoric_heat_capacity.emplace(nc);
+        if (!stable) for (const auto name : capacity_names)
+            out.unavailable_properties.emplace_back(name, Status::PressureSingular);
+    }
     for (std::size_t i = 0; stable && i < nc; ++i) {
         const auto refuse = [&](Status cause) {
-            for (const auto name : {"partial_molar_internal_energy", "partial_molar_isobaric_heat_capacity",
-                                    "partial_molar_isochoric_heat_capacity"})
+            out.unavailable_properties.emplace_back(key("partial_molar_internal_energy", i), cause);
+            if (capacities) for (const auto name : capacity_names)
                 out.unavailable_properties.emplace_back(key(name, i), cause);
         };
         if (!mu[i]) { refuse(out.component_property_status[i]); continue; }
@@ -3034,6 +3043,9 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         const auto status = x[i] ? Status::Available : residual_insertion_status(x, i);
         if (status != Status::Available) { refuse(status); continue; }
         energies[i] = optional(key("partial_molar_internal_energy", i), hi - p * *volumes[i]);
+        if (!capacities) continue;
+        auto& cps = *out.partial_molar_isobaric_heat_capacity;
+        auto& cvs = *out.partial_molar_isochoric_heat_capacity;
         if (nc == 1) {
             cps[i] = out.caloric(PropertyObservable::TotalIsobaricHeatCapacity);
             cvs[i] = out.caloric(PropertyObservable::TotalIsochoricHeatCapacity);
@@ -3050,8 +3062,8 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
             if (!row.action) return optional(key(name, i), NAN, row.status);
             return optional(key(name, i), value + *row.value + *row.action);
         };
-        cps[i] = capacity("partial_molar_isobaric_heat_capacity", ideal.cp, actions.results[0]);
-        cvs[i] = capacity("partial_molar_isochoric_heat_capacity", ideal.cp - r, actions.results[1]);
+        cps[i] = capacity(capacity_names[0], ideal.cp, actions.results[0]);
+        cvs[i] = capacity(capacity_names[1], ideal.cp - r, actions.results[1]);
     }
     return out;
 }
@@ -3110,8 +3122,10 @@ bool State::density_branch_mismatch() const {
 }
 
 State HelmholtzModel::state_at_pressure(double temperature, double pressure, const std::vector<double>& mole_fractions,
-    DensityBranch branch, std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters) const {
-    return state_at_pressure_cached(temperature, pressure, mole_fractions, branch, anchor_density, derived_properties, fixed_parameters, nullptr);
+    DensityBranch branch, std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters,
+    PartialHeatCapacities partial_heat_capacities) const {
+    return state_at_pressure_cached(temperature, pressure, mole_fractions, branch, anchor_density, derived_properties,
+        fixed_parameters, nullptr, partial_heat_capacities);
 }
 
 State HelmholtzModel::state_at_pressure_cached(
@@ -3120,13 +3134,14 @@ State HelmholtzModel::state_at_pressure_cached(
     const std::vector<double>& mole_fractions,
     DensityBranch branch,
     std::optional<double> anchor_density,
-    bool derived_properties, bool fixed_parameters, DensityScanCache* scan
+    bool derived_properties, bool fixed_parameters, DensityScanCache* scan, PartialHeatCapacities partial_heat_capacities
 ) const {
     core::Scope scope("state_at_pressure");
     auto root = solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density, nullptr, scan);
     properties::PressurePoint sample;
     const auto assemble = [&] {
-        return state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters, &root, &sample);
+        return state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters,
+            partial_heat_capacities, &root, &sample);
     };
     auto result = assemble();
     const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature, tolerance = solver_options_.value(policy::density);

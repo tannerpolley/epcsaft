@@ -390,20 +390,21 @@ void register_eos(nb::module_& module) {
             return domain_point(model.virial_coefficient_actions(t, x, dt, dx), model, x, t);
         }, "temperature"_a, "composition"_a, "temperature_direction"_a, "composition_direction"_a)
         .def("state", [](const HelmholtzModel& model, double t, double rho, const std::vector<double>& x,
-                         bool derived) {
+                         bool derived, bool partial_heat_capacities) {
             model.validate_electroneutrality(x);
-            return domain_result(model.state(t, rho, x, derived), &model,
+            return domain_result(model.state(t, rho, x, derived, PartialHeatCapacities{partial_heat_capacities}), &model,
                 [&](auto& rows, const State& r) { outside_domains(rows, model.parameters(), model.domains.get(), x, t, r.pressure); });
         }, "temperature"_a, "molar_density"_a, "mole_fractions"_a,
-             "derived_properties"_a = false)
+             "derived_properties"_a = false, "partial_heat_capacities"_a = false)
         .def("log_fugacity_terms", [](const HelmholtzModel& model, double t, double rho, const std::vector<double>& x) {
             return domain_point(model.log_fugacity_terms(t, rho, x), model, x, t, std::nullopt, rho);
         }, "temperature"_a, "molar_density"_a, "mole_fractions"_a)
         .def("states", [](const HelmholtzModel& model, const std::vector<double>& t, const std::vector<double>& input,
-            const std::vector<std::vector<double>>& x, bool at_pressure, DensityBranch branch, bool derived, unsigned workers) {
+            const std::vector<std::vector<double>>& x, bool at_pressure, DensityBranch branch, bool derived, unsigned workers,
+            bool partial_heat_capacities) {
             auto batch = [&] {
                 nb::gil_scoped_release release;
-                return model.states(t, input, x, at_pressure, branch, derived, workers);
+                return model.states(t, input, x, at_pressure, branch, derived, workers, PartialHeatCapacities{partial_heat_capacities});
             }();
             return domain_result(std::move(batch), &model, [&](auto& rows, const StateBatch& r) {
                 for (std::size_t i = 0; i < r.rows.size(); ++i) if (r.rows[i]) {
@@ -412,7 +413,7 @@ void register_eos(nb::module_& module) {
                 }
             });
         }, "temperature"_a, "input"_a, "composition"_a, "at_pressure"_a, "branch"_a,
-             "derived_properties"_a, "workers"_a = 1)
+             "derived_properties"_a, "workers"_a = 1, "partial_heat_capacities"_a = false)
         .def("neutral_property", &HelmholtzModel::neutral_property, "temperature"_a, "molar_density"_a,
              "property"_a, "order"_a)
         .def("density_actions", [](const HelmholtzModel& model,
@@ -492,13 +493,14 @@ void register_eos(nb::module_& module) {
         }, "temperature"_a, "composition"_a)
         .def("state_at_pressure", [](const HelmholtzModel& model, double temperature, double pressure,
                                      const std::vector<double>& composition, DensityBranch branch,
-                                     std::optional<double> anchor_density, bool derived_properties) {
+                                     std::optional<double> anchor_density, bool derived_properties, bool partial_heat_capacities) {
             model.validate_electroneutrality(composition);
-            return domain_point(model.state_at_pressure(temperature, pressure, composition, branch, anchor_density, derived_properties),
+            return domain_point(model.state_at_pressure(temperature, pressure, composition, branch, anchor_density,
+                derived_properties, false, PartialHeatCapacities{partial_heat_capacities}),
                 model, composition, temperature, pressure);
         },
              "temperature"_a, "pressure"_a, "mole_fractions"_a,
-             "branch"_a, "anchor_density"_a = std::nullopt, "derived_properties"_a = false)
+             "branch"_a, "anchor_density"_a = std::nullopt, "derived_properties"_a = false, "partial_heat_capacities"_a = false)
         .def("molar_density_upper_bound", &HelmholtzModel::molar_density_upper_bound, "temperature"_a,
              "composition"_a)
         .def("density_diagnostics", &HelmholtzModel::density_diagnostics, "temperature"_a,

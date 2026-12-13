@@ -1687,9 +1687,9 @@ class State:
     Individual ion entries use the formal EOS convention.
     """
     partial_molar_isobaric_heat_capacity: Optional[list[Optional[float]]]
-    """Derived partial isobaric heat capacities in J/(mol K), in component order."""
+    """Partial isobaric heat capacities in J/(mol K), in component order, when partial_heat_capacities is requested."""
     partial_molar_isochoric_heat_capacity: Optional[list[Optional[float]]]
-    """Derived partial frozen Cv in J/(mol K), differentiated in amounts at fixed T and P."""
+    """Partial frozen Cv in J/(mol K) at fixed T and P, when partial_heat_capacities is requested."""
     partial_molar_entropy: Optional[list[Optional[float]]]
     """Partial molar entropies in J/(mol K), in component_ids order. None when derived
     properties were not requested; otherwise a length-n list. Entries are None
@@ -2011,9 +2011,9 @@ class HelmholtzModel:
             None.
         """
         ...
-    def states(self, temperature: Sequence[float], input: Sequence[float], composition: Sequence[Sequence[float]], at_pressure: bool, branch: DensityBranch, derived_properties: bool, workers: int = 1) -> StateBatch: ...
+    def states(self, temperature: Sequence[float], input: Sequence[float], composition: Sequence[Sequence[float]], at_pressure: bool, branch: DensityBranch, derived_properties: bool, workers: int = 1, partial_heat_capacities: bool = False) -> StateBatch: ...
     def state(self, temperature: float, molar_density: float, mole_fractions: Sequence[float],
-              derived_properties: bool = False) -> State:
+              derived_properties: bool = False, partial_heat_capacities: bool = False) -> State:
         """Evaluate one homogeneous state on the density chart.
 
         Parameters
@@ -2025,7 +2025,9 @@ class HelmholtzModel:
         mole_fractions : Sequence[float]
             Length n, dimensionless mole fractions in component_ids order; normalized and charge neutral.
         derived_properties : bool
-            Request fixed-composition response functions and partial molar quantities in addition to the ordinary state.
+            Request responses and partial molar volume, enthalpy, entropy and internal energy.
+        partial_heat_capacities : bool
+            Include derived properties and partial molar Cp and Cv.
 
         Returns
         -------
@@ -2161,7 +2163,7 @@ class HelmholtzModel:
         """
         ...
     def state_at_pressure(self, temperature: float, pressure: float, mole_fractions: Sequence[float], branch: DensityBranch,
-                          anchor_density: Optional[float] = None, derived_properties: bool = False) -> State:
+                          anchor_density: Optional[float] = None, derived_properties: bool = False, partial_heat_capacities: bool = False) -> State:
         """Close the EOS pressure on a declared density branch.
 
         Parameters
@@ -2177,7 +2179,9 @@ class HelmholtzModel:
         anchor_density : Optional[float]
             Optional previous density in mol/m^3 for the same branch; None requests an unanchored search.
         derived_properties : bool
-            Request fixed-composition response functions and partial molar quantities in addition to the ordinary state.
+            Request responses and partial molar volume, enthalpy, entropy and internal energy.
+        partial_heat_capacities : bool
+            Include derived properties and partial molar Cp and Cv.
 
         Returns
         -------

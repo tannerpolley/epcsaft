@@ -3391,8 +3391,10 @@ each mixed second action. The explicit amount columns of
 at an electroneutral center. The ordinary chart keeps both composition
 constraints. For `partial_molar_calorics`, the density increment for
 `e_i - x` is `rho (1 - rho vbar_i)`. The partial internal energy needs
-the T and V Hessian columns. The residual heat-capacity actions consume
-third derivatives, with the ideal contribution evaluated by species.
+the T and V Hessian columns already used for partial enthalpy and volume.
+Only an explicit request for partial heat capacities evaluates the residual
+mixture actions of order three. Cp and Cv share the same directional paths
+and use each species' own ideal contribution.
 
 Component `ln(phi_i)` (EqID: `log_fugacity_coefficient`) returns one result
 per component in either chart, tagged by its index. Its jet is `d(A_res/RT)/dn_i`

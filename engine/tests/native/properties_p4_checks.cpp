@@ -397,7 +397,7 @@ void phase_amount_actions() {
     const HelmholtzModel brine(salt, {}, record);
     const Values z{0.8, 0.1, 0.1};
     const auto liquid = DensityBranch::Liquid;
-    const auto brine_state = brine.state_at_pressure(298.15, 1e5, z, liquid, {}, true);
+    const auto brine_state = brine.state_at_pressure(298.15, 1e5, z, liquid, {}, true, false, PartialHeatCapacities::Include);
     const auto brine_rho = brine_state.molar_density;
     const auto ion = brine.log_fugacity_amount_jacobian(298.15, 1e5, z, liquid, 2.0, brine_rho);
     CHECK(ion.formal_ionic);
@@ -433,7 +433,7 @@ void caloric_partials() {
     const HelmholtzModel model(properties_support::associating_binary(), {}, thermal);
     const auto liquid = DensityBranch::Liquid;
     const Values x{0.25, 0.75};
-    const auto center = model.state_at_pressure(313.15, 1e5, x, liquid, {}, true);
+    const auto center = model.state_at_pressure(313.15, 1e5, x, liquid, {}, true, false, PartialHeatCapacities::Include);
     const std::array fields{&State::partial_molar_internal_energy, &State::partial_molar_isobaric_heat_capacity,
                             &State::partial_molar_isochoric_heat_capacity};
     const std::array totals{O::TotalInternalEnergy, O::TotalIsobaricHeatCapacity, O::TotalIsochoricHeatCapacity};
@@ -457,7 +457,7 @@ void caloric_partials() {
         return Values{s.partial_molar_enthalpy->at(0).value()};
     });
     const Values trace{1e-4, 1 - 1e-4};
-    const auto dilute = model.state_at_pressure(313.15, 1e5, trace, liquid, {}, true);
+    const auto dilute = model.state_at_pressure(313.15, 1e5, trace, liquid, {}, true, false, PartialHeatCapacities::Include);
     Values partials;
     for (auto field : fields) partials.push_back((dilute.*field)->at(0).value());
     action_ladder("trace-partial-U-Cp-Cv", partials, 2e-5, [&](double h) {
@@ -474,7 +474,7 @@ void caloric_partials() {
     ideal.molar_mass_kg_per_mol = {0.02, 0.03};
     auto incomplete = thermal;
     incomplete.component_intervals[1].clear();
-    const auto gas = HelmholtzModel(ideal, {}, incomplete).state(300, 100, x, true);
+    const auto gas = HelmholtzModel(ideal, {}, incomplete).state(300, 100, x, true, PartialHeatCapacities::Include);
     const auto q = evaluate_ideal_correlation(thermal.component_intervals[0][0].correlation, 300., 1e5);
     const double r = GAS_CONSTANT_J_PER_MOL_K;
     const Values expected{q.h - 300*r, q.cp, q.cp - r};

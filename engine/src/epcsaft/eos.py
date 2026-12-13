@@ -362,7 +362,7 @@ class Mixture:
         P: float | Sequence[float] | None = None,
         x: Sequence[float] | Mapping[str, float] | Sequence[Sequence[float]] | None = None,
         phase: str | None = None, derived_properties: bool | None = None,
-        workers: int | None = None,
+        partial_heat_capacities: bool | None = None, workers: int | None = None,
     ) -> StateBatch:
         """Evaluate independent homogeneous states in one native call.
 
@@ -381,6 +381,8 @@ class Mixture:
             Shared pressure-density branch, with no preceding-row anchor.
         derived_properties : bool, optional
             Request the scalar derived properties on every row.
+        partial_heat_capacities : bool, optional
+            Include derived properties and partial molar Cp and Cv on every row.
         workers : int, optional
             Number of native workers. Use zero for hardware concurrency or omit for one worker.
 
@@ -412,7 +414,8 @@ class Mixture:
         values = cast(Sequence[float], value) if hasattr(value, "__iter__") else (cast(float, value),)
         matrix = x is not None and not isinstance(x, Mapping) and len(x) > 0 and hasattr(x[0], "__iter__")
         composition = cast(Sequence[Sequence[float]], x) if matrix else (self._composition(cast(Any, x)),)
-        return self._model.states(T, values, composition, P is not None, branch, bool(derived_properties), workers)
+        return self._model.states(T, values, composition, P is not None, branch, bool(derived_properties),
+                                  workers, bool(partial_heat_capacities))
 
     def virial_coefficients(
         self, T: float, x: Mapping[str, float] | Sequence[float] | None = None, *,
@@ -461,6 +464,7 @@ class Mixture:
         phase: str | None = None,
         anchor: State | None = None,
         derived_properties: bool | None = None,
+        partial_heat_capacities: bool | None = None,
     ) -> State:
         """Evaluate a state at fixed molar density or solve density at fixed pressure.
 
@@ -480,7 +484,10 @@ class Mixture:
         anchor : State, optional
             Previous density (mol/m³) used as a pressure-solve anchor.
         derived_properties : bool, optional
-            Request derived properties; ``None`` is passed as false.
+            Request response functions and partial molar volume, enthalpy, entropy and internal energy.
+        partial_heat_capacities : bool, optional
+            Include derived properties and partial molar Cp and Cv in J/(mol K).
+            Only this request needs third-order mixture derivatives.
 
         Returns
         -------
@@ -513,9 +520,10 @@ class Mixture:
         """
         value, branch = _state_coordinate(rho, P), _branch(phase)
         composition, derived = self._composition(x), bool(derived_properties)
+        capacities = bool(partial_heat_capacities)
         if P is None:
-            return self._model.state(T, value, composition, derived)
-        return self._model.state_at_pressure(T, value, composition, branch, _anchor_density(anchor), derived)
+            return self._model.state(T, value, composition, derived, capacities)
+        return self._model.state_at_pressure(T, value, composition, branch, _anchor_density(anchor), derived, capacities)
 
     def mixing_properties(
         self, T: float, P: float, *, phase: str, pure_phases: Sequence[str | None],

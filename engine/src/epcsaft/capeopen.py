@@ -523,7 +523,7 @@ class PropertyPackage:
                 vector = _as_vector(value)
                 if any(item is None or not isfinite(item) for item in vector):
                     action = view.property_results.get(name)
-                    assert not isinstance(action, _core.DensePressureActions)
+                    assert not isinstance(action, (_core.DensePressureActions, _core.State))
                     status = (
                         tuple(item.status for item in action) if isinstance(action, list) else
                         action.status if action is not None else (state.thermochemistry_status, state.unavailable_properties)

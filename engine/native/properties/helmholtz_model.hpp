@@ -324,6 +324,8 @@ struct VirialCoefficientActions final {
     double second = 0.0, third = 0.0, second_action = 0.0, third_action = 0.0;
 };
 
+enum class PartialHeatCapacities : bool { Omit, Include };
+
 struct State final {
     std::shared_ptr<const char> model;
     double temperature = NAN, requested_pressure = NAN;
@@ -389,11 +391,13 @@ struct State final {
     std::optional<std::size_t> stable_root_count;
     properties::DensityLoopWitnesses density_loop;
     properties::DensitySide density_side() const { return density_loop.density_side(density_branch, molar_density); }
-    // Set only by state(..., derived_properties = true); fixed composition, SI molar units.
+    // Derived properties at fixed composition in SI molar units.
     std::optional<double> isothermal_compressibility, isobaric_expansivity, heat_capacity_ratio,
         isentropic_compressibility, speed_of_sound, joule_thomson_coefficient;
     std::optional<std::vector<std::optional<double>>> partial_molar_volume, partial_molar_enthalpy,
-        partial_molar_entropy, partial_molar_internal_energy, partial_molar_isobaric_heat_capacity,
+        partial_molar_entropy, partial_molar_internal_energy;
+    // Third-order mixture actions require an explicit partial_heat_capacities request.
+    std::optional<std::vector<std::optional<double>>> partial_molar_isobaric_heat_capacity,
         partial_molar_isochoric_heat_capacity;  // component order
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
@@ -704,7 +708,8 @@ public:
     ) const;
     EPC_API StateBatch states(const std::vector<double>& temperature, const std::vector<double>& input,
         const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch,
-        bool derived_properties = false, unsigned workers = 1) const;
+        bool derived_properties = false, unsigned workers = 1,
+        PartialHeatCapacities partial_heat_capacities = PartialHeatCapacities::Omit) const;
     EPC_API std::vector<double> bulk_relative_permittivity_series(const std::vector<double>& temperature,
         const std::vector<double>& density, const std::vector<std::vector<double>>& composition,
         const std::vector<double>& parameter_direction = {}) const;
@@ -712,7 +717,7 @@ public:
         double temperature,
         double molar_density,
         const std::vector<double>& mole_fractions,
-        bool derived_properties = false
+        bool derived_properties = false, PartialHeatCapacities partial_heat_capacities = PartialHeatCapacities::Omit
     ) const;
     EPC_API LogFugacityTerms log_fugacity_terms(
         double temperature, double molar_density, const std::vector<double>& mole_fractions) const;
@@ -730,7 +735,8 @@ public:
         const std::vector<double>& mole_fractions,
         DensityBranch branch,
         std::optional<double> anchor_density = std::nullopt,
-        bool derived_properties = false, bool fixed_parameters = false
+        bool derived_properties = false, bool fixed_parameters = false,
+        PartialHeatCapacities partial_heat_capacities = PartialHeatCapacities::Omit
     ) const;
     // RegularPart omits only -R x log(x) of absent species. The caller owns its contribution along the composed path.
     enum class AbsentIdealMixing { Include, RegularPart };
@@ -814,11 +820,12 @@ public:
 private:
     State state_at_pressure_cached(
         double temperature, double pressure, const std::vector<double>& mole_fractions, DensityBranch branch,
-        std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters, DensityScanCache* scan
+        std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters, DensityScanCache* scan,
+        PartialHeatCapacities partial_heat_capacities = PartialHeatCapacities::Omit
     ) const;
     // `composition_admitted`: the caller has already validated this composition.
     State state(double temperature, double molar_density, const std::vector<double>& mole_fractions,
-        bool derived_properties, bool composition_admitted, bool fixed_parameters = false,
+        bool derived_properties, bool composition_admitted, bool fixed_parameters, PartialHeatCapacities partial_heat_capacities,
         const DensityRoot* root = nullptr, properties::PressurePoint* pressure_sample = nullptr) const;
     // Packing coefficient for an already validated temperature and composition.
     double admitted_packing_coefficient(double temperature, const std::vector<double>& mole_fractions) const;

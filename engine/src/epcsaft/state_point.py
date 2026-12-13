@@ -381,7 +381,7 @@ class _Phase(_Reads):
         self._model, self._result, self._index, self._compiled = model, result, index, compiled
         self._label, self.stateOfAggregation, self.state = label, kind, state
         self._values = dict(temperature=temperature, pressure=pressure, fraction=composition, phaseFraction=fraction)
-        self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction | _core.DensePressureActions] = {}
+        self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction | _core.DensePressureActions | State] = {}
 
     def _material_values(self, label: str) -> list[tuple[str, str, str | None, tuple[Any, ...]]]:
         return [(name, label, basis, _as_vector(self[name])) for name, basis in _PHASE_INPUTS.items()]
@@ -447,6 +447,14 @@ class _Phase(_Reads):
         if self.stateOfAggregation in STATE_DERIVATIVE_PHASE_REFUSALS:
             raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS[self.stateOfAggregation]}")
         if isinstance(observable, str):
+            if key in ("heatCapacityCp.Dmoles", "heatCapacityCv.Dmoles"):
+                assert self.state is not None
+                # Both partials share the same pressure lift at the retained phase density.
+                if key not in self.property_results:
+                    state = self._model.state(self.temperature, rho=self.state.molar_density, x=self.fraction,
+                                              partial_heat_capacities=True)
+                    self.property_results["heatCapacityCp.Dmoles"] = self.property_results["heatCapacityCv.Dmoles"] = state
+                return getattr(self.property_results[key], observable)
             return getattr(self.state, observable)
         wrt = key.split(".D")[1]
         if wrt == "moles":

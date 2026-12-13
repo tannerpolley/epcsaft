@@ -262,6 +262,14 @@ Sum them in charge-neutral formula proportions for a physical quantity.
 For partial Cv, compute the frozen-composition Cv at each state's volume
 and differentiate the extensive heat capacity at fixed T and P.
 
+The first `heatCapacityCp.Dmoles` or `heatCapacityCv.Dmoles` read evaluates
+both lists at the retained phase density. The phase keeps the native state
+with per-species availability in `property_results` under both names.
+For direct `state` or `states` calls, set `partial_heat_capacities=True`
+to include both lists and the other derived properties. With only
+`derived_properties=True`, partial internal energy remains available
+and the two partial heat capacity fields are `None`.
+
 `StatePointError` gives the reason for an unsupported identifier or phase.
 An `Unknown` phase has no pressure chart for these reads. A liquid or vapor
 with a native unavailable derivative gives `None` for the affected value.
