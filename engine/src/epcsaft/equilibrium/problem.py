@@ -637,6 +637,54 @@ def _fields(source: object, names: Sequence[str]) -> dict[str, Any]:
             for name in names}
 
 
+def _native_reaction(r: Reaction, ids: tuple[str, ...]) -> _core.ReactionSpec:
+    return _set_fields(_core.ReactionSpec(), name=r.name, stoichiometry=_vector(r.stoichiometry, ids),
+                       reference=r.reference, **_fields(r, _REACTION_FIELDS))
+
+
+@dataclass(slots=True, kw_only=True)
+class PhaseSnapshot:
+    """Independent fluid state at temperature T in K and pressure P in Pa, with normalized mole fractions x."""
+
+    T: float
+    P: float
+    kind: str
+    x: Mapping[str, float] | Sequence[float]
+    support: Sequence[str] | None = None
+    amount_mol: float | None = None
+    standard_state_id: str | None = None
+
+    def _native(self, model: _Species) -> _core.PhaseSnapshot:
+        ids = model.component_ids
+        return _set_fields(_core.PhaseSnapshot(), temperature=si(self.T, "K", "T"), pressure=si(self.P, "Pa", "P"),
+            kind=_phase_kind(Phase("snapshot", kind=self.kind)),
+            mole_fractions=_vector(self.x, ids) if isinstance(self.x, Mapping) else _values(self.x, "", "x"),
+            support=None if self.support is None else [_index(ids, name) for name in self.support],
+            amount_mol=si(self.amount_mol, "mol", "amount_mol"), standard_state_id=self.standard_state_id)
+
+
+def reaction_affinity(model: _EquilibriumModel, phase: PhaseSnapshot, reaction: Reaction, *,
+                      conserved_rows: Sequence[Mapping[str, float]],
+                      neutral_reference: NeutralReference | None = None) -> _core.DrivingForce:
+    """Products-positive driving force in J/mol-reaction and RT units for independently declared balances."""
+    ids = model.component_ids
+    rows = [_vector(row, ids) for row in conserved_rows]
+    law = _native_reaction(reaction, ids)
+    if isinstance(model, IdealMoleFraction):
+        if neutral_reference is not None:
+            raise _core.ParameterError("ideal activities refuse source references")
+        return _core.reaction_affinity(model._model, phase._native(model), law, rows)
+    reference = None if neutral_reference is None else neutral_reference._native(model)
+    return _core.reaction_affinity(model._model, phase._native(model), law, rows, reference)
+
+
+def phase_transfer_driving_force(model: _Model, donor: PhaseSnapshot, receiver: PhaseSnapshot,
+                                 transfer: Mapping[str, float]) -> _core.DrivingForce:
+    """Neutral donor-to-receiver chemical potential difference in J/mol-transfer and RT units."""
+    return _core.phase_transfer_driving_force(model._model, donor._native(model), receiver._native(model),
+                                             _vector(transfer, model.component_ids))
+
+
 def _native_phase(phase: Phase, ids: tuple[str, ...]) -> _core.PhaseSpec:
     kind = _phase_kind(phase)
     support = sorted(_index(ids, name) for name in phase.support or ())
@@ -789,11 +837,7 @@ class Problem:
             native.phases = []
         else:
             native.phases = [_native_phase(phase, ids) for phase in phases]
-        native.reactions = [
-            _set_fields(_core.ReactionSpec(), name=r.name, stoichiometry=_vector(r.stoichiometry, ids),
-                        reference=r.reference, **_fields(r, _REACTION_FIELDS))
-            for r in self.reactions
-        ]
+        native.reactions = [_native_reaction(r, ids) for r in self.reactions]
         native.solids = [solid._native(model) for solid in self.solids]
         return native
 
@@ -1107,6 +1151,63 @@ def jacobian_table(compiled: _core.CompiledSystem, point: Sequence[float]) -> di
 
 
 Continuation = _core.ContinuationOptions
+
+
+def trace_characteristic(
+    model: Mixture,
+    curve: _core.CharacteristicCurve,
+    *,
+    scales: Sequence[float],
+    lower: Sequence[float],
+    upper: Sequence[float],
+    start: Sequence[float],
+    direction: Sequence[float],
+    options: Continuation,
+    end: Sequence[float] | None = None,
+    x: Sequence[float] | Mapping[str, float] | None = None,
+    tolerance: float | None = None,
+) -> _core.CharacteristicTrace:
+    """Trace one connected homogeneous level at fixed neutral composition.
+
+    Parameters
+    ----------
+    model : Mixture or Pure
+        Fluid with a neutral declaration.
+    curve : CharacteristicCurve
+        Zeno, Boyle, Amagat or Charles. Charles denotes Joule–Thomson
+        inversion only where the thermal response exists and is regular.
+    scales, lower, upper : sequence of float
+        Positive axis scales and physical box corners in K and mol/m³.
+        Density may reach zero. Temperature must remain positive.
+    start, end : sequence of float
+        Physical endpoints of a transverse sign bracket in K and mol/m³.
+        Omit end for a verified seed.
+    direction : sequence of float
+        Initial orientation vector in scaled temperature and density.
+    options : Continuation
+        Scaled initial and minimum steps, accepted step and retry limits.
+    x : sequence or mapping, optional
+        Fixed mole fractions in model order or by component name. Required
+        for mixtures.
+    tolerance : float, optional
+        Reduced level and projected section tolerance. Defaults to the
+        native equilibrium row tolerance.
+
+    Returns
+    -------
+    CharacteristicTrace
+        Accepted points, stopping cause, rejected points, corrected event
+        bracket and work. Inspect cause before interpreting a partial path.
+        Positive mechanical slope admits metastable and tensile segments.
+        Coexistence may be crossed. No global phase selection is performed.
+    """
+    request = _set_fields(
+        _core.CharacteristicRequest(), curve=curve, composition=model._composition(x), scales=scales,
+        lower=lower, upper=upper, start=start, end=start if end is None else end, direction=direction, options=options,
+    )
+    if tolerance is not None:
+        request.tolerance = tolerance
+    return _core.trace_characteristic(model._model, request)
 
 
 def continue_equilibrium(

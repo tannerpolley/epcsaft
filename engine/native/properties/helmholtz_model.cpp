@@ -6,6 +6,7 @@
 #include "contributions/helmholtz.hpp"
 #include "properties/helmholtz_tape.hpp"
 #include "core/parallel.hpp"
+#include "core/exact_zero_dot.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1033,7 +1034,8 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
 }
 
 template <std::size_t Order = 2, typename Fixed, typename ParameterSet>
-static Taylor<Order, Fixed> virial_energy(const ParameterSet& parameters, const Fixed& temperature, const std::vector<Fixed>& composition) {
+static Taylor<Order, Fixed> virial_energy(const ParameterSet& parameters, const Fixed& temperature,
+    const std::vector<Fixed>& composition, Taylor<Order, Fixed>* operands = nullptr) {
     using Series = Taylor<Order, Fixed>;
     const auto [sigma, diameter] = detail::admitted_segment_geometry(temperature, parameters);
     Series density;
@@ -1045,6 +1047,12 @@ static Taylor<Order, Fixed> virial_energy(const ParameterSet& parameters, const 
     const auto sites = association_density_coefficients(density, composition, parameters, delta);
     const auto terms = residual_helmholtz(temperature, density, composition, parameters, sigma, diameter,
         sites, association_products(density, composition, parameters, sites, delta));
+    if constexpr (!std::is_arithmetic_v<Fixed>) {
+        if (operands) for (const auto* term : {&terms.hard_chain, &terms.dispersion, &terms.association, &terms.dipolar})
+            for (std::size_t i = 1; i <= Order; ++i)
+                for (std::size_t j = 0; j < temperature.c.size(); ++j)
+                    operands->c[i].c[j] += std::abs(term->c[i].c[j]);
+    }
     return terms.hard_chain + terms.dispersion + terms.association + terms.dipolar;
 }
 
@@ -1558,6 +1566,145 @@ std::vector<double> HelmholtzModel::residual_coefficient_errors(
         }
     }
     return error;
+}
+
+// T q(T) is quartic at most. Its Bernstein ordinates divided by the positive
+// ordinates of T enclose q. Endpoints have already passed point admission.
+bool properties::law_interval_admitted(const Parameters& p, double from, double to) {
+    if (from == to || p.temperature_law_slot.empty()) return true;
+    Taylor<2> a(from), b(to);
+    a.c[1] = to - from;
+    b.c[1] = from - to;
+    const auto left = temperature_law_values(a, p), right = temperature_law_values(b, p);
+    for (const auto& [kind, slot, law] : p.temperature_law_slot) {
+        const auto& l = left[law].c;
+        const auto& r = right[law].c;
+        const auto admitted = [target = TemperatureLaw(kind)](double value) { return admitted_law_value(target, value); };
+        if (!admitted(l[0] + from * l[1] / (3 * from + to))
+            || !admitted(l[0] + ((2 * from + to) * l[1] + from * l[2]) / (3 * (from + to)))
+            || !admitted(r[0] + to * r[1] / (3 * to + from))) return false;
+    }
+    return true;
+}
+
+// EqID: characteristic_levels
+CharacteristicLevel HelmholtzModel::characteristic_level(CharacteristicCurve curve, double temperature, double rho,
+    const std::vector<double>& x, double temperature_scale, double density_scale) const {
+    core::Scope scope("characteristic_level");
+    validate_virial_inputs(temperature, x);
+    require(std::isfinite(rho) && rho >= 0, "characteristic density");
+    require(std::isfinite(temperature_scale) && temperature_scale > 0 &&
+            std::isfinite(density_scale) && density_scale > 0, "characteristic scales");
+    using Curve = CharacteristicCurve;
+    const bool thermal = curve == Curve::Amagat || curve == Curve::Charles;
+    const double t = temperature / temperature_scale, r = rho / density_scale;
+    // Accumulate errors through signed linear combinations before cancellation.
+    const double gamma = policy::DENSITY_STRUCTURE_ROUNDOFF.value;
+    struct Term {
+        double value = 0, error = 0;
+        Term operator*(double scale) const {
+            return {value * scale, std::abs(scale) * error + std::numeric_limits<double>::epsilon() * std::abs(value * scale)};
+        }
+        Term operator+(Term b) const {
+            return {value + b.value, error + b.error + std::numeric_limits<double>::epsilon() * std::abs(value + b.value)};
+        }
+        Term operator-(Term b) const { return *this + b * -1; }
+    };
+    // Scaled density derivatives of a, and their physical T derivatives multiplied by T.
+    Term ar, arr, arrr, art, arrt, artt;
+    if (rho == 0) {
+        require_law_domain(temperature, parameters_);
+        const auto vacuum = [&](auto T) {
+            using Fixed = decltype(T);
+            T.c[1] = temperature;
+            Taylor<2, Fixed> operands;
+            const auto energy = virial_energy(parameters_, T, std::vector<Fixed>(x.begin(), x.end()), &operands);
+            const auto coefficient = [&](int i, int j) {
+                return Term{energy.c[i].c[j], gamma * operands.c[i].c[j]};
+            };
+            ar = coefficient(1, 0) * density_scale;
+            arr = coefficient(2, 0) * (2 * density_scale * density_scale);
+            art = coefficient(1, 1) * density_scale;
+            if constexpr (std::is_same_v<Fixed, Taylor<2>>) {
+                artt = coefficient(1, 2) * (2 * density_scale);
+                arrt = coefficient(2, 1) * (2 * density_scale * density_scale);
+            }
+        };
+        if (thermal) vacuum(Taylor<2>(temperature));
+        else vacuum(Taylor<1>(temperature));
+    } else {
+        // Relative T,V paths. Extract V^i T^j a_(V^i T^j) by polarization,
+        // then apply d/dr = -(V/r)d/dV. No subtraction of ideal pressures.
+        const std::size_t order = curve == Curve::Zeno ? 2 : 3;
+        const detail::HelmholtzWorkspaceLease lease(*this);
+        auto& workspace = lease.get();
+        auto center = prepare(*this, temperature, rho, x, workspace.evaluation);
+        AssociationJacobian factor;
+        properties::site_factorization(factor, center.sites, x, parameters_, rho * NUMBER_DENSITY_PER_ANGSTROM3,
+            workspace.evaluation.association.delta);
+        const auto point = action_point(*this, temperature, 1 / rho, x, true);
+        ensure_tape(workspace, point, center.sites, predicate_signature(temperature, x), {}, 0.0, true);
+        auto& tape = *workspace.tape;
+        tape.site_values = center.sites;
+        auto& work = center.diagnostics;
+        const SweepDiagnostics sweeps{workspace.counters, work};
+        workspace.counters.maximum_energy_order = order;
+        const auto lane = [&](double dt, double dv) {
+            TaylorCoefficients path(order + 1, std::vector<double>(point.size()));
+            path[0] = point;
+            path[1][0] = dt * temperature;
+            path[1][1] = dv / rho;
+            std::array<Term, 4> coefficients{};
+            std::vector<std::vector<double>> outputs;
+            ++work.directional_paths;
+            // Each site adjoint needs the forward prefix ending at its own degree.
+            for (std::size_t k = center.sites.empty() ? order : 1; k <= order; ++k) {
+                outputs.clear();
+                std::vector<double> sites;
+                tape.implicit_taylor(path, k, &factor, &work.site_solves, &work.forward_sweeps,
+                    &work.association_residual, &outputs, k == 1 ? &sites : nullptr);
+                if (!center.sites.empty()) {
+                    coefficient_adjoint(tape, k, &factor, work, workspace.counters.reverse, &outputs, &coefficients[k].error);
+                    if (k == 1) coefficients[k].error += site_gradient_sensitivity(parameters_, x, center.sites,
+                        sites.data() + center.sites.size()) * std::max(center.convergence.residual,
+                            std::numeric_limits<double>::epsilon() * center.sites.size());
+                }
+            }
+            for (std::size_t k = 1; k <= order; ++k) {
+                coefficients[k].value = outputs[k][0];
+                for (std::size_t j = tape.contribution_offset; j < tape.contribution_offset + detail::HelmholtzTape::ContributionCount; ++j)
+                    coefficients[k].error += gamma * std::abs(outputs[k][j]);
+            }
+            return coefficients;
+        };
+        const auto v = lane(0, 1), plus = lane(1, 1), minus = lane(-1, 1);
+        const auto u = v[1], w = v[2] * 2, p = (plus[2] - minus[2]) * 0.5;
+        ar = u * (-1 / r);
+        arr = (w + u * 2) * (1 / (r * r));
+        art = p * (-1 / r);
+        if (order == 3) {
+            const auto k = plus[3] - minus[3] - lane(1, 0)[3] * 2;
+            arrt = (k + p * 2) * (1 / (r * r));
+            if (thermal) artt = (plus[3] + minus[3] - v[3] * 2) * (-1 / r);
+            if (curve != Curve::Amagat) arrr = (v[3] * 6 + w * 6 + u * 6) * (-1 / (r * r * r));
+        }
+    }
+    const auto boyle = ar + arr * r, bt = art + arrt * r, br = arr * 2 + arrr * r;
+    const auto row = [&](Term z, Term b, Term a) {
+        switch (curve) {
+        case Curve::Zeno: return z;
+        case Curve::Boyle: return b;
+        case Curve::Amagat: return a;
+        case Curve::Charles: return a - b;
+        }
+        throw std::invalid_argument("invalid characteristic curve");
+    };
+    const auto f = row(ar, boyle, art), gt = row(art, bt, art + artt) * (1 / t), gr = row(arr, br, arrt);
+    const auto m = Term{1} + (ar + boyle) * r;
+    const double pressure = rho * GAS_CONSTANT_J_PER_MOL_K * temperature * (1 + r * ar.value);
+    if (!all_finite(std::array{pressure, f.value, f.error, gt.value, gt.error, gr.value, gr.error, m.value, m.error}))
+        throw std::runtime_error("nonfinite characteristic level or required derivative");
+    return {pressure, f.value, f.error, {gt.value, gr.value}, {gt.error, gr.error}, m.value, m.error};
 }
 
 struct HelmholtzModel::EnergyActionCenter {
@@ -2441,12 +2588,21 @@ DensePressureActions HelmholtzModel::pressure_derivatives(double t, double p, co
 DensePressureActions HelmholtzModel::log_fugacity_amount_jacobian(double t, double p, const std::vector<double>& x,
     DensityBranch branch, double amount, std::optional<double> anchor) const {
     core::Scope scope("log_fugacity_amount_jacobian");
+    validate_electroneutrality(x);
+    return amount_jacobian(t, p, x, branch, amount, anchor, false);
+}
+
+DensePressureActions HelmholtzModel::amount_jacobian(double t, double p, const std::vector<double>& x,
+    DensityBranch branch, double amount, std::optional<double> anchor, bool require_snapshot) const {
     require(std::isfinite(amount) && amount > 0.0, "phase amount in mol");
     require(std::isfinite(t) && t > 0.0, "temperature");
     require(std::isfinite(p) && p > 0.0, "pressure");
-    validate_electroneutrality(x);
     const std::vector observables{PropertyObservable::LogFugacityCoefficient};
-    const auto resolved = pressure_action_root(t, p, x, branch, observables, 1, anchor);
+    auto resolved = pressure_action_root(t, p, x, branch, observables, 1, anchor);
+    if (const auto* root = std::get_if<DensityRoot>(&resolved); require_snapshot && root) {
+        if (const auto refusal = root->density_loop.snapshot_refusal(root->branch, root->molar_density, branch, parameters_, x))
+            resolved = unavailable_pressure_action(std::runtime_error(*refusal), 1, x.size(), observables);
+    }
     // Only these internally constructed columns may leave the electroneutral tangent space.
     std::vector<PressureActionDirection> axes(x.size());
     for (std::size_t j = 0; j < x.size(); ++j)
@@ -2462,6 +2618,70 @@ DensePressureActions HelmholtzModel::log_fugacity_amount_jacobian(double t, doub
     out.units.assign(x.size(), "1/mol");
     out.formal_ionic = std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(),
         [](auto z) { return z != 0; });
+    return out;
+}
+
+// EqID maxwell_stefan_factor. Only the amount Jacobian evaluates formal off-neutral directions.
+ThermodynamicFactor HelmholtzModel::thermodynamic_factor(double t, double p, const std::vector<double>& x,
+    DensityBranch branch, double amount, const std::vector<std::size_t>& dependent,
+    const std::vector<std::vector<double>>& combinations) const {
+    core::Scope scope("thermodynamic_factor");
+    validate_electroneutrality(x);
+    const auto n = x.size();
+    const auto& z = parameters_.charge_number;
+    const bool formal = dependent.size() == 1;
+    require(std::all_of(x.begin(), x.end(), [](double v) { return v > 0; }), "factor requires positive support");
+    require((formal || dependent.size() == 2) && dependent.size() < n
+        && std::all_of(dependent.begin(), dependent.end(), [n](auto i) { return i < n; }), "factor dependent components");
+    require(formal || z[dependent[0]] != z[dependent[1]], "dependent charges must differ");
+    const std::vector<double> charge(z.begin(), z.end());
+    for (const auto& v : combinations)
+        require(v.size() == n && core::exact_zero_dot(v, charge), "factor combination must be charge neutral");
+    const auto m = amount_jacobian(t, p, x, branch, amount, {}, true);
+    require(!formal || !m.formal_ionic || combinations.empty(), "ionic combinations require a charge-neutral chart");
+    ThermodynamicFactor out;
+    out.basis = formal ? "fixed T,P mole fraction, normalization only, EOS single-ion gauge"
+                       : "fixed T,P mole fraction, charge neutral, EOS single-ion gauge";
+    out.dependent = dependent;
+    out.chart.resize(n);
+    out.eos_gauge_rows.resize(n);
+    out.row_status.resize(n);
+    out.neutral_actions.resize(combinations.size());
+    out.neutral_status.resize(combinations.size());
+    for (std::size_t j = 0; j < n; ++j) {
+        if (std::find(dependent.begin(), dependent.end(), j) != dependent.end()) continue;
+        out.axes.push_back(j);
+        std::vector<double> b(n), d(n);
+        close_composition_column(b, z, j, dependent);
+        for (std::size_t i = 0; i < n; ++i) {
+            out.chart[i].push_back(b[i]);
+            auto status = PropertyActionStatus::Available;
+            d[i] = b[i] / x[i];
+            for (std::size_t k = 0; k < n; ++k) if (b[k] != 0) {
+                const auto& entry = m.jacobian[i][k];
+                if (entry.status != PropertyActionStatus::Available) { status = entry.status; break; }
+                d[i] += amount * entry.action.value() * b[k];
+            }
+            if (!std::isfinite(d[i])) status = PropertyActionStatus::Nonfinite;
+            out.row_status[i].push_back(status);
+            out.eos_gauge_rows[i].push_back(status == PropertyActionStatus::Available
+                ? std::optional<double>(x[i] * d[i]) : std::nullopt);
+        }
+        for (std::size_t r = 0; r < combinations.size(); ++r) {
+            auto status = PropertyActionStatus::Available;
+            double value = 0;
+            for (std::size_t i = 0; i < n; ++i) if (combinations[r][i] != 0) {
+                status = out.row_status[i].back();
+                if (status != PropertyActionStatus::Available) break;
+                value += combinations[r][i] * d[i];
+            }
+            if (!std::isfinite(value)) status = PropertyActionStatus::Nonfinite;
+            out.neutral_status[r].push_back(status);
+            out.neutral_actions[r].push_back(status == PropertyActionStatus::Available
+                ? std::optional<double>(value) : std::nullopt);
+        }
+    }
+    if (formal) for (auto i : out.axes) out.gamma.push_back(out.eos_gauge_rows[i]);
     return out;
 }
 

@@ -1978,6 +1978,20 @@ std::optional<std::string> properties::DensityLoopWitnesses::density_reference_r
            " the negative-slope sample " + core::optional_number(witness) + " mol/m3";
 }
 
+std::optional<std::string> properties::DensityLoopWitnesses::snapshot_refusal(
+    DensityBranch branch, double density, DensityBranch requested, const Parameters &parameters,
+    const std::vector<double> &x) const {
+    const auto side = density_side(branch, density);
+    if (side != DensitySide::Liquid && condensed_only_permittivity(parameters.permittivity_form) &&
+        detail::charged_support(x, parameters))
+        return "charged snapshot outside the condensed domain of the selected permittivity";
+    if (requested == DensityBranch::Unspecified) {
+        if (side == DensitySide::BetweenLoops) return "snapshot density lies between loops";
+        return std::nullopt;
+    }
+    return density_reference_refusal(branch, density, requested);
+}
+
 State properties::close_density(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
                                 DensityBranch branch, std::optional<double> anchor, bool fixed, bool derived) {
     if (anchor) try {

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 from . import _core
 from ._state_inputs import (
+    ThermodynamicFactor as ThermodynamicFactor,
     _StateInputs, _branch as _branch, DensityActionDirection as DensityActionDirection,
     ParameterActionDirection as ParameterActionDirection, PressureActionDirection as PressureActionDirection,
 )

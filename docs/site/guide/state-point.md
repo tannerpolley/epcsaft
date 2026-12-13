@@ -369,6 +369,18 @@ retains its observable, component, value, action and availability cause.
 The returned `units` follow the expanded rows. The separate
 `model.log_fugacity_amount_jacobian` requires a positive `amount_mol`.
 
+For a positive composition use
+`model.thermodynamic_factor(T, P, x=x, phase="liquid", amount_mol=N, dependent="water")`.
+The dimensionless `gamma` matrix uses `axis_ids` for both rows and columns.
+The full `chart` and `eos_gauge_rows` use `row_ids` by `axis_ids`. For ions,
+one dependent gives formal normalization-only columns. Pass two dependent
+names with different charges for a neutral chart. Supply `neutral_combinations`
+as a sequence of species mappings to read `neutral_actions` in that order.
+These contract log activities before weighting. Check `row_status` and
+`neutral_status` for the availability of each entry. A root on the opposite
+side or between loops gives `DensityUnavailable`. Charged compositions with
+permittivity lacking a unit vacuum limit require a liquid-side witness.
+
 On an equilibrium point, select a phase or component using a tuple such as
 `("density", "L")` or `("fraction", "V", "methane")`. Native observables
 `PhaseAmount`, `PhaseVolume`, `SystemEnthalpy`, `SystemEntropy`,
@@ -377,12 +389,19 @@ On an equilibrium point, select a phase or component using a tuple such as
 component ID or index, for example `wrt=("feed_amounts_mol", "methane")`.
 Active parameters take their native index. Reaction-law directions take
 `("reaction_coefficients", reaction_index, coefficient_index)` with zero-based
-indices. The Engine has no solved-state action for `phaseFraction` as an
-observable or as a direction, or for `logFugacityCoefficient`,
-`compressibilityFactor`, `compressibility`, `speedOfSound` or
-`jouleThomsonCoefficient` as observables.
+indices.
 
-Read `status` and `action` on the native result. The component-wise
+On a solved equilibrium, always select one fluid phase for
+`compressibilityFactor`, `compressibility`, `isobaricExpansivity`,
+`speedOfSound`, `jouleThomsonCoefficient` and `phaseFraction`. For example,
+`point.derivative(("phaseFraction", "V"), "temperature")` follows the vapor
+share of total fluid moles, excluding solids. The pinned `phaseFraction`
+cannot be used as a direction. Select both phase and component for
+`("logFugacityCoefficient", "L", "methane")` and for the mole fraction
+`("fraction", "L", "methane")`. Each returns one result along the solved
+path, including changes in composition and density.
+
+Read `status` and `action` on the native result. On a homogeneous point,
 `logFugacityCoefficient` returns a list of native results. Molar-volume
 partials are native observables whose derivative is in `value`. Equilibrium
 results retain `diagnostic_message` when the native calculation supplies one.

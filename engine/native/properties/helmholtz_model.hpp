@@ -193,6 +193,28 @@ struct DensePropertyActions final {
     std::vector<std::string> units;  // per row, for physical increments
     bool formal_ionic = false;
 };
+// One normalization row, and optionally one charge row, determine the dependent increments.
+inline void close_composition_column(std::vector<double>& column, const std::vector<int>& z,
+    std::size_t j, const std::vector<std::size_t>& dependent) {
+    column[j] = 1;
+    const auto d = dependent[0];
+    column[d] = -1;
+    if (dependent.size() == 2) {
+        const auto e = dependent[1];
+        column[d] = (double(z[e]) - z[j]) / (double(z[d]) - z[e]);
+        column[e] = -1 - column[d];
+    }
+}
+
+struct ThermodynamicFactor final {
+    std::vector<std::size_t> axes, dependent;
+    std::string basis;
+    std::vector<std::vector<double>> chart;
+    using Matrix = std::vector<std::vector<std::optional<double>>>;
+    Matrix gamma, eos_gauge_rows, neutral_actions;
+    std::vector<std::vector<PropertyActionStatus>> row_status, neutral_status;
+};
+
 using DensePressureActions = DensePropertyActions<PressureActionDirection>;
 using DenseDensityActions = DensePropertyActions<DensityActionDirection>;
 
@@ -209,6 +231,8 @@ struct DensityLoopWitnesses {
     std::optional<double> outer(DensityBranch branch) const;
     DensitySide density_side(DensityBranch branch, double density) const;
     std::optional<std::string> density_reference_refusal(DensityBranch branch, double density, DensityBranch requested) const;
+    std::optional<std::string> snapshot_refusal(DensityBranch branch, double density, DensityBranch requested,
+        const Parameters&, const std::vector<double>& x) const;
 };
 
 }  // namespace properties
@@ -311,6 +335,13 @@ inline double require_component_property(const std::optional<double>& value) {
     if (!value) throw std::invalid_argument("ionic_insertion: absent charged component property");
     return *value;
 }
+enum class CharacteristicCurve { Zeno, Boyle, Amagat, Charles };
+struct CharacteristicLevel final {
+    double pressure, residual, residual_error;
+    std::array<double, 2> gradient, gradient_error;
+    double mechanical_slope, mechanical_error;  // P_rho/(RT)
+};
+
 enum class VirialParameterStatus { Available, DipolarChainCap, UnlikeEnergyRoot, UndefinedLoading, Nonfinite };
 struct VirialParameterColumn final {
     VirialParameterStatus status;
@@ -452,6 +483,7 @@ struct PressurePoint final {
     std::optional<core::Convergence> association_refinement, first_numerical_failure;
 };
 
+bool law_interval_admitted(const Parameters&, double from, double to);
 double pressure_limit(double density, double rt, double target, double reduced_tolerance);
 double pressure_roundoff(double rt, double density, double phi_v);
 bool pressure_cancellation(double pressure, double uncertainty);
@@ -760,6 +792,9 @@ public:
     EPC_API DensePressureActions pressure_derivatives(double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&, bool hessian,
         std::optional<double> anchor = std::nullopt) const;
+    EPC_API ThermodynamicFactor thermodynamic_factor(double, double, const std::vector<double>&, DensityBranch,
+        double amount_mol, const std::vector<std::size_t>& dependent,
+        const std::vector<std::vector<double>>& neutral_combinations = {}) const;
     EPC_API DensePressureActions log_fugacity_amount_jacobian(double, double, const std::vector<double>&, DensityBranch,
         double amount_mol, std::optional<double> anchor = std::nullopt) const;
     // Independent first actions on one pressure-closed center, in input direction order.
@@ -807,6 +842,8 @@ public:
         const std::vector<Base>& amounts, const std::vector<double>* sites = nullptr,
         const AssociationJacobian* prepared = nullptr, Eigen::MatrixXd* site_sensitivity = nullptr,
         const AssociationAction* association = nullptr) const;
+    EPC_API CharacteristicLevel characteristic_level(CharacteristicCurve, double temperature, double molar_density,
+        const std::vector<double>& composition, double temperature_scale, double density_scale) const;
     EPC_API VirialCoefficients virial_coefficients(double temperature, const std::vector<double>& composition,
         bool fourth = false, bool parameter_columns = false) const;
     EPC_API VirialCoefficientActions virial_coefficient_actions(double temperature, const std::vector<double>& composition,
@@ -849,6 +886,8 @@ private:
     friend struct detail::HelmholtzWorkspaceChecks;
     static std::size_t idle_workspace_count();
     struct PressureActionCenter;
+    DensePressureActions amount_jacobian(double, double, const std::vector<double>&, DensityBranch, double,
+        std::optional<double> anchor, bool require_snapshot) const;
     PropertyActionBatch pressure_action(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double>, std::optional<DensityRoot>*, PressureActionCenter*) const;

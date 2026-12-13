@@ -535,6 +535,28 @@ $$
 \end{aligned}
 $$
 
+## `characteristic_levels`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: [Gross2001], Eq.~(A.22) and the Brown characteristic curve definitions [doi:10.1007/s10765-020-02721-9](https://doi.org/10.1007/s10765-020-02721-9)
+- Description: Zeno, Boyle, Amagat and Charles levels at fixed neutral mole fractions. Write $a=A^r/(NRT)$, $q=(t,r)=(T/T_*,\rho/\rho_*)$ with positive temperature and molar density scales in K and mol/m³. $F$, its gradient in $q$ and the mechanical slope $M$ are dimensionless.
+- Change note: Divide the pressure rows by $\rho RT r$ analytically. At vacuum use the continuous extension from `neutral_virial_coefficients`. Charles implies zero Joule–Thomson coefficient only where the thermal response is regular.
+
+$$
+\begin{aligned}
+ F&=\frac{1}{\rho RT r}
+ \begin{pmatrix}P-\rho RT\\ \rho P_\rho-P\\ TP_T-P\\ TP_T-\rho P_\rho\end{pmatrix}
+ =\rho_*\begin{pmatrix} a_\rho\\ a_\rho+\rho a_{\rho\rho}\\ T a_{\rho T}\\
+ T a_{\rho T}-a_\rho-\rho a_{\rho\rho}\end{pmatrix},\\
+ M&=P_\rho/(RT)=1+2\rho a_\rho+\rho^2 a_{\rho\rho},\\
+ F(T,0)&=\rho_* (B,B,TB_T,TB_T-B)^{\mathsf T},\\
+ D_q F(T,0)&=\rho_*\begin{pmatrix}
+ B_T&C\\ B_T&2C\\ B_T+TB_{TT}&TC_T\\ TB_{TT}&TC_T-2C
+ \end{pmatrix}\operatorname{diag}(T_*,\rho_*).
+\end{aligned}
+$$
+
 ## `compressibility_factor`
 
 - Section: Thermodynamic properties
@@ -1458,6 +1480,20 @@ M_{ij}=\left(\frac{\partial\ln\phi_i}{\partial n_j}\right)_{T,P,n_{k\ne j}}
 s^\mathsf{T}M\nu\quad(s^\mathsf{T}z=z^\mathsf{T}\nu=0).
 $$
 
+## `maxwell_stefan_factor`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Chain rule for `log_fugacity_amount_jacobian` and the ideal mixing logarithm
+- Description: Dimensionless fixed T,P actions on a regular branch with positive mole fractions. The independent rows of B form the identity. For one dependent species d use columns $e_j-e_d$ and retain the independent rows I of R for the formal factor. With two distinct dependent charges impose both normalization and electroneutrality.
+- Change note: All rows of R use the EOS single-ion gauge. On the neutral chart a potential shift $z\lambda(x)$ cancels in the neutral contraction taken before mole fraction weighting. No mobility or transport law enters.
+
+$$
+D=\operatorname{diag}(1/x)B+NM B,\quad
+R=\operatorname{diag}(x)D,\quad \Gamma=R_{I,:},\qquad
+S^\mathsf{T}D\quad (z^\mathsf{T}S=z^\mathsf{T}B=0,\ \mathbf{1}^\mathsf{T}B=0).
+$$
+
 ## `homogeneous_free_energies`
 
 - Section: Thermodynamic properties
@@ -1926,6 +1962,21 @@ $$
 x_i=\frac{n_i}{n}.
 $$
 
+## `fluid_phase_fraction`
+
+- Section: Equilibrium
+- Status: Exact derivation
+- Source: Fluid phase inventory and the quotient rule on the smooth branch of `implicit_sensitivity`
+- Description: The dimensionless share of fluid phase $p$ uses the positive total moles of all fluid phases $\mathcal F$. Solid formula amounts are excluded. The component composition within a phase is given by `phase_mole_fraction`.
+- Change note: All coefficients follow the solved phase amounts. A feed-relative pin $N_p=qN_{\rm feed}$ gives $\beta_p=q$ only when fluid moles equal feed moles or the pinned amount is zero.
+
+$$
+N_{\rm fluid}=\sum_{r\in\mathcal F}N_r,\qquad
+\beta_p=\frac{N_p}{N_{\rm fluid}},\qquad
+D\beta_p=\frac{DN_p-\beta_p\,DN_{\rm fluid}}{N_{\rm fluid}},\qquad
+\sum_{p\in\mathcal F}\beta_p=1.
+$$
+
 ## `phase_normalization`
 
 - Section: Equilibrium
@@ -2189,6 +2240,31 @@ $$
 \ln Q_b=\sum_i\nu_i\ln a_i^{b},\qquad
 \ln K_b=-\frac{\sum_i\nu_i\mu_i^{\circ,b}}{RT},\qquad
 \ln Q_P=\sum_i\nu_i\ln\frac{f_i}{P^\circ}.
+$$
+
+## `reaction_driving_force`
+
+- Section: Equilibrium / Reaction standard states
+- Status: Exact derivation
+- Source: Products-positive chemical potentials in `reaction_activity_quotient`
+- Description: Forward reaction affinity in J/mol-reaction for a balanced direction on an independent phase snapshot. The standard target t and quotient use the same basis.
+- Change note: Convert a referenced law to the density standard once through `neutral_reaction_reference_transfer`. A positive value drives products.
+
+$$
+t=-RT\ln K,\qquad A=-t-RT\ln Q=RT\ln(K/Q).
+$$
+
+## `phase_transfer_driving_force`
+
+- Section: Equilibrium / Reaction standard states
+- Status: Exact derivation
+- Source: Difference of chemical potentials on the shared EOS density standard in `reaction_activity_quotient`
+- Description: Driving force in J/mol of the declared neutral transfer from donor d to receiver r at common T and separate pressures and compositions.
+- Change note: Independent single-ion gauge shifts cancel in each phase. Charged transport requires an electrical potential difference outside this convention.
+
+$$
+A_{d\to r}=\nu^\mathsf{T}(\mu^d-\mu^r)
+=RT\sum_i\nu_i(\ln a_i^d-\ln a_i^r),\qquad z^\mathsf{T}\nu=0.
 $$
 
 ## `ideal_mole_fraction_reaction`

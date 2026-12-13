@@ -25,7 +25,6 @@ extern template class Eigen::JacobiSVD<Eigen::MatrixXd>;
 extern template class Eigen::BDCSVD<Eigen::MatrixXd>;
 
 namespace epcsaft::equilibrium {
-static void validate_reaction_set(std::size_t components, const std::vector<ReactionSpec>& reactions);
 namespace {
 
 void require_nonnegative(const std::vector<double>& values, const char* name) {
@@ -88,6 +87,28 @@ std::vector<double> admit_feed(const FeedSpec& feed, std::size_t width) {
 }
 
 }  // namespace
+
+void admit_snapshot(const PhaseSnapshot& phase, const std::vector<int>& z, const Parameters* parameters) {
+    require_positive(phase.temperature, "temperature");
+    require_positive(phase.pressure, "pressure");
+    if (phase.amount_mol) require_positive(*phase.amount_mol, "phase amount");
+    const auto& x = phase.mole_fractions;
+    if (x.size() != z.size()) throw std::invalid_argument("snapshot composition size");
+    require_nonnegative(x, "snapshot composition");
+    require_unit_sum(x, "snapshot composition");
+    if (std::abs(std::inner_product(x.begin(), x.end(), z.begin(), 0.0)) > policy::COMPOSITION_SUM_TOLERANCE.value)
+        throw std::invalid_argument("non-electroneutral snapshot");
+    PhaseSpec spec;
+    spec.name = "snapshot";
+    spec.kind = phase.kind;
+    spec.support_declared = phase.support.has_value();
+    if (phase.support) spec.support = *phase.support;
+    std::vector<std::size_t> indices(z.size());
+    std::iota(indices.begin(), indices.end(), 0);
+    const auto support = resolve_support(spec, indices, z, parameters);
+    for (auto i : indices) if (x[i] > 0 && !std::binary_search(support.begin(), support.end(), i))
+        throw std::invalid_argument("occupied species outside snapshot support");
+}
 
 std::vector<double> reconstruct_conserved_functional(std::vector<double> candidate,
     const std::vector<ReactionSpec>& reactions) {
@@ -650,7 +671,7 @@ std::string reaction_name(const ReactionSpec& reaction, std::size_t index) {
     return reaction.name.empty() ? std::to_string(index) : reaction.name;
 }
 
-static void validate_reaction_set(
+void validate_reaction_set(
     std::size_t components, const std::vector<ReactionSpec>& reactions
 ) {
     if (components == 0) throw std::invalid_argument("no components");

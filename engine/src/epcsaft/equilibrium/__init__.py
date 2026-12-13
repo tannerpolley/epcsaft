@@ -27,6 +27,9 @@ from .problem import (
     asl_record,
     IdealMoleFraction,
     reaction_activities,
+    PhaseSnapshot,
+    reaction_affinity,
+    phase_transfer_driving_force,
     solid_activities,
     Continuation,
     Discover,
@@ -48,6 +51,7 @@ from .problem import (
     compile_problem,
     feed_composition,
     continue_equilibrium,
+    trace_characteristic,
     dew_point,
     problem_from_mapping,
     solve_equilibrium,
@@ -74,6 +78,11 @@ EquilibriumResult = _core.EquilibriumResult
 CoexistenceEnthalpyGap = _core.CoexistenceEnthalpyGap
 TopologyEvent = _core.TopologyEvent
 BranchEndCondition = _core.BranchEndCondition
+CharacteristicCurve = _core.CharacteristicCurve
+CharacteristicCause = _core.CharacteristicCause
+CharacteristicLevel = _core.CharacteristicLevel
+CharacteristicPoint = _core.CharacteristicPoint
+CharacteristicTrace = _core.CharacteristicTrace
 ContinuationResult = _core.ContinuationResult
 # An envelope is a continuation with one local condition per accepted point.
 EnvelopeResult = NewType("EnvelopeResult", ContinuationResult)
@@ -93,6 +102,8 @@ SolvedStateActionStatus = _core.SolvedStateActionStatus
 SolvedStateObservable = _core.SolvedStateObservable
 SolvedStateObservableKind = _core.SolvedStateObservableKind
 EOS_STANDARD_STATE_ID = _core.EOS_STANDARD_STATE_ID
+DrivingForce = _core.DrivingForce
+DrivingForceStatus = _core.DrivingForceStatus
 IDEAL_MOLE_FRACTION_STANDARD_STATE_ID = _core.IDEAL_MOLE_FRACTION_STANDARD_STATE_ID
 IDEAL_MOLARITY_STANDARD_STATE_ID = _core.IDEAL_MOLARITY_STANDARD_STATE_ID
 solved_state_first_actions = _core.solved_state_first_actions
@@ -144,15 +155,15 @@ def derivative(
     if not isinstance(of, SolvedStateObservable):
         kind_name, *indices = (of,) if isinstance(of, str) else of
         kind = getattr(_core.SolvedStateObservableKind, kind_name)
-        phase, component = indices + [0] * (2 - len(indices))
+        phase, component = indices + [None] * (2 - len(indices))
         if isinstance(phase, str) and not kind_name.startswith("Solid"):
-            # Without a declaration, native admission refuses the state before using the phase ordinal.
+            names = [spec.name for spec in declaration.phases] if declaration is not None else compiled._phase_names()
             try:
-                phase = [spec.name for spec in declaration.phases].index(phase) if declaration is not None else 0
+                phase = names.index(phase)
             except ValueError as error:
                 raise ValueError(f"unknown phase {phase!r}") from error
         component = _index(model.component_ids, component) if isinstance(component, str) else component
-        of = SolvedStateObservable(kind, cast(int, phase), component)
+        of = SolvedStateObservable(kind, cast(int | None, phase), component)
     if not isinstance(wrt, _core.SolvedStateActionDirection):
         feed, active = [0.0] * len(model.component_ids), [0.0] * len(native.active_parameter_values)
         fields = dict(temperature_k=0.0, pressure_pa=0.0, feed_amounts_mol=feed, active_parameters=active)
@@ -175,6 +186,11 @@ __all__ = (
     "Amounts",
     "IdealMoleFraction",
     "reaction_activities",
+    "PhaseSnapshot",
+    "DrivingForce",
+    "DrivingForceStatus",
+    "reaction_affinity",
+    "phase_transfer_driving_force",
     "solid_activities",
     "IDEAL_MOLE_FRACTION_STANDARD_STATE_ID",
     "IDEAL_MOLARITY_STANDARD_STATE_ID",
@@ -187,6 +203,12 @@ __all__ = (
     "PreparedSuppliedTrials",
     "prepare_supplied_trials",
     "asl_record",
+    "CharacteristicCurve",
+    "CharacteristicCause",
+    "CharacteristicLevel",
+    "CharacteristicPoint",
+    "CharacteristicTrace",
+    "trace_characteristic",
     "Continuation",
     "ContinuationResult",
     "EnvelopeResult",

@@ -1074,6 +1074,33 @@ struct ReactionActivities final {
 };
 EPC_API std::vector<ReactionActivities> reaction_activities(const HelmholtzModel&, const EquilibriumResult&);
 EPC_API std::vector<ReactionActivities> reaction_activities(const IdealMoleFraction&, const EquilibriumResult&);
+
+// Independent T,P phase on the supplied model. Composition and stoichiometry use model order.
+struct PhaseSnapshot final {
+    double temperature, pressure;
+    PhaseKind kind;
+    std::vector<double> mole_fractions;
+    std::optional<std::vector<std::size_t>> support;
+    std::optional<double> amount_mol;
+    std::optional<std::string> standard_state_id;  // omitted uses the model standard
+};
+
+enum class DrivingForceStatus { Available, GaugeDependent, SpeciesUnavailable, StandardUnavailable, PhaseUnavailable, Nonfinite };
+
+struct DrivingForce final {
+    DrivingForceStatus status;
+    std::optional<double> affinity_j_per_mol, affinity_over_rt;
+    std::string cause;
+};
+
+// Conserved rows are supplied independently of the products-positive reaction.
+EPC_API DrivingForce reaction_affinity(const HelmholtzModel&, const PhaseSnapshot&, const ReactionSpec&,
+    const std::vector<std::vector<double>>& conserved_rows, const std::optional<NeutralReferenceDeclaration>& source_reference);
+EPC_API DrivingForce reaction_affinity(const IdealMoleFraction&, const PhaseSnapshot&, const ReactionSpec&,
+    const std::vector<std::vector<double>>& conserved_rows);
+EPC_API DrivingForce phase_transfer_driving_force(const HelmholtzModel&, const PhaseSnapshot& donor,
+    const PhaseSnapshot& receiver, const std::vector<double>& transfer);
+
 // Per declared solid: 1 when present, absent otherwise.
 EPC_API std::vector<std::optional<double>> solid_activities(const EquilibriumResult&);
 // Finite non-negative amounts and compositions, positive densities and normalized phases, or throws.
@@ -1313,16 +1340,34 @@ enum class SolvedStateObservableKind {
     Loading,
     PhaseBulkRelativePermittivity,
     AssociationSiteFraction,
-    SystemEntropy, SystemInternalEnergy, SystemVolume
+    SystemEntropy, SystemInternalEnergy, SystemVolume,
+    PhaseCompressibilityFactor,
+    PhaseIsothermalCompressibility,
+    PhaseIsobaricExpansivity,
+    PhaseSpeedOfSound,
+    PhaseJouleThomsonCoefficient,
+    PhaseLogFugacityCoefficient,
+    PhaseFraction  // fluid mole share, distinct from PhaseMoleFraction
 };
 
 struct SolvedStateObservable final {
     SolvedStateObservableKind kind = SolvedStateObservableKind::Temperature;
-    std::size_t phase = 0;
-    std::size_t component = 0;
-    PropertyObservable property = PropertyObservable::IdealEnthalpy;
+    // Legacy kinds default to index zero. New phase reads distinguish omission from explicit zero.
+    static constexpr std::size_t omitted = std::numeric_limits<std::size_t>::max();
+    static constexpr std::size_t default_index(SolvedStateObservableKind k) {
+        return k >= SolvedStateObservableKind::PhaseCompressibilityFactor && k <= SolvedStateObservableKind::PhaseFraction
+            ? omitted : 0;
+    }
+    std::size_t phase = omitted;
+    std::size_t component = omitted;
+    std::optional<PropertyObservable> property{};
     std::optional<std::size_t> site{};
     bool plane_uncertainty = false;
+
+    constexpr std::optional<PropertyObservable> resolved_property() const {
+        if (kind == SolvedStateObservableKind::PhaseProperty && !property) return PropertyObservable::IdealEnthalpy;
+        return property;
+    }
 };
 
 // Physical-unit external controls: a free T or P component must be zero.

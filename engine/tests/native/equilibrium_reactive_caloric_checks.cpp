@@ -63,7 +63,7 @@ inline std::vector<NamedDirection> directions(const Case& c) {
 inline std::vector<Quantity> quantities(std::size_t n,bool calorics=true) {
     std::vector<Quantity> q;
     auto put=[&](const char* name,const char* unit,double atol,SolvedStateObservableKind kind,std::size_t component=0) {
-        Observable o;o.kind=kind;o.component=component;q.push_back({name,unit,atol,o});
+        q.push_back({name,unit,atol,{kind,0,component}});
     };
     put("T","K",1e-8,SolvedStateObservableKind::Temperature);
     put("P","Pa",1e-3,SolvedStateObservableKind::Pressure);
@@ -84,14 +84,14 @@ inline std::vector<Quantity> quantities(std::size_t n,bool calorics=true) {
     if(!calorics) return q;
     const char* names[]={"h","u_G","s","cp","cv_G"};
     for(std::size_t family:{0U,10U}) for(std::size_t k=0;k<5;++k) {
-        Observable o;o.kind=SolvedStateObservableKind::PhaseProperty;o.property=static_cast<PropertyObservable>(family+k);
+        Observable o{SolvedStateObservableKind::PhaseProperty,0,0,static_cast<PropertyObservable>(family+k)};
         q.push_back({std::string(family==0?"ideal-":"total-")+names[k],k<2?"J/mol":"J/(mol K)",k<2?1e-5:1e-7,o});
     }
     put("v_G","m^3/mol",1e-12,SolvedStateObservableKind::PhaseGibbsMolarVolume);
     // Last four quantities are native extensive products; no second runtime owner.
     for(auto item:{std::tuple{"H","J",1e-5},std::tuple{"U_G","J",1e-5},
                    std::tuple{"S","J/K",1e-7},std::tuple{"V_G","m^3",1e-12}})
-        q.push_back({std::get<0>(item),std::get<1>(item),std::get<2>(item),{}});
+        q.push_back({std::get<0>(item),std::get<1>(item),std::get<2>(item),{.phase=0}});
     return q;
 }
 inline std::size_t index(const std::vector<Quantity>& q,const std::string& name) {
@@ -187,6 +187,7 @@ inline Sample values(const HelmholtzModel& model,const CompiledSystem& compiled,
     CHECK(solved.residual_norm()<=compiled.problem.solver_options.value(epcsaft::policy::row));
     for(const auto& item:q) {
         const auto& o=item.observable;const auto phase=o.phase;
+        CHECK(phase < phases.size());
         const double n=solved.amounts[phase],rho=solved.molar_densities[phase];
         const auto& state=states[phase];const auto& caloric=phases[phase];
         const auto x=solved.mole_fractions.begin()+phase*components;double value=0;
@@ -203,7 +204,7 @@ inline Sample values(const HelmholtzModel& model,const CompiledSystem& compiled,
         case SolvedStateObservableKind::PhaseResidualChemicalPotentialOverRt:value=require_component_property(state.residual_chemical_potential_over_rt[o.component]);break;
         case SolvedStateObservableKind::PhaseLogActivity:value=std::log(x[o.component]*rho)+require_component_property(state.residual_chemical_potential_over_rt[o.component]);break;
         case SolvedStateObservableKind::PhaseGibbsMolarVolume:value=caloric.v;break;
-        case SolvedStateObservableKind::PhaseProperty:{auto k=std::size_t(o.property);value=k<5?caloric.ideal[k]:caloric.total[k-10];break;}
+        case SolvedStateObservableKind::PhaseProperty:{auto k=std::size_t(o.property.value());value=k<5?caloric.ideal[k]:caloric.total[k-10];break;}
         }
         if(item.name=="H") value=n*sample.phase.total[0];
         if(item.name=="U_G") value=n*sample.phase.total[1];

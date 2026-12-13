@@ -2,6 +2,7 @@
 #include "equilibrium_checks_shared.hpp"
 #include "caloric_specification_inputs.hpp"
 #include "caloric_specification_shared.hpp"
+#include "solved_projection_checks.hpp"
 #include "heat_capacity_adjoint_checks.hpp"
 #include <cstdlib>
 #include <filesystem>
@@ -95,6 +96,9 @@ void roundtrips() {
         for(auto& v:a) v*=8.31451/GAS_CONSTANT_J_PER_MOL_K;  // the record's gas constant to the Engine's
         nasa.component_intervals.push_back({{200,1000,true,true,{IdealNASA9{a},100000}}});
     }
+    projection::split(bt, nasa);
+    projection::pinned_inventory();
+    projection::property_selectors(compile_problem(m, p), base, diagnostic);
     const HelmholtzModel aromatics(bt,{},nasa);
     auto flash=binary();flash.temperature=FreeValue::fixed(370);flash.pressure=FreeValue::fixed(1e5);
     const auto at370=solve_equilibrium(aromatics,flash);CHECK(at370.has_state());
