@@ -1,6 +1,11 @@
 # Homogeneous GC-PC-SAFT estimates
 
 From the repository root, use an environment with the Engine installed.
+Public source archives omit the FeOs group packets. Run
+`bash data/tools/restore_feos.sh` to restore them from the pinned FeOs
+revision and `python data/tools/validate_packets.py` to check the manifests and file hashes.
+Repository setup runs both steps. The materializer itself works offline.
+
 For example, save the following as `build/components.json`.
 
 ```json
@@ -63,7 +68,8 @@ beyond the source terms.
   the cross-only inputs even in a pure document.
 - [Tihić (2008)](https://doi.org/10.1021/ie0710768), Eqs. 6–8 and
   Tables 2–3, adds the three printed columns by multiplicity, including
-  signed second-order corrections. Use positive counts for corrections.
+  signed second-order corrections. Supply the first-order groups and
+  add each applicable correction with a positive count.
   The source model is sPC-SAFT. Only its pure-component equivalence
   applies here.
 - [Nguyen Thi, Tamouza et al. (2005)](https://doi.org/10.1016/j.fluid.2005.10.009),

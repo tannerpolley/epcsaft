@@ -43,9 +43,9 @@ def _table(table: str, root: Path) -> tuple[Record, Record, dict[frozenset[str],
     binary = {}
     if table.startswith("feos-"):
         rows = json.loads((params / "groups.json").read_text(encoding="utf-8"),
-                          parse_float=Decimal, parse_int=Decimal)
+                          parse_float=Decimal, parse_int=Decimal)["records"]
         if table == "feos-rehner2023-homo":
-            for row in json.loads((params / "binary.json").read_text(encoding="utf-8")):
+            for row in json.loads((params / "binary.json").read_text(encoding="utf-8"))["records"]:
                 binary[frozenset((row["id1"], row["id2"]))] = row["k_ij"]
     else:
         with (params / "groups.csv").open(encoding="utf-8", newline="") as stream:
@@ -97,6 +97,8 @@ def _molecule(rule: str, spec: Record, groups: Record) -> Record:
             n = sum(counts.values())
             return dict(result, m=total("R"), sigma=total("sigma") / n,
                         epsilon_k=(sum(Decimal(r["epsilon_k"]).ln() * k for r, k in rows) / n).exp())
+        if not any(row["order"] == "1" for row, _ in rows):
+            raise ValueError("Tihić corrections require first-order groups")
         m, volume, energy = (total(field) for field in ("m", "m_sigma3", "m_epsilon_k"))
     # Both Tihić corrections and the FeOs quaternary carbon can be signed.
     if min(m, volume, energy) <= 0:
