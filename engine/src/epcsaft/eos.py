@@ -481,6 +481,21 @@ class Mixture:
             return self._model.state(T, value, composition, derived)
         return self._model.state_at_pressure(T, value, composition, branch, _anchor_density(anchor), derived)
 
+    def mixing_properties(
+        self, T: float, P: float, *, phase: str, pure_phases: Sequence[str | None],
+        quantities: Sequence[_core.MixingQuantity],
+        x: Sequence[float] | Mapping[str, float] | None = None,
+    ) -> _core.MixingProperties:
+        """Evaluate selected excess and mixing properties at T in K and P in Pa.
+
+        Supply mixture phase and component-order pure phases as "vapor" or
+        "liquid". Only absent components may omit a phase with None. The pure
+        branches must be stable among the siblings found by ALG-DENSITY.
+        Results follow quantities in SI molar units. Inspect mixture and pure
+        for the actual states, branch evidence and causes of missing references.
+        """
+        return _core.mixing_properties(self._model, T, P, self._composition(x), _branch(phase),
+                                       [_branch(side) for side in pure_phases], quantities)
 
     def reference(
         self,

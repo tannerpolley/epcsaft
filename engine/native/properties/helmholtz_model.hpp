@@ -524,6 +524,32 @@ struct DensityDiagnosticRequest final {
     DerivativeOrder evaluation_order = DerivativeOrder::PressureSlope;
 };
 
+enum class MixingQuantity {
+    ExcessGibbs, ExcessEnthalpy, ExcessEntropy, ExcessVolume, ExcessIsobaricHeatCapacity,
+    MixingGibbs, MixingEnthalpy, MixingEntropy, MixingVolume
+};
+enum class MixingStatus {
+    Absent, Available, MissingBranch, ChargedSpecies, DensityUnavailable, BranchUnavailable,
+    UnstableReference, MissingReference, PropertyUnavailable
+};
+struct MixingReference final {
+    DensityBranch requested = DensityBranch::Unspecified;
+    MixingStatus status = MixingStatus::Absent;
+    std::string cause;
+    std::optional<State> state, sibling;
+    std::optional<double> log_phi_gap; // selected minus sibling for the occupied species
+};
+struct MixingValue final {
+    MixingQuantity quantity;
+    MixingStatus status;
+    std::optional<double> value;
+};
+struct MixingProperties final {
+    MixingReference mixture;
+    std::vector<MixingReference> pure; // model order, including absent slots
+    std::vector<MixingValue> results;
+};
+
 enum class SpeciesReference { InfiniteDilution, PureLiquid, PureGas };
 
 struct NeutralReferenceDeclaration final {
@@ -671,6 +697,9 @@ public:
     static double pressure_density_slope(double temperature, double molar_density, double phi_vv);
     // state() evaluates this pure fluid by volume series instead of the tape.
     bool pure_volume_series(bool fixed_parameters) const;
+    EPC_API MixingProperties mixing_properties(double temperature, double pressure,
+        const std::vector<double>& composition, DensityBranch branch, const std::vector<DensityBranch>& pure_branches,
+        const std::vector<MixingQuantity>& quantities) const;
     EPC_API State state_at_pressure(
         double temperature,
         double pressure,

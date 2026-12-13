@@ -40,6 +40,7 @@ void energy_e5_ladder();
 void energy_action_ladders();
 void neutral_property_pressure_hessian();
 void log_fugacity_actions();
+void mixing_properties();
 void liquid_reference_branch_evidence();
 void joule_thomson_identities();
 void temperature_laws();
@@ -91,6 +92,7 @@ int main(int argc, char** argv) {
         {{"native.properties.cation-mixing", "CationMixing"}, cation_mixing},
         {{"native.properties.temperature-laws", "TemperatureLaws"}, temperature_laws},
         {{"native.properties.pathway-weight", "PathwayWeight"}, pathway_weight},
+        {{"native.properties.mixing", "Mixing"}, mixing_properties},
         {{"native.properties.issue423", "Issue423"}, liquid_reference_branch_evidence},
         {{"native.properties.joule-thomson", "JouleThomson"}, joule_thomson_identities},
     });

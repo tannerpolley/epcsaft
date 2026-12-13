@@ -4644,6 +4644,59 @@ class SolventActivity:
     only density-convergence evidence; inspect status and cause before consuming
     its physical fields."""
 
+class MixingQuantity:
+    """Gibbs energy and enthalpy in J/mol, entropy and Cp in J/(mol K), volume in m³/mol."""
+    ExcessGibbs: MixingQuantity
+    ExcessEnthalpy: MixingQuantity
+    ExcessEntropy: MixingQuantity
+    ExcessVolume: MixingQuantity
+    ExcessIsobaricHeatCapacity: MixingQuantity
+    MixingGibbs: MixingQuantity
+    MixingEnthalpy: MixingQuantity
+    MixingEntropy: MixingQuantity
+    MixingVolume: MixingQuantity
+
+class MixingStatus:
+    """Branch or quantity admission on the finite pressure chart."""
+    Absent: MixingStatus
+    Available: MixingStatus
+    MissingBranch: MixingStatus
+    ChargedSpecies: MixingStatus
+    DensityUnavailable: MixingStatus
+    BranchUnavailable: MixingStatus
+    UnstableReference: MixingStatus
+    MissingReference: MixingStatus
+    PropertyUnavailable: MixingStatus
+
+class MixingReference:
+    """Pressure-closed operand and any alternate pure root examined."""
+    requested: DensityBranch
+    status: MixingStatus
+    cause: str
+    state: State | None
+    sibling: State | None
+    log_phi_gap: float | None
+    """Dimensionless selected minus sibling ln phi for the occupied component."""
+
+class MixingValue:
+    """One requested SI molar difference."""
+    quantity: MixingQuantity
+    status: MixingStatus
+    value: float | None
+
+class MixingProperties:
+    """Selected differences with mixture and component-order pure operands."""
+    domain_violations: list[OutsideDomain] | None
+    mixture: MixingReference
+    pure: list[MixingReference]
+    results: list[MixingValue]
+
+def mixing_properties(model: HelmholtzModel, temperature: float, pressure: float, composition: Sequence[float],
+                      branch: DensityBranch, pure_branches: Sequence[DensityBranch],
+                      quantities: Sequence[MixingQuantity]) -> MixingProperties:
+    """Evaluate requested SI molar differences at common temperature (K) and pressure (Pa)."""
+    ...
+
 class HenryConstant:
     """Infinite-dilution Henry pressure constant on the mole-fraction scale.
 

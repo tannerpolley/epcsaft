@@ -1443,6 +1443,25 @@ $$
 a=u-Ts,\qquad g=h-Ts=a+Pv,\qquad g^r=RT\left[a_r+Z-1-\ln Z_{\mathrm{ref}}\right]=RT\sum_i x_i\ln\phi_i,\qquad a_r=A^r/(NRT).
 $$
 
+## `excess_and_mixing_properties`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Euler homogeneity in `homogeneous_free_energies`, `residual_enthalpy` and the ideal entropy of mixing
+- Description: SI molar differences from explicitly selected pure states at common T and P, with frozen composition and the same model.
+- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches.
+
+$$
+\begin{aligned}
+I&=\sum_i x_i\ln x_i, & \Delta_{\rm mix} q&=q-\sum_i x_iq_i^*,\\
+g^E&=RT\sum_i x_i(\ln\phi_i-\ln\phi_i^*), & \Delta_{\rm mix}g&=g^E+RTI,\\
+h^E&=h^r-\sum_i x_i h_i^{r,*}, & \Delta_{\rm mix}h&=h^E,\\
+s^E&=(h^E-g^E)/T, & \Delta_{\rm mix}s&=s^E-RI,\\
+v^E&=1/\rho-\sum_i x_i/\rho_i^*, & \Delta_{\rm mix}v&=v^E,\\
+c_p^E&=c_p^r-\sum_i x_i c_{p,i}^{r,*}.
+\end{aligned}
+$$
+
 ## `component_fugacity`
 
 - Section: Thermodynamic properties
