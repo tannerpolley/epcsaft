@@ -931,6 +931,50 @@ def test_msa_diameter_admission(diameters: tuple[float, ...], choice: str, messa
         Parameters.from_mapping(msa_document(diameters, choice), components=AQUEOUS)
 
 
+def ion_pair_document(distance: float, doc: dict[str, Any] | None = None) -> dict[str, Any]:
+    if doc is None:
+        doc = msa_document((3.25, 5.75))
+    topology = doc["topology"]
+    ends = [{"component_id": component, "site_id": "pair"} for component in AQUEOUS[1:]]
+    topology["sites"].extend({**end, "multiplicity": 1} for end in ends)
+    topology["edges"].append({
+        "endpoint_a": ends[0], "endpoint_b": ends[1], "source": {"kind": "ion-pair"},
+        "contact_distance": {"identity": "pair/contact_distance", "value": {"magnitude": distance, "unit": "angstrom"}},
+    })
+    topology["no_cross_association"] = [
+        {"component_id_a": "water", "component_id_b": ion, "provenance": {"locator": "manufactured edge"}}
+        for ion in AQUEOUS[1:]
+    ]
+    return doc
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("contact_distance", None, "contact_distance"),
+    ("energy_over_k", {}, "unconsumed energy_over_k"),
+    ("volume_correction", {}, "unconsumed volume_correction"),
+    ("source", {"kind": "explicit"}, "contact_distance requires"),
+    ("endpoint_b", {"component_id": "chloride-anion", "site_id": "absent"}, "missing topology site"),
+])
+def test_ion_pair_source_admission(field: str, value: Any, reason: str) -> None:
+    doc = ion_pair_document(4.25)
+    doc["topology"]["edges"][-1][field] = value
+    with pytest.raises(ParameterError, match=reason):
+        Parameters.from_mapping(doc, components=AQUEOUS)
+
+
+def test_ion_pair_length_admission() -> None:
+    with pytest.raises(ParameterError, match="contact_distance"):
+        Parameters.from_mapping(ion_pair_document(0.0), components=AQUEOUS)
+    doc = ion_pair_document(4.25)
+    doc["topology"]["edges"][-1]["contact_distance"]["value"]["unit"] = "kelvin"
+    with pytest.raises(ParameterError, match="angstrom"):
+        Parameters.from_mapping(doc, components=AQUEOUS)
+    doc = ion_pair_document(4.25)
+    doc["topology"]["edges"][-1]["contact_distance"]["identity"] = "association/water/a/water/b/volume"
+    with pytest.raises(ParameterError, match="duplicate association identity"):
+        Parameters.from_mapping(doc, components=AQUEOUS)
+
+
 def solvent_volume_weighting_document() -> dict[str, Any]:
     doc = deepcopy(packet("figiel-2025-reference-electrolytes/3"))
     doc["model_coefficients"] = [c for c in doc["model_coefficients"] if c["family"] == "ionic_region_relative_permittivity"]

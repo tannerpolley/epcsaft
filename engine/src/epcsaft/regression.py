@@ -40,14 +40,14 @@ _FAMILIES = _enum_members(
     _core.ParameterFamily,
     "born_c_dielectric ionic_region_relative_permittivity segment_count packing_diameter debye_huckel_diameter "
     "born_diameter msa_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij "
-    "association_energy_over_k association_volume k_ij_reciprocal_temperature_slope dielectric_volume "
+    "association_energy_over_k association_volume contact_distance k_ij_reciprocal_temperature_slope dielectric_volume "
     "dielectric_temperature temperature_law_coefficient cation_pair_mixing cation_triple_mixing pathway_weight "
     "dipole_moment quadrupole_moment sigma_term_amplitude permittivity_term_coefficient",
     aliases={"segment_diameter": "SigmaConstant", "k_ij": "Kij", "l_ij": "Lij",
              "k_ij_reciprocal_temperature_slope": "KijReciprocalTemperatureSlope"},
 )
 _PAIRS = {"k_ij", "l_ij", "k_ij_reciprocal_temperature_slope"}
-_SITE_PAIRS = {"association_energy_over_k", "association_volume"}
+_SITE_PAIRS = {"association_energy_over_k", "association_volume", "contact_distance"}
 _FORMS = {"difference": ResidualForm.Difference, "log_ratio": ResidualForm.LogRatio}
 _MEASURED_UNITS = {"temperature": "K", "pressure": "Pa", "mole_fraction": "mol/mol", "molality": "mol/kg"}
 _MEASURED_KINDS = _enum_members(MeasuredInputKind, " ".join(_MEASURED_UNITS))

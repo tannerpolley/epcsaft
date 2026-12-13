@@ -341,7 +341,8 @@ std::vector<double> central_strength(const Parameters& parameters, double temper
     std::vector<double> delta = {}, AssociationStrengthWorkspace<double>* scratch = nullptr) {
     return parameters.site_component.empty() ? std::vector<double>{}
         : association_delta(temperature, density, composition, parameters, geometry.sigma, geometry.diameter,
-            static_cast<const std::array<double, 4>*>(nullptr), std::move(delta), scratch);
+            static_cast<const ElectrolyteResult<double>*>(nullptr), static_cast<const std::array<double, 4>*>(nullptr),
+            std::move(delta), scratch);
 }
 std::vector<double> central_strength(const Parameters& parameters, double temperature, double density,
     const std::vector<double>& composition) {
@@ -709,8 +710,7 @@ void validate_parameter_coordinate(
             const auto row = static_cast<int>(slot / components), column = static_cast<int>(slot % components);
             for (std::size_t a = 0; a < sites; ++a)
                 for (std::size_t b = 0; b < sites; ++b)
-                    require(!parameters.association_active[a * sites + b] ||
-                        parameters.association_active[a * sites + b] == ASSOCIATION_GEOMETRIC_MEAN_EDGE ||
+                    require(!association_uses_size_mixing(parameters.association_active[a * sites + b]) ||
                         parameters.site_component[a] != row || parameters.site_component[b] != column,
                         "association_volume_scale diameter-cubed requires constant zero l_ij on active site pairs");
         };
@@ -748,7 +748,8 @@ void validate_parameter_coordinate(
         require(!active || !association || parameters.association_active[index] != 0, "inactive association coordinate");
         require(!active || !slope || parameters.k_ij_reference_temperature_k[index] > 0.0, "k_ij slope without reference temperature");
         for (const auto& [target, slot, law] : parameters.temperature_law_slot)
-            require(!active || target != static_cast<int>(metadata.law) || static_cast<std::size_t>(slot) != index, "unconsumed law-owned coordinate");
+            require(!active || family == ParameterFamily::ContactDistance || target != static_cast<int>(metadata.law)
+                || static_cast<std::size_t>(slot) != index, "unconsumed law-owned coordinate");
         for (const auto& rule : parameters.association_thermal_rule)
             require(!active || !association || (static_cast<std::size_t>(rule.edge) != index
                 && static_cast<std::size_t>(rule.mirror) != index), "unconsumed law-owned coordinate");
@@ -908,7 +909,7 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(positive_vector(p.molar_mass_kg_per_mol), "ideal-gas molar masses");
         require(!ions, "ideal-gas neutral species");
         require(active_.empty() && p.segment_count.empty() && p.sigma_constant.empty() && p.dispersion_energy_over_k.empty()
-            && p.msa_diameter_angstrom.empty() && ns == 0 && !p.electrolyte_form.declared() && !p.permittivity_form.declared(),
+            && p.msa_diameter_angstrom.empty() && p.contact_distance_angstrom.empty() && ns == 0 && !p.electrolyte_form.declared() && !p.permittivity_form.declared(),
             "ideal-gas unconsumed residual inputs");
         return;
     }
@@ -945,6 +946,7 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     require(p.association_active.size() == edges, "association_active");
     require(symmetric(p.association_active, ns), "association_active symmetry");
     require(p.site_multiplicity.size() == ns, "site_multiplicity");
+    for (int count : p.site_multiplicity) require(count > 0, "site_multiplicity must be positive");
     require(p.permittivity_term_power.size() == p.permittivity_term_component.size(), "permittivity_power");
     require(p.temperature_law_term_power.size() == p.temperature_law_coefficient.size(), "temperature_law_coefficient");
     validate_cation_mixing(p);
@@ -968,8 +970,30 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     require(symmetric(p.l_ij, nc), "l_ij symmetry");
     require(symmetric(p.association_energy_over_k, ns), "association_energy_over_k symmetry");
     require(symmetric(p.association_volume, ns), "association_volume symmetry");
+    const auto& contacts = p.contact_distance_angstrom;
+    if (!contacts.empty()) {
+        check(edges, {{contacts, "contact_distance"}});
+        require(symmetric(contacts, ns), "contact_distance symmetry");
+        require(p.site_pathway.empty() || p.site_pathway.size() == ns, "site_pathway");
+        for (const auto& [target, slot, law] : p.temperature_law_slot)
+            if (target == int(TemperatureLaw::AssociationEnergyOverK) || target == int(TemperatureLaw::AssociationVolume))
+                require(p.association_active.at(slot) != ASSOCIATION_ION_PAIR_EDGE, "unconsumed law on ion-pair edge");
+        for (const auto& rule : p.association_thermal_rule)
+            require(p.association_active.at(rule.edge) != ASSOCIATION_ION_PAIR_EDGE, "combining rule on ion-pair edge");
+    }
     for (std::size_t i = 0; i < edges; ++i) {
-        require(p.association_active[i] >= 0 && p.association_active[i] <= ASSOCIATION_GEOMETRIC_MEAN_EDGE, "association_active");
+        require(p.association_active[i] >= 0 && p.association_active[i] <= ASSOCIATION_ION_PAIR_EDGE, "association_active");
+        if (p.association_active[i] == ASSOCIATION_ION_PAIR_EDGE) {
+            const auto a = i / ns, b = i % ns;
+            const long long z = p.charge_number[p.site_component[a]];
+            require(z * p.charge_number[p.site_component[b]] < 0, "ion-pair requires opposite-sign ions");
+            require(!contacts.empty() && contacts[i] > 0.0, "ion-pair requires positive contact_distance");
+            require(p.site_pathway.empty() || p.site_pathway[a] == p.site_pathway[b], "ion-pair crosses pathway blocks");
+            require(p.association_volume[i] == 0 && p.association_energy_over_k[i] == 0,
+                "unconsumed energy or volume on ion-pair edge");
+            continue;
+        }
+        require(contacts.empty() || contacts[i] == 0.0, "contact_distance requires an ion-pair edge");
         if (!p.association_active[i]) continue;
         require(p.association_energy_over_k[i] >= 0.0, "association_energy_over_k");
         require(p.association_volume[i] >= 0.0, "association_volume");
@@ -1029,7 +1053,8 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         for (auto i : item.indices) require(used.emplace(item.family, i).second, "active_parameter duplicate");
     }
     association_plan_ = classify_association(p, [&](std::size_t edge) {
-        return used.count({ParameterFamily::AssociationEnergyOverK, edge}) || used.count({ParameterFamily::AssociationVolume, edge});
+        return used.count({ParameterFamily::AssociationEnergyOverK, edge}) || used.count({ParameterFamily::AssociationVolume, edge})
+            || used.count({ParameterFamily::ContactDistance, edge});
     });
 }
 

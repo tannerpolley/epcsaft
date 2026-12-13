@@ -300,6 +300,33 @@ s_{ij} =
 \end{cases}
 $$
 
+## `ion_pair_association_strength`
+
+- Section: Contribution intermediates / Association
+- Status: Implementation convention
+- Source: [Silva, Liang and Kontogeorgis (2026)](https://doi.org/10.1021/acs.jpcb.5c04209), Eqs. (18), (23)–(24), (33). DH uses [Silva et al. (2024)](https://doi.org/10.1063/5.0184269), Eq. (8) and text after (9). MSA uses [Naseri Boroujeni et al. (2023)](https://doi.org/10.1063/5.0170146), Eqs. (44)–(48) at zero explicit pair density.
+- Description: Screened reference contact approximation for $z_i z_j<0$. Use positive bulk relative permittivity, $T$ in K, `contact_distance` $a>0$ and Bjerrum length $\ell_B$ in Å. Both the positive Ebeling constant and the edge strength are particle volumes in Å³. Divide the source molar constant by $N_A$ in consistent length units.
+- Change note: Use `association_contact` and fully dissociated densities $\hat\rho_i=10^{-30}N_A\rho_m x_i$ in Å⁻³ for $\rho_m$ in mol/m³. Convert DH screening from m⁻¹ to Å⁻¹. For `primitive_msa_auxiliaries` and `primitive_msa_screening` write $c$ for their $b$, with $P_n$ in Å⁻² and $\Gamma$ in Å⁻¹. The series evaluation admits $0\le b\le30$.
+
+$$
+\begin{aligned}
+\ell_B&=\frac{10^{10}e^2}{4\pi\varepsilon_0\varepsilon_{r,\rm bulk}k_BT}
+\quad\text{(Å from SI constants)},\qquad b=\ell_B|z_i z_j|/a,\\
+\Delta_{ij}^{\rm IP}&=K^E_{ij}g_{ij}^{\rm hs}y_{ij}^{\rm el},\\
+K^E_{ij}&=4\pi\int_a^\infty r^2
+\left[e^{ba/r}+e^{-ba/r}-2-(ba/r)^2\right]\,dr
+=8\pi a^3\sum_{m=2}^{\infty}\frac{b^{2m}}{(2m)!\,(2m-3)},\\
+\kappa&=10^{-10}\kappa_{\rm SI},\qquad
+c=\frac{\pi}{2(1-\tfrac{\pi}{6}\sum_{l\ {\rm ion}}\hat\rho_lD_l^3)},\\
+D_{ij}&=(D_i+D_j)/2,\qquad q_i=\frac{z_i-cP_n D_i^2}{1+\Gamma D_i},\\
+\ln y_{ij}^{\rm el}&=
+\begin{cases}
+-b\,\kappa a/(1+\kappa a) & \text{DH},\\
+-\ell_B(q_i q_j-z_i z_j)/D_{ij} & \text{primitive MSA}.
+\end{cases}
+\end{aligned}
+$$
+
 ## `association_volume_correction`
 
 - Section: Contribution intermediates / Association

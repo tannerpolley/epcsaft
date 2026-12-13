@@ -161,7 +161,7 @@ void register_thermal_inputs(nb::module_& module) {
             DebyeHuckelDiameter, PackingDiameter, IonSuppressionCoefficient, SegmentCount, SigmaConstant,
             DispersionEnergyOverK, Kij, Lij, AssociationEnergyOverK, AssociationVolume, KijReciprocalTemperatureSlope,
             DielectricVolume, DielectricTemperature, TemperatureLawCoefficient, CationPairMixing, CationTripleMixing, PathwayWeight,
-            MsaDiameter, DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient);
+            MsaDiameter, DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient, ContactDistance);
     // Native slot indices of one coordinate; a reciprocal pair lists both of its slots.
     EPCSAFT_CLASS(module, ActiveParameter)
         .def(nb::init<ParameterFamily, std::vector<std::size_t>>(), "family"_a, "indices"_a)

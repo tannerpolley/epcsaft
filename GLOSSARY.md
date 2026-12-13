@@ -3,8 +3,12 @@
 ## Language
 
 **Association volume scale**:
-Model-wide choice of the cubed length multiplying the dimensionless bonding volume in each site-pair strength. The default uses segment size. The Chapman kernel uses the effective hard-sphere diameter at the state temperature.
+Model-wide choice of the cubed length multiplying the dimensionless bonding volume in site-pair strengths that use a bonding volume. The default uses segment size. The Chapman kernel uses the effective hard-sphere diameter at the state temperature.
 Source: [association strength](engine/docs/equations.md#association_strength), Chapman et al. (1990), Eq. (18).
+
+**Ion-pair edge**:
+An explicit `ion-pair` bond between declared sites on oppositely charged ions in one association pathway block. Its `contact_distance` in Å sets the Ebeling association volume. Bonding changes site fractions while screening and Born solvation count all ions at their dissociated amounts.
+Source: [ion-pair association strength](engine/docs/equations.md#ion_pair_association_strength), [ADR 0015](docs/scientific/decisions/0015-wertheim-ion-pair-edges.md).
 
 **Solvent activity**:
 Dimensionless solvent fugacity divided by its pure-liquid value at the same temperature and pressure, with the same physical parameters and permittivity model. The practical osmotic coefficient is its negative logarithm divided by solvent molar mass times total solute-species molality.
