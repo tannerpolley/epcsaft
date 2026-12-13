@@ -14,7 +14,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, overload
 
-from . import _core
+from . import _core, equilibrium as _equilibrium
 from ._declarations import enum_members as _enum_members, set_fields as _set_fields
 from ._log import logged
 from ._units import parameter_unit, si, values
@@ -30,9 +30,10 @@ from ._core import (
     BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
 )
 from .eos import Mixture, Pure, ThermochemistryRecord, _branch
-from .equilibrium.problem import ReactionLogPolynomial
 from .equilibrium import StabilityOptions, Amounts, Discover, Free, Phase, Pinned, Problem
 from .parameters import ParameterError, Parameters
+
+ReactionLogPolynomial = _equilibrium.ReactionLogPolynomial
 
 _FAMILIES = _enum_members(
     _core.ParameterFamily,
