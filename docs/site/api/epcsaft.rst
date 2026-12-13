@@ -14,6 +14,8 @@ Re-exported names
 -----------------
 
 * ``epcsaft.ActiveParameter`` → :py:obj:`epcsaft._core.ActiveParameter`
+* ``epcsaft.DenseDensityActions`` → :py:obj:`epcsaft._core.DenseDensityActions`
+* ``epcsaft.DensePressureActions`` → :py:obj:`epcsaft._core.DensePressureActions`
 * ``epcsaft.DensityActionDirection`` → :py:obj:`epcsaft._core.DensityActionDirection`
 * ``epcsaft.DensityBranch`` → :py:obj:`epcsaft._core.DensityBranch`
 * ``epcsaft.DensityDiagnostics`` → :py:obj:`epcsaft._core.DensityDiagnostics`

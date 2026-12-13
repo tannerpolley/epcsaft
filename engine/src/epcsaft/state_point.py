@@ -83,23 +83,26 @@ _CALORICS = {
     name: getattr(_PROPERTY, field.title().replace("_", "")) for name, (field, _, _) in _FIELDS.items()
     if field.startswith("total_")
 }
-_PRESSURE_PROPERTIES = {**_CALORICS, "logFugacityCoefficient": _PROPERTY.LogFugacityCoefficient}
+_RESPONSE_PROPERTIES = ("compressibilityFactor", "compressibility", "isobaricExpansivity", "speedOfSound", "jouleThomsonCoefficient")
+_CHART_PROPERTIES = {
+    **_CALORICS, "pressure": _PROPERTY.Pressure, "logFugacityCoefficient": _PROPERTY.LogFugacityCoefficient,
+    **{name: getattr(_PROPERTY, _STATE_FIELDS[name][0].title().replace("_", "")) for name in _RESPONSE_PROPERTIES},
+}
 _VOLUME_PARTIALS = {
     "temperature": _PROPERTY.MolarVolumeTemperatureDerivative, "pressure": _PROPERTY.MolarVolumePressureDerivative,
 }
-_PARTIAL_MOLAR = ("enthalpy", "entropy", "volume")
+_PARTIAL_MOLAR = {name: "partial_molar_" + field.removeprefix("total_") for name, (field, _, _) in _FIELDS.items() if name in _CALORICS}
 _NO_OBSERVABLE = "no native derivative observable"
 _COMPOSITION_CONSTRAINTS = "native composition directions keep total and charge fixed"
-_RESPONSE_PROPERTIES = ("compressibilityFactor", "compressibility", "speedOfSound", "jouleThomsonCoefficient")
 
 # Canonical CAPE-OPEN names map to (native observable or field, refusal reason).
 STATE_PROPERTY_DERIVATIVES: Mapping[str, tuple[_core.PropertyObservable | str | None, str | None]] = {
     **{f"{name}.D{wrt}": (prop, None) for wrt in _VOLUME_PARTIALS
-       for name, prop in {**_PRESSURE_PROPERTIES, "volume": _VOLUME_PARTIALS[wrt]}.items()},
-    **{f"{name}.Dmoles": (f"partial_molar_{name}", None) for name in _PARTIAL_MOLAR},
-    **{f"{name}.Dmoles": (None, "no native partial molar field") for name in _CALORICS if name not in _PARTIAL_MOLAR},
-    "logFugacityCoefficient.Dmoles": (None, _COMPOSITION_CONSTRAINTS),
-    **{f"{name}.D{wrt}": (None, _NO_OBSERVABLE) for name in _RESPONSE_PROPERTIES for wrt in (*_VOLUME_PARTIALS, "moles")},
+       for name, prop in {**_CHART_PROPERTIES, "volume": _VOLUME_PARTIALS[wrt]}.items()},
+    **{f"{name}.Dmoles": (field, None) for name, field in _PARTIAL_MOLAR.items()},
+    "volume.Dmoles": ("partial_molar_volume", None),
+    "logFugacityCoefficient.Dmoles": (_PROPERTY.LogFugacityCoefficient, None),
+    **{f"{name}.Dmoles": (None, _NO_OBSERVABLE) for name in _RESPONSE_PROPERTIES},
     **{f"{name}.DmolFraction": (None, _COMPOSITION_CONSTRAINTS) for name in _NAMES.values()},
 }
 _DERIVATIVE_NAMES = {name.lower(): name for name in STATE_PROPERTY_DERIVATIVES}
@@ -359,6 +362,8 @@ class _Reads:
         if basis is not None and basis.lower() == "mass" and _NAMES.get(base) in (*_MASS_FIELDS, *_BASIS_CALORICS, "delta_h_vap"):
             unit = unit.replace("mol", "kg")
         unit = f"({unit or '1'})/{_UNITS[derivative]}" if derivative in ("temperature", "pressure") else unit
+        if base == "logfugacitycoefficient" and derivative == "moles":
+            unit = "1/mol"
         if isinstance(value, Sequence) and any(item is None for item in value):
             return tuple(None if item is None else qty(item, unit) for item in value)
         return None if value is None else qty(value, unit)
@@ -370,17 +375,23 @@ class _Phase(_Reads):
     def __init__(self, model: Mixture, label: str, kind: str, state: State | None, temperature: float | None = None,
                  pressure: float | None = None, composition: Sequence[float] | None = None,
                  result: eq.EquilibriumResult | None = None, index: int | None = None,
-                 compiled: _core.CompiledSystem | None = None, fraction: float | None = None) -> None:
+                 compiled: _core.CompiledSystem | None = None, fraction: float | None = None,
+                 amount_mol: float | None = None) -> None:
+        self._amount_mol = amount_mol
         self._model, self._result, self._index, self._compiled = model, result, index, compiled
         self._label, self.stateOfAggregation, self.state = label, kind, state
         self._values = dict(temperature=temperature, pressure=pressure, fraction=composition, phaseFraction=fraction)
-        self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction] = {}
+        self.property_results: dict[str, eq.SolvedStateActionResult | _PropertyAction | _core.DensePressureActions | State] = {}
 
     def _material_values(self, label: str) -> list[tuple[str, str, str | None, tuple[Any, ...]]]:
         return [(name, label, basis, _as_vector(self[name])) for name, basis in _PHASE_INPUTS.items()]
 
     def _amount(self) -> float:
-        assert self._result is not None and self._index is not None
+        if self._result is None:
+            if self._amount_mol is None:
+                raise StatePointError("supply the phase amount in mol")
+            return self._amount_mol
+        assert self._index is not None
         return self._result.amounts[self._index]
 
     def _read(self, name: str, mass: bool) -> Any:
@@ -436,8 +447,23 @@ class _Phase(_Reads):
         if self.stateOfAggregation in STATE_DERIVATIVE_PHASE_REFUSALS:
             raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS[self.stateOfAggregation]}")
         if isinstance(observable, str):
+            if key in ("heatCapacityCp.Dmoles", "heatCapacityCv.Dmoles"):
+                assert self.state is not None
+                # Both partials share the same pressure lift at the retained phase density.
+                if key not in self.property_results:
+                    state = self._model.state(self.temperature, rho=self.state.molar_density, x=self.fraction,
+                                              partial_heat_capacities=True)
+                    self.property_results["heatCapacityCp.Dmoles"] = self.property_results["heatCapacityCv.Dmoles"] = state
+                return getattr(self.property_results[key], observable)
             return getattr(self.state, observable)
         wrt = key.split(".D")[1]
+        if wrt == "moles":
+            matrix = self._model.log_fugacity_amount_jacobian(
+                self.temperature, self.pressure, x=self.fraction, phase=self.stateOfAggregation.lower(),
+                amount_mol=self._amount(), anchor=self.state,
+            )
+            self.property_results[key] = matrix
+            return [[item.action for item in row] for row in matrix.jacobian]
         result = self._chart_action(observable, wrt, pressure_chart=True)
         self.property_results[key] = result
         if isinstance(result, list):
@@ -463,11 +489,12 @@ class _Phase(_Reads):
                 raise StatePointError(f"{wrt}: no native direction on this state pair")
         if pressure_chart:
             results = self._pressure_actions(prop, [_core.PressureActionDirection(**fields)])
-            return results if prop == _PROPERTY.LogFugacityCoefficient else results[0]
-        return self._model.density_actions(
-            self.temperature, self.state.molar_density, x=self.fraction, observables=[prop],
-            directions=[_core.DensityActionDirection(**fields)],
-        ).results[0]
+        else:
+            results = self._model.density_actions(
+                self.temperature, self.state.molar_density, x=self.fraction, observables=[prop],
+                directions=[_core.DensityActionDirection(**fields)],
+            ).results
+        return results if prop == _PROPERTY.LogFugacityCoefficient else results[0]
 
     def _observable(self, key: str, observable: eq.SolvedStateObservable) -> float | None:
         result = self.property_results.get(key)
@@ -521,6 +548,7 @@ class StatePoint(_Reads):
         else:
             self._feed = feed
         self._composition: tuple[float, ...] | None = None
+        self._feed_total: float | None = None
         self.result: eq.EquilibriumResult | None = None
         self._compiled: _core.CompiledSystem | None = None
         self._density_target: float | None = None
@@ -583,6 +611,7 @@ class StatePoint(_Reads):
             targets[target] = next(value for key, value in pair.items() if key != "pressure")
         feed = self._feed if fraction is None and self._feed is not None else self._mole_fractions(fraction)
         x = self._composition if fraction is None else None
+        feed_total = self._feed_total if x is not None else None
         phases: dict[str, _Phase] = {}
         result = compiled = None
         single = declared[0] if route is _PairRoute.TP and isinstance(declared, tuple) and len(declared) == 1 else None
@@ -591,10 +620,14 @@ class StatePoint(_Reads):
             # Native compilation admits any support and guesses attached to a Phase.
             if single is not None and not isinstance(phase, str):
                 problem = eq.Problem(T=T, P=pair["pressure"], feed=feed, phases=(single,))
-                state_x = tuple(eq.compile_problem(self._model, problem).feed_composition)
+                declared_feed = eq.compile_problem(self._model, problem)
+                state_x = tuple(declared_feed.feed_composition)
+                feed_total = declared_feed.feed_total
             else:
-                state_x = x if x is not None else tuple(eq.feed_composition(self._model, feed))
-                x = state_x
+                if x is None:
+                    composition, feed_total = _core.feed_inventory(self._model._model, feed._native(self._model))
+                    x = tuple(composition)
+                state_x = x
             if single:
                 state = self._model.state(T, P=pair["pressure"], phase=single.kind, x=state_x, derived_properties=True)
                 label = single.name
@@ -602,7 +635,8 @@ class StatePoint(_Reads):
                 state = self._model.state(T, rho=pair["density"], x=state_x, derived_properties=True)
                 label = "Unknown"
             phases[label] = _Phase(
-                self._model, label, _BRANCH[state.returned_density_branch], state, T, pair.get("pressure", state.pressure), state_x, fraction=1.0,
+                self._model, label, _BRANCH[state.returned_density_branch], state, T, pair.get("pressure", state.pressure), state_x,
+                fraction=1.0, amount_mol=feed_total,
             )
         else:
             temperature, pressure = (pair[name] if name in pair else eq.Free(guess) for name, guess in guesses.items())
@@ -626,6 +660,7 @@ class StatePoint(_Reads):
                 compiled = prepared if prepared is not None else eq.compile_problem(self._model, result.declaration)
                 phases = self._solved_phases(result, compiled, isinstance(declared, eq.Discover))
         self._feed, self._composition, self._phases, self.result, self._compiled = feed, x, phases, result, compiled
+        self._feed_total = feed_total
         self._density_target = density_target
         self.property_results = {}
 
@@ -733,7 +768,7 @@ class StatePoint(_Reads):
             if prop is None:
                 raise StatePointError(f"{of}, {wrt}: no native molar-volume action for this direction")
         else:
-            prop = (_PRESSURE_PROPERTIES if pressure_chart else _CALORICS).get(key)
+            prop = _CHART_PROPERTIES.get(key)
             if prop is None:
                 raise StatePointError(f"{of}: {_NO_OBSERVABLE} on this state pair")
         return phase._chart_action(prop, wrt, pressure_chart=pressure_chart)
