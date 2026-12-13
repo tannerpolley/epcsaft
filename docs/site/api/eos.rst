@@ -11,6 +11,7 @@ epcsaft.eos
 
 .. autoapiclass:: epcsaft.eos.Mixture
    :members:
+   :inherited-members:
    :undoc-members:
    :show-inheritance:
    :special-members: __init__, __enter__, __exit__

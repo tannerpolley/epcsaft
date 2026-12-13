@@ -294,6 +294,17 @@ At fixed temperature the mechanical action for an amplitude is the action
 for its component's constant diameter times $\exp(b_qT)$. Caloric actions
 also differentiate this factor under `segment_sigma_correlation`.
 
+`PermittivityTermCoefficient` selects one coefficient identity in the common
+term list for `component_permittivity_temperature_polynomial` and
+`component_permittivity_reciprocal_temperature`. Keep the component, power
+and reference temperature fixed. Admit the slot for component mixing or
+full-species weighting, for neutral components under ion suppression, or
+for members of the declared solvent set under solvent weighting. Reject
+all other slots, including those left after a neutral selection clears
+the permittivity form. The shared parameter record carries each active
+coefficient through the bulk rule, screening, Born energy and their
+temperature derivatives. Write its fitted value back to the same source term.
+
 Resolve source values into documented native units before constructing active
 coordinates. Native units are dimensionless for segment count, `k_ij`, `l_ij`,
 and association volume; Angstrom for sigma; and Kelvin for dispersion and
