@@ -75,5 +75,7 @@ python ../tools/verify-installed-wheel.py --wheel /wheel/*.whl
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends libblas3 liblapack3 libgfortran5 libgomp1
 export IDAES_DATA=/opt/idaes PYOMO_CONFIG_DIR=/opt/idaes PATH="/opt/idaes/bin:$PATH"
-export EPCSAFT_IPOPT_LINEAR_SOLVER=mumps OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-python -m pytest -q -p no:cacheprovider'
+# Qualification selects MUMPS. A local caller can still exercise automatic selection.
+if [[ -n $1 ]]; then export EPCSAFT_IPOPT_LINEAR_SOLVER="$1"; fi
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m pytest -q -p no:cacheprovider' bash "${EPCSAFT_IPOPT_LINEAR_SOLVER:-}"
