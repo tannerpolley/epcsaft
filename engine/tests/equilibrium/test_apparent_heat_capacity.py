@@ -26,6 +26,24 @@ def test_apparent_heat_capacity_transport(reference_pressure: float | None) -> N
     assert action.action is not None and columns.value[0] == action.action
 
 
+@pytest.mark.parametrize("with_temperature", [False, True])
+def test_incompatible_ph_direction_preserves_apparent_cp(with_temperature: bool, evidence: object) -> None:
+    from tests.equilibrium.test_reference_calorics import _anchored_isomers, _TSYS
+    from tests.native_inputs import same
+
+    case, liquid = _anchored_isomers("PH")
+    obs = [SolvedStateObservable(Kind.EquilibriumIsobaricHeatCapacity)]
+    if with_temperature:
+        obs.append(_TSYS)
+    intercept = SolvedStateActionDirection(0, 0, [0, 0], [0], [[1, 0, 0, 0]])
+    batch = solved_state_actions(case[1], case[2], SolvedStateActionRequest(obs, [intercept]))
+    for item in batch.results:
+        assert item.status == SolvedStateActionStatus.ReferenceUnavailable and item.action is None
+        assert "source direction inconsistent with fixed record anchors" in (item.diagnostic_message or "")
+    same(evidence, f"isomers/PH/Cp/with-temperature-{with_temperature}", batch.results[0].value,
+         liquid.total_isobaric_heat_capacity, 1e-12, 1e-10)
+
+
 @pytest.mark.parametrize("excluded", [False, True])
 def test_apparent_heat_capacity_conserved_trace(excluded: bool) -> None:
     model = twin_ethane(A_RECORD, A_RECORD)

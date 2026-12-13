@@ -1177,7 +1177,8 @@ void Context::cp(SolvedStateActionBatch& batch, const std::vector<SolvedStateObs
     const auto it = std::find_if(os.begin(), os.end(), [](const auto& o) { return o.kind == Kind::EquilibriumIsobaricHeatCapacity; });
     if (it == os.end()) return;
     auto& out = batch.results[it - os.begin()];
-    if (out.status == Status::ReferenceUnavailable || out.status == Status::EnergyOrderUnavailable) return;
+    // A deferred caloric read has no thermal tangent. A refused direction may still have one.
+    if (out.status != Status::Available && !out.refusal) return;
     const bool inverse = c.problem.temperature.free, molar = inverse && c.molar_targets.front().has_value();
     const double feed = c.feed_total, basis = molar ? 1.0 : feed;
     const double delta = inverse ? basis * GAS_CONSTANT_J_PER_MOL_K * center.at.temperature : 1.0;
@@ -1192,13 +1193,20 @@ void Context::cp(SolvedStateActionBatch& batch, const std::vector<SolvedStateObs
         thermal = evaluate({{kind}}, {t}).results.front();
         thermal_tangent = last;
     }
-    auto mixed = *thermal;
     if (thermal->status == Status::Available && thermal->action) {
+        out.value = inverse ? delta / (basis * *thermal->action) : *thermal->action / (feed * delta);
+        if (!std::isfinite(*out.value)) {
+            out.status = Status::Nonfinite;
+            return;
+        }
+    }
+    if (out.status != Status::Available) return;
+    auto mixed = *thermal;
+    if (out.value) {
         const auto action = use_adjoint && center.factor && center.factor->status() == Status::Available ?
             adjoint(Direction(c, center.at, d), ordinary, Direction(c, center.at, t)) : std::nullopt;
         if (action) mixed.action = action;
         else mixed = evaluate({{kind}}, {t, d}).results.front();
-        out.value = inverse ? delta / (basis * *thermal->action) : *thermal->action / (feed * delta);
         if (mixed.action) {
             const double dfeed = std::accumulate(d.feed_amounts_mol.begin(), d.feed_amounts_mol.end(), 0.0);
             out.action = (inverse ? -delta * *mixed.action / (basis * *thermal->action * *thermal->action) :
@@ -1209,7 +1217,7 @@ void Context::cp(SolvedStateActionBatch& batch, const std::vector<SolvedStateObs
     out.property_diagnostics = mixed.property_diagnostics;
     out.diagnostic_message = mixed.diagnostic_message;
     out.refusal = mixed.refusal;
-    if ((out.value && !std::isfinite(*out.value)) || (out.action && !std::isfinite(*out.action))) {
+    if (out.action && !std::isfinite(*out.action)) {
         out.status = Status::Nonfinite;
         out.action.reset();
     }

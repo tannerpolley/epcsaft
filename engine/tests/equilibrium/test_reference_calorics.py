@@ -440,6 +440,59 @@ _HSYS, _SSYS, _TSYS = (SolvedStateObservable(k) for k in (Kind.SystemEnthalpy, K
 _XB = SolvedStateObservable(Kind.PhaseMoleFraction, 0, 1)
 
 
+def _anchored_isomers(spec: str) -> Any:
+    from epcsaft.equilibrium import Free, ReactionLogPolynomial
+
+    model = Mixture(twin_ethane(A_RECORD, A_RECORD).parameters, thermochemistry=records(A_RECORD, A_RECORD),
+                    active_parameters=[ActiveParameter(ParameterFamily.Kij, [1, 2])])
+    problem = dimer_problem(T0, None, feed={"s0": 0.8, "s1": 0.2})
+    problem.reactions[0].stoichiometry = {"s0": -1.0, "s1": 1.0}
+    problem.reactions[0].correlation = ReactionLogPolynomial(0, 0, 0, 0, T0, 250, 350, DIMER_LAW.standard_state_id)
+    # One mole of identical isomers with K = 1 has x_A = x_B = 1/2.
+    liquid = model.state(T0, P=P0, x=[0.5, 0.5], phase="liquid")
+    if spec != "TP":
+        problem.T = Free(T0 + 1)
+        if spec == "PH":
+            problem.enthalpy_j = liquid.total_enthalpy
+        else:
+            problem.entropy_j_per_k = liquid.total_entropy
+    state = solve_equilibrium(model, problem)
+    assert state.success and state.temperature is not None, state.message
+    assert math.isclose(state.temperature, T0, rel_tol=1e-10)
+    assert math.isclose(state.mole_fractions[1], 0.5, rel_tol=1e-10)
+    return (model, compile_problem(model, problem), state), liquid
+
+
+@pytest.mark.parametrize("spec", ["TP", "PH", "PS"])
+def test_all_anchors_constrain_combined_source_and_eos_actions(spec: str, evidence: Any) -> None:
+    from epcsaft import ParameterActionDirection, PressureActionDirection
+
+    case, liquid = _anchored_isomers(spec)
+    kij = PressureActionDirection(composition=[0, 0], parameter=[ParameterActionDirection(ParameterFamily.Kij, [1, 2], 1)])
+    thermal = PressureActionDirection(temperature=1, composition=[0, 0])
+
+    def transfer(*directions: PressureActionDirection) -> float:
+        a, b = case[0].pressure_actions(T0, P0, x=[1, 0], phase="liquid",
+                                        observables=[Property.LogFugacityCoefficient], directions=directions).results
+        return float(b.action - a.action)
+
+    ck, ctk = transfer(kij), transfer(thermal, kij)
+    obs = [_HSYS, _SSYS] if spec == "TP" else [_TSYS]
+    good, bad = solved_state_first_actions(case[1], case[2], obs, [
+        Direction(0, 0, [0, 0], [1], [[sign * ck, 0, sign * T0 * ctk, 0]]) for sign in (-1, 1)])
+    evidence.observe(f"isomers/{spec}/transfer", C_k=ck, C_Tk=ctk,
+                     compatible=[i.action for i in good.results], incompatible=[i.action for i in bad.results])
+    for item in bad.results:
+        assert item.value is not None and item.action is None and item.status == Status.ReferenceUnavailable
+    # Symmetry fixes x at first order, so the homogeneous pressure actions give both TP slopes.
+    h, s = case[0].pressure_actions(T0, P0, x=[0.5, 0.5], phase="liquid",
+                                    observables=[Property.TotalEnthalpy, Property.TotalEntropy], directions=[kij]).results
+    cp = liquid.total_isobaric_heat_capacity
+    expected = {"TP": [h.action, s.action], "PH": [-h.action / cp], "PS": [-T0 * s.action / cp]}
+    for i, (value, ref) in enumerate(zip(_checked(good)[0], expected[spec], strict=True)):
+        same(evidence, f"isomers/{spec}/action-{i}", value, ref, 1e-12, 1e-10)
+
+
 def test_anchored_law_endpoint() -> None:
     _, compiled, state = _dimer(DIMER_LAW.temperature_min)
     thermal, pressure = solved_state_first_actions(compiled, state, [_HSYS], [_TEMP, _PRESS])

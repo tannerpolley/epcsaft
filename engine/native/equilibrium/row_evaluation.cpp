@@ -524,7 +524,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
             scale[r] += std::abs(term);
         }
         const Eigen::VectorXd values = derived.empty() ? Eigen::VectorXd() : Eigen::VectorXd(factor.solve(right(distinct)));
-        const Eigen::VectorXd residual = derived.empty() ? right : Eigen::VectorXd(missing * values - right);
+        const Eigen::VectorXd residual = missing * values - right;
         const double bound = row_weight.lpNorm<Eigen::Infinity>() * values.lpNorm<Eigen::Infinity>();
         for (std::size_t r = 0; r < rows; ++r) {
             const double tolerance = epsilon * std::max(1.0, scale[r] + (row_weight[r] > 0.0 ? bound : 0.0));
