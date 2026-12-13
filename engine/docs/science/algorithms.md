@@ -3757,7 +3757,7 @@ For a molar residual property or volume q, evaluate the quotient as
 $s q(n)+(N^0/\xi)[q(n)-q(n^0)]$ with a fused multiply-add. At each
 endpoint multiply the same pressure error used for the Sechenov secant
 (absolute residual, pressure roundoff and association site error) by
-$|(\partial q/\partial P)_{T,x}|$. Add local evaluation roundoff even
+$|(\partial q/\partial P)_{T,x}|$. Add a local evaluation error even
 when the signed pressure residual vanishes. With the binary64 $\epsilon$
 and $\gamma_k=k\epsilon/(1-k\epsilon)$ of ALG-DENSITY, use
 $2\epsilon v$ for the published density and its reciprocal,
@@ -3765,7 +3765,19 @@ $\gamma_8\max(RT,|u^r|+|h^r-u^r|)$ for residual enthalpy
 (one reciprocal, six multiplications and one subtraction), and the
 local derivative assembly estimate
 $\gamma_{16}(|c_v^r|+|c_p^r-c_v^r+R|+R)$ for residual heat capacity.
-These scales preserve the magnitudes of the terms before cancellation.
+The caloric estimates cover the final assembly. Earlier cancellations in
+the Helmholtz derivatives can produce larger errors.
+
+Anchor independent first actions to the endpoint liquid density on one
+pressure root. For $h^r$, measure the spread between the State and the
+pressure action's central value. For $c_p^r$, take the maximum minus the
+minimum of the State value, the pressure action's central value and
+$(\partial h^r/\partial T)_{P,x}$. Request the temperature direction only
+for heat capacity. Each property needs its own pressure action, and only
+heat capacity needs the enthalpy temperature action. Use the larger of the
+spread and the corresponding assembly estimate before adding the pressure
+contribution. The spread measures local disagreement and cannot detect
+errors common to all evaluations.
 
 For endpoint errors $e_0,e_1$, propagate
 $(N^0/\xi)(e_0+e_1)+s e_1$ and add the rounding estimates for the ratio,
