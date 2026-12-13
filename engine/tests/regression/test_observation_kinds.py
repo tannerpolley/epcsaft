@@ -10,7 +10,7 @@ import pytest
 from epcsaft import Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import regression as reg
 from epcsaft.equilibrium import Amounts, CriticalDeclaration, Free, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial, solve_equilibrium
-from tests.native_inputs import ETHANE, HALITE_LN_K, HALITE_T, halite_in_water, held_parameters, p3_forms, parameters as synthetic_parameters, record
+from tests.native_inputs import ETHANE, HALITE_LN_K, HALITE_PARAMETERS, HALITE_T, halite_in_water, held_parameters, p3_forms, parameters as synthetic_parameters, record
 from tests.packets import parameters_json
 
 STATUS = reg.ObservationStatus
@@ -213,11 +213,11 @@ def test_halite_decades_absent_solid_columns_and_recovery(evidence: Any) -> None
     assert available(fluid, cv) == pytest.approx(state.total_isochoric_heat_capacity, rel=1e-10)
     coordinates = [
         reg.coordinate(parameters, [(family, target, 1.0)], origin=origin, scale=scale, bounds=(origin - 2 * scale, origin + 2 * scale))
-        for family, target, origin, scale in (
-            ("dispersion_energy_over_k", "sodium-cation", 230.0, 10.0),
-            ("segment_diameter", "chloride-anion", 2.756, 0.1),
-            ("k_ij", ("chloride-anion", "water"), -0.25, 0.1),
-        )
+        for (family, target, scale), (_, _, origin) in zip((
+            ("dispersion_energy_over_k", "sodium-cation", 10.0),
+            ("segment_diameter", "chloride-anion", 0.1),
+            ("k_ij", ("chloride-anion", "water"), 0.1),
+        ), HALITE_PARAMETERS, strict=True)
     ]
     rows = [amount, shifted[1], cv]
     check_columns(evidence, "halite", parameters, rows, coordinates, thermal)
