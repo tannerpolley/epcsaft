@@ -150,6 +150,34 @@ identifiers. With a packet root that lacks the adjacent `packet-index.json`,
 only identifiers carried in those packets are searchable. Pass an explicit
 root when the installation contains no bundled packets.
 
+### Construct by name or CAS number
+
+Choose an exact packet version. Each identifier must match a single record
+in that version. The constructors preserve the order you give them.
+
+```{doctest}
+>>> import epcsaft
+>>> water = epcsaft.Pure.from_name("water", packet="feos-gross-sadowski-2002/1")
+>>> mixture = epcsaft.Mixture.from_names(["cyclohexane", "67-56-1"], packet="feos-gross-sadowski-2002-binary/1")
+>>> mixture.component_ids
+('cyclohexane', 'methanol')
+>>> mixture.packet_provenance[0]["packet"]
+'feos-gross-sadowski-2002-binary/1'
+```
+
+For a local catalog, pass `root=` pointing to its packets directory. To use
+multiple versions, pass one `packet/version` per name in `packet=` and keep
+each version's components together. Use resolved component IDs for
+`k_ij` and `l_ij` overrides. The same admission checks as
+`Parameters.from_packets` reject conflicting choices and missing required
+interactions. A zero interaction must be declared explicitly when required.
+
+Each `packet_provenance` record lists the packet version, component IDs,
+source citations and applicability domains. Its `packet_fingerprint` is the
+recorded value from the adjacent `packet-locks.json`, or `None` without a
+matching lock. It identifies the source packet before overrides. The loader
+does not recompute the digest of local files.
+
 For other packets, download the [matching source release](https://github.com/tannerpolley/epcsaft/releases)
 and pass its `data/packets` directory to `Parameters.from_packets`. The
 [NaCl quickstart](../quickstart.md#aqueous-nacl-activity) extracts one packet
