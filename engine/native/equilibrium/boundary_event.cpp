@@ -273,12 +273,8 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     BoundaryActions output{std::move(event), std::move(location)};
     auto& e = output.event;
     const auto& b = e.boundary;
-    e.center_radii.reset();
-    for (auto* side : {&e.before, &e.after}) {
-        side->indicator = {};
-        side->actions.reset();
-        side->path_rate.reset();
-    }
+    e.before.actions.reset();
+    e.after.actions.reset();
     if (output.location) {
         auto& l = *output.location;
         if (l.coordinate.empty()) throw std::invalid_argument("event location needs a named coordinate");
@@ -286,8 +282,19 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
         l.action.reset();
         l.cause.clear();
     }
-    if (e.status == Event::Unlocated) return output;
+    // A local crossing cannot overturn a driver's refusal of an adjacent state.
+    if (e.status != Event::Supplied && e.status != Event::Located && e.status != Event::Transverse)
+        return output;
+    e.center_radii.reset();
+    for (auto* side : {&e.before, &e.after}) {
+        side->indicator = {};
+        side->path_rate.reset();
+    }
+    std::vector<SolvedStateObservable> reads;
     const auto refuse = [&](Event status, std::string cause) {
+        // Before projection only the pinned declaration is available for selector checks.
+        if (reads.empty() && !observables.empty() && pinned.model)
+            validate_observables(pinned, observables, 1);
         e.status = status;
         e.cause = std::move(cause);
         return std::move(output);
@@ -470,7 +477,7 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     e.center_radii = BoundaryControls{external[0], external[1], Series(external.begin()+2, external.begin()+2+c.n_feed.size())};
     point.insert(point.begin() + column, 0.);
     u.insert(u.begin() + column, 0.);
-    const auto reads = validate_observables(tp, observables.empty() ? std::vector<SolvedStateObservable>{{Kind::Temperature}} : observables, 1);
+    reads = validate_observables(tp, observables.empty() ? std::vector<SolvedStateObservable>{{Kind::Temperature}} : observables, 1);
     validate_direction(tp, e.path.direction, 1);
     if (output.location) {
         validate_direction(tp, output.location->lambda.direction, 1);

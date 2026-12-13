@@ -81,10 +81,11 @@ def test_bubble_boundary_actions(evidence: Any) -> None:
     event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", state, warm)
     dp_dt = eq.derivative(model, state, "Pressure", "temperature_k").action
     assert dp_dt is not None
+    location = eq.BoundaryLocation("pressure_pa", raise_p, warm)
     result = eq.boundary_actions(model, event, [
         ("PhaseFraction", "V"), ("PhaseCompressibilityFactor", "V"),
         ("PhaseLogFugacityCoefficient", "V", "nitrogen"), ("PhaseMolarDensity", "L"),
-    ], eq.BoundaryLocation("pressure_pa", raise_p, warm))
+    ], location)
     assert result.event.status == eq.BoundaryStatus.Transverse, result.event.cause
     assert result.location is not None and result.location.denominator.resolved
     same(evidence, "bubble/event/pressure_pa_per_k", result.location.action, dp_dt, rtol=1e-10)
@@ -106,6 +107,14 @@ def test_bubble_boundary_actions(evidence: Any) -> None:
     same(evidence, "bubble/event/vapor_ln_phi_N2", ln_phi.value, vapor.log_fugacity_coefficient[1], rtol=1e-10)
     assert z.action is not None and ln_phi.action is not None and density.action is not None
     assert density.action != left.actions.results[3].action
+
+    rejected = eq.BoundaryEvent(event.kind, "V", state, warm, bracket=(-1., 1.),
+                                status=eq.BoundaryStatus.InconsistentEventSide, cause="negative_after_amount")
+    blocked = eq.boundary_actions(model, rejected, [("PhaseFraction", "V")], location)
+    assert (blocked.event.status, blocked.event.cause) == (rejected.status, rejected.cause)
+    assert blocked.event.bracket == rejected.bracket and blocked.event.boundary.pressure == state.pressure
+    assert blocked.event.before.actions is blocked.event.after.actions is None
+    assert blocked.location is not None and blocked.location.action is None
 
     tangent = eq.BoundaryPath(eq.SolvedStateActionDirection(1., dp_dt, [0., 0.], []))
     grazing = eq.BoundaryEvent(event.kind, "V", state, tangent)

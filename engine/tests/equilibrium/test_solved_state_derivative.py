@@ -242,9 +242,16 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     model, wrong_model = methane_ethane("methane", "ethane"), propane()
     refused = eq.solve_equilibrium(model, flash_problem(1e5))
     assert refused.convergence.cause == "phases_coalesced" and refused.declaration is not None
+    event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", refused, eq.BoundaryPath(Direction(1, 0, [0, 0], [])))
     for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", 0), ("PhaseFraction", 0, 0)):
         with pytest.raises(ValueError, match="observable"):
             eq.derivative(model, refused, invalid, "temperature_k")
+        with pytest.raises(ValueError, match="observable"):
+            eq.boundary_actions(model, event, [invalid])
+    for reads in ([], [("PhaseFraction", "V")]):
+        failed = eq.boundary_actions(model, event, reads).event
+        assert failed.status == eq.BoundaryStatus.CoalescedPhases and failed.cause == "phases_coalesced"
+        assert failed.before.actions is failed.after.actions is None
     for valid in (("PhaseFraction", 0), ("PhaseLogFugacityCoefficient", 0, 0)):
         row = eq.derivative(model, refused, valid, "temperature_k")
         assert row.status == Status.CentralSolveUnavailable and row.observable.property is None

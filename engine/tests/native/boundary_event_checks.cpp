@@ -302,6 +302,24 @@ void bubble() {
     CHECK(!a.actions->results[2].value && !a.actions->results[2].action && z.actions->results[2].action);
     CHECK(a.actions->results[1].action == 0 && z.actions->results[1].action > 0);
     CHECK(*a.indicator.slope == *trap.event.before.indicator.slope && *a.indicator.error == *trap.event.before.indicator.error);
+    // The pinned pressure is free, but both adjacent limits are driven at T,P.
+    const auto cp = boundary_actions(c,crossed.event,{{O::EquilibriumIsobaricHeatCapacity}});
+    CHECK(cp.event.status == BoundaryStatus::Transverse);
+    for (const auto* side : {&cp.event.before, &cp.event.after})
+        CHECK(side->actions && side->actions->results.front().action);
+    for (auto status : {BoundaryStatus::InconsistentEventSide, BoundaryStatus::Unlocated, BoundaryStatus::GrazingEvent,
+                        BoundaryStatus::SimultaneousEvents, BoundaryStatus::CoalescedPhases,
+                        BoundaryStatus::SingularJacobian, BoundaryStatus::Unavailable}) {
+        auto rejected = crossed.event;
+        rejected.status = status;
+        rejected.cause = "driver_refusal";
+        rejected.after.indicator.cause = "inadmissible_neighbor";
+        const auto result = boundary_actions(c,rejected,reads,crossed.location);
+        CHECK(result.event.status == status && result.event.cause == rejected.cause);
+        CHECK(result.event.after.indicator.cause == rejected.after.indicator.cause);
+        CHECK(result.event.before.indicator.slope == a.indicator.slope && result.event.after.path_rate == z.path_rate);
+        CHECK(!result.event.before.actions && !result.event.after.actions && !result.location->action);
+    }
     auto uncertain = crossed.event;
     uncertain.path.uncertainty = direction(0,std::abs(*derivative.action),{0,0},0);
     const auto band = boundary_actions(c,uncertain,reads);
@@ -900,6 +918,8 @@ void coalescence() {
     e.name = "b";
     e.boundary = solve_compiled(c);
     CHECK(e.boundary.topology_event == TopologyEvent::PhasesCoalesced);
+    CHECK(recording_support::refusal([&] { boundary_actions(c,e,{{O::PhaseFraction}}); }) ==
+          "solved-state observable phase ordinal");
     const auto r = boundary_actions(c,e,{{O::PhaseAmount,1}});
     CHECK(r.event.status == BoundaryStatus::CoalescedPhases && r.event.cause == "phases_coalesced");
     CHECK(!r.event.before.actions && !r.event.after.actions);
