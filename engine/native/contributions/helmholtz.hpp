@@ -89,6 +89,9 @@ inline constexpr std::array<double, 7> B2 = {
     -38.804430052, 93.626774077, -29.666905585,
 };
 
+// EqID: dipolar_integrals
+inline constexpr double DIPOLE_CHAIN_CAP = 2.0;  // Gross and Vrabec (2006), p. 1196
+
 // Gross and Vrabec (2006) Table 1, rows n = 0..4 of the dipolar J integrals.
 inline constexpr std::array<std::array<double, 5>, 3> DIPOLE_A = {{
     {0.3043504, -0.1358588, 1.4493329, 0.3556977, -2.0653308},
@@ -307,6 +310,17 @@ Scalar dipolar_integral(
     return value;
 }
 
+// EqID: cross_dispersion_energy
+// A fixed zero factor has no tangent. The virial chart excludes live singular
+// unlike roots before seeding. On a like pair the admitted energy is nonnegative.
+template <typename Fixed>
+Fixed geometric_energy(const Fixed& a, const Fixed& b, bool like) {
+    if constexpr (is_taylor<Fixed>) {
+        if (a == Fixed(0.0) || b == Fixed(0.0)) return like ? a : Fixed(0.0);
+    }
+    return scalar_sqrt(a * b);
+}
+
 template <typename Scalar, typename ParameterSet, typename Fixed>
 // EqID: dipolar_helmholtz
 // EqID: quadrupolar_helmholtz
@@ -329,7 +343,7 @@ Scalar multipole_helmholtz(
         return value;
     };
     const auto chain = [quadrupole](const Fixed& m) {
-        return quadrupole ? m : scalar_select_less(m, Fixed(2.0), m, Fixed(2.0));
+        return quadrupole ? m : scalar_select_less(m, Fixed(DIPOLE_CHAIN_CAP), m, Fixed(DIPOLE_CHAIN_CAP));
     };
     std::vector<Fixed> q(size, Fixed(0.0));
     std::vector<std::size_t> polar;
@@ -348,7 +362,7 @@ Scalar multipole_helmholtz(
             const Scalar j2 = dipolar_integral<Scalar, Fixed>(
                 quadrupole ? QUADRUPOLE_A : DIPOLE_A, quadrupole ? &QUADRUPOLE_B : &DIPOLE_B,
                 chain(scalar_sqrt(parameters.segment_count[i] * parameters.segment_count[j])),
-                scalar_sqrt(epsilon[i] * epsilon[j]) / temperature, eta);
+                geometric_energy(epsilon[i], epsilon[j], i == j) / temperature, eta);
             second += x[i] * x[j] * volume_i * volume_j / times(sigma_ij, sigma_ij, 2 * power - 4) * q[i] * q[j] * j2;
             for (const std::size_t k : polar) {
                 const Scalar j3 = dipolar_integral<Scalar, Fixed>(
@@ -507,6 +521,19 @@ std::pair<std::array<Fixed, 7>, std::array<Fixed, 7>> dispersion_coefficients(co
     return {a, b};
 }
 
+template <typename Fixed, typename ParameterSet>
+Fixed dispersion_correction(const Fixed& temperature, const ParameterSet& parameters,
+    const std::vector<Fixed>& laws, const std::array<Fixed, 2>& weights, std::size_t i, std::size_t j) {
+    const auto size = parameters.segment_count.size();
+    Fixed k_ij = pair_correction(temperature, parameters, laws, TemperatureLaw::Kij, i, j);
+    // EqID: pathway_weighted_cross_dispersion
+    if (!parameters.pathway_weight.empty())
+        if (auto complement = temperature_law_value(temperature, parameters, laws, TemperatureLaw::KijComplement,
+                std::min(i, j) * size + std::max(i, j), size))
+            k_ij = weights[0] * k_ij + weights[1] * *complement;
+    return k_ij;
+}
+
 // Energy-weighted composition-pair moments for dispersion.
 template <typename Fixed, typename ParameterSet>
 std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::vector<Fixed>& mole_fractions,
@@ -522,12 +549,7 @@ std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::ve
             // EqID: cross_segment_diameter
             const Fixed sigma_ij = Fixed(0.5) * (sigma[i] + sigma[j])
                 * (Fixed(1.0) - pair_correction(temperature, parameters, laws, TemperatureLaw::Lij, i, j));
-            Fixed k_ij = pair_correction(temperature, parameters, laws, TemperatureLaw::Kij, i, j);
-            // EqID: pathway_weighted_cross_dispersion
-            if (weighted)
-                if (auto complement = temperature_law_value(temperature, parameters, laws, TemperatureLaw::KijComplement,
-                        std::min(i, j) * size + std::max(i, j), size))
-                    k_ij = weights[0] * k_ij + weights[1] * *complement;
+            const Fixed k_ij = dispersion_correction(temperature, parameters, laws, weights, i, j);
             // EqID: cross_dispersion_energy
             // EqID: same_sign_ionic_dispersion
             const int charge_i = parameters.charge_number[i];
@@ -539,7 +561,7 @@ std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::ve
             const Fixed epsilon_j = Fixed(parameters.dispersion_energy_over_k[j]);
             const Fixed epsilon_ij = same_sign_excluded
                 ? Fixed(0.0)
-                : scalar_sqrt(epsilon_i * epsilon_j) * (Fixed(1.0) - k_ij);
+                : geometric_energy(epsilon_i, epsilon_j, i == j) * (Fixed(1.0) - k_ij);
             const Fixed weight = mole_fractions[i] * mole_fractions[j] *
                 parameters.segment_count[i] * parameters.segment_count[j] *
                 sigma_ij * sigma_ij * sigma_ij;
