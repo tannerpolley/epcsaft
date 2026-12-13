@@ -12,8 +12,35 @@ from epcsaft import (
 from tests.equilibrium.test_molar_targets import benzene as benzene
 from tests.equilibrium.test_solved_state_derivative import methane_ethane, propane
 from tests.native_inputs import held
+from tests.packets import parameters_json
 
 Q: Any = pytest.importorskip("pint").UnitRegistry().Quantity
+
+
+@pytest.mark.parametrize(("packet", "version", "name", "family", "unit", "factor", "wrong"), [
+    ("gross-vrabec-2006", 1, "acetone", "dipole_moment", "millidebye", 1000., "debye * angstrom"),
+    ("gross-2005", 1, "carbon-dioxide", "quadrupole_moment", "debye * nm", .1, "debye"),
+    ("figiel-yu-held-2025", 4, "water", "sigma_term_amplitude", "nm", .1, "dimensionless"),
+])
+def test_polar_and_sigma_units(packet: str, version: int, name: str, family: str, unit: str,
+                               factor: float, wrong: str) -> None:
+    params = Parameters.from_json(parameters_json(packet, version), components=[name])
+    target = ("component/water/segment_diameter/constant-plus-sum-of-exponentials/term-1/amplitude"
+              if family == "sigma_term_amplitude" else name)
+    active = reg.active_parameter(params, family, target)
+    origin, = Pure(params, active_parameters=[active]).active_parameter_values
+    targets = [(family, target, 1.)]
+    bounds = (origin - .5, origin + .5)
+    plain = reg.coordinate(params, targets, origin=origin, scale=.5, bounds=bounds)
+    labelled = reg.coordinate(params, targets, origin=Q(origin * factor, unit), scale=Q(.5 * factor, unit),
+                              bounds=(Q(bounds[0] * factor, unit), Q(bounds[1] * factor, unit)))
+    expected = reg.evaluate_coordinates(params, [plain], [.5], []).physical
+    assert reg.evaluate_coordinates(params, [labelled], [.5], []).physical == pytest.approx(expected)
+    assert ParameterActionDirection(active.family, active.indices, Q(factor, unit)).value == pytest.approx(1.)
+    with pytest.raises(ParameterError, match="scale"):
+        reg.coordinate(params, targets, origin=origin, scale=Q(1., wrong), bounds=bounds)
+    with pytest.raises(ParameterError, match="parameter"):
+        ParameterActionDirection(active.family, active.indices, Q(1., wrong))
 
 
 def test_batch_units_and_row_failures() -> None:

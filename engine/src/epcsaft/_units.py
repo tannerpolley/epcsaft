@@ -79,6 +79,7 @@ _F = _core.ParameterFamily
 _PARAMETER_UNITS = {
     _F.BornDiameter: "angstrom", _F.DebyeHuckelDiameter: "angstrom", _F.MsaDiameter: "angstrom",
     _F.PackingDiameter: "angstrom", _F.SigmaConstant: "angstrom",
+    _F.DipoleMoment: "debye", _F.QuadrupoleMoment: "debye * angstrom", _F.SigmaTermAmplitude: "angstrom",
     _F.DispersionEnergyOverK: "K", _F.AssociationEnergyOverK: "K",
     _F.KijReciprocalTemperatureSlope: "K", _F.DielectricTemperature: "K",
     _F.DielectricVolume: "m**3/mol", _F.CationPairMixing: "kg/mol", _F.CationTripleMixing: "kg**2/mol**2",
