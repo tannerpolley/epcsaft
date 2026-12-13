@@ -3,7 +3,9 @@
 from collections.abc import Callable, Sequence
 from copy import copy
 from dataclasses import dataclass
-from math import isfinite, sumprod
+from fractions import Fraction
+from itertools import product
+from math import isfinite, prod, sumprod
 from typing import NamedTuple, cast
 
 from .. import _core, equilibrium as eq
@@ -76,7 +78,7 @@ class ActionMap:
     inputs: tuple[Axis, ...]
     outputs: tuple[Axis, ...]
     branches: tuple[tuple[DensityBranch, DensityBranch], ...]
-    _evaluate: Callable[[Vector, tuple[Directions, ...]], Sequence[Batch]]
+    _evaluate: Callable[[Vector, tuple[Directions, ...]], Sequence[Vector]]
 
     def value(self, point: Sequence[float]) -> Vector:
         """Return the ordered central values."""
@@ -88,7 +90,7 @@ class ActionMap:
             raise ValueError("actions support at most three directions")
         n = len(self.inputs)
         request = tuple(_vector(d, n) for d in directions)
-        return _read(self._evaluate(_vector(point, n), (request,))[0], len(request))
+        return self._evaluate(_vector(point, n), (request,))[0]
 
     def jvp(self, point: Sequence[float], tangent: Sequence[float]) -> Vector:
         """Apply the native first derivative to one physical tangent."""
@@ -102,7 +104,7 @@ class ActionMap:
         fixed = tuple(_vector(d, n) for d in directions)
         requests = tuple((*fixed, tuple(float(i == j) for j in range(n))) for i in range(n))
         columns = self._evaluate(_vector(point, n), requests)
-        return tuple(zip(*(_read(c, len(fixed) + 1) for c in columns), strict=True))
+        return tuple(zip(*columns, strict=True))
 
     def vjp(self, point: Sequence[float], cotangent: Sequence[float]) -> Vector:
         """Apply the transpose of the native column matrix to output weights."""
@@ -187,7 +189,10 @@ def _pressure_side(batch: PropertyActionBatch) -> DensityBranch:
         raise ActionUnavailable(f"{batch.density_status}: {batch.density_message}", batch)
     side = batch.diagnostics.returned_branch
     if side == DensityBranch.Unspecified and batch.diagnostics.stable_root_count != 1:
-        raise ActionUnavailable("pressure branch not identified and no single root established", batch)
+        raise ActionUnavailable(
+            "pressure branch not identified and no single root established. "
+            f"{batch.density_status}: {batch.density_message}", batch
+        )
     return side
 
 
@@ -209,12 +214,13 @@ def _properties(model: Mixture, T: float, coordinate: float, x: Sequence[float] 
             raise ActionUnavailable(f"branch_mismatch: requested {phase}, returned {returned}", initial)
         branches = ((requested, returned),)
 
-    def evaluate(q: Vector, requests: tuple[Directions, ...]) -> Sequence[PropertyActionBatch]:
+    def evaluate(q: Vector, requests: tuple[Directions, ...]) -> Sequence[Vector]:
         composition = chart.lift(q[2:], point=True)
+        order = len(requests[0])
         if phase is None:
-            return [model.density_actions(*q[:2], x=composition, observables=obs, directions=[
+            return [_read(model.density_actions(*q[:2], x=composition, observables=obs, directions=[
                 DensityActionDirection(d[0], d[1], chart.lift(d[2:], point=False)) for d in directions
-            ]) for directions in requests]
+            ]), order) for directions in requests]
         paths = [[PressureActionDirection(d[0], d[1], chart.lift(d[2:], point=False)) for d in ds] for ds in requests]
         if len(paths) > 1 and len(paths[0]) == 1:
             batches = model.pressure_first_actions(*q[:2], x=composition, phase=phase, observables=obs,
@@ -226,7 +232,7 @@ def _properties(model: Mixture, T: float, coordinate: float, x: Sequence[float] 
             side = _pressure_side(batch)
             if side != returned:
                 raise ActionUnavailable(f"branch changed from {returned} to {side}", batch)
-        return batches
+        return [_read(batch, order) for batch in batches]
 
     outputs = _property_axes(model, obs) if obs else (Axis("rho", "mol/m^3"),)
     return ActionMap(point, inputs, outputs, branches, evaluate)
@@ -274,7 +280,26 @@ def solved(model: Mixture, result: eq.EquilibriumResult, *,
             tp[i] = d[k]
         return eq.SolvedStateActionDirection(tp[0], tp[1], chart.lift(d[len(controls):], point=False), active)
 
-    def evaluate(q: Vector, requests: tuple[Directions, ...]) -> Sequence[eq.SolvedStateActionBatch]:
+    def terms(d: Vector) -> list[tuple[float, eq.SolvedStateActionDirection]]:
+        lifted = direction(d)
+        j = chart.counterion
+        if j is None:
+            return [(1.0, lifted)]
+        feed = lifted.feed_amounts_mol
+        if not sum(z * Fraction(x) for z, x in zip(chart.charges, feed, strict=True) if z and x):
+            return [(1.0, lifted)]
+        # A rounded dependent increment cannot represent this neutral sum.
+        # Scale each basis vector so even multivalent counterions lift exactly.
+        ref = 0 if chart.balance is None else chart.charges[chart.balance]
+        scale = float(abs(chart.charges[j] - ref))
+        return [(x / scale, direction(tuple(scale if i == k else 0.0 for k in range(len(d)))))
+                for i, x in enumerate(d) if x]
+
+    # The native solved reader requires at least one direction, even for a primal read.
+    zero = direction((0.0,) * len(point))
+    initial = eq.solved_state_actions(compiled, result, eq.SolvedStateActionRequest(obs, [zero]))
+
+    def evaluate(q: Vector, requests: tuple[Directions, ...]) -> Sequence[Vector]:
         system, state = compiled, result
         if q != point:
             moved = result.declaration
@@ -289,15 +314,26 @@ def solved(model: Mixture, result: eq.EquilibriumResult, *,
             sides = tuple(state.identified_phase_states(system))
             if sides != returned:
                 raise ActionUnavailable(f"branch changed from {returned} to {sides}", state)
-        if len(requests) > 1 and len(requests[0]) == 1:
-            return eq.solved_state_first_actions(system, state, obs, [direction(ds[0]) for ds in requests])
-        # The native solved reader requires at least one direction. For a
-        # primal read only its central value is consumed, even on refusal.
-        return [eq.solved_state_actions(system, state, eq.SolvedStateActionRequest(
-            obs, [direction(d) for d in ds] or [direction((0.0,) * len(point))]
-        )) for ds in requests]
+        order = len(requests[0])
+        if len(requests) > 1 and order == 1:
+            # Each Jacobian column has a single nonzero coordinate.
+            axes = [term for (d,) in requests for term in terms(d)]
+            batches = eq.solved_state_first_actions(system, state, obs, [v for _, v in axes])
+            return [tuple(w * x for x in _read(batch, order)) for (w, _), batch in zip(axes, batches, strict=True)]
 
-    initial = evaluate(point, ((),))[0]
+        def contract(ds: Directions) -> Vector:
+            weights, values = [], []
+            for combination in product(*(terms(d) for d in ds)):
+                path = [v for _, v in combination] or [zero]
+                batch = eq.solved_state_actions(system, state, eq.SolvedStateActionRequest(obs, path))
+                values.append(_read(batch, order))
+                weights.append(prod(w for w, _ in combination))
+            if weights == [1.0]:
+                return values[0]
+            return tuple(sumprod(weights, row) for row in zip(*values, strict=True))
+
+        return [contract(ds) for ds in requests]
+
     outputs = tuple(Axis(f"{_name(o.kind)}[{o.phase},{o.component}]" + (
         f"/{_name(o.property)}" if o.kind == eq.SolvedStateObservableKind.PhaseProperty else ""
     ), row.unit) for o, row in zip(obs, initial.results, strict=True))

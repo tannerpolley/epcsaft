@@ -1,15 +1,15 @@
 """Fixed-branch AD clients must see the native values, columns and refusals."""
 
 from collections.abc import Sequence
-from math import isclose, isfinite, sumprod
+from math import inf, isclose, isfinite, nextafter, sumprod
 
 import pytest
 
 from epcsaft import (
     DensityActionDirection, DensityBranch, Mixture, Parameters, PressureActionDirection,
-    PropertyActionBatch, PropertyActionStatus, PropertyObservable as O, ad, equilibrium as eq,
+    PropertyActionBatch, PropertyActionStatus, PropertyObservable as O, Pure, ad, equilibrium as eq,
 )
-from tests.native_inputs import A_RECORD, dimer_problem, mixed_difference, twin_ethane
+from tests.native_inputs import A_RECORD, dimer_problem, mixed_difference, parameters, twin_ethane
 from tests.packets import parameters_json
 
 
@@ -126,6 +126,51 @@ def test_pressure_branch_and_missing_property(binary: Mixture) -> None:
     missing = ad.density(binary, 300, 5000, x=(0.4, 0.6), observables=(O.TotalEnthalpy, *opts))
     with pytest.raises(ad.ActionUnavailable, match="MissingThermochemistry"):
         missing.value(missing.point)
+
+
+def test_retained_pressure_root_keeps_native_failure_in_text() -> None:
+    # Same adjacent-density toluene witness as test_density_diagnostics.
+    model = Pure(parameters(((92.141, 2.8149, 3.7169, 285.69),)), solver_options={"DENSITY_ROOT_RESIDUAL": 1e-15})
+    T, rho = 200.6339144215531, 10273.500914941198
+    lo, hi = (model.state(T, rho=r).pressure for r in (rho, nextafter(rho, inf)))
+    with pytest.raises(ad.ActionUnavailable, match="pressure branch not identified") as caught:
+        ad.pressure(model, T, lo + (hi - lo) / 4, phase="liquid", observables=[])
+    batch = caught.value.native
+    assert isinstance(batch, PropertyActionBatch) and batch.molar_density == rho
+    assert "converged_to_floor" in batch.density_message
+    assert f"{batch.density_status}: {batch.density_message}" in str(caught.value)
+
+
+def test_solved_mixed_salts_preserve_neutral_actions() -> None:
+    species = ("water", "lithium-cation", "sodium-cation", "chloride-anion")
+    model = Mixture(Parameters.from_json(parameters_json("figiel-2025-validation-parameters", 3), components=species))
+    obs = eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseMolarDensity)
+
+    def solved_feed(li: float, na: float) -> ad.ActionMap:
+        feed = eq.Amounts(dict(zip(species, (55., li, na, 0.2), strict=True)))
+        problem = eq.Problem(T=298.15, P=1e5, phases=[eq.Phase("L", kind="liquid")], feed=feed)
+        return ad.solved(model, eq.solve_equilibrium(model, problem), observables=[obs])
+
+    mapping = solved_feed(0.1, 0.1)
+    q = mapping.point
+    d = (0., 0., 0., 0.1, 0.2)
+    same(mapping.jvp(q, d)[0], sumprod(mapping.vjp(q, (1.,)), d))
+    # The same direction scaled by 5/4 lifts without rounding the chloride increment.
+    exact = (0., 0., 0., 0.125, 0.25)
+    for order in (2, 3):
+        fixed = (d,) * (order - 1)
+        expected = mapping.mixed(q, *((exact,) * order))[0] * 0.8 ** order
+        same(mapping.mixed(q, *fixed, d)[0], expected)
+        jacobian = mapping.jacobian(q, *fixed)[0]
+        same(sumprod(jacobian, d), expected)
+        water = (0., 0., 1., 0., 0.)
+        same(mapping.mixed(q, water, *fixed)[0], jacobian[2])
+
+    absent = solved_feed(0., 0.2)
+    with pytest.raises(ad.ActionUnavailable, match="IonicInsertion") as caught:
+        absent.jvp(absent.point, d)
+    assert isinstance(caught.value.native, eq.SolvedStateActionBatch)
+    assert caught.value.native.results[0].action is None
 
 
 def test_solved_feed_and_pressure_density_through_third_order(binary: Mixture) -> None:
