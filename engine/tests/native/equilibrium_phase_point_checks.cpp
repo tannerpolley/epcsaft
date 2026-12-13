@@ -789,28 +789,32 @@ void check_s2() {
         CHECK(close_pressure_jet(pressure_series.rows[1][row], centered_first)
               && close_pressure_jet(pressure_series.rows[2][row], centered_second_coefficient));
     }
-    CHECK(recording_support::refusal([&] {
-        (void)free_pressure_compiled.row_series(
-            free_pressure_prepared,
-            {free_pressure_prepared.point,
-             std::vector<double>(free_pressure_prepared.point.size(), 0.0),
-             std::vector<double>(free_pressure_prepared.point.size(), 0.0),
-             std::vector<double>(free_pressure_prepared.point.size(), 0.0)},
-            pressure_control, 3);
-    }).find("row series pressure/T/parameter order is unsupported") != std::string::npos);
-    const auto fixed_pressure_compiled = epcsaft::equilibrium::compile_problem(
-        reference_model, referenced);
-    const auto fixed_pressure_prepared = fixed_pressure_compiled.prepare(
-        fixed_pressure_compiled.generic_point());
-    CHECK(recording_support::refusal([&] {
-        (void)fixed_pressure_compiled.row_series(
-            fixed_pressure_prepared,
-            {fixed_pressure_prepared.point,
-             std::vector<double>(fixed_pressure_prepared.point.size(), 0.0),
-             std::vector<double>(fixed_pressure_prepared.point.size(), 0.0),
-             std::vector<double>(fixed_pressure_prepared.point.size(), 0.0)},
-            pressure_control, 3);
-    }).find("row series pressure/T/parameter order is unsupported") != std::string::npos);
+    const auto fixed_pressure_compiled = epcsaft::equilibrium::compile_problem(reference_model, referenced);
+    const auto fixed_pressure_prepared = fixed_pressure_compiled.prepare(fixed_pressure_compiled.generic_point());
+    // With phase coordinates fixed, nu contracts the pressure response of the chemical
+    // rows to -C_PPP. The pressure chart includes d³ln(P/RT)[P,P,P] = 2 per component.
+    const epcsaft::PressureActionDirection dp{0, 1e5, {0, 0, 0}, {}};
+    const auto phi = reference_model.pressure_actions(300, 1e5, {1, 0, 0}, epcsaft::DensityBranch::Liquid,
+        {epcsaft::PropertyObservable::LogFugacityCoefficient}, {dp, dp, dp});
+    double forcing = 0;
+    for (std::size_t i = 0; i < nu.size(); ++i) forcing -= nu[i] * (phi.results[i].action.value() + 2);
+    const auto check_cubic = [&](const auto& system, const auto& center) {
+        std::vector<std::vector<double>> state(4, std::vector<double>(center.point.size()));
+        state[0] = center.point;
+        if (system.problem.pressure.free) state[1][system.primal_size - 1] = dp.pressure;
+        pressure_control[1] = system.problem.pressure.free ? 0 : dp.pressure;
+        const auto series = system.row_series(center, state, pressure_control, 3);
+        CHECK(series.energy == epcsaft::PropertyActionStatus::Available);
+        double contraction = 0;
+        for (std::size_t i = 0; i < system.rows.size(); ++i) {
+            const auto& row = system.rows[i];
+            if (row.kind == epcsaft::equilibrium::RowKind::Chemical && row.phase == 0)
+                contraction += nu[row.index] * 6 * series.rows[3][i];
+        }
+        CHECK(std::abs(forcing) > 1e-12 && std::abs(contraction - forcing) <= 1e-12 + 1e-10 * std::abs(forcing));
+    };
+    check_cubic(free_pressure_compiled, free_pressure_prepared);
+    check_cubic(fixed_pressure_compiled, fixed_pressure_prepared);
     std::fill(pressure_control.begin(), pressure_control.end(), 0.0);
     pressure_control[2] = 1.0;
     const auto fixed_feed_series = fixed_pressure_compiled.row_series(
