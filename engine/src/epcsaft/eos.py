@@ -379,6 +379,16 @@ class Pure(Mixture):
             raise ParameterError("Pure requires exactly one component")
         super().__init__(parameters, thermochemistry=thermochemistry, active_parameters=active_parameters, solver_options=solver_options)
 
+    @classmethod
+    def from_name(
+        cls, name: str, *, packet: str, root: str | Path | None = None,
+        thermochemistry: ThermochemistryRecord | None = None, active_parameters: Sequence[ActiveParameter] | None = None,
+        solver_options: Mapping[str, float] | None = None,
+    ) -> Self:
+        """Resolve one exact identifier in an explicit packet/version as in Mixture.from_names."""
+        return cls.from_names([name], packet=packet, root=root, thermochemistry=thermochemistry,
+                              active_parameters=active_parameters, solver_options=solver_options)
+
     def density_pathology_report(
         self, temperature_nodes: Sequence[float], P: float, *,
         density_request: DensityDiagnosticRequest | None = None,
