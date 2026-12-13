@@ -54,6 +54,47 @@ The example uses distinct phase starts rather than starting from the final
 native TP solution. Native calculations remain the Engine's responsibility;
 IDAES owns the process balances, fugacity equalities and outer solver.
 
+### Pressure-property selectors
+
+Use the phase's `equation_of_state_options` from `property_configuration`
+and look up the selector in `options["rows"]`. The ASL arguments are
+temperature (K), pressure (Pa), $C$ nonnegative weights in Engine component
+order, active parameters in model order and native units, then the record,
+row and phase strings (`"0"` liquid, `"1"` vapor). Weights must have a
+positive sum and satisfy charge balance. The callback differentiates through
+charge projection and normalization. Active inputs always start at $2+C$.
+
+Density and molar enthalpy occupy rows 0 and 1. Component $i$ uses
+$2+i$ for $\ln\phi_i$ and solid $s$ uses $2+C+s$ for its saturation
+right side, both zero-based. With $N_s$ declared solids, let $b=2+C+N_s$.
+
+| Selector key | Row | Native unit |
+|---|---|---|
+| `osmotic_pressure` | $b$ | Pa |
+| `osmotic_pressure_constant_volume` | $b+1$ | Pa |
+| `ln_solvent_activity` | $b+2$ | 1 |
+| `compressibility_factor` | $b+3$ | 1 |
+| `speed_of_sound` | $b+4$ | m/s |
+| `isothermal_compressibility` | $b+5$ | 1/Pa |
+| `isobaric_expansivity` | $b+6$ | 1/K |
+| `joule_thomson_coefficient` | $b+7$ | K/Pa |
+
+For the first three rows pass `solvent=` with a neutral Engine component
+ID and select liquid with positive solvent mole fraction. The
+[exact pressure](states-and-properties.md#electrolyte-reference-quantities) can return
+`PressureLimit`, `NoCrossing` or `Unresolved` while the common-pressure
+estimate and log activity remain available. No estimate replaces a refused
+exact value. Omitting the solvent preserves the v5 record and all five
+response selectors. Missing calorics can prevent sound speed and the
+Joule–Thomson coefficient while leaving mechanical rows available.
+
+`epcsaft_pressure_property` supplies requested gradients and packed
+Hessians on supported axes. Only live arguments (absent or zero ASL
+`dig` flags) and pairs of live arguments participate. Derivatives use
+the row unit divided by each differentiated input unit.
+`epcsaft_pressure_property_first_order` returns the same value and gradient
+and leaves live Hessian entries NaN even after an exact call.
+
 ### Library and external solver setup
 
 `epcsaft.idaes.asl_library()` resolves the adapter beside the loaded `_core`
