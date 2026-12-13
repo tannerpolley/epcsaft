@@ -445,6 +445,7 @@ struct DensityRoot final {
 };
 
 namespace properties {
+double safeguarded_step(double lower, double upper, double proposal);
 struct PressurePoint final {
     double density = 0, pressure = 0, slope = 0, curvature = 0;
     double uncertainty = 0, site_uncertainty = 0;
@@ -1056,6 +1057,33 @@ EPC_API InfiniteDilutionReference solvent_reference(const HelmholtzModel&, doubl
 EPC_API SolventActivity solvent_activity(const HelmholtzModel&, double, double, const std::vector<double>&,
     const InfiniteDilutionReference&, std::optional<State> state = std::nullopt,
     std::optional<double> formula_solute_ratio = std::nullopt);
+
+enum class OsmoticPressureStatus { Available, ConstantVolumeOnly, PressureLimit, NoCrossing, Unresolved };
+struct OsmoticEndpoint final {
+    State pure;
+    double osmotic_pressure_pa, residual_j_per_mol, projected_error_pa, pressure_tolerance_pa;
+};
+struct OsmoticPressure final {
+    OsmoticPressureStatus status = OsmoticPressureStatus::Unresolved;
+    std::string cause;
+    std::optional<State> solution, pure_at_solution_pressure;
+    std::optional<OsmoticEndpoint> lower, upper;
+    std::optional<double> osmotic_pressure_constant_volume, trial_pressure_pa;
+    std::optional<DensityPressureClosure> trial_closure;
+    double chemical_tolerance_j_per_mol;
+    const OsmoticEndpoint* candidate() const {
+        if (!lower) return nullptr;
+        return std::abs(lower->residual_j_per_mol) <= std::abs(upper->residual_j_per_mol) ? &*lower : &*upper;
+    }
+    std::optional<double> value() const {
+        if (status != OsmoticPressureStatus::Available) return {};
+        return candidate()->osmotic_pressure_pa;
+    }
+};
+enum class OsmoticRequest { Exact, ConstantVolume };
+EPC_API OsmoticPressure osmotic_pressure(const HelmholtzModel&, double temperature, double pressure,
+    const std::vector<double>& composition, std::size_t solvent, OsmoticRequest request = OsmoticRequest::Exact,
+    const InfiniteDilutionReference* reference = nullptr);
 
 struct ApparentValue final {
     PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;

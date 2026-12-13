@@ -1139,6 +1139,133 @@ SolventActivity solvent_activity(const HelmholtzModel &model, double t, double p
     return out;
 }
 
+// EqID: osmotic_pressure. The solution and pure sides use the same density standard.
+OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
+                                 std::size_t s, OsmoticRequest request, const InfiniteDilutionReference *reference) {
+    using Outcome = OsmoticPressureStatus;
+    core::Scope scope("osmotic_pressure");
+    model.validate_electroneutrality(x);
+    if (s >= x.size() || model.parameters().charge_number[s] || !(x[s] > 0))
+        throw std::invalid_argument("osmotic pressure requires a neutral solvent with positive mole fraction");
+    const auto pure = unit(x.size(), s);
+    const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    OsmoticPressure out;
+    out.chemical_tolerance_j_per_mol = rt * model.solver_options().value(policy::row);
+    const auto admitted = [&](const State &state) {
+        if (const auto refusal = properties::liquid_reference_refusal(state)) {
+            out.status = Outcome::PressureLimit;
+            out.cause = *refusal;
+            return false;
+        }
+        if (properties::regular_density(state.molar_density, state.pressure_density_derivative,
+                                        state.density_convergence))
+            return true;
+        out.cause = state.density_convergence->cause;
+        if (out.cause.empty()) out.cause = "irregular liquid density response";
+        return false;
+    };
+    const auto endpoint = [&](State state) {
+        const auto &solution = *out.solution;
+        const double rho = state.molar_density;
+        const double delta = require_component_property(state.residual_chemical_potential_over_rt[s]) -
+                             require_component_property(solution.residual_chemical_potential_over_rt[s]);
+        const double residual = rt * (delta + std::log1p((rho - solution.molar_density) / solution.molar_density)
+                                      - std::log(x[s]));
+        const double projected = std::abs(residual) * rho;
+        if (!std::isfinite(projected)) throw std::runtime_error("nonfinite solvent chemical potential difference");
+        const double limit = properties::pressure_limit(rho, rt, state.requested_pressure,
+                                                         model.solver_options().value(policy::density));
+        const double pi = p - state.requested_pressure;
+        return OsmoticEndpoint{std::move(state), pi, residual, projected, limit};
+    };
+    try {
+        if (reference && reference->pure_solvent_state &&
+            reference->pure_solvent_state->closed_at(model.identity(), t, p, pure))
+            out.pure_at_solution_pressure = reference->pure_solvent_state;
+        else
+            out.pure_at_solution_pressure = model.state_at_pressure(t, p, pure, Branch::Liquid, {}, false, true);
+        if (!admitted(*out.pure_at_solution_pressure)) return out;
+        if (x == pure)
+            out.solution = out.pure_at_solution_pressure;
+        else {
+            out.solution = model.state_at_pressure(t, p, x, Branch::Liquid, {}, false, true);
+            if (!admitted(*out.solution)) return out;
+        }
+        out.lower = out.upper = endpoint(*out.pure_at_solution_pressure);
+        out.osmotic_pressure_constant_volume = out.lower->residual_j_per_mol * out.lower->pure.molar_density;
+        if (request == OsmoticRequest::ConstantVolume) {
+            out.status = Outcome::ConstantVolumeOnly;
+            return out;
+        }
+        const auto budget = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
+        for (std::size_t step = 0;; ++step) {
+            const auto &best = *out.candidate();
+            const auto &anchor = best.pure;
+            const double q = anchor.requested_pressure, rho = anchor.molar_density;
+            const bool bracketed = out.lower->residual_j_per_mol <= 0 && out.upper->residual_j_per_mol >= 0;
+            if (bracketed && std::abs(best.residual_j_per_mol) <= out.chemical_tolerance_j_per_mol &&
+                best.projected_error_pa <= best.pressure_tolerance_pa) {
+                out.status = Outcome::Available;
+                return out;
+            }
+            if (step == budget) {
+                out.cause = "osmotic equality refinement budget exhausted";
+                return out;
+            }
+            const double correction = best.residual_j_per_mol * rho;
+            double next;
+            if (bracketed) {
+                next = properties::safeguarded_step(out.lower->pure.requested_pressure,
+                                                    out.upper->pure.requested_pressure, q - correction);
+            } else {
+                // Start with the tangent intercept. Expand within a half anchor window until signs differ.
+                const double span = rho * anchor.pressure_density_derivative *
+                                    std::expm1(policy::DENSITY_ANCHOR_LOG_WINDOW.value / 2);
+                next = q - std::clamp(step ? 2 * correction : correction, -span, span);
+                // Lower boundary of the regular pressure interval (#469, #471), in Pa.
+                constexpr double minimum_pressure = 1;
+                if (correction > 0 && q <= minimum_pressure) {
+                    out.status = q < p ? Outcome::NoCrossing : Outcome::PressureLimit;
+                    out.cause = "lower pressure limit of the qualified pure liquid interval";
+                    return out;
+                }
+                if (correction > 0) next = std::max(next, minimum_pressure);
+            }
+            if (!std::isfinite(next) || next == q ||
+                (bracketed && (next == out.lower->pure.requested_pressure || next == out.upper->pure.requested_pressure))) {
+                out.cause = "no representable pressure step toward the equality";
+                return out;
+            }
+            out.trial_pressure_pa = next;
+            // A cold retry after an anchor miss could silently select a disconnected root.
+            auto trial = model.state_at_pressure(t, next, pure, Branch::Liquid, rho, false, true);
+            out.trial_closure = trial.density_pressure_closure;
+            if (!admitted(trial)) return out;
+            if (trial.molar_density == rho) {
+                out.cause = "pressure correction retained the same density within the density closure allowance";
+                return out;
+            }
+            auto point = endpoint(std::move(trial));
+            scope.probe("osmotic_pressure_trial", {next, point.residual_j_per_mol, point.projected_error_pa}, step);
+            out.trial_pressure_pa.reset();
+            out.trial_closure.reset();
+            const bool lower = bracketed ? point.residual_j_per_mol < 0 : next < q;
+            if (!bracketed && ((best.residual_j_per_mol < 0) != (point.residual_j_per_mol < 0)))
+                (lower ? out.upper : out.lower) = best;
+            (lower ? out.lower : out.upper) = std::move(point);
+        }
+    } catch (const core::ConvergenceFailure &error) {
+        if (error.record.stop == core::Stop::left_domain) out.status = Outcome::PressureLimit;
+        out.cause = error.what();
+    } catch (const core::FluidDomainError &error) {
+        out.status = Outcome::PressureLimit;
+        out.cause = error.what();
+    } catch (const std::runtime_error &error) {
+        out.cause = error.what();
+    }
+    return out;
+}
+
 bool InfiniteDilutionReference::matches(const HelmholtzModel &producer, double t, double p,
                                         const std::vector<double> &solvent) const {
     const auto closed = [&](const State &state) {

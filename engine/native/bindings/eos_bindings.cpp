@@ -562,6 +562,25 @@ void register_eos(nb::module_& module) {
         return domain_point_if(epcsaft::solvent_activity(model, T, P, x, reference), model, x, T, P, std::nullopt,
             bindings::available<&SolventActivity::solvent_activity>);
     }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "reference"_a);
+    EPCSAFT_ENUM(module, OsmoticPressureStatus, Available, ConstantVolumeOnly, PressureLimit, NoCrossing, Unresolved);
+    EPCSAFT_RESULT(module, OsmoticEndpoint, pure, osmotic_pressure_pa, residual_j_per_mol, projected_error_pa,
+        pressure_tolerance_pa);
+    EPCSAFT_DOMAIN_CLASS(module, OsmoticPressure)
+        EPCSAFT_READONLY(OsmoticPressure, status, cause, solution, pure_at_solution_pressure, lower, upper,
+            osmotic_pressure_constant_volume, chemical_tolerance_j_per_mol, trial_pressure_pa, trial_closure)
+        .def_prop_ro("candidate", &OsmoticPressure::candidate, nb::rv_policy::reference_internal)
+        .def_prop_ro("value", &OsmoticPressure::value);
+    module.def("osmotic_pressure", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
+        std::size_t solvent, const InfiniteDilutionReference& reference, bool constant_volume_only) {
+        const auto request = constant_volume_only ? OsmoticRequest::ConstantVolume : OsmoticRequest::Exact;
+        return domain_result(osmotic_pressure(model, t, p, x, solvent, request, &reference), &model,
+            [&](auto& rows, const OsmoticPressure& result) {
+                if (result.solution) outside_domains(rows, model.parameters(), model.domains.get(), x, t, p, 0);
+                if (const auto* candidate = result.candidate())
+                    outside_domains(rows, model.parameters(), model.domains.get(), candidate->pure.composition,
+                        t, candidate->pure.requested_pressure, 1);
+            });
+    }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "solvent"_a, "reference"_a, "constant_volume_only"_a);
     EPCSAFT_RESULT(module, ApparentValue, status, cause, value, subtraction_error);
     EPCSAFT_DOMAIN_CLASS(module, ApparentProperties)
         EPCSAFT_READONLY(ApparentProperties, background, solution, diluted, volume, isobaric_heat_capacity,

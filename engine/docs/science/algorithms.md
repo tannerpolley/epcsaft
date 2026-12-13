@@ -3928,6 +3928,33 @@ before this reporting restriction. Qualification is limited to the
 retained aqueous chloride packets at 298.15 K and 1 bar; neither the floor nor
 the observed trace error is a universal accuracy guarantee.
 
+For EqID: `osmotic_pressure`, close the solution and the named pure solvent
+as regular liquids at the solution pressure $P$. The constant-volume request
+stops here. For the exact request, start at $P$ and follow the sign of
+$-F$ toward the unique possible crossing. Limit the pressure step by the
+local pressure slope times a half-window density displacement from ALG-DENSITY.
+Use the tangent intercept initially and twice the remaining Newton correction
+while seeking opposite signs. Close each trial strictly from its preceding
+liquid density anchor. A failed anchored trial never starts a cold search.
+Keep the evaluated pure endpoints, signed $RTF$ in J/mol and
+$RT|F|/v^*$ in Pa. At opposite signs refine from the smaller absolute
+residual with the ALG-DENSITY interior Newton step or bracket midpoint.
+A zero at $P$ needs no pressure displacement.
+
+Require both $|F|$ within `EQUILIBRIUM_ROW_RESIDUAL` and the projected
+pressure error within the ALG-DENSITY pressure allowance at $p^*$,
+using the caller's effective controls. Use `DENSITY_MAX_ITERATIONS`
+for the pressure search. A same-sign interval ending at the evaluated
+1 Pa lower boundary reports no crossing on that interval. This gives no
+sub-Pascal or tensile-liquid qualification. A liquid domain limit and an
+unresolved trial have separate outcomes. In particular, if the density
+closure returns the anchor unchanged while the equality still misses its
+target, retain the trial closure and report the unresolved correction.
+Keep the closest evaluated endpoint and any common-pressure estimate.
+The quadratic estimate in the
+equation assumes exact closure, so include closure and arithmetic error
+when checking it numerically.
+
 For an explicitly referenced neutral reaction, use
 `neutral_reaction_reference_transfer`: one pure neutral solvent, charge-neutral
 positive solute ratios and one declared source basis per reaction. Resolve one

@@ -5017,6 +5017,59 @@ def solvent_activity(model: HelmholtzModel, temperature: float, pressure: float,
     """
     ...
 
+class OsmoticPressureStatus:
+    """Outcome of the pure liquid pressure search."""
+    Available: OsmoticPressureStatus
+    """The signed pressure difference satisfies both closure criteria."""
+    ConstantVolumeOnly: OsmoticPressureStatus
+    """Only the common-pressure approximation was requested."""
+    PressureLimit: OsmoticPressureStatus
+    """The required pressure lies outside the admitted liquid interval."""
+    NoCrossing: OsmoticPressureStatus
+    """The evaluated interval has same-sign residuals at both ends."""
+    Unresolved: OsmoticPressureStatus
+    """A trial or refinement could not establish closure."""
+
+class OsmoticEndpoint:
+    """An evaluated pure liquid endpoint on the connected branch."""
+    pure: State
+    """Pressure-closed state with the requested pressure in Pa."""
+    osmotic_pressure_pa: float
+    """Signed pressure difference at this trial, including an unqualified candidate."""
+    residual_j_per_mol: float
+    """Pure minus solution solvent chemical potential in J/mol."""
+    projected_error_pa: float
+    """Absolute residual divided by the endpoint molar volume in Pa."""
+    pressure_tolerance_pa: float
+    """Pressure allowance from the native density closure in Pa."""
+
+class OsmoticPressure:
+    """Solvent equality, endpoint evidence and separate common-pressure estimate."""
+    domain_violations: list[OutsideDomain] | None
+    status: OsmoticPressureStatus
+    cause: str
+    solution: State | None
+    pure_at_solution_pressure: State | None
+    lower: OsmoticEndpoint | None
+    upper: OsmoticEndpoint | None
+    candidate: OsmoticEndpoint | None
+    """Endpoint with smaller absolute chemical potential residual, even on a miss."""
+    value: float | None
+    """Signed solution minus pure pressure in Pa when the equality closes."""
+    osmotic_pressure_constant_volume: float | None
+    """Constant-volume approximation in Pa, independent of equality closure."""
+    chemical_tolerance_j_per_mol: float
+    """Equilibrium row tolerance times RT in J/mol."""
+    trial_pressure_pa: float | None
+    """Pressure of an unsuccessful pure liquid trial in Pa."""
+    trial_closure: DensityPressureClosure | None
+    """Achieved density closure of an unsuccessful trial, when evaluated."""
+
+def osmotic_pressure(model: HelmholtzModel, temperature: float, pressure: float, composition: Sequence[float],
+                     solvent: int, reference: InfiniteDilutionReference, constant_volume_only: bool) -> OsmoticPressure:
+    """Evaluate a named solvent at solution temperature in K and pressure in Pa."""
+    ...
+
 class ApparentValue:
     """One formula quantity with its local subtraction and pressure closure error."""
     status: PropertyActionStatus

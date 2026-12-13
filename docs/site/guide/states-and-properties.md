@@ -93,6 +93,25 @@ The [NaCl notebook](../examples/aqueous-nacl-activity.ipynb),
 [reference calls](../api/reference.rst) show these operations. They do not
 supply an arbitrary single-ion convention or a global stability proof.
 
+For a membrane permeable to one neutral solvent, set the reference pressure
+to the **solution** pressure. Supply electroneutral solution mole fractions
+and name the solvent explicitly, even in a solvent blend.
+
+```python
+result = reference.osmotic_pressure(x=x, solvent="water")
+pi = result.value  # Pa, or None if the equality did not close
+estimate = result.osmotic_pressure_constant_volume  # Pa, if available
+```
+
+The signed pressure difference is positive when the matching pure liquid
+is at lower pressure. Inspect `result.status`, `cause` and the `lower` and
+`upper` pure endpoints before using a finite `candidate`. Each endpoint
+reports its chemical potential residual in J/mol and projected error in Pa.
+A concentrated ambient solution can have no crossing on the evaluated
+liquid interval down to 1 Pa. No tensile branch is assumed.
+To request just the common-pressure estimate, use
+`reference.osmotic_pressure_constant_volume(x=x, solvent="water")`.
+It holds the pure solvent molar volume fixed at the solution pressure.
 
 Derived state outputs include speed of sound, Joule–Thomson coefficient and
 compressibilities when requested and available. Partial molar volume, enthalpy
