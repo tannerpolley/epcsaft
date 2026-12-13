@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,15 @@ def recipe(directory: Path, archive: Path, commit: str, python: str, source: Pat
                           'if errorlevel 1 exit /b 1\n"%PYTHON%" -B engine/tools/stage_bundled_packets.py')
     bindings.write_text(script + '\nif errorlevel 1 exit /b 1\n"%PYTHON%" "%RECIPE_DIR%\\stage.py"\n')
     return template
+
+
+def compiler_identity(log: str) -> str:
+    # build-ipopt-win.sh probes these drivers in order. InstalledDir includes the scratch path.
+    drivers = ("CC", "CXX", "F77")
+    probes = re.findall(r"^((?:clang|flang) version \S+)[ \t]*\nTarget: (\S+)[ \t]*$", log, re.MULTILINE)
+    if len(probes) != len(drivers):
+        raise ValueError("expected three Windows compiler versions and targets")
+    return "\n".join(f"{driver}: {version}, Target: {target}" for driver, (version, target) in zip(drivers, probes))
 
 
 def check_import_library(data: bytes, dll: str) -> None:
@@ -146,7 +156,7 @@ def build(rattler: Path, python: str, platform: str, commit: str, archive: Path)
         dependencies = provenance(wheel, abi, stage, cache / "pkgs", sources)
         deps = evidence / "deps.json"
         deps.write_text(json.dumps(dependencies, indent=2, sort_keys=True))
-        compiler = (stage / "compilers.txt").read_text().strip()
+        compiler = compiler_identity((evidence / "compilers.txt").read_text(encoding="utf-8"))
         subprocess.run([sys.executable, candidate / "tools/wheel_staging.py", "--wheel", wheel,
                         "--archive", archive, "--commit", commit, "--toolchain", compiler,
                         "--licenses-dir", stage / "notices", "--dependencies", deps], check=True)
