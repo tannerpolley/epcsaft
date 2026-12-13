@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import re
 import tomllib as tomllib  # compatibility import
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from difflib import get_close_matches
 from importlib import import_module, resources
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .parameters import Parameters, _named, _packet_manifest, _packet_records, _walk_mappings
+from .parameters import (
+    ParameterError, Parameters, _named, _packet_manifest, _packet_records, _records, _walk_mappings, document_mapping,
+)
 
 _ELEMENTS = set(
     "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr "
@@ -249,7 +251,8 @@ def _selected_packet_identifiers(
     return found
 
 
-def find_packets(query: str, root: str | Path | None = None, *, structure: bool | None = None) -> PacketMatches:
+def find_packets(query: str, root: str | Path | None = None, *, structure: bool | None = None,
+                 packet: str | None = None) -> PacketMatches:
     """Find matching parameter documents and trial their single-component selections.
 
     Parameters
@@ -264,6 +267,8 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
     structure : bool, optional
         Interpret the query as SMILES and match canonical isomeric structures.
         Requires the optional RDKit dependency.
+    packet : str, optional
+        Restrict discovery to this exact packet ID/version.
 
     Returns
     -------
@@ -281,7 +286,7 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
     ValueError
         The query is invalid SMILES in structure mode.
     """
-    directory = installed_packet_root() if root is None else Path(root)
+    directory = installed_packet_root() if root is None else Path(root).absolute()
     if not directory.is_dir():
         raise FileNotFoundError(f"No packet directory at {directory}. Pass root= with the path to a packet directory.")
     canonical = _structure_parser() if structure else None
@@ -300,7 +305,9 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
     query_key = _key(query)
     versions = (path for path in directory.glob("*/*") if path.is_dir() and path.name.isdecimal())
     for version in sorted(versions, key=lambda path: (path.parent.name, int(path.name))):
-        packet = version.relative_to(directory).as_posix()
+        ref = version.relative_to(directory).as_posix()
+        if packet is not None and ref != packet:
+            continue
         for path in sorted((version / "parameters").glob("*.json")):
             document = json.loads(path.read_text(encoding="utf-8"))
             if document.get("schema") != "epcsaft.parameters":
@@ -330,11 +337,11 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
                 )
                 refusal = None
                 try:
-                    Parameters.from_packets(directory, [(packet, [component])])
+                    Parameters.from_packets(directory, [(ref, [component])])
                 except (OSError, KeyError, ValueError) as error:
                     refusal = str(error)
                 matches.append(PacketMatch(
-                    packet, path.relative_to(directory), component, name, synonyms, cas,
+                    ref, path.relative_to(directory), component, name, synonyms, cas,
                     inchikey, formula, iupac_name, smiles, charge, packet_charge,
                     intended_uses.get(version.parent.name), description, sources, refusal is None, refusal,
                 ))
@@ -354,3 +361,50 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
     if index is None:
         message += " The packet index is absent; only packet-carried identifiers were searched."
     return PacketMatches(matches, message)
+
+
+def _named_parameters(
+    names: Sequence[str], packet: str | Sequence[str], root: str | Path | None,
+    k_ij: Mapping[tuple[str, str], float] | None, l_ij: Mapping[tuple[str, str], float] | None,
+) -> tuple[Parameters, tuple[dict[str, Any], ...]]:
+    directory = installed_packet_root() if root is None else Path(root).absolute()
+    if isinstance(names, str) or len(names) == 0:
+        raise ParameterError("supply a sequence of component names")
+    versions = [packet] * len(names) if isinstance(packet, str) else packet
+    if not isinstance(versions, Sequence) or len(versions) != len(names):
+        raise ParameterError("supply one packet/version per component")
+    selection: dict[str, list[str]] = {}
+    for name, version in zip(names, versions, strict=True):
+        if not isinstance(version, str) or not re.fullmatch(r"[^/]+/[0-9]+", version):
+            raise ParameterError(f"expected an explicit packet/version, got {version!r}")
+        matches = find_packets(name, directory, packet=version)
+        if not matches:
+            raise ParameterError(f"{version} has no exact match for {name!r}")
+        if len(matches) != 1:
+            raise ParameterError(f"ambiguous {name!r} in {version}: {[row.component_id for row in matches]}")
+        match = matches[0]
+        if match.document.name != "parameters.json":
+            raise ParameterError(f"{match.document} is not the packet's parameters.json")
+        if version in selection and version != next(reversed(selection)):
+            raise ParameterError("keep components from each packet together to preserve pair declarations and order")
+        selection.setdefault(version, []).append(match.component_id)
+
+    parameters = Parameters.from_packets(directory, list(selection.items()), k_ij=k_ij, l_ij=l_ij)
+    records = _records(document_mapping(parameters)["materialization"], "materialization")
+    fingerprints = _packet_fingerprints(directory, selection)
+    return parameters, tuple({**row, "packet_fingerprint": fingerprints.get(row.get("packet", ""))} for row in records)
+
+
+def _packet_fingerprints(directory: Path, selection: Mapping[str, list[str]]) -> dict[str, str]:
+    try:
+        locks = json.loads((directory.parent / "packet-locks.json").read_text(encoding="utf-8"))["packets"]
+    except FileNotFoundError:
+        return {}
+    fingerprints = {}
+    for lock in locks:
+        ref = f"{lock['packet_id']}/{lock['packet_version']}"
+        if ref in selection:
+            if ref in fingerprints:
+                raise ParameterError(f"duplicate packet lock for {ref}")
+            fingerprints[ref] = lock["packet_fingerprint"]
+    return fingerprints
