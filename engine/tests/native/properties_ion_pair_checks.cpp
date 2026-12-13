@@ -98,6 +98,11 @@ void admission() {
         CHECK(cause.find(name) != std::string::npos);
     };
     auto p = salt(true);
+    for (int count : {0, -1}) {
+        auto bad = p;
+        bad.site_multiplicity.back() = count;
+        refuse(bad, "site_multiplicity");
+    }
     for (int z : {0, 1}) {
         auto bad = p;
         bad.charge_number[2] = z;

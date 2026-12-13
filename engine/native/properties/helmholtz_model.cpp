@@ -945,6 +945,7 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     require(p.association_active.size() == edges, "association_active");
     require(symmetric(p.association_active, ns), "association_active symmetry");
     require(p.site_multiplicity.size() == ns, "site_multiplicity");
+    for (int count : p.site_multiplicity) require(count > 0, "site_multiplicity must be positive");
     require(p.permittivity_term_power.size() == p.permittivity_term_component.size(), "permittivity_power");
     require(p.temperature_law_term_power.size() == p.temperature_law_coefficient.size(), "temperature_law_coefficient");
     validate_cation_mixing(p);
