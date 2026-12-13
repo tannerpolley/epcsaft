@@ -76,7 +76,7 @@ from .eos import (  # noqa: E402
 )
 from .packet_lookup import find_packets, installed_packet_root  # noqa: E402
 from .parameters import DomainWarning, OutsideDomain, ParameterError, Parameters  # noqa: E402
-from .reference import MixingProperties, MixingQuantity, MixingStatus  # noqa: E402
+from .reference import MixingProperties, MixingQuantity, MixingStatus, SechenovStatus  # noqa: E402
 from .reference import Activity, Reference, SolventActivity  # noqa: E402
 from .state_point import StatePoint, StatePointError  # noqa: E402
 from ._log import log as _log  # noqa: E402
@@ -220,6 +220,7 @@ __all__ = (
     "MixingProperties",
     "MixingQuantity",
     "MixingStatus",
+    "SechenovStatus",
     "Reference",
     "SolventActivity",
     "State",

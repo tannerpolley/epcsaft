@@ -563,3 +563,41 @@ def test_ascani_ions_in_both_liquids_meet_row_tolerance() -> None:
     x = result.mole_fractions
     for value, column in ((x[2], "x_acetic-acid_aq"), (x[4], "x_acetate-anion_aq"), (x[8], "x_acetic-acid_org")):
         assert value == pytest.approx(float(retained[column]), rel=1e-10)
+
+
+def test_neutral_gas_insertions_preserve_henry_without_a_pure_liquid(evidence: Any) -> None:
+    """Declared molecular gases only. Nasrifar supplies no electrolyte terms."""
+    from epcsaft import Parameters, MixingStatus
+    from tests.native_inputs import MEA, mea_mapping
+    from tests.packets import parameters_json
+
+    ids = ("water", "CO2", "H2S", "methane")
+    neutral = Parameters.from_json(parameters_json("nasrifar-2010-mdea", 1), components=ids)
+    mea = Parameters.from_mapping(mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 5)), components=MEA)
+    p = 1e5
+    for t, parameters_, solvent, background, probes in (
+        (298.15, neutral, (1., 0., 0., 0.), (1., 0., 0., 0.), ids[:0:-1]),
+        (313.15, mea, (0., 0., 1., 0., 0., 0., 0., 0., 0.), (0., 0.08, 0.9, 0.01, 0.01, 0., 0., 0., 0.), MEA[:1]),
+    ):
+        model = Mixture(parameters_, active_parameters=[ActiveParameter(ParameterFamily.DispersionEnergyOverK, [solvent.index(1.)])])
+        rows = model.reference(t, p, solvent_fractions=solvent).henry_constants(solutes=probes, background=background)
+        assert [row.component_index for row in rows] == sorted(model.component_ids.index(name) for name in probes)
+        for row in rows:
+            i = row.component_index
+            assert row.henry_constant_px is not None, row.message
+            assert row.log_gamma_infinity is None and row.gamma_infinity is None and row.pure_liquid.cause
+            assert row.pure_liquid.status in (MixingStatus.UnstableReference, MixingStatus.BranchUnavailable)
+            evidence.observe(model.component_ids[i] + "/pure", cause=row.pure_liquid.cause,
+                             log_phi_gap=row.pure_liquid.log_phi_gap, T=t, P=p)
+            (column,) = row.parameter_columns
+            assert column.log_gamma_infinity is None and column.log_henry is not None
+            same(evidence, model.component_ids[i] + "/dH", column.henry_constant_px,
+                 row.henry_constant_px * column.log_henry, 0., 1e-10)
+            x = [(1 - 1e-12) * b for b in background]
+            x[i] = 1e-12
+            state = model.state(t, P=p, x=x, phase="liquid")
+            assert state.log_fugacity_coefficient
+            log_phi = state.log_fugacity_coefficient[i]
+            assert log_phi is not None
+            same(evidence, model.component_ids[i] + "/H", row.henry_constant_px,
+                 p * math.exp(log_phi), 0., 1e-10, x=x)
