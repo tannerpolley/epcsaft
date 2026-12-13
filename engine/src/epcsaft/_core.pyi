@@ -506,6 +506,22 @@ def build_parameters(document: ParameterDocument) -> Parameters:
     Missing or inconsistent fields, shapes, units and physical values raise ParameterError; required coefficients are not inferred.
     """
     ...
+def validate_thermochemistry(record: ThermochemistryRecord, component_count: int) -> None:
+    """Check pressure, intervals, coefficients and anchors without rescaling.
+
+    Parameters
+    ----------
+    record : ThermochemistryRecord
+        Declared thermochemistry in component order.
+    component_count : int
+        Number of components in that order.
+
+    Returns
+    -------
+    None
+        Raises ParameterError on invalid data.
+    """
+    ...
 def prepare_thermochemistry(record: ThermochemistryRecord, source_gas_constant: float) -> ThermochemistryRecord:
     """Convert source NASA9 coefficients to the Engine gas-constant convention.
 
@@ -713,7 +729,81 @@ class IdealDIPPR107:
         """
         ...
 
-IdealForm = Union[IdealPolynomial, IdealShomate, IdealNASA7, IdealNASA9, IdealDIPPR107]
+class IdealOscillatorSum:
+    """Ideal-gas Planck–Einstein oscillator sum molar heat-capacity correlation.
+
+    Notes
+    -----
+    See cp_ideal_planck_einstein in engine/docs/equations.md and ALG-CALORICS in engine/docs/science/algorithms.md. Coefficients do not define their own validity interval.
+    """
+    coefficients: list[float]
+    """R_s in J/(mol K), dimensionless n_0, then one or more pairs of dimensionless weight and temperature in K."""
+    reference_temperature: float
+    """Enthalpy and entropy anchor temperature in K, within the owning interval."""
+    reference_enthalpy: float
+    """Ideal-gas molar enthalpy at the anchor, J/mol."""
+    reference_entropy: float
+    """Ideal-gas molar entropy at the anchor and source pressure, J/(mol K)."""
+    def __init__(self, coefficients: Sequence[float], reference_temperature: float,
+                 reference_enthalpy: float, reference_entropy: float) -> None:
+        """Initialize IdealOscillatorSum from the declared inputs.
+
+        Parameters
+        ----------
+        coefficients : Sequence[float]
+            Initial value of IdealOscillatorSum.coefficients; see its attribute description for units and ordering.
+        reference_temperature : float
+            Initial value of IdealOscillatorSum.reference_temperature; see its attribute description for units and ordering.
+        reference_enthalpy : float
+            Initial value of IdealOscillatorSum.reference_enthalpy; see its attribute description for units and ordering.
+        reference_entropy : float
+            Initial value of IdealOscillatorSum.reference_entropy; see its attribute description for units and ordering.
+
+        Returns
+        -------
+        None
+            None.
+        """
+        ...
+
+class IdealScaledPolynomial:
+    """Ideal-gas RMG Wilhoit scaled-temperature polynomial molar heat-capacity correlation.
+
+    Notes
+    -----
+    See cp_ideal_wilhoit_rmg in engine/docs/equations.md and ALG-CALORICS in engine/docs/science/algorithms.md. Coefficients do not define their own validity interval.
+    """
+    coefficients: list[float]
+    """C_0 and C_inf in J/(mol K), B in K, then dimensionless a_0 through a_3."""
+    reference_temperature: float
+    """Enthalpy and entropy anchor temperature in K, within the owning interval."""
+    reference_enthalpy: float
+    """Ideal-gas molar enthalpy at the anchor, J/mol."""
+    reference_entropy: float
+    """Ideal-gas molar entropy at the anchor and source pressure, J/(mol K)."""
+    def __init__(self, coefficients: Sequence[float], reference_temperature: float,
+                 reference_enthalpy: float, reference_entropy: float) -> None:
+        """Initialize IdealScaledPolynomial from the declared inputs.
+
+        Parameters
+        ----------
+        coefficients : Sequence[float]
+            Initial value of IdealScaledPolynomial.coefficients; see its attribute description for units and ordering.
+        reference_temperature : float
+            Initial value of IdealScaledPolynomial.reference_temperature; see its attribute description for units and ordering.
+        reference_enthalpy : float
+            Initial value of IdealScaledPolynomial.reference_enthalpy; see its attribute description for units and ordering.
+        reference_entropy : float
+            Initial value of IdealScaledPolynomial.reference_entropy; see its attribute description for units and ordering.
+
+        Returns
+        -------
+        None
+            None.
+        """
+        ...
+
+IdealForm = Union[IdealPolynomial, IdealShomate, IdealNASA7, IdealNASA9, IdealDIPPR107, IdealOscillatorSum, IdealScaledPolynomial]
 """Typing union of the admitted ideal-gas correlation forms; not a native runtime class."""
 
 class IdealCorrelation:

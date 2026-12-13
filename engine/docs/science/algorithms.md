@@ -239,6 +239,27 @@ enthalpies directly. With different compositions evaluate the complete
 enthalpy of each phase. Convert each enthalpy on its own mass basis before
 forming a mass difference.
 
+For `cp_ideal_planck_einstein` and `cp_ideal_wilhoit_rmg`, subtract each
+primitive at the interval's anchor before adding the declared enthalpy or
+entropy. Convert entropy from the source pressure to the record pressure once.
+Both forms carry their dimensional scale. Only NASA9 preparation rescales
+coefficients by a gas-constant ratio.
+
+For each oscillator compute $b=-\operatorname{expm1}(-u)$ and square
+$u\exp(-u/2)/b$. This also evaluates the DIPPR107 sinh term with
+$u=2|C|/T$. Negative exponents avoid overflow at low temperature.
+
+For the scaled polynomial evaluate $1-y=B/(T+B)$ and
+$-\ln(1-y)=\operatorname{log1p}(T/B)$. For $y<1/2$, avoid cancellation
+by summing $L_6=\sum_{n=6}^\infty y^n/n$ and
+$F_6=\sum_{n=7}^\infty (n-6)y^n/n$ through degree 100.
+For derivative orders $0\le r\le5$, each first omitted term is bounded
+by $101^5 2^{-96}$ and successive terms by a ratio at most
+$(102/101)^5(96/95)/2<0.54$. The omitted tail is below binary64
+epsilon even at the switch. Clamp the inactive series argument to $1/2$
+and select on the tape at replay. For either branch descend using
+$F_{j-1}=F_j+L_j$ and $L_{j-1}=L_j+y^{j-1}/(j-1)$.
+
 For the centered polynomial, evaluate $C_p=\sum_k a_k(T-T_{ref})^k$ and anchor
 $h$ and $s$ at the supplied $T_{ref}$. The constant term uses the exact
 $a_0\log(T/T_{ref})$ identity. No insertion derivative at a zero composition

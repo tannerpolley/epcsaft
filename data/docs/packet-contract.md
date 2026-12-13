@@ -189,3 +189,25 @@ Packet solutes are intersected with that packet's selected components before
 mapping into the model. Every compared bound applies independently.
 `Mixture.outside_domains(x)` returns packet, domain id, quantity, solute (for
 molality), limit, bound, value and unit on request. It does not refuse a state.
+
+## Ideal-gas heat-capacity correlations
+
+The JSON payload has `schema` equal to `ideal-gas-cp-correlation-records`,
+`schema_version` equal to 1, a positive `standard_pressure_Pa` and a nonempty
+`species` array. Each species has a unique nonempty `species_id` and a
+nonempty `intervals` array. Selection follows the requested component order.
+
+Each interval requires `lower_K`, `upper_K`, booleans `lower_inclusive` and
+`upper_inclusive`, `reference_temperature_K`, `reference_enthalpy_J_per_mol`,
+`reference_entropy_J_per_mol_K`, `form` and `coefficients`. Numbers are
+finite. Bounds are positive and increasing. Adjacent intervals share one
+endpoint owned by exactly one side. Each interval owns its reference
+temperature. Anchors are values at that temperature and the source pressure.
+
+| Form | Ordered coefficients |
+| --- | --- |
+| `planck-einstein` | Positive source gas constant in J/(mol K), dimensionless constant, then one or more pairs of dimensionless weight and positive oscillator temperature in K |
+| `wilhoit-rmg` | Low and high heat capacities in J/(mol K), positive temperature scale B in K, then four dimensionless coefficients a0 through a3 in RMG order |
+
+The eight-coefficient NIST TDE Wilhoit form uses a different equation.
+The Engine retains the supplied dimensional scales for both supported forms.

@@ -354,9 +354,10 @@ remaining work.
   `ln K = a + b/T + c ln(T/Tref) + dT` with explicit `Tref`; inconsistent supplied
   thermochemistry and `K(T)` remain an error rather than a hidden preference.
 - Native calorics use caller-supplied references and supported polynomial,
-  Shomate, NASA7, NASA9 and DIPPR107 forms. Preserve source-owned piecewise
-  endpoints, reject gaps or ambiguous overlaps, never smooth discontinuities or
-  integrate an anchor through a gap, and require inputs only for consuming outputs.
+  Shomate, NASA7, NASA9, DIPPR107, Planck–Einstein and RMG Wilhoit forms.
+  Preserve source-owned piecewise endpoints, reject gaps or ambiguous overlaps,
+  never smooth discontinuities or integrate an anchor through a gap, and require
+  inputs only for consuming outputs.
 - General directional actions cover admitted smooth observables through third
   order in composition, density, temperature, pressure and active parameters.
   Composition directions are caller-supplied and zero-sum; singular actions do
