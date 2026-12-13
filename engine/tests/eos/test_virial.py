@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from epcsaft import Mixture, Pure
+from epcsaft import ActiveParameter, Mixture, ParameterFamily, Pure, VirialParameterStatus
 from tests.native_inputs import aqueous_electrolyte, parameters
 
 ROWS = list(csv.DictReader((Path(__file__).parents[1] / "oracle/neutral-virial.csv").open()))
@@ -32,6 +32,9 @@ def model(name: str) -> Mixture:
 def test_neutral_virials_match_independent_models(row: dict[str, str]) -> None:
     fluid = model(row["model"])
     v = fluid.virial_coefficients(float(row["T"]), None if isinstance(fluid, Pure) else [.5, .5])
+    extended = fluid.virial_coefficients(float(row["T"]), None if isinstance(fluid, Pure) else [.5, .5], fourth=True)
+    assert v.fourth is None and extended.fourth is not None
+    assert (extended.second, extended.third) == (v.second, v.third)
     for value, ref, floor in [(v.second, float(row["B"]), 1e-12), (v.third, float(row["C"]), 1e-16),
                               (v.second, float(row["B_callable"]), 1e-12)]:
         assert abs(value - ref) <= max(1e-8 * abs(ref), floor)
@@ -62,7 +65,7 @@ def test_water_virial_remainder_and_admission() -> None:
     charged = Mixture(aqueous_electrolyte())
     for x in ([.98, .01, .01], [1., 0., 0.]):
         with pytest.raises(ValueError, match="charged declaration is nonanalytic"):
-            charged.virial_coefficients(300., x)
+            charged.virial_coefficients(300., x, fourth=True, parameter_columns=True)
 
 
 @pytest.mark.parametrize("family", ["dipole", "quadrupole"])
@@ -86,12 +89,12 @@ def test_polar_third_virial_retains_three_body_term(family: str) -> None:
     assert errors[-1] < 1e-4 and errors[-1] < errors[0] / 50.
     # An absent polar species must not activate an undefined quotient on a face.
     if family == "dipole":
-        face = _model(("acetone", "n-pentane"), True).virial_coefficients(300., [0., 1.])
-        plain = _model(("acetone", "n-pentane"), False).virial_coefficients(300., [0., 1.])
+        face = _model(("acetone", "n-pentane"), True).virial_coefficients(300., [0., 1.], fourth=True)
+        plain = _model(("acetone", "n-pentane"), False).virial_coefficients(300., [0., 1.], fourth=True)
     else:
-        face = _model(("carbon-dioxide", "methane"), True).virial_coefficients(300., [0., 1.])
-        plain = _model(("carbon-dioxide", "methane"), False).virial_coefficients(300., [0., 1.])
-    assert face.second == plain.second and face.third == plain.third
+        face = _model(("carbon-dioxide", "methane"), True).virial_coefficients(300., [0., 1.], fourth=True)
+        plain = _model(("carbon-dioxide", "methane"), False).virial_coefficients(300., [0., 1.], fourth=True)
+    assert face.second == plain.second and face.third == plain.third and face.fourth == plain.fourth
 
 
 def _action_fluid(name: str) -> tuple[Mixture, list[float] | None]:
@@ -123,3 +126,18 @@ def test_virial_actions_converge_to_central_differences(name: str, dT: float, dx
     for k, action in enumerate((exact.second_action, exact.third_action)):
         for s in steps:
             assert abs((at(s)[k] - at(-s)[k]) / (2 * s) - action) <= 3e-4 * (s / steps[0]) ** 2 * abs(action)
+
+
+def test_virial_parameter_column_order_and_support() -> None:
+    fluid = Mixture(parameters([(16.04, 1., 3.7039, 0.), SPECIES["Propane"]], [("k_ij", (0, 1), 0.)]),
+                    active_parameters=[ActiveParameter(ParameterFamily.DispersionEnergyOverK, [0]),
+                                       ActiveParameter(ParameterFamily.SigmaConstant, [1])])
+    assert fluid.virial_coefficients(300., [.5, .5]).parameter_columns == []
+    singular, regular = fluid.virial_coefficients(300., [.5, .5], parameter_columns=True).parameter_columns
+    assert singular.status == VirialParameterStatus.UnlikeEnergyRoot
+    assert singular.second is None and singular.third is None
+    assert regular.status == VirialParameterStatus.Available
+    assert regular.second is not None and regular.third is not None
+    absent = fluid.virial_coefficients(300., [0., 1.], parameter_columns=True).parameter_columns[0]
+    assert absent.status == VirialParameterStatus.Available
+    assert absent.second == absent.third == 0.

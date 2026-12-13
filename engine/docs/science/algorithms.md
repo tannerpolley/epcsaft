@@ -41,7 +41,9 @@ For a neutral declaration, evaluate `neutral_virial_coefficients` directly
 with the shared residual contribution equations and `Taylor<2, double>`
 in molar density, seeded with coefficients (0,1,0). Temperature, composition
 and evaluated thermal parameters stay fixed. Return the linear coefficient
-as B and twice the quadratic coefficient as C. No finite density, pressure
+as B and twice the quadratic coefficient as C. Only a request for D raises
+the density order to three and returns three times the cubic coefficient.
+No finite density, pressure
 root, or numerical differentiation is used.
 
 At the exact zero-center Taylor endpoint, shared density-independent
@@ -53,7 +55,7 @@ r U²/(U-r V). Decide absent polar support independently of density. A zero
 pair coefficient on active support with unresolved Padé limit is a named
 numerical refusal, never a fabricated zero coefficient.
 
-Association starts at the exact vacuum solution X=1. At each order k=1,2,
+Association starts at the exact vacuum solution X=1. At each order k through the requested density order,
 evaluate the existing mass-action rows with the unknown order-k coefficients
 zero, then set all site coefficients to minus those row coefficients.
 The central site Jacobian is exactly the identity. Replay the completed
@@ -64,7 +66,7 @@ association and its error estimates retain their existing owners.
 Reject any declaration containing a nonzero species charge, even if that
 species has zero composition. Validate temperature, normalized nonnegative
 composition, evaluated geometry and association strengths, and retain named
-nonfinite coefficient failures. Outputs are B (m³/mol) and C (m⁶/mol²).
+nonfinite coefficient failures. Outputs are B (m³/mol), C (m⁶/mol²) and optional D (m⁹/mol³).
 
 The same series, with every coefficient and the temperature and mole fractions
 carrying one further forward-mode layer along a direction (dT, dx), returns the
@@ -72,6 +74,19 @@ exact directional derivatives dB and dC. The composition direction sums to
 zero, so total amount stays fixed; dT = 1 gives d/dT, and a unit pair
 e_i − e_j gives ∂/∂x_i − ∂/∂x_j. The value arithmetic is that of the request
 without a direction, so B and C are unchanged.
+
+For selected parameter columns keep density order two. Seed a unit tangent
+in every storage slot of one active coordinate at a time, including both
+reciprocal slots, with T, x and topology fixed. Read the tangents of B and C
+per native parameter unit in active order. Retain the values and other columns
+when an occupied dipolar pair or triple crosses the effective chain cap of two,
+or a zero energy couples through a square root to an occupied positive energy.
+The latter requires nonzero dispersion coupling (effective k_ij different from
+one) or a polar pair, whose integral uses the uncorrected geometric mean.
+A fixed zero factor has zero tangent. Like pairs use their own nonnegative
+energy at zero. A zero loading denominator excludes the pathway loading
+coefficient even if its fixed value is zero. Report the affected column's
+cause and withhold its derivatives.
 
 ## ALG-CALORICS
 

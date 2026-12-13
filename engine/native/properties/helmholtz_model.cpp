@@ -986,10 +986,9 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     });
 }
 
-// the exact derivative of every coefficient along one direction in T and x.
-template <typename Fixed>
-static Taylor<2, Fixed> virial_energy(const Parameters& parameters, const Fixed& temperature, const std::vector<Fixed>& composition) {
-    using Series = Taylor<2, Fixed>;
+template <std::size_t Order = 2, typename Fixed, typename ParameterSet>
+static Taylor<Order, Fixed> virial_energy(const ParameterSet& parameters, const Fixed& temperature, const std::vector<Fixed>& composition) {
+    using Series = Taylor<Order, Fixed>;
     const auto [sigma, diameter] = detail::admitted_segment_geometry(temperature, parameters);
     Series density;
     density.c[1] = Fixed(1.0);
@@ -1007,14 +1006,8 @@ static Taylor<2, Fixed> virial_energy(const Parameters& parameters, const Fixed&
 VirialCoefficientActions HelmholtzModel::virial_coefficient_actions(double temperature, const std::vector<double>& composition,
     double temperature_direction, const std::vector<double>& composition_direction) const {
     core::Scope scope("virial_coefficient_actions");
-    require(std::isfinite(temperature) && temperature > 0.0, "temperature");
-    validate_composition(composition);
-    if (std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int z) { return z != 0; }))
-        throw std::invalid_argument("virial coefficients require a neutral model: charged declaration is nonanalytic at zero density");
-    const auto energy = virial_energy(parameters_, temperature, composition);
-    if (!std::isfinite(energy.c[1])) throw std::runtime_error("nonfinite second virial coefficient");
-    if (!std::isfinite(2.0 * energy.c[2])) throw std::runtime_error("nonfinite third virial coefficient");
-    VirialCoefficientActions result{energy.c[1], 2.0 * energy.c[2]};
+    const auto values = virial_coefficients(temperature, composition);
+    VirialCoefficientActions result{values.second, values.third};
     if (temperature_direction == 0.0 && composition_direction.empty()) return result;
     require(composition_direction.empty() || composition_direction.size() == composition.size(), "composition direction size");
     require(std::isfinite(temperature_direction), "temperature direction");
@@ -1037,10 +1030,83 @@ VirialCoefficientActions HelmholtzModel::virial_coefficient_actions(double tempe
     return result;
 }
 
-VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const std::vector<double>& composition) const {
+// EqID: neutral_virial_coefficients
+// Only occupied polar pairs and triples depend on a capped chain. Compare
+// products before taking roots, so exp(log(8)/3) cannot hide the corner.
+static VirialParameterStatus virial_parameter_status(const Parameters& p, const ActiveParameter& parameter,
+    double temperature, const std::vector<double>& x) {
+    using Status = VirialParameterStatus;
+    const auto i = parameter.indices.front();
+    if (parameter.family == ParameterFamily::PathwayWeight && i == 1 && x[p.pathway_loading[1]] == 0.0)
+        return Status::UndefinedLoading;
+    const auto dipole = [&](auto j) {
+        return !p.dipole_moment_debye.empty() && p.dipole_moment_debye[j] && p.dipole_count[j] && x[j];
+    };
+    const auto quadrupole = [&](auto j) {
+        return !p.quadrupole_moment_debye_angstrom.empty() && p.quadrupole_moment_debye_angstrom[j]
+            && p.quadrupole_count[j] && x[j];
+    };
+    if (parameter.family == ParameterFamily::SegmentCount && dipole(i)) {
+        const auto& m = p.segment_count;
+        constexpr double pair_cap = DIPOLE_CHAIN_CAP * DIPOLE_CHAIN_CAP;
+        for (std::size_t j = 0; j < x.size(); ++j) if (dipole(j)) {
+            if (m[i] * m[j] == pair_cap) return Status::DipolarChainCap;
+            for (std::size_t k = 0; k < x.size(); ++k)
+                if (dipole(k) && m[i] * m[j] * m[k] == pair_cap * DIPOLE_CHAIN_CAP) return Status::DipolarChainCap;
+        }
+    }
+    if (parameter.family == ParameterFamily::DispersionEnergyOverK && x[i] && p.dispersion_energy_over_k[i] == 0.0) {
+        const auto laws = temperature_law_values(temperature, p);
+        const auto weights = p.pathway_weight.empty() ? std::array<double, 2>{} : pathway_weights(temperature, x, p);
+        for (std::size_t j = 0; j < x.size(); ++j)
+            if (x[j] && p.dispersion_energy_over_k[j] > 0.0 && ((dipole(i) && dipole(j))
+                || (quadrupole(i) && quadrupole(j)) || dispersion_correction(temperature, p, laws, weights, i, j) != 1.0))
+                return Status::UnlikeEnergyRoot;
+    }
+    return Status::Available;
+}
+
+VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const std::vector<double>& composition,
+    bool fourth, bool parameter_columns) const {
     core::Scope scope("virial_coefficients");
-    const auto result = virial_coefficient_actions(temperature, composition, 0.0, {});
-    return {result.second, result.third};
+    require(std::isfinite(temperature) && temperature > 0.0, "temperature");
+    validate_composition(composition);
+    if (std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int z) { return z != 0; }))
+        throw std::invalid_argument("virial coefficients require a neutral model: charged declaration is nonanalytic at zero density");
+    VirialCoefficients result;
+    const auto read = [&](const auto& energy) {
+        result.second = energy.c[1];
+        result.third = 2.0 * energy.c[2];
+        if (!std::isfinite(result.second)) throw std::runtime_error("nonfinite second virial coefficient");
+        if (!std::isfinite(result.third)) throw std::runtime_error("nonfinite third virial coefficient");
+    };
+    if (fourth) {
+        const auto energy = virial_energy<3>(parameters_, temperature, composition);
+        read(energy);
+        result.fourth = 3.0 * energy.c[3];
+        if (!std::isfinite(*result.fourth)) throw std::runtime_error("nonfinite fourth virial coefficient");
+    } else read(virial_energy(parameters_, temperature, composition));
+    if (!parameter_columns || active_.empty()) return result;
+    using Fixed = Taylor<1>;
+    using Status = VirialParameterStatus;
+    const std::vector<Fixed> x(composition.begin(), composition.end());
+    const auto values = active_parameter_values();
+    std::vector<Fixed> theta(values.begin(), values.end());
+    for (std::size_t i = 0; i < active_.size(); ++i) {
+        auto& column = result.parameter_columns.emplace_back();
+        column.status = virial_parameter_status(parameters_, active_[i], temperature, composition);
+        if (column.status != Status::Available) continue;
+        theta[i].c[1] = 1.0;
+        const auto dual = virial_energy(detail::make_tape_parameters(parameters_, active_, theta), Fixed(temperature), x);
+        theta[i].c[1] = 0.0;
+        const double second = dual.c[1].c[1], third = 2.0 * dual.c[2].c[1];
+        if (!std::isfinite(second) || !std::isfinite(third)) column.status = Status::Nonfinite;
+        else {
+            column.second = second;
+            column.third = third;
+        }
+    }
+    return result;
 }
 
 void HelmholtzModel::validate_composition(
