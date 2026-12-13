@@ -372,6 +372,7 @@ properties_checks = executable(
         'tests/native/properties_p4_checks.cpp',
         'tests/native/properties_log_fugacity_checks.cpp',
         'tests/native/properties_virial_checks.cpp',
+        'tests/native/properties_multipole_checks.cpp',
         'tests/native/properties_temperature_law_checks.cpp',
         'tests/native/properties_pathway_weight_checks.cpp',
         'tests/native/properties_ion_mixing_checks.cpp',

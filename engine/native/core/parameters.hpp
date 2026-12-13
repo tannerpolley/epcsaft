@@ -74,6 +74,8 @@ enum class IonicDispersion {
     ExcludeSameSign = 2,  // pairs with z_i z_j > 0, the diagonal included, take 0 unless both are charged molecules
 };
 
+enum class PolarFamily { None, DipoleDipole, QuadrupoleQuadrupole, DipoleQuadrupole };
+enum class DipoleChainPolicy { CapMixedAtTwo, RequireAtMostTwo };
 enum class AssociationVolumeScale { SigmaCubed, DiameterCubed };
 enum class AssociationRuleKind { ArithmeticGeometric, WolbachSandler, GeometricMeanStrength, Induced };
 inline constexpr int ASSOCIATION_GEOMETRIC_MEAN_EDGE = 3;
@@ -178,7 +180,10 @@ struct FixedParameters {
     std::vector<double> polarizability_scaling_angstrom3;
     std::vector<double> correlation_integral_parameter;
 
-    // Optional residual dipole-dipole (ADR 0011) or quadrupole-quadrupole (ADR 0014) term; empty unless declared
+    // Legacy packets declare their single family through the moment arrays.
+    core::Declared<PolarFamily> polar_family;
+    DipoleChainPolicy dipole_chain_policy = DipoleChainPolicy::CapMixedAtTwo;
+    std::vector<int> k_ij_qq_declared, k_ij_mu_q_declared;  // reciprocal component-pair masks
     std::vector<double> dipole_count;
     std::vector<double> quadrupole_count;
     AssociationVolumeScale association_volume_scale = AssociationVolumeScale::SigmaCubed;
@@ -205,6 +210,14 @@ struct FixedParameters {
         }
         // A distinct tag for diameter-cubed preserves existing optimizer identities.
         if (association_volume_scale == AssociationVolumeScale::DiameterCubed) result.push_back(-2);
+        if (polar_family.is(PolarFamily::DipoleQuadrupole)) result.push_back(-4);  // DD + QQ + FeOs DQ35
+        if (dipole_chain_policy == DipoleChainPolicy::RequireAtMostTwo) result.push_back(-5);
+        if (!k_ij_qq_declared.empty() || !k_ij_mu_q_declared.empty()) {
+            result.push_back(-6);
+            result.insert(result.end(), k_ij_qq_declared.begin(), k_ij_qq_declared.end());
+            result.push_back(-7);
+            result.insert(result.end(), k_ij_mu_q_declared.begin(), k_ij_mu_q_declared.end());
+        }
         return result;
     }
 
@@ -229,6 +242,7 @@ struct ParameterRecord final : FixedParameters {
     std::vector<Scalar> quadrupole_moment_debye_angstrom;
     std::vector<Scalar> dispersion_energy_over_k;
     std::vector<Scalar> k_ij;
+    std::vector<Scalar> k_ij_qq, k_ij_mu_q;
     std::vector<Scalar> k_ij_reciprocal_temperature_slope;
     std::vector<Scalar> l_ij;
     std::vector<Scalar> association_energy_over_k;

@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -28,8 +29,9 @@ enum class ParameterFamily {
     PathwayWeight,  // b_0, b_alpha, b_T of the declared pathway_weight
     MsaDiameter,
     DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient, ContactDistance,
+    KijQQ, KijMuQ,
 };
-constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::ContactDistance) + 1;
+constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::KijMuQ) + 1;
 
 inline bool moment_family(ParameterFamily family) {
     return family == ParameterFamily::DipoleMoment || family == ParameterFamily::QuadrupoleMoment;
@@ -62,6 +64,11 @@ inline void validate_active_support(const Parameters& parameters, ParameterFamil
             if (i < parameters.association_active.size() &&
                 (parameters.association_active[i] == ASSOCIATION_ION_PAIR_EDGE) != (family == ParameterFamily::ContactDistance))
                 throw std::invalid_argument("contact_distance is the sole coordinate of an ion-pair edge");
+    if (family == ParameterFamily::KijQQ || family == ParameterFamily::KijMuQ) {
+        const auto& slots = family == ParameterFamily::KijQQ ? parameters.k_ij_qq_declared : parameters.k_ij_mu_q_declared;
+        for (auto i : indices)
+            if (i >= slots.size() || !slots[i]) throw std::invalid_argument("undeclared polar pair coordinate");
+    }
     if (!moment_family(family)) return;
     const bool dipole = family == ParameterFamily::DipoleMoment;
     const auto& moment = dipole ? parameters.dipole_moment_debye : parameters.quadrupole_moment_debye_angstrom;
@@ -82,7 +89,7 @@ struct FamilyStorage {
     std::vector<Scalar> Record::* values = nullptr;
     Scalar Record::* scalar = nullptr;
     SlotLayout layout = SlotLayout::Single;
-    TemperatureLaw law = TemperatureLaw::Kij;
+    std::optional<TemperatureLaw> law = std::nullopt;
 };
 
 template<class ParameterSet>
@@ -117,6 +124,8 @@ const auto& family_storage(ParameterFamily family) {
         {&Record::sigma_term_amplitude},
         {&Record::permittivity_term_coefficient},
         {&Record::contact_distance_angstrom, nullptr, Slots::SitePair},
+        {&Record::k_ij_qq, nullptr, Slots::ComponentPair},
+        {&Record::k_ij_mu_q, nullptr, Slots::ComponentPair},
     }};
     const auto index = static_cast<std::size_t>(family);
     if (index >= storage.size()) throw std::invalid_argument("invalid parameter family");
