@@ -116,7 +116,7 @@ struct FixedParameters {
     bool ideal_gas = false;
     // Chain and segment geometry
     std::vector<int> sigma_term_component;
-    std::vector<double> sigma_term_amplitude;
+    std::vector<std::string> sigma_term_amplitude_identity;
     std::vector<double> sigma_term_exponent;
     std::vector<double> molar_mass_kg_per_mol;
 
@@ -170,9 +170,7 @@ struct FixedParameters {
     std::vector<double> correlation_integral_parameter;
 
     // Optional residual dipole-dipole (ADR 0011) or quadrupole-quadrupole (ADR 0014) term; empty unless declared
-    std::vector<double> dipole_moment_debye;
     std::vector<double> dipole_count;
-    std::vector<double> quadrupole_moment_debye_angstrom;
     std::vector<double> quadrupole_count;
     AssociationVolumeScale association_volume_scale = AssociationVolumeScale::SigmaCubed;
 
@@ -216,6 +214,9 @@ struct ParameterRecord final : FixedParameters {
     std::vector<Scalar> ion_suppression_coefficient;
     std::vector<Scalar> segment_count;
     std::vector<Scalar> sigma_constant;
+    std::vector<Scalar> sigma_term_amplitude;
+    std::vector<Scalar> dipole_moment_debye;
+    std::vector<Scalar> quadrupole_moment_debye_angstrom;
     std::vector<Scalar> dispersion_energy_over_k;
     std::vector<Scalar> k_ij;
     std::vector<Scalar> k_ij_reciprocal_temperature_slope;

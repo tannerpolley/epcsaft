@@ -40,6 +40,7 @@ void visit_rows(const CoordinateSet& set, Visit visit) {
 
 template <typename Record, typename Target>
 auto checked_family(Record& parameters, const Target& target) {
+    detail::validate_active_support(parameters, target.family, target.indices);
     const auto values = family_values(parameters, target.family);
     for (const auto index : target.indices) require(index < values.second, "slot index");
     return values.first;
@@ -234,7 +235,6 @@ std::vector<double> CoordinateSet::start(const Parameters& parameters, const std
             first = admit_reaction_law(target, parameters.component_count(), observations, thermochemistry, calibration_laws);
             if (target.shift() && coordinate.lower == coordinate.upper) first = coordinate.lower;
         } else {
-            for (const auto& target : coordinate.targets) detail::validate_active_screening_coordinate(parameters, target.family);
             const auto& initial = coordinate.targets.front();
             const double stored_first = checked_family(parameters, initial)[initial.indices.front()];
             first = stored_first / initial.coefficient;
@@ -285,6 +285,9 @@ std::pair<std::vector<double>, std::vector<double>> CoordinateSet::optimizer_bou
         for (const auto& target : c.targets) {
             require(std::isfinite(target.coefficient) && target.coefficient != 0.0, "target coefficient");
             require(!target.indices.empty(), "slot is empty");
+            if (detail::moment_family(target.family))
+                require(target.coefficient * (target.coefficient > 0 ? c.lower : c.upper) > 0,
+                    "mapped polar moment lower bound must be positive");
         }
         require(std::isfinite(c.scale) && c.scale > 0.0, "scale");
         require(std::isfinite(c.origin), "origin");
