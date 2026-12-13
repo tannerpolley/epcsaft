@@ -582,7 +582,9 @@ class Mixture:
 
         Notes
         -----
-        The solvent-only path supports solvent activity and neutral Henry constants.
+        Either path supports neutral Henry probes in the solvent blend or an
+        explicit electroneutral background. A declared ionic formula also
+        enables a Sechenov secant from that blend to a specified molality.
         An inadmissible solvent composition or numerical density failure returns
         a Reference with pure_solvent_log_fugacity set to None; its
         solvent_activity result retains the native status and cause.

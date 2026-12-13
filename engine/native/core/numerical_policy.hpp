@@ -69,6 +69,7 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
     A(DENSITY_SLOPE_SEPARATION, 1.0e-6, "relative density separation above which two samples' P_rho order is inspected; not a rounding bound") \
     A(DENSITY_STRUCTURE_ROUNDOFF, 16.0 * std::numeric_limits<double>::epsilon() / (1.0 - 16.0 * std::numeric_limits<double>::epsilon()), "ALG-DENSITY local derivative assembly and comparison gamma_16") \
     A(COMPOSITION_SUM_TOLERANCE, 1.0e-12, "absolute defect of a unit sum or charge balance of O(1) terms, about 4500 ulp at 1") \
+    A(REFERENCE_LOG_FLOOR, 1.0e-12, "#469 and CODING_STANDARDS: normalized arithmetic floor for Henry log fugacity endpoints") \
     A(OSMOTIC_MOLALITY_FLOOR, 1.0e-8, "owner decision #214: common-pressure scalar cancellation reporting floor, mol/kg") \
     A(EQUILIBRIUM_COMPOSITION_BOX, 1.0e-8, "Pereira 2012 inner-problem composition bound; a regularising barrier, not a solution domain or accuracy bound") \
     A(EQUILIBRIUM_BOX_INVENTORY_FRACTION, 1.0e-2, "largest fraction of a species' attainable inventory held by the composition box; not an accuracy bound") \

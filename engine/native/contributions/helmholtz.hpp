@@ -294,11 +294,11 @@ Scalar dipolar_integral(
 }
 
 // EqID: cross_dispersion_energy
-// A fixed zero factor has no tangent. The virial chart excludes live singular
-// unlike roots before seeding. On a like pair the admitted energy is nonnegative.
+// On charts that exclude live singular directions before seeding, a fixed
+// zero factor has no tangent. The like energy is linear even at zero.
 template <typename Fixed>
-Fixed geometric_energy(const Fixed& a, const Fixed& b, bool like) {
-    if constexpr (is_taylor<Fixed>) {
+Fixed geometric_energy(const Fixed& a, const Fixed& b, bool like, bool checked_roots) {
+    if (is_taylor<Fixed> || checked_roots) {
         if (a == Fixed(0.0) || b == Fixed(0.0)) return like ? a : Fixed(0.0);
     }
     return scalar_sqrt(a * b);
@@ -313,7 +313,7 @@ template <typename Scalar, typename ParameterSet, typename Fixed>
 Scalar multipole_helmholtz(
     const Fixed& temperature, const Scalar& number_density, const Scalar& eta,
     const std::vector<Fixed>& x, const ParameterSet& parameters,
-    const std::vector<Fixed>& sigma, const std::vector<Fixed>& epsilon, bool quadrupole
+    const std::vector<Fixed>& sigma, const std::vector<Fixed>& epsilon, bool quadrupole, bool checked_roots
 ) {
     const std::size_t size = x.size();
     const Fixed scale = Fixed(DEBYE_SQUARED_J_ANGSTROM3) / Fixed(BOLTZMANN_J_PER_K);
@@ -346,7 +346,7 @@ Scalar multipole_helmholtz(
             const Scalar j2 = dipolar_integral<Scalar, Fixed>(
                 quadrupole ? QUADRUPOLE_A : DIPOLE_A, quadrupole ? &QUADRUPOLE_B : &DIPOLE_B,
                 chain(scalar_sqrt(parameters.segment_count[i] * parameters.segment_count[j])),
-                geometric_energy(epsilon[i], epsilon[j], i == j) / temperature, eta);
+                geometric_energy(epsilon[i], epsilon[j], i == j, checked_roots) / temperature, eta);
             second += x[i] * x[j] * volume_i * volume_j / times(sigma_ij, sigma_ij, 2 * power - 4) * q[i] * q[j] * j2;
             for (const std::size_t k : polar) {
                 const Scalar j3 = dipolar_integral<Scalar, Fixed>(
@@ -650,10 +650,16 @@ Fixed dispersion_correction(const Fixed& temperature, const ParameterSet& parame
     return k_ij;
 }
 
+// EqID: same_sign_ionic_dispersion
+inline bool dispersion_excluded(const FixedParameters& p, std::size_t i, std::size_t j) {
+    return p.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) && p.charge_number[i] * p.charge_number[j] > 0
+        && !(molecular_ion(p, i) && molecular_ion(p, j));
+}
+
 // Energy-weighted composition-pair moments for dispersion.
 template <typename Fixed, typename ParameterSet>
 std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::vector<Fixed>& mole_fractions,
-    const ParameterSet& parameters, const std::vector<Fixed>& sigma) {
+    const ParameterSet& parameters, const std::vector<Fixed>& sigma, bool checked_roots = false) {
     const std::size_t size = parameters.segment_count.size();
     Fixed first_moment = Fixed(0.0);
     Fixed second_moment = Fixed(0.0);
@@ -667,17 +673,11 @@ std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::ve
                 * (Fixed(1.0) - pair_correction(temperature, parameters, laws, TemperatureLaw::Lij, i, j));
             const Fixed k_ij = dispersion_correction(temperature, parameters, laws, weights, i, j);
             // EqID: cross_dispersion_energy
-            // EqID: same_sign_ionic_dispersion
-            const int charge_i = parameters.charge_number[i];
-            const int charge_j = parameters.charge_number[j];
-            const bool same_sign_excluded =
-                parameters.ionic_dispersion.is(IonicDispersion::ExcludeSameSign)
-                && charge_i * charge_j > 0 && !(molecular_ion(parameters, i) && molecular_ion(parameters, j));
             const Fixed epsilon_i = Fixed(parameters.dispersion_energy_over_k[i]);
             const Fixed epsilon_j = Fixed(parameters.dispersion_energy_over_k[j]);
-            const Fixed epsilon_ij = same_sign_excluded
+            const Fixed epsilon_ij = dispersion_excluded(parameters, i, j)
                 ? Fixed(0.0)
-                : geometric_energy(epsilon_i, epsilon_j, i == j) * (Fixed(1.0) - k_ij);
+                : geometric_energy(epsilon_i, epsilon_j, i == j, checked_roots) * (Fixed(1.0) - k_ij);
             const Fixed weight = mole_fractions[i] * mole_fractions[j] *
                 parameters.segment_count[i] * parameters.segment_count[j] *
                 sigma_ij * sigma_ij * sigma_ij;
@@ -745,7 +745,7 @@ HelmholtzResult<Scalar> residual_helmholtz(
     const std::vector<Fixed>& diameter,
     const std::vector<Scalar>& site_fraction,
     const std::pair<std::vector<Scalar>, std::vector<Scalar>>& products,
-    const IsothermMoments<Fixed>* prepared = nullptr
+    const IsothermMoments<Fixed>* prepared = nullptr, bool checked_roots = false
 ) {
     if (parameters.ideal_gas) return {Scalar(0), Scalar(0), Scalar(0), Scalar(0), Scalar(0)};
     const std::size_t size = parameters.segment_count.size();
@@ -790,7 +790,7 @@ HelmholtzResult<Scalar> residual_helmholtz(
              ((one_minus_eta * (Scalar(2.0) - eta)) *
               (one_minus_eta * (Scalar(2.0) - eta))));
 
-    const auto moments = prepared ? prepared->pair : composition_moments(temperature, mole_fractions, parameters, sigma);
+    const auto moments = prepared ? prepared->pair : composition_moments(temperature, mole_fractions, parameters, sigma, checked_roots);
     const auto& [first_moment, second_moment] = moments;
     // EqID: dispersion_helmholtz
     const Scalar dispersion =
@@ -804,7 +804,7 @@ HelmholtzResult<Scalar> residual_helmholtz(
         const std::vector<Fixed> epsilon(
             parameters.dispersion_energy_over_k.begin(), parameters.dispersion_energy_over_k.end());
         dipolar = multipole_helmholtz(
-            temperature, number_density, eta, mole_fractions, parameters, sigma, epsilon, quadrupole);
+            temperature, number_density, eta, mole_fractions, parameters, sigma, epsilon, quadrupole, checked_roots);
     }
 
     // EqID: association_helmholtz
