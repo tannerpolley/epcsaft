@@ -69,8 +69,13 @@ one-temperature comparison with separate complementarity and balance checks.
 Neutral PH/PS specifications require fixed pressure, free temperature,
 declared free phase amounts, one extensive enthalpy or entropy target and
 complete consuming thermal records, or, for reacting declarations, records
-that with the reactions determine every neutral caloric combination. Declarations with a source reference or a record-less species admit no reaction-law action direction
-and at most one EOS-parameter direction. A reacting thermal calculation additionally
+that with the reactions determine every neutral caloric combination. On a smooth
+branch the reference supplies up to four derivatives in total, including at most
+two EOS-parameter directions. Third actions of H, S and U can use this full
+depth. A frozen phase heat capacity requiring a fifth Gibbs derivative is
+unavailable. Equilibrium apparent Cp admits first actions only on driven TP
+or fixed-pressure PH. An independent source-law motion must respect the
+supplied anchors. A reacting thermal calculation additionally
 requires consistent reaction and caloric standards; supplying contradictory
 standards is an error. The
 [caloric algorithm](theory/algorithms.md#alg-calorics) and

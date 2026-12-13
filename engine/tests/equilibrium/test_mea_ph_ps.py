@@ -123,3 +123,105 @@ def test_reacting_liquid_disappearance(evidence: Any) -> None:
     assert "trial budget exhausted" in limited.message
     assert any(state.success and state.phase_count == 1 and state.declaration is not None
                and state.declaration.phases[0].kind == c.PhaseKind.Vapor for state in partial.declarations)
+
+
+@pytest.mark.application
+@pytest.mark.parametrize("chart", ["TP", "PH", "PS"])
+def test_mea_anchored_pair(chart: str, evidence: Any) -> None:
+    """Carbon dioxide and solvent dispersion energies on the same one-bar liquid branch."""
+    from copy import deepcopy
+    from tests.equilibrium.test_reference_calorics import _checked, _refine
+
+    temperature = 318.15
+    base = problem(temperature)
+    solved = c.solve_equilibrium(MODEL, base)
+    assert solved.success, solved.message
+    target = K.SystemEntropy if chart == "PS" else K.SystemEnthalpy
+    obs = [Observable(K.Temperature), Observable(K.PhaseMoleFraction, 0, 1), Observable(target),
+           *[Observable(K.PhaseComponentAmount, 0, i) for i in range(9)],
+           *[Observable(K.PhaseLogActivity, 0, i) for i in range(9)]]
+    value = read(base, solved, [obs[2]])[0].value
+    family = c.ParameterFamily.DispersionEnergyOverK
+    slots = (0, 2)
+    active = [c.ActiveParameter(family, [i]) for i in slots]
+    axes = [c.SolvedStateActionDirection(0, 0, [0] * 9, v) for v in ([1, 0], [0, 1])]
+
+    def rebuild(index: int, step: float) -> Any:
+        doc = deepcopy(DATA["parameters"])
+        coefficients = doc["components"][slots[index]]["coefficients"]
+        energy = next(x for x in coefficients if x["family"] == "dispersion_energy_over_k")
+        energy["value"]["magnitude"] += step
+        model = c.HelmholtzModel(epcsaft.Parameters.from_mapping(doc)._native, active, decode(DATA["thermochemistry"]))
+        p = problem(temperature if chart == "TP" else c.FreeValue.variable(temperature + 1))
+        if chart == "PH":
+            p.enthalpy_j = value
+        elif chart == "PS":
+            p.entropy_j_per_k = value
+        r = c.solve_equilibrium(model, p)
+        assert r.success and r.temperature is not None and r.phase_count == 1 and min(r.mole_fractions) > 0, r.message
+        assert model.state(r.temperature, r.molar_densities[0], r.mole_fractions).pressure_density_derivative > 0
+        return model, p, r, c.compile_problem(model, p)
+
+    def action(case: Any, *ds: Any) -> Any:
+        _, _, r, compiled = case
+        return c.solved_state_actions(compiled, r, c.SolvedStateActionRequest(obs, ds))
+
+    center = rebuild(0, 0.0)
+    model, p, r, compiled = center
+    name = f"MEA/{chart}"
+    first = [_checked(action(center, d))[0] for d in axes]
+    pair = _checked(action(center, *axes))[0]
+    swapped = _checked(action(center, *reversed(axes)))[0]
+    for i in (0, 1):
+        same(evidence, f"{name}/symmetry-{i}", pair[i], swapped[i], 1e-12, 1e-10)
+
+    # Independently differentiate nu ln(a_rho) = ln K + nu [ln(phi*) + ln(P/RT)]
+    # on the pure-water pressure chart. Include the solved T curvature on PH/PS.
+    def transfer(*directions: Any) -> list[float]:
+        phi = model.pressure_actions(r.temperature, r.pressure, [0, 0, 1, 0, 0, 0, 0, 0, 0],
+                                     c.DensityBranch.Liquid, [c.PropertyObservable.LogFugacityCoefficient], directions)
+        return [float(x.action) for x in phi.results]
+
+    motions = [c.PressureActionDirection(first[j][0], 0, [0] * 9, [c.ParameterActionDirection(family, [i], 1)])
+               for j, i in enumerate(slots)]
+    thermal = transfer(c.PressureActionDirection(1, 0, [0] * 9))
+    balances = ([0, 4, 5, 6], [1, 3, 4], [2, 5, 6, 7, 8])
+    for j, result in enumerate([*first, pair]):
+        dt, _, heat, *rest = result
+        amounts, chemical = rest[:9], rest[9:]
+        phi = transfer(motions[j]) if j < 2 else [a + b * dt for a, b in zip(transfer(*motions), thermal)]
+        product = first[0][0] * first[1][0] if j == 2 else 0.0
+        for law in p.reactions:
+            t, k = r.temperature, law.correlation
+            source = dt * (-k.b / t**2 + k.c / t + k.d) + product * (2 * k.b / t**3 - k.c / t**2)
+            residual = sum(nu * (a - b + dt / t - product / t**2)
+                           for nu, a, b in zip(law.stoichiometry, chemical, phi)) - source
+            same(evidence, f"{name}/{j}/chemical-{law.name}", residual, 0.0, 1e-12, 1e-10)
+        for i, indices in enumerate(balances):
+            same(evidence, f"{name}/{j}/balance-{i}", sum(amounts[k] for k in indices), 0.0,
+                 1e-12 * compiled.feed_total, 1e-10)
+        charge = sum(z * x for z, x in zip([0, 0, 0, 1, -1, -1, -2, 1, -1], amounts))
+        same(evidence, f"{name}/{j}/charge", charge, 0.0, 1e-12 * compiled.feed_total, 1e-10)
+        if chart != "TP":
+            scale = compiled.feed_total * epcsaft.GAS_CONSTANT_J_PER_MOL_K * (r.temperature if chart == "PH" else 1)
+            same(evidence, f"{name}/{j}/caloric", heat, 0.0, 1e-12 * scale, 1e-10)
+
+    steps = [0.5, 0.25, 0.125]
+    for j in range(2):
+        neighbors = [rebuild(j, sign * h) for h in steps for sign in (1, -1)]
+        near = [action(case, axes[1 - j]) for case in neighbors]
+        estimates = [c.equilibrium_numerical_estimates(m, state) for m, _, state, _ in neighbors]
+        for order, exact in ((1, first[j]), (2, pair)):
+            samples = [_checked(batch, values=order == 1) for batch in near]
+            for i in ([1, 2] if chart == "TP" else [0, 1]):
+                # Project the endpoint residual through the native physical-output Jacobian.
+                # A normwise condition estimate can swamp the small TP amine response.
+                bounds = []
+                for (v, error), estimate in zip(samples, estimates):
+                    if order == 1 and i < 2:
+                        radius = estimate.temperature if i == 0 else estimate.composition[1]
+                        assert radius.available, radius.cause
+                        error = radius.absolute / max(abs(v[i]), abs(exact[i]))
+                    bounds.append((v[i], error))
+                _refine(evidence, f"{name}/axis-{j}/order-{order}/observable-{i}", exact[i], steps,
+                        list(zip(bounds[::2], bounds[1::2])), abs(exact[i]))

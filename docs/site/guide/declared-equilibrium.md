@@ -213,8 +213,9 @@ with declared free phase amounts. Supply one extensive target:
 records for every consuming species. Reacting problems, charged or neutral and
 with or without a source reference, may leave species without records when the
 reactions and the remaining records determine every neutral combination; only the ionic charge gauge may
-stay free. Such a problem, or one with a source reference, admits at most one EOS-parameter direction and no
-reaction-law direction in its solved-state actions. These limits follow the
+stay free. Driven TP and fixed-pressure PH/PS actions may combine two EOS-parameter
+directions and perturb a supplied reaction law when its motion respects those anchors.
+A species-derived law has no independent coefficients. These limits follow the
 [caloric formulation](../theory/equilibrium.md) and are collected in
 [limits](../limits.md); the TP notebook does not qualify caloric specifications.
 

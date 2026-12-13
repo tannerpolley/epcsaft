@@ -136,6 +136,8 @@ inline std::vector<std::pair<double,double>> cp_gauss(std::size_t n) {
 void cp_f2() {
     for(bool ionic:{false,true}) for(bool fixed:{false,true}) {
         auto c=input(ionic,fixed);HelmholtzModel model(c.parameters,c.active,c.records);
+        // Endpoint Cp needs a two-sided H_T at 250 K. Declare the analytic dimer law down to A's record limit.
+        if (!ionic) c.problem.reactions[0].correlation->temperature_min = c.records.component_intervals[0][0].lower;
         const auto q=quantities(c.problem.feed.values.size());const double left=ionic?288.15:250,right=ionic?308.15:275;
         auto thermal=zero(c);thermal.temperature_k=1;std::array<double,2> endpoints_h{},endpoints_cp{};
         for(std::size_t i=0;i<2;++i) {
