@@ -91,7 +91,6 @@ def test_inventory_uses_repaired_member_and_original_source(tmp_path, monkeypatc
 
 
 def test_real_delvewheel_keeps_lock_and_finds_asl_only_dependencies(tmp_path):
-    pytest.importorskip("delvewheel")
     tag = "cp313-cp313-win_amd64"
     raw = tmp_path / f"epcsaft-{VERSION}-{tag}.whl"
     lock = "epcsaft_ipopt_lock.dll"

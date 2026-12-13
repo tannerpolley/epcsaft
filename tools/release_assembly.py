@@ -129,6 +129,7 @@ def stage(inputs, version, commit, digest, tag):
     archive = bundle / f"epcsaft-{version}.tar.gz"
     check_archive(archive, commit, digest)
     source_set = bundle / f"epcsaft-{version}-source-set.tar.gz"
+    source_set_digest = builder.check_archive_sums(archive, source_set)
     rows = verify(source_set, list(dist.glob("*.whl")), complete=True)
     if json.loads((bundle / "wheels.json").read_text()) != rows:
         raise ValueError("published wheel inventory differs from source set")
@@ -146,7 +147,7 @@ def stage(inputs, version, commit, digest, tag):
         (assets / (name + ".sha256")).write_text(f"{row['sha256']}  {name}\n")
         wheels.append({k: row[k] for k in ("version", "abi", "platform", "wheel", "tags", "sha256")})
     release = dict(commit=commit, tag=tag, wheels=wheels, conda=packages, archive_sha256=digest,
-                   source_set_sha256=sha(source_set), sdist_sha256=sha(dist / archive.name),
+                   source_set_sha256=source_set_digest, sdist_sha256=sha(dist / archive.name),
                    qualification_toolchain=record["toolchain"])
     release.update({k: legacy[k] for k in ("wheel", "tags", "sha256", "toolchain")})
     (assets / "release.json").write_text(json.dumps(release, indent=2) + "\n")

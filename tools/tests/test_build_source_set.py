@@ -19,8 +19,8 @@ builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 
 
-def tarball(path: Path, members: dict[str, bytes]) -> None:
-    with tarfile.open(path, "w:gz") as tar:
+def tarball(path: Path, members: dict[str, bytes], *, commit: str | None = None) -> None:
+    with tarfile.open(path, "w:gz", pax_headers={"comment": commit} if commit else None) as tar:
         for name, data in members.items():
             info = tarfile.TarInfo(name)
             info.size = len(data)

@@ -205,6 +205,14 @@ def pack(tree: Path, output: Path, epoch: int) -> None:
                     tar.addfile(info, stream)
 
 
+def check_archive_sums(archive: Path, source_set: Path) -> str:
+    digest = sha(source_set)
+    expected = f"{sha(archive)}  {archive.name}\n{digest}  {source_set.name}\n"
+    if (archive.parent / "SHA256SUMS").read_bytes() != expected.encode("ascii"):
+        raise ValueError("outer SHA256SUMS differs from the release archives")
+    return digest
+
+
 def build(
     archive: Path,
     revision: str,
@@ -219,15 +227,15 @@ def build(
     prefix = f"epcsaft-{version}"
     if archive.name != prefix + ".tar.gz" or not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("unexpected candidate filename or revision")
+    records = inventory(wheels)
+    required = sorted(ubuntu_sources(records))
     with tarfile.open(archive) as tar:
         if (
-            tar.pax_headers.get("comment", revision) != revision
+            tar.pax_headers.get("comment", revision if required else None) != revision
             or any(m.name.split("/")[0] != prefix for m in tar)
             or member_bytes(tar, prefix + "/engine/VERSION.txt").decode().strip() != version
         ):
             raise ValueError("candidate archive differs from checkout version or revision")
-    records = inventory(wheels)
-    required = sorted(ubuntu_sources(records))
     if any(row["version"] != version or row.get("commit", revision) != revision for row in records.values()):
         raise ValueError("wheel version or revision differs from candidate")
     corresponding = source_hashes(records)
@@ -323,10 +331,8 @@ def build(
         bundle_digest = sha(bundle)
         bundle.replace(output_dir / bundle.name)
         manifest = output_dir / "SHA256SUMS"
-        manifest.write_text(f"{digest}  {archive.name}\n{bundle_digest}  {bundle.name}\n")
-        actual = "".join(f"{sha(output_dir / name)}  {name}\n" for name in (archive.name, bundle.name))
-        if manifest.read_text() != actual:
-            raise ValueError("outer SHA256SUMS differs from the release archives")
+        manifest.write_text(f"{digest}  {archive.name}\n{bundle_digest}  {bundle.name}\n", newline="\n")
+        check_archive_sums(output_dir / archive.name, output_dir / bundle.name)
 
 
 if __name__ == "__main__":

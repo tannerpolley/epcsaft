@@ -74,11 +74,9 @@ def binaries(platform, abi="cp313"):
         emit, cpu, prefix, ext = elf, 62 if machine == "x86_64" else 183, "lib", ".so"
         core = f"_core.cpython-{abi[2:]}-{machine}-linux-gnu.so"
     elif platform.startswith("macosx"):
-        pytest.importorskip("macholib")
         emit, cpu, prefix, ext = macho, 0x100000C if platform.endswith("arm64") else 0x1000007, "lib", ".dylib"
         core = f"_core.cpython-{abi[2:]}-darwin.so"
     else:
-        pytest.importorskip("pefile")
         emit, cpu, prefix, ext = pe, 0x8664, "", ".dll"
         core = f"_core.{abi}-win_amd64.pyd"
     native, asl, lock = [f"{prefix}epcsaft_{part}{ext}" for part in ("native", "asl", "ipopt_lock")]
@@ -120,7 +118,7 @@ def test_loader_graph(tmp_path, platform):
 def candidate(tmp_path, monkeypatch):
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1704067200")
     archive = tmp_path / f"epcsaft-{VERSION}.tar.gz"
-    tarball(archive, {f"epcsaft-{VERSION}/engine/VERSION.txt": VERSION.encode()})
+    tarball(archive, {f"epcsaft-{VERSION}/engine/VERSION.txt": VERSION.encode()}, commit=COMMIT)
     cache = tmp_path / "cache"
     cache.mkdir()
     shared = cache / "blas.tar.gz"

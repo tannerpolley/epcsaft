@@ -34,7 +34,7 @@ def stage(wheel: Path, archive: Path, commit: str, toolchain: str, licenses_dir:
         raise ValueError("candidate filename differs from repaired wheel")
     with tarfile.open(archive, "r:gz") as candidate:
         version = candidate.extractfile(f"{prefix}/engine/VERSION.txt")
-        if (candidate.pax_headers.get("comment", commit) != commit or version is None
+        if (candidate.pax_headers.get("comment") != commit or version is None
                 or version.read().decode().strip() != target["version"]):
             raise ValueError("candidate version or commit differs from repaired wheel")
 

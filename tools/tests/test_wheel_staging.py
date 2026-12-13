@@ -8,6 +8,7 @@ import sys
 from zipfile import ZipFile
 
 import pytest
+from test_build_source_set import tarball
 from test_wheel_inventory import COMMIT, INFO, ROOT, VERSION, candidate as candidate, collector
 import wheel_linux
 from wheel_compliance import verify_licenses
@@ -65,6 +66,11 @@ def test_reject_stale_paths_and_supplied_hashes(tmp_path, repaired):
         with pytest.raises(ValueError, match=error):
             stage(wheel, tmp_path / f"epcsaft-{VERSION}.tar.gz", COMMIT, "fixture", tmp_path / "licenses", deps)
         assert wheel.read_bytes() == before
+
+    archive = tmp_path / f"epcsaft-{VERSION}.tar.gz"
+    tarball(archive, {f"epcsaft-{VERSION}/engine/VERSION.txt": VERSION.encode()})
+    with pytest.raises(ValueError, match="commit"):
+        stage(wheel, archive, COMMIT, "fixture", tmp_path / "licenses", deps)
 
 
 @pytest.mark.parametrize("version, target, error", [

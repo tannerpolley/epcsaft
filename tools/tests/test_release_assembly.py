@@ -1,12 +1,10 @@
 """Offline rehearsal of the actual artifact layout and both publication gates."""
 
 import hashlib
-import io
 import json
 import os
 import shutil
 import subprocess
-import tarfile
 from pathlib import Path
 
 import pytest
@@ -44,10 +42,6 @@ def test_assembly_and_standalone_replay(tmp_path, candidate, monkeypatch):  # no
     monkeypatch.chdir(tmp_path)
     inputs = Path("inputs")
     archive = tmp_path / ARCHIVE
-    with tarfile.open(archive, "w:gz", pax_headers={"comment": COMMIT}) as tar:
-        info = tarfile.TarInfo(f"epcsaft-{VERSION}/engine/VERSION.txt")
-        info.size = len(VERSION)
-        tar.addfile(info, io.BytesIO(VERSION.encode()))
     digest = release.sha(archive)
     (inputs / "candidate-source").mkdir(parents=True)
     shutil.copyfile(archive, inputs / "candidate-source" / ARCHIVE)
@@ -109,6 +103,12 @@ def test_assembly_and_standalone_replay(tmp_path, candidate, monkeypatch):  # no
     witness.write_text(json.dumps(dict(commit=COMMIT, tag=tag, toolchain={"compiler": "host"})))
     with pytest.raises(ValueError, match="qualification"):
         release.stage(inputs, VERSION, COMMIT, digest, "dry-run-other")
+    sums = Path("bundle/SHA256SUMS")
+    complete = sums.read_bytes()
+    sums.write_bytes(complete.splitlines(keepends=True)[0])
+    with pytest.raises(ValueError, match="outer SHA256SUMS"):
+        release.stage(inputs, VERSION, COMMIT, digest, tag)
+    sums.write_bytes(complete)
     release.stage(inputs, VERSION, COMMIT, digest, tag)
     assets = Path("assets")
     rows = json.loads((assets / "wheels.json").read_text())
