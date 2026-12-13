@@ -1077,6 +1077,10 @@ void electrolyte_born_and_dielectric_match_independent_equations() {
                recording_support::field("chi_reference_panels", 4000),
                recording_support::field("chi_simpson_bound", chi_quadrature_bound),
            })), 1.0e-10);
+    const std::vector<double> reference_x = {0.5, 0.35, 0.1, 0.05};
+    record("dh-distinct-reference", "debye_huckel", "1",
+           epcsaft::electrolyte_contribution(temperature, density, x, reference_x, p).screening,
+           expected_dh, inputs(p, density, x, recording_support::field("reference_x", reference_x)), 1.0e-10);
     const double dilute_coefficient = -std::sqrt(
         epcsaft::AVOGADRO_PER_MOL * epcsaft::ELEMENTARY_CHARGE_C
         * epcsaft::ELEMENTARY_CHARGE_C * charge_square_sum

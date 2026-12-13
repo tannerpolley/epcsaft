@@ -304,12 +304,18 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         }
         return std::pair{mass, charge_square};
     };
-    const auto [reference_mass, reference_charge] = composition_sums(reference_mole_fractions);
+    const auto reference_sums = composition_sums(reference_mole_fractions);
+    const auto& [reference_mass, reference_charge] = reference_sums;
     if (reference_charge == 0.0 && reference_mass == 0.0) return {};
     const Scalar bulk_permittivity = bulk_relative_permittivity(temperature, molar_density, mole_fractions, parameters);
     Fixed charge_square_sum{};
     if (reference_charge != 0.0) {
-        const auto [mass, charge] = composition_sums(mole_fractions);
+        const auto [mass, charge] = [&] {
+            if constexpr (std::is_same_v<Fixed, double>) {
+                if (&mole_fractions == &reference_mole_fractions) return reference_sums;
+            }
+            return composition_sums(mole_fractions);
+        }();
         charge_square_sum = charge;
         if constexpr (std::is_same_v<Scalar, double>)
             if (!ion_only_permittivity(parameters.permittivity_form) && (!(mass > 0.0) || !std::isfinite(mass)))
