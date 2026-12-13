@@ -163,6 +163,10 @@ else
     highs_dep = highs_project.get_variable('highs_dep')
     highs_conf_file = highs_project.get_variable('highs_conf_file')
   endif
+  # Static HiGHS uses dlopen and friends, separate from libc on the Conda Linux sysroot.
+  if linux
+    highs_dep = declare_dependency(dependencies: [highs_dep, cpp.find_library('dl')])
+  endif
 
   # The order is the layer order. Nothing here may include nanobind — that is
   # bindings/, and it is the only place. contributions/ is header-only: the terms
