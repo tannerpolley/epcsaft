@@ -3,6 +3,8 @@
 
 #include <array>
 #include <cstdio>
+#include <initializer_list>
+#include <numeric>
 
 namespace {
 using namespace epcsaft;
@@ -28,22 +30,54 @@ EquilibriumResult solve(const HelmholtzModel& model, const EquilibriumProblem& p
 
 struct Operand { double value, error; };
 
+// #473 chord in physical coordinates. Only phases present in the neighbor
+// contribute, including the incipient vapor on the two-phase side.
+Operand arclength(const EquilibriumResult& b, const EquilibriumNumericalEstimates& base,
+                  const EquilibriumResult& r, const EquilibriumNumericalEstimates& u,
+                  double step, Operand solid = {}) {
+    const auto& initial = b.declaration->feed.values;
+    const double feed = std::accumulate(initial.begin(), initial.end(), 0.);
+    Operand norm{};
+    // The norm of the coordinate errors bounds the error in the chord length.
+    const auto add = [&](double delta, double error) {
+        norm.value = std::hypot(norm.value, delta);
+        norm.error = std::hypot(norm.error, error);
+    };
+    const auto log_change = [&](double a, double z, double ea, double ez) {
+        add(std::log1p((z-a)/a), ea/a + ez/z);
+    };
+    log_change(*b.temperature, *r.temperature, base.temperature.absolute, u.temperature.absolute);
+    log_change(*b.pressure, *r.pressure, base.pressure.absolute, u.pressure.absolute);
+    for (std::size_t i = 0; i < r.mole_fractions.size(); ++i)
+        log_change(b.mole_fractions[i], r.mole_fractions[i], base.composition[i].absolute, u.composition[i].absolute);
+    for (std::size_t p = 0; p < r.amounts.size(); ++p) {
+        log_change(b.packing_fractions[p], r.packing_fractions[p], base.packing[p].absolute, u.packing[p].absolute);
+        add((r.amounts[p]-b.amounts[p])/feed, (base.amounts[p].absolute+u.amounts[p].absolute)/feed);
+    }
+    for (std::size_t i = 0; i < initial.size(); ++i)
+        add((r.declaration->feed.values[i]-initial[i])/feed, 0);
+    add(solid.value/feed, solid.error/feed);
+    CHECK(norm.value > norm.error);
+    return {std::copysign(norm.value, step), norm.error};
+}
+
 struct Refinement {
     std::string label;
     double exact;
+    bool centered = false;
     std::array<double,3> slopes{}, floors{};
 
-    void sample(int i, Operand a, Operand b, double step) {
-        if (step < 0) std::swap(a,b);
-        step = std::abs(step);
+    void sample(int i, Operand a, Operand b, Operand interval) {
+        if (interval.value < 0) std::swap(a,b);
+        const double step = std::abs(interval.value);
         slopes[i] = (a.value - b.value) / step;
-        floors[i] = (a.error + b.error + std::numeric_limits<double>::epsilon() *
-            (std::abs(a.value) + std::abs(b.value))) / step;
+        floors[i] = (a.error + b.error + std::abs(slopes[i])*interval.error + std::numeric_limits<double>::epsilon() *
+            (std::abs(a.value) + std::abs(b.value))) / (step-interval.error);
         std::printf("%s: step %.17g operands %.17g %.17g estimate %.17g exact %.17g floor %.17g\n",
                     label.c_str(), step, a.value, b.value, slopes[i], exact, floors[i]);
     }
 
-    void verify(bool centered = false) const {
+    void verify() const {
         // Richardson: one-sided O(h), centered O(h^2). Compare the extrapolate
         // within the observed fine-step truncation plus propagated solve error.
         const double ratio = centered ? 4 : 2;
@@ -58,6 +92,18 @@ struct Refinement {
                 recording_support::field("correction", correction), recording_support::field("roundoff", arithmetic)}));
     }
 };
+
+void verify_refinements(std::initializer_list<const Refinement*> rows) {
+    std::string failures;
+    for (const auto* row : rows) {
+        try {
+            row->verify();
+        } catch (const recording_support::Failure&) {
+            failures += " " + row->label;
+        }
+    }
+    if (!failures.empty()) throw recording_support::Failure("failed refinements:" + failures);
+}
 
 void evidence(const BoundaryActions& a) {
     const auto& e = a.event;
@@ -153,6 +199,7 @@ void bubble() {
     CHECK(crossed.event.status == BoundaryStatus::Transverse && crossed.location->action);
     const auto& a = crossed.event.before;
     const auto& z = crossed.event.after;
+    CHECK(a.declaration && z.declaration && a.path_rate && z.path_rate);
     CHECK(*a.indicator.slope < 0 && *z.indicator.slope > 0);
     CHECK(!a.actions->results[2].value && !a.actions->results[2].action && z.actions->results[2].action);
     CHECK(a.actions->results[1].action == 0 && z.actions->results[1].action > 0);
@@ -165,26 +212,42 @@ void bubble() {
     CHECK(band.event.after.indicator.slope == z.indicator.slope && !band.event.after.indicator.resolved());
     CHECK(!band.event.before.actions && !band.event.after.actions);
     auto wrong = crossed.event;
-    wrong.after.declaration.phases[1].name = "untracked";
+    wrong.after.declaration->phases[1].name = "untracked";
+    CHECK(boundary_actions(c,wrong,reads).event.status == BoundaryStatus::InconsistentEventSide);
+    wrong = crossed.event;
+    wrong.after.declaration.reset();
+    auto& discovery = *wrong.before.declaration;
+    discovery.phases.clear();
+    discovery.topology_declared = false;
+    discovery.discovery.emplace();
+    const auto refused = boundary_actions(c,wrong,reads,location);
+    CHECK(refused.event.status == BoundaryStatus::InconsistentEventSide);
+    CHECK(!refused.event.after.declaration && refused.event.before.declaration);
+    CHECK(refused.event.before.declaration->discovery && refused.event.before.declaration->phases.empty());
+    CHECK(!refused.event.before.actions && !refused.event.after.actions && !refused.location->action);
+    discovery.discovery.reset();
     CHECK(boundary_actions(c,wrong,reads).event.status == BoundaryStatus::InconsistentEventSide);
     wrong = event;
     wrong.path.direction.pressure_pa = *derivative.action + std::abs(*derivative.action) / 10;
     CHECK(boundary_actions(c,wrong,reads).event.status == BoundaryStatus::InconsistentEventSide);
     const auto base = equilibrium_numerical_estimates(c,b);
     Refinement before{"bubble/tpd",*a.indicator.slope}, after{"bubble/vapor",*z.indicator.slope},
+        before_rate{"bubble/path-rate-before",*a.path_rate}, after_rate{"bubble/path-rate-after",*z.path_rate},
         left{"bubble/liquid-density-before",*a.actions->results[0].action},
-        right{"bubble/liquid-density-after",*z.actions->results[0].action}, position{"bubble/pressure",*crossed.location->action};
+        right{"bubble/liquid-density-after",*z.actions->results[0].action}, position{"bubble/pressure",*crossed.location->action,true};
     for (int i = 0; i < 3; ++i) {
         const double h = std::ldexp(.02,-i);
         for (bool on : {false,true}) {
-            auto q = on ? z.declaration : a.declaration;
-            const double step = on ? h : -h, sigma = step / *(on ? z : a).path_rate;
+            auto q = *(on ? z : a).declaration;
+            const double step = on ? h : -h;
             q.temperature.value += step;
             q.pressure.value += step * path.pressure_pa;
             if (on) q.phases[1].composition_guess = {b.mole_fractions[2], b.mole_fractions[3]};
             const auto r = solve(model,q);
             const auto compiled = compile_problem(model,q);
             const auto err = equilibrium_numerical_estimates(compiled,r);
+            const auto sigma = arclength(b,base,r,err,step);
+            (on ? after_rate : before_rate).sample(i,{step,0},{0,0},sigma);
             if (on) {
                 CHECK(r.amounts[1] > 0 && r.molar_densities[0] > r.molar_densities[1]);
                 after.sample(i,{r.amounts[1],err.amounts[1].absolute},{0,0},sigma);
@@ -198,9 +261,9 @@ void bubble() {
             CHECK(r.amounts[1] == 0 && r.molar_densities[0] > r.molar_densities[1]);
             return Operand{*r.pressure,equilibrium_numerical_estimates(m,r).pressure.absolute};
         };
-        position.sample(i,relocated(h),relocated(-h),2*h);
+        position.sample(i,relocated(h),relocated(-h),{2*h,0});
     }
-    before.verify(); after.verify(); left.verify(); right.verify(); position.verify(true);
+    verify_refinements({&before,&after,&left,&right,&before_rate,&after_rate,&position});
 }
 
 // Held 2014, strategy 2, held-2014-strategy2/1 parameters.json
@@ -316,6 +379,27 @@ void reference_errors() {
         CHECK(ref->column(1,0,{}).error.value() > 0);
     }
     CHECK(!moving(false).column(0,0,0).error);
+
+    // Strong asymmetric bonding makes the second-order site adjoint lose accuracy
+    // while the first temperature derivative remains regular.
+    auto strong = properties_support::associating_binary();
+    strong.association_energy_over_k[11] = strong.association_energy_over_k[14] = 32*t;
+    strong.association_energy_over_k[3] = strong.association_energy_over_k[12] = 24*t;
+    const HelmholtzModel binary(strong);
+    const auto thermal = [&](bool errors) {
+        return reaction_references(binary, t, 1e7, {1,{1,0},1,{}}, {{1,0}}, {{}}, 0, {}, 1, {}, 1,
+                                   nullptr, {}, true, errors).front();
+    };
+    const auto nominal = thermal(false), measured = thermal(true);
+    const auto derivative = measured.column(1,0,{});
+    const auto& work = measured.derivatives.at(1).diagnostics;
+    const auto& base = nominal.derivatives.at(1).diagnostics;
+    std::printf("binary C_T %.17g per K, residual %.17g with errors %.17g, %s\n",
+                nominal.partial(1,0).value(), base.association_residual, work.association_residual,
+                derivative.error_cause ? derivative.error_cause->c_str() : measured.derivatives[1].message.c_str());
+    CHECK(derivative.state == ReferenceColumnState::Available && derivative.value == nominal.partial(1,0));
+    CHECK(!derivative.error && derivative.error_cause && measured.column(0,0,{}).error);
+    CHECK(work.association_residual == base.association_residual && work.site_solves > base.site_solves);
 
     // Identical species cancel both the insertion and the log-volume gauge, in a single
     // dilute contraction and across separate solvent and pure-liquid pressure closures.
@@ -473,6 +557,7 @@ void halite() {
 
     const auto& l = crossed.event.before;
     const auto& r = crossed.event.after;
+    CHECK(l.declaration && r.declaration && l.path_rate && r.path_rate);
     CHECK(l.actions && r.actions && *l.indicator.slope < 0 && *r.indicator.slope > 0);
     CHECK(r.actions->results[1].action == 0 && *l.actions->results[1].action < 0);
     CHECK(*r.actions->results[2].action < 0);
@@ -488,21 +573,25 @@ void halite() {
     CHECK(*reversed.event.after.indicator.slope == -*l.indicator.slope);
     const auto base = equilibrium_numerical_estimates(c,b);
     Refinement before{"halite/amount",*l.indicator.slope}, after{"halite/negative-si",*r.indicator.slope},
+        before_rate{"halite/path-rate-before",*l.path_rate}, after_rate{"halite/path-rate-after",*r.path_rate},
         left{"halite/liquid-amount-before",*l.actions->results[0].action},
-        right{"halite/liquid-amount-after",*r.actions->results[0].action}, position{"halite/water",*crossed.location->action};
+        right{"halite/liquid-amount-after",*r.actions->results[0].action}, position{"halite/water",*crossed.location->action,true};
     for (int i = 0; i < 3; ++i) {
         const double h = std::ldexp(.01,-i);
         for (bool on : {true,false}) {
-            auto q = on ? l.declaration : r.declaration;
-            const double step = on ? -h : h, sigma = step / *(on ? l : r).path_rate;
+            auto q = *(on ? l : r).declaration;
+            const double step = on ? -h : h;
             q.feed.values[0] += water * step;
             const auto state = solve(model,q);
             const auto u = equilibrium_numerical_estimates(model,state);
+            const double salt_error = on ? u.amounts[0].absolute * state.mole_fractions[1]
+                + u.composition[1].absolute * state.amounts[0] : 0;
+            const auto sigma = arclength(b,base,state,u,step,{state.solid_amounts[0],salt_error});
+            (on ? before_rate : after_rate).sample(i,{step,0},{0,0},sigma);
             if (on) {
                 CHECK(state.solid_amounts[0] > 0 && std::abs(state.solid_affinity_decades[0]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
                 const double total = c.feed_total + water * step;
-                const double error = u.amounts[0].absolute * state.mole_fractions[1] + u.composition[1].absolute * state.amounts[0];
-                before.sample(i,{state.solid_amounts[0]/total,error/total},{0,0},sigma);
+                before.sample(i,{state.solid_amounts[0]/total,salt_error/total},{0,0},sigma);
             } else {
                 CHECK(state.solid_amounts[0] == 0 && state.solid_affinity_decades[0] < 0);
                 const auto compiled = compile_problem(model,q);
@@ -525,9 +614,26 @@ void halite() {
             CHECK(state.solid_amounts[0] == 0 && std::abs(state.solid_affinity_decades[0]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
             return Operand{kg,(ms.error + kg*shifted.error)/shifted.value};
         };
-        position.sample(i,relocated(h),relocated(-h),2*h);
+        position.sample(i,relocated(h),relocated(-h),{2*h,0});
     }
-    before.verify(); after.verify(); left.verify(); right.verify(); position.verify(true);
+    verify_refinements({&before,&after,&left,&right,&before_rate,&after_rate,&position});
+}
+
+void pure_saturation() {
+    const HelmholtzModel model(properties_support::ethane());
+    auto p = equilibrium_support::bubble_at(250);
+    p.feed.values = {1};
+    p.pressure.value = 1.3e6;
+    const auto c = compile_problem(model,p);
+    BoundaryEvent event{};
+    event.kind = BoundaryKind::PhaseAppears;
+    event.name = "V";
+    event.boundary = solve(model,p);
+    CHECK(c.rank == 1 && event.boundary.amounts[1] == 0);
+    event.path.direction.pressure_pa = -1;
+    const auto result = boundary_actions(c,event,{{O::PhaseAmount,1}});
+    CHECK(result.event.status == BoundaryStatus::SingularJacobian && result.event.cause == "singular_jacobian");
+    CHECK(!result.event.before.actions && !result.event.after.actions);
 }
 
 void coalescence() {
@@ -561,6 +667,7 @@ int main(int argc, char** argv) {
         {{"native.boundary-event.halite", "halite"}, halite},
         {{"native.boundary-event.reference-errors", "reference-errors"}, reference_errors},
         {{"native.boundary-event.row-errors", "row-errors"}, row_errors},
+        {{"native.boundary-event.pure-saturation", "pure-saturation"}, pure_saturation},
         {{"native.boundary-event.coalescence", "coalescence"}, coalescence},
     });
 }

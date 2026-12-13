@@ -254,6 +254,16 @@ struct PropertyActionDiagnostics final {
     std::optional<std::size_t> stable_root_count;
     std::optional<core::Convergence> first_numerical_failure;
     std::shared_ptr<core::NumericalRank> site_conditioning;
+    void add_work(const PropertyActionDiagnostics& part) {
+        site_factorizations += part.site_factorizations;
+        site_solves += part.site_solves;
+        pressure_factorizations += part.pressure_factorizations;
+        pressure_solves += part.pressure_solves;
+        thermal_evaluations += part.thermal_evaluations;
+        recordings += part.recordings;
+        directional_paths += part.directional_paths;
+        forward_sweeps += part.forward_sweeps;
+    }
 };
 struct PropertyActionBatch final {
     policy::SolverOptions solver_options;
@@ -307,6 +317,7 @@ struct ReferenceTaylorError final {
     // Same physical path as ReferenceTaylor. Pressure and its floor are in Pa per path unit.
     std::array<double, 2> fixed{}, pressure{}, pressure_floor{};
     double temperature_coefficient = 0.0;
+    std::string cause;  // When nonempty the error estimates are unavailable.
 };
 inline double require_component_property(const std::optional<double>& value) {
     if (!value) throw std::invalid_argument("ionic_insertion: absent charged component property");

@@ -14,6 +14,12 @@
 
 namespace epcsaft::detail {
 
+inline const char* reference_failure(const std::exception& error) {
+    if (dynamic_cast<const std::runtime_error*>(&error) || dynamic_cast<const std::domain_error*>(&error)
+        || dynamic_cast<const core::FluidDomainError*>(&error)) return error.what();
+    throw;
+}
+
 template <class ParameterSet>
 bool charged_support(const std::vector<double>& composition, const ParameterSet& parameters) {
     for (std::size_t i = 0; i < composition.size(); ++i)

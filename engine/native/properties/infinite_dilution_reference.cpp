@@ -70,14 +70,7 @@ DeclarationCheck check_neutral_reference_declaration(const Parameters &p, const 
 }
 
 void add_reference_work(PropertyActionDiagnostics &total, const PropertyActionDiagnostics &part, bool central = true) {
-    total.site_factorizations += part.site_factorizations;
-    total.site_solves += part.site_solves;
-    total.pressure_factorizations += part.pressure_factorizations;
-    total.pressure_solves += part.pressure_solves;
-    total.thermal_evaluations += part.thermal_evaluations;
-    total.recordings += part.recordings;
-    total.directional_paths += part.directional_paths;
-    total.forward_sweeps += part.forward_sweeps;
+    total.add_work(part);
     core::retain_first(total.first_numerical_failure, part.first_numerical_failure);
     total.site_pivot_ratio = std::max(total.site_pivot_ratio, part.site_pivot_ratio);
     total.association_residual = std::max(total.association_residual, part.association_residual);
@@ -182,7 +175,7 @@ struct ReferencePoint {
         }
         const double scale = paths * std::pow(temperature, int(nt)) * std::pow(pressure_scale, int(np)) * scales[0] * scales[1];
         sum /= scale;
-        if (error && order == 1) {
+        if (error && error->cause.empty() && order == 1) {
             error->fixed[1] = error->fixed[1] / scale + std::numeric_limits<double>::epsilon() * std::abs(sum);
             error->pressure[1] /= scale;
             error->pressure_floor[1] /= scale;
@@ -208,7 +201,7 @@ struct ReferencePoint {
         const auto pressure_partial = [&](Column c) {
             ++c.p; // Source pressure is a coordinate here even for a fixed-pressure standard.
             const auto part = contract(insertion, c, dilute);
-            add_reference_work(work, part.diagnostics, false);
+            work.add_work(part.diagnostics);
             if (!part.action) throw std::runtime_error("reference source pressure partial unavailable, action status " +
                                                        std::to_string(int(part.status)));
             return std::abs(*part.action);
@@ -472,14 +465,17 @@ Derivative column_at(const HelmholtzModel &model, double t, const NeutralReferen
                                dilute || !out.diagnostics.pressure_density_derivative);
             out.action_status = part.status;
             if (!part.action) throw std::runtime_error("reference action status " + std::to_string(int(part.status)));
-            if (out.error) {
+            if (!error.cause.empty()) {
+                out.error.reset();
+                out.error_cause = std::move(error.cause);
+            } else if (out.error) {
                 try {
                     *out.error += point.closed_error(insertion, column, dilute, error, out.diagnostics);
                     *out.error += std::numeric_limits<double>::epsilon() * (std::abs(*out.value) + std::abs(*part.action));
                     if (!std::isfinite(*out.error)) throw std::runtime_error("nonfinite reference error");
                 } catch (const std::exception &failure) {
                     out.error.reset();
-                    out.error_cause = failure.what();
+                    out.error_cause = detail::reference_failure(failure);
                 }
             }
             *out.value += *part.action;
@@ -489,7 +485,7 @@ Derivative column_at(const HelmholtzModel &model, double t, const NeutralReferen
     } catch (const std::exception &error) {
         out.value.reset();
         out.error.reset();
-        out.message = error.what();
+        out.message = detail::reference_failure(error);
     }
     return out;
 }
