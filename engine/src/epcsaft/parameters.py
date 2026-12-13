@@ -36,7 +36,7 @@ def _warn_domains(violations: list[OutsideDomain]) -> None:
 # Top-level keys: those read below, record metadata, and records the caller reads (reaction sets come from the caller).
 _KEYS = {*"schema schema_version components correlations pairs model_families model_coefficients topology".split(),
          *"document_id document_version purpose sources domains materialization".split(),
-         *"reaction_correlations empirical_density_correction cation_mixing pathway_weight".split()}
+         *"reaction_correlations empirical_density_correction cation_mixing ion_mixing pathway_weight".split()}
 
 
 def _records(value: object, name: str) -> Iterator[Mapping[str, Any]]:
@@ -144,7 +144,7 @@ def _scalar(item: Mapping[str, object], field: str, index: Sequence[int], laws: 
         raise _core.ParameterError(f"{field} record has no identity")
     if ("value" in item) == ("temperature_law" in item):
         raise _core.ParameterError(f"{identity} needs exactly one of value or temperature_law")
-    if "value" in item and field not in ("association_volume_correction", "association_energy_correction"):
+    if "value" in item and field not in ("association_volume_correction", "association_energy_correction", "mixing_a_phi"):
         entries.coefficient(item, field, index)
         return
     number, first = laws.setdefault(identity, (len(laws), item))
@@ -480,34 +480,44 @@ def _named(record: Mapping[str, Any]) -> set[str]:
     return {item[key] for item in (record, *ends) for key in ("component_id", "component_id_a", "component_id_b") if key in item}
 
 
-def _cation_mixing(document: Mapping[str, Any], selected: Sequence[str]) -> list[dict[str, Any]]:
-    value = document.get("cation_mixing", [])
-    records = [_cation_mixing_record(v, document) for v in ([value] if isinstance(value, Mapping) else _array(value, "cation_mixing"))]
-    admitted = sorted(records, key=lambda r: r["cations"])
-    if len({tuple(r["cations"]) for r in admitted}) != len(admitted):
-        raise ParameterError("duplicate cation_mixing pair")
-    chosen = [r for r in admitted if set(r["cations"]) <= set(selected)]
-    if any(not {r["solvent"], *r["cations"], r["anion"]} <= set(selected) for r in chosen):
-        raise ParameterError("cation_mixing selection omits its solvent or anion")
+def _ion_mixing(document: Mapping[str, Any], selected: Sequence[str]) -> list[dict[str, Any]]:
+    """Canonical like-sign slots, retaining the document spelling for packet merges."""
+    pairs: dict[tuple[str, ...], dict[str, Any]] = {}
+    available = {c["component_id"] for c in document.get("components", ())}
+    for key in ("cation_mixing", "ion_mixing"):
+        legacy = key == "cation_mixing"
+        value = document.get(key, [])
+        for item in ([value] if isinstance(value, Mapping) else _array(value, key)):
+            record = dict(_mapping(item, key))
+            expected = {"solvent", "cations", "anion", "coefficients"} if legacy else {
+                "solvents", "ions", "counter_ion", "coefficients", "electrostatic_mixing"}
+            if not legacy:
+                mode = record.get("electrostatic_mixing")
+                if mode not in ("none", "unsymmetrical"):
+                    raise ParameterError("ion_mixing requires electrostatic_mixing none or unsymmetrical")
+                if mode == "unsymmetrical":
+                    expected.add("a_phi")
+            if set(record) != expected:
+                raise ParameterError(f"{key} keys {sorted(record)}; expected {sorted(expected)}")
+            solvents = [record["solvent"]] if legacy else list(_array(record["solvents"], "solvents"))
+            ions = list(_array(record["cations" if legacy else "ions"], "ions"))
+            counter = record["anion" if legacy else "counter_ion"]
+            names = [*solvents, *ions, counter]
+            if not solvents or len(ions) != 2 or len(_array(record["coefficients"], "coefficients")) != 2:
+                raise ParameterError(f"{key} needs solvents, two ions, one counter-ion and two coefficients")
+            if any(not isinstance(n, str) or n not in available for n in names) or len(set(names)) != len(names):
+                raise ParameterError(f"{key} participants must be distinct known components: {names}")
+            pair = tuple(sorted(ions))
+            if pair in pairs:
+                raise ParameterError(f"duplicate {key} pair")
+            record["cations" if legacy else "ions"] = list(pair)
+            if not legacy:
+                record["solvents"] = sorted(solvents)
+            pairs[pair] = dict(key=key, record=record, solvents=sorted(solvents), ions=list(pair), counter=counter)
+    chosen = [pairs[pair] for pair in sorted(pairs) if set(pair) <= set(selected)]
+    if any(not {*r["solvents"], r["counter"]} <= set(selected) for r in chosen):
+        raise ParameterError("ion_mixing selection omits its solvent or counter-ion")
     return chosen
-
-
-def _cation_mixing_record(value: object, document: Mapping[str, Any]) -> dict[str, Any]:
-    record = dict(_mapping(value, "cation_mixing"))
-    names = [record.get("solvent"), *_array(record.get("cations"), "cations"), record.get("anion")]
-    available = {c["component_id"] for c in document["components"]}
-    if set(record) != {"solvent", "cations", "anion", "coefficients"}:
-        raise ParameterError(f"cation_mixing keys {sorted(record)}; expected anion, cations, coefficients, solvent")
-    if len(names) != 4:
-        raise ParameterError(f"cation_mixing names {len(names)} participants; expected a solvent, two cations and an anion")
-    if len(_array(record.get("coefficients"), "cation_mixing coefficients")) != 2:
-        raise ParameterError("cation_mixing requires two coefficients")
-    if unknown := [n for n in names if not isinstance(n, str) or n not in available]:
-        raise ParameterError(f"cation_mixing participants are not known components: {unknown}")
-    if len(set(names)) != 4:
-        raise ParameterError(f"cation_mixing participants are not distinct: {names}")
-    record["cations"] = sorted(cast(list[str], names[1:3]))
-    return record
 
 
 def _manifest_domains(manifest: Sequence[Mapping[str, Any]], declared: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -548,7 +558,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
     ------
     ParameterError
         A packet form is unsupported, a selected component is absent, model
-        choices/coefficients conflict, cation mixing is incompletely selected,
+        choices/coefficients conflict, ion mixing is incompletely selected,
         or an override does not name two distinct selected components.
     OSError
         A packet file cannot be read.
@@ -567,6 +577,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         model_coefficients=None, materialization=[], topology={key: [] for key in _TOPOLOGY_KEYS},
     )
     families: dict[str, tuple[str, Mapping[str, Any]]] = {}
+    mixing_pairs: dict[tuple[str, ...], dict[str, Any]] = {}
     absent = {kind: {"kind": kind, "choice": "none"} for kind in _FAMILY_DEFAULTS}
     documents = []
     all_selected = [name for _, names in packets for name in names]
@@ -577,15 +588,15 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         if document.get("schema") != "epcsaft.parameters" or document.get("schema_version") != 1 or set(document) - _KEYS:
             raise _core.ParameterError(f"{packet} is not a schema 1 parameter document the Engine reads")
         chosen = set(names)
-        for record in _cation_mixing(document, all_selected):
-            if not {record["solvent"], *record["cations"], record["anion"]} <= chosen:
-                raise ParameterError("cation_mixing must come from one complete source selection")
-            records = merged.setdefault("cation_mixing", [])
-            same = next((r for r in records if r["cations"] == record["cations"]), None)
-            if same is not None and same != record:
-                raise ParameterError("conflicting cation_mixing declarations")
-            if same is None:
-                records.append(record)
+        for mixing in _ion_mixing(document, all_selected):
+            key, record = mixing["key"], mixing["record"]
+            if not {*mixing["solvents"], *mixing["ions"], mixing["counter"]} <= chosen:
+                raise ParameterError(f"{key} must come from one complete source selection")
+            existing = mixing_pairs.setdefault(tuple(mixing["ions"]), record)
+            if existing != record:
+                raise ParameterError(f"conflicting {key} declarations")
+            if existing is record:
+                merged.setdefault(key, []).append(record)
         if missing := sorted(chosen - {c["component_id"] for c in document["components"]}):
             raise _core.ParameterError(
                 f"{packet} has no component {missing[0]}; see components[].component_id in {path}"
@@ -863,9 +874,23 @@ class Parameters:
 
         entries = _Entries()
         laws: dict[str, tuple[int, Mapping[str, object]]] = {}
-        for mixing in _cation_mixing(document, selected_ids):
-            mixing_indices = [positions[name] for name in (mixing["solvent"], *mixing["cations"], mixing["anion"])]
-            for item in _records(mixing["coefficients"], "cation_mixing coefficient"):
+        for mixing in _ion_mixing(document, selected_ids):
+            record = mixing["record"]
+            first, *others = mixing["solvents"]
+            ion_indices = [positions[name] for name in (*mixing["ions"], mixing["counter"])]
+            mixing_indices = [positions[first], *ion_indices]
+            if mixing["key"] == "ion_mixing":
+                asymmetric = record["electrostatic_mixing"] == "unsymmetrical"
+                entries.marker("ion_mixing", "ion_mixing", mixing_indices, int(asymmetric))
+                for solvent in others:
+                    entries.marker("ion_mixing_solvent", "ion_mixing_solvent", [positions[solvent], *ion_indices], 1)
+                if asymmetric:
+                    slope = _mapping(record["a_phi"], "ion_mixing a_phi")
+                    solvent_name = _text(slope, "reference_solvent", "a_phi")
+                    if solvent_name not in positions:
+                        raise ParameterError("a_phi reference_solvent must be a selected component")
+                    _scalar(slope, "mixing_a_phi", [positions[solvent_name], *ion_indices], laws, entries)
+            for item in _records(record["coefficients"], "cation_mixing coefficient"):
                 if set(item) != {"identity", "family", "value"}:
                     raise ParameterError(f"cation_mixing coefficient keys {sorted(item)}; expected family, identity, value")
                 field = _field(item, "cation_mixing")
