@@ -4666,6 +4666,124 @@ class SolvedStateActionBatch:
     diagnostics: SolvedStateActionDiagnostics
     """Shared defining-equation work and conditioning."""
 
+class BoundaryKind:
+    """Change in the named phase or solid along the oriented path."""
+    PhaseAppears: BoundaryKind
+    PhaseDisappears: BoundaryKind
+    SolidOnset: BoundaryKind
+    SolidExhausted: BoundaryKind
+
+class BoundarySide:
+    """Requested one-sided actions in path order."""
+    Before: BoundarySide
+    After: BoundarySide
+    Both: BoundarySide
+
+class BoundaryQuantity:
+    """Amount per feed mol, dimensionless stationary TPD or negative SI in decades."""
+    FluidAmountFraction: BoundaryQuantity
+    SolidAmountFraction: BoundaryQuantity
+    StationaryTPD: BoundaryQuantity
+    NegativeSaturationIndex: BoundaryQuantity
+
+class BoundaryStatus:
+    """Origin of an input boundary or outcome of the local crossing test."""
+    Supplied: BoundaryStatus
+    Located: BoundaryStatus
+    Unlocated: BoundaryStatus
+    Transverse: BoundaryStatus
+    GrazingEvent: BoundaryStatus
+    InconsistentEventSide: BoundaryStatus
+    SimultaneousEvents: BoundaryStatus
+    CoalescedPhases: BoundaryStatus
+    SingularJacobian: BoundaryStatus
+    Unavailable: BoundaryStatus
+
+class BoundaryIndicator:
+    """Signed slope and absolute error contributions per arc or named control unit."""
+    quantity: BoundaryQuantity
+    value: float | None
+    slope: float | None
+    error: float | None
+    correction: float
+    floor: float
+    defect: float
+    center: float
+    arithmetic: float
+    inner: float
+    status: SolvedStateActionStatus
+    cause: str
+    resolved: bool
+    """Whether the slope interval excludes zero."""
+
+class BoundaryBranch:
+    """One adjacent declaration, projected from the pinned state when omitted."""
+    declaration: EquilibriumProblem | None
+    indicator: BoundaryIndicator
+    actions: SolvedStateActionBatch | None
+    path_rate: float | None
+    """External path coordinate change per unit of oriented arclength."""
+    def __init__(self, declaration: EquilibriumProblem | None = None) -> None: ...
+
+class BoundaryPath:
+    """External motion, optional absolute direction errors and path markers."""
+    direction: SolvedStateActionDirection
+    uncertainty: SolvedStateActionDirection | None
+    lever: float | None
+    arclength: float | None
+    def __init__(self, direction: SolvedStateActionDirection, uncertainty: SolvedStateActionDirection | None = None,
+                 lever: float | None = None, arclength: float | None = None) -> None: ...
+
+class BoundaryControls:
+    """Absolute control radii or a signed locating column in K, Pa and feed mol."""
+    temperature_k: float
+    pressure_pa: float
+    feed_amounts_mol: list[float]
+    def __init__(self, temperature_k: float, pressure_pa: float, feed_amounts_mol: Sequence[float]) -> None: ...
+
+class BoundaryEvent:
+    """Pinned equilibrium and both adjacent branches of one named switch."""
+    kind: BoundaryKind
+    name: str
+    boundary: EquilibriumResult
+    path: BoundaryPath
+    before: BoundaryBranch
+    after: BoundaryBranch
+    side: BoundarySide
+    bracket: tuple[float, float] | None
+    status: BoundaryStatus
+    cause: str
+    locator_radii: BoundaryControls | None
+    locator: BoundaryControls | None
+    center_radii: BoundaryControls | None
+    """Effective center errors after the pinned solve."""
+    def __init__(self, kind: BoundaryKind, name: str, boundary: EquilibriumResult, path: BoundaryPath, *,
+                 before: BoundaryBranch = ..., after: BoundaryBranch = ..., side: BoundarySide = ...,
+                 bracket: tuple[float, float] | None = None, status: BoundaryStatus = ..., cause: str = "",
+                 locator_radii: BoundaryControls | None = None, locator: BoundaryControls | None = None) -> None: ...
+
+class BoundaryLocation:
+    """Local change of the named coordinate along theta, in lambda units per theta unit."""
+    coordinate: str
+    lambda_: BoundaryPath
+    theta: BoundaryPath
+    denominator: BoundaryIndicator
+    numerator: BoundaryIndicator
+    action: float | None
+    cause: str
+    def __init__(self, coordinate: str, lambda_: BoundaryPath, theta: BoundaryPath) -> None: ...
+
+class BoundaryActions:
+    """Crossing evidence, independent branch actions and optional relocation."""
+    event: BoundaryEvent
+    location: BoundaryLocation | None
+    domain_violations: list[OutsideDomain] | None
+
+def boundary_actions(compiled: CompiledSystem, event: BoundaryEvent, observables: Sequence[SolvedStateObservable],
+                     location: BoundaryLocation | None = None) -> BoundaryActions:
+    """Evaluate one-sided actions per oriented unit arclength using pinned phase ordinals."""
+    ...
+
 def solved_state_difference(compiled: CompiledSystem, central: EquilibriumResult,
                             observables: Sequence[SolvedStateObservable], direction: SolvedStateActionDirection,
                             step: float, tau: float, kappa: float) -> list[DifferenceCheck]:
