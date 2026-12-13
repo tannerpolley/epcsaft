@@ -95,7 +95,7 @@ def components(packet: Path) -> list[str]:
     for path in sorted((packet / "parameters").glob("*")):
         if path.suffix == ".json":
             found += [item["component_id"] for item in json.loads(path.read_text()).get("components", [])]
-        elif path.suffix == ".csv":
+        elif path.suffix == ".csv" and path.name != "groups.csv":
             found += [row["component_id"] for row in csv.DictReader(path.open())]
     return list(dict.fromkeys(found))
 
