@@ -548,7 +548,7 @@ def test_record_without_thermochemistry_refuses_only_enthalpy() -> None:
 # H: Held 2014 strategy 2 water/Na+/Cl- beside declared-present halite (tests/equilibrium/test_pure_solid.py declarations)
 # at 298.15 K and 101325 Pa with 1 kg of water and 10 mol NaCl; q = (T, P, u_water, u_NaCl, eps/k[Na+], sigma[Cl-],
 # k_ij[Cl-, water]). Rows 0-2 are the liquid amounts, row 3 the halite amount in mol of NaCl.
-H_Q0, H_MATRIX = (298.15, 101325.0, 55.508435061791985, 10.0, 230.0, 2.756, -0.25), [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
+H_Q0, H_MATRIX = (298.15, 101325.0, 55.508435061791985, 10.0, *(v for _, _, v in HALITE_PARAMETERS)), [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
 
 
 def halite_problem(q: Any, amount: Any = None) -> eq.Problem:
@@ -570,7 +570,7 @@ def test_halite_record_equals_direct_engine() -> None:
     assert model.active_parameter_values == list(H_Q0[4:])
     sodium, solid = (fgh(text, H_Q0, row, 0, 3, 1)[0] for row in (1, 3))
     assert solid > 0.0 and abs(solid + sodium - H_Q0[3]) <= 1e-13
-    star = (*H_Q0[:6], -0.24)
+    star = (*H_Q0[:6], H_Q0[6] + 0.01)
     for q, mixture_at in ((H_Q0, model), (star, halite(("pair/chloride-anion/water/k_ij", 0.01))[0])):
         want = native(mixture_at, q[2:4], halite_problem(q), matrix=H_MATRIX)
         values = [[fgh(text, q, row, order, 3, 1)[0] for row in range(4)] for order in (0, 1)]
@@ -767,7 +767,7 @@ def test_first_order_names_compute_no_hessian() -> None:
     (model, (h_model, h_text)), (r_model, target) = (water_isobutanol(), halite()), reference_mea()
     cases = [(FUNCTION, record(model), [*TP0, *G0, *THETA0], [*TP0, *G1, *THETA0], ["0", "1"], native(model, G0)[1]),
              (ENTHALPY, reference_record(), [*R_Q0], [353.65, 45500.0, *R_Q0[2:]], [], native(r_model, R_Q0[2:], target(R_Q0), enthalpy=True)[0]),
-             (SOLID, h_text, [*H_Q0], [*H_Q0[:6], -0.24], ["0"], native(h_model, H_Q0[2:4], halite_problem(H_Q0), matrix=H_MATRIX)[3])]
+             (SOLID, h_text, [*H_Q0], [*H_Q0[:6], H_Q0[6] + 0.01], ["0"], native(h_model, H_Q0[2:4], halite_problem(H_Q0), matrix=H_MATRIX)[3])]
     for function, text, q, away, strings, want in cases:
         n = len(q)
         raw(function, [*away, text, *strings], 0)  # the record now holds another state

@@ -51,7 +51,9 @@ CLAUDE.md export-ignore
 /data/packets/iron-iii-chloride-fixed-geometry export-ignore
 /data/packets/sodium-acetate-butanol-reacting-lle export-ignore
 /engine/tests/cases/sodium-acetate-butanol-reacting-lle/inputs/parameters-hmf.json export-ignore
-/engine/tests/cases/competitor-cross-check/inputs/cases.json export-ignore
+/engine/tests/native/fixtures/held-2014.inc export-ignore
+/engine/tests/native/properties_temperature_law_checks.cpp export-subst
+/engine/tests/cases/competitor-cross-check/inputs/held-2014.json export-ignore
 /engine/tests/cases/competitor-cross-check/results/clapeyron-nacl-activity-rows.csv export-ignore
 /engine/tests/cases/competitor-cross-check/results/feos-nacl-activity-rows.csv export-ignore
-/data/tools/parameter_index.py export-subst
+/data/tools/qualification_inputs.py export-subst

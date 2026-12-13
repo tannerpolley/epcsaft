@@ -11,14 +11,14 @@ from collections import defaultdict
 from pathlib import Path
 
 from chemicals.identifiers import search_chemical
-from qualification_inputs import PRIVATE_PACKETS
+from qualification_inputs import PUBLIC_ARCHIVE, private_packet
+from validate_packets import packet_fingerprint
 
 DATA = Path(__file__).resolve().parents[1]
 
 
 def archived_components() -> dict[str, list[str]]:
-    # Only git archive substitutes the commit. A checkout must validate against the actual inputs.
-    if "$Format:%H$".startswith("$"):
+    if not PUBLIC_ARCHIVE:
         return {}
     # The catalog retains component membership but no parameter values for omitted packets.
     omitted = defaultdict(list)
@@ -26,9 +26,8 @@ def archived_components() -> dict[str, list[str]]:
     table = catalog.partition("\n## Components\n")[2].partition("\n## ")[0]
     for component, packets in re.findall(r"^\| `([^`]+)` \| (.+) \|$", table, re.MULTILINE):
         for ref in re.findall(r"`([^`]+)`", packets):
-            if ref in PRIVATE_PACKETS or ref.partition("/")[0] in PRIVATE_PACKETS:
-                if not (DATA / "packets" / ref).exists():
-                    omitted[ref].append(component)
+            if private_packet(ref):
+                omitted[ref].append(component)
     return omitted
 
 
@@ -104,6 +103,13 @@ def components(packet: Path) -> list[str]:
 locked: dict[str, list[str]] = defaultdict(list)
 for lock in json.loads((DATA / "packet-locks.json").read_text())["packets"]:
     locked[lock["packet_id"]].append(lock["packet_version"])
+    ref = f"{lock['packet_id']}/{lock['packet_version']}"
+    if private_packet(ref) and not PUBLIC_ARCHIVE:
+        packet = DATA / "packets" / ref
+        if not (packet / "packet.toml").is_file():
+            raise SystemExit(f"Missing locked packet {ref}")
+        if packet_fingerprint(packet) != lock["packet_fingerprint"]:
+            raise SystemExit(f"Fingerprint mismatch for locked packet {ref}")
 index = json.loads((DATA / "packet-index.json").read_text(encoding="utf-8"))
 omitted = archived_components()
 validate_index(index, locked)
