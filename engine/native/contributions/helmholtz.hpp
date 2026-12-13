@@ -331,7 +331,8 @@ Scalar multipole_helmholtz(
     std::vector<Fixed> q(size, Fixed(0.0));
     std::vector<std::size_t> polar;
     for (std::size_t i = 0; i < size; ++i) {
-        if (moment[i] == 0.0 || count[i] == 0.0) continue;
+        // Active moments stay positive. Only fixed records can remove a species from the sum.
+        if (count[i] == 0.0 || scalar_lead(moment[i]) == 0.0) continue;
         polar.push_back(i);
         q[i] = Fixed(count[i]) * moment[i] * moment[i] * scale / times(temperature * parameters.segment_count[i], sigma[i], power);
     }
