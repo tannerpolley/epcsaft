@@ -68,6 +68,21 @@ def test_propane_saturation_pressure_temperature_derivative() -> None:
            difference(compiled, state, observable, direction, 1e-3))
 
 
+def test_propane_saturation_boundary_refusal_with_heat_capacity() -> None:
+    model = propane()
+    state = eq.solve_equilibrium(model, model.saturation(300.0))
+    assert state.success and state.amounts == [1., 0.]
+    event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", state, eq.BoundaryPath(Direction(1, 0, [0], [])))
+    fraction = ("PhaseFraction", "V")
+    failed = eq.boundary_actions(model, event, [fraction]).event
+    expected = (eq.BoundaryStatus.SingularJacobian, "singular_jacobian")
+    assert (failed.status, failed.cause) == expected
+    for source in (failed, event):
+        refused = eq.boundary_actions(model, source, [fraction, "EquilibriumIsobaricHeatCapacity"]).event
+        assert (refused.status, refused.cause) == expected
+        assert refused.before.actions is refused.after.actions is None
+
+
 def test_methane_ethane_flash_and_discovery_derivatives() -> None:
     model = methane_ethane("methane", "ethane")
     problem = flash_problem()
@@ -243,11 +258,6 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     refused = eq.solve_equilibrium(model, flash_problem(1e5))
     assert refused.convergence.cause == "phases_coalesced" and refused.declaration is not None
     event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", refused, eq.BoundaryPath(Direction(1, 0, [0, 0], [])))
-    for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", 0), ("PhaseFraction", 0, 0)):
-        with pytest.raises(ValueError, match="observable"):
-            eq.derivative(model, refused, invalid, "temperature_k")
-        with pytest.raises(ValueError, match="observable"):
-            eq.boundary_actions(model, event, [invalid])
     for reads in ([], [("PhaseFraction", "V")]):
         failed = eq.boundary_actions(model, event, reads).event
         assert failed.status == eq.BoundaryStatus.CoalescedPhases and failed.cause == "phases_coalesced"
@@ -266,6 +276,12 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     with pytest.raises(ValueError, match="central result does not match the compiled system") as refusal:
         eq.derivative(model, solved, ("PhaseAmount", "V"), "temperature_k", compiled=foreign)
     print(refusal.value)
+    for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", 0), ("PhaseFraction", 0, 0)):
+        with pytest.raises(ValueError, match="observable"):
+            eq.derivative(model, refused, invalid, "temperature_k")
+        for source in (event, failed):
+            with pytest.raises(ValueError, match="observable"):
+                eq.boundary_actions(model, source, [invalid])
 
 
 @pytest.mark.parametrize("of", ["Pressure", ("PhaseAmount", "V"), ("PhaseFraction", "V"),
