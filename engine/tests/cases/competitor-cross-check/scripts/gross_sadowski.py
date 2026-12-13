@@ -15,7 +15,8 @@ def document(spec, req):
                 if q['family'] == 'debye_huckel_diameter': q['value']['magnitude'] *= .88 if req.get('diameter') == '0.88sigma' else 1
         d['correlations'][0]['constant']['value']['magnitude'] *= req.get('engine_epsilon_factor', 1)
         for p in d['pairs']:
-            if {p['component_id_a'], p['component_id_b']} == {'water','chloride-anion'}: p['coefficients'][0]['value']['magnitude'] = req.get('kcl', -.25)
+            if 'kcl' in req and {p['component_id_a'], p['component_id_b']} == {'water','chloride-anion'}:
+                p['coefficients'][0]['value']['magnitude'] = req['kcl']
         return d
     if case in ('C1','C5'):
         path = 'data/packets/gross-2001-propane/3/parameters/parameters.json' if case == 'C1' else 'data/packets/gross-vrabec-2006/1/parameters/parameters.json'
