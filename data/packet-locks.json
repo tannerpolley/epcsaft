@@ -597,6 +597,20 @@
       "packet_path": "data/packets/feos-rehner2023-hetero/1",
       "packet_fingerprint": "58f70026dd915bd191eb22a97a7639ea39b74a5da918503409f01ac19a9b06e3",
       "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "nguyen-thi2005",
+      "packet_version": "1",
+      "packet_path": "data/packets/nguyen-thi2005/1",
+      "packet_fingerprint": "e41f1321797b8c77f8cbf48239cdaa17db93c8a3b39294e57d289870c267c1f6",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "tihic2008",
+      "packet_version": "1",
+      "packet_path": "data/packets/tihic2008/1",
+      "packet_fingerprint": "d192c6e25387061efaa5263b09e3bffb34e7242780e35457abac31d63a32bc99",
+      "materialization": "byte-for-byte"
     }
   ]
 }

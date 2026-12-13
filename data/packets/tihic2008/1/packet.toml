@@ -1,0 +1,34 @@
+schema_version = 2
+packet_id = "tihic2008"
+packet_version = "1"
+title = "Tihić 2008 simplified PC-SAFT group contributions"
+description = "Pure-component estimates from explicit counts of 45 first-order groups and 26 signed second-order corrections. Preserve the sPC-SAFT source model."
+license_or_use_basis = "Independently transcribed numerical facts for cited scientific reproduction only. No publisher material or blanket redistribution licence. Exclude from Engine distributions pending clearance."
+tolerance_rationale = "Retain the article's printed digits. Group uncertainties are unavailable. Printed precision checks transcription only and gives no property accuracy threshold."
+
+[[sources]]
+source_id = "tihic2008"
+citation = "A. Tihić, G. M. Kontogeorgis, N. von Solms, M. L. Michelsen and L. Constantinou, Ind. Eng. Chem. Res. 47 (2008) 5092–5101."
+doi = "10.1021/ie0710768"
+url = "https://www.academia.edu/20817359/A_Predictive_Group_Contribution_Simplified_PC_SAFT_Equation_of_State_Application_to_Polymer_Systems"
+use_basis = """Tables 2 and 3, pp. 5093–5094, supply orders 1 and 2 respectively. Eqs. 6–8 use count-weighted sums of all three columns. Divide the size and energy sums by total m and take the cube root for sigma. Count each correction in addition to its constituent groups. The PMMA example on p. 5099 prints 701.2483 K for the energy sum, while the printed group values give 701.2484 K. Retain the group values."""
+
+[[sources]]
+source_id = "tihic-thesis"
+citation = "A. Tihić, Group Contribution sPC-SAFT Equation of State, PhD thesis, DTU (2008), Eqs. 6.2–6.4, Tables 6.3–6.4, pp. 135–142, Appendix E, pp. 251–252."
+url = "https://www.cere.dtu.dk/-/media/centre/cere/publications/phd-thesis/2008/amratihic_ph-d_thesis.pdf"
+file_sha256 = "855ce752562cc669117b6e6fc02beee7fec8b1e4168d5a21f3a67083b4b7a8b2"
+use_basis = """Group structures and cross-check only. The article governs five differing entries. The thesis gives m_epsilon_k of 254.5159 for ACF and 29.24676 for ring_C6, m of -0.14510 for alkyl_on_ring, and m_sigma3 of -0.313420 and m_epsilon_k of -8.35346 for ACHO."""
+
+[[domains]]
+domain_id = "pure-spc-saft"
+description = """Pure sPC-SAFT molecular or repeat-unit parameters only. Repeat counts omit end groups. No mixture or polymer-solution claims. Identifiers distinguish aldehyde and ether CHO, cyclic CH2O and remaining oxygen O_other. AC denotes aromatic carbon, # a triple bond, ring_Cn a carbon ring of size n, and alkyl_on_ring the chain attachment exemplified by ethylcyclohexane. H_or_C denotes the variable substituent in the thesis drawings."""
+
+[[files]]
+path = "parameters/groups.csv"
+role = "parameters"
+media_type = "text/csv"
+sha256 = "0937f54a2b6370f7dc64e125a3c94ae431bf7f6876d0af02c218f0bddcbd2c2a"
+source_refs = ["tihic2008", "tihic-thesis"]
+domain_refs = ["pure-spc-saft"]
+units_basis = "Per occurrence, order is a dimensionless group classification, m is dimensionless, m_sigma3 is mσ³ in Å³ and m_epsilon_k is mε/k_B in K. Signs belong to coefficients, never to counts."
