@@ -1109,9 +1109,19 @@ std::vector<double> CompiledSystem::generic_point() const {
         for (const std::size_t coordinate : shape[phase].x)
             point[coordinate] = std::log(point[coordinate] / total);
         if (shape[phase].amount.has_value()) point[*shape[phase].amount] = 1.0;
-        point[shape[phase].volume] = model->parameters().ideal_gas
+        double eta = 0.25 + 0.05 * static_cast<double>(phase);
+        if (!parameters.contact_distance_angstrom.empty() && msa_screening(parameters.electrolyte_form)) {
+            // The synthetic rank probe can be far richer in ions than the feed.
+            // Keep its fraction of the packing interval if it exceeds the MSA cap.
+            for (std::size_t i = 0; i < support.size(); ++i)
+                fractions[support[i]] = std::exp(point[shape[phase].x[i]]);
+            const double cap = model->packing_fraction_coefficient(seed_temperature(), fractions)
+                * model->molar_density_upper_bound(seed_temperature(), fractions);
+            if (eta >= cap) eta *= cap / policy::CLOSE_PACKING_FRACTION.value;
+        }
+        point[shape[phase].volume] = parameters.ideal_gas
             ? std::log(seed_pressure() / (GAS_CONSTANT_J_PER_MOL_K * seed_temperature()))
-            : std::log(0.25 + 0.05 * static_cast<double>(phase));
+            : std::log(eta);
     }
     for (std::size_t i = 0; i < mode_count; ++i)  // a generic mode direction, aligned with no axis
         point[mode_offset() + i] = (1.0 + 0.29 * static_cast<double>(i)) / static_cast<double>(mode_count + 1);
