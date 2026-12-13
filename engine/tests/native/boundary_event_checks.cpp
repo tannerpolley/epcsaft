@@ -493,9 +493,52 @@ void row_errors() {
     const double second = model.residual_coefficient_errors({q[0], twice, std::vector<double>(v.size())}, sites)[2];
     const auto pressure = std::find_if(c.rows.begin(), c.rows.end(), [](const auto& r) { return r.kind == RowKind::Pressure; });
     CHECK(pressure != c.rows.end() && first > 0 && second > 0);
+    // Hold the gradient, Hessian and geometry fixed. Removing only the site
+    // replay isolates its two contributions from the larger arithmetic floor.
+    auto frozen = at;
+    frozen.derivative[0].site_fractions.clear();
+    RowSeriesWorkspace baseline(frozen);
+    RowSeriesErrors arithmetic;
+    arithmetic.projected_solid = projected.projected_solid;
+    const auto same = c.row_series(baseline, {at.point,tangent}, d, 1, false, false, {}, true, &arithmetic);
+    CHECK(projected.reference_cause.empty() && arithmetic.reference_cause.empty() && same.rows == motion.rows);
     const auto& cost = projected.rows[pressure - c.rows.begin()];
-    CHECK(cost.inner >= first + second/2);
-    std::printf("pressure v' F_v site %.17g, v H_v q' site %.17g, inner %.17g\n", first, second/2, cost.inner);
+    const double background = arithmetic.rows[pressure - c.rows.begin()].inner;
+    const double expected_inner = background + first + second/2;
+    std::printf("pressure v' F_v site %.17g, v H_v q' site %.17g, background %.17g, inner %.17g\n",
+                first, second/2, background, cost.inner);
+    CHECK(std::abs(cost.inner - expected_inner) <= 1e-10 * expected_inner);
+
+    // The strong binary from reference_errors, now with both species present
+    // so the chemical row consumes the regular EOS tape's site adjoint.
+    auto fluid = equilibrium_support::flash(2);
+    const double t = 298.15;
+    fluid.temperature.value = t;
+    fluid.pressure.value = 1e7;
+    fluid.feed.values = {1e-12, 1-1e-12};
+    auto strong = properties_support::associating_binary();
+    strong.association_energy_over_k[11] = strong.association_energy_over_k[14] = 32*t;
+    strong.association_energy_over_k[3] = strong.association_energy_over_k[12] = 24*t;
+    const HelmholtzModel binary(strong);
+    const auto system = compile_problem(binary, fluid);
+    auto point = system.generic_point();
+    for (std::size_t i = 0; i < 2; ++i) point[system.shape[0].x[i]] = std::log(fluid.feed.values[i]);
+    const auto center = system.prepare(point, false, nullptr, {}, {}, true);
+    RowSeriesWorkspace series(center);
+    std::vector<double> thermal(system.extended_control_width()), fixed(point.size());
+    thermal[0] = 1;
+    const auto ordinary = system.row_series(series, {point,fixed}, thermal, 1, false, false, {}, true);
+    RowSeriesErrors uncertainty;
+    const auto before = binary.counters();
+    const auto measured = system.row_series(series, {point,fixed}, thermal, 1, false, false, {}, true, &uncertainty);
+    const auto after = binary.counters();
+    std::printf("regular EOS slope %.17g, forward %zu, reverse %zu, %s\n", measured.rows[1][0],
+                after.forward-before.forward, after.reverse-before.reverse, uncertainty.reference_cause.c_str());
+    CHECK(measured.energy == PropertyActionStatus::Available && std::isfinite(measured.rows[1][0]));
+    CHECK(measured.rows == ordinary.rows);
+    CHECK(after.forward > before.forward && after.reverse > before.reverse);
+    CHECK(uncertainty.reference_cause.find("EOS site adjoint residual") != std::string::npos);
+    CHECK(uncertainty.rows.empty());
 }
 
 Operand saturation(const HelmholtzModel& model) {

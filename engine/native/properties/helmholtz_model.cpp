@@ -1538,8 +1538,14 @@ static double coefficient_error(detail::HelmholtzTape& tape, const std::vector<s
     return error;
 }
 
+std::string PropertyActionDiagnostics::site_adjoint_error(const char* source) const {
+    if (association_residual <= policy::ASSOCIATION_ACTION_RESIDUAL.value) return {};
+    return std::string(source) + " site adjoint residual " + core::optional_number(association_residual)
+        + " exceeds " + core::optional_number(policy::ASSOCIATION_ACTION_RESIDUAL.value);
+}
+
 std::vector<double> HelmholtzModel::residual_coefficient_errors(
-    const std::vector<std::vector<double>>& path, const std::vector<double>& sites
+    const std::vector<std::vector<double>>& path, const std::vector<double>& sites, PropertyActionDiagnostics* adjoints
 ) const {
     require(!path.empty() && path.size() <= 4, "coefficient error order");
     const auto width = path.front().size(), physical = 2 + parameters_.component_count();
@@ -1564,8 +1570,15 @@ std::vector<double> HelmholtzModel::residual_coefficient_errors(
     std::vector<double> error(path.size());
     PropertyActionDiagnostics work;
     const SweepDiagnostics count_sweeps{workspace.counters, work};
-    for (std::size_t k = 0; k < path.size(); ++k)
+    for (std::size_t k = 0; k < path.size(); ++k) {
+        work.association_residual = 0;
         error[k] = coefficient_error(*workspace.tape, path, k, factor, p, work, workspace.counters.reverse);
+    }
+    if (adjoints) {
+        adjoints->add_work(work);
+        ++adjoints->site_factorizations;
+        adjoints->association_residual = std::max(adjoints->association_residual, work.association_residual);
+    }
     return error;
 }
 
@@ -1924,9 +1937,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
                         series.gradient_error[index - 1] = (plus + radius(2)) / (2 * h);
                     }
                 }
-                if (adjoints.association_residual > policy::ASSOCIATION_ACTION_RESIDUAL.value)
-                    series.error_cause = "reference site adjoint residual " + core::optional_number(adjoints.association_residual)
-                        + " exceeds " + core::optional_number(policy::ASSOCIATION_ACTION_RESIDUAL.value);
+                series.error_cause = adjoints.site_adjoint_error("reference");
             } catch (const std::exception& failure) {
                 series.error_cause = detail::reference_failure(failure);
             }

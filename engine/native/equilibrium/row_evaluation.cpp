@@ -2152,7 +2152,7 @@ void add_source_directions(const CompiledSystem& c, RowSeries& result, const std
 
 // [t²]F(q' + h e_i) - [t²]F(q' - h e_i) = 2h (Hq')_i.
 // Use the phase's own implicit sites and a dimensionless path before polarization.
-void residual_error(const HelmholtzModel& model, const HelmholtzDerivatives& d,
+std::string residual_error(const HelmholtzModel& model, const HelmholtzDerivatives& d,
     const Coefficients& q, std::size_t i, double volume_error, RowError& row) {
     const double v = q[0][1], h = i == 1 ? v : 1;
     const auto& sites = d.site_fractions;
@@ -2160,9 +2160,10 @@ void residual_error(const HelmholtzModel& model, const HelmholtzDerivatives& d,
     const bool first = q.size() == 2;
     std::vector<double> direction(width);
     direction[i] = h;
+    PropertyActionDiagnostics adjoints;
     double gradient_error = 0;
     if (!sites.empty() && (!first || (i == 1 && q[1][1])))
-        gradient_error = model.residual_coefficient_errors({q[0], direction}, sites)[1] / h;
+        gradient_error = model.residual_coefficient_errors({q[0], direction}, sites, &adjoints)[1] / h;
     Operand residual(d.gradient[i], gradient_error);
     if (first) {
         Operand action;
@@ -2177,9 +2178,9 @@ void residual_error(const HelmholtzModel& model, const HelmholtzDerivatives& d,
             for (auto& a : path[1]) a /= norm;
             const double center = path[1][i];
             path[1][i] = center + h;
-            const double plus = model.residual_coefficient_errors(path, sites)[2];
+            const double plus = model.residual_coefficient_errors(path, sites, &adjoints)[2];
             path[1][i] = center - h;
-            action.inner += norm * (plus + model.residual_coefficient_errors(path, sites)[2]) / (2 * h);
+            action.inner += norm * (plus + model.residual_coefficient_errors(path, sites, &adjoints)[2]) / (2 * h);
         }
         const Operand hv(action.value, action.radius());
         residual = i == 1 ? Operand(q[1][1], volume_error) * residual + v * hv : hv;
@@ -2187,6 +2188,7 @@ void residual_error(const HelmholtzModel& model, const HelmholtzDerivatives& d,
     row.inner += residual.inner;
     row.magnitude += residual.magnitude;
     row.operations += residual.operations + 1;
+    return adjoints.site_adjoint_error("EOS");
 }
 
 void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSeries& result,
@@ -2307,8 +2309,20 @@ void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSerie
     for (std::size_t r = 0; r < c.rows.size(); ++r) {
         const auto& row = c.rows[r];
         if (row.phase != phase || row.held_column) continue;
-        if (errors && (row.kind == RowKind::Chemical || row.kind == RowKind::Pressure))
-            residual_error(model, d, p, row.kind == RowKind::Pressure ? 1 : 2 + row.index, volume_error, errors->rows[r]);
+        if (errors && errors->reference_cause.empty() && (row.kind == RowKind::Chemical || row.kind == RowKind::Pressure)) {
+            try {
+                errors->reference_cause = residual_error(model, d, p, row.kind == RowKind::Pressure ? 1 : 2 + row.index,
+                    volume_error, errors->rows[r]);
+            } catch (const std::exception& failure) {
+                errors->reference_cause = detail::reference_failure(failure);
+            }
+            if (!errors->reference_cause.empty()) {
+                errors->reference_cause = std::string(row_kind_name(row.kind)) + " row " + std::to_string(r)
+                    + " " + errors->reference_cause;
+                errors->rows.clear();
+                errors->solid_affinity.clear();
+            }
+        }
         if (row.kind == RowKind::Chemical) add_series(result.rows, r, coefficients(series.gradient, 2 + row.index));
         if (row.kind == RowKind::Pressure) add_series(result.rows, r, -coefficients(p, 1) * coefficients(series.gradient, 1));
     }

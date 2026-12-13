@@ -254,6 +254,7 @@ struct PropertyActionDiagnostics final {
     std::optional<std::size_t> stable_root_count;
     std::optional<core::Convergence> first_numerical_failure;
     std::shared_ptr<core::NumericalRank> site_conditioning;
+    std::string site_adjoint_error(const char* source) const;
     void add_work(const PropertyActionDiagnostics& part) {
         site_factorizations += part.site_factorizations;
         site_solves += part.site_solves;
@@ -706,8 +707,9 @@ public:
         DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false
     ) const;
     // Errors of E's ordinary Taylor coefficients on a requested path, including the site recurrence.
+    // When requested, accumulate work and the adjoint residual of the final coefficient consumed on each path.
     EPC_API std::vector<double> residual_coefficient_errors(const std::vector<std::vector<double>>& regular,
-        const std::vector<double>& sites) const;
+        const std::vector<double>& sites, PropertyActionDiagnostics* adjoints = nullptr) const;
     // Mixed contraction of the extensive residual Helmholtz scalar with three to five
     // directions of width 2 + C + A in [T, V, n, active parameters]: E3, E4 or E5.
     EPC_API std::pair<PropertyActionStatus, std::vector<double>> contracted_energy_hessian(double, double, const std::vector<double>&,
