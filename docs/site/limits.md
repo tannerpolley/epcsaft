@@ -24,6 +24,17 @@ its low-pressure ideal-limit verification from its extrapolated dense-gas
 prediction. The [propane notebook](examples/propane-parameter-estimation.ipynb)
 calibrates parameters against observations; calibration is not validation.
 
+## Pure references for mixing
+
+`Mixture.mixing_properties` takes a mixture phase, component-order
+`pure_phases` and a sequence of `MixingQuantity` selections at common T and P.
+A liquid reference needs positive liquid identity. The finite density search
+compares the Gibbs energies of the available pure siblings and preserves the
+chosen side at saturation. The mixture may be metastable. Inspect `mixture`
+and `pure` for the states, requested branches and refusal causes. Occupied
+ions lack a neutral pure standard. No ideal thermal records are required.
+Energies use J/mol, volumes m³/mol and entropy and heat capacity J/(mol K).
+
 ## Low-pressure saturation closure
 
 At low pressures, the spacing between representable liquid densities can

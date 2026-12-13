@@ -853,6 +853,86 @@ void core_c2_parameter_coordinates() {
 }
 
 // #423: a sole cold root below the stored negative-slope sample is vapor-side and is no liquid reference.
+void mixing_properties() {
+    using namespace epcsaft;
+    using Q = MixingQuantity;
+    constexpr auto gas = DensityBranch::Vapor, liquid = DensityBranch::Liquid;
+    const std::vector<Q> all{Q::ExcessGibbs, Q::ExcessEnthalpy, Q::ExcessEntropy, Q::ExcessVolume,
+        Q::ExcessIsobaricHeatCapacity, Q::MixingGibbs, Q::MixingEnthalpy, Q::MixingEntropy, Q::MixingVolume};
+    Parameters ideal;
+    ideal.ideal_gas = true;
+    ideal.charge_number = {0, 0};
+    ideal.molar_mass_kg_per_mol = {0.016043, 0.03007};
+    const std::vector<double> x{0.25, 0.75};
+    const auto gas_mix = HelmholtzModel(ideal).mixing_properties(300, 1e5, x, gas, {gas, gas}, all);
+    const double entropy = -GAS_CONSTANT_J_PER_MOL_K * (0.25 * std::log(0.25) + 0.75 * std::log(0.75));
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const double expected = i == 5 ? -300 * entropy : i == 7 ? entropy : 0;
+        CHECK(gas_mix.results.at(i).quantity == all[i]);
+        CHECK(close(gas_mix.results[i].value.value(), expected, 1e-10));
+    }
+
+    const HelmholtzModel model(properties_support::associating_binary());
+    const auto point = [&](double t, double p) {
+        auto result = model.mixing_properties(t, p, x, liquid, {liquid, liquid}, all);
+        for (const auto& row : result.results) CHECK(row.status == MixingStatus::Available);
+        return result;
+    };
+    constexpr double t = 313.15, p = 2e6;
+    const auto center = point(t, p);
+    const auto value = [&](std::size_t i) { return center.results.at(i).value.value(); };
+    CHECK(close(value(5) - value(0), -t * entropy, 1e-10));
+    CHECK(close(value(7) - value(2), entropy, 1e-10));
+    CHECK(value(6) == value(1) && value(8) == value(3));
+    for (const auto* operand : {&center.mixture, &center.pure[0], &center.pure[1]}) {
+        const auto& state = operand->state.value();
+        const auto actions = model.pressure_first_actions(t, p, state.composition, operand->requested,
+            {PropertyObservable::ResidualEnthalpy}, {{1., 0., {0., 0.}, {}}}, state.molar_density);
+        CHECK(close(actions.at(0).results.at(0).action.value(),
+                    state.caloric(PropertyObservable::ResidualIsobaricHeatCapacity).value(), 1e-10));
+    }
+    const auto derivative = [&](const char* label, bool pressure, bool enthalpy, double exact) {
+        const auto sample = [&](double h) {
+            const auto r = point(pressure ? t : t + h, pressure ? p + h : p);
+            // At fixed T, dh/dP = v(1-T alpha). The log-phi denominator uses the common target P.
+            const auto error = [&](const State& s) {
+                const double factor = enthalpy ? 1 - s.temperature *
+                    model.state(s.temperature, s.molar_density, s.composition, true).isobaric_expansivity.value() : 1;
+                const double scale = enthalpy ? std::abs(s.caloric(PropertyObservable::ResidualEnthalpy).value())
+                                              : std::abs(s.residual_gibbs.value());
+                return std::abs(factor * s.molar_volume() * s.density_pressure_closure->signed_residual_pa)
+                     + 32 * std::numeric_limits<double>::epsilon() * scale;
+            };
+            double floor = error(*r.mixture.state);
+            for (std::size_t i = 0; i < x.size(); ++i) floor += x[i] * error(*r.pure[i].state);
+            return std::pair{r.results[enthalpy ? 1 : 0].value.value(), floor};
+        };
+        double previous = 0, coarse_change = 0;
+        for (double fraction : {1., 0.5, 0.25}) {
+            const double h = fraction * (pressure ? 8e5 : 2.);
+            const auto [plus, ep] = sample(h);
+            const auto [minus, em] = sample(-h);
+            const double d = (plus - minus) / (2 * h), change = std::abs(d - previous);
+            std::printf("%s h=%.17g exact=%.17g difference=%.17g floor=%.17g\n", label, h, exact, d, (ep+em)/(2*h));
+            if (fraction == 0.5) coarse_change = change;
+            if (fraction == 0.25) {
+                // A centered second-order stencil loses 3 times its fine error on halving.
+                const double tau = std::max(1e-12, 2 * change / (3 * std::abs(exact)));
+                const auto check = core::difference_check(label, exact, plus, minus, ep, em, h, tau, 1.);
+                recording_support::compare_custom(label, label, pressure ? "m3/mol" : "J/(mol K)", d, exact,
+                    "contracting centered differences and error <= tau |exact| + propagated floor",
+                    change < coarse_change && check.status == "passed", "same-branch centered differences",
+                    recording_support::fields({recording_support::field("tau", tau),
+                        recording_support::field("floor", check.roundoff), recording_support::field("h", h)}));
+            }
+            previous = d;
+        }
+    };
+    derivative("dP gE", true, false, value(3));
+    derivative("dT gE", false, false, -value(2));
+    derivative("dT hE", false, true, value(4));
+}
+
 void liquid_reference_branch_evidence() {
     const auto refused = [](const std::string& message) { return message.find("below the negative-slope sample") != std::string::npos; };
     const epcsaft::HelmholtzModel neutral(properties_support::neutral_binary());

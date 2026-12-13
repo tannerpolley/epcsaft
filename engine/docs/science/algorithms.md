@@ -3615,6 +3615,19 @@ directions return `unsupported_direction`.
 
 ## ALG-REFERENCE
 
+For EqID `excess_and_mixing_properties`, close the mixture and each occupied
+neutral pure composition using ALG-DENSITY at the same T and target P. Require
+pressure closure and a regular positive slope. Reject a mismatched side and
+require positive liquid identity for a liquid request. A sole root without loop
+evidence can serve a vapor request. Occupied ions have no neutral pure standard.
+Compare distinct admitted pure siblings using the selected minus alternate
+log fugacity coefficient of the occupied component. Refuse a positive gap
+above the equilibrium row tolerance. Within that tolerance retain the
+declared side, including its volume and calorics. Only a matching endpoint
+cancels all differences. The result retains these states for pressure actions.
+This comparison covers the finite search's outer roots and makes no global
+stability claim for the mixture.
+
 Referenced solved-state third actions admit feed directions only at fixed T/P.
 Thermal and mixed thermal/feed third actions retain the Engine refusal;
 the solvent mole-weighting relation does not extend this derivative order.
