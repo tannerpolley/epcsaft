@@ -29,8 +29,7 @@ for details.
 
 ## License and source
 
-The Engine is licensed under GPL-3.0-only with a [section 7 additional
-permission for linking with EPL-licensed Ipopt](https://github.com/tannerpolley/epcsaft/blob/main/engine/LICENSE).
+The Engine is licensed under [BSD-3-Clause](https://github.com/tannerpolley/epcsaft/blob/main/engine/LICENSE).
 See the [third-party notices](https://github.com/tannerpolley/epcsaft/blob/main/NOTICE)
 and the matching
 [Corresponding Source downloads](https://github.com/tannerpolley/epcsaft/releases).

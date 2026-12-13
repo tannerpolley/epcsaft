@@ -92,6 +92,8 @@ jobs:
           uvx twine check --strict "dist/epcsaft-$(cat engine/VERSION.txt).tar.gz"
           python3 - <<'PY'
           import tarfile
+          import tomllib
+          from email.parser import BytesParser
           from pathlib import Path
 
           version = Path("engine/VERSION.txt").read_text(encoding="utf-8").strip()
@@ -101,6 +103,14 @@ jobs:
               raise SystemExit(f"Expected only {archive}, found {sorted(map(str, found))}")
           with tarfile.open(archive) as sdist:
               files = {member.name.partition("/")[2] for member in sdist if member.isfile()}
+              prefix = f"epcsaft-{version}/"
+              metadata = BytesParser().parsebytes(sdist.extractfile(prefix + "PKG-INFO").read())
+              project = tomllib.loads(Path("engine/pyproject.toml").read_text())["project"]
+              if metadata.get_all("License-Expression") != [project["license"]]:
+                  raise SystemExit("sdist license expression differs from engine/pyproject.toml")
+              for name in ("LICENSE", "NOTICE"):
+                  if sdist.extractfile(prefix + name).read() != Path(name).read_bytes():
+                      raise SystemExit(f"sdist {name} differs from repository copy")
           required = {
               "LICENSE",
               "NOTICE",

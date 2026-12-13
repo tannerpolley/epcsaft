@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Check or update release versions and keep the Engine notice in sync."""
+"""Check or update release versions and keep the Engine license and notice in sync."""
 
 import argparse
 import json
 import re
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,18 +58,29 @@ def main() -> None:
     source_hashes = [line for line in recipe if line.lstrip().startswith(("release_sha256:", "source_sha256:"))]
     if source_hashes != ["  source_sha256: UNSET_FILL_AT_RELEASE"]:
         raise SystemExit("recipe.yaml must retain the release-time source_sha256 placeholder")
-    json.loads(updates[ROOT / ".zenodo.json"])
-    notice = (ROOT / "NOTICE").read_bytes()
-    engine_notice = ROOT / "engine/NOTICE"
+    project_license = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["license"]
+    if project_license != "BSD-3-Clause":
+        raise SystemExit("pyproject.toml: expected BSD-3-Clause")
+    if json.loads(updates[ROOT / ".zenodo.json"])["license"] != project_license:
+        raise SystemExit(".zenodo.json: inconsistent project license")
+    if f"license: {project_license}" not in updates[ROOT / "CITATION.cff"].splitlines():
+        raise SystemExit("CITATION.cff: inconsistent project license")
+    engine = tomllib.loads((ROOT / "engine/pyproject.toml").read_text())["project"]
+    if engine["license"] != f"{project_license} AND MIT AND Apache-2.0":
+        raise SystemExit("engine/pyproject.toml: inconsistent project or bundled data licenses")
     if args.set is not None:
         for path, content in updates.items():
             path.write_text(content, encoding="utf-8")
         version_path.write_text(f"{version}\n", encoding="utf-8")
-        engine_notice.write_bytes(notice)
-    elif not engine_notice.is_file() or engine_notice.read_bytes() != notice:
-        raise SystemExit("engine/NOTICE: expected an exact copy of NOTICE")
+    for name in ("LICENSE", "NOTICE"):
+        source = (ROOT / name).read_bytes()
+        copy = ROOT / "engine" / name
+        if args.set is not None:
+            copy.write_bytes(source)
+        elif not copy.is_file() or copy.read_bytes() != source:
+            raise SystemExit(f"engine/{name}: expected an exact copy of {name}")
     print(f"release version {version} {'set' if args.set is not None else 'agrees'} in {len(updates) + 1} files")
-    print("engine/NOTICE agrees with NOTICE")
+    print("Engine LICENSE and NOTICE agree with the repository copies")
 
 
 if __name__ == "__main__":
