@@ -1337,7 +1337,7 @@ OsmoticDerivatives OsmoticPressureChart::derivatives(const HelmholtzModel &model
     const auto &solution = *closure_.solution;
     const auto &common = *closure_.pure_at_solution_pressure;
     const auto s = solvent_, n = axes.size();
-    const double t = solution.temperature, p = solution.requested_pressure, x = solution.composition[s];
+    const double t = solution.temperature, x = solution.composition[s];
     const double r = GAS_CONSTANT_J_PER_MOL_K, rho = common.molar_density, log_a = *closure_.ln_solvent_activity;
     OsmoticDerivatives out;
     out.first.resize(n);
@@ -1359,10 +1359,10 @@ OsmoticDerivatives OsmoticPressureChart::derivatives(const HelmholtzModel &model
     model.liquid_fugacity_actions(solution, [&](const auto &evaluate) {
         visit([&](auto i, auto j, bool mixed, OsmoticRows &) {
             const auto batch = mixed ? evaluate({axes[i], axes[j]}) : evaluate({axes[i]});
-            const auto &phi = batch.results[s];
+            const auto &solvent = batch.results[s];
             const double dx = axes[i].composition[s] / x;
             const double log_x = mixed ? -dx * (axes[j].composition[s] / x) : dx;
-            sol.push_back(phi.action ? checked(*phi.action + log_x) : OsmoticAction{{}, phi.status});
+            sol.push_back(solvent.action ? checked(*solvent.action + log_x) : OsmoticAction{{}, solvent.status});
         });
     });
     for (auto &axis : pure) std::fill(axis.composition.begin(), axis.composition.end(), 0.);
@@ -1373,12 +1373,12 @@ OsmoticDerivatives OsmoticPressureChart::derivatives(const HelmholtzModel &model
             const auto &a = sol[k++];
             auto &[exact, cv, activity] = rows;
             const auto batch = mixed ? evaluate({pure[i], pure[j]}) : evaluate({pure[i]});
-            const auto &phi = batch.results[s];
-            if (!a.action || !phi.action) {
-                cv.status = activity.status = !a.action ? a.status : phi.status;
+            const auto &solvent = batch.results[s];
+            if (!a.action || !solvent.action) {
+                cv.status = activity.status = !a.action ? a.status : solvent.status;
                 return;
             }
-            activity = checked(*a.action - *phi.action);
+            activity = checked(*a.action - *solvent.action);
             if (!activity.action || batch.density_status != ActionStatus::Available) {
                 cv.status = !activity.action ? activity.status : batch.density_status;
                 return;
@@ -1404,7 +1404,6 @@ OsmoticDerivatives OsmoticPressureChart::derivatives(const HelmholtzModel &model
     });
     if (request_ == OsmoticRequest::Exact && closure_.value()) {
         const auto &shifted = closure_.candidate()->pure;
-        const double q = shifted.requested_pressure;
         model.liquid_fugacity_actions(shifted, [&](const auto &evaluate) {
             std::size_t k = 0;
             visit([&](auto i, auto j, bool mixed, OsmoticRows &rows) {
@@ -1418,19 +1417,16 @@ OsmoticDerivatives OsmoticPressureChart::derivatives(const HelmholtzModel &model
                     pi.status = !out.first[i][0].action ? out.first[i][0].status : out.first[j][0].status;
                     return;
                 }
-                // F = ln(q/P) + ln(phi*) - ln(x_s phi_s), q = P - Pi. At first order hold
+                // F = ln(q phi*/RT) - ln(P x_s phi_s/RT), q = P - Pi. At first order hold
                 // Pi fixed. Then lift both axes by q_i = P_i - Pi_i before taking the mixed
                 // action, so the remaining unknown in either order has coefficient -v*/RT.
                 const auto batch = mixed ? evaluate({pure[i], pure[j]}) : evaluate({pure[i]});
-                const auto &phi = batch.results[s];
-                if (!phi.action) {
-                    pi.status = phi.status;
+                const auto &solvent = batch.results[s];
+                if (!solvent.action) {
+                    pi.status = solvent.status;
                     return;
                 }
-                const double log_ratio = mixed ? (axes[i].pressure / p) * (axes[j].pressure / p)
-                                               - (pure[i].pressure / q) * (pure[j].pressure / q)
-                                               : axes[i].pressure / q - axes[i].pressure / p;
-                pi = checked(r * t * shifted.molar_density * (*phi.action - *a.action + log_ratio));
+                pi = checked(r * t * shifted.molar_density * (*solvent.action - *a.action));
                 if (!mixed && pi.action) pure[i].pressure -= *pi.action;
             });
         });

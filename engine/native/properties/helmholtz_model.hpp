@@ -854,7 +854,7 @@ public:
 
 private:
     friend class OsmoticPressureChart;
-    // Replay actions on an admitted, model-owned liquid state without another density solve.
+    // Replay ln(P phi_i / RT) on an admitted, model-owned liquid without another density solve.
     void liquid_fugacity_actions(const State&, const std::function<void(const PressureAction&)>&) const;
     State state_at_pressure_cached(
         double temperature, double pressure, const std::vector<double>& mole_fractions, DensityBranch branch,

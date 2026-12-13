@@ -607,16 +607,26 @@ void osmotic_pressure_actions() {
     // response but a nonzero dilution derivative, even when the solvent is component 1.
     const HelmholtzModel ethane(properties_support::identical_ethane_pair());
     const std::vector<PressureActionDirection> directions{{1, 0, {0, 0}, {}}, {0, 0, {1, -1}, {}}};
-    const auto &endpoint = chart.prepare(ethane, 200., 1e5, {0, 1}, 1, Request::Exact);
-    CHECK(endpoint.value() == 0 && endpoint.ln_solvent_activity == 0);
-    const auto at_zero = chart.derivatives(ethane, directions, true);
-    for (const auto &row : at_zero.first[0]) CHECK(row.action == 0);
-    const double scale = GAS_CONSTANT_J_PER_MOL_K * 200. * endpoint.solution->molar_density;
-    for (auto k : {0, 1}) CHECK(close(at_zero.first[1][k].action.value(), scale, 1e-10));
-    CHECK(close(at_zero.second[1][1][2].action.value(), -1., 1e-10));
+    constexpr double rt = GAS_CONSTANT_J_PER_MOL_K * 200.;
+    for (double pressure : {1.5, 2., 1e5}) {
+        const auto &endpoint = chart.prepare(ethane, 200., pressure, {0, 1}, 1, Request::Exact);
+        CHECK(endpoint.value() == 0 && endpoint.ln_solvent_activity == 0);
+        const auto at_zero = chart.derivatives(ethane, directions, true);
+        for (const auto &row : at_zero.first[0]) CHECK(row.action == 0);
+        const double scale = rt * endpoint.solution->molar_density;
+        for (auto k : {0, 1}) CHECK(close(at_zero.first[1][k].action.value(), scale, 1e-10));
+        CHECK(close(at_zero.second[1][1][2].action.value(), -1., 1e-10));
+        // Differentiate ln(1-u) = integral_P^(P-Pi) dp/(RT rho) twice at u = 0.
+        const double slope = endpoint.solution->pressure_density_derivative;
+        const double curvature = scale * (1. - rt / slope);
+        compare("osmotic/dilution/" + number(pressure), "Pi_uu", "Pa", at_zero.second[1][1][0].action.value(),
+                curvature, Rule::SymmetricClose, 0., 1e-10, "pure liquid pressure slope",
+                fields({field("P", pressure), field("P_rho", slope)}));
+    }
     const auto &missing = chart.prepare(ethane, 200., 1e5, {0.5, 0.5}, 1, Request::Exact);
     CHECK(missing.status == Status::NoCrossing && !missing.value() && !missing.cause.empty());
     CHECK(close(missing.ln_solvent_activity.value(), std::log(0.5), 1e-10));
+    const double scale = rt * missing.pure_at_solution_pressure->molar_density;
     const auto refused = chart.derivatives(ethane, directions, true);
     CHECK(!refused.second[1][1][0].action && close(refused.second[1][1][1].action.value(), 4 * scale, 1e-10)
           && close(refused.second[1][1][2].action.value(), -4., 1e-10));
