@@ -473,6 +473,17 @@ def test_cation_mixing_with_zero_dodecane_preserves_aqueous_state() -> None:
     assert old.residual_helmholtz == new.residual_helmholtz
     assert old.cation_mixing == new.cation_mixing != 0
 
+    doc.pop("cation_mixing")
+    mixing = doc["ion_mixing"] = ion_mixing_document()["ion_mixing"]
+    mixing["solvents"].append("dodecane")
+    mixing["electrostatic_mixing"] = "unsymmetrical"
+    mixing["a_phi"] = dict(identity="water/slope", reference_solvent="water",
+                           value=dict(magnitude=.39, unit="kilogram ** 0.5 / mole ** 0.5"))
+    chosen = ["water", "lithium-cation", "magnesium-cation", "chloride-anion", "dodecane"]
+    blend = Mixture(Parameters.from_mapping(doc, components=chosen))
+    organic = blend.state(298.15, rho=3000, x=[0., 1e-6, 1e-6, 3e-6, .999995])
+    assert organic.cation_mixing < 0
+
 
 def test_born_solvent_entries_follow_the_selected_components(tmp_path: Path) -> None:
     packet_id = "mea-co2-h2o-nine-species-estimation/3"
@@ -1264,3 +1275,88 @@ def test_delivered_review_edge_cases(tmp_path: Path) -> None:
 
 def native_document_entries(document: _core.ParameterDocument) -> list[tuple[object, ...]]:
     return [(e.identity, e.field, tuple(e.index), e.magnitude, e.unit) for e in document.entries]
+
+
+def ion_mixing_document() -> dict[str, Any]:
+    doc = packet("figiel-2025-chloride-mixture-refit/2")
+    old = doc.pop("cation_mixing")
+    doc["ion_mixing"] = dict(solvents=[old["solvent"]], ions=old["cations"][::-1], counter_ion=old["anion"],
+                             coefficients=old["coefficients"], electrostatic_mixing="none")
+    return doc
+
+
+def test_ion_mixing_legacy_and_declared_slope() -> None:
+    from epcsaft import regression as reg
+
+    doc = ion_mixing_document()
+    record = doc["ion_mixing"]
+    selected = ["water", "lithium-cation", "magnesium-cation", "chloride-anion"]
+    x = [.95, .01, .01, .03]
+
+    def state(mapping: dict[str, Any], temperature: float = 298.15) -> Any:
+        return Mixture(Parameters.from_mapping(mapping, components=selected)).state(temperature, rho=30000, x=x)
+
+    original = state(packet("figiel-2025-chloride-mixture-refit/2"))
+    plain = state(doc)
+    assert original.cation_mixing == plain.cation_mixing != 0
+    assert original.log_fugacity_coefficient == plain.log_fugacity_coefficient
+    unit = "kilogram ** 0.5 / mole ** 0.5"
+    record["electrostatic_mixing"] = "unsymmetrical"
+    slope = record["a_phi"] = dict(identity="water/slope", reference_solvent="water",
+                                    value=dict(magnitude=.39, unit=unit))
+    constant = state(doc)
+    assert constant.cation_mixing < plain.cation_mixing and constant.pressure == plain.pressure
+    terms: list[dict[str, Any]] = [{"power": 0, "coefficient": {"identity": "slope/0", "value": slope.pop("value")}},
+             {"power": 1, "coefficient": {"identity": "slope/1", "value": {"magnitude": .001, "unit": unit + " / kelvin"}}}]
+    slope["temperature_law"] = dict(form="polynomial-plus-reciprocal-temperature",
+                                     reference_temperature=dict(magnitude=298.15, unit="kelvin"), terms=terms)
+    assert state(doc).cation_mixing == constant.cation_mixing
+    assert state(doc, 308.15).cation_mixing != constant.cation_mixing
+    start = Parameters.from_mapping(doc, components=selected)
+    coordinate = reg.coordinate(start, [("temperature_law_coefficient", "slope/0", 1)], origin=0, scale=1, bounds=(.2, .6))
+    chart = reg.evaluate_coordinates(start, [coordinate], [.41], [])
+    assert start._document is not None
+    written = _core.fitted_document(start._document, chart.parameters)
+    assert next(e.magnitude for e in written.entries if e.identity == "slope/0") == .41
+    terms[1]["coefficient"]["value"]["magnitude"] = -.05
+    with pytest.raises(ValueError, match="ion_mixing A_phi"):
+        state(doc, 308.15)
+
+
+@pytest.mark.parametrize(("updates", "reason"), [
+    ({"ions": ["lithium-cation", "lithium-cation"]}, "distinct"),
+    ({"ions": ["lithium-cation", "chloride-anion"], "counter_ion": "magnesium-cation"}, "participants"),
+    ({"counter_ion": "sodium-cation"}, "participants"),
+    ({"solvents": []}, "solvents"),
+    ({"solvents": ["water", "water"]}, "distinct"),
+    ({"solvents": ["water", "sodium-cation"]}, "neutral solvents"),
+    ({"electrostatic_mixing": "unknown"}, "electrostatic_mixing"),
+    ({"electrostatic_mixing": "unsymmetrical"}, "a_phi"),
+    ({"electrostatic_mixing": "unsymmetrical", "a_phi": {"identity": "a", "reference_solvent": "water",
+        "value": {"magnitude": .39, "unit": "dimensionless"}}}, "expected kilogram"),
+    ({"electrostatic_mixing": "unsymmetrical", "a_phi": {"identity": "a", "reference_solvent": "sodium-cation",
+        "value": {"magnitude": .39, "unit": "kilogram ** 0.5 / mole ** 0.5"}}}, "reference solvent"),
+])
+def test_ion_mixing_admission(updates: dict[str, Any], reason: str) -> None:
+    doc = ion_mixing_document()
+    doc["ion_mixing"].update(updates)
+    with pytest.raises(ValueError, match=reason):
+        Mixture(Parameters.from_mapping(doc))
+
+
+def test_ion_mixing_selection_and_cross_key_duplicate(tmp_path: Path) -> None:
+    doc = ion_mixing_document()
+    legacy = packet("figiel-2025-chloride-mixture-refit/2")
+    write_packet(tmp_path, "legacy/1", legacy)
+    write_packet(tmp_path, "explicit/1", doc)
+    names = ["water", "magnesium-cation", "lithium-cation", "chloride-anion"]
+    with pytest.raises(ParameterError, match="conflicting ion_mixing declarations"):
+        parameter_document(tmp_path, [("legacy/1", names), ("explicit/1", names)])
+    doc["cation_mixing"] = legacy["cation_mixing"]
+    with pytest.raises(ParameterError, match="duplicate ion_mixing pair"):
+        Parameters.from_mapping(doc)
+    del doc["cation_mixing"]
+    with pytest.raises(ParameterError, match="omits"):
+        Parameters.from_mapping(doc, components=["water", "magnesium-cation", "lithium-cation"])
+    assert Parameters.from_mapping(doc, components=["water", "lithium-cation", "chloride-anion"]).component_ids == (
+        "water", "lithium-cation", "chloride-anion")

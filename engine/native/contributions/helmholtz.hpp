@@ -132,23 +132,6 @@ struct HelmholtzResult final {
     Scalar cation_mixing;
 };
 
-// EqID: cation_pair_triple_mixing_helmholtz
-template <typename Scalar, typename ParameterSet>
-Scalar cation_mixing_helmholtz(const std::vector<Scalar>& x, const ParameterSet& parameters) {
-    if (parameters.cation_mixing.empty()) return Scalar(0.0);
-    Scalar result(0.0);
-    for (std::size_t r = 0; r < parameters.cation_mixing.size(); ++r) {
-        const auto [s, i, j, k] = parameters.cation_mixing[r];
-        if (x[s] == Scalar(0.0) && (x[i] == Scalar(0.0) || x[j] == Scalar(0.0)))
-            continue;
-        const Scalar mass = parameters.molar_mass_kg_per_mol[s] * x[s];
-        if (!(mass > Scalar(0.0))) throw core::FluidDomainError("cation mixing requires positive solvent mass");
-        result += 2.0 * parameters.cation_pair_mixing[r] * x[i] * x[j] / mass
-            + parameters.cation_triple_mixing[r] * x[i] * x[j] * x[k] / (mass * mass);
-    }
-    return result;
-}
-
 // Fixed: the scalar of quantities that do not depend on density (temperature and composition), so a
 // density series carries only density-dependent arithmetic; the tape and double instantiations take Fixed = Scalar.
 template <typename Scalar, typename Fixed>
@@ -412,6 +395,138 @@ std::vector<Fixed> temperature_law_values(const Fixed& temperature, const Parame
         values[law] += parameters.temperature_law_coefficient[term] * basis;
     }
     return values;
+}
+
+// EqID: unsymmetrical_electrostatic_mixing
+// J(x)/x^2, #467 R3. Keep inactive arguments inside the overlap on replay:
+// one tape serves compositions and temperatures on either side of both joins.
+template<class Scalar>
+Scalar scaled_mixing_integral(const Scalar& x) {
+    static constexpr double low[][2] = {
+        {0.16666666666666666, -0.06995171418964034},
+        {0.16666666666666666, 0.0487679404017295},
+        {0.10416666666666667, 0.06452750948918409},
+        {0.05, 0.04185712671511063},
+        {0.019849537037037037, 0.019937280444728547},
+        {0.006772486772486773, 0.007736330867860822},
+        {0.0020340401785714285, 0.0025642039643926293},
+        {0.0005467722068251169, 0.0007462396146241693},
+        {0.00013318804365560524, 0.00019420616906087372},
+        {2.9684601113172543e-05, 4.5798618258637954e-05},
+        {6.100847563605617e-06, 9.886365839716124e-06},
+        {1.1637088103916885e-06, 1.969270787671916e-06},
+        {2.0713740610754259e-07, 3.643460266820411e-07},
+        {3.4566854719941776e-08, 6.295808837891707e-08},
+        {5.430102556900767e-09, 1.0208271147132834e-08},
+        {8.058365194738725e-10, 1.5594553565960624e-09},
+        {1.1332961156963523e-10, 2.2524181855487556e-10},
+        {1.514665711989585e-11, 3.0855688056287117e-11},
+        {1.9286897540140395e-12, 4.020103367865961e-12},
+        {2.3451451173054665e-13, 4.993852292516289e-13},
+        {2.72858617922616e-14, 5.92796372318537e-14},
+        {3.0435924223831218e-15, 6.738001454622174e-15},
+        {3.2603777411661983e-16, 7.347144757179002e-16},
+        {3.359491511388793e-17, 7.698503159319139e-17},
+        {3.3345856636979086e-18, 7.763775235695179e-18},
+        {3.192745360013885e-19, 7.546488618495311e-19},
+        {2.9525013058020124e-20, 7.079491775749904e-20},
+        {2.6401646480963323e-21, 6.4177522850378684e-21},
+        {2.285413751809167e-22, 5.628452753346669e-22},
+        {1.9170736769181155e-23, 4.7806675151973605e-23},
+        {1.5598126368107587e-24, 3.936585808937305e-24},
+        {1.2321399968214655e-25, 3.145528504408124e-25},
+        {9.457427566923808e-27, 2.4411620880097197e-26},
+        {7.059300823907766e-28, 1.841588387353515e-27},
+        {5.128107741065547e-29, 1.3515271809876462e-28},
+        {3.628045821171383e-30, 9.65645505128712e-30},
+        {2.5015294897317063e-31, 6.721690630171228e-31},
+        {1.682045493550691e-32, 4.561402051662062e-32},
+        {1.103664721670752e-33, 3.019629582601804e-33},
+        {7.070645008170682e-35, 1.9512247198548226e-34},
+        {4.4253383788467914e-36, 1.2314290226622724e-35},
+    };
+    static constexpr double high[] = {
+        -0.09676640803597256, -0.11382994278969562, 0.011094193717981373,
+        0.03998507723010046, 0.006169274924227218, -0.009045721130663608,
+        -0.0025028746161728124, 0.0016068866112965766, 0.00062072462214061,
+        -0.0002349174881749174, -0.00012509096771555554, 2.9495381181412706e-05,
+        2.0956392214324208e-05, -2.884316630461522e-06, -2.9561637245971628e-06,
+        1.2239898212545301e-07, 3.4864493364544337e-07, 3.011383320752021e-08,
+        -3.25670714859427e-08, -9.677582460946082e-09, 1.7261078050575585e-09,
+        1.6251859729049112e-09, 1.7218864154949948e-10, -1.7678587172021628e-10,
+        -7.066791419755085e-11, 6.803338321321289e-12, 1.2376159412323824e-11,
+        2.3685863277772722e-12, -1.2781960516961028e-12, -7.355505323206349e-13,
+        5.49428816580438e-16, 1.2198492848223617e-13, 3.453238693826164e-14,
+        -1.1002865916099612e-14, -9.1252241317452e-15, -6.713759095722084e-16,
+        1.4309851831375066e-15, 5.294654154837415e-16, -1.093852945227225e-16,
+        -1.285923270379385e-16, -1.6263952305884875e-17, 1.9490789677071616e-17,
+        8.618300778235819e-18, -1.2892492619771646e-18, -2.022686741368638e-18,
+        -3.2673284304597054e-19, 3.1238604538145536e-19, 1.8344588689113506e-19,
+    };
+    const Scalar left(policy::ION_MIXING_JOIN_LOW.value), right(policy::ION_MIXING_JOIN_HIGH.value);
+    const Scalar a = scalar_select_less(x, right, x, right);
+    Scalar series(0), logarithm(0);
+    for (std::size_t n = std::size(low); n-- > 0;) {
+        series = series * a + low[n][1];
+        logarithm = logarithm * a + low[n][0];
+    }
+    const Scalar lo = series - scalar_log(a) * logarithm;
+    const Scalar b = scalar_select_less(x, left, left, x);
+    const Scalar z4 = scalar_sqrt(left / b);
+    const Scalar u = 2.0 * scalar_sqrt(scalar_sqrt(z4)) - 1.0;
+    Scalar next(0), after(0);
+    for (std::size_t n = std::size(high); --n > 0;) {
+        const Scalar current = high[n] + 2.0 * u * next - after;
+        after = next;
+        next = current;
+    }
+    const Scalar hi = (0.25 + z4 * (high[0] + u * next - after)) / b;
+    const Scalar t = scalar_log(scalar_select_less(a, left, left, a) / left) / scalar_log(right / left);
+    const Scalar d = scalar_select_less(t, Scalar(0.5), t, Scalar(1) - t);
+    const Scalar weight = d*d*d*d * (35.0 - d * (84.0 - d * (70.0 - 20.0*d)));
+    return scalar_select_less(t, Scalar(0.5), lo + weight * (hi - lo), hi + weight * (lo - hi));
+}
+
+// EqID: unsymmetrical_electrostatic_mixing
+template<class Scalar>
+Scalar electrostatic_mixing(double zi, double zj, const Scalar& slope, const Scalar& strength) {
+    const Scalar root = scalar_sqrt(strength);
+    const auto term = [&](double product) {
+        const Scalar b = (6.0 * product) * slope;
+        return b * b * scaled_mixing_integral(b * root);
+    };
+    return (zi * zj / 4.0) * (term(zi*zj) - 0.5 * (term(zi*zi) + term(zj*zj)));
+}
+
+// EqID: cation_pair_triple_mixing_helmholtz
+template <typename Scalar, typename ParameterSet>
+Scalar cation_mixing_helmholtz(const std::vector<Scalar>& x, const ParameterSet& parameters,
+                               const Scalar& temperature = Scalar(0)) {
+    if (parameters.cation_mixing.empty()) return Scalar(0.0);
+    Scalar result(0.0);
+    std::vector<Scalar> laws;
+    const auto& charge = parameters.charge_number;
+    for (std::size_t r = 0; r < parameters.cation_mixing.size(); ++r) {
+        const auto& record = parameters.cation_mixing[r];
+        const auto [s, i, j, k] = record.participants;
+        if (record.dry(x) && (x[i] == Scalar(0.0) || x[j] == Scalar(0.0))) continue;
+        Scalar mass = parameters.molar_mass_kg_per_mol[s] * x[s];
+        for (int solvent : record.additional_solvents) mass += parameters.molar_mass_kg_per_mol[solvent] * x[solvent];
+        if (!(mass > Scalar(0.0))) throw core::FluidDomainError("cation mixing requires positive solvent mass");
+        Scalar theta = parameters.cation_pair_mixing[r];
+        if (record.unsymmetrical(charge)) {
+            if (laws.empty()) laws = temperature_law_values(temperature, parameters);
+            const Scalar& slope = laws[record.slope_law];
+            Scalar ionic(0);
+            for (std::size_t l = 0; l < charge.size(); ++l)
+                if (charge[l]) ionic += x[l] * (double(charge[l]) * charge[l]);
+            if (ionic > Scalar(0))
+                theta += electrostatic_mixing(charge[i], charge[j], slope, ionic / (2.0 * mass));
+        }
+        result += 2.0 * theta * x[i] * x[j] / mass
+            + parameters.cation_triple_mixing[r] * x[i] * x[j] * x[k] / (mass * mass);
+    }
+    return result;
 }
 
 // A declared law has at least one slot, so `size` is at least 1.
@@ -692,7 +807,7 @@ HelmholtzResult<Scalar> residual_helmholtz(
         }
         association += term;
     }
-    return {hard_chain, dispersion, association, dipolar, cation_mixing_helmholtz(mole_fractions, parameters)};
+    return {hard_chain, dispersion, association, dipolar, cation_mixing_helmholtz(mole_fractions, parameters, temperature)};
 }
 
 // EqID: residual_helmholtz

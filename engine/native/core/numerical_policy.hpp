@@ -116,6 +116,8 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
     A(PACKING_FRACTION_CEILING, 0.74, "fluid-coordinate ceiling below close packing") \
     A(PACKING_FRACTION_FLOOR, std::numeric_limits<double>::min(), "smallest positive normal double, the packing-fraction coordinate floor; evaluability is " "decided by the calculation's own finite-value checks") \
     A(PACKING_FRACTION_BOX_FLOOR, 1.0e-12, "lower ln eta bound of multi-phase and feasibility-cell optimizer boxes; its barrier is the " "#314 trust region") \
+    A(ION_MIXING_JOIN_LOW, 0.5, "#467 R3 lower end of the logarithmic series and Chebyshev overlap") \
+    A(ION_MIXING_JOIN_HIGH, 2.0, "#467 R3 upper end of the degree-40 logarithmic series bound through order three") \
     A(SCREENING_SERIES_SWITCH, 0.2, "crossover of closed-form cancellation and the 24-term series truncation in chi and its derivatives") \
     A(FLOOR_MARGIN, 10.0, "provisional guessed decade of slack across first-order bound norm inequalities; " "predicate: residual <= FLOOR_MARGIN * floor; failure meaning: classified " "converged_to_floor; numerical adequacy/calibration remains open, not an accuracy bound") \
     A(STALL_WINDOW, 5.0, "provisional guessed window below Ipopt acceptable_iter default 15; predicate: " "residual history has STALL_WINDOW entries without contraction; failure meaning: " "classified stalled; numerical adequacy/calibration remains open, not an accuracy bound")
