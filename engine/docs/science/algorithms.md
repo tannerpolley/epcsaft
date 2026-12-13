@@ -4077,6 +4077,51 @@ before this reporting restriction. Qualification is limited to the
 retained aqueous chloride packets at 298.15 K and 1 bar; neither the floor nor
 the observed trace error is a universal accuracy guarantee.
 
+For EqID: `osmotic_pressure`, close the solution and the named pure solvent
+as regular liquids at the solution pressure $P$. The constant-volume request
+stops here. For the exact request, start at $P$ and follow the sign of
+$-F$ toward the unique possible crossing. Limit the pressure step by the
+local pressure slope times a half-window density displacement from ALG-DENSITY.
+Use the tangent intercept initially and twice the remaining Newton correction
+while seeking opposite signs. In this search, request at least twice the
+current pressure allowance so that the anchor and trial can resolve
+distinct pressures, subject to the same window and pressure bounds.
+Close each trial strictly from its preceding liquid density anchor. If
+the step leaves the local liquid domain, record the miss and halve the
+step from that anchor. Never restart from a cold search or accept an
+unclosed pressure as an interval endpoint.
+Keep the evaluated pure endpoints, signed $RTF$ in J/mol and
+$RT|F|/v^*$ in Pa. At opposite signs refine from the smaller absolute
+residual with the ALG-DENSITY interior Newton step or bracket midpoint.
+A zero at $P$ needs no pressure displacement.
+
+Require both $|F|$ within `EQUILIBRIUM_ROW_RESIDUAL` and the projected
+pressure error within the ALG-DENSITY pressure allowance at $p^*$,
+using the caller's effective controls.
+
+Allow $N$ trials initially to reach a bracket, with $N$ given by
+`DENSITY_MAX_ITERATIONS` and $W$ by `DENSITY_ANCHOR_LOG_WINDOW`.
+Whenever the traversal allowance runs out, use the current accepted
+anchor density $\rho$ to recompute the total as
+$N+\lfloor\max(0,-\operatorname{sign}(F(P))\ln(\rho/\rho^*(P)))/(W/2)\rfloor$.
+Each completed half-window of net forward travel counts once, so the
+finite regular density interval bounds traversal. The first bracket starts a separate
+`DENSITY_MAX_ITERATIONS` allowance for refinement. Charge each closure
+attempt, including domain misses and halved retries, once to its phase.
+Check for a crossing or success before reporting exhaustion. Retain the
+phase, interval, candidate and any failed trial with its cause.
+
+A same-sign interval ending at the evaluated
+1 Pa lower boundary reports no crossing on that interval. This gives no
+sub-Pascal or tensile-liquid qualification. A liquid domain limit and an
+unresolved trial have separate outcomes. In particular, if the density
+closure returns the anchor unchanged while the equality still misses its
+target, retain the trial closure and report the unresolved correction.
+Keep the closest evaluated endpoint and any common-pressure estimate.
+The quadratic estimate in the
+equation assumes exact closure, so include closure and arithmetic error
+when checking it numerically.
+
 For an explicitly referenced neutral reaction, use
 `neutral_reaction_reference_transfer`: one pure neutral solvent, charge-neutral
 positive solute ratios and one declared source basis per reaction. Resolve one
