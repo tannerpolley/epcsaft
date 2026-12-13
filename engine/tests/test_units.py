@@ -112,6 +112,20 @@ def test_dense_chart_units_and_amounts() -> None:
         model.log_fugacity_amount_jacobian(t, p, phase="vapor", x=x, amount_mol=Q(1, "kg"))
 
 
+def test_factor_and_snapshot_units() -> None:
+    model = methane_ethane("methane", "ethane")
+    t, p, x = Q(26.85, "degC"), Q(1, "bar"), Q([40, 60], "percent")
+    scaled = model.thermodynamic_factor(t, p, x=x, phase="vapor", dependent="ethane", amount_mol=Q(2, "mol"))
+    plain = model.thermodynamic_factor(300., 1e5, x=[.4, .6], phase="vapor", dependent="ethane", amount_mol=2)
+    assert scaled.gamma == plain.gamma and plain.gamma[0][0] is not None
+    with pytest.raises(ParameterError, match="amount_mol"):
+        model.thermodynamic_factor(t, p, x=x, phase="vapor", dependent="ethane", amount_mol=Q(2, "kg"))
+    donor = eq.PhaseSnapshot(T=t, P=p, kind="vapor", x=x, amount_mol=Q(2000, "mmol"))
+    receiver = eq.PhaseSnapshot(T=300., P=1e5, kind="vapor", x=[.4, .6])
+    force = eq.phase_transfer_driving_force(model, donor, receiver, {"methane": 1.})
+    assert force.status == eq.DrivingForceStatus.Available and force.affinity_over_rt == 0.
+
+
 def test_partial_caloric_exports(benzene: Pure) -> None:
     batch = benzene.states(Q([176.85], "degC"), P=Q(30, "bar"), phase="liquid", partial_heat_capacities=True)
     state = benzene.state(450., P=3e6, phase="liquid", partial_heat_capacities=True)

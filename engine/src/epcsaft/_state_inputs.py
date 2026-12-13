@@ -528,7 +528,9 @@ class _StateInputs:
         names = (dependent,) if isinstance(dependent, str) else tuple(dependent)
         result = self._model.thermodynamic_factor(
             si(temperature, "K", "temperature"), si(pressure, "Pa", "pressure"), self._composition(x), _branch(phase),
-            si(amount_mol, "mol", "amount_mol"), [_index(ids, name) for name in names], [_vector(row, ids) for row in neutral_combinations or ()])
+            si(amount_mol, "mol", "amount_mol"), [_index(ids, name) for name in names],
+            [_vector(row, ids) for row in neutral_combinations or ()],
+        )
         return ThermodynamicFactor(ids, tuple(ids[i] for i in result.axes), names, result.basis, result.chart,
             result.gamma, result.eos_gauge_rows, result.neutral_actions, result.row_status, result.neutral_status,
             result.domain_violations)
