@@ -128,6 +128,12 @@ def test_parameter_unit_depends_on_temperature_law_power() -> None:
 
     params = Parameters.from_mapping(_document())
     family = ParameterFamily.TemperatureLawCoefficient
+    intercept = "manufactured/k01/a0"
+    base = reg.active_parameter(params, "temperature_law_coefficient", intercept).indices
+    assert ParameterActionDirection(family, base, Q(50, "%"), parameters=params).value == .5
+    coord = reg.coordinate(params, [("temperature_law_coefficient", intercept, 1.)],
+                           origin=Q(-5.2, "%"), scale=Q(1, "%"))
+    assert (coord.origin, coord.scale) == pytest.approx((-.052, .01), abs=0, rel=1e-10)
     slots = reg.active_parameter(params, "temperature_law_coefficient", "manufactured/k01/a1").indices
     slope = ParameterActionDirection(family, slots, Q(1, "1/delta_degF"), parameters=params)
     assert slope.value == pytest.approx(1.8, abs=0, rel=1e-10)
