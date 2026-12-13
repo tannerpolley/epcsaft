@@ -45,6 +45,48 @@ void validate_thermochemistry(const ThermochemistryRecord& record, std::size_t c
     // An empty list declares a species without an ideal-gas record (reaction-completed calorics).
     for (const auto& intervals : record.component_intervals)
         if (!intervals.empty()) validate_ideal_intervals(intervals);
+    if (!record.formation_references.empty() && record.formation_references.size() != component_count)
+        throw std::invalid_argument("formation reference component order");
+    for (const auto& anchor : record.formation_references) {
+        if (!anchor) continue;
+        if (anchor->reference_state.empty() || !std::isfinite(anchor->reference_temperature)
+            || anchor->reference_temperature <= 0.0)
+            throw std::invalid_argument("formation reference requires a source state and positive anchor temperature");
+        if ((anchor->enthalpy_offset && (!std::isfinite(*anchor->enthalpy_offset) || anchor->enthalpy_basis == CaloricBasis::Declared))
+            || (anchor->entropy_offset && (!std::isfinite(*anchor->entropy_offset) || anchor->entropy_basis == CaloricBasis::Declared)))
+            throw std::invalid_argument("formation offset requires a finite value and a declared curve basis");
+    }
+}
+
+const char* caloric_basis_name(CaloricBasis basis) {
+    if (basis == CaloricBasis::Formation) return "Formation";
+    if (basis == CaloricBasis::NonFormation) return "NonFormation";
+    return "Declared";
+}
+
+std::string caloric_basis_context(std::size_t species, CaloricBasis basis, CaloricQuantity quantity) {
+    const char* name = quantity == CaloricQuantity::Enthalpy ? "enthalpy" :
+        quantity == CaloricQuantity::Entropy ? "entropy" : "Gibbs energy";
+    return "species " + std::to_string(species) + " " + name + " on " + caloric_basis_name(basis) + " basis: ";
+}
+
+// EqID: formation_caloric_projection
+CaloricOffsets caloric_offsets(const ThermochemistryRecord& record, std::size_t i, CaloricBasis basis, CaloricQuantity quantity) {
+    if (basis == CaloricBasis::Declared) return {};
+    const auto* anchor = record.formation_references.empty() ? nullptr : &record.formation_references[i];
+    const auto shift = [&](CaloricQuantity term) {
+        const auto context = caloric_basis_context(i, basis, term);
+        if (!anchor || !*anchor) throw std::invalid_argument(context + "missing formation reference declaration");
+        const bool enthalpy = term == CaloricQuantity::Enthalpy;
+        const auto curve = enthalpy ? (*anchor)->enthalpy_basis : (*anchor)->entropy_basis;
+        if (curve == basis) return 0.0;
+        if (curve == CaloricBasis::Declared) throw std::invalid_argument(context + "untagged thermal curve");
+        const auto offset = enthalpy ? (*anchor)->enthalpy_offset : (*anchor)->entropy_offset;
+        if (!offset) throw std::invalid_argument(context + "missing formation offset");
+        return basis == CaloricBasis::Formation ? *offset : -*offset;
+    };
+    return {quantity == CaloricQuantity::Entropy ? 0.0 : shift(CaloricQuantity::Enthalpy),
+            quantity == CaloricQuantity::Enthalpy ? 0.0 : shift(CaloricQuantity::Entropy)};
 }
 
 IdealPropertiesEvaluation evaluate_ideal_properties(

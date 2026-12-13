@@ -23,7 +23,8 @@ from tests.native_inputs import parameters
 from tests.packets import parameters_json
 
 # A sequence reports domain violations once, as rows that name their state (test_parameter_document.py).
-FIELDS = tuple(name for name in dir(State) if not name.startswith("_") and name != "domain_violations")
+FIELDS = tuple(name for name in dir(State)
+               if not name.startswith("_") and name != "domain_violations" and not callable(getattr(State, name)))
 
 
 def plain(value: Any) -> Any:

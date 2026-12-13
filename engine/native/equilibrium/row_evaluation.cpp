@@ -292,7 +292,8 @@ bool CompiledSystem::anchored_calorics() const {
 }
 
 // Complete the density-basis species standards up to the ionic gauge.
-ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P, const ReferenceJets& jets) {
+ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P, const ReferenceJets& jets,
+    CaloricBasis basis, CaloricQuantity quantity, const std::vector<std::size_t>& phase_support) {
     if (c.ideal) throw std::invalid_argument("ideal reference calorics unavailable");
     const auto& model = *c.model;
     const auto& problem = c.problem;
@@ -306,7 +307,12 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
     };
     if (model.parameters().ideal_gas && order > 3)
         return refuse(SolvedStateActionStatus::EnergyOrderUnavailable, "ideal-gas fourth-order calorics are deferred");
-    if (!record) return refuse(SolvedStateActionStatus::MissingThermochemistry, "reference calorics need record anchors");
+    if (!record) {
+        std::string message = "reference calorics need record anchors";
+        if (basis != CaloricBasis::Declared) for (const auto i : phase_support)
+            message += "; " + caloric_basis_context(i, basis, quantity) + "missing thermal record";
+        return refuse(SolvedStateActionStatus::MissingThermochemistry, std::move(message));
+    }
     auto laws = problem.reactions;
     std::vector<std::string> labels;
     for (std::size_t r = 0; r < laws.size(); ++r) {
@@ -315,7 +321,18 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
             return refuse(SolvedStateActionStatus::ReferenceUnavailable, "species-derived calorics deferred for " + labels.back());
     }
     std::vector<const IdealInterval*> intervals(m);
+    std::vector<CaloricOffsets> offsets;
+    const bool explicit_basis = basis != CaloricBasis::Declared;
+    const bool enthalpy_only = quantity == CaloricQuantity::Enthalpy;
+    if (explicit_basis) offsets.resize(m);
+    const FormationReference* anchor = nullptr;
     std::vector<std::size_t> derived, solid_rows, referenced;
+    auto required = phase_support.empty() ? std::vector<bool>(m, true) : reaction_participants(m, laws);
+    for (const auto i : phase_support) required[i] = true;
+    if (!phase_support.empty() && !explicit_basis) for (const auto& solid : problem.solids) {
+        if (solid.calorics.empty()) continue;
+        for (std::size_t i = 0; i < m; ++i) if (solid.stoichiometry[i] != 0.0) required[i] = true;
+    }
     bool supplied_ion = false;
     const auto& z = model.parameters().charge_number;
     const auto select = [&](const auto& records) {
@@ -323,15 +340,41 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
         if (interval) result.thermal_boundary |= T == interval->lower || T == interval->upper;
         return interval;
     };
+    const auto compatible_anchor = [&](const FormationReference& current) {
+        if (anchor && (current.reference_state != anchor->reference_state
+            || current.reference_temperature != anchor->reference_temperature)) return false;
+        anchor = &current;
+        return true;
+    };
     for (std::size_t i = 0; i < m; ++i) {
+        if (!required[i]) continue;
         const auto& records = record->component_intervals[i];
         if (records.empty()) derived.push_back(i);
-        else if (!(intervals[i] = select(records))) return refuse(SolvedStateActionStatus::OutsideInterval, "record excludes temperature");
-        else supplied_ion |= z[i] != 0;
+        else {
+            if (!(intervals[i] = select(records))) return refuse(SolvedStateActionStatus::OutsideInterval,
+                caloric_basis_context(i, basis, quantity) + "temperature outside thermal interval");
+            supplied_ion |= z[i] != 0;
+            if (!explicit_basis) continue;
+            try { offsets[i] = caloric_offsets(*record, i, basis, quantity); }
+            catch (const std::invalid_argument& e) { return refuse(SolvedStateActionStatus::ReferenceUnavailable, e.what()); }
+            if (!compatible_anchor(*record->formation_references[i]))
+                return refuse(SolvedStateActionStatus::ReferenceUnavailable,
+                    caloric_basis_context(i, basis, quantity) + "incompatible reacting anchor reference state or temperature");
+        }
+    }
+    if (explicit_basis && !record->formation_references.empty()) for (const auto i : derived) {
+        const auto& current = record->formation_references[i];
+        if (current && ((quantity != CaloricQuantity::Entropy && current->enthalpy_basis != CaloricBasis::Declared)
+            || (quantity != CaloricQuantity::Enthalpy && current->entropy_basis != CaloricBasis::Declared))
+            && !compatible_anchor(*current))
+            return refuse(SolvedStateActionStatus::ReferenceUnavailable,
+                caloric_basis_context(i, basis, quantity) + "incompatible reacting anchor reference state or temperature");
     }
     for (std::size_t s = 0; s < problem.solids.size(); ++s) {
         const auto& solid = problem.solids[s];
         if (solid.calorics.empty()) continue;
+        if (explicit_basis) return refuse(SolvedStateActionStatus::ReferenceUnavailable,
+            "solid " + solid.name + " has no reacting anchor on " + caloric_basis_name(basis) + " basis");
         const auto* interval = select(solid.calorics);
         if (!interval) return refuse(SolvedStateActionStatus::OutsideInterval, "record excludes temperature for solid " + solid.name);
         solid_rows.push_back(s);
@@ -346,6 +389,40 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
         nu.row(r) = Eigen::Map<const Eigen::RowVectorXd>(laws[r].stoichiometry.data(), m);
         if (laws[r].reference) referenced.push_back(r);
     }
+    const double epsilon = std::sqrt(std::numeric_limits<double>::epsilon());
+    if (explicit_basis && !record->formation_references.empty()) {
+        for (const auto term : {CaloricQuantity::Enthalpy, CaloricQuantity::Entropy}) {
+            if (quantity != CaloricQuantity::Gibbs && quantity != term) continue;
+            const auto offset = [&](std::size_t i) -> std::optional<double> {
+                const auto& metadata = record->formation_references[i];
+                if (!metadata) return {};
+                return term == CaloricQuantity::Enthalpy ? metadata->enthalpy_offset : metadata->entropy_offset;
+            };
+            if (std::none_of(derived.begin(), derived.end(), [&](auto i) { return offset(i).has_value(); })) continue;
+            // Subtracting the F and NF reaction constraints leaves nu * offset = 0.
+            // Complete unreported offsets for this check without fixing an ionic gauge.
+            Eigen::VectorXd shifts = Eigen::VectorXd::Zero(m);
+            std::vector<Eigen::Index> unknown;
+            for (std::size_t i = 0; i < m; ++i) if (required[i]) {
+                if (const auto shift = offset(i)) shifts[i] = *shift;
+                else unknown.push_back(i);
+            }
+            if (!unknown.empty()) {
+                const Eigen::VectorXd right = -nu * shifts;
+                shifts(unknown) = nu(Eigen::all, unknown).completeOrthogonalDecomposition().solve(right).eval();
+            }
+            const Eigen::VectorXd residual = nu * shifts;
+            const Eigen::VectorXd scale = nu.cwiseAbs() * shifts.cwiseAbs();
+            for (std::size_t r = 0; r < rows; ++r) {
+                if (std::abs(residual[r]) <= epsilon * std::max(1.0, scale[r])) continue;
+                std::string message;
+                for (const auto i : derived) if (nu(r, i) != 0.0 && offset(i))
+                    message += "; " + caloric_basis_context(i, basis, term) + "contradictory anchor offset";
+                if (!message.empty()) return refuse(SolvedStateActionStatus::ReferenceUnavailable,
+                    labels[r] + " formation offset residual " + core::optional_number(residual[r]) + message);
+            }
+        }
+    }
     for (std::size_t j = 0; j < derived.size(); ++j) {
         missing.col(j) = nu.col(derived[j]);
         charge[j] = z[derived[j]];
@@ -358,9 +435,12 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
     Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> factor;
     if (!derived.empty()) factor.compute(missing(distinct, Eigen::all));
     const auto nullity = derived.empty() ? Eigen::Index(0) : Eigen::Index(derived.size()) - factor.rank();
-    const double epsilon = std::sqrt(std::numeric_limits<double>::epsilon());
-    if (nullity > 1 || (nullity == 1 && (supplied_ion || !charge.norm() || (missing * charge).norm() > epsilon * charge.norm())))
-        return refuse(SolvedStateActionStatus::ReferenceUnavailable, "undetermined neutral calorics: record-less freedom exceeds full charge gauge");
+    if (nullity > 1 || (nullity == 1 && (supplied_ion || !charge.norm() || (missing * charge).norm() > epsilon * charge.norm()))) {
+        auto message = std::string("undetermined neutral calorics: record-less freedom exceeds full charge gauge");
+        if (explicit_basis) for (const auto i : derived)
+            message += "; " + caloric_basis_context(i, basis, quantity) + "missing independent anchor";
+        return refuse(SolvedStateActionStatus::ReferenceUnavailable, std::move(message));
+    }
     Eigen::MatrixXd inverse = Eigen::MatrixXd::Zero(derived.size(), rows);
     if (!derived.empty()) inverse(Eigen::all, distinct) = factor.solve(Eigen::MatrixXd::Identity(distinct.size(), distinct.size())).eval();
     const Eigen::MatrixXd defect = Eigen::MatrixXd::Identity(rows, rows) - missing * inverse;
@@ -384,6 +464,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
     for (std::size_t i = 0; i < m; ++i) if (intervals[i]) {
         const auto value = evaluate_ideal_correlation(intervals[i]->correlation, t, record->standard_pressure);
         outputs[i] = value.h - t * value.s + rt * CppAD::log(rt / record->standard_pressure);
+        if (explicit_basis) outputs[i] += offsets[i].enthalpy - t * offsets[i].entropy;
     }
     for (std::size_t r = 0; r < rows; ++r) {
         const auto& law = laws[r];
@@ -423,10 +504,15 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
         if (!b && !p) {
             std::copy_n(thermal[a].begin(), m, column.values.begin());
             right = Eigen::Map<const Eigen::VectorXd>(thermal[a].data() + m, rows);
+            if (enthalpy_only) {
+                // Project g - T g_T directly so an entropy anchor cannot constrain an enthalpy read.
+                for (std::size_t i = 0; i < m; ++i) column.values[i] -= T * thermal[1][i];
+                right -= T * Eigen::Map<const Eigen::VectorXd>(thermal[1].data() + m, rows);
+            }
         }
         for (const auto& ref : refs) {
             const auto r = ref.reaction_index;
-            const auto upper = ref.column(a, b, p, q);
+            const auto upper = ref.column(enthalpy_only ? 1 : a, b, p, q);
             const auto lower = a ? ref.column(a - 1, b, p, q) : ReferenceColumn{ReferenceColumnState::Available};
             if (upper.state != ReferenceColumnState::Available || lower.state != ReferenceColumnState::Available) {
                 column.status = SolvedStateActionStatus::ReferenceUnavailable;
@@ -434,7 +520,8 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
                     + *(upper.state != ReferenceColumnState::Available ? upper : lower).cause);
                 return;
             }
-            right[r] -= gas_constant * (T * upper.value + double(a) * lower.value);
+            right[r] += enthalpy_only ? gas_constant * T * T * upper.value
+                                     : -gas_constant * (T * upper.value + double(a) * lower.value);
         }
         Eigen::VectorXd scale = right.cwiseAbs();
         for (std::size_t r = 0; r < rows; ++r) for (std::size_t i = 0; i < m; ++i) if (intervals[i]) {
@@ -451,10 +538,17 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
                 column.status = SolvedStateActionStatus::ReferenceUnavailable;
                 column.message = "supplied records inconsistent with " + labels[r] + "; residual "
                     + core::optional_number(std::abs(residual[r])) + "; criterion " + core::optional_number(tolerance);
+                if (explicit_basis) for (std::size_t i = 0; i < m; ++i)
+                    if (intervals[i] && nu(r, i) != 0.0) column.message += "; " + caloric_basis_context(i, basis, quantity) + "contradictory anchor";
             }
         }
         for (std::size_t j = 0; j < derived.size(); ++j) column.values[derived[j]] = values[j];
     };
+    if (explicit_basis || enthalpy_only) {
+        if (quantity != CaloricQuantity::Entropy) project(0, 0);
+        if (quantity != CaloricQuantity::Enthalpy) project(1, 0);
+        return result;
+    }
     for (std::size_t a = 0; a <= order; ++a)
         for (std::size_t b = 0; a + b <= order && (!b || jets.pressure_order); ++b) project(a, b);
     if (!jets.parameters.empty()) for (std::size_t a = 0; a < order; ++a)

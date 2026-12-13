@@ -355,3 +355,31 @@ def test_zhang_table_3_open_bounds(mea: ThermochemistryRecord, temperature: floa
     state = pure(mea).state(temperature, rho=P0 / (R * temperature))
     assert state.thermochemistry_status == ThermochemistryStatus.OutsideInterval
     assert state.ideal_isobaric_heat_capacity is None
+
+
+def test_formation_reference_survives_nasa_preparation_and_component_selection(tmp_path: Path, evidence: Any) -> None:
+    from epcsaft import StatePoint, StatePointError
+
+    document = json.loads(NASA_RECORDS.read_text())
+    by_species = {entry["species_id"]: entry for entry in document["species"]}
+    by_species["methane"]["formation_reference"] = {
+        "enthalpy_basis": "Formation",
+        "reference_state": "manufactured test anchor at 1 bar",
+        "reference_temperature_K": T0,
+        "enthalpy_offset_J_per_mol": -74600.0,
+    }
+    path = tmp_path / "tagged-nasa.json"
+    path.write_text(json.dumps(document))
+    record = ThermochemistryPacket(path).select(["ethane", "methane"])
+    absent, methane = record.formation_references
+    assert absent is None and methane is not None
+    assert (methane.reference_state, methane.reference_temperature, methane.enthalpy_offset) == (
+        "manufactured test anchor at 1 bar", T0, -74600.0,
+    )
+    model = Mixture(parameters([(30.0, 1.5, 3.5, 190.0), (16.0, 1.0, 3.7, 150.0)], [("k_ij", (0, 1), 0.0)]),
+                    thermochemistry=record)
+    point = StatePoint(model, temperature=T0, pressure=P0, phase="Vapor", fraction=(0.0, 1.0))
+    same(evidence, "formation/packet/F-minus-NF", point.enthalpyF - point.enthalpyNF, -74600.0, 1e-12, 1e-10)
+    assert point.enthalpyF == point.enthalpy
+    with pytest.raises(StatePointError, match="entropy on Formation basis: untagged thermal curve"):
+        _ = point.entropyF

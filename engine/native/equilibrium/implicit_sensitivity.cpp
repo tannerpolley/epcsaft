@@ -3,6 +3,7 @@
 #include "contributions/electrolyte.hpp"
 #include "core/bitwise_equal.hpp"
 #include "core/linear_error.hpp"
+#include "core/numerical_policy.hpp"
 #include "core/trace.hpp"
 #include "equilibrium/stoichiometry.hpp"
 
@@ -1407,6 +1408,82 @@ SolvedStateActionResult EquilibriumResult::system_property(const CompiledSystem&
         if (out.value) *out.value /= fluid_amount_mol().value();
     }
     return out;
+}
+
+namespace {
+State phase_snapshot(const CompiledSystem& c, const EquilibriumResult& result, std::size_t phase) {
+    const auto n = c.component_count();
+    const auto first = result.mole_fractions.begin() + phase * n;
+    return c.model->state(*result.temperature, result.molar_densities[phase], {first, first + n});
+}
+
+double phase_caloric_value(const CompiledSystem& c, const State& state, double pressure,
+    CaloricQuantity quantity, CaloricBasis basis, bool mass) {
+    if (c.reference_diagnostics.empty() && !c.anchored_calorics()
+        && (basis == CaloricBasis::Declared || std::all_of(c.problem.reactions.begin(), c.problem.reactions.end(),
+            [](const auto& reaction) { return reaction.uses_species_thermochemistry(); })))
+        return state.caloric_on_basis(quantity, basis, mass);
+    std::vector<std::size_t> support;
+    for (std::size_t i = 0; i < state.composition.size(); ++i)
+        if (state.composition[i] > 0.0) support.push_back(i);
+    const auto ref = reference_calorics(c, state.temperature, pressure, {}, basis, quantity, support);
+    if (ref.status != Status::Available) throw ReferenceUnavailable(ref.message);
+    for (const auto& col : ref.gibbs)
+        if (col.column.status != Status::Available) throw ReferenceUnavailable(col.column.message);
+    const auto ideal = anchored_ideal(ref, support, state.composition, state.molar_volume(), state.temperature, 0.0);
+    const auto enthalpy = [&] { return ideal.enthalpy + state.caloric(PropertyObservable::ResidualEnthalpy).value(); };
+    const auto entropy = [&] { return ideal.entropy + state.caloric(PropertyObservable::ResidualEntropy).value(); };
+    double value = quantity == CaloricQuantity::Entropy ? entropy() : enthalpy();
+    if (quantity == CaloricQuantity::Gibbs) value -= state.temperature * entropy();
+    const auto converted = mass ? state.mass_specific(value) : std::optional(value);
+    if (!converted || !std::isfinite(*converted)) throw std::invalid_argument("nonfinite or missing phase caloric or molar mass");
+    return *converted;
+}
+}  // namespace
+
+double EquilibriumResult::phase_caloric(const CompiledSystem& c, std::size_t phase, CaloricQuantity quantity,
+    CaloricBasis basis, bool mass) const {
+    core::Scope scope("phase_caloric");
+    if (!same_result_origin(c, *this)) throw std::invalid_argument("caloric result does not match the compiled system");
+    if (!c.model || !has_state() || phase >= phase_count)
+        throw std::invalid_argument("caloric read requires a qualified fluid phase");
+    return phase_caloric_value(c, phase_snapshot(c, *this, phase), *pressure, quantity, basis, mass);
+}
+
+CoexistenceEnthalpyGap EquilibriumResult::coexistence_enthalpy_gap(const CompiledSystem& c,
+    std::size_t liquid, std::size_t vapor, bool mass) const {
+    core::Scope scope("coexistence_enthalpy_gap");
+    if (!same_result_origin(c, *this)) throw std::invalid_argument("coexistence result does not match the compiled system");
+    if (topology_event == TopologyEvent::PhasesCoalesced)
+        throw std::invalid_argument("coalesced phases have no coexistence enthalpy gap");
+    if (liquid == vapor || !declaration || liquid >= declaration->phases.size() || vapor >= declaration->phases.size()
+        || declaration->phases[liquid].kind != PhaseKind::Liquid || declaration->phases[vapor].kind != PhaseKind::Vapor)
+        throw std::invalid_argument("unpaired phases: select a liquid and a vapor from the same coexistence result");
+    if (!c.model || !has_state() || candidate != Candidate::Published || !requested_tolerance_met.value_or(false)
+        || topology_event != TopologyEvent::None)
+        throw std::invalid_argument("unqualified coexistence: " + message);
+    const auto l = phase_snapshot(c, *this, liquid), v = phase_snapshot(c, *this, vapor);
+    if (!(l.pressure_density_derivative > 0.0) || !(v.pressure_density_derivative > 0.0))
+        throw std::invalid_argument("unqualified coexistence: nonpositive mechanical slope");
+    const bool equal = std::equal(l.composition.begin(), l.composition.end(), v.composition.begin(),
+        [](double x, double y) { return std::abs(x - y) <= policy::COMPOSITION_SUM_TOLERANCE.value; });
+    const bool pure = l.composition == v.composition && std::count(l.composition.begin(), l.composition.end(), 1.0) == 1;
+    // EqID: coexistence_enthalpy_gap
+    double gap;
+    if (equal || declaration->azeotrope) {
+        const double h_l = l.caloric(PropertyObservable::ResidualEnthalpy).value();
+        const double h_v = v.caloric(PropertyObservable::ResidualEnthalpy).value();
+        if (mass) {
+            if (!l.molar_mass || !v.molar_mass) throw std::invalid_argument("coexistence mass enthalpy requires both phase molar masses");
+            gap = h_v / *v.molar_mass - h_l / *l.molar_mass;
+        } else gap = h_v - h_l;
+    } else {
+        gap = phase_caloric_value(c, v, *pressure, CaloricQuantity::Enthalpy, CaloricBasis::Declared, mass)
+            - phase_caloric_value(c, l, *pressure, CaloricQuantity::Enthalpy, CaloricBasis::Declared, mass);
+    }
+    if (!std::isfinite(gap)) throw std::invalid_argument("nonfinite coexistence enthalpy gap");
+    return {gap, *temperature, *pressure, l.composition, v.composition,
+        pure ? "enthalpy of vaporization" : "phase enthalpy difference", mass ? "J/kg" : "J/mol"};
 }
 
 template <typename Base>

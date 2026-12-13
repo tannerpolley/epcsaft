@@ -257,6 +257,17 @@ template <class A> void thermochemistry(A& a, std::optional<ThermochemistryRecor
     optional(a, t, [&a](ThermochemistryRecord& record) {
         field(a, "standard_pressure", record.standard_pressure);
         field_list(a, "component_intervals", record.component_intervals, [&a](auto& intervals) { ideal_intervals(a, intervals); });
+        if (a.present("formation_references", !record.formation_references.empty()))
+            list(a, record.formation_references, [&a](auto& reference) {
+                optional(a, reference, [&a](FormationReference& v) {
+                    constexpr auto maximum_basis = static_cast<std::size_t>(CaloricBasis::NonFormation);
+                    a.whole(v.enthalpy_basis, maximum_basis);
+                    a.whole(v.entropy_basis, maximum_basis);
+                    atoms(a, v.reference_state, v.reference_temperature);
+                    optional(a, v.enthalpy_offset, numbers(a));
+                    optional(a, v.entropy_offset, numbers(a));
+                });
+            });
     });
 }
 
