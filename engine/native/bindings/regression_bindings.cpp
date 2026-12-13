@@ -2,6 +2,7 @@
 #include "regression/bootstrap.hpp"
 #include "regression/profile.hpp"
 #include "regression/design.hpp"
+#include "regression/global_search.hpp"
 #include "regression/pareto.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 
@@ -266,6 +267,54 @@ void register_regression(nb::module_& module) {
        "starts"_a = std::nullopt, "iterations"_a = std::nullopt, "seconds"_a = std::nullopt,
        "minimax"_a = std::nullopt, "uncertainty"_a = std::nullopt, "prediction_rows"_a = std::vector<Observation>{},
        "groups"_a = std::vector<std::size_t>{}, "bootstrap"_a = std::nullopt, "priors"_a = std::vector<GaussianPrior>{}, "calibration_laws"_a = CalibrationLaws{});
+    EPCSAFT_ENUM(module, GlobalSampler, Sobol, LatinHypercube);
+    EPCSAFT_RESULT(module, DifferentialEvolution, population, generations, differential_weight, crossover)
+        .def(nb::init<std::size_t, std::size_t, double, double>(), "population"_a, "generations"_a, "differential_weight"_a, "crossover"_a);
+    EPCSAFT_RESULT(module, GlobalFitControls, sampler, sample_count, seed, de, polish_count, cluster_distance,
+        screen_evaluation_budget, maximum_iterations, maximum_elapsed_time_seconds)
+        .def(nb::init<GlobalSampler, std::size_t, std::uint64_t, std::optional<DifferentialEvolution>, std::size_t,
+            double, std::size_t, int, double>(), "sampler"_a, "sample_count"_a, "seed"_a, "de"_a.none(),
+            "polish_count"_a, "cluster_distance"_a, "screen_evaluation_budget"_a, "maximum_iterations"_a,
+            "maximum_elapsed_time_seconds"_a);
+    EPCSAFT_RESULT(module, GlobalSample, point)
+        .def_prop_ro("cost", [](const GlobalSample& sample) { return sample.evaluation.cost; })
+        .def_prop_ro("status", [](const GlobalSample& sample) { return sample.evaluation.status; })
+        .def_prop_ro("cause", [](const GlobalSample& sample) { return sample.evaluation.cause; })
+        .def_prop_ro("stage", [](const GlobalSample& sample) {
+            return sample.stage == GlobalSampleStage::Screened ? "screened" : "evolved";
+        });
+    EPCSAFT_RESULT(module, GlobalPolish, sample, declared_start, fit);
+    EPCSAFT_RESULT(module, GlobalMinimum, members, best, cost);
+    EPCSAFT_RESULT(module, GlobalFitResult, samples, generations, de_requested_population, successful_screen_samples,
+        selected, polished, minima, screen_evaluations, polish_evaluations, declared_start_guarantee_established)
+        .def_ro("best_index", &GlobalFitResult::best)
+        .def_prop_ro("best", [](const GlobalFitResult& result) -> const FitResult* {
+            return result.best ? &result.polished[*result.best].fit : nullptr;
+        }, nb::rv_policy::reference_internal)
+        .def_prop_ro("de_status", [](const GlobalFitResult& result) {
+            return std::array{"not_requested", "insufficient_population", "completed", "stopped"}[std::size_t(result.de_status)];
+        })
+        .def_prop_ro("budget_stop", [](const GlobalFitResult& result) {
+            return std::array{"none", "evaluations", "time"}[std::size_t(result.budget_stop)];
+        })
+        .def_prop_ro("reproducible", [](const GlobalFitResult& result) { return result.budget_stop != GlobalBudgetStop::Time; });
+    module.def("global_fit", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
+        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        const FitControls& fit_controls, const GlobalFitControls& controls, std::vector<HydrationHold> holds,
+        std::vector<CheckGroup> checks, std::optional<Parameters> baseline, bool singular_vectors,
+        std::optional<MinimaxRequest> minimax, std::optional<MeasurementUncertainty> uncertainty,
+        std::vector<std::size_t> groups, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
+        auto request = objective_request(parameters, std::move(thermochemistry), std::move(coordinates), std::move(observations),
+            std::move(weights), fit_controls, std::move(holds), std::move(minimax), std::move(uncertainty),
+            std::move(priors), std::move(calibration_laws));
+        request.checks = std::move(checks);
+        request.baseline = std::move(baseline);
+        request.singular_vectors = singular_vectors;
+        request.groups = std::move(groups);
+        return fit_entry([&] { return global_fit(std::move(request), controls); });
+    }, "parameters"_a, "thermochemistry"_a.none(), "coordinates"_a, "observations"_a, "weights"_a, "fit_controls"_a,
+        "controls"_a, "holds"_a, "checks"_a, "baseline"_a.none(), "singular_vectors"_a, "minimax"_a.none(),
+        "uncertainty"_a.none(), "groups"_a, "priors"_a, "calibration_laws"_a);
     EPCSAFT_ENUM(module, ProfileNoiseScale, Known, Estimated);
     EPCSAFT_RESULT(module, ProfilePoint, q_k, delta, delta_scaled, optimizer, physical, status, termination, message,
         usable, iterations, trial_failures, stability_cost, stability_penalty_active)

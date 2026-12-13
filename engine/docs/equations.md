@@ -1446,6 +1446,25 @@ $$
 a=u-Ts,\qquad g=h-Ts=a+Pv,\qquad g^r=RT\left[a_r+Z-1-\ln Z_{\mathrm{ref}}\right]=RT\sum_i x_i\ln\phi_i,\qquad a_r=A^r/(NRT).
 $$
 
+## `excess_and_mixing_properties`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Euler homogeneity in `homogeneous_free_energies`, `residual_enthalpy` and the ideal entropy of mixing
+- Description: SI molar differences from explicitly selected pure states at common T and P, with frozen composition and the same model.
+- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches.
+
+$$
+\begin{aligned}
+I&=\sum_i x_i\ln x_i, & \Delta_{\rm mix} q&=q-\sum_i x_iq_i^*,\\
+g^E&=RT\sum_i x_i(\ln\phi_i-\ln\phi_i^*), & \Delta_{\rm mix}g&=g^E+RTI,\\
+h^E&=h^r-\sum_i x_i h_i^{r,*}, & \Delta_{\rm mix}h&=h^E,\\
+s^E&=(h^E-g^E)/T, & \Delta_{\rm mix}s&=s^E-RI,\\
+v^E&=1/\rho-\sum_i x_i/\rho_i^*, & \Delta_{\rm mix}v&=v^E,\\
+c_p^E&=c_p^r-\sum_i x_i c_{p,i}^{r,*}.
+\end{aligned}
+$$
+
 ## `component_fugacity`
 
 - Section: Thermodynamic properties
@@ -2509,7 +2528,7 @@ $$
 - Status: Exact derivation
 - Source: [Gross2001], A.32–A.33; [Chapman1990], Eqs. 21–24; `born_radial_charging_work`
 - Description: Fixed-volume first insertion into the extensive residual potential at one ion-free solvent pressure root, for a pure solvent or declared neutral solvent mixture. The reference is dimensionless and uses one total log Z correction.
-- Change note: Hard chain, dispersion, association and admitted polar energy reuse their scalar owners. Association retains solvent-contact response even for a site-free ion. Born has a nonzero insertion; DH and cation pair/triple mixing have zero first insertions. Bulk permittivity and Born shell diameters must be positive, with a regular density root and association Jacobian. A net-neutral charged background is refused as IonicReferenceBackground. T/P and active-coordinate derivatives retain the implicit density/site chains. This defines no ionic-concentration Hessian. No factor of solvent molar mass enters b_i or ln(phi_i); the existing molality conversion remains separate. The retained NaCl comparisons have a case-specific 1e-9 log-fugacity criterion, not a universal error bound or physical validation.
+- Change note: Hard chain, dispersion, association and admitted polar energy reuse their scalar owners. Association retains solvent-contact response even for a site-free ion. Born has a nonzero insertion; DH and same-sign pair/triple mixing have zero first insertions. Bulk permittivity and Born shell diameters must be positive, with a regular density root and association Jacobian. A net-neutral charged background is refused as IonicReferenceBackground. T/P and active-coordinate derivatives retain the implicit density/site chains. This defines no ionic-concentration Hessian. No factor of solvent molar mass enters b_i or ln(phi_i); the existing molality conversion remains separate. The retained NaCl comparisons have a case-specific 1e-9 log-fugacity criterion, not a universal error bound or physical validation.
 
 $$
 b_i=\left.\partial_{n_i}\left[\frac{A^r}{RT}\right]\right|_{T,V,n_{j\ne i},\mathbf n=\mathbf y_s},\qquad
@@ -2609,19 +2628,32 @@ $$
 - Section: Residual Helmholtz energy
 - Status: Exact derivation
 - Source: Solvent-mass integration of the constant short-range terms in Song et al. (2010), §2, p. 1287, Eqs. (1), (2), (10-1), (10-2), Zotero W3AX2GHK. Multi-anion indexing: Pitzer and Kim (1974), Eqs. (8), (9), (11), [doi:10.1021/ja00825a004](https://doi.org/10.1021/ja00825a004); like-sign θ independent of the counter-ion and ψ per ion triple as written in Peiper and Pitzer (1982), J. Chem. Thermodyn. 14, 613–638, Eqs. (7)–(8), Zotero X8GEDSJ2.
-- Description: Each record declares one neutral solvent s, distinct cations i and j and declared anion k; M_s is kg/mol, W is kg solvent, theta is kg/mol and psi is kg²/mol². The reduced molar contribution is Delta a^r = F/N, with N = sum n.
-- Change note: Several records add independently, with total F equal to the sum of the per-record F below. An unordered cation pair may occur only once because theta is independent of the anion. An ion in several records receives the sum of their chemical-potential contributions; no three-cation cross term is added. Evaluated in every phase on the declared solvent's molality basis, with positive solvent mass and the declared anion retained. Additional anions are admitted: theta_ij is independent of the anion; only the declared psi_ijk is nonzero, with psi_ija = 0 for every other anion as a model assumption. The unequal-charge electrostatic Etheta terms are excluded. Transfer of chloride-fitted coefficients to sulfate is unvalidated. Other neutral components enter this contribution only through mole fractions and total-mole normalization; their masses are not added to W. The constant coefficients are qualified only for retained aqueous water/chloride-salt cases at 298.15 K and 1 bar. Occupied additional neutrals and organic-phase effects are unqualified extrapolation, with no phase selector or automatic deactivation; at exact zero declared solvent with either participating cation exactly absent, the contribution is defined as zero on that fixed support. All derivatives within that support are zero; transverse entries in dense arrays have defined zero storage and claim no physical insertion derivative. Dry states containing both cations remain refused, including zero coefficients. Existing absent-ion action refusals remain; in a dry phase containing one participating cation, the absent partner’s scalar chemical potential and fugacity are also unavailable with IonicInsertion. This is not a continuous full-composition extension or organic-ion qualification. No density dependence, pressure correction, unequal-charge electrostatic mixing, vapor, dry-salt, mixed-solvent or caloric qualification. For W > 0, faces retain nonzero absent-ion insertion derivatives. Coefficients correct this EOS and are not imported Pitzer coefficients. Full EOS §12 gives an illustrative organic-phase substitution and its limits.
+- Description: Each record declares a nonempty subset S of neutral solvents, two distinct same-sign ions i and j and one counter-ion k. M_s is in kg/mol, W in kg solvent, theta in kg/mol and psi in kg²/mol². The sum of the records gives the reduced molar contribution. The osmotic increment below applies per record for one solvent s.
+- Change note: Each unordered ion pair occurs once. Only the declared counter-ion has a triple coefficient for that pair. The optional electrostatic term follows `unsymmetrical_electrostatic_mixing`. Legacy cation records have one solvent and zero electrostatic correction. At zero solvent mass the fixed-support value is zero if either partner is absent. Both partners present require positive solvent mass. Full EOS §12 describes insertion limits and the qualification of aqueous coefficients.
 
 $$
+W=\sum_{s\in S}M_s n_s,\quad \bar W=W/N,\quad m_l=n_l/W,\quad
 F=\frac{\Delta A^r}{RT}
-=Wm_im_j\left(2\theta_{ij}+\sum_{a\in\mathcal A}\psi_{ija}m_a\right)
-=\frac{2\theta_{ij}n_i n_j}{W}+\frac{\psi_{ijk}n_i n_j n_k}{W^2},\quad
-\psi_{ija}=0\ (a\ne k),\quad
-W=M_s n_s>0,\quad m_l=\frac{n_l}{W},\qquad
-\Delta a^r=\frac{2\theta x_i x_j}{M_s x_s}
-+\frac{\psi x_i x_j x_k}{(M_s x_s)^2},\quad
-\Delta P=0,\qquad
-\Delta\Phi=\frac{2m_im_j}{\sum_{l\ne s}m_l}(\theta+\psi m_k).
+=\frac{2(\theta_{ij}+{}^E\theta_{ij})n_i n_j}{W}+\frac{\psi_{ijk}n_i n_j n_k}{W^2},\qquad
+\Delta a^r=\sum_{\rm records} F/N,\qquad \Delta P=0,\qquad
+\Delta\Phi=\frac{2m_i m_j}{\sum_{l\ne s}m_l}
+\left(\theta_{ij}+{}^E\theta_{ij}+I\frac{\partial{}^E\theta_{ij}}{\partial I}+\psi_{ijk}m_k\right).
+$$
+
+## `unsymmetrical_electrostatic_mixing`
+
+- Section: Residual Helmholtz energy
+- Status: Source equation
+- Source: Pitzer (1975), J. Solution Chem. 4, 249–265, §2 Eqs. (18)–(25) and Appendix Eqs. (39)–(40), [doi:10.1007/BF00646562](https://doi.org/10.1007/BF00646562), Zotero 894Q8R22.
+- Description: Same-sign ions on the molality basis of the declared solvent subset. The reference-solvent osmotic Debye–Hückel slope A_phi(T) is in (kg/mol)^(1/2). Every ion contributes to I in mol/kg. Differentiation includes the full temperature and ionic-strength dependence.
+- Change note: The correction is identically zero for equal charges or when disabled. For unequal charges its logarithmic divergence at zero ionic strength leaves a finite zero energy and first insertion limit. The integral governs the numerical reference where Table II disagrees. See ALG-PARAMETERS for the scaled evaluation.
+
+$$
+I=\tfrac12\sum_l m_l z_l^2,\quad b_{ab}=6z_az_b A_\phi(T),\quad x_{ab}=b_{ab}\sqrt I,\quad
+q=xe^{-y}/y,\qquad
+j(x)=\frac{J_0(x)}{x^2}=\frac{1}{x^3}\int_0^\infty y^2(1-q+q^2/2-e^{-q})\,dy,\qquad
+{}^E\theta_{ij}=\frac{z_i z_j}{4}
+\left[b_{ij}^2j(x_{ij})-\tfrac12 b_{ii}^2j(x_{ii})-\tfrac12 b_{jj}^2j(x_{jj})\right].
 $$
 
 ## `residual_helmholtz`
@@ -2629,7 +2661,7 @@ $$
 - Section: Residual Helmholtz energy
 - Status: Implementation convention
 - Source: [Gross2001], PC-SAFT residual decomposition extended by admitted electrolyte terms
-- Description: Sum of every active residual Helmholtz contribution; $a^{dd}$ only when the optional polar family is declared, and $a^{mix}$ only with `cation_mixing`.
+- Description: Sum of every active residual Helmholtz contribution; $a^{dd}$ only when the optional polar family is declared, and $a^{mix}$ only with `ion_mixing` or legacy `cation_mixing`.
 - Change note: The screening contribution is either Debye–Hückel or primitive-model MSA.
 
 $$
@@ -3290,6 +3322,28 @@ $$
 F(v)=\tfrac12\sum_{i\in D}m_i\rho(s_i)+\tfrac12\sum_{i\in S}s_i+F_{\rm input}
      +\tfrac12\sum_b r_b^\mathsf{T}r_b,\qquad
 r_b=L_b^{-1}(q_b-\mu_b),\qquad L_b L_b^\mathsf{T}=\Sigma_b .
+$$
+
+## `regression_global_trial`
+
+- Section: Parameter regression / Global search
+- Status: Implementation convention
+- Source: [Storn and Price 1997](https://doi.org/10.1023/A:1008202821328) and the [approved #475 search design](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903).
+- Description: For target $i$, sample distinct donors $r_1,r_2,r_3$, excluding $i$. Let $U_j$ be uniform on $[0,1)$ and $j_*$ one forced optimizer coordinate. The finite lower and upper bounds are $l_j,u_j$.
+- Change note: Repair a component outside the box halfway between its parent and the violated bound. The complete objective in EqID: `robust_fit_objective` ranks successful trials.
+
+$$
+m_j=v_{r_1,j}+F_{\mathrm{DE}}(v_{r_2,j}-v_{r_3,j}),\qquad
+w_j=\begin{cases}
+m_j & U_j<CR\ \text{or }j=j_*,\\
+v_{i,j} & \text{otherwise},
+\end{cases}
+\qquad
+t_j=\begin{cases}
+(v_{i,j}+l_j)/2 & w_j<l_j,\\
+(v_{i,j}+u_j)/2 & w_j>u_j,\\
+w_j & \text{otherwise}.
+\end{cases}
 $$
 
 ## `robust_fit_information`

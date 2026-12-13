@@ -91,6 +91,27 @@ enum class TemperatureLaw {
     AssociationVolume = 4,      // explicit site-pair edge
 };
 
+enum class ElectrostaticMixing { LegacyCations, None, Unsymmetrical };
+
+struct IonMixing {
+    std::array<int, 4> participants;  // first solvent, unordered like-sign ions, counter-ion
+    std::vector<int> additional_solvents;
+    ElectrostaticMixing form = ElectrostaticMixing::LegacyCations;
+    int reference_solvent = -1, slope_law = -1;
+
+    IonMixing(int s, int i, int j, int k) : participants{s, i, j, k} {}
+
+    bool unsymmetrical(const std::vector<int>& charge) const {
+        return form == ElectrostaticMixing::Unsymmetrical && charge[participants[1]] != charge[participants[2]];
+    }
+    template<class Scalar>
+    bool dry(const std::vector<Scalar>& x) const {
+        if (!(x[participants[0]] == Scalar(0))) return false;
+        for (int s : additional_solvents) if (!(x[s] == Scalar(0))) return false;
+        return true;
+    }
+};
+
 struct FixedParameters {
     bool ideal_gas = false;
     // Chain and segment geometry
@@ -128,7 +149,7 @@ struct FixedParameters {
     std::vector<int> molecular_ion;  // 1: an ion keeping the neutral short-range terms (#641); empty means none
     std::vector<double> solvation_factor;
     std::vector<int> born_solvation_membership;  // ions and declared solvents; empty means all components
-    std::vector<std::array<int, 4>> cation_mixing;  // solvent, unordered cations, common anion
+    std::vector<IonMixing> cation_mixing;
     double born_c_shell = 0.0;
     core::Declared<ElectrolyteForm> electrolyte_form;
     core::Declared<IonicDispersion> ionic_dispersion;
@@ -159,7 +180,14 @@ struct FixedParameters {
         const auto selector = [](const auto& form) { return form.declared() ? static_cast<int>(form.require("form")) : 0; };
         std::vector<int> result = {static_cast<int>(ideal_gas), selector(electrolyte_form),
             selector(ionic_dispersion), selector(permittivity_form)};
-        for (const auto& record : cation_mixing) result.insert(result.end(), record.begin(), record.end());
+        for (const auto& record : cation_mixing) {
+            result.insert(result.end(), record.participants.begin(), record.participants.end());
+            if (record.form != ElectrostaticMixing::LegacyCations) {
+                result.insert(result.end(), {-3, static_cast<int>(record.form), record.reference_solvent, record.slope_law,
+                                             static_cast<int>(record.additional_solvents.size())});
+                result.insert(result.end(), record.additional_solvents.begin(), record.additional_solvents.end());
+            }
+        }
         if (solvent_weighted_permittivity(permittivity_form)) {
             result.push_back(permittivity_solvent_normalized);
             result.insert(result.end(), permittivity_solvent.begin(), permittivity_solvent.end());

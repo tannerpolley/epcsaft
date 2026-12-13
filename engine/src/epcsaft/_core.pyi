@@ -4670,6 +4670,59 @@ class SolventActivity:
     only density-convergence evidence; inspect status and cause before consuming
     its physical fields."""
 
+class MixingQuantity:
+    """Gibbs energy and enthalpy in J/mol, entropy and Cp in J/(mol K), volume in m³/mol."""
+    ExcessGibbs: MixingQuantity
+    ExcessEnthalpy: MixingQuantity
+    ExcessEntropy: MixingQuantity
+    ExcessVolume: MixingQuantity
+    ExcessIsobaricHeatCapacity: MixingQuantity
+    MixingGibbs: MixingQuantity
+    MixingEnthalpy: MixingQuantity
+    MixingEntropy: MixingQuantity
+    MixingVolume: MixingQuantity
+
+class MixingStatus:
+    """Branch or quantity admission on the finite pressure chart."""
+    Absent: MixingStatus
+    Available: MixingStatus
+    MissingBranch: MixingStatus
+    ChargedSpecies: MixingStatus
+    DensityUnavailable: MixingStatus
+    BranchUnavailable: MixingStatus
+    UnstableReference: MixingStatus
+    MissingReference: MixingStatus
+    PropertyUnavailable: MixingStatus
+
+class MixingReference:
+    """Pressure-closed operand and any alternate pure root examined."""
+    requested: DensityBranch
+    status: MixingStatus
+    cause: str
+    state: State | None
+    sibling: State | None
+    log_phi_gap: float | None
+    """Dimensionless selected minus sibling ln phi for the occupied component."""
+
+class MixingValue:
+    """One requested SI molar difference."""
+    quantity: MixingQuantity
+    status: MixingStatus
+    value: float | None
+
+class MixingProperties:
+    """Selected differences with mixture and component-order pure operands."""
+    domain_violations: list[OutsideDomain] | None
+    mixture: MixingReference
+    pure: list[MixingReference]
+    results: list[MixingValue]
+
+def mixing_properties(model: HelmholtzModel, temperature: float, pressure: float, composition: Sequence[float],
+                      branch: DensityBranch, pure_branches: Sequence[DensityBranch],
+                      quantities: Sequence[MixingQuantity]) -> MixingProperties:
+    """Evaluate requested SI molar differences at common temperature (K) and pressure (Pa)."""
+    ...
+
 class HenryConstant:
     """Infinite-dilution Henry pressure constant on the mole-fraction scale.
 
@@ -6053,6 +6106,97 @@ class BootstrapResult:
 def bootstrap_multiplicities(groups: int, draws: int, seed: int) -> list[list[int]]: ...
 def summarize_bootstrap(source: BootstrapResult, base: FitResult, records: Sequence[BootstrapRecord],
                         levels: Sequence[float]) -> BootstrapResult: ...
+
+class GlobalSampler:
+    Sobol: GlobalSampler
+    LatinHypercube: GlobalSampler
+
+class DifferentialEvolution:
+    """Synchronous DE/rand/1/bin trials.
+
+    Use at least four members, differential weight in (0, 2] and crossover
+    probability in [0, 1]. A short population skips evolution.
+    """
+    population: int
+    generations: int
+    differential_weight: float
+    crossover: float
+    def __init__(self, population: int, generations: int, differential_weight: float, crossover: float) -> None: ...
+
+class GlobalFitControls:
+    """Explicit optimizer-space search and polish budgets.
+
+    The seed drives Latin hypercube permutations and differential evolution.
+    The Sobol sequence is unscrambled. A zero screen budget or polish count
+    still permits the dedicated declared-start fit within the wall time.
+    """
+    sampler: GlobalSampler
+    sample_count: int
+    seed: int
+    de: DifferentialEvolution | None
+    polish_count: int
+    cluster_distance: float
+    screen_evaluation_budget: int
+    maximum_iterations: int
+    maximum_elapsed_time_seconds: float
+    def __init__(self, sampler: GlobalSampler, sample_count: int, seed: int, de: DifferentialEvolution | None,
+        polish_count: int, cluster_distance: float, screen_evaluation_budget: int, maximum_iterations: int,
+        maximum_elapsed_time_seconds: float) -> None: ...
+
+class GlobalSample:
+    """One screened or evolved point in optimizer coordinates.
+
+    Measured-input corrections follow the model coordinates. An unavailable
+    trial has a status and cause, with no cost.
+    """
+    point: list[float]
+    cost: float | None
+    status: ObservationStatus
+    cause: str
+    stage: str
+
+class GlobalPolish:
+    """One attempted local fit, with its zero-based sample index when screened."""
+    sample: int | None
+    declared_start: bool
+    fit: FitResult
+
+class GlobalMinimum:
+    """A settled cluster. Members and best are indices into polished."""
+    members: list[int]
+    best: int
+    cost: float
+
+class GlobalFitResult:
+    """Search history, full local results and settled clusters.
+
+    Selected indices address samples. The best index addresses polished.
+    Generations contains the population minimum after each complete generation.
+    A time stop makes the result host dependent. The declared-start guarantee
+    holds once its equivalent local fit completes and is usable.
+    """
+    samples: list[GlobalSample]
+    generations: list[float]
+    de_status: str
+    de_requested_population: int
+    successful_screen_samples: int
+    selected: list[int]
+    polished: list[GlobalPolish]
+    minima: list[GlobalMinimum]
+    best: FitResult | None
+    best_index: int | None
+    screen_evaluations: int
+    polish_evaluations: int
+    budget_stop: str
+    reproducible: bool
+    declared_start_guarantee_established: bool
+
+def global_fit(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
+        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        fit_controls: FitControls, controls: GlobalFitControls, holds: Sequence[HydrationHold],
+        checks: Sequence[CheckGroup], baseline: Parameters | None, singular_vectors: bool,
+        minimax: MinimaxRequest | None, uncertainty: MeasurementUncertainty | None, groups: Sequence[int],
+        priors: Sequence[GaussianPrior], calibration_laws: Mapping[str, ReactionLogPolynomial]) -> GlobalFitResult: ...
 
 class EpsilonConstraint:
     """Minimize the primary cost at each declared normalized limit on the others."""

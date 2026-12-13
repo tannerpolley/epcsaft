@@ -163,6 +163,10 @@ else
     highs_dep = highs_project.get_variable('highs_dep')
     highs_conf_file = highs_project.get_variable('highs_conf_file')
   endif
+  # Static HiGHS uses dlopen and friends, separate from libc on the Conda Linux sysroot.
+  if linux
+    highs_dep = declare_dependency(dependencies: [highs_dep, cpp.find_library('dl')])
+  endif
 
   # The order is the layer order. Nothing here may include nanobind — that is
   # bindings/, and it is the only place. contributions/ is header-only: the terms
@@ -198,6 +202,7 @@ else
     'native/regression/coordinates.cpp',
     'native/regression/observations.cpp',
     'native/regression/fit.cpp',
+    'native/regression/global_search.cpp',
     'native/regression/profile.cpp',
     'native/regression/design.cpp',
     'native/regression/bootstrap.cpp',
@@ -367,6 +372,7 @@ properties_checks = executable(
         'tests/native/properties_virial_checks.cpp',
         'tests/native/properties_temperature_law_checks.cpp',
         'tests/native/properties_pathway_weight_checks.cpp',
+        'tests/native/properties_ion_mixing_checks.cpp',
         'tests/native/properties_cation_mixing_checks.cpp'),
   dependencies: private_check_deps,
   kwargs: private_check_kwargs,
@@ -575,6 +581,14 @@ regression_observation_kinds_checks = executable(
   kwargs: check_kwargs,
 )
 test('regression/Automatic_fast/observation-kinds', regression_observation_kinds_checks)
+
+regression_global_checks = executable(
+  'regression_global_checks',
+  'tests/native/regression_global_checks.cpp',
+  dependencies: private_check_deps,
+  kwargs: private_check_kwargs,
+)
+test('regression/Automatic_fast/global-fit', regression_global_checks)
 
 # Native tests that exercise hidden implementation symbols.
 foreach native_check : ['association_refinement', 'stability_trial', 'saturation_at_temperature',

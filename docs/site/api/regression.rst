@@ -37,6 +37,20 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.fit
 
+.. autoapifunction:: epcsaft.regression.global_fit
+
+.. autoapiclass:: epcsaft.regression.GlobalFitControls
+
+.. autoapiclass:: epcsaft.regression.DifferentialEvolution
+
+.. autoapiclass:: epcsaft.regression.GlobalFitResult
+
+.. autoapiclass:: epcsaft.regression.GlobalSample
+
+.. autoapiclass:: epcsaft.regression.GlobalPolish
+
+.. autoapiclass:: epcsaft.regression.GlobalMinimum
+
 .. autoapifunction:: epcsaft.regression.pareto
 
 .. autoapiclass:: epcsaft.regression.EpsilonConstraint
@@ -111,6 +125,7 @@ Re-exported names
 * ``epcsaft.regression.FitControls`` → :py:obj:`epcsaft._core.FitControls`
 * ``epcsaft.regression.FitLoss`` → :py:obj:`epcsaft._core.FitLoss`
 * ``epcsaft.regression.LossKind`` → :py:obj:`epcsaft._core.LossKind`
+* ``epcsaft.regression.GlobalSampler`` → :py:obj:`epcsaft._core.GlobalSampler`
 * ``epcsaft.regression.GaussianPrior`` → :py:obj:`epcsaft._core.GaussianPrior`
 * ``epcsaft.regression.FitCovariance`` → :py:obj:`epcsaft._core.FitCovariance`
 * ``epcsaft.regression.PredictionUncertainty`` → :py:obj:`epcsaft._core.PredictionUncertainty`

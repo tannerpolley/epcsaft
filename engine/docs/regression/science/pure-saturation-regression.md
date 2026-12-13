@@ -635,6 +635,13 @@ Singular vectors label independent optimizer and objective-row orders. SVD,
 rank, bounds and projected gradient are local diagnostics. Gamma and Phi are
 related by Gibbs-Duhem, so independent-error covariance is conditional sensitivity
 with the uncertainty and identifiability limits of the declared model.
+For a bounded search across possible local basins, use the native
+[`global_fit` screener and polishes](../../science/algorithms.md#bounded-global-search-and-local-polishes).
+Use the same residual, loss and prior declarations as the standalone fit.
+Read screened costs as trial values and compare local fit terminations before
+interpreting settled clusters. A lower usable fit cost locates a better
+candidate under the declared objective and search budget.
+
 For nonlinear sensitivity use the native [one-coordinate profile scan](../../science/algorithms.md#one-coordinate-profile-scans).
 It reoptimizes nuisance coordinates along the sampled branch and reports which
 threshold crossings support the declared statistical interpretation.
