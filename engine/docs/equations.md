@@ -535,6 +535,28 @@ $$
 \end{aligned}
 $$
 
+## `characteristic_levels`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: [Gross2001], Eq.~(A.22) and the Brown characteristic curve definitions [doi:10.1007/s10765-020-02721-9](https://doi.org/10.1007/s10765-020-02721-9)
+- Description: Zeno, Boyle, Amagat and Charles levels at fixed neutral mole fractions. Write $a=A^r/(NRT)$, $q=(t,r)=(T/T_*,\rho/\rho_*)$ with positive temperature and molar density scales in K and mol/m³. $F$, its gradient in $q$ and the mechanical slope $M$ are dimensionless.
+- Change note: Divide the pressure rows by $\rho RT r$ analytically. At vacuum use the continuous extension from `neutral_virial_coefficients`. Charles implies zero Joule–Thomson coefficient only where the thermal response is regular.
+
+$$
+\begin{aligned}
+ F&=\frac{1}{\rho RT r}
+ \begin{pmatrix}P-\rho RT\\ \rho P_\rho-P\\ TP_T-P\\ TP_T-\rho P_\rho\end{pmatrix}
+ =\rho_*\begin{pmatrix} a_\rho\\ a_\rho+\rho a_{\rho\rho}\\ T a_{\rho T}\\
+ T a_{\rho T}-a_\rho-\rho a_{\rho\rho}\end{pmatrix},\\
+ M&=P_\rho/(RT)=1+2\rho a_\rho+\rho^2 a_{\rho\rho},\\
+ F(T,0)&=\rho_* (B,B,TB_T,TB_T-B)^{\mathsf T},\\
+ D_q F(T,0)&=\rho_*\begin{pmatrix}
+ B_T&C\\ B_T&2C\\ B_T+TB_{TT}&TC_T\\ TB_{TT}&TC_T-2C
+ \end{pmatrix}\operatorname{diag}(T_*,\rho_*).
+\end{aligned}
+$$
+
 ## `compressibility_factor`
 
 - Section: Thermodynamic properties
