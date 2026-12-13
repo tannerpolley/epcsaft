@@ -365,6 +365,7 @@ extern thread_local CandidateProbe candidate_probe;
 using FitInterruptPoll = bool (*)();
 EPC_API FitInterruptPoll set_fit_interrupt_poll(FitInterruptPoll poll);
 struct EPC_EXCEPTION FitInterrupted final {};
+void check_fit_interrupt();
 EPC_API FitResult fit(const FitRequest& request, const std::vector<Observation>& prediction_rows = {});
 EPC_API FitResult fit_from_start(FitRequest request, const std::vector<double>& start);
 // A null start uses the request's declared start without rebasing its physical values.

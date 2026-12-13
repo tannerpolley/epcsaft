@@ -1,4 +1,5 @@
 #include "regression_checks_shared.hpp"
+#include "regression_clock.hpp"
 #include "regression/pareto.hpp"
 #include "regression/global_search.hpp"
 #include "regression/profile.hpp"
@@ -7,19 +8,6 @@
 #include <map>
 #include <mutex>
 #include <thread>
-
-#if defined(__linux__) && defined(__GLIBCXX__)
-// Advance the private archive's clock during the first unweighted density check.
-using Clock = std::chrono::steady_clock;
-static std::atomic<bool> expired{false};
-static const epcsaft::core::CalculationWork* timed_work = nullptr;
-extern "C" Clock::time_point __real__ZNSt6chrono3_V212steady_clock3nowEv();
-extern "C" Clock::time_point __wrap__ZNSt6chrono3_V212steady_clock3nowEv() {
-    if (expired.load()) return __real__ZNSt6chrono3_V212steady_clock3nowEv() + std::chrono::minutes(1);
-    if (!timed_work) return __real__ZNSt6chrono3_V212steady_clock3nowEv();
-    return Clock::time_point{} + std::chrono::seconds(timed_work->counts().root_calls ? 1 : 0);
-}
-#endif
 
 namespace regression_checks {
 namespace {
@@ -85,6 +73,8 @@ void check_candidates() {
     }
 #if defined(__linux__) && defined(__GLIBCXX__)
     // Advance the clock inside the first attempted candidate, before admitting the next.
+    static std::atomic<bool> expired{false};
+    test_clock = [] { return Clock::time_point{} + std::chrono::minutes(expired.load() ? 1 : 0); };
     candidate_probe = [](FitBatch batch, std::size_t, int) {
         if (batch != FitBatch::Screen) expired = true;
     };
@@ -92,6 +82,7 @@ void check_candidates() {
     expired = false;
     const auto stopped = profile_likelihood(request, base, 0, grid, {1.0}, ProfileNoiseScale::Known, 30);
     expired = false;
+    test_clock = nullptr;
     candidate_probe = nullptr;
     CHECK(partial.budget_stop == GlobalBudgetStop::Time && partial.de_status == GlobalDeStatus::Stopped);
     CHECK(partial.samples.size() == 9 && partial.samples.back().stage == GlobalSampleStage::Evolved);
@@ -135,9 +126,9 @@ void check_deadline() {
         request.weights[cross] = 9;
         request.checks.push_back({"late density", {3}, CheckMetric::AbsoluteDifference, 1.0, {}});
         core::CalculationWork work;
-        timed_work = &work;
+        test_clock = [&] { return Clock::time_point{} + std::chrono::seconds(work.counts().root_calls ? 1 : 0); };
         const auto result = pareto(request, {{0}, {cross}}, EpsilonConstraint{0, {0.25}}, tolerance, 100, shared ? 1 : 30);
-        timed_work = nullptr;
+        test_clock = nullptr;
         if (shared) CHECK(result.stop == ParetoStop::Time && result.anchors.size() == 1 && result.payoff[1].empty());
         else CHECK(result.stop == ParetoStop::AnchorFailure && result.anchors.size() == 2 && !result.payoff[1].empty());
         const auto& anchor = result.anchors.front();

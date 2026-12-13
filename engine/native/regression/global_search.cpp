@@ -6,7 +6,6 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -216,40 +215,56 @@ private:
         return attempted == points.size();
     }
 
+    // Bound the work between host polls without acquiring the Python GIL for every draw.
+    bool generating(std::size_t index) {
+        if (index % 64 == 0) check_fit_interrupt();
+        return time_left();
+    }
+
     void sobol() {
+        constexpr std::size_t batch_size = 256;
         const auto directions = sobol_directions(box_.first.size());
         std::vector<std::uint64_t> state(directions.size());
-        if (!controls_.sample_count || !can_evaluate()) return;
-        const auto planned = std::min(controls_.sample_count, controls_.screen_evaluation_budget - result_.screen_evaluations);
-        std::vector<Point> points;
-        for (std::size_t i = 0; i < planned; ++i) {
-            if (!time_left()) return;
-            std::size_t column = 0;
-            for (auto bits = i + 1; (bits & 1u) == 0; bits >>= 1) ++column;
-            Point point(state.size());
-            for (std::size_t d = 0; d < state.size(); ++d) {
-                state[d] ^= directions[d][column];
-                point[d] = in_box(box_.first[d], box_.second[d], unit_real(state[d]));
+        std::size_t generated = 0;
+        while (generated < controls_.sample_count && can_evaluate()) {
+            const auto count = std::min({batch_size, controls_.sample_count - generated,
+                controls_.screen_evaluation_budget - result_.screen_evaluations});
+            std::vector<Point> points;
+            points.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!generating(i)) return;
+                std::size_t column = 0;
+                for (auto bits = ++generated; (bits & 1u) == 0; bits >>= 1) ++column;
+                auto& point = points.emplace_back(state.size());
+                for (std::size_t d = 0; d < state.size(); ++d) {
+                    state[d] ^= directions[d][column];
+                    point[d] = in_box(box_.first[d], box_.second[d], unit_real(state[d]));
+                }
             }
-            points.push_back(std::move(point));
+            if (!record(std::move(points), GlobalSampleStage::Screened)) return;
         }
-        record(std::move(points), GlobalSampleStage::Screened);
-        if (planned < controls_.sample_count) can_evaluate();
     }
 
     void latin_hypercube() {
         const auto count = controls_.sample_count;
         if (!count || !can_evaluate()) return;
         const auto planned = std::min(count, controls_.screen_evaluation_budget - result_.screen_evaluations);
-        std::vector<Point> points(planned, Point(box_.first.size()));
-        std::vector<std::size_t> permutation(count);
+        std::vector<Point> points;
+        std::vector<std::size_t> permutation;
+        permutation.reserve(count);
         for (std::size_t d = 0; d < box_.first.size(); ++d) {
-            std::iota(permutation.begin(), permutation.end(), 0);
+            permutation.clear();
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!generating(i)) return;
+                permutation.push_back(i);
+            }
             for (std::size_t i = count; i > 1; --i) {
-                if (!time_left()) return;
+                if (!generating(i)) return;
                 std::swap(permutation[i - 1], permutation[integer(random_, i)]);
             }
             for (std::size_t i = 0; i < planned; ++i) {
+                if (!generating(i)) return;
+                if (d == 0) points.emplace_back(box_.first.size());
                 const double stratum = (static_cast<double>(permutation[i]) + 0.5) / static_cast<double>(count);
                 points[i][d] = in_box(box_.first[d], box_.second[d], stratum);
             }
@@ -306,7 +321,7 @@ private:
             if (!can_evaluate()) return;
             std::vector<Point> trials;
             for (std::size_t target = 0; target < population.size(); ++target) {
-                if (!time_left()) return;
+                if (!generating(target)) return;
                 trials.push_back(make_trial(population, target, de));
             }
             const auto first = result_.samples.size();

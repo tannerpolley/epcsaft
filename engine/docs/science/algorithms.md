@@ -4099,8 +4099,11 @@ actions. No Python callbacks or pressure searches are introduced.
 
 A finite penalty does not enforce a hard inequality. Final acceptance requires
 a fresh Full search at the returned parameters for every stability state. A
-remaining witness fails that requirement; unavailable final evidence makes the
-candidate unusable. Current-point unresolved branch or resolution events interrupt Ceres. A transition detected between evaluations is recorded in `stability_transitions` with both coordinate vectors, both minimizing trials and classifications, and its kind. A newly resolved unique stationary branch supplies its own exact local action even after such a transition. This admits neither smoothing, interpolation nor a second search, and makes no smoothness claim across the two points.
+remaining witness fails that requirement. Unavailable final evidence makes the
+candidate unusable. Check cancellation and the observation deadline before each
+replay. If the deadline prevents verification, retain the committed point,
+predictions and costs. Acceptance is unavailable unless a failure is already
+established. Current-point unresolved branch or resolution events interrupt Ceres. A transition detected between evaluations is recorded in `stability_transitions` with both coordinate vectors, both minimizing trials and classifications, and its kind. A newly resolved unique stationary branch supplies its own exact local action even after such a transition. This admits neither smoothing, interpolation nor a second search, and makes no smoothness claim across the two points.
 
 Use the [parameter regression formulation](../regression/science/pure-saturation-regression.md)
 for observation algebra, weights, parameter coordinates and uncertainty.
@@ -4506,8 +4509,11 @@ permutes $N$ centered strata in each dimension. Both samplers map the unit
 box to the declared bounds. Latin-hypercube permutations and differential
 evolution use the declared seed with the native 64-bit Mersenne Twister,
 rejection for integer draws and the high 53 bits for unit-interval draws.
-Generate samples in deterministic order before dispatch. An unavailable
-screen point retains its typed cause and has no cost.
+Generate Sobol points in bounded batches, carrying the index and direction
+state across dispatches. The evaluation budget truncates the ordered prefix
+without changing the declared Latin-hypercube strata. The caller polls for
+interrupts during sampling and trial generation. An unavailable screen point
+retains its typed cause and has no cost.
 
 For differential evolution, declare $NP\ge 4$, the number of generations,
 $0<F_{\mathrm{DE}}\le 2$ and $0\le CR\le 1$. Start with the lowest-cost
