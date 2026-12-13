@@ -3289,6 +3289,28 @@ F(v)=\tfrac12\sum_{i\in D}m_i\rho(s_i)+\tfrac12\sum_{i\in S}s_i+F_{\rm input}
 r_b=L_b^{-1}(q_b-\mu_b),\qquad L_b L_b^\mathsf{T}=\Sigma_b .
 $$
 
+## `regression_global_trial`
+
+- Section: Parameter regression / Global search
+- Status: Implementation convention
+- Source: [Storn and Price 1997](https://doi.org/10.1023/A:1008202821328) and the [approved #475 search design](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903).
+- Description: For target $i$, sample distinct donors $r_1,r_2,r_3$, excluding $i$. Let $U_j$ be uniform on $[0,1)$ and $j_*$ one forced optimizer coordinate. The finite lower and upper bounds are $l_j,u_j$.
+- Change note: Repair a component outside the box halfway between its parent and the violated bound. The complete objective in EqID: `robust_fit_objective` ranks successful trials.
+
+$$
+m_j=v_{r_1,j}+F_{\mathrm{DE}}(v_{r_2,j}-v_{r_3,j}),\qquad
+w_j=\begin{cases}
+m_j & U_j<CR\ \text{or }j=j_*,\\
+v_{i,j} & \text{otherwise},
+\end{cases}
+\qquad
+t_j=\begin{cases}
+(v_{i,j}+l_j)/2 & w_j<l_j,\\
+(v_{i,j}+u_j)/2 & w_j>u_j,\\
+w_j & \text{otherwise}.
+\end{cases}
+$$
+
 ## `robust_fit_information`
 
 - Section: Parameter regression / Robust estimation and priors
