@@ -1,4 +1,5 @@
 #include "equilibrium/problem.hpp"
+#include "equilibrium/characteristic.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium/stoichiometry.hpp"
 #include "equilibrium/superancillary.hpp"
@@ -436,6 +437,28 @@ void register_equilibrium(nb::module_& module) {
             "envelope_max_log_step"_a = 0.0, "envelope_straddle"_a = 0.0)
         EPCSAFT_READWRITE(ContinuationOptions, initial_step, minimum_step, max_steps, max_retries_per_step,
             envelope_max_log_step, envelope_straddle);
+    EPCSAFT_ENUM(module, CharacteristicCurve, Zeno, Boyle, Amagat, Charles);
+    EPCSAFT_ENUM(module, CharacteristicCause, Bound, MechanicalLimit, Unstable, Singular, NonIsolated, NoBracket,
+        Transversality, Domain, Evaluation, Resolution, StepBudget);
+    EPCSAFT_RECORD(module, CharacteristicRequest, curve, composition, scales, lower, upper, start, end, direction,
+        options, tolerance);
+    EPCSAFT_RESULT(module, CharacteristicLevel, pressure, residual, residual_error, gradient, gradient_error,
+        mechanical_slope, mechanical_error);
+    EPCSAFT_RESULT(module, CharacteristicPoint, temperature, molar_density, level, projected_error);
+    EPCSAFT_DOMAIN_CLASS(module, CharacteristicTrace)
+        EPCSAFT_READONLY(CharacteristicTrace, request, stop, cause, message, points, rejected, last_finite,
+            invalid_trials, first_numerical_failure, brackets, mechanical_bracket, first_failure, first_message,
+            attempts, accepted_steps, retries, evaluations);
+    module.def("trace_characteristic", [](const HelmholtzModel& model, CharacteristicRequest request) {
+        auto result = native_solve([&] { return trace_characteristic(model, request); });
+        return bindings::domain_result(std::move(result), &model, [&](auto& rows, const CharacteristicTrace& trace) {
+            for (std::size_t i = 0; i < trace.points.size(); ++i) {
+                const auto& p = trace.points[i];
+                outside_domains(rows, model.parameters(), model.domains.get(), request.composition,
+                    p.temperature, p.level.pressure, i);
+            }
+        });
+    }, "model"_a, "request"_a);
     EPCSAFT_RECORD(module, ContinuationRequest, start_problem, target_problem, start_result, options, parameter_targets);
     EPCSAFT_DOMAIN_CLASS(module, ContinuationResult)
         .def_prop_ro("first_numerical_failure", [](const ContinuationResult& r) { return r.observations.first_numerical_failure; })

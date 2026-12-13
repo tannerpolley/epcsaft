@@ -88,6 +88,101 @@ energy at zero. A zero loading denominator excludes the pathway loading
 coefficient even if its fixed value is zero. Report the affected column's
 cause and withhold its derivatives.
 
+## ALG-CHARACTERISTIC
+
+Trace one bounded homogeneous branch of `characteristic_levels` at fixed
+neutral composition. Properties evaluates the selected row and gradient
+with the residual Helmholtz tape at positive density. Polarize the relative
+temperature and volume directions to recover the mixed derivatives, then
+apply $\partial_r=-(V/r)\partial_V$. Zeno needs order two and the other
+gradients need order three. Include implicit site responses. Carry the
+density assembly roundoff estimate on the absolute contributions and
+propagate site equation defects with the coefficient adjoint. At vacuum
+use ALG-VIRIAL with a temperature seed through first order for Zeno and
+Boyle and second order for Amagat and Charles,
+$B_{TT}=2[\rho\,\Delta T^2]a$. The vacuum coefficients are exact derivatives,
+so no truncated series is evaluated at positive density.
+Check the evaluated temperature laws at the vacuum center before seeding
+the series, using the same domains as at positive density.
+
+Equilibrium starts at a verified regular seed or a bounded transverse sign
+bracket. At each point set $n=g/\|g\|$ for $g=\nabla_q F$ and orient the
+unit perpendicular $v$ with the caller direction, then with the previous
+tangent. Correct $q+hv+sn$, $|s|\le h$, on the interval inside the box.
+Use the ALG-DENSITY interior Newton proposal with midpoint fallback.
+Require a consistent resolved transverse derivative, forward progress
+and either a sign bracket or a verified root.
+
+Before accepting an endpoint, intersect **both** faces of each coordinate
+with the swept rectangle $q+dv+sn$, $0\le d\le h$, $|s|\le h$. Include
+vacuum and possible returns to the starting face. Ignore only the resolved
+inward departure at $d=0$. Visit overlapping intervals in order of $d$.
+Sample $F$ and its forward derivative along each face at both ends and the
+midpoint. Throughout the attempt, keep one ordered set of observations per
+face, shared across overlapping intervals and their subdivisions. Include
+scalar trials, clipped normal endpoints and law probes on the face. At a
+corner include the point on both faces. Project the error along each face
+using its own derivative. Use the same intersection coordinates for a
+clipped normal and its corresponding face sample.
+
+Classify **each adjacent pair** in order from the start of the observed
+face before discarding any prefix. Resolve $F_b-F_a$ against
+$e_{F_a}+e_{F_b}+\epsilon(|F_a|+|F_b|)$ and each oriented slope against
+its derivative error. Matching nonzero slopes require a change of the
+same sign between distinct samples. An opposite change proves a hidden
+reversal, even when both residuals have the same sign.
+
+For resolved like signs, a turn away from zero needs no localization of
+the maximum of $|F|$. A stationary endpoint can support the trend of the
+other slope, and equal values with two stationary endpoints support a
+constant face segment. Localize a turn toward zero to the scaled section
+tolerance or isolate the crossings. Split inconsistent or unresolved
+pairs and lost interior brackets, visiting the earlier part first.
+Retain unresolved pairs and retry if subdivision cannot establish order.
+
+Refine the first remaining transverse bracket with the same safeguarded
+scalar proposal. Insert each trial and repeat the ordering test before
+narrowing the bracket or taking an endpoint or a trial within root tolerance.
+Orient the tangent **at the root** with $v$ and require resolved outward
+motion. Correct on clipped intermediate normals and check progress, law
+connectivity and mechanical slope between consecutive corrected sections.
+Recheck the observed prefixes before releasing the candidate. If new samples
+change the first crossing or contradict an earlier interval, return to
+earlier-first subdivision with all observations retained. These checks
+provide local evidence on the traced branch, without a global completeness claim.
+
+Rotate the section through folds. Halve after failure or unresolved ordering
+under the caller's step and retry limits. Each scalar solve has at most
+DENSITY_MAX_ITERATIONS iterations. Share one such event budget per attempt
+across subdivisions, law enclosure refinement and mechanical localization.
+Count every evaluation. Internal probes do not consume accepted steps or
+caller retries.
+
+Check the temperature interval of each bracket and accepted step for gaps
+in `pair_parameter_temperature_law`. For a law $q$, $Tq(T)$ is at most
+quartic. In the degree-four Bernstein basis its coefficients divided by
+the corresponding positive coefficients of $T$ bound $q$ by convexity.
+Obtain the three interior ratios from the endpoint Taylor coefficients.
+If the enclosure leaves the law domain, sample the midpoint and subdivide
+within the refinement limit. Only an invalid evaluation establishes a
+domain failure. An unresolved enclosure requires a smaller step.
+
+For section unit direction $d$, require $\|g\|>\|e_g\|$,
+$|F|+e_F\le\tau$ and
+$(|F|+e_F)/(|g\cdot d|-e_{g\cdot d})\le\tau$ with positive denominator.
+The caller tolerance defaults to EQUILIBRIUM_ROW_RESIDUAL. Accept only
+$M>e_M$, including metastable or tensile points. Coexistence does not
+terminate a homogeneous branch. At a mechanical crossing bisect forward
+distance, correcting the level at each new section. Retain both corrected
+sides and only accept the positive side. Resolve the stop by
+$|M|+e_M\le\tau$ within the crossing or a corrected sign bracket of scaled
+width at most $\tau$ including section errors. A failed correction supplies
+no mechanical event. Preserve the accepted prefix, work, last finite
+point, brackets and first rejection cause. A singular or non-isolated
+level, an EOS boundary, unresolved numerical uncertainty and exhaustion
+of caller limits have distinct causes. No global search or phase selection
+is implied.
+
 ## ALG-CALORICS
 
 Evaluate one explicitly selected source correlation on its declared domain.
