@@ -543,7 +543,7 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
 // parameter direction at fixed (T, P, x), independently of the output rows in AslPropertyRows.
 struct PropertyContext final {
     bool require_phase_identity = false;
-    std::unique_ptr<HelmholtzModel> model;
+    std::shared_ptr<const HelmholtzModel> model;
     struct Branch final {
         std::vector<double> q, values;
         std::vector<std::vector<double>> gradients, hessians;
@@ -564,6 +564,7 @@ struct PropertyContext final {
     } solid_rows;  // solid rows need no density root
     // Masks and row groups own separate derivative results but share the same physical point.
     struct Point final {
+        std::shared_ptr<const HelmholtzModel> model;  // the root and chart require the producing model's identity
         epcsaft::PressureRootSlot cold_root;
         std::optional<double> density;
         std::unique_ptr<epcsaft::OsmoticPressureChart> chart;
@@ -578,6 +579,16 @@ struct PropertyContext final {
     std::vector<eq::SolidSpec> solids;
     std::optional<epcsaft::NeutralReferenceDeclaration> reference;
     std::optional<std::size_t> solvent_index;
+
+    std::shared_ptr<const HelmholtzModel> model_for(const std::vector<double>& q, std::size_t first) {
+        const std::vector<double> theta(q.begin() + first, q.end());
+        if (bitwise_equal(theta, model->active_parameter_values())) return model;
+        for (const auto& state : states)
+            if (bitwise_equal(theta.data(), theta.size(), state.rows.q.data() + first, state.rows.q.size() - first))
+                return state.point->model;
+        model = model_at(*model, theta);
+        return model;
+    }
 };
 
 std::unique_ptr<PropertyContext> prepare_property(std::string_view record) {
@@ -615,18 +626,20 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
         states.splice(states.begin(), states, found);
         return states.front().rows;
     }
-    if (!point) point = std::make_shared<PropertyContext::Point>();
+    if (!point) {
+        point = std::make_shared<PropertyContext::Point>();
+        point->model = context.model_for(q, first_parameter);
+    }
+    const auto& model = *point->model;
     auto state = found == states.end() ? PropertyContext::State{phase, first, {q, rows, live}, point} : *found;
     auto& branch = state.rows;
-    const std::vector<double> theta(q.begin() + first_parameter, q.end());
-    if (!bitwise_equal(theta, context.model->active_parameter_values())) context.model = model_at(*context.model, theta);
-    const auto& z = context.model->parameters().charge_number;
+    const auto& z = model.parameters().charge_number;
     const double zz = std::inner_product(z.begin(), z.end(), z.begin(), 0.0);
     std::vector<double> u(q.begin() + 2, q.begin() + 2 + c), x(c), sigma(c, 1.0);
     if (zz > 0.0) {  // admit within the native tolerance, then apply P = I - zz'/z'z (removing pure IEEE roundoff on active ions)
         const double total = std::accumulate(u.begin(), u.end(), 0.0);
         for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / total;
-        context.model->validate_electroneutrality(x);
+        model.validate_electroneutrality(x);
         const double zw = std::inner_product(z.begin(), z.end(), u.begin(), 0.0), z1 = std::accumulate(z.begin(), z.end(), 0.0);
         double z_abs = 0.0, weighted_charge = 0.0;
         for (std::size_t i = 0; i < c; ++i) {
@@ -647,7 +660,7 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
     for (std::size_t j = 0; j < c; ++j)
         for (std::size_t i = 0; i < c; ++i)
             basis[2 + j].composition[i] = (i == j ? 1.0 : 0.0) - (zz > 0.0 ? z[i] * z[j] / zz : 0.0) - x[i] * sigma[j];
-    for (const auto& a : context.model->active_parameters()) basis.push_back({0.0, 0.0, std::vector<double>(c, 0.0), {{a.family, a.indices, 1.0}}});
+    for (const auto& a : model.active_parameters()) basis.push_back({0.0, 0.0, std::vector<double>(c, 0.0), {{a.family, a.indices, 1.0}}});
     const auto cause = [](Status status, std::string fallback) {
         if (status == Status::PressureSingular) return std::string("nonmechanical_root");
         return status == Status::SupportChange || status == Status::IonicInsertion ? "support_insertion" : fallback;
@@ -697,7 +710,7 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
         using Request = epcsaft::OsmoticRequest;
         using Outcome = epcsaft::OsmoticPressureStatus;
         if (!point->chart) point->chart = std::make_unique<epcsaft::OsmoticPressureChart>();
-        const auto& closure = point->chart->prepare(*context.model, q[0], q[1], x, *context.solvent_index,
+        const auto& closure = point->chart->prepare(model, q[0], q[1], x, *context.solvent_index,
             exact ? Request::Exact : Request::ConstantVolume);
         if (closure.ln_solvent_activity)
             check_branch(closure.solution->returned_density_branch(), closure.solution->stable_root_count, true);
@@ -722,7 +735,7 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                 axes.push_back(std::move(basis[i]));
             }
             if (!axes.empty()) {
-                const auto derivatives = point->chart->derivatives(*context.model, axes, order == 2);
+                const auto derivatives = point->chart->derivatives(model, axes, order == 2);
                 project(true, [&](int degree, std::size_t i, std::size_t j, const auto& store) {
                     const auto& actions = degree == 1 ? derivatives.first[index[i]] : derivatives.second[index[i]][index[j]];
                     for (std::size_t row = exact ? 0 : 1; row < rows; ++row) {
@@ -784,7 +797,7 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                 for (std::size_t row = 0; row < rows; ++row) store(row, actions[row]);
             });
         };
-        context.model->pressure_actions(q[0], q[1], x, requested, observables, anchor, anchor ? nullptr : &point->cold_root, evaluate_rows);
+        model.pressure_actions(q[0], q[1], x, requested, observables, anchor, anchor ? nullptr : &point->cold_root, evaluate_rows);
     }
     branch.order = std::max(branch.order, order);
     if (found != states.end()) states.erase(found);
@@ -798,8 +811,7 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
     auto& rows = context.solid_rows;
     if (bitwise_equal(rows.q, q) && rows.live == live && rows.order >= order) return;
     const std::size_t S = context.solids.size(), n = q.size(), first = n - context.model->active_parameters().size();
-    const std::vector<double> theta(q.begin() + first, q.end());
-    if (!bitwise_equal(theta, context.model->active_parameter_values())) context.model = model_at(*context.model, theta);
+    const auto model = context.model_for(q, first);
     std::vector<std::size_t> parameters;  // the live parameters: their first-order jets, and pairs at order 2
     for (std::size_t k = first; order >= 1 && k < n; ++k) if (live[k]) parameters.push_back(k - first);
     rows = {q, S, live};
@@ -821,7 +833,7 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
         try {
             // Bounded laws check the system pressure. Their reference is still evaluated at P0.
             const double pressure = solid.pressure_min_pa || solid.pressure_max_pa ? P : P0;
-            law = eq::solid_log_k(*context.model, T, pressure, context.reference, {solid}, jets)[0];
+            law = eq::solid_log_k(*model, T, pressure, context.reference, {solid}, jets)[0];
         } catch (const std::exception& error) {
             const bool outside = solid.outside_pressure_interval(P)
                 || T < solid.correlation->temperature_min || T > solid.correlation->temperature_max;

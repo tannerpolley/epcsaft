@@ -111,14 +111,33 @@ void check_osmotic_work() {
     const auto exact = work.counts().root_calls;
     CHECK(pi > 0. && pi != cv && exact > common);
     CHECK(call.read(rows.osmotic_pressure_constant_volume, 2) == cv && call.hessian == cv_hessian);
-    CHECK(call.read(rows.osmotic_pressure, 1) == pi);
+    CHECK(work.counts().root_calls == exact);
+
+    call.q.back() += 1.;
+    const auto changed = call.read(rows.osmotic_pressure, 0);
+    CHECK(std::isfinite(changed) && changed != pi && work.counts().root_calls > exact);
+    auto modified = parameters;
+    modified.dispersion_energy_over_k[0] += 1.;
+    const auto fresh = osmotic_pressure(HelmholtzModel(modified, active), 298.15, 5e7, {.92, .04, .04}, 0);
+    CHECK(properties_checks::close(changed, fresh.value().value(), 1e-10));
+
+    call.q.back() = epsilon;
+    core::CalculationWork promotion;
+    CHECK(call.read(rows.osmotic_pressure, 2) == pi);
     const auto gradient = call.gradient;
     CHECK(std::isfinite(gradient.back()) && gradient.back() != 0.);
-    CHECK(call.read(rows.osmotic_pressure, 2) == pi && call.gradient == gradient);
+    CHECK(call.read(rows.osmotic_pressure, 1) == pi && call.gradient == gradient);
     const auto hessian = call.hessian;
     CHECK(std::all_of(hessian.begin(), hessian.end(), [](double d) { return std::isfinite(d); }));
     CHECK(call.read(rows.osmotic_pressure, 2, EquilibriumOrder::First) == pi && call.gradient == gradient);
     CHECK(std::all_of(call.hessian.begin(), call.hessian.end(), [](double d) { return std::isnan(d); }));
+    const auto promotion_calls = promotion.counts().root_calls;
+    call.q.back() += 1.;
+    CHECK(properties_checks::close(call.read(rows.compressibility_factor, 0), fresh.solution.value().compressibility_factor, 1e-10));
+    const double changed_solid = call.read(rows.first_solid, 0);
+    CHECK(std::isfinite(changed_solid) && changed_solid != solid);
+    call.q.back() = epsilon;
+    core::CalculationWork masks;
     call.fixed[0] = call.fixed[3] = 1;
     std::fill(call.hessian.begin(), call.hessian.end(), 9.);
     CHECK(call.read(rows.osmotic_pressure, 2) == pi);
@@ -128,21 +147,17 @@ void check_osmotic_work() {
             CHECK(call.hessian[k] == (call.fixed[i] || call.fixed[j] ? 9. : hessian[k]));
         }
     CHECK(call.read(rows.ln_solvent_activity, 2) == activity);
-    recording_support::compare("asl/osmotic/work", "density_calls", "1", work.counts().root_calls, exact,
+    call.fixed[0] = call.fixed[3] = 0;
+    CHECK(call.read(rows.osmotic_pressure, 2) == pi && call.hessian == hessian);
+    const auto extra = promotion_calls + masks.counts().root_calls;
+    recording_support::compare("asl/osmotic/work", "density_calls", "1", exact + extra, exact,
         recording_support::Rule::Absolute, 0., 0., "reuse across orders and masks", fields({
         field("common_density_calls", common), field("exact_density_calls", exact),
-        field("promotion_and_mask_calls", work.counts().root_calls - exact), field("Pi", pi), field("Pi_cv", cv)}));
+        field("promotion_calls", promotion_calls), field("mask_calls", masks.counts().root_calls),
+        field("promotion_and_mask_calls", extra), field("Pi", pi), field("Pi_cv", cv)}));
     CHECK(call.read(rows.first_solid, 0) == solid);
 
-    call.q.back() += 1.;
-    const auto changed = call.read(rows.osmotic_pressure, 0);
-    CHECK(std::isfinite(changed) && changed != pi && work.counts().root_calls > exact);
-    auto modified = parameters;
-    modified.dispersion_energy_over_k[0] += 1.;
-    const auto fresh = osmotic_pressure(HelmholtzModel(modified, active), 298.15, 5e7, {.92, .04, .04}, 0);
-    CHECK(properties_checks::close(changed, fresh.value().value(), 1e-10));
-    call.q.back() = epsilon;
-    CHECK(call.read(rows.osmotic_pressure, 2) == pi);
+    call.fixed[0] = call.fixed[3] = 1;
     call.q[2] = 1.; call.q[3] = call.q[4] = 0.;
     call.refused(rows.osmotic_pressure, 2, "support_insertion:5:");
     CHECK(call.read(rows.osmotic_pressure, 1) == 0. && std::isfinite(call.gradient[4]));
