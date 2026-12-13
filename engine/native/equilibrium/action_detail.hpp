@@ -154,14 +154,19 @@ struct Center {
     explicit Center(PhasePoint point) : at(std::move(point)) {}
 
     RowSeries series(const CompiledSystem& c, const std::vector<Series>& state, const Series& control,
-                     bool pairs = false, const std::vector<std::size_t>& parameters = {}) {
-        auto path = c.row_series(geometry, state, control, state.size() - 1, plane, pairs, parameters, true);
+                     bool pairs = false, const std::vector<std::size_t>& parameters = {}, RowSeriesErrors* errors = nullptr) {
+        auto path = c.row_series(geometry, state, control, state.size() - 1, plane, pairs, parameters, true, errors);
         // X_i = x_i exp(-D). Keep normalized EOS arguments and release sum X = 1
         // by using the absent amount slot for D in each shadow stationarity row.
         if (shadow && path.energy == PropertyActionStatus::Available)
             for (std::size_t i = 0; i < c.rows.size(); ++i)
-                if (c.rows[i].kind == RowKind::Chemical && c.rows[i].phase == shadow->first)
+                if (c.rows[i].kind == RowKind::Chemical && c.rows[i].phase == shadow->first) {
+                    if (errors && errors->reference_cause.empty() && state.size() == 2) {
+                        errors->rows[i].magnitude += std::abs(state[1][shadow->second]);
+                        ++errors->rows[i].operations;
+                    }
                     for (std::size_t j = 1; j < state.size(); ++j) path.rows[j][i] -= state[j][shadow->second];
+                }
         return path;
     }
 };

@@ -63,10 +63,10 @@ void evidence(const BoundaryActions& a) {
     const auto& e = a.event;
     std::printf("event %s: %s\n", e.name.c_str(), e.cause.c_str());
     const auto show = [](const BoundaryIndicator& q) {
-        std::printf("%s value %.17g slope %.17g error %.17g (correction %.17g floor %.17g defect %.17g center %.17g arithmetic %.17g)\n",
+        std::printf("%s value %.17g slope %.17g error %.17g (correction %.17g floor %.17g defect %.17g center %.17g inner %.17g arithmetic %.17g)\n",
             solved_state_status_name(q.status), q.value.value_or(NAN), q.slope.value_or(NAN), q.error.value_or(NAN),
-            q.correction, q.floor, q.defect, q.center, q.arithmetic);
-        CHECK(q.error && *q.error == q.correction + q.floor + q.defect + q.center + q.arithmetic);
+            q.correction, q.floor, q.defect, q.center, q.inner, q.arithmetic);
+        CHECK(q.error && *q.error == q.correction + q.floor + q.defect + q.center + q.inner + q.arithmetic);
         CHECK(q.value && std::abs(*q.value) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
     };
     show(e.before.indicator);
@@ -238,18 +238,15 @@ EquilibriumProblem salt(double molality) {
     return p;
 }
 
-void reference_errors() {
-    const auto model = brine();
-    const auto problem = salt(6.5);
+struct WaterClosure {
+    State pure;
+    double dp, cp, ctp, floor, fixed_floor;
+};
+
+WaterClosure water_closure(const HelmholtzModel& model, const EquilibriumProblem& problem,
+                           const NeutralReferenceReactionDiagnostic& source) {
     const auto& nu = problem.solids[0].stoichiometry;
     const double t = problem.temperature.value, p = problem.pressure.value, rt = GAS_CONSTANT_J_PER_MOL_K * t;
-    const auto moving = [&](bool errors) {
-        return reaction_references(model, t, p, *problem.source_reference, {nu}, {{}}, 2, {}, 1, {0}, 2,
-                                   nullptr, {}, true, errors).front();
-    };
-    // Get independent source-pressure partials before warming the error-bearing cache.
-    const auto source = moving(false);
-    CHECK(!source.column(0,0,0).error);
     const auto cp = std::abs(source.partial(0,1).value()), ctp = std::abs(source.partial(0,1,0).value());
     const std::vector<double> water{1,0,0};
     const auto pure = model.state_at_pressure(t, p, water, DensityBranch::Liquid, {}, false, true);
@@ -271,6 +268,24 @@ void reference_errors() {
     CHECK(raw.pressure_floor[0] > properties::pressure_roundoff(rt, rho, rho - raw.pressure[0]/rt));
     const double floor = raw.fixed[1] + ctp * dp + cp * (std::abs(raw.pressure[1]) + raw.pressure_floor[1]);
     CHECK(ctp * dp > 0 && cp > 0);
+    return {pure, dp, cp, ctp, floor, raw.fixed[0] + cp * dp};
+}
+
+void reference_errors() {
+    const auto model = brine();
+    const auto problem = salt(6.5);
+    const auto& nu = problem.solids[0].stoichiometry;
+    const double t = problem.temperature.value, p = problem.pressure.value;
+    const auto moving = [&](bool errors) {
+        return reaction_references(model, t, p, *problem.source_reference, {nu}, {{}}, 2, {}, 1, {0}, 2,
+                                   nullptr, {}, true, errors).front();
+    };
+    // Get independent source-pressure partials before warming the error-bearing cache.
+    const auto source = moving(false);
+    CHECK(!source.column(0,0,0).error);
+    const auto [pure, dp, cp, ctp, floor, fixed_floor] = water_closure(model, problem, source);
+    const double rho = pure.molar_density, volume = 1/rho;
+    const std::vector<double> water{1,0,0};
     ReferenceJets jets;
     jets.parameters = {0};
     jets.temperature_order = 1;
@@ -297,7 +312,7 @@ void reference_errors() {
                     "reconstructed %.17g per K, %.17g decades/K\n",
                     action.value, action.error.value(), dp, ctp, floor, floor/std::log(10.0));
         CHECK(action.value == source.partial(0,0,0) && action.error.value() >= floor);
-        CHECK(ref->column(0,0,{}).error.value() >= raw.fixed[0] + cp * dp);
+        CHECK(ref->column(0,0,{}).error.value() >= fixed_floor);
         CHECK(ref->column(1,0,{}).error.value() > 0);
     }
     CHECK(!moving(false).column(0,0,0).error);
@@ -321,6 +336,82 @@ void reference_errors() {
                                                       rows[2].column(a,b,{}).error.value());
         }
     }
+}
+
+// A manufactured charge-neutral reaction with nu = (-2,1,1) has the
+// minimum-norm inverse nu^T/6. The solid reads the sum of the last two rows.
+void row_errors() {
+    const auto model = brine();
+    auto p = salt(6.5);
+    const auto& solid = p.solids.front();
+    p.reactions = {solid_law(solid)};
+    p.reactions[0].stoichiometry = {-2,1,1};
+    auto c = compile_problem(model, p);
+    c.solids[0].present = true;
+    const auto at = c.prepare(c.generic_point(), false, nullptr, {}, {}, true);
+    RowSeriesWorkspace work(at);
+    const auto refs = reaction_references(model, at.temperature, at.pressure, *p.source_reference,
+        {p.reactions[0].stoichiometry, solid.stoichiometry}, {*solid.reference, *solid.reference},
+        0, {}, 1, {0}, 0, nullptr, {}, false, true);
+    const auto row = std::find_if(c.rows.begin(), c.rows.end(), [](const auto& r) { return r.kind == RowKind::SolidAffinity; });
+    CHECK(row != c.rows.end());
+    const auto r = std::size_t(row - c.rows.begin());
+    std::vector<double> d(c.extended_control_width()), tangent(at.point.size());
+    RowSeriesErrors errors;
+    c.row_series(work, {at.point}, d, 0, false, false, {}, true, &errors);
+    CHECK(errors.reference_cause.empty());
+    CHECK(errors.rows[r].inner >= *refs[1].column(0,0,{}).error + *refs[0].column(0,0,{}).error/3);
+    d[0] = -1;
+    d[c.control_width()-1] = 2;
+    d[c.control_width()] = 1;
+    d[c.control_width()+4] = -1;
+    const auto path = c.row_series(work, {at.point,tangent}, d, 1, false, false, {}, true, &errors);
+    CHECK(errors.reference_cause.empty());
+    const auto expected = [&](const auto& ref) {
+        return -(*ref.partial(1) + reaction_log_value(*solid.correlation, at.temperature, 1)) + 2 * *ref.partial(0,0,0);
+    };
+    const auto radius = [&](const auto& ref) {
+        return *ref.column(1,0,{}).error + 2 * *ref.column(0,0,0).error;
+    };
+    const double nominal = expected(refs[1]) - 1 - (expected(refs[0]) + 1)/3;
+    const double bound = radius(refs[1]) + radius(refs[0])/3;
+    CHECK(std::abs(path.rows[1][r] - nominal) <= errors.rows[r].radius());
+    CHECK(errors.rows[r].inner >= bound && bound > radius(refs[1]));
+    std::printf("reacting solid source slope %.17g floor %.17g inner %.17g\n", nominal, bound, errors.rows[r].inner);
+    c.solids[0].present = false;
+    RowSeriesWorkspace absent(at);
+    RowSeriesErrors projected;
+    projected.projected_solid = 0;
+    const auto off = c.row_series(absent, {at.point,tangent}, d, 1, false, false, {}, true, &projected);
+    CHECK(projected.reference_cause.empty());
+    CHECK(off.solid_affinity[0][1] == -path.rows[1][r] && off.rows[1][r] == 0);
+    CHECK(projected.solid_affinity[0].radius() == errors.rows[r].radius());
+    // Opposite a and b/T increments have zero slope but nonzero operand error.
+    d.assign(d.size(), 0);
+    d[c.control_width()] = 1;
+    d[c.control_width()+1] = -at.temperature;
+    const auto cancel = c.row_series(absent, {at.point,tangent}, d, 1, false, false, {}, true, &projected);
+    CHECK(projected.reference_cause.empty());
+    CHECK(std::abs(cancel.solid_affinity[0][1]) <= projected.solid_affinity[0].radius());
+    CHECK(projected.solid_affinity[0].inner >= 2 * std::numeric_limits<double>::epsilon()/3);
+
+    // A unit decrease of log packing gives v' = v. The two pressure
+    // polarizations reduce to 2v and zero, and v' F_v still needs its own floor.
+    d.assign(d.size(), 0);
+    tangent[c.shape[0].volume] = -1;
+    const auto motion = c.row_series(absent, {at.point,tangent}, d, 1, false, false, {}, true, &projected);
+    const auto& q = motion.phase[0].point;
+    const auto& sites = at.derivative[0].site_fractions;
+    std::vector<double> v(q[0].size()), twice(v);
+    v[1] = q[0][1];
+    twice[1] = 2 * v[1];
+    const double first = model.residual_coefficient_errors({q[0], v}, sites)[1];
+    const double second = model.residual_coefficient_errors({q[0], twice, std::vector<double>(v.size())}, sites)[2];
+    const auto pressure = std::find_if(c.rows.begin(), c.rows.end(), [](const auto& r) { return r.kind == RowKind::Pressure; });
+    CHECK(pressure != c.rows.end() && first > 0 && second > 0);
+    const auto& cost = projected.rows[pressure - c.rows.begin()];
+    CHECK(cost.inner >= first + second/2);
+    std::printf("pressure v' F_v site %.17g, v H_v q' site %.17g, inner %.17g\n", first, second/2, cost.inner);
 }
 
 Operand saturation(const HelmholtzModel& model) {
@@ -355,6 +446,31 @@ void halite() {
     auto crossed = boundary_actions(c,event,reads,location);
     evidence(crossed);
     CHECK(crossed.event.status == BoundaryStatus::Transverse && crossed.location->action);
+    // Recover the independent pure-water floor in the reported decades/K.
+    const auto source = reaction_references(model, p.temperature.value, p.pressure.value, *p.source_reference,
+        {p.solids[0].stoichiometry}, {{}}, 2, {}, 1, {0}, 2, nullptr, {}, true).front();
+    const double ctheta = *source.partial(0,0,0);
+    const double floor = water_closure(model, p, source).floor / std::log(10.);
+    const auto& theta = crossed.location->numerator;
+    ReferenceJets jets;
+    jets.parameters = {0};
+    jets.errors = true;
+    const auto law = solid_log_k(model, p.temperature.value, p.pressure.value, p.source_reference, p.solids, jets).front();
+    const auto closed = law.reference.column(0,0,0).error.value();
+    CHECK(theta.inner >= floor && floor > 0);
+    CHECK(std::abs(theta.inner * std::log(10.) - closed) <= 1e-10 * closed);
+    auto cancel = location;
+    cancel.theta.direction.solid_log_k = {-ctheta};
+    const auto shifted = boundary_actions(c, event, {}, cancel);
+    const auto& zero = shifted.location->numerator;
+    CHECK(zero.status == SolvedStateActionStatus::Available && zero.inner == theta.inner);
+    CHECK(std::abs(*zero.slope - *theta.slope + ctheta/std::log(10.)) <= *theta.error + *zero.error);
+    CHECK(zero.arithmetic > theta.arithmetic);
+    CHECK(zero.arithmetic >= std::numeric_limits<double>::epsilon() * 2 * std::abs(ctheta) / std::log(10.));
+    std::printf("halite theta water %.17g projected %.17g decades/K, cancelling ln K %.17g slope %.17g "
+                "inner %.17g arithmetic %.17g total %.17g\n",
+                floor, theta.inner, -ctheta, *zero.slope, zero.inner, zero.arithmetic, *zero.error);
+
     const auto& l = crossed.event.before;
     const auto& r = crossed.event.after;
     CHECK(l.actions && r.actions && *l.indicator.slope < 0 && *r.indicator.slope > 0);
@@ -444,6 +560,7 @@ int main(int argc, char** argv) {
         {{"native.boundary-event.bubble", "bubble"}, bubble},
         {{"native.boundary-event.halite", "halite"}, halite},
         {{"native.boundary-event.reference-errors", "reference-errors"}, reference_errors},
+        {{"native.boundary-event.row-errors", "row-errors"}, row_errors},
         {{"native.boundary-event.coalescence", "coalescence"}, coalescence},
     });
 }

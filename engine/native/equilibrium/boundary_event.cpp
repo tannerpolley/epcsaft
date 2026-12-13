@@ -9,11 +9,6 @@ using namespace action_detail;
 using Quantity = BoundaryQuantity;
 using Event = BoundaryStatus;
 
-double gamma(std::size_t operations) {
-    const double m = operations * std::numeric_limits<double>::epsilon();
-    return m / (1 - m);
-}
-
 struct Switch {
     bool solid;
     std::size_t ordinal, column;
@@ -82,9 +77,11 @@ struct Limit {
             if (vector(du).minCoeff() < 0) throw std::invalid_argument("negative path uncertainty");
         }
         const Vector t = vector(tangent);
-        const auto series = center.series(c, {at.point, tangent}, d);
-        if (series.energy != PropertyActionStatus::Available) return solved_state_status(series.energy);
         const bool si = quantity == Quantity::NegativeSaturationIndex;
+        RowSeriesErrors budget;
+        if (si) budget.projected_solid = change.ordinal;
+        const auto series = center.series(c, {at.point, tangent}, d, false, {}, &budget);
+        if (series.energy != PropertyActionStatus::Available) return solved_state_status(series.energy);
         const double unit = present ? c.feed_total : si ? -std::log(10.) : 1;
         const double raw = (si ? series.solid_affinity[change.ordinal][1] : t[change.column]) / unit;
         Vector g = Vector::Zero(n);
@@ -92,10 +89,6 @@ struct Limit {
             for (std::size_t i = 0; i < c.rank; ++i)
                 g[c.primal_size + i] = c.solids[change.ordinal].balance[i] / unit;
         } else g[change.column] = 1 / unit;
-        const auto uncertainty = c.row_uncertainty(at);
-        if (!uncertainty.cause.empty()) return Status::IllConditioned;
-        Vector terms = j.cwiseAbs() * t.cwiseAbs(), row_error = Vector::Zero(n);
-        double slope_terms = g.cwiseAbs().dot(t.cwiseAbs()), direct_error = 0;
         // Only physical columns enter the metric. A shadow is not a phase.
         Vector weight = Vector::Zero(n), external = Vector::Zero(m);
         if (normalize) {
@@ -117,24 +110,28 @@ struct Limit {
         const double speed = 1 / length;
         result.slope = raw * speed;
         if (normalize) branch.path_rate = speed;
+        if (!budget.reference_cause.empty()) {
+            result.cause = budget.reference_cause;
+            return Status::ReferenceUnavailable;
+        }
+        Vector row_error(n);
+        for (std::size_t r = 0; r < n; ++r) row_error[r] = budget.rows[r].radius();
+        double direct_error = 0;
         const double scale = raw * speed * speed;
         const Vector gradient = speed * (g - scale * weight.cwiseProduct(wt));
-        // Direct columns also enter the roundoff sum separately, including
-        // cancelling T and P terms and uncertain input tangent components.
-        std::size_t products = n;
+        // The nominal series already includes all direct terms. Only uncertain
+        // tangent inputs need their own partial with the state tangent held fixed.
         const Series zero(n);
         for (std::size_t k = 0; k < m; ++k) {
-            if (!d[k] && !du[k]) continue;
+            if (!du[k]) continue;
             Series unit_control(m);
             unit_control[k] = 1;
             const auto col = center.series(c, {at.point, zero}, unit_control);
             if (col.energy != PropertyActionStatus::Available) return solved_state_status(col.energy);
-            ++products;
-            terms += vector(col.rows[1]).cwiseAbs() * std::abs(d[k]);
             row_error += vector(col.rows[1]).cwiseAbs() * du[k];
             const double direct = si ? col.solid_affinity[change.ordinal][1] / unit : 0;
-            slope_terms += std::abs(direct * d[k]);
-            direct_error += std::abs(direct - scale * external[k] * wd[k]) * du[k];
+            const double metric = scale * external[k] * wd[k];
+            direct_error += (std::abs(direct - metric) + RowError::gamma(3) * (std::abs(direct) + std::abs(metric))) * du[k];
         }
         // Polarize the analytic second jets with the tangent held fixed.
         // Each second Taylor coefficient is half of the repeated derivative.
@@ -150,44 +147,39 @@ struct Limit {
             for (auto energy : {left.energy, right.energy})
                 if (energy != PropertyActionStatus::Available) return solved_state_status(energy);
             const auto l = vector(left.rows[2]), r = vector(right.rows[2]);
-            row_error += (u / (2 * delta)) * ((l - r).cwiseAbs() + gamma(2) * (l.cwiseAbs() + r.cwiseAbs()));
-            double sx = si ? (left.solid_affinity[change.ordinal][2] - right.solid_affinity[change.ordinal][2]) /
-                                   (2 * delta * unit) : 0;
-            if (k >= n) sx += scale * wd[k-n] * wd[k-n] * external[k-n];
-            direct_error += std::abs(sx) * u;
-        }
-        row_error += gamma(2 * products) * terms;
-        // The residual-energy part of each chemical/pressure row contains
-        // another dot product inside the row series. Count its products
-        // before cancellation, and propagate the v' F_v inner error too.
-        for (std::size_t r = 0; r < n; ++r) {
-            const auto& row = c.rows[r];
-            const bool pressure = row.kind == RowKind::Pressure;
-            if (!pressure && row.kind != RowKind::Chemical) continue;
-            const auto ph = row.phase, i = pressure ? 1 : 2 + row.index;
-            const auto& eos = at.derivative[ph];
-            const auto& motion = series.phase[ph].point[1];
-            const auto width = motion.size();
-            double magnitude = 0;
-            for (std::size_t k = 0; k < width; ++k)
-                magnitude += std::abs(eos.hessian[i * width + k] * motion[k]);
-            if (pressure) {
-                row_error[r] += std::abs(motion[1] / at.volume[ph]) * uncertainty.inner[r];
-                row_error[r] += gamma(3) * std::abs(motion[1] * eos.gradient[1]);
-                magnitude *= at.volume[ph];
-            }
-            row_error[r] += gamma(2 * width + (pressure ? 3 : 1)) * magnitude;
+            row_error += (u / (2 * delta)) * ((l - r).cwiseAbs() + RowError::gamma(2) * (l.cwiseAbs() + r.cwiseAbs()));
+            const double a2 = si ? left.solid_affinity[change.ordinal][2] : 0;
+            const double b2 = si ? right.solid_affinity[change.ordinal][2] : 0;
+            const double mixed = (a2 - b2) / (2 * delta * unit);
+            const double metric = k >= n ? scale * wd[k-n] * wd[k-n] * external[k-n] : 0;
+            direct_error += u * (std::abs(mixed + metric) + RowError::gamma(4) *
+                ((std::abs(a2) + std::abs(b2)) / std::abs(2 * delta * unit) + std::abs(metric)));
         }
         const Matrix projection = gradient.transpose();
         const auto error = core::linear_error(j, vector(series.rows[1]), projection, row_error, f.row, f.column, &f.lu);
-        if (!error.cause.empty()) return Status::IllConditioned;
+        if (!error.cause.empty()) {
+            result.cause = error.cause;
+            return f.status() == Status::RankDeficient ? Status::RankDeficient : Status::Nonfinite;
+        }
         result.correction = std::abs(error.correction[0]);
         result.floor = error.floor[0];
         result.defect = error.defect[0];
         result.center = speed * direct_error;
-        result.arithmetic = speed * gamma(2 * products + 2) * slope_terms
-            + (normalize ? gamma(3 * (n + m) + 3) * std::abs(*result.slope) : 0);
-        const double total = error.radius[0] + result.center + result.arithmetic;
+        if (si) {
+            const auto& affinity = budget.solid_affinity[change.ordinal];
+            result.inner = speed * affinity.inner / std::abs(unit);
+            // Log, division to decades and final multiplication by speed.
+            result.arithmetic = speed * RowError::gamma(affinity.operations + 3) * affinity.magnitude / std::abs(unit);
+        } else result.arithmetic = RowError::gamma(present ? 2 : 1) * std::abs(*result.slope);
+        if (normalize) {
+            // Reciprocal scales for all amounts, the feeds, T and P. Then two
+            // weighted norms (multiply, square, sum), square root and reciprocal.
+            std::size_t reciprocals = 3;
+            for (const auto& phase : c.shape) reciprocals += phase.amount.has_value();
+            for (const auto& solid : c.solids) reciprocals += solid.column.has_value();
+            result.arithmetic += RowError::gamma(reciprocals + 3 * (n + m) - 1 + 2) * std::abs(*result.slope);
+        }
+        const double total = error.radius[0] + result.center + result.inner + result.arithmetic;
         if (!std::isfinite(total) || !std::isfinite(*result.slope)) return Status::Nonfinite;
         result.error = total;
         return Status::Available;
@@ -212,7 +204,13 @@ struct Limit {
                 } else if (item.action) *item.action *= *branch.path_rate;
             }
             branch.actions = std::move(action.batch);
-        } catch (const ReferenceUnavailable&) { result.status = Status::ReferenceUnavailable; }
+        } catch (const ReferenceUnavailable& failure) {
+            result.status = Status::ReferenceUnavailable;
+            result.cause = failure.what();
+        } catch (const AssociationJacobianFailure& failure) {
+            result.status = solved_state_status(failure.status);
+            result.cause = failure.what();
+        }
     }
 };
 }  // namespace
@@ -320,8 +318,22 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     if (factor.status() != Status::Available) return refuse(Event::Unavailable, "nonfinite_jacobian");
     const auto uncertainty = c.row_uncertainty(at);
     if (!uncertainty.cause.empty()) return refuse(Event::Unavailable, uncertainty.cause);
-    const auto error = core::linear_error(j, vector(values), Matrix::Identity(n,n), row_floor(j, physical_scale(c, at), uncertainty),
-                                         factor.row, factor.column, &factor.lu);
+    Vector floor = row_floor(j, physical_scale(c, at), uncertainty);
+    try {
+        RowSeriesErrors center;
+        RowSeriesWorkspace workspace(at);
+        c.row_series(workspace, {at.point}, Series(c.extended_control_width()), 0, false, false, {}, true, &center);
+        if (!center.reference_cause.empty()) return refuse(Event::Unavailable, center.reference_cause);
+        for (std::size_t r = 0; r < n; ++r) {
+            if (!std::isfinite(center.rows[r].radius())) return refuse(Event::Unavailable, "nonfinite_row_error");
+            floor[r] = std::max(floor[r], center.rows[r].radius());
+        }
+    } catch (const ReferenceUnavailable& failure) {
+        return refuse(Event::Unavailable, failure.what());
+    } catch (const AssociationJacobianFailure& failure) {
+        return refuse(Event::Unavailable, failure.what());
+    }
+    const auto error = core::linear_error(j, vector(values), Matrix::Identity(n,n), floor, factor.row, factor.column, &factor.lu);
     if (!error.cause.empty()) return refuse(Event::Unavailable, error.cause);
     auto tp = compile_problem(*pinned.model, present);
     if (tp.B != c.B || tp.charge_row != c.charge_row || tp.n_feed != c.n_feed)
@@ -372,7 +384,7 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     }
     for (const auto& side : {left, right}) {
         if (side.status == Status::RankDeficient) return refuse(Event::SingularJacobian, "singular_jacobian");
-        if (side.status != Status::Available) return refuse(Event::Unavailable, solved_state_status_name(side.status));
+        if (side.status != Status::Available) return refuse(Event::Unavailable, side.cause.empty() ? solved_state_status_name(side.status) : side.cause);
     }
     if (!left.resolved() || !right.resolved()) return refuse(Event::GrazingEvent, "grazing_event");
     if (!before || !after) return refuse(Event::InconsistentEventSide, "inconsistent_event_side");
