@@ -9,6 +9,13 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.active_parameter
 
+Use ``permittivity_term_coefficient`` for either a polynomial term's
+``coefficient.identity`` or the correlation's
+``reciprocal_temperature_coefficient.identity``. Supply the coordinate
+scale and bounds in :math:`\mathrm{K}^{-p}` for polynomial power :math:`p`
+or in kelvin for the reciprocal term. Only terms used by the selected
+bulk permittivity rule can be active.
+
 .. autoapifunction:: epcsaft.regression.coordinate
 
 .. autoapifunction:: epcsaft.regression.reaction_coordinate

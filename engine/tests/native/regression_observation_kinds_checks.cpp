@@ -58,6 +58,17 @@ void verify_columns(const std::string& id, const FitRequest& request, const Obse
 void check_workers(const FitResult& one, const FitResult& two) {
     CHECK(core::bitwise_equal(one.optimizer, two.optimizer) && core::bitwise_equal(one.physical, two.physical) && core::bitwise_equal(one.predictions, two.predictions)
         && core::bitwise_equal(one.residuals, two.residuals) && core::bitwise_equal(one.optimizer_jacobian, two.optimizer_jacobian)
+        && core::bitwise_equal(one.physical_jacobian, two.physical_jacobian)
+        && core::bitwise_equal(one.weighted_residuals, two.weighted_residuals)
+        && core::bitwise_equal(one.objective_gradient, two.objective_gradient)
+        && core::bitwise_equal(one.iteration_costs, two.iteration_costs)
+        && core::bitwise_equal(one.final_cost, two.final_cost)
+        && one.covariance.outcome == two.covariance.outcome && one.covariance.rank == two.covariance.rank
+        && core::bitwise_equal(one.covariance.singular_values, two.covariance.singular_values)
+        && core::bitwise_equal(one.covariance.optimizer, two.covariance.optimizer)
+        && core::bitwise_equal(one.covariance.physical, two.covariance.physical)
+        && one.iterations == two.iterations && one.residual_evaluations == two.residual_evaluations
+        && one.jacobian_evaluations == two.jacobian_evaluations && one.trial_failures == two.trial_failures
         && one.status == two.status && one.termination == two.termination && one.statuses == two.statuses);
 }
 
@@ -78,6 +89,89 @@ void recover(const std::string& id, FitRequest request, const std::vector<double
                     field("rank", result.rank_records.front().rank), field("termination", result.termination)})));
     }
 }
+}
+
+void check_permittivity_coordinates() {
+    constexpr auto family = ParameterFamily::PermittivityTermCoefficient;
+    FitRequest request;
+    request.controls = budgeted_controls();
+    auto& p = request.parameters;
+    p = properties_support::aqueous_electrolyte();
+    p.permittivity_form = PermittivityForm::SolventMoleWeighting;
+    p.permittivity_solvent = {1, 0, 0};
+    p.permittivity_solvent_normalized = true;
+    p.relative_permittivity[0] = 60.0;
+    p.permittivity_reference_temperature_k[0] = 300.0;
+    p.permittivity_term_component = {0, 0};
+    p.permittivity_term_power = {2, -1};
+    p.permittivity_term_coefficient = {0.002, 4800.0};
+    request.coordinates.coordinates = {
+        {{{family, {0}}}, 0.002, 0.002, -0.01, 0.01, {}},
+        {{{family, {1}}}, 4800.0, 1600.0, 1000.0, 8000.0, {}}};
+    constexpr double t = 320.0, pressure = 2e6;
+    const std::vector<double> x{0.98, 0.01, 0.01};
+    auto epsilon = density(t, pressure, x, DensityBranch::Liquid);
+    epsilon.kind = O::BulkRelativePermittivity;
+    epsilon.ion_indices = {1, 2};
+    epsilon.stoichiometry = {1, 1};
+    epsilon.form = ResidualForm::Difference;
+    for (double temperature : {300.0, t, 340.0}) {
+        request.observations.push_back(epsilon);
+        request.observations.back().temperature = temperature;
+    }
+    recover("permittivity", request, {-0.4, 0.5});
+
+    request.thermochemistry = caloric_specification_checks::records(true);
+    auto& intervals = request.thermochemistry->component_intervals;
+    intervals.resize(p.component_count(), intervals[0]);
+    auto rho = density(t, pressure, x, DensityBranch::Liquid);
+    auto cp = rho;
+    cp.kind = O::IsobaricHeatCapacity;
+    cp.form = ResidualForm::Difference;
+    auto reference = epsilon;
+    reference.kind = O::SolvationGibbsEnergy;
+    reference.species = {1};
+    reference.composition = {1, 0, 0};
+    auto problem = equilibrium_support::flash(3);
+    problem.temperature = FreeValue::fixed(t);
+    problem.pressure = FreeValue::fixed(pressure);
+    problem.feed.values = x;
+    request.observations = {epsilon, rho, cp, reference, solved(O::PhaseDensity, problem),
+                            solved(O::PhaseBulkRelativePermittivity, problem)};
+    const auto at = evaluated_columns(request, {0, 0});
+    // Normalizing the only solvent removes its mole-fraction weight.
+    CHECK(agree("permittivity/polynomial", "de/dc2", "K^2", at.gradient[0],
+        (t - 300) * (t - 300), 0, 1e-10, ""));
+    CHECK(agree("permittivity/reciprocal", "de/db", "1/K", at.gradient[1], 1 / t, 0, 1e-10, ""));
+    verify_columns("permittivity", request, at);
+
+    const HelmholtzModel model(p, request.coordinates.active_parameters());
+    const double density_value = at.predictions[1];
+    const auto inactive = HelmholtzModel(p).state(t, density_value, x);
+    const auto active = model.state(t, density_value, x);
+    CHECK(core::bitwise_equal(active.bulk_relative_permittivity, inactive.bulk_relative_permittivity)
+        && core::bitwise_equal(active.pressure, inactive.pressure));
+    for (std::size_t k : {0U, 1U}) {
+        const DensityActionDirection direction{0, 0, {0, 0, 0},
+            {{family, {k}, request.coordinates.coordinates[k].scale}}};
+        const auto action = model.density_actions(t, density_value, x, {PropertyObservable::Pressure}, {direction});
+        verify_derivative("permittivity/pressure/" + std::to_string(k), [&](double h) {
+            std::vector<double> u(2);
+            u[k] = h;
+            return HelmholtzModel(request.coordinates.apply(p, u)).state(t, density_value, x).pressure;
+        }, action.results.front().action.value(), inactive.pressure);
+    }
+    // The same ion law contributes under component mixing but not solvent weighting.
+    p.permittivity_term_component[1] = 1;
+    p.relative_permittivity = {60.0, 10.0, 10.0};
+    const auto selected = request.coordinates.active_parameters();
+    CHECK(recording_support::refusal([&] { (void)HelmholtzModel(p, selected); }).find("not consumed") != std::string::npos);
+    for (const auto form : {PermittivityForm::ComponentMixing, PermittivityForm::FullSpeciesMoleWeighting}) {
+        p.permittivity_form = form;
+        const auto state = HelmholtzModel(p, selected).state(t, density_value, x);
+        CHECK(agree(form == PermittivityForm::ComponentMixing ? "permittivity/component" : "permittivity/full",
+            "de/db_ion", "1/K", state.permittivity_parameter_derivative[1].value(), x[1] / t, 0, 1e-10, ""));
+    }
 }
 
 void check_virial_observations() {
@@ -428,6 +522,7 @@ int main(int argc, char** argv) {
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},
         {{"native.regression.caloric-observation-kinds", "caloric"}, check_caloric_observation_kinds},
         {{"native.regression.polar-coordinates", "polar"}, check_polar_coordinates},
+        {{"native.regression.permittivity-coordinates", "permittivity"}, check_permittivity_coordinates},
         {{"native.regression.cell-potential", "cell"}, check_cell_potential},
     });
 }
