@@ -9,7 +9,7 @@ description = "Unified ePC-SAFT engine for EOS, equilibrium, and regression"
 # Keep engine/README.md out of wheel metadata so edits there preserve the wheel SHA-256 (#355).
 readme = "PYPI_README.md"
 requires-python = ">=3.12"
-license = "LicenseRef-GPL-3.0-only-with-Ipopt-permission AND MIT AND Apache-2.0"
+license = "BSD-3-Clause AND MIT AND Apache-2.0"
 license-files = [
     "LICENSE",
     "NOTICE",

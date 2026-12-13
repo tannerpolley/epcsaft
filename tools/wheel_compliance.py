@@ -4,9 +4,10 @@ import csv
 import hashlib
 import json
 import re
+import tomllib
 from email.parser import BytesParser
 from io import BytesIO
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 from elftools.elf.dynamic import DynamicSection
@@ -53,7 +54,15 @@ def check_inventory(archive: ZipFile) -> str:
 
 def verify_licenses(archive: ZipFile) -> None:
     info = check_inventory(archive)
-    headers = BytesParser().parsebytes(archive.read(f"{info}/METADATA")).get_all("License-File", [])
+    root = Path(__file__).resolve().parents[1]
+    metadata = BytesParser().parsebytes(archive.read(f"{info}/METADATA"))
+    project = tomllib.loads((root / "engine/pyproject.toml").read_text())["project"]
+    if metadata.get_all("License-Expression") != [project["license"]]:
+        raise ValueError("wheel license expression differs from engine/pyproject.toml")
+    for name in ("LICENSE", "NOTICE"):
+        if archive.read(f"{info}/licenses/{name}") != (root / name).read_bytes():
+            raise ValueError(f"wheel {name} differs from repository copy")
+    headers = metadata.get_all("License-File", [])
     expected = {f"third-party/{name}" for name in STATIC | SHARED.keys()} | {"LICENSE", "NOTICE"}
     if missing := expected.difference(headers):
         raise ValueError(f"missing License-File headers: {sorted(missing)}")
