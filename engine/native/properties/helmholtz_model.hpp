@@ -1058,6 +1058,30 @@ EPC_API SolventActivity solvent_activity(const HelmholtzModel&, double, double, 
     const InfiniteDilutionReference&, std::optional<State> state = std::nullopt,
     std::optional<double> formula_solute_ratio = std::nullopt);
 
+struct ApparentValue final {
+    PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;
+    std::string cause;
+    std::optional<double> value, subtraction_error;
+};
+struct ApparentProperties final {
+    MixingReference background, solution;
+    std::optional<MixingReference> diluted;
+    ApparentValue volume, isobaric_heat_capacity, enthalpy, enthalpy_limit, relative_enthalpy;
+    std::optional<ApparentValue> dilution_enthalpy;
+};
+EPC_API ApparentProperties apparent_properties(const HelmholtzModel&, double, double,
+    const std::vector<double>& background_moles, const std::array<std::size_t, 2>& ions,
+    const std::array<int, 2>& stoichiometry, double increment_mol, std::optional<double> final_increment_mol = {});
+
+struct AqueousPH final {
+    PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;
+    std::string cause;
+    std::optional<double> activity, ph;
+};
+EPC_API AqueousPH aqueous_ph(const HelmholtzModel&, double, double, const std::vector<double>&,
+    const InfiniteDilutionReference&, std::size_t hydrogen, std::size_t water, double standard_molality,
+    const std::string& gauge);
+
 struct ElectrolyteActivity final {
     policy::SolverOptions solver_options;
     std::vector<double> reference_solvent_fractions;
@@ -1065,6 +1089,9 @@ struct ElectrolyteActivity final {
     double mean_ionic_mole_fraction_scale = 0.0;
     double mean_ionic_log_molality_scale = 0.0;
     double mean_ionic_molality_scale = 0.0;
+    double mean_ionic_molarity_scale = 0.0;
+    double ionic_strength_mol_per_kg = 0.0, ionic_strength_mol_per_m3 = 0.0;
+    std::vector<double> solute_molalities, solute_molarities;
     std::optional<std::variant<double, core::Stop>> osmotic_coefficient;
     std::vector<double> osmotic_parameter_derivative;
     std::vector<ResidualEnergyAction> mean_ionic_parameter_derivative;

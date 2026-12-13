@@ -3839,6 +3839,57 @@ and absolute uncertainty with status `Unresolved`. Only a resolved sign
 yields a coefficient. The estimate addresses numerical resolution and
 does not include parameter or model uncertainty.
 
+For EqID `apparent_formula_properties`, close the initial inventory and each
+positive increment independently with ALG-DENSITY on the liquid branch.
+For a molar residual property or volume q, evaluate the quotient as
+$s q(n)+(N^0/\xi)[q(n)-q(n^0)]$ with a fused multiply-add. At each
+endpoint multiply the same pressure error used for the Sechenov secant
+(absolute residual, pressure roundoff and association site error) by
+$|(\partial q/\partial P)_{T,x}|$. Add a local evaluation error even
+when the signed pressure residual vanishes. With the binary64 $\epsilon$
+and $\gamma_k=k\epsilon/(1-k\epsilon)$ of ALG-DENSITY, use
+$2\epsilon v$ for the published density and its reciprocal,
+$\gamma_8\max(RT,|u^r|+|h^r-u^r|)$ for residual enthalpy
+(one reciprocal, six multiplications and one subtraction), and the
+local derivative assembly estimate
+$\gamma_{16}(|c_v^r|+|c_p^r-c_v^r+R|+R)$ for residual heat capacity.
+The caloric estimates cover the final assembly. Earlier cancellations in
+the Helmholtz derivatives can produce larger errors.
+
+Anchor independent first actions to the endpoint liquid density on one
+pressure root. For $h^r$, measure the spread between the State and the
+pressure action's central value. For $c_p^r$, take the maximum minus the
+minimum of the State value, the pressure action's central value and
+$(\partial h^r/\partial T)_{P,x}$. Request the temperature direction only
+for heat capacity. Each property needs its own pressure action, and only
+heat capacity needs the enthalpy temperature action. Use the larger of the
+spread and the corresponding assembly estimate before adding the pressure
+contribution. The spread measures local disagreement and cannot detect
+errors common to all evaluations.
+
+For endpoint errors $e_0,e_1$, propagate
+$(N^0/\xi)(e_0+e_1)+s e_1$ and add the rounding estimates for the ratio,
+subtraction, added term and fused result. Sum the errors when subtracting
+two apparent quantities. Keep each estimate and mark it unresolved when
+its error reaches its magnitude. This local estimate excludes parameter
+and model uncertainty and error in the analytic limit. Only the inserted ions need
+ideal records for absolute enthalpy and heat capacity. Subtract residual terms
+directly for relative and dilution enthalpies.
+
+For an occupied pair, take the residual enthalpy action at fixed pressure
+along $\nu-sx^0$. At an ion-free background use the analytic temperature
+column of each one-sided ionic insertion at the actual background composition.
+A new ionic species in an existing brine has no admitted insertion limit here.
+Its finite quantities and the difference between two finite additions remain
+independent of that limit.
+
+For EqID `asymmetric_ionic_scales`, use the same salt-free liquid density and
+ion order as the ionic reference. Include every charged solute in both strengths.
+For EqID `aqueous_molality_ph`, the named cation must belong to the reference
+pair. Restore the density standard from its limiting fugacity coefficient and
+use the species activity evaluator on the common molality basis. Report zero
+hydrogen activity with its cause and leave pH unavailable.
+
 Referenced solved-state actions use the mixed derivative inventory below.
 A fixed source pressure cancels only derivatives of the transfer containing
 system pressure. The actual phase still follows the system pressure.

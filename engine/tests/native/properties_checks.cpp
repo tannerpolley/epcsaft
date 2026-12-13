@@ -41,6 +41,7 @@ void energy_e5_ladder();
 void energy_action_ladders();
 void neutral_property_pressure_hessian();
 void log_fugacity_actions();
+void apparent_formula();
 void henry_columns();
 void mixing_properties();
 void liquid_reference_branch_evidence();
@@ -99,6 +100,7 @@ int main(int argc, char** argv) {
         {{"native.properties.virial", "Virial"}, virial},
         {{"native.properties.temperature-laws", "TemperatureLaws"}, temperature_laws},
         {{"native.properties.pathway-weight", "PathwayWeight"}, pathway_weight},
+        {{"native.properties.apparent", "Apparent"}, apparent_formula},
         {{"native.properties.henry", "Henry"}, henry_columns},
         {{"native.properties.mixing", "Mixing"}, mixing_properties},
         {{"native.properties.issue423", "Issue423"}, liquid_reference_branch_evidence},

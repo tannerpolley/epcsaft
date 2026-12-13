@@ -5049,6 +5049,54 @@ def solvent_activity(model: HelmholtzModel, temperature: float, pressure: float,
     """
     ...
 
+class ApparentValue:
+    """One formula quantity with its local subtraction and pressure closure error."""
+    status: PropertyActionStatus
+    cause: str
+    value: float | None
+    """Estimate retained even when unresolved. Check status before use."""
+    subtraction_error: float | None
+    """Estimated absolute error of the finite subtraction, in the same units."""
+
+class ApparentProperties:
+    """Liquid endpoints and apparent quantities per mole of the declared formula."""
+    domain_violations: list[OutsideDomain] | None
+    background: MixingReference
+    solution: MixingReference
+    diluted: MixingReference | None
+    volume: ApparentValue
+    """Apparent volume in m³/mol."""
+    isobaric_heat_capacity: ApparentValue
+    """Apparent heat capacity in J/(mol K)."""
+    enthalpy: ApparentValue
+    """Apparent enthalpy in J/mol."""
+    enthalpy_limit: ApparentValue
+    """Enthalpy at zero increment into the actual background, in J/mol."""
+    relative_enthalpy: ApparentValue
+    """Apparent enthalpy relative to its zero-increment limit, in J/mol."""
+    dilution_enthalpy: ApparentValue | None
+    """Final minus initial apparent enthalpy in J/mol, if requested."""
+
+def apparent_properties(model: HelmholtzModel, temperature: float, pressure: float, background_moles: Sequence[float],
+                        ion_indices: tuple[int, int], stoichiometry: tuple[int, int], increment_mol: float,
+                        final_increment_mol: float | None = None) -> ApparentProperties:
+    """Evaluate a neutral formula increment at the same liquid T in K and P in Pa."""
+    ...
+
+class AqueousPH:
+    """Convention-dependent model pH and dimensionless hydrogen-ion activity."""
+    domain_violations: list[OutsideDomain] | None
+    status: PropertyActionStatus
+    cause: str
+    activity: float | None
+    ph: float | None
+
+def aqueous_ph(model: HelmholtzModel, temperature: float, pressure: float, composition: Sequence[float],
+               reference: InfiniteDilutionReference, hydrogen_ion: int, aqueous_solvent: int,
+               standard_molality: float, gauge: str) -> AqueousPH:
+    """Use the named hydrogen ion and water reference at fixed T in K and P in Pa."""
+    ...
+
 class ElectrolyteActivity:
     domain_violations: list[OutsideDomain] | None
     mean_ionic_parameter_derivative: list[ResidualEnergyAction]
@@ -5070,6 +5118,16 @@ class ElectrolyteActivity:
     """Natural logarithm of the mean ionic molality-scale activity coefficient, dimensionless."""
     mean_ionic_molality_scale: float
     """Mean ionic activity coefficient on the mol/kg-solvent scale, dimensionless."""
+    mean_ionic_molarity_scale: float
+    """Asymmetric mean ionic coefficient on the solution molarity scale."""
+    ionic_strength_mol_per_kg: float
+    """Ionic strength in mol/kg of the declared solvent blend."""
+    ionic_strength_mol_per_m3: float
+    """Ionic strength in mol/m³ of solution."""
+    solute_molalities: list[float]
+    """Species molalities in mol/kg of solvent, zero for solvent slots."""
+    solute_molarities: list[float]
+    """Species molarities in mol/m³ of solution, zero for solvent slots."""
     reference_solvent_fractions: list[float]
     """Solvent-only mole fractions in component order at the infinite-dilution reference."""
     osmotic_coefficient: Optional[Union[float, Stop]]
