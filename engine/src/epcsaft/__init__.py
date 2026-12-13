@@ -74,6 +74,9 @@ from .parameters import DomainWarning, OutsideDomain, ParameterError, Parameters
 from .reference import Activity, Reference, SolventActivity  # noqa: E402
 from .state_point import StatePoint, StatePointError  # noqa: E402
 from ._log import log as _log  # noqa: E402
+from ._results import bind_results as _bind_results  # noqa: E402
+
+_bind_results()
 
 ReactionThermochemistry = _core.ReactionThermochemistry
 reaction_thermochemistry_density = _core.reaction_thermochemistry_density
