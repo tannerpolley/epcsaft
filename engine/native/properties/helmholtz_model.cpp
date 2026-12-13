@@ -1719,19 +1719,29 @@ std::shared_ptr<const HelmholtzDerivatives> HelmholtzModel::reference_center(
     return computed;
 }
 
+ReferenceTaylorBatch::ReferenceTaylorBatch(const HelmholtzModel& owner, const std::vector<double>& background)
+    : probe_background(background), model(owner.identity()) {
+    owner.validate_electroneutrality(probe_background);
+}
+
 ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::vector<double>& x,
     const std::vector<double>& nu, const PressureActionDirection& d, std::size_t order, bool dilute,
     ReferenceTaylorError* error, ReferenceTaylorBatch* batch) const {
     require(!batch || batch->model == identity(), "reference batch model");
     validate_point(t, v, x);
-    validate_composition(x);
+    const bool probe = batch && core::bitwise_equal(batch->probe_background, x);
+    if (!probe) validate_composition(x);
     require(order <= 4 && nu.size() == x.size() && all_finite(nu) && std::isfinite(d.temperature)
         && std::isfinite(d.pressure) && d.composition.empty(), "reference path");
     require(!error || order <= 1, "reference error order");
     ReferenceTaylor out;
     const auto support = composition_motion(*this, x, {{0, 0, nu, {}}}).support_status();
     if (dilute) require(!detail::charged_support(x, parameters_), "ion-free reference solvent required");
-    else if (support != PropertyActionStatus::Available) { out.status = support; return out; }
+    else if (probe) {
+        // Only an absent neutral unit insertion can change support on this regular tape.
+        require(support == PropertyActionStatus::SupportChange && std::count(nu.begin(), nu.end(), 1.0) == 1 &&
+            std::count(nu.begin(), nu.end(), 0.0) == std::ptrdiff_t(nu.size() - 1), "neutral reference probe");
+    } else if (support != PropertyActionStatus::Available) { out.status = support; return out; }
 
     auto point = action_point(*this, t, v, x, d.parameter.empty());
     std::vector<double> tangent(point.size());

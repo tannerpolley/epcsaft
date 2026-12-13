@@ -3703,6 +3703,19 @@ cancels all differences. The result retains these states for pressure actions.
 This comparison covers the finite search's outer roots and makes no global
 stability claim for the mixture.
 
+For EqID `henry_constant_px`, close one regular liquid on the declared
+electroneutral background. Share its pressure and association Taylor paths
+across unit insertions of absent neutral solutes. Use the regular residual
+tape on the actual support, including occupied electrolyte terms. Qualify the absent
+solute's pure liquid by the same sibling test as for mixing. Failure of this
+denominator leaves the entire Henry calculation independent. For each active
+parameter lift pressure and association at the actual background and pure
+states before subtracting their log columns. For a Sechenov secant add the
+specified formula at positive molality to the stored ion-free blend using
+EqID `formula_unit_composition`. Use only the original solvent species for
+both mass sums. Subtract natural endpoint logs and divide by ln(10) and
+formula molality.
+
 Referenced solved-state third actions admit feed directions only at fixed T/P.
 Thermal and mixed thermal/feed third actions retain the Engine refusal;
 the solvent mole-weighting relation does not extend this derivative order.

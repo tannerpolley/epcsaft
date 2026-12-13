@@ -290,7 +290,9 @@ class ReferenceTaylorBatch final {
     friend class HelmholtzModel;
 public:
     explicit ReferenceTaylorBatch(core::ModelToken owner) : model(std::move(owner)) {}
+    ReferenceTaylorBatch(const HelmholtzModel&, const std::vector<double>& neutral_probe_background);
 private:
+    const std::vector<double> probe_background;
     const core::ModelToken model;
     std::mutex mutex;
     std::map<std::vector<double>, std::shared_ptr<const ReferenceTaylorPreparation>, ReferenceTaylorKeyLess> paths;
@@ -816,6 +818,10 @@ public:
     const std::optional<ThermochemistryRecord>& thermochemistry() const { return *thermal_record_; }
 
     void validate_composition(const std::vector<double>& composition) const;
+    void close_reference(MixingReference&, double, double, const std::vector<double>&, DensityBranch,
+        DensityScanCache*, bool sibling = false) const;
+    MixingReference pure_reference(double, double, std::size_t, DensityBranch,
+        const MixingReference* endpoint = nullptr) const;
 
 private:
     State state_at_pressure_cached(
@@ -954,17 +960,39 @@ EPC_API std::vector<NeutralReferenceReactionDiagnostic> reaction_references(
     bool temperature_parameter_jets = true  // include d2C/dT dtheta when T and parameter jets are requested
 );
 
-// Fugacity-based Henry constant H_i^px = lim f_i/x_i = RT rho0 exp(L_i) of a neutral solute in one
-// pure solvent of an all-neutral model (EqID: henry_constant_px), from one unit reaction_references row.
+// Fixed T, P and background, in active parameter order. Log derivatives use natural logs.
+struct HenryParameterColumn final {
+    std::optional<double> log_henry, henry_constant_px, log_gamma_infinity;
+    PropertyActionStatus insertion_status = PropertyActionStatus::CentralPropertyUnavailable;
+    PropertyActionStatus pure_status = PropertyActionStatus::CentralPropertyUnavailable;
+};
 struct HenryConstant final {
     std::size_t component_index = 0;
-    std::optional<double> raw_log_reference;  // admitted limit of ln(rho/rho0) + mu_i^res/RT, rho0 = 1 mol/m3
-    std::optional<double> henry_constant_px;  // Pa
+    std::optional<double> raw_log_reference, henry_constant_px;  // density standard 1 mol/m3, H in Pa
     NeutralReferenceStatus status = NeutralReferenceStatus::Nonfinite;
     std::string message;
+    MixingReference pure_liquid;
+    std::optional<double> log_gamma_infinity, gamma_infinity;
+    std::vector<HenryParameterColumn> parameter_columns;
 };
 EPC_API std::vector<HenryConstant> henry_constants(const HelmholtzModel& model, double temperature, double pressure,
-    const std::vector<double>& solvent_fractions, const std::vector<std::size_t>& solute_indices);
+    const std::vector<double>& background, const std::vector<std::size_t>& solute_indices);
+
+struct SechenovEndpoint final {
+    double molality;  // mol of formula units / kg of solvent
+    std::optional<double> log_henry_pm;  // natural log relative to 1 Pa kg/mol
+    NeutralReferenceStatus status;
+    std::string message;
+};
+struct SechenovSecant final {
+    std::size_t component_index;
+    SechenovEndpoint salt_free, brine;
+    std::optional<double> coefficient;  // decimal log ratio per formula molality
+};
+EPC_API std::vector<SechenovSecant> sechenov(const HelmholtzModel&, double temperature, double pressure,
+    const std::vector<double>& solvent_fractions, const std::vector<std::size_t>& solute_indices,
+    const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry, double molality,
+    std::vector<double>* brine_composition = nullptr);
 
 struct EPC_EXCEPTION IonicReferenceBackground final : std::invalid_argument {
     using std::invalid_argument::invalid_argument;

@@ -359,6 +359,10 @@ its numeric integer value, not a physical quantity.
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.HenryParameterColumn
+   :members:
+   :undoc-members:
+
 .. autoapiclass:: epcsaft._core.HenryConstant
    :members:
    :undoc-members:
@@ -366,6 +370,16 @@ its numeric integer value, not a physical quantity.
    :special-members: __init__, __int__, __enter__, __exit__
 
 .. autoapifunction:: epcsaft._core.henry_constants
+
+.. autoapiclass:: epcsaft._core.SechenovEndpoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.SechenovSecant
+   :members:
+   :undoc-members:
+
+.. autoapifunction:: epcsaft._core.sechenov
 
 .. autoapifunction:: epcsaft._core.solvent_reference
 

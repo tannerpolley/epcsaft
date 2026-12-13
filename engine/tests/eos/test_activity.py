@@ -564,11 +564,77 @@ def test_henry_constant_matches_clapeyron(evidence: Any) -> None:
     assert henry.status == NeutralReferenceStatus.Available and henry.component_index == 0, henry.message
     # Clapeyron's terminal-limit value, 5024641.690506341 Pa, agrees with its zero-insertion value to 1e-9 Pa.
     same(evidence, "henry/zero_insertion", henry.henry_constant_px, 5024641.69050634, 0.0, 1e-10, inputs=inputs)
-    # Charge-balanced ion slots pass the reference ratio validation; Henry admits all-neutral models only.
+    assert henry.gamma_infinity is None and henry.log_gamma_infinity is None
+    assert henry.pure_liquid.cause
+    # A charged probe remains unavailable even in a neutral solvent.
     figiel = Mixture(Parameters.from_json(parameters_json("figiel-yu-held-2025", 3),
                                           components=("water", "sodium-cation", "chloride-anion")))
     (refused,) = figiel.reference(298.15, 1e5, solvent_fractions=(1.0, 0.0, 0.0)).henry_constants(solutes=["sodium-cation"])
     assert refused.status == NeutralReferenceStatus.NonNeutralDeclaration and refused.henry_constant_px is None
+
+
+def test_henry_and_sechenov_on_a_fixed_solvent_blend(evidence: Any) -> None:
+    """Dilute f/x and f/m independently on one mole of solvent, retaining the salt loading."""
+    from epcsaft import ParameterError
+
+    ids = ("water", "ethanol", "isobutanol", "sodium-cation", "chloride-anion")
+    path = parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7)
+    model = Mixture(Parameters.from_json(path, components=ids))
+    t, p = 293.15, 1e5
+    solvent = (0.9, 0.1, 0, 0, 0)
+    ref = model.reference(t, p, solvent_fractions=solvent, ions=ids[3:], stoichiometry=(1, 1))
+    probe = [ids[2]]
+    molality = 0.8
+    (secant,) = ref.sechenov(solutes=probe, molality=molality)
+    assert secant.salt_free.molality == 0 and secant.brine.molality == molality
+    pure = model.state(t, P=p, x=(0, 0, 1, 0, 0), phase="liquid")
+    assert pure.log_fugacity_coefficient and pure.log_fugacity_coefficient[2] is not None
+    denominator = pure.log_fugacity_coefficient[2]
+    limits = []
+    for name, blend, loading in (("water", (1., 0.), 0.), ("mixed", solvent[:2], 0.), ("brine", solvent[:2], molality)):
+        kg = sum(blend[i] * model.parameters.molar_masses[i] for i in (0, 1))
+        salt = loading * kg
+        amounts = (*blend, 0., salt, salt)
+        b = [n / sum(amounts) for n in amounts]
+        (row,) = ref.henry_constants(solutes=probe, background=b)
+        assert row.henry_constant_px is not None, row.message
+        assert row.gamma_infinity is not None and row.log_gamma_infinity is not None, row.pure_liquid.cause
+        if name == "mixed":
+            assert row.henry_constant_px == ref.henry_constants(solutes=probe)[0].henry_constant_px
+            salt_free = Mixture(Parameters.from_json(path, components=ids[:3]))
+            (neutral,) = salt_free.reference(t, p, solvent_fractions=solvent[:3]).henry_constants(solutes=probe)
+            same(evidence, "no_ion_slots/H_px", neutral.henry_constant_px, row.henry_constant_px, 0., 1e-10)
+        same(evidence, name + "/gamma", p * math.exp(denominator) * row.gamma_infinity,
+             row.henry_constant_px, 0., 1e-10)
+        previous = math.inf
+        for n_probe in (1e-5, 1e-8, 1e-12):
+            n = (*blend, n_probe, salt, salt)
+            x = [amount / sum(n) for amount in n]
+            state = model.state(t, P=p, x=x, phase="liquid")
+            assert state.fugacity and state.fugacity[2] is not None
+            assert state.log_fugacity_coefficient and state.log_fugacity_coefficient[2] is not None
+            log_phi = state.log_fugacity_coefficient[2]
+            px = p * math.exp(log_phi)
+            pm = state.fugacity[2] / (n_probe / kg)
+            evidence.observe(name + "/insertion", n=n, x=x, kg=kg, H_px=px, H_pm=pm, log_phi=log_phi)
+            error = abs(px - row.henry_constant_px)
+            assert error < previous
+            previous = error
+        same(evidence, name + "/H_px", row.henry_constant_px, px, 0., 1e-10)
+        same(evidence, name + "/ln_gamma", row.log_gamma_infinity, log_phi - denominator, 1e-12, 1e-10)
+        if name != "water":
+            limits.append(pm)
+            endpoint = secant.brine if loading else secant.salt_free
+            same(evidence, name + "/ln_H_pm", endpoint.log_henry_pm, math.log(pm), 1e-12, 1e-10)
+    zero, brine = limits
+    assert brine > zero and secant.coefficient is not None
+    same(evidence, "salting_out/forward", secant.coefficient, math.log10(brine / zero) / molality, 0., 1e-10)
+    same(evidence, "salting_out/reverse", -secant.coefficient, math.log10(zero / brine) / molality, 0., 1e-10)
+    with pytest.raises(ParameterError, match="molality"):
+        ref.sechenov(solutes=probe, molality=0)
+    for bad in ((0.9, 0, 0, 0.1, 0), (0.85, 0.1, 0, 0, 0), (0.8, 0.1, 0.1, 0, 0)):
+        with pytest.raises(ParameterError):
+            ref.henry_constants(solutes=probe, background=bad)
 
 
 def test_nacl_activity_is_identical_in_held_chloride_refit() -> None:

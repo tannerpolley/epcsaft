@@ -529,13 +529,28 @@ void register_eos(nb::module_& module) {
         EPCSAFT_READONLY(SolventActivity, solvent_activity, osmotic_coefficient,
             solvent_activity_parameter_derivative, osmotic_parameter_derivative, parameter_status, parameter_cause,
             status, cause, osmotic_cause, state);
+    EPCSAFT_RESULT(module, HenryParameterColumn, log_henry, henry_constant_px, log_gamma_infinity,
+        insertion_status, pure_status);
     EPCSAFT_DOMAIN_CLASS(module, HenryConstant)
-        EPCSAFT_READONLY(HenryConstant, component_index, raw_log_reference, henry_constant_px, status, message);
+        EPCSAFT_READONLY(HenryConstant, component_index, raw_log_reference, henry_constant_px, status, message,
+            pure_liquid, log_gamma_infinity, gamma_infinity, parameter_columns);
     module.def("henry_constants", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
         const std::vector<std::size_t>& solutes) {
         return domain_point_if(henry_constants(model, t, p, x, solutes), model, x, t, p, std::nullopt,
             bindings::any_available<&HenryConstant::henry_constant_px>);
     }, "model"_a, "temperature"_a, "pressure"_a, "solvent_fractions"_a, "solute_indices"_a);
+    EPCSAFT_RESULT(module, SechenovEndpoint, molality, log_henry_pm, status, message);
+    EPCSAFT_DOMAIN_CLASS(module, SechenovSecant)
+        EPCSAFT_READONLY(SechenovSecant, component_index, salt_free, brine, coefficient);
+    module.def("sechenov", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& solvent,
+        const std::vector<std::size_t>& solutes, const std::array<std::size_t, 2>& ions,
+        const std::array<int, 2>& stoichiometry, double molality) {
+        std::vector<double> x;
+        auto result = sechenov(model, t, p, solvent, solutes, ions, stoichiometry, molality, &x);
+        return domain_point_if(std::move(result), model, x, t, p, std::nullopt,
+            bindings::any_available<&SechenovSecant::coefficient>);
+    }, "model"_a, "temperature"_a, "pressure"_a, "solvent_fractions"_a, "solute_indices"_a, "ion_indices"_a,
+       "stoichiometry"_a, "molality"_a);
     module.def("solvent_reference", [](const HelmholtzModel& model, double T, double P, const std::vector<double>& x) {
         return domain_point_if(epcsaft::solvent_reference(model, T, P, x), model, x, T, P, std::nullopt,
             bindings::available<&InfiniteDilutionReference::pure_solvent_log_fugacity>);

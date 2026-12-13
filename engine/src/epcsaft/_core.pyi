@@ -4827,6 +4827,17 @@ def mixing_properties(model: HelmholtzModel, temperature: float, pressure: float
     """Evaluate requested SI molar differences at common temperature (K) and pressure (Pa)."""
     ...
 
+class HenryParameterColumn:
+    """First derivatives at fixed T, P and background per native parameter unit."""
+    log_henry: float | None
+    """Derivative of ln(H^px / Pa), independent of exponentiation."""
+    henry_constant_px: float | None
+    """Derivative of H^px in Pa per native parameter unit."""
+    log_gamma_infinity: float | None
+    """Derivative of ln gamma at infinite dilution, including the pure liquid."""
+    insertion_status: PropertyActionStatus
+    pure_status: PropertyActionStatus
+
 class HenryConstant:
     """Infinite-dilution Henry pressure constant on the mole-fraction scale.
 
@@ -4847,6 +4858,14 @@ class HenryConstant:
     """Reference availability or refusal cause."""
     message: str
     """Native reference explanation, possibly empty."""
+    pure_liquid: MixingReference
+    """Same-T,P pure solute liquid qualification, including any competing root."""
+    log_gamma_infinity: float | None
+    """Natural log of the symmetric mole-fraction activity coefficient."""
+    gamma_infinity: float | None
+    """Dimensionless symmetric coefficient when exponentiation is available."""
+    parameter_columns: list[HenryParameterColumn]
+    """First derivatives in model active order."""
 
 def henry_constants(model: HelmholtzModel, temperature: float, pressure: float,
                     solvent_fractions: Sequence[float], solute_indices: Sequence[int]) -> list[HenryConstant]:
@@ -4861,9 +4880,9 @@ def henry_constants(model: HelmholtzModel, temperature: float, pressure: float,
     pressure : float
         Positive prescribed pressure in Pa.
     solvent_fractions : Sequence[float]
-        Length n in component_ids order, with exactly one pure neutral solvent fraction equal to 1 and all other entries zero.
+        Normalized, electroneutral liquid background in component order, including any ions.
     solute_indices : Sequence[int]
-        Nonempty sequence of distinct known solute component indices excluding the solvent; native output is sorted by component index.
+        Nonempty sequence of distinct known, absent solute component indices; native output is sorted by component index.
 
     Returns
     -------
@@ -4872,7 +4891,57 @@ def henry_constants(model: HelmholtzModel, temperature: float, pressure: float,
 
     Notes
     -----
-    See henry_constant_px and ALG-REFERENCE. Constants are in Pa at the supplied T/P with one pure-solvent liquid reference. All model components must be neutral; a charged model returns NonNeutralDeclaration results.
+    See henry_constant_px and ALG-REFERENCE. A charged probe returns
+    NonNeutralDeclaration. Henry availability is independent of the pure solute liquid.
+    """
+    ...
+
+class SechenovEndpoint:
+    """One liquid background along the specified formula path."""
+    molality: float
+    """Moles of formula units per kg of the solvent blend."""
+    log_henry_pm: float | None
+    """Natural log of H^pm relative to 1 Pa kg/mol of probe."""
+    status: NeutralReferenceStatus
+    message: str
+
+class SechenovSecant:
+    """Matched molecular Henry comparison, in component order."""
+    domain_violations: list[OutsideDomain] | None
+    component_index: int
+    salt_free: SechenovEndpoint
+    brine: SechenovEndpoint
+    coefficient: float | None
+    """Decimal log of the H^pm ratio per formula molality, kg/mol of formula units."""
+
+def sechenov(model: HelmholtzModel, temperature: float, pressure: float, solvent_fractions: Sequence[float],
+             solute_indices: Sequence[int], ion_indices: tuple[int, int], stoichiometry: tuple[int, int],
+             molality: float) -> list[SechenovSecant]:
+    """Compare salt-free and brine Henry limits for a declared salt.
+
+    Parameters
+    ----------
+    model : HelmholtzModel
+        Same model for both endpoints.
+    temperature : float
+        Temperature in K.
+    pressure : float
+        Pressure in Pa.
+    solvent_fractions : Sequence[float]
+        Normalized ion-free solvent mole fractions in component order.
+    solute_indices : Sequence[int]
+        Distinct absent neutral probe indices.
+    ion_indices : tuple[int, int]
+        Indices of the formula ions.
+    stoichiometry : tuple[int, int]
+        Positive ion counts of a neutral formula.
+    molality : float
+        Positive formula molality in mol/kg solvent.
+
+    Returns
+    -------
+    list[SechenovSecant]
+        Endpoint logs and signed secants in ascending probe order.
     """
     ...
 
