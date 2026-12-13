@@ -1,0 +1,199 @@
+{
+  "schema": "epcsaft.parameters",
+  "schema_version": 1,
+  "document_id": "bulow-2021-emim-ntf2",
+  "document_version": 1,
+  "purpose": "external-document",
+  "sources": [
+    {
+      "source_id": "bulow-2021-emim-ntf2",
+      "citation": "Mark Bülow, Moritz Greive, Dzmitry H. Zaitsau, Sergey P. Verevkin and Christoph Held. Extremely Low Vapor-Pressure Data as Access to PC-SAFT Parameter Estimation for Ionic Liquids and Modeling of Precursor Solubility in Ionic Liquids. ChemistryOpen 10, 216–226 (2021).",
+      "doi": "10.1002/open.202000258",
+      "use_basis": "Table 4, [C2mim][NTf2] (2B). Original fit under CC BY 4.0."
+    },
+    {
+      "source_id": "proionic",
+      "citation": "Proionic, product specifications EMIM-TFSI, PI.PS.00116.1000_05.",
+      "use_basis": "Molecular weight only. No supplier artwork or document redistributed."
+    },
+    {
+      "source_id": "pubchem-11731903",
+      "citation": "PubChem CID 11731903, Title and MolecularFormula.",
+      "use_basis": "Identity cross-check only. Name lookup uses the project index without a CAS registry entry."
+    }
+  ],
+  "domains": [
+    {
+      "domain_id": "emim-ntf2-joint-fit",
+      "kind": "fit-range",
+      "temperature_min": {
+        "magnitude": 362,
+        "unit": "kelvin"
+      },
+      "temperature_max": {
+        "magnitude": 395,
+        "unit": "kelvin"
+      }
+    }
+  ],
+  "components": [
+    {
+      "component_id": "emim-ntf2",
+      "identifier": {
+        "name": "[EMIM][NTf2]",
+        "formula": "C8H11F6N3O4S2"
+      },
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.39131,
+            "unit": "kg / mol"
+          },
+          "provenance": {
+            "source_id": "proionic",
+            "locator": "Molecular weight, EMIM-TFSI",
+            "domain_id": "emim-ntf2-joint-fit"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "bulow-2021-emim-ntf2",
+            "locator": "Table 4, [C2mim][NTf2] (2B)",
+            "domain_id": "emim-ntf2-joint-fit"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/emim-ntf2/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 6.524,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "bulow-2021-emim-ntf2",
+            "locator": "Table 4, [C2mim][NTf2] (2B)",
+            "domain_id": "emim-ntf2-joint-fit"
+          }
+        },
+        {
+          "identity": "component/emim-ntf2/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.9733,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "bulow-2021-emim-ntf2",
+            "locator": "Table 4, [C2mim][NTf2] (2B)",
+            "domain_id": "emim-ntf2-joint-fit"
+          }
+        },
+        {
+          "identity": "component/emim-ntf2/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 342.0918,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "bulow-2021-emim-ntf2",
+            "locator": "Table 4, [C2mim][NTf2] (2B)",
+            "domain_id": "emim-ntf2-joint-fit"
+          }
+        }
+      ]
+    }
+  ],
+  "pairs": [],
+  "topology": {
+    "sites": [
+      {
+        "component_id": "emim-ntf2",
+        "site_id": "a",
+        "site_role": "donor",
+        "multiplicity": 1,
+        "provenance": {
+          "source_id": "bulow-2021-emim-ntf2",
+          "locator": "Table 4, [C2mim][NTf2] (2B)",
+          "domain_id": "emim-ntf2-joint-fit"
+        }
+      },
+      {
+        "component_id": "emim-ntf2",
+        "site_id": "b",
+        "site_role": "acceptor",
+        "multiplicity": 1,
+        "provenance": {
+          "source_id": "bulow-2021-emim-ntf2",
+          "locator": "Table 4, [C2mim][NTf2] (2B)",
+          "domain_id": "emim-ntf2-joint-fit"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "endpoint_a": {
+          "component_id": "emim-ntf2",
+          "site_id": "a"
+        },
+        "endpoint_b": {
+          "component_id": "emim-ntf2",
+          "site_id": "b"
+        },
+        "source": {
+          "kind": "explicit",
+          "provenance": {
+            "source_id": "bulow-2021-emim-ntf2",
+            "locator": "Table 4, [C2mim][NTf2] (2B)",
+            "domain_id": "emim-ntf2-joint-fit"
+          }
+        },
+        "energy_over_k": {
+          "identity": "association/emim-ntf2/a/emim-ntf2/b/energy_over_k",
+          "value": {
+            "magnitude": 4016.5728,
+            "unit": "kelvin"
+          }
+        },
+        "volume": {
+          "identity": "association/emim-ntf2/a/emim-ntf2/b/volume",
+          "value": {
+            "magnitude": 0.11,
+            "unit": "dimensionless"
+          }
+        }
+      }
+    ]
+  },
+  "model_families": [
+    {
+      "family_id": "model/base",
+      "kind": "base",
+      "choice": "pc-saft"
+    },
+    {
+      "family_id": "model/association",
+      "kind": "association",
+      "choice": "general-site",
+      "association_volume_scale": "sigma-cubed"
+    },
+    {
+      "family_id": "model/electrolyte",
+      "kind": "electrolyte",
+      "choice": "none"
+    },
+    {
+      "family_id": "model/permittivity",
+      "kind": "permittivity",
+      "choice": "none"
+    }
+  ],
+  "model_coefficients": [],
+  "correlations": []
+}

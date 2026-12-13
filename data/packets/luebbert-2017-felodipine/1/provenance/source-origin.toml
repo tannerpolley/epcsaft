@@ -1,0 +1,23 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+transformations = [
+  "Convert 384.26 g/mol to 0.38426 kg/mol. Multiply 0.0300 mol/g by 384.26 g/mol to obtain m = 11.5278.",
+  "Map 2/2 to two donors and two acceptors with a single unlike-site interaction. Use κAB with σ³ without a diameter correction.",
+]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "b462b6ca0482b33ca6446c633fa57fa7bc4abfc6617a4b9463387c559d62b052"
+
+[[records]]
+retained_path = "sources/NOTICE.txt"
+sha256 = "85b36923383875c0246f0f5acb0a4ad2e7264f5ab3676d601829d6fa1e11dfc0"
+
+[[sources]]
+source_id = "luebbert-2017-felodipine"
+packet_id = "luebbert-2017-felodipine"
+packet_version = "1"
+packet_member = "sources/NOTICE.txt"
+role = "Source row with attribution"
+sha256 = "85b36923383875c0246f0f5acb0a4ad2e7264f5ab3676d601829d6fa1e11dfc0"
+origin_sha256 = "b566f1a631312698df32ca08122752dbeb7cb24800d9d890a6e68b7117f645cf"

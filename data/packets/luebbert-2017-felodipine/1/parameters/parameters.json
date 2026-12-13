@@ -1,0 +1,186 @@
+{
+  "schema": "epcsaft.parameters",
+  "schema_version": 1,
+  "document_id": "luebbert-2017-felodipine",
+  "document_version": 1,
+  "purpose": "external-document",
+  "sources": [
+    {
+      "source_id": "luebbert-2017-felodipine",
+      "citation": "Christian Luebbert, Fabian Huxoll and Gabriele Sadowski. Amorphous-Amorphous Phase Separation in API/Polymer Formulations. Molecules 22, 296 (2017).",
+      "doi": "10.3390/molecules22020296",
+      "use_basis": "Table 9, FEL. Original fit under CC BY 4.0."
+    },
+    {
+      "source_id": "pubchem-3333",
+      "citation": "PubChem CID 3333, Title and MolecularFormula.",
+      "use_basis": "Identity cross-check only. Name lookup uses the project index without a CAS registry entry."
+    }
+  ],
+  "domains": [
+    {
+      "domain_id": "felodipine-liquid",
+      "kind": "unknown"
+    }
+  ],
+  "components": [
+    {
+      "component_id": "felodipine",
+      "identifier": {
+        "name": "felodipine",
+        "formula": "C18H19Cl2NO4"
+      },
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.38426,
+            "unit": "kg / mol"
+          },
+          "provenance": {
+            "source_id": "luebbert-2017-felodipine",
+            "locator": "Table 9, FEL",
+            "domain_id": "felodipine-liquid"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "luebbert-2017-felodipine",
+            "locator": "Table 9, FEL",
+            "domain_id": "felodipine-liquid"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/felodipine/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 11.5278,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "luebbert-2017-felodipine",
+            "locator": "Table 9, FEL",
+            "domain_id": "felodipine-liquid"
+          }
+        },
+        {
+          "identity": "component/felodipine/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.205,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "luebbert-2017-felodipine",
+            "locator": "Table 9, FEL",
+            "domain_id": "felodipine-liquid"
+          }
+        },
+        {
+          "identity": "component/felodipine/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 234.534,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "luebbert-2017-felodipine",
+            "locator": "Table 9, FEL",
+            "domain_id": "felodipine-liquid"
+          }
+        }
+      ]
+    }
+  ],
+  "pairs": [],
+  "topology": {
+    "sites": [
+      {
+        "component_id": "felodipine",
+        "site_id": "a",
+        "site_role": "donor",
+        "multiplicity": 2,
+        "provenance": {
+          "source_id": "luebbert-2017-felodipine",
+          "locator": "Table 9, FEL",
+          "domain_id": "felodipine-liquid"
+        }
+      },
+      {
+        "component_id": "felodipine",
+        "site_id": "b",
+        "site_role": "acceptor",
+        "multiplicity": 2,
+        "provenance": {
+          "source_id": "luebbert-2017-felodipine",
+          "locator": "Table 9, FEL",
+          "domain_id": "felodipine-liquid"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "endpoint_a": {
+          "component_id": "felodipine",
+          "site_id": "a"
+        },
+        "endpoint_b": {
+          "component_id": "felodipine",
+          "site_id": "b"
+        },
+        "source": {
+          "kind": "explicit",
+          "provenance": {
+            "source_id": "luebbert-2017-felodipine",
+            "locator": "Table 9, FEL",
+            "domain_id": "felodipine-liquid"
+          }
+        },
+        "energy_over_k": {
+          "identity": "association/felodipine/a/felodipine/b/energy_over_k",
+          "value": {
+            "magnitude": 1581.144,
+            "unit": "kelvin"
+          }
+        },
+        "volume": {
+          "identity": "association/felodipine/a/felodipine/b/volume",
+          "value": {
+            "magnitude": 0.02,
+            "unit": "dimensionless"
+          }
+        }
+      }
+    ]
+  },
+  "model_families": [
+    {
+      "family_id": "model/base",
+      "kind": "base",
+      "choice": "pc-saft"
+    },
+    {
+      "family_id": "model/association",
+      "kind": "association",
+      "choice": "general-site",
+      "association_volume_scale": "sigma-cubed"
+    },
+    {
+      "family_id": "model/electrolyte",
+      "kind": "electrolyte",
+      "choice": "none"
+    },
+    {
+      "family_id": "model/permittivity",
+      "kind": "permittivity",
+      "choice": "none"
+    }
+  ],
+  "model_coefficients": [],
+  "correlations": []
+}
