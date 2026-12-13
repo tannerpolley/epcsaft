@@ -1366,6 +1366,36 @@ def test_fixed_phase_amount_jacobian(evidence: Any) -> None:
         model.log_fugacity_amount_jacobian(180.0, 3e6, x=(0.3, 0.7), phase="liquid", amount_mol=0)
 
 
+def test_state_point_boundary_actions(evidence: Any) -> None:
+    model = neutral_model("CO2_N2")
+    rows = new_rows("CO2_N2", "bubble")["CO2_N2-bubble-240.0"]
+    pressure = float(next(r["value"] for r in rows if r["quantity"] == "pressure"))
+    point = StatePoint(model, temperature=240., fraction=(.95, .05), phaseFraction=0., pressure_guess=pressure)
+    assert point.result is not None
+    kind = eq.BoundaryKind.PhaseAppears
+    drop = eq.BoundaryPath(eq.SolvedStateActionDirection(0., -1., [0., 0.], []))
+    event = point.boundary_actions(kind, "V", drop, [
+        ("phaseFraction", "V"), ("compressibilityFactor", "L"), ("logFugacityCoefficient", "V", "nitrogen"),
+    ], side=eq.BoundarySide.After).event
+    assert event.before.actions is None and event.before.indicator.resolved and event.after.actions is not None
+    direct = eq.boundary_actions(model, eq.BoundaryEvent(kind, "V", point.result, drop), [
+        eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseFraction, 1),
+        eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseCompressibilityFactor, 0),
+        eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseLogFugacityCoefficient, 1, 1),
+    ]).event.after.actions
+    assert direct is not None
+    for row, expected in zip(event.after.actions.results, direct.results, strict=True):
+        assert expected.action is not None
+        check_action(evidence, f"boundary/{expected.observable.kind}", row, expected)
+    with pytest.raises(StatePointError, match="select one phase"):
+        point.boundary_actions(kind, "V", drop, ["phaseFraction"])
+    with pytest.raises(StatePointError, match="select a phase and a component"):
+        point.boundary_actions(kind, "V", drop, [("logFugacityCoefficient", "L")])
+    point.update(temperature=240., pressure=pressure, phase="Liquid")
+    with pytest.raises(StatePointError, match="declared equilibrium"):
+        point.boundary_actions(kind, "V", drop)
+
+
 def test_propane_and_methane_ethane_derivatives(evidence: Any) -> None:
     base = propane()
     active = regression.active_parameter(base.parameters, "dispersion_energy_over_k", "propane")

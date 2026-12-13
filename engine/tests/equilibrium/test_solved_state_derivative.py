@@ -211,6 +211,14 @@ def test_native_observable_and_active_parameter_index() -> None:
     assert named.action == native.action and named.action is not None and named.action < 0.0
 
 
+def test_boundary_locator_dimensions() -> None:
+    quantity = pytest.importorskip("pint").get_application_registry().Quantity
+    radii = eq.BoundaryControls(quantity(2., "delta_degC"), quantity(.5, "bar"), [quantity(50., "mmol")])
+    assert (radii.temperature_k, radii.pressure_pa, radii.feed_amounts_mol) == (2., 50000., [.05])
+    with pytest.raises(ValueError, match="temperature increment"):
+        eq.BoundaryControls(quantity(2., "degC"), 0., [])
+
+
 def test_result_model_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     model, reversed_model = methane_ethane("methane", "ethane"), methane_ethane("ethane", "methane")
     problem = flash_problem()
@@ -223,6 +231,9 @@ def test_result_model_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="different model") as refusal:
         eq.derivative(reversed_model, state, ("PhaseAmount", "V"), ("feed_amounts_mol", "methane"), compiled=compiled)
     print(refusal.value)
+    event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", state, eq.BoundaryPath(Direction(1, 0, [0, 0], [])))
+    with pytest.raises(ValueError, match="different model"):
+        eq.boundary_actions(reversed_model, event, [("PhaseFraction", "V")], compiled=compiled)
     with pytest.raises(ValueError, match="different model"):
         eq.derivative(reversed_model, state, "unknown_kind", "unknown_direction")
 

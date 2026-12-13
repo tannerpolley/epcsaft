@@ -69,6 +69,53 @@ def test_carbon_dioxide_nitrogen_descent_at_bubble_boundary(above: bool, evidenc
         assert report.witnesses, report.message
 
 
+def test_bubble_boundary_actions(evidence: Any) -> None:
+    model = neutral_model("CO2_N2")
+    rows = new_rows("CO2_N2", "bubble")["CO2_N2-bubble-240.0"]
+    pressure = float(next(r["value"] for r in rows if r["quantity"] == "pressure"))
+    problem = bubble(model, 240., (.95, .05), pressure)
+    state = eq.solve_equilibrium(model, problem)
+    assert state.success and state.amounts == [1., 0.]
+    warm = eq.BoundaryPath(eq.SolvedStateActionDirection(1., 0., [0., 0.], []))
+    raise_p = eq.BoundaryPath(eq.SolvedStateActionDirection(0., 1., [0., 0.], []))
+    event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", state, warm)
+    dp_dt = eq.derivative(model, state, "Pressure", "temperature_k").action
+    assert dp_dt is not None
+    result = eq.boundary_actions(model, event, [
+        ("PhaseFraction", "V"), ("PhaseCompressibilityFactor", "V"),
+        ("PhaseLogFugacityCoefficient", "V", "nitrogen"), ("PhaseMolarDensity", "L"),
+    ], eq.BoundaryLocation("pressure_pa", raise_p, warm))
+    assert result.event.status == eq.BoundaryStatus.Transverse, result.event.cause
+    assert result.location is not None and result.location.denominator.resolved
+    same(evidence, "bubble/event/pressure_pa_per_k", result.location.action, dp_dt, rtol=1e-10)
+    left, right = result.event.before, result.event.after
+    assert left.actions is not None and right.actions is not None
+    for absent in left.actions.results[1:3]:
+        assert absent.status == eq.SolvedStateActionStatus.PhaseBoundaryNotDifferentiable
+        assert absent.value is absent.action is None
+    assert left.actions.results[3].action is not None
+    share, z, ln_phi, density = right.actions.results
+    assert share.value == 0 and share.action is not None and share.action > 0
+    same(evidence, "bubble/event/vapor_fraction_per_arc", share.action, right.indicator.slope, rtol=1e-10)
+    vapor = model.state(240., rho=state.molar_densities[1], x=state.phase_mole_fractions(1))
+    same(evidence, "bubble/event/vapor_Z", z.value, vapor.compressibility_factor, rtol=1e-10)
+    assert vapor.log_fugacity_coefficient is not None
+    same(evidence, "bubble/event/vapor_ln_phi_N2", ln_phi.value, vapor.log_fugacity_coefficient[1], rtol=1e-10)
+    assert z.action is not None and ln_phi.action is not None and density.action is not None
+    assert density.action != left.actions.results[3].action
+
+    tangent = eq.BoundaryPath(eq.SolvedStateActionDirection(1., dp_dt, [0., 0.], []))
+    grazing = eq.BoundaryEvent(event.kind, "V", state, tangent)
+    refused = eq.boundary_actions(model, grazing, ["PhaseAmount"]).event
+    assert refused.status == eq.BoundaryStatus.GrazingEvent and refused.cause == "grazing_event"
+    assert refused.before.actions is refused.after.actions is None
+    assert refused.boundary.pressure == state.pressure
+    assert eq.derivative(model, state, "Pressure", "temperature_k").action == dp_dt
+    for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", "V"), ("PhaseFraction", "V", "nitrogen")):
+        with pytest.raises(ValueError, match="observable"):
+            eq.boundary_actions(model, event, [invalid])
+
+
 def test_carbon_dioxide_nitrogen_bubble_pressure_actions(evidence: Any) -> None:
     model = neutral_model("CO2_N2")
     rows = new_rows("CO2_N2", "bubble")["CO2_N2-bubble-240.0"]

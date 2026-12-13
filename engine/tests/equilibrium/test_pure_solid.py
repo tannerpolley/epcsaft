@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, Parameters
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, DomainWarning, Mixture, Parameters, equilibrium as eq
 from epcsaft import regression as reg
 from epcsaft.equilibrium import (
     EquilibriumResult, Free, Pinned, ReactionLogPolynomial, ReactionReference,
@@ -52,6 +52,38 @@ def reference_log_ip(molality: float) -> float:
     """2 ln(m gamma_pm) - ln K from the independent Reference.activity owner; both use one infinite-dilution limit."""
     reference = model().reference(T, P, solvent_fractions=[1.0, 0.0, 0.0], ions=SPECIES[1:], stoichiometry=(1, 1))
     return 2.0 * math.log(molality * reference.activity(molality).mean_ionic_molality_scale) - LN_K
+
+
+def test_halite_exhaustion_actions(evidence: Any) -> None:
+    saturation = liquid_molality(solve(6.5))
+    center = solve(saturation, Pinned(0.))
+    water = eq.BoundaryPath(SolvedStateActionDirection(0., 0., [1. / MW, 0., 0.], []))
+    kind = eq.BoundaryKind.SolidExhausted
+    missing = eq.BoundaryEvent(kind, "halite", center, water, status=eq.BoundaryStatus.Located)
+    with pytest.warns(DomainWarning):
+        refused = eq.boundary_actions(model(), missing).event
+    assert refused.status == eq.BoundaryStatus.Unavailable and refused.cause == "missing_solid_locator"
+    assert refused.boundary.solid_amounts == [0.]
+    event = eq.BoundaryEvent(kind, "halite", center, water, status=eq.BoundaryStatus.Located,
+                             locator=eq.BoundaryControls(0., 0., [0., 1., 1.]))
+    with pytest.warns(DomainWarning):
+        result = eq.boundary_actions(model(), event, [("SolidAmount", "halite"), ("SolidSaturationIndex", "halite")])
+    assert {v.phase for v in result.domain_violations or ()} == {0}
+    assert result.event.status == eq.BoundaryStatus.Transverse, result.event.cause
+    assert result.event.center_radii is not None
+    _, sodium, chloride = result.event.center_radii.feed_amounts_mol
+    assert sodium == chloride > 0.
+    present, absent = result.event.before, result.event.after
+    assert present.actions is not None and absent.actions is not None
+    assert present.indicator.quantity == eq.BoundaryQuantity.SolidAmountFraction
+    assert absent.indicator.quantity == eq.BoundaryQuantity.NegativeSaturationIndex
+    amount, index = present.actions.results
+    assert amount.unit == "mol" and amount.value == 0. and present.path_rate is not None
+    # Each kg of added water dissolves the saturation molality while solid remains.
+    same(evidence, "halite/event/solid_mol_per_arc", amount.action, -saturation * present.path_rate, rtol=1e-10)
+    assert index.action == 0. and absent.actions.results[0].action == 0.
+    assert absent.indicator.slope is not None and absent.indicator.slope > 0.
+    same(evidence, "halite/event/SI_per_arc", absent.actions.results[1].action, -absent.indicator.slope, rtol=1e-10)
 
 
 def test_halite_solubility_and_complementarity(evidence: Any) -> None:

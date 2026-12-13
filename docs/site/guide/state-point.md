@@ -406,3 +406,26 @@ Read `status` and `action` on the native result. On a homogeneous point,
 partials are native observables whose derivative is in `value`. Equilibrium
 results retain `diagnostic_message` when the native calculation supplies one.
 Each named scalar direction applies a unit physical increment.
+
+## Cross a supplied boundary
+
+At a binary bubble point, use the same phase labels and observable names
+as for `point.derivative`. For CO₂ followed by nitrogen with no active
+parameters, a pressure drop at fixed temperature gives the following
+vapor-side request.
+
+```python
+point = StatePoint(model, temperature=240., phaseFraction=0.,
+                   fraction=(.95, .05), pressure_guess=5.15e6)
+drop = eq.BoundaryPath(eq.SolvedStateActionDirection(0., -1., [0., 0.], []))
+answer = point.boundary_actions(
+    eq.BoundaryKind.PhaseAppears, "V", drop,
+    [("phaseFraction", "V"), ("logFugacityCoefficient", "V", "nitrogen")],
+    side=eq.BoundarySide.After,
+)
+```
+
+The call reuses the point's equilibrium and leaves the point unchanged.
+The path can vary pressure even though the pinned bubble calculation solved
+for it. Check `answer.event.status` and `answer.event.after.actions` before
+reading the [one-sided actions](solved-state-derivatives.md#one-sided-actions-at-a-phase-boundary).
