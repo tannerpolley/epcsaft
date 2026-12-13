@@ -132,3 +132,17 @@ array lengths or composition widths that disagree, reject the declaration.
 evidence. `DomainError` identifies a scalar domain refusal (Python `ValueError`),
 including nonfinite ideal-gas density closure. A returned homogeneous state does
 not establish global phase stability. No speed advantage is implied by batching.
+
+## Export results
+
+`StateBatch`, `EquilibriumResult`, `ContinuationResult` and `FitResult` provide
+`to_dict()` and `to_json()`. Both retain units, basis, axes, provenance and
+diagnostics. JSON uses `null` for unavailable and nonfinite values. The
+`nonfinite` mapping identifies the latter by field path. An `EnvelopeResult`
+is a typed view of a continuation trace and uses the same exports.
+
+Install `epcsaft[tables]` for `to_numpy()`, `to_pandas()` and `to_xarray()`.
+For example, `result.to_numpy()["pressure"]` gives the batch pressures in Pa.
+Read `["attrs"]` on the NumPy mapping or `.attrs` on the DataFrame or Dataset
+for diagnostics. Continuation traces index phase samples by point and phase
+label so the phase count can change along the path.

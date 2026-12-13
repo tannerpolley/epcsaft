@@ -1,9 +1,12 @@
 """Exercise publication retries with a bare Git origin and a local release API stub."""
 
 import hashlib
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
+from runpy import run_path
 
 
 def test_retry_after_tag_push(tmp_path: Path) -> None:
@@ -61,3 +64,53 @@ esac
     commit = git("rev-parse", "HEAD")
     assert publish() != 0
     assert (tmp_path / "calls").read_text().splitlines() == ["patch", "patch"]
+
+
+def test_private_qualification_inputs(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    script = root / "data/tools/qualification_inputs.py"
+    private = Path("data/packets/held-2014-strategy2/2/parameters/parameters.json")
+    retained = Path("data/packets/figiel-2025-chloride-activity-refit/1/packet.toml")
+    archive = subprocess.check_output(["git", "archive", "HEAD"], cwd=root)
+    subprocess.run(["tar", "-x", "-C", tmp_path], input=archive, check=True)
+    assert (tmp_path / retained).is_file() and not (tmp_path / private).exists()
+    fixtures = tmp_path / "engine/tests/packets.py"
+    assert run_path(str(fixtures))["PUBLIC_ARCHIVE"]
+    native = Path("engine/tests/native/properties_temperature_law_checks.cpp")
+    assert (tmp_path / native).read_bytes() != (root / native).read_bytes()
+    cases = json.loads((tmp_path / "engine/tests/cases/competitor-cross-check/inputs/cases.json").read_bytes())
+    assert set(cases["models"]) == {"C1", "C2", "C4", "C5"}
+    assert len({q["id"] for q in cases["requests"]}) == 99
+    check = [sys.executable, script, "check", tmp_path]
+    subprocess.run(check, check=True)
+    validate = [sys.executable, tmp_path / "data/tools/validate_packets.py"]
+    subprocess.run(validate, check=True, stdout=subprocess.DEVNULL)
+    # A renamed copy evades both export-ignore and packet manifest checks.
+    copy = tmp_path / "unlisted.json"
+    copy.write_bytes((root / private).read_bytes())
+    refusal = subprocess.run(check, check=False, capture_output=True, text=True)
+    assert refusal.returncode and "unlisted.json" in refusal.stderr
+    copy.unlink()
+    # A single copied source line is smaller than the private file and defeats whole-file checks.
+    law = root / "engine/tests/native/fixtures/held-2014.inc"
+    model = json.loads((root / "engine/tests/cases/competitor-cross-check/inputs/held-2014.json").read_bytes())
+    for name, line in (
+        ("law.cpp", next(row for row in law.read_text().splitlines() if "water-na/" in row)),
+        ("parameters.py", f'("component/chloride-anion/segment_diameter", active, {model["components"][2]["sigma"]})'),
+    ):
+        copy = tmp_path / "engine/tests" / name
+        copy.write_text(line)
+        refusal = subprocess.run(check, check=False, capture_output=True, text=True)
+        assert refusal.returncode and name in refusal.stderr
+        copy.unlink()
+    subprocess.run([sys.executable, script, "restore", tmp_path], check=True)
+    assert (tmp_path / private).read_bytes() == (root / private).read_bytes()
+    assert (tmp_path / native).read_bytes() == (root / native).read_bytes()
+    assert not run_path(str(fixtures))["PUBLIC_ARCHIVE"]
+    subprocess.run(validate, check=True, stdout=subprocess.DEVNULL)
+    refusal = subprocess.run(check, check=False, capture_output=True, text=True)
+    assert refusal.returncode and "held-2014-strategy2" in refusal.stderr
+    # Losing only the older version leaves the current component index unchanged.
+    (tmp_path / "data/packets/held-2014-strategy2/1").rename(tmp_path / "missing-version")
+    refusal = subprocess.run(validate, check=False, capture_output=True, text=True)
+    assert refusal.returncode and "Missing locked packet held-2014-strategy2/1" in refusal.stdout

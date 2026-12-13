@@ -1,0 +1,40 @@
+name: CasADi actions
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ad-casadi.yml'
+      - 'engine/src/epcsaft/ad/**'
+      - 'engine/tests/eos/test_ad_casadi.py'
+      - 'engine/pyproject.toml'
+      - 'uv.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  casadi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CC: ccache gcc
+      CXX: ccache g++
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-engine
+        with:
+          cache: release-tests
+      - name: Install the locked CasADi extra and editable Engine
+        run: |
+          uv sync --python 3.13 --locked --all-packages --no-install-workspace --extra casadi
+          bash tools/setup.sh
+      - name: Check symbolic derivatives and the constrained solve
+        run: |
+          .venv/bin/python -c 'import casadi'
+          .venv/bin/python -m pytest -q engine/tests/eos/test_ad_casadi.py
