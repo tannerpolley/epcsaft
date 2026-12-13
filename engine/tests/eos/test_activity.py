@@ -759,3 +759,141 @@ def test_held_chloride_refit_calcium_density(evidence: Any) -> None:
         **metadata,
     )
     assert round(density, 3) == expected
+
+
+def test_named_aqueous_ph_convention() -> None:
+    from epcsaft import ParameterError, PropertyActionStatus
+    from tests.native_inputs import mea_mapping
+
+    ids = ("water", "hydronium-cation", "hydroxide-anion")
+    inputs = mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 4))
+    model = Mixture(Parameters.from_mapping(inputs, components=ids))
+    ref = model.reference(313.15, 1e5, solvent_fractions=(1., 0., 0.), ions=ids[1:], stoichiometry=(1, 1))
+    x = (0.99996, 0.00002, 0.00002)
+    result = ref.aqueous_ph(x=x, hydrogen_ion=ids[1], aqueous_solvent=ids[0], standard_molality=1., gauge="eos")
+    assert result.status == PropertyActionStatus.Available and result.ph is not None
+    assert result.activity is not None and 0 < result.activity < 1
+    absent = ref.aqueous_ph(x=(1., 0., 0.), hydrogen_ion=ids[1], aqueous_solvent=ids[0],
+                            standard_molality=1., gauge="eos")
+    assert absent.activity == 0 and absent.ph is None and absent.cause
+    missing = model.reference(313.15, 1e5, solvent_fractions=(1., 0., 0.)).aqueous_ph(
+        x=x, hydrogen_ion=ids[1], aqueous_solvent=ids[0], standard_molality=1., gauge="eos",
+    )
+    assert missing.ph is None and "reference" in missing.cause
+    with pytest.raises(ParameterError, match="gauge"):
+        ref.aqueous_ph(x=x, hydrogen_ion=ids[1], aqueous_solvent=ids[0], standard_molality=1., gauge="")
+    with pytest.raises(ParameterError, match="monovalent"):
+        ref.aqueous_ph(x=x, hydrogen_ion=ids[2], aqueous_solvent=ids[0], standard_molality=1., gauge="eos")
+
+
+def test_mixed_solvent_apparent_properties_without_ideal_records() -> None:
+    from epcsaft import PropertyActionStatus
+
+    ids = ("water", "ethanol", "sodium-cation", "chloride-anion")
+    model = Mixture(Parameters.from_json(parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7), components=ids))
+    ref = model.reference(293.15, 1e5, solvent_fractions=(0.9, 0.1, 0., 0.), ions=ids[2:], stoichiometry=(1, 1))
+    result = ref.apparent_properties(background_moles=(9., 1., 0., 0.), increment_mol=0.1, final_increment_mol=0.05)
+    assert result.isobaric_heat_capacity.status == result.enthalpy.status == PropertyActionStatus.MissingThermochemistry
+    assert result.relative_enthalpy.status == result.volume.status == PropertyActionStatus.Available
+    assert result.dilution_enthalpy is not None
+    scaled = ref.apparent_properties(background_moles=(18., 2., 0., 0.), increment_mol=0.2, final_increment_mol=0.1)
+    assert scaled.dilution_enthalpy is not None
+    assert result.dilution_enthalpy.value is not None and scaled.dilution_enthalpy.value is not None
+    assert scaled.dilution_enthalpy.value == pytest.approx(result.dilution_enthalpy.value, rel=1e-10)
+    tiny = ref.apparent_properties(background_moles=(9., 1., 0., 0.), increment_mol=1e-18)
+    assert tiny.volume.status == PropertyActionStatus.CentralPropertyUnavailable
+    assert tiny.volume.value is not None and tiny.volume.subtraction_error is not None and tiny.volume.cause
+
+
+def test_apparent_resolution_in_mixed_solvent_brine(evidence: Any) -> None:
+    from epcsaft import PropertyActionStatus
+
+    ids = ("water", "ethanol", "sodium-cation", "chloride-anion")
+    model = Mixture(Parameters.from_json(parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7), components=ids))
+    ref = model.reference(293.15, 1e5, solvent_fractions=(0.9, 0.1, 0., 0.), ions=ids[2:], stoichiometry=(1, 1))
+
+    def partial_volume(brine: tuple[float, ...]) -> float:
+        state = model.state(293.15, P=1e5, x=[n / sum(brine) for n in brine], phase="liquid", derived_properties=True)
+        partials = state.partial_molar_volume
+        assert partials and partials[2] is not None and partials[3] is not None
+        return partials[2] + partials[3]
+
+    brine = (63., 7., 1.75, 1.75)
+    limit = partial_volume(brine)
+    assert math.isfinite(limit) and limit > 0
+    for xi in (7e-7, 1.24345e-14):
+        result = ref.apparent_properties(background_moles=brine, increment_mol=xi)
+        assert result.background.state is not None and result.solution.state is not None
+        v = result.volume
+        assert v.value is not None and v.subtraction_error is not None
+        evidence.observe(f"volume/{xi}", estimate=v.value, error=v.subtraction_error, partial_sum=limit)
+        assert math.isfinite(v.subtraction_error) and abs(v.value - limit) <= v.subtraction_error
+        if xi == 7e-7:
+            assert v.status == PropertyActionStatus.Available and v.value > v.subtraction_error
+        else:
+            assert v.status == PropertyActionStatus.CentralPropertyUnavailable and v.cause
+            assert abs(v.value) <= v.subtraction_error
+
+    brine = (9., 1., 0.1, 0.1)
+    previous = None
+    for xi in (1e-4, 1e-5, 1e-6, 1e-12):
+        result = ref.apparent_properties(background_moles=brine, increment_mol=xi)
+        q = result.relative_enthalpy
+        assert q.value is not None and q.subtraction_error is not None
+        assert math.isfinite(q.value) and math.isfinite(q.subtraction_error)
+        evidence.observe(f"relative-enthalpy/{xi}", estimate=q.value, error=q.subtraction_error)
+        if xi == 1e-12:
+            assert q.status == PropertyActionStatus.CentralPropertyUnavailable and q.cause
+            assert abs(q.value) <= q.subtraction_error
+            v = result.volume
+            assert v.status == PropertyActionStatus.Available and v.value is not None and v.subtraction_error is not None
+            assert abs(v.value - partial_volume(brine)) <= v.subtraction_error < v.value
+        else:
+            assert q.status == PropertyActionStatus.Available and q.value < -q.subtraction_error
+            if previous is not None:
+                # On unchanged support L approaches zero linearly with the formula increment.
+                assert abs(q.value - previous[0] / 10) <= q.subtraction_error + previous[1] / 10
+            previous = q.value, q.subtraction_error
+
+
+def test_apparent_heat_capacity_resolution_in_mixed_solvent_brine(evidence: Any) -> None:
+    from epcsaft import IdealPolynomial, PropertyActionStatus
+    from tests.native_inputs import record
+
+    ids = ("water", "ethanol", "sodium-cation", "chloride-anion")
+    parameters = Parameters.from_json(parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7), components=ids)
+    form = IdealPolynomial([30., 0.], 300., 1000., 50.)
+    thermal = record(form, form)
+    thermal.component_intervals = [[], [], *thermal.component_intervals]
+    model = Mixture(parameters, thermochemistry=thermal)
+    ref = model.reference(293.15, 1e5, solvent_fractions=(0.9, 0.1, 0., 0.), ions=ids[2:], stoichiometry=(1, 1))
+    brine = (9., 1., 0.1, 0.1)
+    state = model.state(293.15, P=1e5, x=[n / sum(brine) for n in brine], phase="liquid",
+                        partial_heat_capacities=True)
+    partials = state.partial_molar_isobaric_heat_capacity
+    assert partials and partials[2] is not None and partials[3] is not None
+    limit = partials[2] + partials[3]
+    assert math.isfinite(limit) and limit > 0
+
+    previous = None
+    for xi in (1e-4, 1e-5, 1e-6, 1.13e-14):
+        result = ref.apparent_properties(background_moles=brine, increment_mol=xi)
+        assert result.background.state is not None and result.solution.state is not None
+        cp = result.isobaric_heat_capacity
+        assert cp.value is not None and cp.subtraction_error is not None
+        assert math.isfinite(cp.value) and math.isfinite(cp.subtraction_error) and cp.subtraction_error >= 0
+        evidence.observe(f"cp/{xi}", estimate=cp.value, error=cp.subtraction_error, partial_sum=limit,
+                         status=str(cp.status), cause=cp.cause)
+        deviation = cp.value - limit
+        if xi == 1.13e-14:
+            assert abs(deviation) <= cp.subtraction_error
+            if cp.value <= cp.subtraction_error:
+                assert cp.status == PropertyActionStatus.CentralPropertyUnavailable and cp.cause
+            continue
+        assert cp.status == PropertyActionStatus.Available and cp.value > cp.subtraction_error
+        # On fixed support the leading deviation is linear until endpoint noise obscures it.
+        if xi in (1e-4, 1e-5):
+            assert deviation > cp.subtraction_error
+        if previous is not None:
+            assert abs(deviation - previous[0] / 10) <= cp.subtraction_error + previous[1] / 10
+        previous = deviation, cp.subtraction_error

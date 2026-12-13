@@ -1,4 +1,5 @@
 #include "properties/helmholtz_model.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
 #include "core/exact_zero_dot.hpp"
 #include "core/numerical_policy.hpp"
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -196,18 +198,32 @@ struct ReferencePoint {
     }
 };
 
+void validate_formula(const Parameters &p, const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu) {
+    const auto [a, b] = ions;
+    const auto &z = p.charge_number;
+    if (a >= z.size() || b >= z.size() || a == b || nu[0] <= 0 || nu[1] <= 0)
+        throw std::invalid_argument("reference requires two distinct ions and positive stoichiometry");
+    if (!z[a] || !z[b] || std::int64_t(nu[0]) * z[a] + std::int64_t(nu[1]) * z[b] != 0)
+        throw std::invalid_argument("reference formula must be charge neutral with two ions");
+}
+
+double solvent_kg_per_mol(const Parameters &parameters, const std::vector<double> &solvent,
+                                   const std::vector<double> &x) {
+    double mass = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+        if (solvent[i] > 0) mass += x[i] * parameters.molar_mass_kg_per_mol[i];
+    return mass;
+}
+
 double reference_solvent_mass(const std::vector<double> &x, const Parameters &p,
                               const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu,
                               bool require_ion_free = false) {
+    validate_formula(p, ions, nu);
     const auto [a, b] = ions;
     const auto &z = p.charge_number;
     const auto &masses = p.molar_mass_kg_per_mol;
-    if (x.size() != masses.size() || x.size() != z.size() || a >= x.size() || b >= x.size() || a == b ||
-        nu[0] <= 0 || nu[1] <= 0)
-        throw std::invalid_argument("reference requires one solvent fraction per component, two distinct ions "
-                                    "and positive stoichiometry");
-    if (!z[a] || !z[b] || std::int64_t(nu[0]) * z[a] + std::int64_t(nu[1]) * z[b] != 0)
-        throw std::invalid_argument("reference formula must be charge neutral with two ions");
+    if (x.size() != masses.size() || x.size() != z.size())
+        throw std::invalid_argument("reference requires one solvent fraction per component");
     double mass = 0, sum = 0, charge = 0;
     bool has_ion = false;
     for (std::size_t i = 0; i < x.size(); ++i) {
@@ -759,7 +775,10 @@ SpeciesActivities species_activities(const std::vector<double> &x, const State *
     }
     for (std::size_t i = 0; i < x.size(); ++i) try {
             const auto *ref = references.empty() ? nullptr : &references.at(i);
-            if (ref && !ref->value) throw std::runtime_error("species reference unavailable: " + ref->message);
+            if (ref && !ref->value) {
+                out.causes[i] = "species reference unavailable: " + ref->message;
+                continue;
+            }
             double log_activity = std::log(x[i]) - (out.solvent_index == i ? 0 : scale);
             if (state && x[i] != 0)
                 log_activity += std::log(state->molar_density) +
@@ -781,6 +800,14 @@ SpeciesActivities species_activities(const std::vector<double> &x, const State *
 namespace {
 
 enum class HenryRequest { Endpoint, Full };
+
+double reference_pressure_error(const State &s, double rt) {
+    const auto &closure = *s.density_pressure_closure;
+    const double rho = s.molar_density;
+    return std::abs(closure.signed_residual_pa) +
+        properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
+        s.density_convergence->floor.value_or(0) * rho * rt;
+}
 
 // EqID: henry_constant_px. One closed liquid and one pressure lift per direction for the whole probe set.
 std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, double p,
@@ -832,11 +859,7 @@ std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, 
         if (request == HenryRequest::Endpoint) {
             // d ln H / dP = Vbar_i / RT. Use the closed state's actual pressure defect and site floor.
             const auto &s = *background.state;
-            const auto &closure = *s.density_pressure_closure;
-            const double rho = s.molar_density;
-            const double dp = std::abs(closure.signed_residual_pa) +
-                properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
-                s.density_convergence->floor.value_or(0) * rho * rt;
+            const double dp = reference_pressure_error(s, rt);
             if (s.partial_molar_volume && s.partial_molar_volume->at(i))
                 item.log_uncertainty = std::abs(*s.partial_molar_volume->at(i)) * dp / rt +
                     policy::REFERENCE_LOG_FLOOR.value * std::max(1., std::abs(*central.action - std::log(p / rt)));
@@ -1120,6 +1143,170 @@ SolventActivity solvent_activity(const HelmholtzModel &model, double t, double p
     return out;
 }
 
+// EqID: osmotic_pressure. The solution and pure sides use the same density standard.
+OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
+                                 std::size_t s, OsmoticRequest request, const InfiniteDilutionReference *reference) {
+    using Outcome = OsmoticPressureStatus;
+    core::Scope scope("osmotic_pressure");
+    model.validate_electroneutrality(x);
+    if (s >= x.size() || model.parameters().charge_number[s] || !(x[s] > 0))
+        throw std::invalid_argument("osmotic pressure requires a neutral solvent with positive mole fraction");
+    const auto pure = unit(x.size(), s);
+    const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    OsmoticPressure out;
+    out.chemical_tolerance_j_per_mol = rt * model.solver_options().value(policy::row);
+    const auto admitted = [&](const State &state) {
+        if (const auto refusal = properties::liquid_reference_refusal(state)) {
+            out.status = Outcome::PressureLimit;
+            out.cause = *refusal;
+            return false;
+        }
+        if (properties::regular_density(state.molar_density, state.pressure_density_derivative,
+                                        state.density_convergence))
+            return true;
+        out.cause = state.density_convergence->cause;
+        if (out.cause.empty()) out.cause = "irregular liquid density response";
+        return false;
+    };
+    const auto endpoint = [&](State state) {
+        const auto &solution = *out.solution;
+        const double rho = state.molar_density;
+        const double delta = require_component_property(state.residual_chemical_potential_over_rt[s]) -
+                             require_component_property(solution.residual_chemical_potential_over_rt[s]);
+        const double residual = rt * (delta + std::log1p((rho - solution.molar_density) / solution.molar_density)
+                                      - std::log(x[s]));
+        const double projected = std::abs(residual) * rho;
+        if (!std::isfinite(projected)) throw std::runtime_error("nonfinite solvent chemical potential difference");
+        const double limit = properties::pressure_limit(rho, rt, state.requested_pressure,
+                                                         model.solver_options().value(policy::density));
+        const double pi = p - state.requested_pressure;
+        return OsmoticEndpoint{std::move(state), pi, residual, projected, limit};
+    };
+    try {
+        if (reference && reference->pure_solvent_state &&
+            reference->pure_solvent_state->closed_at(model.identity(), t, p, pure))
+            out.pure_at_solution_pressure = reference->pure_solvent_state;
+        else
+            out.pure_at_solution_pressure = model.state_at_pressure(t, p, pure, Branch::Liquid, {}, false, true);
+        if (!admitted(*out.pure_at_solution_pressure)) return out;
+        if (x == pure)
+            out.solution = out.pure_at_solution_pressure;
+        else {
+            out.solution = model.state_at_pressure(t, p, x, Branch::Liquid, {}, false, true);
+            if (!admitted(*out.solution)) return out;
+        }
+        out.lower = out.upper = endpoint(*out.pure_at_solution_pressure);
+        out.osmotic_pressure_constant_volume = out.lower->residual_j_per_mol * out.lower->pure.molar_density;
+        if (request == OsmoticRequest::ConstantVolume) {
+            out.status = Outcome::ConstantVolumeOnly;
+            return out;
+        }
+        const auto budget = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
+        const double half_window = policy::DENSITY_ANCHOR_LOG_WINDOW.value / 2;
+        std::size_t traversal = 0, refinement = 0, traversal_limit = budget;
+        for (;;) {
+            const auto &best = *out.candidate();
+            const auto &anchor = best.pure;
+            const double q = anchor.requested_pressure, rho = anchor.molar_density;
+            const bool bracketed = out.lower->residual_j_per_mol <= 0 && out.upper->residual_j_per_mol >= 0;
+            if (bracketed && std::abs(best.residual_j_per_mol) <= out.chemical_tolerance_j_per_mol &&
+                best.projected_error_pa <= best.pressure_tolerance_pa) {
+                out.status = Outcome::Available;
+                return out;
+            }
+            const double correction = best.residual_j_per_mol * rho;
+            double next;
+            if (bracketed) {
+                next = properties::safeguarded_step(out.lower->pure.requested_pressure,
+                                                    out.upper->pure.requested_pressure, q - correction);
+            } else {
+                // Start with the tangent intercept. Expand within a half anchor window until signs differ.
+                const double span = rho * anchor.pressure_density_derivative * std::expm1(half_window);
+                // Separate the two pressure closure intervals even when the tangent is already within tolerance.
+                const double distance = std::max(traversal ? 2 * best.projected_error_pa : best.projected_error_pa,
+                                                 2 * best.pressure_tolerance_pa);
+                next = q - std::copysign(std::min(distance, span), correction);
+                // Lower boundary of the regular pressure interval (#469, #471), in Pa.
+                constexpr double minimum_pressure = 1;
+                if (correction > 0 && q <= minimum_pressure) {
+                    out.status = q < p ? Outcome::NoCrossing : Outcome::PressureLimit;
+                    out.cause = "lower pressure limit of the qualified pure liquid interval";
+                    return out;
+                }
+                if (correction > 0) next = std::max(next, minimum_pressure);
+            }
+            if (!std::isfinite(next) || next == q ||
+                (bracketed && (next == out.lower->pure.requested_pressure || next == out.upper->pure.requested_pressure))) {
+                out.cause = "no representable pressure step toward the equality";
+                return out;
+            }
+            State trial;
+            auto &attempts = bracketed ? refinement : traversal;
+            std::size_t step;
+            for (;;) {
+                if (!bracketed && traversal == traversal_limit) {
+                    // Only net progress of the accepted anchor earns credit, once per half-window.
+                    const double travel = std::log(rho) - std::log(out.pure_at_solution_pressure->molar_density);
+                    const double forward = best.residual_j_per_mol > 0 ? -travel : travel;
+                    traversal_limit = budget + static_cast<std::size_t>(std::max(0., forward) / half_window);
+                }
+                if (attempts >= (bracketed ? budget : traversal_limit)) {
+                    const std::string reason = bracketed ? "osmotic equality refinement budget exhausted"
+                                                         : "osmotic equality traversal budget exhausted";
+                    out.cause = out.cause.empty() ? reason : reason + ": " + out.cause;
+                    return out;
+                }
+                step = traversal + refinement;
+                ++attempts;
+                out.cause.clear();
+                out.trial_pressure_pa = next;
+                out.trial_closure.reset();
+                try {
+                    trial = model.state_at_pressure(t, next, pure, Branch::Liquid, rho, false, true);
+                    out.trial_closure = trial.density_pressure_closure;
+                    if (admitted(trial)) break;
+                    if (out.status != Outcome::PressureLimit) return out;
+                } catch (const core::ConvergenceFailure &error) {
+                    if (error.record.stop != core::Stop::left_domain) throw;
+                    out.cause = error.what();
+                } catch (const core::FluidDomainError &error) {
+                    out.cause = error.what();
+                }
+                // A local anchor miss can overshoot a crossing. Stay connected and charge each trial to the budget.
+                scope.probe("osmotic_pressure_limit", {q, next}, step, out.cause.c_str());
+                const double shorter = q + (next - q) / 2;
+                if (shorter == q || shorter == next) {
+                    out.status = Outcome::PressureLimit;
+                    return out;
+                }
+                out.status = Outcome::Unresolved;
+                next = shorter;
+            }
+            if (trial.molar_density == rho) {
+                out.cause = "pressure correction retained the same density within the density closure allowance";
+                return out;
+            }
+            auto point = endpoint(std::move(trial));
+            scope.probe("osmotic_pressure_trial", {next, point.residual_j_per_mol, point.projected_error_pa}, step);
+            out.trial_pressure_pa.reset();
+            out.trial_closure.reset();
+            const bool lower = bracketed ? point.residual_j_per_mol < 0 : next < q;
+            if (!bracketed && ((best.residual_j_per_mol < 0) != (point.residual_j_per_mol < 0)))
+                (lower ? out.upper : out.lower) = best;
+            (lower ? out.lower : out.upper) = std::move(point);
+        }
+    } catch (const core::ConvergenceFailure &error) {
+        if (error.record.stop == core::Stop::left_domain) out.status = Outcome::PressureLimit;
+        out.cause = error.what();
+    } catch (const core::FluidDomainError &error) {
+        out.status = Outcome::PressureLimit;
+        out.cause = error.what();
+    } catch (const std::runtime_error &error) {
+        out.cause = error.what();
+    }
+    return out;
+}
+
 bool InfiniteDilutionReference::matches(const HelmholtzModel &producer, double t, double p,
                                         const std::vector<double> &solvent) const {
     const auto closed = [&](const State &state) {
@@ -1128,6 +1315,234 @@ bool InfiniteDilutionReference::matches(const HelmholtzModel &producer, double t
     return model == producer.identity() && core::bitwise_equal(temperature, t) && core::bitwise_equal(pressure, p) &&
            core::bitwise_equal(solvent_fractions, solvent) && solver_options == producer.solver_options() &&
            solvent_state && closed(*solvent_state) && (!pure_solvent_state || closed(*pure_solvent_state));
+}
+
+namespace {
+
+using Observable = PropertyObservable;
+
+ApparentValue measured(double value, double error) {
+    if (!std::isfinite(value) || !std::isfinite(error))
+        return {ActionStatus::Nonfinite, "nonfinite formula increment or error", {}, {}};
+    if (std::abs(value) <= error && error > 0)
+        return {ActionStatus::CentralPropertyUnavailable, "increment unresolved at endpoint and subtraction error",
+                value, error};
+    return {ActionStatus::Available, {}, value, error};
+}
+
+// EqID: apparent_formula_properties. This action is on extensive residual H.
+// The ideal term is the same at every increment, even at the limit.
+ApparentValue residual_limit(const HelmholtzModel &model, double t, double p, const State &s,
+                             const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu) {
+    const auto &x = s.composition;
+    double value = 0;
+    if (x[ions[0]] > 0 && x[ions[1]] > 0) {
+        const double count = double(nu[0]) + nu[1];
+        PressureActionDirection direction;
+        for (double xi : x) direction.composition.push_back(-count * xi);
+        for (std::size_t j = 0; j < ions.size(); ++j) direction.composition[ions[j]] += nu[j];
+        const auto action = model.pressure_actions(t, p, x, Branch::Liquid, {Observable::ResidualEnthalpy},
+                                                   {direction}, s.molar_density);
+        if (action.density_status != ActionStatus::Available)
+            return {action.density_status, action.density_message, {}, {}};
+        const auto &row = action.results.front();
+        if (!row.action) return {row.status, "background enthalpy action unavailable", {}, {}};
+        value = count * *s.caloric(Observable::ResidualEnthalpy) + *row.action;
+    } else {
+        if (detail::charged_support(x, model.parameters()))
+            return {ActionStatus::SupportChange, "no ionic insertion limit for changing support in brine", {}, {}};
+        ReferenceTaylorBatch batch(model.identity());
+        const ReferencePoint point{model, t, s, batch, {}};
+        for (std::size_t j = 0; j < ions.size(); ++j) {
+            const auto column = point.ionic_log_fugacity(unit(x.size(), ions[j]), p, {1, 0});
+            if (!column.action) return {column.status, "ionic reference temperature action unavailable", {}, {}};
+            value -= GAS_CONSTANT_J_PER_MOL_K * t * t * nu[j] * *column.action;
+        }
+    }
+    return measured(value, 0);
+}
+
+} // namespace
+
+ApparentProperties apparent_properties(const HelmholtzModel &model, double t, double p,
+                                       const std::vector<double> &background, const std::array<std::size_t, 2> &ions,
+                                       const std::array<int, 2> &nu, double increment, std::optional<double> final) {
+    validate_formula(model.parameters(), ions, nu);
+    const double total = std::accumulate(background.begin(), background.end(), 0.);
+    if (!(total > 0 && std::isfinite(total)) || !(increment > 0 && std::isfinite(increment)) ||
+        (final && !(*final > 0 && std::isfinite(*final))))
+        throw std::invalid_argument("positive finite background total and formula increments required");
+    auto x = background;
+    for (auto &xi : x) xi /= total;
+    model.validate_electroneutrality(x);
+    ApparentProperties out;
+    const auto close = [&](MixingReference &ref, const auto &composition) {
+        ref.requested = Branch::Liquid;
+        model.close_reference(ref, t, p, composition, ref.requested, nullptr);
+    };
+    close(out.background, x);
+    const double count = double(nu[0]) + nu[1];
+    const auto add = [&](MixingReference &ref, double amount) {
+        auto n = background;
+        for (std::size_t j = 0; j < ions.size(); ++j) n[ions[j]] += amount * nu[j];
+        const double sum = total + count * amount;
+        if (!std::isfinite(sum)) throw std::invalid_argument("nonfinite solution total");
+        for (auto &ni : n) ni /= sum;
+        close(ref, n);
+    };
+    add(out.solution, increment);
+    if (final) add(out.diluted.emplace(), *final);
+
+    double h = 0, cp = 0;
+    ApparentValue ideal{ActionStatus::MissingThermochemistry, "missing formula thermochemistry", {}, {}};
+    if (const auto &record = model.thermochemistry()) {
+        ideal.status = ActionStatus::Available;
+        for (std::size_t j = 0; j < ions.size(); ++j) {
+            const auto &pieces = record->component_intervals[ions[j]];
+            const auto *piece = ideal_interval(pieces, t);
+            if (!piece) {
+                ideal.status = pieces.empty() ? ActionStatus::MissingThermochemistry : ActionStatus::OutsideInterval;
+                ideal.cause = "formula thermochemistry unavailable at T for component " + std::to_string(ions[j]);
+                break;
+            }
+            try {
+                const auto thermal = evaluate_ideal_correlation(piece->correlation, t, record->standard_pressure);
+                h += nu[j] * thermal.h;
+                cp += nu[j] * thermal.cp;
+            } catch (const std::domain_error &error) {
+                ideal.status = ActionStatus::Nonfinite;
+                ideal.cause = error.what();
+                break;
+            }
+        }
+    }
+
+    constexpr double formula_epsilon = std::numeric_limits<double>::epsilon();
+    // Propagate pressure error and local evaluation error separately at each endpoint.
+    struct Endpoint {
+        ApparentValue volume, enthalpy, capacity;
+    };
+    const auto endpoint = [&](const MixingReference &ref, bool capacity) {
+        if (ref.status != Status::Available) {
+            const ApparentValue failure{ActionStatus::DensityUnavailable, ref.cause, {}, {}};
+            return Endpoint{failure, failure, failure};
+        }
+        const auto &s = *ref.state;
+        const double r = GAS_CONSTANT_J_PER_MOL_K, rt = r * t;
+        const double dp = reference_pressure_error(s, rt);
+        const auto operand = [&](double q, double slope, double rounding) {
+            return measured(q, dp * std::abs(slope) + rounding);
+        };
+        const double v = s.molar_volume();
+        // The published density and its reciprocal each contribute relative rounding.
+        Endpoint result{operand(v, -v * v / s.pressure_density_derivative, 2 * formula_epsilon * v), {}, {}};
+        std::vector<Observable> rows{Observable::ResidualEnthalpy};
+        std::vector<PressureActionDirection> directions{{0, 1, std::vector<double>(x.size()), {}}};
+        if (capacity) {
+            rows.push_back(Observable::ResidualIsobaricHeatCapacity);
+            directions.push_back({1, 0, std::vector<double>(x.size()), {}});
+        }
+        const auto actions = model.pressure_first_actions(t, p, s.composition, Branch::Liquid, rows,
+                                                          directions, s.molar_density);
+        const auto density_failure = [](const PropertyActionBatch &batch, const char *cause) -> ApparentValue {
+            return {batch.density_status, batch.density_message.empty() ? cause : batch.density_message, {}, {}};
+        };
+        const auto caloric = [&](std::size_t i) -> ApparentValue {
+            const auto value = s.caloric(rows[i]);
+            if (!value) return {ActionStatus::CentralPropertyUnavailable, "endpoint residual caloric unavailable", {}, {}};
+            const auto &pressure = actions.front();
+            if (pressure.density_status != ActionStatus::Available)
+                return density_failure(pressure, "density pressure action unavailable");
+            const auto &row = pressure.results.at(i);
+            if (!row.action) return {row.status, "pressure propagation unavailable", {}, {}};
+            if (rows[i] == Observable::ResidualEnthalpy) {
+                // H = U + (Z-1)RT uses one reciprocal, six products and one subtraction.
+                constexpr double gamma8 = 8 * formula_epsilon / (1 - 8 * formula_epsilon);
+                const double u = *s.caloric(Observable::ResidualInternalEnergy);
+                const double floor = gamma8 * std::max(rt, std::abs(u) + std::abs(*value - u));
+                return operand(*value, *row.action, std::max(floor, std::abs(*value - *row.value)));
+            }
+            // At fixed P and x the residual H temperature action independently evaluates Cp.
+            const auto &temperature = actions[1];
+            if (temperature.density_status != ActionStatus::Available)
+                return density_failure(temperature, "density temperature action unavailable");
+            const auto &ht = temperature.results.front();
+            if (!ht.action) return {ht.status, "residual enthalpy temperature action unavailable", {}, {}};
+            const auto [low, high] = std::minmax({*value, *row.value, *ht.action});
+            const double cv = *s.caloric(Observable::ResidualIsochoricHeatCapacity);
+            const double floor = policy::DENSITY_STRUCTURE_ROUNDOFF.value *
+                (std::abs(cv) + std::abs(*value - cv + r) + r);
+            return operand(*value, *row.action, std::max(floor, high - low));
+        };
+        result.enthalpy = caloric(0);
+        if (capacity) result.capacity = caloric(1);
+        return result;
+    };
+    const auto quotient = [&](const ApparentValue &a, const ApparentValue &b, double amount) {
+        if (!a.value) return a;
+        if (!b.value) return b;
+        // Rearrange (N0 + count*amount)*b - N0*a to keep the added amount separate.
+        const double ratio = total / amount, added = count * *b.value, delta = *b.value - *a.value;
+        const double value = std::fma(ratio, delta, added);
+        const double rounding = formula_epsilon *
+            (std::abs(added) + 2 * std::abs(ratio * delta) + std::abs(value));
+        return measured(value, ratio * (*a.subtraction_error + *b.subtraction_error) +
+                               count * *b.subtraction_error + rounding);
+    };
+    const auto difference = [](const ApparentValue &b, const ApparentValue &a) {
+        if (!a.value) return a;
+        if (!b.value) return b;
+        return measured(*b.value - *a.value, *a.subtraction_error + *b.subtraction_error);
+    };
+    const auto absolute = [&](const ApparentValue &r, double offset) {
+        if (!r.value) return r;
+        if (ideal.status != ActionStatus::Available) return ideal;
+        return measured(*r.value + offset, *r.subtraction_error);
+    };
+    const bool need_cp = ideal.status == ActionStatus::Available;
+    const auto a = endpoint(out.background, need_cp), b = endpoint(out.solution, need_cp);
+    out.volume = quotient(a.volume, b.volume, increment);
+    out.isobaric_heat_capacity = need_cp ? absolute(quotient(a.capacity, b.capacity, increment), cp) : ideal;
+    const auto finite = quotient(a.enthalpy, b.enthalpy, increment);
+    const auto limit = out.background.status == Status::Available
+        ? residual_limit(model, t, p, *out.background.state, ions, nu) : a.enthalpy;
+    out.enthalpy = absolute(finite, h);
+    out.enthalpy_limit = absolute(limit, h);
+    out.relative_enthalpy = difference(finite, limit);
+    if (final) {
+        const auto c = endpoint(*out.diluted, false);
+        out.dilution_enthalpy = difference(quotient(a.enthalpy, c.enthalpy, *final), finite);
+    }
+    return out;
+}
+
+AqueousPH aqueous_ph(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
+                     const InfiniteDilutionReference &ref, std::size_t hydrogen, std::size_t water,
+                     double standard, const std::string &gauge) {
+    model.validate_electroneutrality(x);
+    const auto &parameters = model.parameters();
+    if (gauge != "eos" || !(standard > 0 && std::isfinite(standard)))
+        throw std::invalid_argument("pH requires the eos single-ion gauge and positive finite standard molality");
+    if (hydrogen >= x.size() || parameters.charge_number[hydrogen] != 1 || water >= x.size() ||
+        parameters.charge_number[water] != 0)
+        throw std::invalid_argument("declare a monovalent hydrogen cation and neutral aqueous solvent");
+    if (!ref.ion_indices || !ref.matches(model, t, p, unit(x.size(), water)) ||
+        (hydrogen != (*ref.ion_indices)[0] && hydrogen != (*ref.ion_indices)[1]))
+        return {ActionStatus::CentralPropertyUnavailable, "missing aqueous hydrogen-ion reference", {}, {}};
+    if (x[water] == 0) return {ActionStatus::CentralPropertyUnavailable, "aqueous solvent absent", {}, {}};
+    if (x[hydrogen] == 0) return {ActionStatus::CentralPropertyUnavailable, "zero hydrogen activity", 0., {}};
+    MixingReference liquid;
+    model.close_reference(liquid, t, p, x, Branch::Liquid, nullptr);
+    if (liquid.status != Status::Available) return {ActionStatus::DensityUnavailable, liquid.cause, {}, {}};
+    const NeutralReferenceDeclaration declaration{water, {}, standard, {}};
+    std::vector<Derivative> references(x.size());
+    const auto j = hydrogen == (*ref.ion_indices)[0] ? 0 : 1;
+    references[hydrogen].value = ref.log_fugacity[j] + std::log(p / (GAS_CONSTANT_J_PER_MOL_K * t));
+    const auto species = species_activities(x, &*liquid.state, references, &parameters, &declaration,
+                                            ReferenceSourceBasis::CommonMolalityInfiniteDilution);
+    if (!species.activities[hydrogen]) return {ActionStatus::Nonfinite, species.causes[hydrogen], {}, {}};
+    // EqID: aqueous_molality_ph
+    return {ActionStatus::Available, {}, species.activities[hydrogen], -*species.log_activities[hydrogen] / std::log(10.)};
 }
 
 ElectrolyteActivity electrolyte_activity(const HelmholtzModel &model, double t, double p,
@@ -1164,6 +1579,20 @@ ElectrolyteActivity electrolyte_activity(const HelmholtzModel &model, double t, 
     out.mean_ionic_mole_fraction_scale = std::exp(log_x);
     out.mean_ionic_log_molality_scale = log_x - std::log1p(ratio);
     out.mean_ionic_molality_scale = std::exp(out.mean_ionic_log_molality_scale);
+    // EqID: asymmetric_ionic_scales
+    const double rho = out.state.molar_density;
+    out.mean_ionic_molarity_scale = out.mean_ionic_mole_fraction_scale * (ref.solvent_state->molar_density / rho);
+    const double mass = solvent_kg_per_mol(model.parameters(), solvent, x);
+    out.solute_molalities.resize(x.size());
+    out.solute_molarities.resize(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (solvent[i] > 0) continue;
+        out.solute_molalities[i] = x[i] / mass;
+        out.solute_molarities[i] = rho * x[i];
+        const double z = model.parameters().charge_number[i];
+        out.ionic_strength_mol_per_kg += 0.5 * z * z * out.solute_molalities[i];
+        out.ionic_strength_mol_per_m3 += 0.5 * z * z * out.solute_molarities[i];
+    }
     if (ref.pure_solvent_state) {
         if (!molalities && molality < policy::OSMOTIC_MOLALITY_FLOOR.value)
             out.osmotic_coefficient = core::Stop::converged_to_floor;

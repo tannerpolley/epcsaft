@@ -3762,6 +3762,57 @@ and absolute uncertainty with status `Unresolved`. Only a resolved sign
 yields a coefficient. The estimate addresses numerical resolution and
 does not include parameter or model uncertainty.
 
+For EqID `apparent_formula_properties`, close the initial inventory and each
+positive increment independently with ALG-DENSITY on the liquid branch.
+For a molar residual property or volume q, evaluate the quotient as
+$s q(n)+(N^0/\xi)[q(n)-q(n^0)]$ with a fused multiply-add. At each
+endpoint multiply the same pressure error used for the Sechenov secant
+(absolute residual, pressure roundoff and association site error) by
+$|(\partial q/\partial P)_{T,x}|$. Add a local evaluation error even
+when the signed pressure residual vanishes. With the binary64 $\epsilon$
+and $\gamma_k=k\epsilon/(1-k\epsilon)$ of ALG-DENSITY, use
+$2\epsilon v$ for the published density and its reciprocal,
+$\gamma_8\max(RT,|u^r|+|h^r-u^r|)$ for residual enthalpy
+(one reciprocal, six multiplications and one subtraction), and the
+local derivative assembly estimate
+$\gamma_{16}(|c_v^r|+|c_p^r-c_v^r+R|+R)$ for residual heat capacity.
+The caloric estimates cover the final assembly. Earlier cancellations in
+the Helmholtz derivatives can produce larger errors.
+
+Anchor independent first actions to the endpoint liquid density on one
+pressure root. For $h^r$, measure the spread between the State and the
+pressure action's central value. For $c_p^r$, take the maximum minus the
+minimum of the State value, the pressure action's central value and
+$(\partial h^r/\partial T)_{P,x}$. Request the temperature direction only
+for heat capacity. Each property needs its own pressure action, and only
+heat capacity needs the enthalpy temperature action. Use the larger of the
+spread and the corresponding assembly estimate before adding the pressure
+contribution. The spread measures local disagreement and cannot detect
+errors common to all evaluations.
+
+For endpoint errors $e_0,e_1$, propagate
+$(N^0/\xi)(e_0+e_1)+s e_1$ and add the rounding estimates for the ratio,
+subtraction, added term and fused result. Sum the errors when subtracting
+two apparent quantities. Keep each estimate and mark it unresolved when
+its error reaches its magnitude. This local estimate excludes parameter
+and model uncertainty and error in the analytic limit. Only the inserted ions need
+ideal records for absolute enthalpy and heat capacity. Subtract residual terms
+directly for relative and dilution enthalpies.
+
+For an occupied pair, take the residual enthalpy action at fixed pressure
+along $\nu-sx^0$. At an ion-free background use the analytic temperature
+column of each one-sided ionic insertion at the actual background composition.
+A new ionic species in an existing brine has no admitted insertion limit here.
+Its finite quantities and the difference between two finite additions remain
+independent of that limit.
+
+For EqID `asymmetric_ionic_scales`, use the same salt-free liquid density and
+ion order as the ionic reference. Include every charged solute in both strengths.
+For EqID `aqueous_molality_ph`, the named cation must belong to the reference
+pair. Restore the density standard from its limiting fugacity coefficient and
+use the species activity evaluator on the common molality basis. Report zero
+hydrogen activity with its cause and leave pH unavailable.
+
 Referenced solved-state actions use the mixed derivative inventory below.
 A fixed source pressure cancels only derivatives of the transfer containing
 system pressure. The actual phase still follows the system pressure.
@@ -3931,6 +3982,51 @@ single-solvent reference still means absence. The scalar remedy is applied
 before this reporting restriction. Qualification is limited to the
 retained aqueous chloride packets at 298.15 K and 1 bar; neither the floor nor
 the observed trace error is a universal accuracy guarantee.
+
+For EqID: `osmotic_pressure`, close the solution and the named pure solvent
+as regular liquids at the solution pressure $P$. The constant-volume request
+stops here. For the exact request, start at $P$ and follow the sign of
+$-F$ toward the unique possible crossing. Limit the pressure step by the
+local pressure slope times a half-window density displacement from ALG-DENSITY.
+Use the tangent intercept initially and twice the remaining Newton correction
+while seeking opposite signs. In this search, request at least twice the
+current pressure allowance so that the anchor and trial can resolve
+distinct pressures, subject to the same window and pressure bounds.
+Close each trial strictly from its preceding liquid density anchor. If
+the step leaves the local liquid domain, record the miss and halve the
+step from that anchor. Never restart from a cold search or accept an
+unclosed pressure as an interval endpoint.
+Keep the evaluated pure endpoints, signed $RTF$ in J/mol and
+$RT|F|/v^*$ in Pa. At opposite signs refine from the smaller absolute
+residual with the ALG-DENSITY interior Newton step or bracket midpoint.
+A zero at $P$ needs no pressure displacement.
+
+Require both $|F|$ within `EQUILIBRIUM_ROW_RESIDUAL` and the projected
+pressure error within the ALG-DENSITY pressure allowance at $p^*$,
+using the caller's effective controls.
+
+Allow $N$ trials initially to reach a bracket, with $N$ given by
+`DENSITY_MAX_ITERATIONS` and $W$ by `DENSITY_ANCHOR_LOG_WINDOW`.
+Whenever the traversal allowance runs out, use the current accepted
+anchor density $\rho$ to recompute the total as
+$N+\lfloor\max(0,-\operatorname{sign}(F(P))\ln(\rho/\rho^*(P)))/(W/2)\rfloor$.
+Each completed half-window of net forward travel counts once, so the
+finite regular density interval bounds traversal. The first bracket starts a separate
+`DENSITY_MAX_ITERATIONS` allowance for refinement. Charge each closure
+attempt, including domain misses and halved retries, once to its phase.
+Check for a crossing or success before reporting exhaustion. Retain the
+phase, interval, candidate and any failed trial with its cause.
+
+A same-sign interval ending at the evaluated
+1 Pa lower boundary reports no crossing on that interval. This gives no
+sub-Pascal or tensile-liquid qualification. A liquid domain limit and an
+unresolved trial have separate outcomes. In particular, if the density
+closure returns the anchor unchanged while the equality still misses its
+target, retain the trial closure and report the unresolved correction.
+Keep the closest evaluated endpoint and any common-pressure estimate.
+The quadratic estimate in the
+equation assumes exact closure, so include closure and arithmetic error
+when checking it numerically.
 
 For an explicitly referenced neutral reaction, use
 `neutral_reaction_reference_transfer`: one pure neutral solvent, charge-neutral
