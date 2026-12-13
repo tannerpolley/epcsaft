@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 from . import _core
 from ._state_inputs import (
@@ -20,6 +20,7 @@ from ._state_inputs import (
     ParameterActionDirection as ParameterActionDirection, PressureActionDirection as PressureActionDirection,
 )
 from ._units import si, values
+from .packet_lookup import _named_parameters
 from .parameters import Parameters, _record_document
 from .reference import Reference as Reference
 
@@ -308,6 +309,23 @@ class Mixture(_StateInputs):
             self._ionic_reference_document = str(refusal)
         else:
             self._ionic_reference_document = _core.ParameterDocument(document)
+
+    @classmethod
+    def from_names(
+        cls, names: Sequence[str], *, packet: str | Sequence[str], root: str | Path | None = None,
+        k_ij: Mapping[tuple[str, str], float] | None = None, l_ij: Mapping[tuple[str, str], float] | None = None,
+        thermochemistry: ThermochemistryRecord | None = None, active_parameters: Sequence[ActiveParameter] | None = None,
+        solver_options: Mapping[str, float] | None = None,
+    ) -> Self:
+        """Resolve exact identifiers in one packet/version or one version per name.
+
+        Supply pair overrides by resolved component ID. The model's
+        packet_provenance retains source records, domains and lock fingerprints.
+        """
+        parameters, provenance = _named_parameters(names, packet, root, k_ij, l_ij)
+        model = cls(parameters, thermochemistry=thermochemistry, active_parameters=active_parameters, solver_options=solver_options)
+        model.packet_provenance = provenance
+        return model
 
     @property
     def active_parameter_values(self) -> list[float]:
