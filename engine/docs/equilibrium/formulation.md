@@ -93,6 +93,12 @@ EqID: `phase_transfer_driving_force` gives the orientation. Both calls expose
 `status`, `cause`, `affinity_j_per_mol` and `affinity_over_rt`. A missing
 standard, gauge dependence, unavailable species or unavailable branch has a
 distinct status. Neither call solves a chemical or phase equilibrium problem.
+Each EOS snapshot must lie on the requested density side when a loop is
+detected. A charged composition with permittivity lacking a unit vacuum
+limit requires a liquid-side witness. A refused branch returns
+`PhaseUnavailable`. Exceeding a parameter fit range keeps the calculated
+force and reports a warning and `domain_violations`. Phase 0 identifies
+the reaction snapshot or donor, and phase 1 identifies the receiver.
 
 The explicit `reaction_activities(model, result)` call reads dimensionless species
 activities and their logarithms at each returned phase composition and density,

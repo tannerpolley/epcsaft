@@ -214,9 +214,11 @@ std::variant<SpeciesActivities, DrivingForce> snapshot_activities(const Helmholt
             return unavailable(Status::SpeciesUnavailable, "absent snapshot species " + std::to_string(i));
     std::optional<State> state;
     if (model) try {
-        state = model->state_at_pressure(phase.temperature, phase.pressure, x, branch_of(phase.kind));
-        if (state->density_branch_mismatch())
-            return unavailable(Status::PhaseUnavailable, "snapshot density branch mismatch");
+        const auto branch = branch_of(phase.kind);
+        state = model->state_at_pressure(phase.temperature, phase.pressure, x, branch);
+        if (const auto refusal = state->density_loop.snapshot_refusal(state->density_branch, state->molar_density,
+                branch, model->parameters(), x))
+            return unavailable(Status::PhaseUnavailable, *refusal);
     } catch (const std::bad_alloc&) { throw; }
       catch (const std::exception& error) { return unavailable(Status::PhaseUnavailable, error.what()); }
     auto species = species_activities(x, state ? &*state : nullptr);
