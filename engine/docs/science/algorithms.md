@@ -481,6 +481,83 @@ products. Use polarization to recover the symmetric Hessian. Direct evaluation
 and deferred completion use the same Hessian calculation and preserve the
 gradient from the reverse sweep.
 
+### Ion-pair strengths and dilute verification
+
+For a model with an `ion-pair` edge, evaluate electrostatics once per
+residual before association. Reuse that differentiated state for the
+electrolyte energy and EqID: `ion_pair_association_strength` in central
+strengths, the CppAD tape and the density Taylor expansion. Carry bulk
+permittivity, Bjerrum length and either $\kappa$ converted with `ANGSTROM_M`
+or $\Gamma$ and the MSA charge auxiliaries. Their volume coefficients enter
+pressure. Retain the existing evaluation order for models without these edges.
+
+Refuse $b>30$ with the offending value. Independently apply the existing
+mass-action Jacobian check, since conditioning depends on partner densities,
+strengths and topology. For $0\le b\le30$ sum 43 nonnegative terms ($m=2,\ldots,44$)
+on every scalar path. For derivative order $k=0,\ldots,5$ at fixed $a$, omit
+terms with $2m<k$. With last retained index $M$, define
+
+$$
+t_{m,k}(b)=\frac{b^{2m-k}}{(2m-k)!\,(2m-3)},\qquad
+r_*=\frac{30^2}{(2M+4-k)(2M+3-k)},\qquad
+B_{M,k}=\frac{t_{M+1,k}(30)}{(1-r_*)\sum_{m=2}^M t_{m,k}(30)}.
+$$
+
+Successive tail ratios are bounded by $r_*<1$. Each retained term divided
+by the first omitted term decreases with $b>0$, so $B_{M,k}$ bounds relative
+truncation throughout the interval. At zero the tail vanishes exactly, with the $m=2$ term contributing to order four.
+[R1](https://github.com/tannerpolley/epcsaft/issues/467#issuecomment-7567937792)
+bounds 42 terms through order three. Property actions consume Helmholtz
+order five, where $B_{43,5}\approx7.91\times10^{-16}$ and
+$B_{44,5}\approx9.68\times10^{-17}$. The latter is the largest bound through
+order five and lies below $2^{-53}$. The bound covers truncation alone. Check against the independent integral at $b=1,2,7,30$.
+
+For one isolated unit-multiplicity 2:2 edge put
+$n=\hat\rho_+=\hat\rho_-$, $\Delta=\Delta^{\rm IP}_{+-}$,
+$\Delta^\infty=K^{E,\infty}g^{\rm hs,\infty}$ at the salt-free solvent
+root, $d=\Delta/\Delta^\infty$, $s=n\Delta$ and $h=b\kappa a$.
+Use the dissociated Debye wavenumber for $h$ in both closures. Primes vary
+both ion densities together at fixed $T$ and solvent number densities.
+For smooth packing and permittivity, $P_n=O(n)$ and
+$\Gamma=\kappa/2+O(n)$, so even unequal MSA diameters give the same
+$d=1-h+O(n)$ as DH. Mass action gives $X+sX^2=1$. Half the derivative of
+$\beta A_{\rm IP}/V=n(2\ln X-X+1)$ gives the mean shift at matched densities.
+Differentiating the strength supplies the extra $h/4$ in the normalized shift.
+
+$$
+R_\rho=\frac{\ln X}{n\Delta^\infty}-\frac{nX^2}{2}d'
+=-d-\frac n2d'+O(n)=-1+\frac54 h+O(n).
+$$
+
+At fixed $T,P$ and molality compare the paired and edge-off roots. Use
+the edge-off mean chemical potential at **both** roots for the correction,
+
+$$
+R=\frac{\ln\gamma_\pm^{\rm IP}-\ln\gamma_\pm^0}{n\Delta^\infty},\qquad
+B_P=\frac{|\beta[\mu_\pm^0(T,\boldsymbol{\hat\rho}_{\rm IP})
+-\mu_\pm^0(T,\boldsymbol{\hat\rho}_0)]|}{n\Delta^\infty}.
+$$
+
+With finite positive solvent stiffness the pressure shift is $O(n^2)$,
+so $B_P=O(n)$ and the limiting DH slope is unchanged. Evaluate the
+[pointwise bound](https://github.com/tannerpolley/epcsaft/issues/467#issuecomment-7567638911)
+at the paired root with $G=K^E g^{\rm hs}/\Delta^\infty$ and
+$v=-\ln y^{\rm el}$ from the selected closure. Compute the derivatives
+independently from the strength factors and use the exponential series
+for the quadratic remainder at small $v$.
+
+$$
+\begin{aligned}
+E&=d-1+h=(G-1)e^{-v}+(e^{-v}-1+v)+(h-v),\\
+|R+1-\tfrac54 h|&\le |E|+\tfrac n2|E'|+\tfrac14|2nh'-h|
++\frac{3s^2}{2n\Delta^\infty}+ns|d'|+B_P+\epsilon_{\rm num}.
+\end{aligned}
+$$
+
+Propagate numerical error including both density solves into $\epsilon_{\rm num}$.
+Require the bound at every decade point and a total bound below $h/8$ at
+one or more points below $10^{-6}$ mol/kg to resolve the coefficient.
+
 ### Declared pathway blocks
 
 A declared pathway block or symmetric reactive-site correction
