@@ -365,6 +365,27 @@ void reference_errors() {
     }
     CHECK(!moving(false).column(0,0,0).error);
 
+    // Strong asymmetric bonding makes the second-order site adjoint lose accuracy
+    // while the first temperature derivative remains regular.
+    auto strong = properties_support::associating_binary();
+    strong.association_energy_over_k[11] = strong.association_energy_over_k[14] = 32*t;
+    strong.association_energy_over_k[3] = strong.association_energy_over_k[12] = 24*t;
+    const HelmholtzModel binary(strong);
+    const auto thermal = [&](bool errors) {
+        return reaction_references(binary, t, 1e7, {1,{1,0},1,{}}, {{1,0}}, {{}}, 0, {}, 1, {}, 1,
+                                   nullptr, {}, true, errors).front();
+    };
+    const auto nominal = thermal(false), measured = thermal(true);
+    const auto derivative = measured.column(1,0,{});
+    const auto& work = measured.derivatives.at(1).diagnostics;
+    const auto& base = nominal.derivatives.at(1).diagnostics;
+    std::printf("binary C_T %.17g per K, residual %.17g with errors %.17g, %s\n",
+                nominal.partial(1,0).value(), base.association_residual, work.association_residual,
+                derivative.error_cause ? derivative.error_cause->c_str() : measured.derivatives[1].message.c_str());
+    CHECK(derivative.state == ReferenceColumnState::Available && derivative.value == nominal.partial(1,0));
+    CHECK(!derivative.error && derivative.error_cause && measured.column(0,0,{}).error);
+    CHECK(work.association_residual == base.association_residual && work.site_solves > base.site_solves);
+
     // Identical species cancel both the insertion and the log-volume gauge, in a single
     // dilute contraction and across separate solvent and pure-liquid pressure closures.
     const HelmholtzModel pair(properties_support::identical_ethane_pair());

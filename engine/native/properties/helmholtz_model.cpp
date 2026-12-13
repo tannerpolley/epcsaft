@@ -98,6 +98,7 @@ std::size_t detail::available_cppad_helper_slots(std::size_t limit) {
 struct ReferenceTaylorPreparation final {
     std::vector<std::vector<double>> path;
     std::vector<double> gradient, pressure, gradient_error;
+    std::string error_cause;
     PropertyActionDiagnostics diagnostics;
     double norm = 1.0;
 };
@@ -1901,26 +1902,35 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
             series.gradient_error.resize(series.gradient.size());
             std::vector<std::vector<double>> path{point, std::vector<double>(point.size()),
                 std::vector<double>(point.size())};
-            const auto radius = [&](std::size_t k) {
-                ++work.directional_paths;
-                return coefficient_error(*tape, path, k, *factorization, parameters_, work, workspace.counters.reverse);
-            };
-            for (std::size_t i = 1; i < physical; ++i) {
-                if (i != 1 && !nu[i - 2]) continue;
-                const double h = i == 1 ? v : 1.0;
-                path[1].assign(point.size(), 0.0);
-                path[1][i] = h;
-                const auto index = i * (order + 1) + order;
-                series.gradient_error[index] = radius(1) / h;
-                if (order) {
-                    // [t²]F(q' + h e_i) - [t²]F(q' - h e_i) = 2h (H q')_i.
-                    path[1] = series.path[1];
-                    path[1][i] += h;
-                    const double plus = radius(2);
-                    path[1][i] = series.path[1][i] - h;
-                    series.gradient_error[index - 1] = (plus + radius(2)) / (2 * h);
+            PropertyActionDiagnostics adjoints;
+            try {
+                const auto radius = [&](std::size_t k) {
+                    ++adjoints.directional_paths;
+                    return coefficient_error(*tape, path, k, *factorization, parameters_, adjoints, workspace.counters.reverse);
+                };
+                for (std::size_t i = 1; i < physical; ++i) {
+                    if (i != 1 && !nu[i - 2]) continue;
+                    const double h = i == 1 ? v : 1.0;
+                    path[1].assign(point.size(), 0.0);
+                    path[1][i] = h;
+                    const auto index = i * (order + 1) + order;
+                    series.gradient_error[index] = radius(1) / h;
+                    if (order) {
+                        // [t²]F(q' + h e_i) - [t²]F(q' - h e_i) = 2h (H q')_i.
+                        path[1] = series.path[1];
+                        path[1][i] += h;
+                        const double plus = radius(2);
+                        path[1][i] = series.path[1][i] - h;
+                        series.gradient_error[index - 1] = (plus + radius(2)) / (2 * h);
+                    }
                 }
+                if (adjoints.association_residual > policy::ASSOCIATION_ACTION_RESIDUAL.value)
+                    series.error_cause = "reference site adjoint residual " + core::optional_number(adjoints.association_residual)
+                        + " exceeds " + core::optional_number(policy::ASSOCIATION_ACTION_RESIDUAL.value);
+            } catch (const std::exception& failure) {
+                series.error_cause = detail::reference_failure(failure);
             }
+            work.add_work(adjoints);
         }
         workspace.counters.maximum_energy_order = std::max(workspace.counters.maximum_energy_order, order + 1);
     }
@@ -1938,6 +1948,8 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     if (error) {
         *error = {};
         error->temperature_coefficient = order ? d.temperature : 0.0;
+        error->cause = series.error_cause;
+        if (!error->cause.empty()) error = nullptr;
     }
     for (std::size_t k = 0; k <= order; ++k) {
         const auto index = [&](std::size_t i) { return i * (order + 1) + order - k; };

@@ -381,6 +381,7 @@ member	epcsaft::ReferenceTaylorBatch	mutex: std::mutex	1	confined	The batch mute
 member	epcsaft::ReferenceTaylorBatch	paths: std::map<std::vector<double>, std::shared_ptr<const epcsaft::ReferenceTaylorPreparation>, epcsaft::ReferenceTaylorKeyLess>	1	confined	The batch mutex guards path lookup and insertion. Readers keep immutable, exact-key preparations.
 member	epcsaft::ReferenceTaylorBatch	probe_background: const std::vector<double>	1	contract	The batch owns a validated neutral-probe composition. Only its exact component vector and model token admit a unit insertion on the regular tape.
 member	epcsaft::ReferenceTaylorPreparation	diagnostics: epcsaft::PropertyActionDiagnostics	1	confined	The model-bound private Taylor batch owns each preparation at the keyed expansion path.
+member	epcsaft::ReferenceTaylorPreparation	error_cause: std::basic_string<char>	1	contract	The keyed insertion retains an unavailable adjoint estimate independently of its nominal gradient.
 member	epcsaft::ReferenceTaylorPreparation	gradient: std::vector<double>	1	contract	The batch stores the gradient and pressure series of an admitted, exact model and path key.
 member	epcsaft::ReferenceTaylorPreparation	gradient_error: std::vector<double>	1	contract	The batch keys the site adjoints by the model, exact pressure path, tape and consumed insertion components.
 member	epcsaft::ReferenceTaylorPreparation	norm: double	1	confined	The model-bound private Taylor batch owns each preparation at the keyed expansion path.
