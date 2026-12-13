@@ -16,6 +16,30 @@ from wheel_native import native_inventory
 from wheel_windows_sources import IPOPT, builder, conda_source, package, provenance
 
 
+def test_compiler_identity_uses_probe_versions_and_targets():
+    # The Windows Flang 5 driver also identifies itself as clang.
+    def probe(scratch):
+        return "".join(
+            f"clang version {version}\nTarget: x86_64-pc-windows-msvc\nThread model: posix\n"
+            f"InstalledDir: {scratch}\\build_env\\Library\\bin\n"
+            for version in ("21.1.2", "21.1.2", "5.0.0 ")
+        )
+
+    log = probe(r"D:\a\epcsaft\out\bld\rattler-build_epcsaft_1796688309")
+    identity = windows.compiler_identity(log)
+    assert identity.splitlines() == [
+        "CC: clang version 21.1.2, Target: x86_64-pc-windows-msvc",
+        "CXX: clang version 21.1.2, Target: x86_64-pc-windows-msvc",
+        "F77: clang version 5.0.0, Target: x86_64-pc-windows-msvc",
+    ]
+    assert identity == windows.compiler_identity(probe(r"C:\Temp\other\bld\rattler-build_epcsaft_1797777777"))
+    assert identity != windows.compiler_identity(log.replace("21.1.2", "21.1.3", 1))
+    assert identity != windows.compiler_identity(log.replace("5.0.0", "5.0.1"))
+    assert identity != windows.compiler_identity(log.replace("x86_64", "aarch64"))
+    with pytest.raises(ValueError, match="compiler"):
+        windows.compiler_identity(log.split("clang version 5")[0])
+
+
 @pytest.mark.parametrize("python", ["3.12", "3.13", "3.14"])
 def test_single_variant_and_pinned_source(tmp_path, python):
     archive = tmp_path / "archive with spaces.tar.gz"

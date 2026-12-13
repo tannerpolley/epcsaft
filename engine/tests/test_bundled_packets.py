@@ -63,6 +63,28 @@ def stager(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return stager
 
 
+def test_dist_stamps_copied_and_generated_members(
+    tmp_path: Path, stager: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    stager.stage(source)
+    monkeypatch.setattr(stager, "DATA", source)
+    monkeypatch.setattr(sys, "argv", [str(STAGER), "dist"])
+    epoch = 1704067200
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", str(epoch))
+    for mtime in (epoch - 86400, epoch + 86400):
+        os.utime(source / ETHANOL / "packet.toml", (mtime, mtime))
+        dist = tmp_path / str(mtime)
+        (dist / "tools").mkdir(parents=True)
+        monkeypatch.setenv("MESON_PROJECT_DIST_ROOT", str(dist))
+        stager.main()
+        files = {p.relative_to(dist).as_posix(): p.stat().st_mtime for p in dist.rglob("*") if p.is_file()}
+        assert {
+            "tools/validate_packets.py", "data/bundled/packet-index.json", f"data/bundled/{ETHANOL}/packet.toml",
+        } <= files.keys()
+        assert set(files.values()) == {epoch}
+
+
 def test_staging_refuses_uncleared_packets(stager: ModuleType) -> None:
     packets = stager.selection()
     for ref in ("held-2014-strategy2/1", "held-2014-strategy2/2", "feos-esper-2023/1", "feos-rehner-2023/1"):
