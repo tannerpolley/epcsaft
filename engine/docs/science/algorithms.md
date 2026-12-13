@@ -103,6 +103,27 @@ a homogeneous point or an explicitly selected phase. Flat Mole reads of
 equilibrium system calorics and absolute extensive system reads keep their
 existing bases.
 
+A homogeneous State retains its model's immutable thermal record for
+`caloric_on_basis(quantity, basis, mass=False)`. StatePoint options `enthalpyF`, `enthalpyNF`, `entropyF`, `entropyNF`,
+`gibbsEnergyF`, and `gibbsEnergyNF` select the thermal reference independently
+of Mole or Mass. Apply the required species shifts from
+`formation_caloric_projection`. For a referenced reacting phase, project the
+supplied anchors and check the resulting neutral constraint for the requested
+quantity. For a reaction-completed species, any supplied offset must also
+allow the neutral reaction rows to hold on both bases. The signed shifts
+therefore obey $\nu\,d h=0$ and $\nu\,d s=0$ for the respective terms.
+The enthalpy constraint uses $g-Tg_T$ and the entropy constraint uses
+$-g_T$. Gibbs consumes both. Keep the source and anchor from each supplied
+record during species selection and record transfer.
+
+For `coexistence_enthalpy_gap`, select a liquid and a vapor in the same
+published, row-qualified equilibrium result at common $T,P$. Check their
+mechanical slopes. Pure saturation uses the existing two-density driver. At
+identical phase compositions, including a declared azeotrope, subtract residual
+enthalpies directly. With different compositions evaluate the complete
+enthalpy of each phase. Convert each enthalpy on its own mass basis before
+forming a mass difference.
+
 For the centered polynomial, evaluate $C_p=\sum_k a_k(T-T_{ref})^k$ and anchor
 $h$ and $s$ at the supplied $T_{ref}$. The constant term uses the exact
 $a_0\log(T/T_{ref})$ identity. No insertion derivative at a zero composition

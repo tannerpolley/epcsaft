@@ -904,6 +904,12 @@ struct IpoptDiagnostics final {
 };
 enum class SolvedStateObservableKind;
 struct SolvedStateActionResult;
+struct CoexistenceEnthalpyGap final {
+    double value, temperature, pressure;
+    std::vector<double> liquid_composition, vapor_composition;
+    std::string quantity, unit;
+};
+
 struct EquilibriumResult final {
     Attempt attempt = Attempt::Cold;
     Retry retry = Retry::None;
@@ -940,6 +946,9 @@ struct EquilibriumResult final {
     EPC_API std::vector<double> phase_fractions() const;
     EPC_API std::vector<DensityBranch> identified_phase_states(const CompiledSystem&) const;
     EPC_API SolvedStateActionResult system_property(const CompiledSystem&, SolvedStateObservableKind, bool molar = false) const;
+    EPC_API double phase_caloric(const CompiledSystem&, std::size_t phase, CaloricQuantity, CaloricBasis, bool mass = false) const;
+    EPC_API CoexistenceEnthalpyGap coexistence_enthalpy_gap(const CompiledSystem&, std::size_t liquid,
+        std::size_t vapor, bool mass = false) const;
     std::optional<double> electric_potential_difference_v;  // second liquid minus first
     std::vector<double> mole_fractions;
     std::vector<double> molar_densities;
@@ -1367,7 +1376,8 @@ struct ReferenceCalorics final {
 };
 // T columns through max(jets.temperature_order, 1); reads pressure, parameters, pairs and errors.
 EPC_API ReferenceCalorics reference_calorics(const CompiledSystem &compiled, double temperature, double pressure,
-                                             const ReferenceJets &jets);
+    const ReferenceJets &jets, CaloricBasis basis = CaloricBasis::Declared, CaloricQuantity quantity = CaloricQuantity::Gibbs,
+    const std::vector<std::size_t>& phase_support = {});
 // Per unit x of one phase: ideal h = sum x(g - T g_T + RT), s = sum x(R - g_T - R ln(x/v rho0)) and cp = sum x(R - T g_TT)
 // from the Taylor polynomial of the anchored g at its centre in (dT, dP, dtheta), exact through the computed order.
 // Unavailable columns are skipped; their consumers refuse the motions that read them.

@@ -66,6 +66,9 @@ from .eos import (  # noqa: E402
     ThermochemistryPacket,
     ThermochemistryRecord,
     ThermochemistryStatus,
+    FormationReference,
+    CaloricBasis,
+    CaloricQuantity,
 )
 from .packet_lookup import find_packets, installed_packet_root  # noqa: E402
 from .parameters import DomainWarning, OutsideDomain, ParameterError, Parameters  # noqa: E402
@@ -224,6 +227,9 @@ __all__ = (
     "ThermochemistryPacket",
     "ThermochemistryRecord",
     "ThermochemistryStatus",
+    "FormationReference",
+    "CaloricBasis",
+    "CaloricQuantity",
     "ReactionThermochemistry",
     "reaction_thermochemistry_density",
     "association_schemes",

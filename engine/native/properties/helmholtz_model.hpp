@@ -338,6 +338,7 @@ struct State final {
     std::optional<double> caloric(PropertyObservable observable) const {
         return calorics.at(static_cast<std::size_t>(observable));
     }
+    EPC_API double caloric_on_basis(CaloricQuantity, CaloricBasis, bool mass = false) const;
     ThermochemistryStatus thermochemistry_status = ThermochemistryStatus::MissingRecord;
     double molar_density = 0.0;
     double molar_volume() const { return 1.0 / molar_density; }
@@ -377,6 +378,8 @@ struct State final {
     std::vector<core::NumericalRank> rank_records;
 
 private:
+    friend class HelmholtzModel;
+    std::shared_ptr<const ThermochemistryRecord> thermochemistry_;
     static std::optional<double> finite_value(double value) {
         return std::isfinite(value) ? std::optional{value} : std::nullopt;
     }
@@ -746,7 +749,7 @@ public:
     const Parameters& parameters() const { return parameters_; }
     const std::vector<ActiveParameter>& active_parameters() const { return active_; }
     EPC_API std::vector<double> active_parameter_values() const;
-    const std::optional<ThermochemistryRecord>& thermochemistry() const { return thermochemistry_; }
+    const std::optional<ThermochemistryRecord>& thermochemistry() const { return *thermal_record_; }
 
     void validate_composition(const std::vector<double>& composition) const;
 
@@ -805,7 +808,7 @@ private:
     Parameters parameters_;
     AssociationPlan association_plan_;
     std::vector<ActiveParameter> active_;
-    std::optional<ThermochemistryRecord> thermochemistry_;
+    std::shared_ptr<const std::optional<ThermochemistryRecord>> thermal_record_;
     core::ModelToken lifetime_ = std::make_shared<const char>();
     mutable std::mutex counters_mutex_;
     mutable SweepCounters counters_;

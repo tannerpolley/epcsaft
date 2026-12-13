@@ -826,13 +826,13 @@ void validate_cation_mixing(const Parameters& p) {
 HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParameter> active,
     std::optional<ThermochemistryRecord> thermochemistry, policy::SolverOptions options)
     : solver_options_(options.resolved({})), parameters_(std::move(parameters)), active_(std::move(active)),
-      thermochemistry_(std::move(thermochemistry)) {
+      thermal_record_(std::make_shared<const std::optional<ThermochemistryRecord>>(std::move(thermochemistry))) {
     const auto& p = parameters_;
     const auto nc = p.component_count(), ns = p.site_count(), pairs = nc * nc, edges = ns * ns;
     require(nc > 0, p.ideal_gas ? "ideal-gas molar masses" : "segment_count");
     require(p.charge_number.size() == nc, p.ideal_gas ? "ideal-gas neutral species" : "charge_number");
     const bool ions = std::any_of(p.charge_number.begin(), p.charge_number.end(), [](int z) { return z != 0; });
-    if (thermochemistry_) validate_thermochemistry(*thermochemistry_, nc);
+    if (this->thermochemistry()) validate_thermochemistry(*this->thermochemistry(), nc);
     if (p.ideal_gas) {
         require(positive_vector(p.molar_mass_kg_per_mol), "ideal-gas molar masses");
         require(!ions, "ideal-gas neutral species");
@@ -1067,8 +1067,8 @@ detail::PredicateSignature HelmholtzModel::predicate_signature(
 ) const {
     result.clear();
     for (const auto fraction : composition) result.push_back(fraction > 0.0);
-    if (ideal && thermochemistry_.has_value()) {
-        for (const auto& intervals : thermochemistry_->component_intervals) {
+    if (ideal && thermochemistry().has_value()) {
+        for (const auto& intervals : thermochemistry()->component_intervals) {
             for (const auto& interval : intervals)
                 result.push_back(ideal_interval_contains(interval, temperature));
         }
@@ -1792,19 +1792,19 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     IdealIntervals intervals;
     auto ideal_status = Status::MissingThermochemistry;
     bool endpoint = false;
-    if (need_ideal && thermochemistry_) {
-        intervals = select_ideal_intervals(*thermochemistry_, t);
+    if (need_ideal && thermochemistry()) {
+        intervals = select_ideal_intervals(*thermochemistry(), t);
         const auto present = [&](std::size_t i) { return x[i] > 0.0; };
         const auto required = [&](std::size_t i) { return present(i) || std::any_of(directions.begin(), directions.end(),
             [i](const auto& d) { return d.composition[i] != 0.0; }); };
-        const auto coverage = ideal_coverage(*thermochemistry_, intervals, required);
+        const auto coverage = ideal_coverage(*thermochemistry(), intervals, required);
         if (coverage == ThermochemistryStatus::Available) {
             ideal_status = Status::Available;
             for (std::size_t i = 0; i < intervals.size(); ++i)
                 if (required(i) && (t == intervals[i]->lower || t == intervals[i]->upper)) endpoint = true;
         } else {
             if (coverage == ThermochemistryStatus::OutsideInterval) ideal_status = Status::OutsideInterval;
-            if (ideal_coverage(*thermochemistry_, intervals, present) != ThermochemistryStatus::Available) intervals.clear();
+            if (ideal_coverage(*thermochemistry(), intervals, present) != ThermochemistryStatus::Available) intervals.clear();
         }
     }
 
@@ -1836,7 +1836,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     const bool ion_free_insertion = tape_residual && ion_free && !undefined_insertion;
     work.recordings = (tape_residual || !intervals.empty()) && ensure_tape(workspace, point, center.point.sites,
         predicate_signature(t, x, !intervals.empty()), intervals,
-        thermochemistry_ ? thermochemistry_->standard_pressure : 0.0, tape_residual, ion_free_insertion);
+        thermochemistry() ? thermochemistry()->standard_pressure : 0.0, tape_residual, ion_free_insertion);
     if (work.recordings) center.paths.clear();
     if (tape_residual || !intervals.empty()) workspace.tape->site_values = center.point.sites;
     work.thermal_evaluations = std::count_if(intervals.begin(), intervals.end(), [](auto interval) { return interval != nullptr; });
@@ -2495,6 +2495,38 @@ HelmholtzDerivatives HelmholtzModel::state_derivatives(detail::HelmholtzWorkspac
     return result;
 }
 
+double State::caloric_on_basis(CaloricQuantity quantity, CaloricBasis basis, bool mass) const {
+    core::Scope scope("caloric_on_basis");
+    CaloricOffsets offsets;
+    for (std::size_t i = 0; i < composition.size(); ++i) {
+        const auto x = composition[i];
+        if (x == 0.0) continue;
+        const auto context = caloric_basis_context(i, basis, quantity);
+        if (!thermochemistry_ || thermochemistry_->component_intervals[i].empty())
+            throw std::invalid_argument(context + "missing thermal record");
+        if (!ideal_interval(thermochemistry_->component_intervals[i], temperature))
+            throw std::invalid_argument(context + "temperature outside thermal interval");
+        const auto shift = caloric_offsets(*thermochemistry_, i, basis, quantity);
+        offsets.enthalpy += x * shift.enthalpy;
+        offsets.entropy += x * shift.entropy;
+    }
+    const auto read = [&](PropertyObservable property, double shift) {
+        const auto value = caloric(property);
+        if (!value) throw std::invalid_argument("total caloric unavailable on " + std::string(caloric_basis_name(basis)) + " basis");
+        return *value + shift;
+    };
+    double value = 0.0;
+    if (quantity != CaloricQuantity::Entropy) value = read(PropertyObservable::TotalEnthalpy, offsets.enthalpy);
+    if (quantity == CaloricQuantity::Entropy) value = read(PropertyObservable::TotalEntropy, offsets.entropy);
+    if (quantity == CaloricQuantity::Gibbs) value -= temperature * read(PropertyObservable::TotalEntropy, offsets.entropy);
+    if (mass) {
+        if (!molar_mass) throw std::invalid_argument("mass caloric requires the molar mass of every occupied species");
+        value /= *molar_mass;
+    }
+    if (!std::isfinite(value)) throw std::invalid_argument("nonfinite caloric on " + std::string(caloric_basis_name(basis)) + " basis");
+    return value;
+}
+
 std::optional<double> HelmholtzModel::state_pressure(double t, double rho, const std::vector<double>& x) const try {
     const auto d = evaluate(t, 1.0 / rho, x, DerivativeOrder::FixedParameterGradient);
     const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
@@ -2666,9 +2698,12 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         }
         out.permittivity_parameter_derivative[a] = optional(key("permittivity_parameter_derivative", a), eps_a, closure);
     }
-    const auto ideal = thermochemistry_ ? evaluate_ideal_properties(*thermochemistry_, t, rho, x)
+    const auto ideal = thermochemistry() ? evaluate_ideal_properties(*thermochemistry(), t, rho, x)
                                        : IdealPropertiesEvaluation{};
-    if (thermochemistry_) out.thermochemistry_status = ideal.status;
+    if (thermochemistry()) {
+        out.thermochemistry_ = {thermal_record_, &*thermochemistry()};
+        out.thermochemistry_status = ideal.status;
+    }
     for (std::size_t k = 0; k < thermal.size(); ++k) {
         const auto name = caloric_name(1, k);
         auto& residual = out.calorics[static_cast<std::size_t>(property_observable(1, k))];
@@ -2715,7 +2750,7 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         const double fnt = h(2 + i, 0), fnv = h(2 + i, 1);
         volumes[i] = optional(key("partial_molar_volume", i), -r * t * (1.0 / v - fnv) / pv);
         if (!out.caloric(PropertyObservable::IdealEnthalpy)) continue;
-        const auto& intervals = thermochemistry_->component_intervals[i];
+        const auto& intervals = thermochemistry()->component_intervals[i];
         const auto* interval = ideal_interval(intervals, t);
         if (!interval) {
             const auto cause = intervals.empty() ? Status::MissingThermochemistry : Status::OutsideInterval;
@@ -2723,7 +2758,7 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
                 out.unavailable_properties.emplace_back(key(name, i), cause);
             continue;
         }
-        const auto p0 = thermochemistry_->standard_pressure;
+        const auto p0 = thermochemistry()->standard_pressure;
         const auto ideal = evaluate_ideal_correlation(interval->correlation, t, p0);
         const double ln_phi_t = fnt + fnv * vt + 1.0 / t - vt / v;
         enthalpies[i] = optional(key("partial_molar_enthalpy", i), ideal.h - r * t * t * ln_phi_t);
