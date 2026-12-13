@@ -258,6 +258,14 @@ records. `nasa-cea-condensed-thermochemistry/1` contains 834 source records
 for condensed products and reactants. Select ideal-gas calorics from one of the
 ideal-gas packets.
 
+For caller-supplied curves, `ThermochemistryPacket` also reads version 1
+`ideal-gas-cp-correlation-records` JSON. Choose `planck-einstein` for
+`IdealOscillatorSum` or `wilhoit-rmg` for `IdealScaledPolynomial`. Each
+interval declares its endpoints, their inclusion flags, and enthalpy and
+entropy at a reference temperature it owns. Use the packet pressure as
+the source pressure. See the [packet contract](https://github.com/tannerpolley/epcsaft/blob/main/data/docs/packet-contract.md#ideal-gas-heat-capacity-correlations)
+for coefficient order and units. Neither form supplies a formation reference.
+
 ## Parameter domain warnings
 
 A completed state, property evaluation or equilibrium solve emits one

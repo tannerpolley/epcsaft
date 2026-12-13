@@ -22,7 +22,7 @@ from pyomo.environ import ConcreteModel, Constraint, ExternalFunction, value  # 
 
 from epcsaft import ActiveParameter, IdealDIPPR107, IdealNASA7, IdealNASA9, IdealPolynomial, IdealShomate, Mixture, Parameters, Pure
 from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R
-from epcsaft import OsmoticPressureStatus, State, _core, regression
+from epcsaft import IdealOscillatorSum, IdealScaledPolynomial, OsmoticPressureStatus, State, _core, regression
 from epcsaft.parameters import document_mapping
 from epcsaft.eos import (
     DensityBranch, ParameterActionDirection, ParameterError, ParameterFamily, PressureActionDirection, PropertyObservable,
@@ -225,13 +225,35 @@ def test_write_back_across_families() -> None:
     IdealNASA7([0.9335, 0.02642, 6.106e-6, -2.198e-8, 9.515e-12, -13958.5, 19.2017]),
     IdealNASA9([-243314.4, 4656.27, -29.3947, 0.118895, -1.37631e-4, 8.81482e-8, -2.34299e-11, -35403.35, 184.175]),
     IdealDIPPR107([59.192, 176.56, 1626.5, 95.23, 726.2], 300.5, 2345.6, 270.1),
-], ids=["polynomial", "shomate", "nasa7", "nasa9", "dippr107"])
+    IdealOscillatorSum([8.314462618, 4.0, 31.94, 800., 29.98, 2382.], 298.15, 2345.6, 270.1),
+    IdealScaledPolynomial([4*R, 21.5*R, 1068.68, .0977518, -16.3067, 26.2524, -12.6785], 400., 1234.5, 161.2),
+], ids=["polynomial", "shomate", "nasa7", "nasa9", "dippr107", "planck-einstein", "wilhoit-rmg"])
 def test_every_thermochemistry_form_exports(form: Any) -> None:
     """F2: every coefficient and anchor nonzero and distinct, so a dropped or permuted slot changes the callback."""
     model = Pure(Parameters.from_json(parameters_json("gross-2001-propane", 3), components=["propane"]),
                  thermochemistry=record(form, upper=450.0))
     assert all((model.state(T, P=1.0e3, phase="vapor").ideal_isobaric_heat_capacity or 0.0) > 0.0 for T in (250.0, 350.0, 450.0))
     assert_callback_equals_native(model)
+
+
+@pytest.mark.parametrize("form", [
+    IdealOscillatorSum([8., 4., 2., 800.], 275., 100., 25.),
+    IdealScaledPolynomial([32., 100., 400., .5, .3, .2, .1], 275., 100., 25.),
+])
+def test_thermal_coefficient_change_at_fixed_species(form: Any) -> None:
+    params = Parameters.from_json(parameters_json("gross-2001-propane", 3), components=["propane"])
+    original = Pure(params, thermochemistry=record(form))
+    form.coefficients = [*form.coefficients[:-1], 2*form.coefficients[-1]]
+    changed = Pure(params, thermochemistry=record(form))
+    values = []
+    for model in (original, changed, original):
+        text = property_asl_record(model)
+        value = property_fgh(text, [300., 1e6, 1.], 1, 0)[0]
+        batch = model.pressure_actions(300., 1e6, phase="liquid", directions=[PressureActionDirection()],
+                                       observables=[PropertyObservable.TotalEnthalpy, PropertyObservable.LogFugacityCoefficient])
+        assert value == batch.results[0].value
+        values.append(value)
+    assert values[0] == values[2] != values[1]
 
 
 CHARGED = {"NaCl": (("held-cameretti-sadowski-2008", 3), BRINE, [0.96, 0.02, 0.02], [0.0, 1.0, 1.0]),
