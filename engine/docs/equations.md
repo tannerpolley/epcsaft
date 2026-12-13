@@ -514,7 +514,7 @@ $$
 - Section: Thermodynamic properties
 - Status: Exact derivation
 - Source: [Gross2001], Eq.~(A.22), expanded at fixed temperature and composition; [Chapman1990], Eqs.~(15), (21) for association
-- Description: Neutral homogeneous-fluid expansion in molar density rho_m (mol/m³). B, C and D have units m³/mol, m⁶/mol² and m⁹/mol³. Charged declarations are excluded because screening is nonanalytic at vacuum.
+- Description: Neutral homogeneous-fluid expansion in molar density rho_m (mol/m³). B, C and D have units m³/mol, m⁶/mol² and m⁹/mol³. SecondVirial and ThirdVirial observe B and C at fixed T and mole fractions. Charged declarations are excluded because screening is nonanalytic at vacuum.
 - Change note: Ordinary Taylor coefficients include the factorial. Differentiate at fixed temperature, composition and record topology per native parameter unit where the two-sided derivative exists.
 
 $$
@@ -1428,10 +1428,25 @@ $$
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.32)
 - Description: Natural logarithm of the component fugacity coefficient.
-- Change note: Available only when the compressibility factor is positive.
+- Change note: The logarithm requires positive reference pressure. At prescribed pressure the target fixes the reference, while the reported compressibility factor uses the achieved EOS pressure at the returned density.
 
 $$
-\ln\phi_i=\frac{\mu_i^r}{RT}-\ln Z.
+\ln\phi_i=\frac{\mu_i^r}{RT}-\ln\frac{P_{\rm ref}}{\rho RT},\qquad
+P_{\rm ref}=\begin{cases}P_* & (T,P_*,x),\\ P_{\rm EOS} & (T,\rho,x).\end{cases}
+$$
+
+## `log_fugacity_amount_jacobian`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Chain rule for `log_fugacity_coefficient` with normalized phase composition at fixed T and P
+- Description: Component rows and independently varied amount columns in mol⁻¹. N is the positive amount of this phase in mol.
+- Change note: Evaluate the extensive Helmholtz derivative with implicit pressure closure on one regular branch. Ionic columns use the formal off-neutral EOS extension. A species gauge shift by z times a scalar leaves the double contraction invariant when both vectors are neutral.
+
+$$
+M_{ij}=\left(\frac{\partial\ln\phi_i}{\partial n_j}\right)_{T,P,n_{k\ne j}}
+=\frac{D_x\ln\phi_i[e_j-x]}{N},\qquad
+s^\mathsf{T}M\nu\quad(s^\mathsf{T}z=z^\mathsf{T}\nu=0).
 $$
 
 ## `homogeneous_free_energies`
@@ -1758,6 +1773,21 @@ $$
 
 $$
 \bar s_i=s_i^\circ-RL_i-RTd_i,\qquad L_i=\ln\frac{x_i\rho_mRT}{P^\circ}+\Phi_{n_i}.
+$$
+
+## `partial_molar_calorics`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Euler homogeneity of the extensive properties, `partial_molar_enthalpy` and `partial_molar_volume`
+- Description: Partial molar internal energy in J/mol and heat capacities in J/(mol K), at fixed T and P with frozen chemistry.
+- Change note: Evaluate frozen-composition Cv at each state's volume before differentiating in amounts. Combine each residual partial with its own ideal term. Require a positive mechanical slope, an admitted insertion and the species thermal interval. Individual ion entries use the EOS convention. Neutral combinations have physical meaning.
+
+$$
+\bar q_i=\left(\frac{\partial(Nq)}{\partial n_i}\right)_{T,P,n_{j\ne i}}
+=q+D_xq[e_i-x],\quad q\in\{u,c_p,c_v\},\qquad
+\bar u_i=\bar h_i-P\bar v_i,\qquad
+\bar c_{p,i}=\left(\frac{\partial\bar h_i}{\partial T}\right)_{P,x}.
 $$
 
 ## `partial_molar_volume`

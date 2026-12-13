@@ -421,6 +421,14 @@ PreparedPoint prepare(const HelmholtzModel& model, double t, double rho, const s
     return point;
 }
 
+double site_gradient_sensitivity(const Parameters& p, const std::vector<double>& amounts,
+    const std::vector<double>& sites, const double* tangent) {
+    double sensitivity = 0.0;
+    for (std::size_t a = 0; a < sites.size(); ++a)
+        sensitivity += std::abs(tangent[a]) * amounts[p.site_component[a]] * p.site_multiplicity[a] / sites[a];
+    return sensitivity;
+}
+
 struct ActionDirection {
     double temperature = 0.0, molar_density = 0.0;
     std::vector<double> composition, parameter;
@@ -430,7 +438,19 @@ bool is_caloric(PropertyObservable o) { return static_cast<std::size_t>(o) < CAL
 bool is_fugacity(PropertyObservable o) { return o == PropertyObservable::LogFugacityCoefficient; }
 bool is_ideal(PropertyObservable o) { return is_caloric(o) && property_family(o) == 0; }
 bool is_total(PropertyObservable o) { return is_caloric(o) && property_family(o) == 2; }
-std::size_t property_index(PropertyObservable o) { return is_caloric(o) ? property_kind(o) : is_fugacity(o) ? 0 : 3; }
+void pressure_control(PropertyActionResult& row, double pressure, std::size_t order, double increment) {
+    row.status = PropertyActionStatus::Available;
+    row.value = pressure;
+    if (order) row.action = order == 1 ? increment : 0.0;
+    row.energy_order = 0;
+}
+bool thermal_response(PropertyObservable o) {
+    return o == PropertyObservable::SpeedOfSound || o == PropertyObservable::JouleThomsonCoefficient;
+}
+std::size_t property_index(PropertyObservable o) {
+    if (is_caloric(o)) return property_kind(o);
+    return is_fugacity(o) || o == PropertyObservable::Pressure || o == PropertyObservable::CompressibilityFactor ? 0 : 3;
+}
 bool is_heat_capacity(PropertyObservable o) { return property_index(o) >= 3; }
 
 template<class S>
@@ -466,6 +486,8 @@ S residual_cp(const S& t, const S& cv, const S& p_t, const S& v_p) {
     return cv - t * ((p_t * p_t) * v_p) - GAS_CONSTANT_J_PER_MOL_K;
 }
 
+// ALG-ACTIONS supports up to the fifth energy derivative on the homogeneous tape.
+constexpr std::size_t maximum_energy_order = 5;
 using Mask = std::size_t;
 std::size_t degree(Mask mask) { return std::bitset<sizeof(Mask) * CHAR_BIT>(mask).count(); }
 
@@ -508,6 +530,15 @@ struct Jet {
     }
     friend Jet operator/(const Jet& a, const Jet& b) { return a * b.inverse(); }
     friend Jet operator-(Jet a, double b) { a.c[0] -= b; return a; }
+    Jet sqrt() const {
+        Jet root = constant(std::sqrt(front()));
+        for (Mask i = 1; i < size; ++i) {
+            double known = 0.0;
+            for (Mask s = (i - 1) & i; s; s = (s - 1) & i) known += root.c[s] * root.c[i ^ s];
+            root.c[i] = (c[i] - known) / (2.0 * root.front());
+        }
+        return root;
+    }
     Jet log() const {
         const auto delta = (*this - front()) * (1.0 / front());
         Jet result = constant(std::log(front())), power = delta;
@@ -538,6 +569,7 @@ struct TaylorProjection {
     std::map<TaylorKey, TaylorPath> paths;
     std::map<TaylorKey, TaylorPath>& central;
     bool planning = false;
+    std::vector<double>* volume_sites = nullptr;
 
     template<class Project>
     auto project(Project evaluate) {
@@ -572,7 +604,7 @@ struct TaylorProjection {
             }
             ++work.directional_paths;
             tape.implicit_taylor(coefficients, path.order, factor, &work.site_solves, &work.forward_sweeps,
-                &path.residual, &path.values, nullptr, nullptr, association);
+                &path.residual, &path.values, !mask && !t && v == 1 ? volume_sites : nullptr, nullptr, association);
             work.association_residual = std::max(work.association_residual, path.residual);
         }
         return evaluate();
@@ -597,6 +629,11 @@ struct TaylorProjection {
                 continue;
             }
             const auto order = degree(target) + t + v;
+            // Continue planning every lower coefficient and every independent row.
+            if (order > maximum_energy_order) {
+                result.c[target] = NAN;
+                continue;
+            }
             const Mask ts = (Mask{1} << t) - 1, vs = (Mask{1} << v) - 1;
             const Mask labels = target | (ts << ids.size()) | (vs << (ids.size() + t));
             for (Mask subset = labels; subset; subset = (subset - 1) & labels) {
@@ -723,7 +760,7 @@ void validate_action_request(
     const std::vector<DensityActionDirection>& directions
 ) {
     require(directions.size() <= 3, "action order");
-    std::vector<bool> seen(static_cast<std::size_t>(PropertyObservable::LogFugacityCoefficient) + 1, false);
+    std::vector<bool> seen(static_cast<std::size_t>(PropertyObservable::JouleThomsonCoefficient) + 1, false);
     for (const auto observable : observables) {
         const auto index = static_cast<std::size_t>(observable);
         require(index < seen.size() && !seen[index], "observables");
@@ -1075,13 +1112,17 @@ static VirialParameterStatus virial_parameter_status(const Parameters& p, const 
     return Status::Available;
 }
 
-VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const std::vector<double>& composition,
-    bool fourth, bool parameter_columns) const {
-    core::Scope scope("virial_coefficients");
+void HelmholtzModel::validate_virial_inputs(double temperature, const std::vector<double>& composition) const {
     require(std::isfinite(temperature) && temperature > 0.0, "temperature");
     validate_composition(composition);
     if (std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int z) { return z != 0; }))
         throw std::invalid_argument("virial coefficients require a neutral model: charged declaration is nonanalytic at zero density");
+}
+
+VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const std::vector<double>& composition,
+    bool fourth, bool parameter_columns) const {
+    core::Scope scope("virial_coefficients");
+    validate_virial_inputs(temperature, composition);
     VirialCoefficients result;
     const auto read = [&](const auto& energy) {
         result.second = energy.c[1];
@@ -1333,10 +1374,8 @@ HelmholtzDerivatives HelmholtzModel::evaluate_point(detail::HelmholtzWorkspace& 
             const double defect = std::max(prepared.convergence.residual, prepared.convergence.floor.value_or(0.0));
             for (std::size_t j = 0; j < lanes; ++j) {
                 out.gradient[columns[j]] = partial[columns[j]] + dsite.dot(tangent.col(j));
-                double sensitivity = 0.0;
-                for (std::size_t a = 0; stationary && a < count; ++a)
-                    sensitivity += std::abs(tangent(a, j)) * amounts[parameters_.site_component[a]] * parameters_.site_multiplicity[a] / sites[a];
-                out.gradient_floor = std::max(out.gradient_floor, sensitivity * defect);
+                if (stationary) out.gradient_floor = std::max(out.gradient_floor,
+                    site_gradient_sensitivity(parameters_, amounts, sites, tangent.col(j).data()) * defect);
             }
         } else for (auto i : columns) out.gradient[i] = partial[i];
     }
@@ -1583,7 +1622,7 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
     using Status = PropertyActionStatus;
     validate_point(t, v, amounts);
     const auto order = directions.size(), nc = amounts.size(), width = 2 + nc + active_.size();
-    require(coordinates ? order == 2 : order >= 3 && order <= 5, "energy action order");
+    require(coordinates ? order == 2 : order >= 3 && order <= maximum_energy_order, "energy action order");
     const auto point = action_point(*this, t, v, amounts);
     const double total = std::accumulate(amounts.begin(), amounts.end(), 0.0);
     auto normalized = directions;
@@ -1861,7 +1900,22 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     return out;
 }
 
+static std::optional<properties::PressurePoint> direct_pressure_replay(const HelmholtzModel& model, double t,
+    const std::vector<double>& x, const properties::PressurePoint& sample, std::optional<core::Convergence>& failure) {
+    if (!properties::pressure_publication_replay(sample, GAS_CONSTANT_J_PER_MOL_K * t, model.solver_options().value(policy::density)))
+        return {};
+    try {
+        auto endpoint = properties::wider_pressure(model, t, sample.density, x);
+        core::retain_first(failure, endpoint.first_numerical_failure);
+        return endpoint;
+    } catch (const std::runtime_error& error) {
+        core::retain_failure(failure, error, "wider direct-density pressure");
+        return {};
+    }
+}
+
 struct HelmholtzModel::PressureActionCenter {
+    std::optional<double> replayed_pressure;
     double density = 0.0;
     PreparedPoint point;
     std::optional<core::Convergence> refusal;
@@ -1876,12 +1930,17 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     using Status = PropertyActionStatus;
     std::array<bool, 5> ideal{}, residual{};
     const auto count = directions.size();
+    using O = PropertyObservable;
     std::vector<PropertyActionResult> rows;
+    bool need_pressure = false, need_mass = false, need_slope = false;
     for (auto observable : observables) {
-        require(root || !is_fugacity(observable), "log fugacity coefficient needs the pressure chart");
         const auto kind = property_index(observable);
-        if (is_ideal(observable) || is_total(observable)) ideal[kind] = true;
-        if (!is_ideal(observable) && !is_fugacity(observable)) residual[kind] = true;
+        if (is_ideal(observable) || is_total(observable) || thermal_response(observable)) ideal[kind] = true;
+        if (is_caloric(observable) && !is_ideal(observable)) residual[kind] = true;
+        if (thermal_response(observable)) residual[3] = true;
+        if (observable == O::SpeedOfSound) need_mass = ideal[4] = residual[4] = true;
+        if ((!root && observable == O::Pressure) || observable == O::CompressibilityFactor) need_pressure = true;
+        if (!is_ideal(observable) && kind == 3) need_slope = true;
         const auto components = is_fugacity(observable) ? x.size() : 1;
         for (std::size_t i = 0; i < components; ++i)
             rows.push_back({observable, is_fugacity(observable) ? std::optional{i} : std::nullopt, {}, {},
@@ -1889,7 +1948,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     }
     const bool fugacity = std::any_of(rows.begin(), rows.end(), [](const auto& row) { return row.component.has_value(); });
     const bool need_ideal = std::any_of(ideal.begin(), ideal.end(), [](bool v) { return v; });
-    const bool need_residual = fugacity || std::any_of(residual.begin(), residual.end(), [](bool v) { return v; });
+    const bool need_residual = need_pressure || need_slope || fugacity || std::any_of(residual.begin(), residual.end(), [](bool v) { return v; });
     const bool close_density = root && root->convergence.stop == core::Stop::converged &&
         (need_residual || ideal[2] || observables.empty() || count > 1);
     const bool ion_free = parameters_.electrolyte_form.declared() && !detail::charged_support(x, parameters_);
@@ -1897,6 +1956,12 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     for (std::size_t i = 0; undefined_insertion && i < x.size(); ++i)
         if (x[i] > 0.0 && dielectric_solvent_component(i, parameters_)) undefined_insertion = false;
 
+    bool mass_available = true, mass_direction = true;
+    if (need_mass) for (std::size_t i = 0; i < x.size(); ++i) {
+        if (parameters_.molar_mass_kg_per_mol[i] > 0.0) continue;
+        if (x[i] > 0.0) mass_available = false;
+        for (const auto& d : directions) if (d.composition[i] != 0.0) mass_direction = false;
+    }
     IdealIntervals intervals;
     auto ideal_status = Status::MissingThermochemistry;
     bool endpoint = false;
@@ -1921,6 +1986,9 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     PressureActionCenter local;
     auto& center = shared ? *shared : local;
     const bool fresh = !core::bitwise_equal(center.density, rho);
+    const bool direct_pressure = fresh && !root && !parameters_.ideal_gas && (need_pressure || fugacity);
+    const bool stationary = parameters_.site_pathway.empty() && parameters_.site_correction.empty();
+    double gradient_floor = 0.0;
     if (fresh) {
         center = {};
         center.density = rho;
@@ -1929,6 +1997,9 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             observations.drain(center.point.diagnostics.site_conditioning);
             center.factorization = association_factorization(parameters_, rho, center.point.sites,
                 workspace.evaluation.association.delta, x, center.point.status, center.point.diagnostics, solver_options_);
+            // Nonstationary sites need the mixed site derivatives in the State error estimate.
+            if (direct_pressure && !stationary && center.point.status == Status::Available)
+                gradient_floor = evaluate_point(workspace, t, 1.0 / rho, x, DerivativeOrder::StateHessian).gradient_floor;
         } catch (const core::ConvergenceFailure& failure) {
             center.refusal = failure.record;
             retain_density_failure(center.point.diagnostics.first_numerical_failure, failure, "density action association");
@@ -2013,6 +2084,8 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         const auto* factor = available ? center.factorization.get() : nullptr;
         TaylorProjection series{*workspace.tape, point, motion, rho, factor,
             center.point.association ? &*center.point.association : nullptr, work, {}, center.paths};
+        std::vector<double> volume_sites;
+        if (direct_pressure && factor && stationary) series.volume_sites = &volume_sites;
         const auto eos = [&](const auto& labels) {
             const auto [temperature, density] = series.coordinates(labels);
             return pressure_value(temperature, density, series.partial(labels, 0, 1));
@@ -2064,7 +2137,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             else if (!available) need[3] = need[4] = false;
             auto vt = temperature.constant(0.0), vp = vt, pt = vt;
             bool stable = false;
-            if (need[3]) {
+            if (need_slope && available && tape_residual) {
                 const auto pv = pressure_volume(temperature, density, phi(0, 2));
                 if (!root) slope = -pv.front() / (rho * rho);
                 stable = series.planning || (std::isfinite(pv.front()) && pv.front() < 0.0);
@@ -2078,6 +2151,33 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             std::array<Jet, 5> ideal_values{};
             for (std::size_t k = 0; k < ideal.size(); ++k) if (ideal[k] && !intervals.empty())
                 ideal_values[k] = series.partial(labels, 0, 0, workspace.tape->ideal_offset + k);
+            auto z = temperature.constant(0.0);
+            if (tape_residual && (need_pressure || (fugacity && !root))) {
+                const auto fv = phi(0, 1);
+                z = (volume * fv - 1.0) * -1.0;
+                if (direct_pressure && available) {
+                    // The central relative-volume path already carries Phi_VV / (2 rho²) for any action.
+                    const double vv = series.coefficient({0, 0, 1}, 2, 0);
+                    if (!series.planning) {
+                        const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
+                        if (series.volume_sites) {
+                            const auto& c = center.point.convergence;
+                            const auto& sites = center.point.sites;
+                            gradient_floor = rho * site_gradient_sensitivity(parameters_, x, sites, volume_sites.data() + sites.size())
+                                * std::max(c.residual, c.floor.value_or(0.0));
+                        }
+                        const double site = rt * gradient_floor;
+                        const properties::PressurePoint sample{rho, pressure_value(t, 1.0 / volume.front(), fv.front()),
+                            rt * (1 + 2 * vv), 0, properties::pressure_roundoff(rt, rho, fv.front()) + site, site, {}, {}};
+                        if (const auto endpoint = direct_pressure_replay(*this, t, x, sample, work.first_numerical_failure))
+                            center.replayed_pressure = endpoint->pressure;
+                        center.point.diagnostics.first_numerical_failure = work.first_numerical_failure;
+                    }
+                }
+                if (center.replayed_pressure) z.c[0] = *center.replayed_pressure / (rho * (GAS_CONSTANT_J_PER_MOL_K * t));
+                if (root && root->pressure_replayed)
+                    z.c[0] = root->pressure_closure.achieved_pressure_pa / (rho * GAS_CONSTANT_J_PER_MOL_K * t);
+            }
             std::vector<std::optional<Jet>> results;
             for (const auto& row : rows) {
                 const auto o = row.observable;
@@ -2090,9 +2190,39 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
                         const auto mu = series.partial(shifted, 0, 0);
                         value = temperature.constant(0.0);
                         std::copy_n(mu.c.begin() + value->size, value->size, value->c.begin());
+                        if (!root) {
+                            if (z.front() > 0.0) *value = *value - z.log();
+                            else value.reset();
+                        }
+                    }
+                } else if (o == O::Pressure || o == O::CompressibilityFactor) {
+                    if (tape_residual) {
+                        value = o == O::Pressure ? GAS_CONSTANT_J_PER_MOL_K * temperature * density * z : z;
+                        if (o == O::Pressure && center.replayed_pressure) value->c[0] = *center.replayed_pressure;
+                    }
+                } else if (thermal_response(o)) {
+                    if (stable && !intervals.empty()) {
+                        const auto cp = thermal[3] + ideal_values[3];
+                        if (cp.front() > 0.0 && o == O::JouleThomsonCoefficient)
+                            value = (temperature * vt - volume) / cp;
+                        if (cp.front() > 0.0 && o == O::SpeedOfSound && mass_available) {
+                            const auto cv = thermal[4] + ideal_values[4];
+                            auto mass = temperature.constant(0.0);
+                            const auto& m = parameters_.molar_mass_kg_per_mol;
+                            mass.c[0] = std::inner_product(x.begin(), x.end(), m.begin(), 0.0);
+                            for (std::size_t a = 0; a < labels.size(); ++a) {
+                                const auto& dx = motion[labels[a]].composition;
+                                mass.c[Mask{1} << a] = std::inner_product(dx.begin(), dx.end(), m.begin(), 0.0);
+                            }
+                            if (cv.front() > 0.0) value = (-1.0 * cp / (cv * vp * density * density * mass)).sqrt();
+                        }
                     }
                 } else if (!is_caloric(o)) {
-                    if (stable) value = o == PropertyObservable::MolarVolumeTemperatureDerivative ? vt : vp;
+                    if (stable) {
+                        if (o == O::IsothermalCompressibility) value = -1.0 * density * vp;
+                        else if (o == O::IsobaricExpansivity) value = density * vt;
+                        else value = o == O::MolarVolumeTemperatureDerivative ? vt : vp;
+                    }
                 } else if ((!is_ideal(o) || !intervals.empty()) && (!is_total(o) || !intervals.empty())
                     && (is_ideal(o) || need[k])) {
                     value = is_ideal(o) ? ideal_values[k] : thermal[k];
@@ -2125,7 +2255,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             return result;
         });
         if (mixed) out.density_mixed_action = densities.back() * std::accumulate(scale.begin(), scale.end(), 1.0, std::multiplies<>());
-        if (fugacity) {
+        if (root && fugacity) {
             auto [temperature, unused] = series.coordinates(ids);
             auto p = temperature.constant(pressure);
             for (std::size_t i = 0; i < count; ++i) p.c[Mask{1} << i] = dp[i] / scale[i];
@@ -2142,7 +2272,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     const double product = std::accumulate(scale.begin(), scale.end(), 1.0, std::multiplies<>());
     for (std::size_t i = 0; i < rows.size(); ++i) {
         auto& row = rows[i];
-        const bool only_ideal = is_ideal(row.observable), thermal = only_ideal || is_total(row.observable);
+        const bool only_ideal = is_ideal(row.observable), thermal = only_ideal || is_total(row.observable) || thermal_response(row.observable);
         const auto kind = property_index(row.observable);
         auto& jet = projected[i];
         const bool ion_row = row.component && parameters_.charge_number[*row.component] != 0;
@@ -2160,6 +2290,9 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             row.status = available ? Status::AssociationResidual : association_status;
         else if ((root || (!only_ideal && kind == 3)) && !(slope > 0.0 && std::isfinite(slope)))
             row.status = Status::PressureSingular;
+        else if (row.observable == O::SpeedOfSound && (!mass_available || !mass_direction)) row.status = Status::MissingMolarMass;
+        else if (!jet) row.status = Status::CentralPropertyUnavailable;
+        else if (row.energy_order > maximum_energy_order) row.status = Status::EnergyOrderUnavailable;
         if (jet && std::isfinite(jet->front())) row.value = jet->front();
         else if (jet) row.status = Status::Nonfinite;
         if (count && jet && row.status == Status::Available) {
@@ -2167,6 +2300,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             if (std::isfinite(action)) row.action = action;
             else row.status = Status::Nonfinite;
         }
+        if (root && row.observable == O::Pressure) pressure_control(row, pressure, count, count ? dp.front() : 0.0);
         out.maximum_energy_order = std::max(out.maximum_energy_order, row.energy_order);
     }
     out.results = std::move(rows);
@@ -2205,6 +2339,103 @@ PropertyActionBatch HelmholtzModel::density_actions(
     auto& workspace = lease.get();
     return directional_actions(workspace, temperature, molar_density, mole_fractions, observables, directions,
                                nullptr, {}, 0.0, nullptr, mixing);
+}
+
+namespace {
+const char* action_unit(PropertyObservable o) {
+    using O = PropertyObservable;
+    if (is_caloric(o)) return property_kind(o) < 2 ? "J/mol" : "J/(mol*K)";
+    switch (o) {
+        case O::MolarVolumeTemperatureDerivative: return "m^3/(mol*K)";
+        case O::MolarVolumePressureDerivative: return "m^3/(mol*Pa)";
+        case O::Pressure: return "Pa";
+        case O::IsothermalCompressibility: return "1/Pa";
+        case O::IsobaricExpansivity: return "1/K";
+        case O::SpeedOfSound: return "m/s";
+        case O::JouleThomsonCoefficient: return "K/Pa";
+        default: return "1";
+    }
+}
+
+template<class D, class Evaluate>
+DensePropertyActions<D> dense_actions(const std::vector<D>& axes, bool hessian, Evaluate evaluate) {
+    const auto n = axes.size();
+    require(n > 0, "axes");
+    DensePropertyActions<D> out;
+    out.axes = axes;
+    for (std::size_t a = 0; a < n; ++a) {
+        const auto first = evaluate(std::vector<D>{axes[a]});
+        if (!a) {
+            out.jacobian.resize(first.results.size());
+            for (const auto& row : first.results) out.units.emplace_back(action_unit(row.observable));
+            if (hessian) out.hessian.resize(first.results.size(),
+                std::vector(n, std::vector<PropertyActionResult>(n)));
+        }
+        for (std::size_t i = 0; i < first.results.size(); ++i) out.jacobian[i].push_back(first.results[i]);
+        if (hessian) for (std::size_t b = 0; b <= a; ++b) {
+            const auto second = evaluate(std::vector<D>{axes[a], axes[b]});
+            for (std::size_t i = 0; i < second.results.size(); ++i)
+                out.hessian[i][a][b] = out.hessian[i][b][a] = second.results[i];
+        }
+    }
+    return out;
+}
+}  // namespace
+
+DenseDensityActions HelmholtzModel::density_derivatives(double t, double rho, const std::vector<double>& x,
+    const std::vector<PropertyObservable>& observables, const std::vector<DensityActionDirection>& axes, bool hessian) const {
+    core::Scope scope("density_derivatives");
+    require(std::isfinite(t) && t > 0.0, "temperature");
+    require_molar_density(rho);
+    validate_electroneutrality(x);
+    require(!observables.empty(), "observables");
+    const detail::HelmholtzWorkspaceLease lease(*this);
+    PressureActionCenter center;
+    return dense_actions(axes, hessian, [&](const auto& directions) {
+        validate_action_request(*this, observables, directions);
+        return directional_actions(lease.get(), t, rho, x, observables, directions, nullptr, {}, 0.0, &center);
+    });
+}
+
+DensePressureActions HelmholtzModel::pressure_derivatives(double t, double p, const std::vector<double>& x,
+    DensityBranch branch, const std::vector<PropertyObservable>& observables,
+    const std::vector<PressureActionDirection>& axes, bool hessian, std::optional<double> anchor) const {
+    core::Scope scope("pressure_derivatives");
+    validate_electroneutrality(x);
+    require(!observables.empty(), "observables");
+    const detail::HelmholtzWorkspaceLease lease(*this);
+    PressureActionCenter center;
+    std::optional<DensityRoot> root;
+    return dense_actions(axes, hessian, [&](const auto& directions) {
+        return pressure_action(lease.get(), t, p, x, branch, observables, directions, anchor, &root, &center);
+    });
+}
+
+DensePressureActions HelmholtzModel::log_fugacity_amount_jacobian(double t, double p, const std::vector<double>& x,
+    DensityBranch branch, double amount, std::optional<double> anchor) const {
+    core::Scope scope("log_fugacity_amount_jacobian");
+    require(std::isfinite(amount) && amount > 0.0, "phase amount in mol");
+    require(std::isfinite(t) && t > 0.0, "temperature");
+    require(std::isfinite(p) && p > 0.0, "pressure");
+    validate_electroneutrality(x);
+    const std::vector observables{PropertyObservable::LogFugacityCoefficient};
+    const auto resolved = pressure_action_root(t, p, x, branch, observables, 1, anchor);
+    // Only these internally constructed columns may leave the electroneutral tangent space.
+    std::vector<PressureActionDirection> axes(x.size());
+    for (std::size_t j = 0; j < x.size(); ++j)
+        for (std::size_t i = 0; i < x.size(); ++i)
+            axes[j].composition.push_back(((i == j ? 1.0 : 0.0) - x[i]) / amount);
+    const detail::HelmholtzWorkspaceLease lease(*this);
+    PressureActionCenter center;
+    auto out = dense_actions(axes, false, [&](const auto& directions) {
+        if (const auto* failure = std::get_if<PropertyActionBatch>(&resolved)) return *failure;
+        return pressure_action_at_root(lease.get(), t, p, x, observables,
+            {{0.0, 0.0, directions.front().composition, {}}}, {0.0}, std::get<DensityRoot>(resolved), &center);
+    });
+    out.units.assign(x.size(), "1/mol");
+    out.formal_ionic = std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(),
+        [](auto z) { return z != 0; });
+    return out;
 }
 
 // ALG-ACTIONS verification: neighbors stay on the central root through its anchor; a moved root is "branch_changed".
@@ -2287,8 +2518,13 @@ std::vector<PropertyActionBatch> HelmholtzModel::pressure_first_actions(
     require(std::isfinite(pressure) && pressure > 0.0, "pressure");
     validate_composition(mole_fractions);
     const auto resolved = pressure_action_root(temperature, pressure, mole_fractions, branch, observables, 1, anchor_density);
-    if (const auto* refusal = std::get_if<PropertyActionBatch>(&resolved))
-        return std::vector<PropertyActionBatch>(directions.size(), *refusal);
+    if (const auto* refusal = std::get_if<PropertyActionBatch>(&resolved)) {
+        std::vector<PropertyActionBatch> batches(directions.size(), *refusal);
+        for (std::size_t i = 0; i < directions.size(); ++i)
+            for (auto& row : batches[i].results) if (row.observable == PropertyObservable::Pressure)
+                pressure_control(row, pressure, 1, directions[i].pressure);
+        return batches;
+    }
     const auto& root = std::get<DensityRoot>(resolved);
 
     std::vector<PropertyActionBatch> batches(directions.size());
@@ -2360,7 +2596,11 @@ PropertyActionBatch HelmholtzModel::pressure_action(
 
     auto resolved = pressure_action_root(temperature, pressure, mole_fractions, branch,
         observables, directions.size(), anchor_density);
-    if (auto* refusal = std::get_if<PropertyActionBatch>(&resolved)) return std::move(*refusal);
+    if (auto* refusal = std::get_if<PropertyActionBatch>(&resolved)) {
+        for (auto& row : refusal->results) if (row.observable == PropertyObservable::Pressure)
+            pressure_control(row, pressure, directions.size(), directions.empty() ? 0.0 : directions.front().pressure);
+        return std::move(*refusal);
+    }
     const auto& root = std::get<DensityRoot>(resolved);
     if (retained_root) *retained_root = root;
     return pressure_action_at_root(workspace, temperature, pressure, mole_fractions,
@@ -2417,9 +2657,12 @@ PropertyActionBatch HelmholtzModel::pressure_action_at_root(detail::HelmholtzWor
             : unavailable_pressure_action(failure, directions.size(), mole_fractions.size(), observables);
         batch.density_status = PropertyActionStatus::DensityUnavailable;
         batch.density_message = failure.what();
-        for (auto& row : batch.results)
-            if (!directions.empty() && row.status == PropertyActionStatus::Available)
+        for (auto& row : batch.results) {
+            if (row.observable == PropertyObservable::Pressure)
+                pressure_control(row, pressure, directions.size(), directions.empty() ? 0.0 : pressure_directions.front());
+            else if (!directions.empty() && row.status == PropertyActionStatus::Available)
                 row.status = PropertyActionStatus::DensityUnavailable;
+        }
         batch.molar_density = root.molar_density;
         batch.density_convergence = root.convergence;
         batch.density_pressure_closure = root.pressure_closure;
@@ -2487,7 +2730,8 @@ NeutralPropertyDerivatives HelmholtzModel::neutral_property(
 }
 
 StateBatch HelmholtzModel::states(const std::vector<double>& temperature, const std::vector<double>& input,
-    const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch, bool derived, unsigned workers) const {
+    const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch, bool derived, unsigned workers,
+    PartialHeatCapacities partial_heat_capacities) const {
     core::Scope scope("states");
     const auto count = temperature.size();
     require(input.size() == 1 || input.size() == count, "state input array length");
@@ -2520,8 +2764,8 @@ StateBatch HelmholtzModel::states(const std::vector<double>& temperature, const 
                 validate_electroneutrality(x);
                 const double value = input[input.size() == 1 ? 0 : k];
                 result.rows[k] = at_pressure ? state_at_pressure_cached(temperature[k], value, x, branch, {}, derived,
-                    false, scan_cache)
-                    : state(temperature[k], value, x, derived, true);
+                    false, scan_cache, partial_heat_capacities)
+                    : state(temperature[k], value, x, derived, true, false, partial_heat_capacities);
                 const auto& row = *result.rows[k];
                 if (row.density_convergence && row.density_convergence->stop != core::Stop::converged) {
                     const auto& record = *row.density_convergence;
@@ -2566,9 +2810,9 @@ State HelmholtzModel::state(
     double temperature,
     double molar_density,
     const std::vector<double>& mole_fractions,
-    bool derived_properties
+    bool derived_properties, PartialHeatCapacities partial_heat_capacities
 ) const {
-    return state(temperature, molar_density, mole_fractions, derived_properties, false, false);
+    return state(temperature, molar_density, mole_fractions, derived_properties, false, false, partial_heat_capacities);
 }
 
 double HelmholtzModel::pressure_density_slope(double t, double rho, double fvv) {
@@ -2651,7 +2895,7 @@ std::optional<double> HelmholtzModel::state_pressure(double t, double rho, const
 catch (const std::invalid_argument&) { return std::nullopt; }
 
 State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, bool derived, bool admitted,
-    bool fixed, const DensityRoot* root, properties::PressurePoint* pressure_sample) const {
+    bool fixed, PartialHeatCapacities partial_heat_capacities, const DensityRoot* root, properties::PressurePoint* pressure_sample) const {
     const detail::HelmholtzWorkspaceLease lease(*this);
     auto& workspace = lease.get();
     using Status = PropertyActionStatus;
@@ -2672,21 +2916,17 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     const double uncertainty = parameters_.ideal_gas ? 0.0 : properties::pressure_roundoff(rt, rho, fv) + site_error;
     const properties::PressurePoint sample{rho, p, slope, 0, uncertainty, site_error, {}, {}};
     if (pressure_sample) *pressure_sample = sample;
-    if (!parameters_.ideal_gas && properties::pressure_publication_replay(sample, rt, solver_options_.value(policy::density))) {
-        if (root && root->pressure_replayed) {
+    if (!parameters_.ideal_gas) {
+        if (!root) {
+            if (const auto endpoint = direct_pressure_replay(*this, t, x, sample, d.first_numerical_failure)) {
+                p = endpoint->pressure;
+                slope = endpoint->slope;
+                z = p / (rho * rt);
+            }
+        } else if (root->pressure_replayed && properties::pressure_publication_replay(sample, rt, solver_options_.value(policy::density))) {
             p = root->pressure_closure.achieved_pressure_pa;
             slope = root->pressure_density_derivative;
             z = p / (rho * rt);
-        } else if (!root) {
-            try {
-                const auto endpoint = properties::wider_pressure(*this, t, rho, x);
-                p = endpoint.pressure;
-                slope = endpoint.slope;
-                z = p / (rho * rt);
-                core::retain_first(d.first_numerical_failure, endpoint.first_numerical_failure);
-            } catch (const std::runtime_error& error) {
-                core::retain_failure(d.first_numerical_failure, error, "wider direct-density pressure");
-            }
         }
     }
     const double pt = pressure_temperature(t, 1.0 / v, fv, h(0, 1)), pv = pressure_volume(t, rho, fvv);
@@ -2836,14 +3076,18 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     out.total_helmholtz = out.free_energy(out.caloric(PropertyObservable::TotalInternalEnergy), entropy);
     out.total_gibbs = out.free_energy(out.caloric(PropertyObservable::TotalEnthalpy), entropy);
     observations.merge(out.rank_records);
-    if (!derived) return out;
+    const bool capacities = partial_heat_capacities == PartialHeatCapacities::Include;
+    if (!derived && !capacities) return out;
 
     const double vt = -pt / pv;
     if (stable) {
         out.isothermal_compressibility = optional("isothermal_compressibility", 1.0 / (rho * slope));
         out.isobaric_expansivity = optional("isobaric_expansivity", pt / (rho * slope));
-    } else for (const char* name : {"isothermal_compressibility", "isobaric_expansivity", "partial_molar_volume",
-        "partial_molar_enthalpy", "partial_molar_entropy"}) out.unavailable_properties.emplace_back(name, Status::PressureSingular);
+    } else {
+        for (const char* name : {"isothermal_compressibility", "isobaric_expansivity", "partial_molar_volume",
+            "partial_molar_enthalpy", "partial_molar_entropy", "partial_molar_internal_energy"})
+            out.unavailable_properties.emplace_back(name, Status::PressureSingular);
+    }
     const double cp = out.caloric(PropertyObservable::TotalIsobaricHeatCapacity).value_or(0.0);
     const double cv = out.caloric(PropertyObservable::TotalIsochoricHeatCapacity).value_or(0.0);
     if (cp > 0.0) {
@@ -2858,24 +3102,68 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     auto& volumes = out.partial_molar_volume.emplace(nc);
     auto& enthalpies = out.partial_molar_enthalpy.emplace(nc);
     auto& entropies = out.partial_molar_entropy.emplace(nc);
-    for (std::size_t i = 0; stable && i < nc; ++i) if (mu[i]) {
+    auto& energies = out.partial_molar_internal_energy.emplace(nc);
+    PressureActionCenter center;
+    constexpr std::array capacity_names{"partial_molar_isobaric_heat_capacity", "partial_molar_isochoric_heat_capacity"};
+    if (capacities) {
+        out.partial_molar_isobaric_heat_capacity.emplace(nc);
+        out.partial_molar_isochoric_heat_capacity.emplace(nc);
+        if (!stable) for (const auto name : capacity_names)
+            out.unavailable_properties.emplace_back(name, Status::PressureSingular);
+    }
+    for (std::size_t i = 0; stable && i < nc; ++i) {
+        const auto refuse = [&](Status cause) {
+            out.unavailable_properties.emplace_back(key("partial_molar_internal_energy", i), cause);
+            if (capacities) for (const auto name : capacity_names)
+                out.unavailable_properties.emplace_back(key(name, i), cause);
+        };
+        if (!mu[i]) { refuse(out.component_property_status[i]); continue; }
         const double fnt = h(2 + i, 0), fnv = h(2 + i, 1);
         volumes[i] = optional(key("partial_molar_volume", i), -r * t * (1.0 / v - fnv) / pv);
-        if (!out.caloric(PropertyObservable::IdealEnthalpy)) continue;
+        if (!thermochemistry()) { refuse(Status::MissingThermochemistry); continue; }
         const auto& intervals = thermochemistry()->component_intervals[i];
         const auto* interval = ideal_interval(intervals, t);
         if (!interval) {
             const auto cause = intervals.empty() ? Status::MissingThermochemistry : Status::OutsideInterval;
+            refuse(cause);
             for (const auto name : {"partial_molar_enthalpy", "partial_molar_entropy"})
                 out.unavailable_properties.emplace_back(key(name, i), cause);
             continue;
         }
+        if (!volumes[i]) { refuse(Status::Nonfinite); continue; }
         const auto p0 = thermochemistry()->standard_pressure;
         const auto ideal = evaluate_ideal_correlation(interval->correlation, t, p0);
         const double ln_phi_t = fnt + fnv * vt + 1.0 / t - vt / v;
-        enthalpies[i] = optional(key("partial_molar_enthalpy", i), ideal.h - r * t * t * ln_phi_t);
-        if (x[i] > 0) entropies[i] = optional(key("partial_molar_entropy", i),
-            ideal.s - r * (std::log(x[i] * rho * r * t / p0) + *mu[i] + t * ln_phi_t));
+        const double hi = ideal.h - r * t * t * ln_phi_t;
+        if (out.caloric(PropertyObservable::IdealEnthalpy)) {
+            enthalpies[i] = optional(key("partial_molar_enthalpy", i), hi);
+            if (x[i] > 0) entropies[i] = optional(key("partial_molar_entropy", i),
+                ideal.s - r * (std::log(x[i] * rho * r * t / p0) + *mu[i] + t * ln_phi_t));
+        }
+        const auto status = x[i] ? Status::Available : residual_insertion_status(x, i);
+        if (status != Status::Available) { refuse(status); continue; }
+        energies[i] = optional(key("partial_molar_internal_energy", i), hi - p * *volumes[i]);
+        if (!capacities) continue;
+        auto& cps = *out.partial_molar_isobaric_heat_capacity;
+        auto& cvs = *out.partial_molar_isochoric_heat_capacity;
+        if (nc == 1) {
+            cps[i] = out.caloric(PropertyObservable::TotalIsobaricHeatCapacity);
+            cvs[i] = out.caloric(PropertyObservable::TotalIsochoricHeatCapacity);
+            continue;
+        }
+        // At one mole, D_x v[e_i-x] = vbar_i-v. Reuse this pressure lift in the residual heat capacities.
+        DensityActionDirection direction{0.0, rho * (1.0 - rho * *volumes[i]), x, {}};
+        for (auto& dx : direction.composition) dx = -dx;
+        direction.composition[i] += 1.0;
+        const auto actions = directional_actions(workspace, t, rho, x,
+            {PropertyObservable::ResidualIsobaricHeatCapacity, PropertyObservable::ResidualIsochoricHeatCapacity},
+            {direction}, nullptr, {}, 0.0, &center);
+        const auto capacity = [&](const char* name, double value, const PropertyActionResult& row) {
+            if (!row.action) return optional(key(name, i), NAN, row.status);
+            return optional(key(name, i), value + *row.value + *row.action);
+        };
+        cps[i] = capacity(capacity_names[0], ideal.cp, actions.results[0]);
+        cvs[i] = capacity(capacity_names[1], ideal.cp - r, actions.results[1]);
     }
     return out;
 }
@@ -2934,8 +3222,10 @@ bool State::density_branch_mismatch() const {
 }
 
 State HelmholtzModel::state_at_pressure(double temperature, double pressure, const std::vector<double>& mole_fractions,
-    DensityBranch branch, std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters) const {
-    return state_at_pressure_cached(temperature, pressure, mole_fractions, branch, anchor_density, derived_properties, fixed_parameters, nullptr);
+    DensityBranch branch, std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters,
+    PartialHeatCapacities partial_heat_capacities) const {
+    return state_at_pressure_cached(temperature, pressure, mole_fractions, branch, anchor_density, derived_properties,
+        fixed_parameters, nullptr, partial_heat_capacities);
 }
 
 State HelmholtzModel::state_at_pressure_cached(
@@ -2944,13 +3234,14 @@ State HelmholtzModel::state_at_pressure_cached(
     const std::vector<double>& mole_fractions,
     DensityBranch branch,
     std::optional<double> anchor_density,
-    bool derived_properties, bool fixed_parameters, DensityScanCache* scan
+    bool derived_properties, bool fixed_parameters, DensityScanCache* scan, PartialHeatCapacities partial_heat_capacities
 ) const {
     core::Scope scope("state_at_pressure");
     auto root = solve_density(*this, temperature, pressure, mole_fractions, branch, anchor_density, nullptr, scan);
     properties::PressurePoint sample;
     const auto assemble = [&] {
-        return state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters, &root, &sample);
+        return state(temperature, root.molar_density, mole_fractions, derived_properties, true, fixed_parameters,
+            partial_heat_capacities, &root, &sample);
     };
     auto result = assemble();
     const double rt = GAS_CONSTANT_J_PER_MOL_K * temperature, tolerance = solver_options_.value(policy::density);

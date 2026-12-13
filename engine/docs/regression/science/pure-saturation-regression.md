@@ -59,6 +59,8 @@ declared problem; a mass basis multiplies by the fixed molar masses.
 |---|---|---|---|
 | Density | $T$, $P$, normalized $\mathbf{x}$, declared branch | pressure closure `state_at_pressure`; the resolved branch and stable-root count are retained (one stable root is returned as Unspecified) | mol m$^{-3}$ or kg m$^{-3}$ |
 | LogEquilibriumConstant | fixed positive `problem.temperature.value`, named `reaction`, declared source record | `evaluate_reaction_properties` for a/b/c/d, or ln(scalar K); no equilibrium solve | 1 |
+| SecondVirial | positive $T$ (K), normalized mole fractions, neutral model | Properties $B$ at zero density (EqID: `neutral_virial_coefficients`) | m³/mol |
+| ThirdVirial | same as SecondVirial | Properties $C$ at zero density (EqID: `neutral_virial_coefficients`) | m⁶/mol² |
 | CellPotential | One fixed-T/P liquid, positive electron count, charge-neutral activity terms and named calibration law | Nernst potential using the solved liquid activities and a separate four-coefficient calibration law | V |
 | IsobaricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, fixed thermochemistry record | pressure closure `state_at_pressure`; total molar $c_p$ | J mol$^{-1}$ K$^{-1}$ |
 | IsochoricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, thermochemistry covering $T$ | pressure closure and Properties first actions for total molar $c_v$ (EqID: `total_heat_capacity_cv`) | J mol$^{-1}$ K$^{-1}$ |

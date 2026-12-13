@@ -23,6 +23,10 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.isochoric_heat_capacity
 
+.. autoapifunction:: epcsaft.regression.second_virial
+
+.. autoapifunction:: epcsaft.regression.third_virial
+
 .. autoapifunction:: epcsaft.regression.observation
 
 .. autoapifunction:: epcsaft.regression.log_linear
