@@ -28,7 +28,9 @@ native_rpath = {'windows': '', 'darwin': '@loader_path'}.get(host_machine.system
 # Off Windows, the MSVC linkage model: functions hidden unless EPC_API, types and their typeinfo visible, so an unmarked
 # function fails the Linux link as it fails the Windows one (#41).
 native_export_args = windows ? ['-DEPCSAFT_NATIVE_BUILD'] : ['-fvisibility-ms-compat']
-quadmath_dep = linux ? [cpp.find_library('quadmath')] : []
+# Only uninstalled verification programs use libquadmath. GCC on Linux
+# AArch64 has no separate quadmath library, including in manylinux_2_28.
+quadmath_dep = linux and host_machine.cpu_family() != 'aarch64' ? [cpp.find_library('quadmath')] : []
 # On Linux, localize every archive (including Ipopt and static MUMPS) and export only funcadd_ASL.
 asl_link_args = {'windows': [], 'darwin': ['-Wl,-exported_symbol,_funcadd_ASL']}.get(host_machine.system(), [
   '-Wl,--exclude-libs,ALL',
