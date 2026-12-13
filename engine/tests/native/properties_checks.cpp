@@ -47,6 +47,7 @@ void mixing_properties();
 void liquid_reference_branch_evidence();
 void joule_thomson_identities();
 void virial();
+void multipole();
 void temperature_laws();
 void cation_mixing();
 void ion_mixing();
@@ -98,6 +99,7 @@ int main(int argc, char** argv) {
         {{"native.properties.cation-mixing", "CationMixing"}, cation_mixing},
         {{"native.properties.ion-mixing", "IonMixing"}, ion_mixing},
         {{"native.properties.virial", "Virial"}, virial},
+        {{"native.properties.multipole", "Multipole"}, multipole},
         {{"native.properties.temperature-laws", "TemperatureLaws"}, temperature_laws},
         {{"native.properties.pathway-weight", "PathwayWeight"}, pathway_weight},
         {{"native.properties.apparent", "Apparent"}, apparent_formula},

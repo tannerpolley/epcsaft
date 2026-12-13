@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <sstream>
 
 namespace epcsaft {
 double properties::safeguarded_step(double lower, double upper, double proposal) {
@@ -516,7 +517,66 @@ struct Isotherm {
         return point;
     }
 
+    // At fixed T,x (A2-A3)/r is quartic for DD and QQ, cubic for DQ.
+    // Split its derivative at the roots of its second derivative. Each monotone
+    // interval then contains at most one turning point of the denominator.
+    void require_polar_interval(double lo, double hi) const {
+        const auto &p = series.model.parameters();
+        if (lo == hi || (p.dipole_count.empty() && p.quadrupole_count.empty())) return;
+        Taylor<4> rho((lo + hi) / 2);
+        rho.c[1] = (hi - lo) / 2;
+        const auto r = rho * NUMBER_DENSITY_PER_ANGSTROM3;
+        const auto terms = multipole_helmholtz(series.temperature, r, packing_fraction_from_geometry(rho, series.moments.packing[3]),
+                                               series.x, p, series.geometry.sigma);
+        const auto check = [&](const char *family, const PolarTerm<Taylor<4>> &term) {
+            if (term.a2.c[0] == 0 && term.a3.c[0] == 0) return; // absent support
+            const auto h = ((term.a2 - term.a3) / r).c;
+            if (std::abs(h[0]) > std::abs(h[1]) + std::abs(h[2]) + std::abs(h[3]) + std::abs(h[4])) return;
+            const auto value = [&](double u) { return (((h[4]*u + h[3])*u + h[2])*u + h[1])*u + h[0]; };
+            const auto test = [&](double u) {
+                if (u < -1 || u > 1 || sign(value(u)) == sign(h[0])) return;
+                std::ostringstream out;
+                out.precision(17);
+                out << family << " Pade pole bracket [" << lo << ", " << hi << "] support=";
+                for (double x : series.x) out << (x > 0);
+                out << " T=" << series.temperature << " rho_m=" << rho.c[0] << " A_2=" << term.a2.c[0]
+                    << " A_3=" << term.a3.c[0] << " denominator=" << term.a2.c[0] - term.a3.c[0];
+                throw core::FluidDomainError(out.str());
+            };
+            test(-1);
+            test(1);
+            const auto slope = [&](double u) { return ((4*h[4]*u + 3*h[3])*u + 2*h[2])*u + h[1]; };
+            std::array<double, 4> cuts{-1, 1, 1, 1};
+            const double a = 6*h[4], b = 3*h[3], c = h[2];
+            const double discriminant = b*b - 4*a*c;
+            if (discriminant >= 0) {
+                const double q = -0.5 * (b + std::copysign(std::sqrt(discriminant), b));
+                if (a != 0) cuts[1] = std::clamp(q / a, -1., 1.);
+                if (q != 0) cuts[2] = std::clamp(c / q, -1., 1.);
+                if (cuts[2] < cuts[1]) std::swap(cuts[1], cuts[2]);
+            }
+            for (std::size_t i = 1; i < cuts.size(); ++i) {
+                double left = cuts[i-1], right = cuts[i];
+                if (left == right) continue;
+                test(right);
+                const int side = sign(slope(left));
+                if (side * sign(slope(right)) >= 0) continue;
+                for (;;) {
+                    const double mid = left + (right - left) / 2;
+                    test(mid);
+                    if (mid == left || mid == right || slope(mid) == 0) break;
+                    if (sign(slope(mid)) == side) left = mid;
+                    else right = mid;
+                }
+            }
+        };
+        check("DQ", terms.dq);
+        check("QQ", terms.qq);
+        check("DD", terms.dd);
+    }
+
     Crossing crossing(Sample low, Sample high, bool fold, bool refine, bool strict_width) {
+        require_polar_interval(low.rho, high.rho);
         const auto value = [&](const Sample &point) {
             return fold ? point.slope : difference(point);
         };
@@ -755,6 +815,7 @@ struct Isotherm {
                 previous.reset();
                 continue;
             }
+            if (previous) require_polar_interval(previous->rho, rho);
             scope.probe("density_scan_point", {rho, reduced(*point), point->slope, double(bool(previous))});
             if (!interruptions.empty()) {
                 previous = point;
@@ -1131,6 +1192,7 @@ struct Isotherm {
                 return finish({point, point, point, k});
             }
             if (next <= lower || next >= upper || !std::isfinite(next) || next == point.rho) break;
+            require_polar_interval(point.rho, next);
             const auto moved = at(next);
             if (moved.slope <= 0 || at(point.rho + (next - point.rho) / 2).slope <= 0) break;
             point = moved;

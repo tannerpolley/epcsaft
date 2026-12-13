@@ -40,13 +40,22 @@ struct HelmholtzTape final {
     std::vector<double> site_values;
     std::vector<double> zero_point, zero_value, site_zero_point;
     std::vector<double> taylor_input, packed_input, residual_scales;
+    std::vector<PolarGuard> polar_guards;
+    std::vector<std::size_t> unresolved_insertions;
+    std::size_t polar_offset = 0, components = 0;
+
+    bool unresolved(std::size_t component) const {
+        return std::find(unresolved_insertions.begin(), unresolved_insertions.end(), component) != unresolved_insertions.end();
+    }
+
     const HelmholtzModel* permittivity_domain_model = nullptr;
 
     // Record and replay the same residual, electrostatic support and site equations.
     template<class S>
     static auto residual_outputs(const Parameters& p, const S& temperature, const S& density, const S& total,
         const std::vector<S>& x, const std::vector<double>& reference, const ParameterRecord<S>& mapped,
-        const std::vector<S>& fractions, bool reference_insertion, bool ion_free, bool checked_roots) {
+        const std::vector<S>& fractions, bool reference_insertion, bool ion_free, bool checked_roots,
+        PolarChecks<S>* polar = nullptr) {
         struct Outputs {
             S energy;
             std::array<S, ContributionCount> terms;
@@ -61,7 +70,7 @@ struct HelmholtzTape final {
             p.contact_distance_angstrom.empty() ? nullptr : &electro);
         auto products = association_products(density, x, mapped, fractions, strength);
         const auto terms = residual_helmholtz<S, ParameterRecord<S>, S>(temperature, density, x, mapped,
-            sigma, diameter, fractions, products, nullptr, checked_roots);
+            sigma, diameter, fractions, products, nullptr, checked_roots, polar);
         return Outputs{extensive_residual_helmholtz(total, terms, electro.screening, born, p),
             {terms.hard_chain, terms.dispersion, terms.association, electro.screening, born, terms.dipolar,
                 terms.cation_mixing, electro.bulk_relative_permittivity}, std::move(strength), std::move(products)};
@@ -91,6 +100,7 @@ struct HelmholtzTape final {
 
         std::vector<AD> input(point.begin(), point.end()), output;
         if (include_residual) input.insert(input.end(), site_fractions.begin(), site_fractions.end());
+        PolarChecks<AD> polar;
         CppAD::Independent(input);
         RecordingOwner recording;
         std::vector<AD> x(input.begin() + 2, input.begin() + 2 + components);
@@ -102,7 +112,7 @@ struct HelmholtzTape final {
                 std::vector<AD>(input.begin() + 2 + components, input.begin() + width));
             const std::vector<AD> fractions(input.begin() + width, input.end());
             auto evaluated = residual_outputs(p, temperature, density, total, x, reference, mapped, fractions,
-                reference_insertion, ion_free_insertion, checked_roots);
+                reference_insertion, ion_free_insertion, checked_roots, &polar);
             output.push_back(evaluated.energy);
             const auto& residuals = evaluated.products.second;
             output.insert(output.end(), residuals.begin(), residuals.end());
@@ -117,6 +127,10 @@ struct HelmholtzTape final {
                 ideal.isobaric_heat_capacity, ideal.isochoric_heat_capacity});
         }
         auto tape = std::make_unique<HelmholtzTape>();
+        tape->polar_offset = output.size();
+        tape->components = components;
+        tape->polar_guards = std::move(polar.guards);
+        output.insert(output.end(), polar.orders.begin(), polar.orders.end());
         tape->function.Dependent(input, output);
         recording.active = false;
         tape->function.optimize("no_cumulative_sum_op");
@@ -157,6 +171,18 @@ struct HelmholtzTape final {
             }
             zero_point.clear();
             zero_value = function.Forward(0, point);
+            unresolved_insertions.clear();
+            for (std::size_t i = 0; i < polar_guards.size(); ++i) {
+                const auto& guard = polar_guards[i];
+                const double a2 = zero_value[polar_offset + 2*i], a3 = zero_value[polar_offset + 2*i + 1];
+                if (a2 != a3) continue;
+                if (guard.entrant) unresolved_insertions.push_back(*guard.entrant);
+                else {
+                    const auto begin = point.begin() + 2, end = begin + components;
+                    throw core::FluidDomainError(guard.diagnostic(point[0], std::accumulate(begin, end, 0.0) / point[1],
+                        begin, end, a2, a3));
+                }
+            }
             if (forward_count != nullptr) ++*forward_count;
             zero_point = point;
         }

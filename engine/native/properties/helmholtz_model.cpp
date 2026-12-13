@@ -105,6 +105,7 @@ struct ReferenceReplay final {
 
 struct ReferenceTaylorPreparation final {
     std::unique_ptr<ReferenceReplay> replay;
+    std::vector<std::size_t> unresolved_insertions;
     std::vector<std::vector<double>> path;
     std::vector<double> gradient, pressure, gradient_error;
     std::string error_cause;
@@ -716,7 +717,8 @@ void validate_parameter_coordinate(
     const std::vector<std::size_t>& indices, bool active
 ) {
     const auto& parameters = model.parameters();
-    if (active) detail::validate_active_support(parameters, family, indices);
+    if (active || family == ParameterFamily::KijQQ || family == ParameterFamily::KijMuQ)
+        detail::validate_active_support(parameters, family, indices);
     const auto& values = detail::family_values(parameters, family);
     require(!indices.empty(), "parameter indices");
     for (const auto index : indices) require(index < values.second, "parameter index");
@@ -764,7 +766,7 @@ void validate_parameter_coordinate(
         require(!active || !association || parameters.association_active[index] != 0, "inactive association coordinate");
         require(!active || !slope || parameters.k_ij_reference_temperature_k[index] > 0.0, "k_ij slope without reference temperature");
         for (const auto& [target, slot, law] : parameters.temperature_law_slot)
-            require(!active || family == ParameterFamily::ContactDistance || target != static_cast<int>(metadata.law)
+            require(!active || !metadata.law || target != static_cast<int>(*metadata.law)
                 || static_cast<std::size_t>(slot) != index, "unconsumed law-owned coordinate");
         for (const auto& rule : parameters.association_thermal_rule)
             require(!active || !association || (static_cast<std::size_t>(rule.edge) != index
@@ -825,13 +827,27 @@ std::vector<double> project_parameters(const HelmholtzModel& model, const std::v
     return result;
 }
 
+// One entering amount and any tangential labels differentiate the factored
+// DQ limit. Repeated transverse labels would also need higher absent DD/QQ orders.
+bool single_dq_insertion(const detail::HelmholtzTape& tape, const std::vector<std::size_t>& insertions) {
+    if (insertions.size() != 1) return false;
+    return std::any_of(tape.polar_guards.begin(), tape.polar_guards.end(),
+        [i = insertions.front()](const auto& guard) { return guard.entrant == i; });
+}
+
+std::vector<double> insertion_mask(std::size_t size, const std::vector<std::size_t>& indices) {
+    std::vector<double> mask(size);
+    for (auto i : indices) mask[i] = 1;
+    return mask;
+}
+
 struct CompositionMotion {
-    bool absent_neutral = false;
+    std::vector<std::size_t> neutral_insertions;
     std::size_t ion_directions = 0, ionic_direction = 0;
 
     PropertyActionStatus support_status() const {
         if (ion_directions) return PropertyActionStatus::IonicInsertion;
-        return absent_neutral ? PropertyActionStatus::SupportChange : PropertyActionStatus::Available;
+        return neutral_insertions.empty() ? PropertyActionStatus::Available : PropertyActionStatus::SupportChange;
     }
 };
 
@@ -844,7 +860,8 @@ CompositionMotion composition_motion(
         bool ionic = false;
         for (std::size_t i = 0; i < composition.size(); ++i) {
             if (composition[i] != 0.0 || directions[k].composition[i] == 0.0) continue;
-            (model.parameters().charge_number[i] == 0 ? support.absent_neutral : ionic) = true;
+            if (model.parameters().charge_number[i] == 0) support.neutral_insertions.push_back(i);
+            else ionic = true;
         }
         if (ionic) {
             ++support.ion_directions;
@@ -924,6 +941,11 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     if (p.ideal_gas) {
         require(positive_vector(p.molar_mass_kg_per_mol), "ideal-gas molar masses");
         require(!ions, "ideal-gas neutral species");
+        require((!p.polar_family.declared() || p.polar_family.is(PolarFamily::None))
+            && p.dipole_chain_policy == DipoleChainPolicy::CapMixedAtTwo && p.dipole_count.empty() && p.quadrupole_count.empty()
+            && p.dipole_moment_debye.empty() && p.quadrupole_moment_debye_angstrom.empty()
+            && p.k_ij_qq.empty() && p.k_ij_mu_q.empty() && p.k_ij_qq_declared.empty() && p.k_ij_mu_q_declared.empty(),
+            "ideal-gas unconsumed polar inputs");
         require(active_.empty() && p.segment_count.empty() && p.sigma_constant.empty() && p.dispersion_energy_over_k.empty()
             && p.msa_diameter_angstrom.empty() && p.contact_distance_angstrom.empty() && ns == 0 && !p.electrolyte_form.declared() && !p.permittivity_form.declared(),
             "ideal-gas unconsumed residual inputs");
@@ -946,7 +968,13 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     check(pairs, {{p.k_ij, "k_ij"}, {p.k_ij_reciprocal_temperature_slope, "k_ij_temperature_slope"},
         {p.k_ij_reference_temperature_k, "k_ij_reference_temperature"}, {p.l_ij, "l_ij"}});
     check(edges, {{p.association_energy_over_k, "association_energy_over_k"}, {p.association_volume, "association_volume"}});
-    require(p.dipole_moment_debye.empty() || p.quadrupole_moment_debye_angstrom.empty(), "multiple polar families");
+    const bool dd = !p.dipole_moment_debye.empty(), qq = !p.quadrupole_moment_debye_angstrom.empty();
+    const bool combined = p.polar_family.is(PolarFamily::DipoleQuadrupole);
+    require(combined == (dd && qq), "combined polar family requires both moment declarations");
+    require(!combined || !ions, "dipole-quadrupole requires neutral components");
+    if (p.polar_family.declared() && !combined)
+        require(p.polar_family.is(dd ? PolarFamily::DipoleDipole : qq ? PolarFamily::QuadrupoleQuadrupole : PolarFamily::None),
+            "polar family and moment declarations disagree");
     const auto polar = [&](const Values& moment, const Values& count) {
         if (moment.empty() && count.empty()) return;
         check(nc, {{moment, "polar moment"}, {count, "polar count"}});
@@ -955,6 +983,31 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     };
     polar(p.dipole_moment_debye, p.dipole_count);
     polar(p.quadrupole_moment_debye_angstrom, p.quadrupole_count);
+    const auto dipole = [&](auto i) { return dd && p.dipole_count[i] && p.dipole_moment_debye[i]; };
+    const auto quadrupole = [&](auto i) { return qq && p.quadrupole_count[i] && p.quadrupole_moment_debye_angstrom[i]; };
+    if (p.dipole_chain_policy != DipoleChainPolicy::CapMixedAtTwo) {
+        require(dd && p.dipole_chain_policy == DipoleChainPolicy::RequireAtMostTwo, "dipole chain policy");
+        for (std::size_t i = 0; i < nc; ++i)
+            require(!dipole(i) || p.segment_count[i] <= DIPOLE_CHAIN_CAP, "dipole requires segment count at most two");
+    }
+    const auto polar_pairs = [&](const Values& values, const std::vector<int>& declared, bool cross) {
+        if (values.empty() && declared.empty()) return;
+        const char* name = cross ? "k_ij_mu_q" : "k_ij_qq";
+        check(pairs, {{values, name}});
+        require(declared.size() == pairs && symmetric(declared, nc) && symmetric(values, nc), name);
+        for (std::size_t slot = 0; slot < pairs; ++slot) {
+            if (!declared[slot]) {
+                require(values[slot] == 0.0, name);
+                continue;
+            }
+            const auto i = slot / nc, j = slot % nc;
+            require(declared[slot] == 1 && i != j && (cross
+                ? combined && ((dipole(i) && quadrupole(j)) || (dipole(j) && quadrupole(i)))
+                : quadrupole(i) && quadrupole(j)), name);
+        }
+    };
+    polar_pairs(p.k_ij_qq, p.k_ij_qq_declared, false);
+    polar_pairs(p.k_ij_mu_q, p.k_ij_mu_q_declared, true);
     check(p.sigma_term_component.size(), {{p.sigma_term_amplitude, "sigma_amplitude"}, {p.sigma_term_exponent, "sigma_exponent"}});
     check(p.permittivity_term_component.size(), {{p.permittivity_term_coefficient, "permittivity_coefficient"}});
     check(p.temperature_law_term_law.size(), {{p.temperature_law_coefficient, "temperature_law_coefficient"}});
@@ -1125,9 +1178,41 @@ VirialCoefficientActions HelmholtzModel::virial_coefficient_actions(double tempe
     return result;
 }
 
+// A first insertion activates only terms with one absent factor.
+static std::string polar_corner(const Parameters& p, std::size_t i, const std::vector<double>& x,
+    const std::vector<double>& insertion = {}) {
+    const auto present = [&](auto j) { return x[j] || (!insertion.empty() && insertion[j]); };
+    const auto d = [&](auto j) { return present(j) && !p.dipole_count.empty() && p.dipole_count[j] && p.dipole_moment_debye[j]; };
+    const auto q = [&](auto j) { return present(j) && !p.quadrupole_count.empty() && p.quadrupole_count[j] && p.quadrupole_moment_debye_angstrom[j]; };
+    const auto& m = p.segment_count;
+    if (p.polar_family.is(PolarFamily::DipoleQuadrupole) && m[i] == DIPOLE_CHAIN_CAP)
+        for (std::size_t j = 0; j < m.size(); ++j)
+            if ((x[i] || x[j]) && ((d(i) && q(j)) || (q(i) && d(j)))) return "DQ chain cap at carrier " + std::to_string(i) + " m=2";
+    if (!d(i)) return {};
+    for (std::size_t j = 0; j < m.size(); ++j) if (d(j) && (x[i] || x[j])) {
+        const auto pair = m[i] * m[j];
+        if (pair == DIPOLE_PAIR_CAP) return "DD chain cap at pair (" + std::to_string(i) + "," + std::to_string(j) + ") m=2";
+        for (std::size_t k = 0; k < m.size(); ++k)
+            if (d(k) && (x[k] || (x[i] && x[j])) && pair * m[k] == DIPOLE_TRIPLET_CAP)
+                return "DD chain cap at triplet (" + std::to_string(i) + "," + std::to_string(j) + "," + std::to_string(k) + ") m=2";
+    }
+    return {};
+}
+
+static void require_smooth_column(const Parameters& p, const ActiveParameter& parameter,
+    const std::vector<double>& x, const std::vector<double>& insertion = {}) {
+    if (parameter.family != ParameterFamily::SegmentCount || p.dipole_count.empty()) return;
+    const auto cause = polar_corner(p, parameter.indices.front(), x, insertion);
+    if (!cause.empty()) throw std::invalid_argument("nonsmooth active segment count: " + cause);
+}
+
+static bool insertion_corner(const Parameters& p, const ActiveParameter& parameter,
+    const std::vector<double>& x, std::size_t i) {
+    return !x[i] && parameter.family == ParameterFamily::SegmentCount && !p.dipole_count.empty()
+        && !polar_corner(p, parameter.indices.front(), x, insertion_mask(x.size(), {i})).empty();
+}
+
 // EqID: neutral_virial_coefficients
-// Only occupied polar pairs and triples depend on a capped chain. Compare
-// products before taking roots, so exp(log(8)/3) cannot hide the corner.
 static VirialParameterStatus virial_parameter_status(const Parameters& p, const ActiveParameter& parameter,
     double temperature, const std::vector<double>& x, const std::vector<double>& insertion = {}) {
     const auto present = [&](auto j) { return x[j] || (!insertion.empty() && insertion[j]); };
@@ -1142,21 +1227,14 @@ static VirialParameterStatus virial_parameter_status(const Parameters& p, const 
         return !p.quadrupole_moment_debye_angstrom.empty() && p.quadrupole_moment_debye_angstrom[j]
             && p.quadrupole_count[j] && present(j);
     };
-    if (parameter.family == ParameterFamily::SegmentCount && dipole(i)) {
-        const auto& m = p.segment_count;
-        constexpr double pair_cap = DIPOLE_CHAIN_CAP * DIPOLE_CHAIN_CAP;
-        for (std::size_t j = 0; j < x.size(); ++j) if (dipole(j)) {
-            if (m[i] * m[j] == pair_cap) return Status::DipolarChainCap;
-            for (std::size_t k = 0; k < x.size(); ++k)
-                if (dipole(k) && m[i] * m[j] * m[k] == pair_cap * DIPOLE_CHAIN_CAP) return Status::DipolarChainCap;
-        }
-    }
+    if (parameter.family == ParameterFamily::SegmentCount && !polar_corner(p, i, x, insertion).empty())
+        return Status::DipolarChainCap;
     if (parameter.family == ParameterFamily::DispersionEnergyOverK && present(i) && p.dispersion_energy_over_k[i] == 0.0) {
         const auto laws = temperature_law_values(temperature, p);
         const auto weights = p.pathway_weight.empty() ? std::array<double, 2>{} : pathway_weights(temperature, x, p);
         for (std::size_t j = 0; j < x.size(); ++j)
             if (present(j) && p.dispersion_energy_over_k[j] > 0.0 && ((dipole(i) && dipole(j))
-                || (quadrupole(i) && quadrupole(j))
+                || (quadrupole(i) && quadrupole(j)) || (dipole(i) && quadrupole(j)) || (quadrupole(i) && dipole(j))
                 || (!dispersion_excluded(p, i, j) && dispersion_correction(temperature, p, laws, weights, i, j) != 1.0)))
                 return Status::UnlikeEnergyRoot;
     }
@@ -1285,7 +1363,26 @@ HelmholtzDerivatives HelmholtzModel::evaluate(
     require(order != DerivativeOrder::PressureSlope, "tape pressure slope is unavailable");
     const detail::HelmholtzWorkspaceLease lease(*this);
     auto& workspace = lease.get();
-    return evaluate_point(workspace, temperature, volume, amounts, order, isothermal_hessian, retain_site_sensitivity, rank_only);
+    auto result = evaluate_point(workspace, temperature, volume, amounts, order, isothermal_hessian, retain_site_sensitivity, rank_only);
+    using D = DerivativeOrder;
+    if (order == D::Gradient || order == D::FixedParameterGradient || order == D::Hessian || order == D::FixedParameterHessian
+        || order == D::StateHessian || order == D::FixedParameterStateHessian) {
+        // Both dense Hessian forms expose all mixed amount/parameter columns.
+        if ((order == D::Hessian || order == D::StateHessian) && !parameters_.dipole_count.empty()
+            && std::find(amounts.begin(), amounts.end(), 0.) != amounts.end()) {
+            const std::vector<double> all_insertions(amounts.size(), 1.);
+            for (const auto& parameter : active_) require_smooth_column(parameters_, parameter, amounts, all_insertions);
+        }
+        const auto& tape = *workspace.tape;
+        if (!tape.unresolved_insertions.empty())
+            throw core::FluidDomainError("unresolved DQ insertion for component " + std::to_string(tape.unresolved_insertions.front()));
+        // The face expression supplies individual partials to state(), but no
+        // gradient that can be contracted across different entering carriers.
+        if (std::count_if(tape.polar_guards.begin(), tape.polar_guards.end(),
+                [](const auto& g) { return g.entrant.has_value(); }) > 1)
+            throw core::FluidDomainError("DQ support change: multiple entering carriers require individual insertions");
+    }
+    return result;
 }
 
 static std::string state_coordinates(double temperature, double density) {
@@ -1348,6 +1445,8 @@ HelmholtzDerivatives HelmholtzModel::evaluate_point(detail::HelmholtzWorkspace& 
     const bool state = order == D::StateHessian || order == D::FixedParameterStateHessian;
     const bool gradient = order == D::Gradient || order == D::FixedParameterGradient;
     const bool fixed = phase || order == D::FixedParameterStateHessian || order == D::FixedParameterHessian || order == D::FixedParameterGradient;
+    if (!fixed && order != D::Value)
+        for (const auto& parameter : active_) require_smooth_column(parameters_, parameter, amounts);
     const bool stationary = parameters_.site_pathway.empty() && parameters_.site_correction.empty();
     auto& w = workspace.evaluation;
     auto& x = w.composition;
@@ -1859,18 +1958,21 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
         for (double& value : motion) value /= std::max(scales[j], std::numeric_limits<double>::min());
     }
     if (coordinates) for (const auto i : *coordinates) require(i < width, "coordinate");
+    std::vector<std::size_t> insertions;
+    for (std::size_t i = 0; i < nc; ++i) if (!amounts[i]) {
+        if (coordinates && std::find(coordinates->begin(), coordinates->end(), 2+i) != coordinates->end())
+            insertions.push_back(i);
+        for (const auto& d : directions) if (d[2+i]) insertions.push_back(i);
+    }
+    for (std::size_t a = 0; a < active_.size(); ++a) {
+        if (active_[a].family != ParameterFamily::SegmentCount || parameters_.dipole_count.empty()) continue;
+        const auto index = nc + 2 + a;
+        if ((coordinates && std::find(coordinates->begin(), coordinates->end(), index) != coordinates->end())
+            || std::any_of(directions.begin(), directions.end(), [index](const auto& d) { return d[index] != 0.0; }))
+            require_smooth_column(parameters_, active_[a], amounts, insertion_mask(nc, insertions));
+    }
     ResidualEnergyAction out;
     out.status = Status::Available;
-    for (std::size_t i = 0; i < nc; ++i) {
-        if (amounts[i] != 0.0) continue;
-        const bool needed = coordinates && std::find(coordinates->begin(), coordinates->end(), 2 + i) != coordinates->end();
-        if (!needed && std::none_of(directions.begin(), directions.end(), [i](const auto& motion) {
-                return motion[2 + i] != 0.0;
-            })) continue;
-        out.status = residual_insertion_status(amounts, i);
-        if (out.status != Status::Available) return out;
-    }
-
     EnergyActionCenter local;
     auto& center = shared ? *shared : local;
     auto& work = out.diagnostics;
@@ -1884,6 +1986,12 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
             workspace.evaluation.association.delta, workspace.evaluation.composition, out.status, work, solver_options_);
         if (out.status != Status::Available) return association_result(std::move(out), observations);
         center.prepared = true;
+    }
+    for (auto i : insertions) {
+        out.status = residual_insertion_status(amounts, i);
+        if (out.status == Status::SupportChange && single_dq_insertion(*workspace.tape, insertions)
+            && !workspace.tape->unresolved(i)) out.status = Status::Available;
+        if (out.status != Status::Available) return out;
     }
     if (std::find(scales.begin(), scales.end(), 0.0) != scales.end()) {
         if (gradient) gradient->assign(coordinates->size(), 0.0);
@@ -2134,6 +2242,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     bool checked_roots = false;
     if (!d.parameter.empty()) {
         const auto theta = project_parameters(*this, d.parameter);
+        for (std::size_t a = 0; a < theta.size(); ++a) if (theta[a]) require_smooth_column(parameters_, active_[a], x, nu);
         std::copy(theta.begin(), theta.end(), tangent.begin() + 2 + x.size());
         // Henry columns share a tape, but the insertion can make a previously absent pair live.
         if (order == 1 && batch && !batch->probe_background.empty()) {
@@ -2256,6 +2365,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
         }
         if (error) evaluated.replay = std::make_unique<ReferenceReplay>();
         series.gradient = evaluate(order, series.replay.get());
+        series.unresolved_insertions = tape->unresolved_insertions;
         const auto closed = pressure_path(order, series.gradient);
         series.pressure.assign(closed.c.begin(), closed.c.begin() + order + 1);
         for (std::size_t k = 1; k <= order; ++k)
@@ -2297,6 +2407,10 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     }
     const auto& series = cached ? *cached : evaluated;
     out.diagnostics = series.diagnostics;
+    for (auto i : series.unresolved_insertions) if (nu[i] != 0) {
+        out.status = PropertyActionStatus::SupportChange;
+        return out;
+    }
     if (cached) {
         out.diagnostics.site_factorizations = out.diagnostics.site_solves = out.diagnostics.pressure_factorizations
             = out.diagnostics.pressure_solves = out.diagnostics.recordings = out.diagnostics.directional_paths
@@ -2510,7 +2624,16 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     }
     const auto support = composition_motion(*this, x, motion);
     const bool multipole = !parameters_.dipole_count.empty() || !parameters_.quadrupole_count.empty();
-    const auto smooth_support = support.absent_neutral && multipole ? Status::SupportChange : Status::Available;
+    const auto& insertions = support.neutral_insertions;
+    const bool single = tape_residual && single_dq_insertion(*workspace.tape, insertions);
+    auto smooth_support = multipole && !insertions.empty() && !single ? Status::SupportChange : Status::Available;
+    std::vector<std::size_t> moving_chains;
+    if (multipole) for (std::size_t a = 0; a < active_.size(); ++a) {
+        if (active_[a].family != ParameterFamily::SegmentCount
+            || std::none_of(motion.begin(), motion.end(), [a](const auto& d) { return d.parameter[a] != 0; })) continue;
+        require_smooth_column(parameters_, active_[a], x, insertion_mask(x.size(), insertions));
+        moving_chains.push_back(a);
+    }
     const bool undefined_mixing = std::any_of(parameters_.cation_mixing.begin(), parameters_.cation_mixing.end(),
         [&](const auto& term) {
             const auto& term_indices = term.participants;
@@ -2737,6 +2860,10 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
                 if (rows[i].component && projected[i]) *projected[i] = *projected[i] + correction;
         }
     }
+    if (single && workspace.tape->unresolved(insertions.front())) {
+        smooth_support = Status::SupportChange;
+        if (close_density) out.density_status = smooth_support;
+    }
     const bool thermal_motion = std::any_of(directions.begin(), directions.end(), [](const auto& d) { return d.temperature != 0; });
     bool singular_entropy = false;
     for (std::size_t i = 0; count && ideal[2] && i < x.size() && !singular_entropy; ++i)
@@ -2750,7 +2877,10 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         const auto kind = property_index(row.observable);
         auto& jet = projected[i];
         const bool ion_row = row.component && parameters_.charge_number[*row.component] != 0;
-        if (row.component && ((undefined_insertion && ion_row) || cation_mixing_insertion(parameters_, x, *row.component, ion_free))) {
+        if (row.component && tape_residual && workspace.tape->unresolved(*row.component)) {
+            row.status = Status::SupportChange;
+            jet.reset();
+        } else if (row.component && ((undefined_insertion && ion_row) || cation_mixing_insertion(parameters_, x, *row.component, ion_free))) {
             row.status = Status::IonicInsertion;
             jet.reset();
         } else if (thermal && ideal_status != Status::Available) row.status = ideal_status;
@@ -2758,6 +2888,10 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         else if ((!only_ideal || (root && kind == 2)) &&
             (singular_density || (ion_row && singular_ion_fugacity))) row.status = Status::IonicInsertion;
         else if (thermal && kind == 2 && singular_entropy && mixing == AbsentIdealMixing::Include)
+            row.status = Status::SupportChange;
+        else if (row.component && !x[*row.component] && ((single && *row.component != insertions.front())
+            || std::any_of(moving_chains.begin(), moving_chains.end(),
+                [&](auto a) { return insertion_corner(parameters_, active_[a], x, *row.component); })))
             row.status = Status::SupportChange;
         else if (smooth_support != Status::Available) row.status = smooth_support;
         else if ((!only_ideal || (root && kind == 2)) && (!available || defect))
@@ -3446,7 +3580,8 @@ double State::caloric_on_basis(CaloricQuantity quantity, CaloricBasis basis, boo
 }
 
 std::optional<double> HelmholtzModel::state_pressure(double t, double rho, const std::vector<double>& x) const try {
-    const auto d = evaluate(t, 1.0 / rho, x, DerivativeOrder::FixedParameterGradient);
+    const detail::HelmholtzWorkspaceLease lease(*this);
+    const auto d = evaluate_point(lease.get(), t, 1.0 / rho, x, DerivativeOrder::FixedParameterGradient);
     const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
     const double p = pressure_value(t, rho, d.gradient[1]);
     if (!parameters_.ideal_gas && properties::pressure_cancellation(p,
@@ -3558,6 +3693,10 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
             physical_mass = physical_mass && component_mass > 0.0;
             mass += x[i] * component_mass;
         }
+        if (workspace.tape->unresolved(i)) {
+            out.component_property_status[i] = Status::SupportChange;
+            continue;
+        }
         if (ionic_insertion_value(parameters_, x, i, charged)) {
             out.component_property_status[i] = Status::IonicInsertion;
             continue;
@@ -3595,6 +3734,10 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
         density = optional(key("density_parameter_derivative", a), -rho * rho * va, closure);
         for (std::size_t i = 0; i < nc; ++i) {
             const auto k = i * columns + a;
+            if (insertion_corner(parameters_, active_[a], x, i)) {
+                out.unavailable_properties.emplace_back(key("log_fugacity_parameter_derivative", k), Status::SupportChange);
+                continue;
+            }
             out.log_fugacity_parameter_derivative[k] = optional(key("log_fugacity_parameter_derivative", k),
                 density && mu[i] ? h(2 + i, col) + (h(2 + i, 1) - 1.0 / v) * va : NAN,
                 mu[i] ? closure : out.component_property_status[i]);
@@ -3702,7 +3845,8 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
             if (x[i] > 0) entropies[i] = optional(key("partial_molar_entropy", i),
                 ideal.s - r * (std::log(x[i] * rho * r * t / p0) + *mu[i] + t * ln_phi_t));
         }
-        const auto status = x[i] ? Status::Available : residual_insertion_status(x, i);
+        const auto status = x[i] || single_dq_insertion(*workspace.tape, {i})
+            ? Status::Available : residual_insertion_status(x, i);
         if (status != Status::Available) { refuse(status); continue; }
         energies[i] = optional(key("partial_molar_internal_energy", i), hi - p * *volumes[i]);
         if (!capacities) continue;
@@ -3750,7 +3894,7 @@ LogFugacityTerms HelmholtzModel::log_fugacity_terms(double t, double rho, const 
         &out.born, &out.dipolar, &out.cation_mixing};
     std::vector<double> sum(x.size());
     std::vector<bool> admitted;
-    for (std::size_t i = 0; i < x.size(); ++i) admitted.push_back(!ionic_insertion_value(parameters_, x, i, charged));
+    for (std::size_t i = 0; i < x.size(); ++i) admitted.push_back(!workspace.tape->unresolved(i) && !ionic_insertion_value(parameters_, x, i, charged));
     double fv = 0.0;
     for (std::size_t k = 0; k < fields.size(); ++k) {
         fields[k]->resize(x.size());
