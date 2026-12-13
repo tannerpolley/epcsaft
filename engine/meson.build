@@ -202,6 +202,7 @@ else
     'native/regression/coordinates.cpp',
     'native/regression/observations.cpp',
     'native/regression/fit.cpp',
+    'native/regression/global_search.cpp',
     'native/regression/profile.cpp',
     'native/regression/design.cpp',
     'native/regression/bootstrap.cpp',
@@ -572,6 +573,14 @@ regression_observation_kinds_checks = executable(
   kwargs: check_kwargs,
 )
 test('regression/Automatic_fast/observation-kinds', regression_observation_kinds_checks)
+
+regression_global_checks = executable(
+  'regression_global_checks',
+  'tests/native/regression_global_checks.cpp',
+  dependencies: private_check_deps,
+  kwargs: private_check_kwargs,
+)
+test('regression/Automatic_fast/global-fit', regression_global_checks)
 
 # Native tests that exercise hidden implementation symbols.
 foreach native_check : ['association_refinement', 'stability_trial', 'saturation_at_temperature',
