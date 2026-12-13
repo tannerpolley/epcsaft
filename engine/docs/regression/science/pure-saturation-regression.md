@@ -280,6 +280,15 @@ the selected component's exponential diameter correlation. Terms may have
 signed amplitudes. Exponents and term membership remain fixed. The
 `segment_diameter` coordinate selects the constant part alone.
 
+For `permittivity_term_coefficient`, supply the identity of a polynomial
+term coefficient ($\mathrm{K}^{-p}$ for integer $p\ge0$) or of the
+reciprocal-temperature coefficient (K). Only a component law consumed by
+the selected bulk rule supplies coordinates. Keep the constant, reference
+temperature, powers and term membership fixed. A single normalized solvent
+has the component slopes in `component_permittivity_temperature_polynomial`
+and `component_permittivity_reciprocal_temperature`. Distinct temperatures
+can separate the two columns when their basis values are linearly independent.
+
 Native `CoordinateSet.start()` divides the first target value by its coefficient
 and inverts the base origin/scale. Every stored target and mirrored entry must
 agree with its forward-mapped value within eight machine epsilons times the
