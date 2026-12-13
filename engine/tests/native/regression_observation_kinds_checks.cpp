@@ -282,9 +282,12 @@ void check_insertion_batch() {
     core::Capture trace;
     core::CalculationWork work;
     const auto at = evaluated_columns(request, {0.});
-    const auto& spans = trace.trace().spans;
-    const auto batches = std::count_if(spans.begin(), spans.end(),
-        [](const auto& span) { return std::string_view(span.name) == "henry_constants"; });
+    const auto insertion_batches = [](const core::Capture& capture) {
+        const auto& spans = capture.trace().spans;
+        return std::count_if(spans.begin(), spans.end(),
+            [](const auto& span) { return std::string_view(span.name) == "henry_constants"; });
+    };
+    const auto batches = insertion_batches(trace);
     CHECK(truth("insertion/shared-background", batches == 1 && work.counts().root_calls == activity_calls,
         fields({field("batches", batches), field("density_calls", work.counts().root_calls), field("gamma_only", activity_calls)})));
     for (std::size_t i = 0; i < request.observations.size(); ++i) {
@@ -308,6 +311,36 @@ void check_insertion_batch() {
     const auto rejected = fit(request);
     CHECK(!rejected.usable && !rejected.failures.empty() && rejected.failures.front().observation == 2 &&
         rejected.failures.front().status == ObservationStatus::ReferenceUnavailable);
+
+    // A missing pure-liquid reference must not split the post-fit prediction batch.
+    request.observations = {h};
+    request.weights.clear();
+    const auto traced = [&](const std::vector<Observation>& rows) {
+        core::Capture capture;
+        auto result = fit(request, rows);
+        CHECK(result.usable);
+        return std::pair{std::move(result.prediction_uncertainty), insertion_batches(capture)};
+    };
+    std::vector<Observation> pair{refused, h};
+    for (const bool columns : {false, true}) {
+        if (columns) request.uncertainty.emplace().output_sigma = {1.};
+        const auto baseline = traced({}).second;
+        const auto [single, control] = traced({h});
+        CHECK(control == baseline + 1 && single.at(0).value == h.observed);
+        if (columns) CHECK(single[0].variance && *single[0].variance > 0.);
+        for (std::size_t bad : {0, 1}) {
+            const auto [rows, calls] = traced(pair);
+            const auto& missing = rows.at(bad);
+            const auto& valid = rows.at(1 - bad);
+            CHECK(missing.observation_status == ObservationStatus::ReferenceUnavailable && !missing.value
+                && !missing.variance && missing.message.find("pure liquid") != std::string::npos);
+            CHECK(valid.observation_status == ObservationStatus::Available && valid.value == single[0].value
+                && valid.variance == single[0].variance);
+            const auto id = std::string(columns ? "insertion/variance/" : "insertion/prediction/") + std::to_string(bad);
+            CHECK(truth(id, calls == control, fields({field("fit", baseline), field("single", control), field("pair", calls)})));
+            std::swap(pair[0], pair[1]);
+        }
+    }
 }
 
 void check_permittivity_coordinates() {
