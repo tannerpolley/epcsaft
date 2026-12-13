@@ -204,7 +204,7 @@ inline Sample values(const HelmholtzModel& model,const CompiledSystem& compiled,
         case SolvedStateObservableKind::PhaseResidualChemicalPotentialOverRt:value=require_component_property(state.residual_chemical_potential_over_rt[o.component]);break;
         case SolvedStateObservableKind::PhaseLogActivity:value=std::log(x[o.component]*rho)+require_component_property(state.residual_chemical_potential_over_rt[o.component]);break;
         case SolvedStateObservableKind::PhaseGibbsMolarVolume:value=caloric.v;break;
-        case SolvedStateObservableKind::PhaseProperty:{auto k=std::size_t(o.property);value=k<5?caloric.ideal[k]:caloric.total[k-10];break;}
+        case SolvedStateObservableKind::PhaseProperty:{auto k=std::size_t(o.property.value());value=k<5?caloric.ideal[k]:caloric.total[k-10];break;}
         }
         if(item.name=="H") value=n*sample.phase.total[0];
         if(item.name=="U_G") value=n*sample.phase.total[1];

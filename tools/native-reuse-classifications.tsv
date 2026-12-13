@@ -787,7 +787,7 @@ member	epcsaft::equilibrium::SolvedStateObservable	component: unsigned long	1	fa
 member	epcsaft::equilibrium::SolvedStateObservable	kind: epcsaft::equilibrium::SolvedStateObservableKind	1	false positive	Selects the phase, component or property to differentiate in the current solved chart.
 member	epcsaft::equilibrium::SolvedStateObservable	phase: unsigned long	1	false positive	Selects the phase, component or property to differentiate in the current solved chart.
 member	epcsaft::equilibrium::SolvedStateObservable	plane_uncertainty: bool	1	false positive	Selects the phase, component or property to differentiate in the current solved chart.
-member	epcsaft::equilibrium::SolvedStateObservable	property: epcsaft::PropertyObservable	1	false positive	Selects the phase, component or property to differentiate in the current solved chart.
+member	epcsaft::equilibrium::SolvedStateObservable	property: std::optional<epcsaft::PropertyObservable>	1	false positive	Selects the phase, component or property to differentiate in the current solved chart.
 member	epcsaft::equilibrium::SolvedStateObservable	site: std::optional<unsigned long>	1	false positive	Selects the phase, component or property to differentiate in the current solved chart.
 member	epcsaft::equilibrium::SpinodalKey	feed: std::vector<double>	1	contract	Receipt matching includes producer, isotherm, support, density grid, guess and ordinary versus corrector selection.
 member	epcsaft::equilibrium::SpinodalKey	guess: double	1	contract	Receipt matching includes producer, isotherm, support, density grid, guess and ordinary versus corrector selection.
