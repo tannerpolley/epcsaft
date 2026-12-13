@@ -56,30 +56,55 @@ void verify_columns(const std::string& id, const FitRequest& request, const Obse
 }
 
 void check_workers(const FitResult& one, const FitResult& two) {
-    CHECK(core::bitwise_equal(one.optimizer, two.optimizer) && core::bitwise_equal(one.physical, two.physical) && core::bitwise_equal(one.predictions, two.predictions)
-        && core::bitwise_equal(one.residuals, two.residuals) && core::bitwise_equal(one.optimizer_jacobian, two.optimizer_jacobian)
-        && core::bitwise_equal(one.physical_jacobian, two.physical_jacobian)
-        && core::bitwise_equal(one.weighted_residuals, two.weighted_residuals)
-        && core::bitwise_equal(one.objective_gradient, two.objective_gradient)
-        && core::bitwise_equal(one.iteration_costs, two.iteration_costs)
-        && core::bitwise_equal(one.final_cost, two.final_cost)
-        && one.covariance.outcome == two.covariance.outcome && one.covariance.rank == two.covariance.rank
-        && core::bitwise_equal(one.covariance.singular_values, two.covariance.singular_values)
-        && core::bitwise_equal(one.covariance.optimizer, two.covariance.optimizer)
-        && core::bitwise_equal(one.covariance.physical, two.covariance.physical)
-        && one.iterations == two.iterations && one.residual_evaluations == two.residual_evaluations
-        && one.jacobian_evaluations == two.jacobian_evaluations && one.trial_failures == two.trial_failures
-        && one.status == two.status && one.termination == two.termination && one.statuses == two.statuses);
+    CHECK(core::bitwise_equal(one.physical_jacobian, two.physical_jacobian));
+    CHECK(core::bitwise_equal(one.optimizer_jacobian, two.optimizer_jacobian));
+    for (auto member : {&FitResult::optimizer, &FitResult::physical, &FitResult::predictions, &FitResult::residuals,
+                        &FitResult::weighted_residuals, &FitResult::robust_weights, &FitResult::objective_gradient,
+                        &FitResult::iteration_costs})
+        CHECK(core::bitwise_equal(one.*member, two.*member));
+    for (auto member : {&FitResult::initial_cost, &FitResult::final_cost, &FitResult::data_cost,
+                        &FitResult::prior_cost, &FitResult::stability_cost})
+        CHECK(core::bitwise_equal(one.*member, two.*member));
+    CHECK(one.iterations == two.iterations && one.residual_evaluations == two.residual_evaluations
+        && one.jacobian_evaluations == two.jacobian_evaluations && one.trial_failures == two.trial_failures);
+    CHECK(one.status == two.status && one.termination_kind == two.termination_kind && one.termination == two.termination
+        && one.statuses == two.statuses && one.usable == two.usable && one.acceptance == two.acceptance
+        && one.message == two.message && one.target_kind == two.target_kind);
+    CHECK(one.solver_options.nested_solve == two.solver_options.nested_solve);
+    for (std::size_t i = 0; i < policy::SOLVER_POLICIES.size(); ++i) {
+        CHECK(one.solver_options.values[i].has_value() == two.solver_options.values[i].has_value());
+        CHECK(core::bitwise_equal(one.solver_options.value(i), two.solver_options.value(i)));
+    }
+
+    const auto& a = one.covariance;
+    const auto& b = two.covariance;
+    CHECK(a.outcome == b.outcome && a.assumption == b.assumption && a.rank == b.rank && a.data_rank == b.data_rank
+        && a.objective_rows == b.objective_rows && a.active_bounds == b.active_bounds);
+    CHECK(core::bitwise_equal(a.projected_gradient_norm, b.projected_gradient_norm));
+    for (auto member : {&FitCovariance::singular_values, &FitCovariance::right_vectors, &FitCovariance::left_vectors,
+                        &FitCovariance::information_singular_values, &FitCovariance::optimizer, &FitCovariance::physical,
+                        &FitCovariance::sandwich_optimizer, &FitCovariance::sandwich_physical})
+        CHECK(core::bitwise_equal(a.*member, b.*member));
+    CHECK(a.variance_factor.has_value() == b.variance_factor.has_value());
+    if (a.variance_factor) CHECK(core::bitwise_equal(*a.variance_factor, *b.variance_factor));
+    CHECK(one.rank_records.size() == two.rank_records.size());
+    for (std::size_t i = 0; i < one.rank_records.size(); ++i) {
+        const auto& left = one.rank_records[i];
+        const auto& right = two.rank_records[i];
+        CHECK(left.basis == right.basis && left.dimension == right.dimension && left.rank == right.rank
+            && core::bitwise_equal(left.threshold, right.threshold));
+    }
 }
 
-void recover(const std::string& id, FitRequest request, const std::vector<double>& start) {
+std::pair<FitResult, FitResult> recover(const std::string& id, FitRequest request, const std::vector<double>& start) {
     const std::vector<double> truth(start.size(), 0.0);
     request.observations = observations_at(request, truth, std::vector<double>(request.observations.size(), 0.0));
     request.controls.workers = 1;
-    const auto result = fit_from_start(request, start);
+    auto result = fit_from_start(request, start);
     CHECK(result.status == "converged" && result.settled() && result.usable);
     request.controls.workers = 2;
-    check_workers(result, fit_from_start(request, start));
+    auto parallel = fit_from_start(request, start);
+    check_workers(result, parallel);
     CHECK(!result.rank_records.empty() && result.rank_records.front().rank == start.size());
     for (std::size_t k = 0; k < start.size(); ++k) {
         const auto& coordinate = request.coordinates.coordinates[k];
@@ -88,6 +113,7 @@ void recover(const std::string& id, FitRequest request, const std::vector<double
             fields({field("optimizer", result.optimizer[k]), field("cost", result.final_cost),
                     field("rank", result.rank_records.front().rank), field("termination", result.termination)})));
     }
+    return {std::move(result), std::move(parallel)};
 }
 }
 
@@ -115,12 +141,6 @@ void check_permittivity_coordinates() {
     epsilon.ion_indices = {1, 2};
     epsilon.stoichiometry = {1, 1};
     epsilon.form = ResidualForm::Difference;
-    for (double temperature : {300.0, t, 340.0}) {
-        request.observations.push_back(epsilon);
-        request.observations.back().temperature = temperature;
-    }
-    recover("permittivity", request, {-0.4, 0.5});
-
     request.thermochemistry = caloric_specification_checks::records(true);
     auto& intervals = request.thermochemistry->component_intervals;
     intervals.resize(p.component_count(), intervals[0]);
@@ -144,6 +164,46 @@ void check_permittivity_coordinates() {
         (t - 300) * (t - 300), 0, 1e-10, ""));
     CHECK(agree("permittivity/reciprocal", "de/db", "1/K", at.gradient[1], 1 / t, 0, 1e-10, ""));
     verify_columns("permittivity", request, at);
+
+    // Put the solved-state batch between the two pressure rows so both fit partitions carry active columns.
+    std::rotate(request.observations.begin() + 2, request.observations.begin() + 3, request.observations.end());
+    for (double temperature : {300.0, 340.0}) {
+        request.observations.push_back(epsilon);
+        request.observations.back().temperature = temperature;
+    }
+    request.singular_vectors = true;
+    const auto [serial, parallel] = recover("permittivity", request, {-0.4, 0.5});
+    const auto& cov = serial.covariance;
+    CHECK(cov.outcome == FitCovarianceStatus::Available && cov.optimizer.size() == 4
+        && cov.physical.size() == 4 && cov.variance_factor && serial.acceptance == "pass");
+    CHECK(serial.statuses == std::vector(request.observations.size(), ObservationStatus::Available));
+    CHECK(core::bitwise_equal(serial.chart.physical, parallel.chart.physical)
+        && core::bitwise_equal(serial.chart.map, parallel.chart.map)
+        && core::bitwise_equal(serial.parameters.permittivity_term_coefficient, parallel.parameters.permittivity_term_coefficient)
+        && core::bitwise_equal(serial.chart.parameters.permittivity_term_coefficient, parallel.chart.parameters.permittivity_term_coefficient));
+    for (const auto* fit : {&serial, &parallel}) {
+        CHECK(fit->rank_records.size() == 1 && !fit->rank_records.front().observation.available
+            && !fit->rank_records.front().first_conditioning_warning);
+        CHECK(fit->chart.active.size() == 2 && fit->chart.holds.empty() && fit->chart.reaction_laws.empty());
+        for (std::size_t k = 0; k < fit->chart.active.size(); ++k) {
+            const auto& active = fit->chart.active[k];
+            CHECK(active.family == family && active.indices == std::vector{k});
+        }
+        CHECK(fit->failures.empty() && !fit->first_numerical_failure && !fit->refit_negative_curvature
+            && fit->prediction_uncertainty.empty() && !fit->minimax && !fit->reconciliation && fit->checks.empty()
+            && fit->saturation_predictions.empty() && fit->stability_predictions.empty() && fit->stability_transitions.empty());
+        CHECK(!fit->covariance.information_margin && fit->covariance.sandwich_se_ratio.empty()
+            && fit->covariance.prior_variance_ratio.empty() && fit->covariance.prior_contrast_variance_ratio.empty());
+    }
+    CHECK(truth("permittivity/worker-identity", cov.data_rank == 2,
+        fields({field("rows", request.observations.size()), field("initial_cost", serial.initial_cost),
+                field("data_cost", serial.data_cost), field("final_cost", serial.final_cost),
+                field("data_rank", cov.data_rank), field("projected_gradient_norm", cov.projected_gradient_norm),
+                field("status", serial.status), field("termination", serial.termination),
+                field("usable", serial.usable), field("acceptance", serial.acceptance),
+                field("covariance", covariance_status(cov)), field("physical_covariance", cov.physical),
+                field("iterations", serial.iterations),
+                field("jacobian_evaluations", serial.jacobian_evaluations), field("residual_evaluations", serial.residual_evaluations)})));
 
     const HelmholtzModel model(p, request.coordinates.active_parameters());
     const double density_value = at.predictions[1];
