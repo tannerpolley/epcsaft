@@ -218,6 +218,9 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     model, wrong_model = methane_ethane("methane", "ethane"), propane()
     refused = eq.solve_equilibrium(model, flash_problem(1e5))
     assert refused.convergence.cause == "phases_coalesced" and refused.declaration is not None
+    for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", 0), ("PhaseFraction", 0, 0)):
+        with pytest.raises(ValueError, match="observable"):
+            eq.derivative(model, refused, invalid, "temperature_k")
     foreign = eq.compile_problem(wrong_model, wrong_model.saturation(300.0))
     for system in (None, foreign):
         result = eq.derivative(model, refused, ("PhaseAmount", "V"), "temperature_k", compiled=system)
