@@ -16,7 +16,7 @@ from epcsaft import (
     Pure,
 )
 from tests.native_inputs import mixed_difference, packet_metadata
-from tests.packets import parameters_json
+from tests.packets import PACKETS, parameters_json
 
 
 def test_public_residual_actions_match_independent_stencils(evidence: Any) -> None:
@@ -241,3 +241,63 @@ def test_dense_axes_and_independent_response_availability() -> None:
     assert outside.domain_violations and outside.jacobian[0][0].action is not None
     with pytest.raises(ParameterError, match="composition balance"):
         model.density_derivatives(300, 200, x=x, observables=rows, axes=[DensityActionDirection(composition=(1, 0))])
+
+
+def test_factor_elimination_and_component_order() -> None:
+    x = {"methane": 0.4, "ethane": 0.35, "propane": 0.25}
+    pairs = {(a, b): 0.0 for a in x for b in x if a < b}
+    reference: dict[tuple[str, str], float] = {}
+    for ids in (tuple(x), tuple(reversed(x))):
+        model = Mixture(Parameters.from_packets(PACKETS, [("feos-gross-sadowski-2001/1", ids)], k_ij=pairs))
+        for dependent in x:
+            result = model.thermodynamic_factor(300, 487070.6864253928, x=x, phase="vapor", amount_mol=2,
+                dependent=dependent, neutral_combinations=[{"methane": 1}])
+            axes = tuple(i for i in ids if i != dependent)
+            assert result.row_ids == ids and result.axis_ids == axes and result.dependent_ids == (dependent,)
+            for j, axis in enumerate(axes):
+                assert [row[j] for row in result.chart] == [int(i == axis) - int(i == dependent) for i in ids]
+                rows = [row[j] for row in result.eos_gauge_rows]
+                assert abs(sum(v for v in rows if v is not None)) < 1e-10
+                for i, name in enumerate(ids):
+                    value = rows[i]
+                    assert value is not None
+                    if name != dependent:
+                        assert value == result.gamma[axes.index(name)][j]
+                    # Reconstruct every column from the first elimination by subtracting two columns.
+                    if dependent == "methane" and ids == tuple(x):
+                        reference[name, axis] = value
+                    expected = reference.get((name, axis), 0.) - reference.get((name, dependent), 0.)
+                    assert value == pytest.approx(expected, rel=1e-10, abs=1e-12)
+                methane = rows[ids.index("methane")]
+                assert methane is not None
+                assert result.neutral_actions[0][j] == pytest.approx(methane / x["methane"], rel=1e-10)
+    assert abs(reference["propane", "ethane"]) > 1e-4
+
+
+def test_factor_electroneutral_chart() -> None:
+    from tests.native_inputs import aqueous_electrolyte
+
+    model = Mixture(aqueous_electrolyte())
+    x = [0.8, 0.1, 0.1]
+    salt = [{"s1": 1., "s2": 1.}]
+    factor = model.thermodynamic_factor(298.15, 1e5, x=x, phase="liquid", amount_mol=2,
+                                        dependent=["s0", "s2"], neutral_combinations=salt)
+    assert factor.axis_ids == ("s1",) and factor.chart == [[-2], [1], [1]] and factor.gamma == []
+    assert factor.neutral_status == [[PropertyActionStatus.Available]]
+    alt = model.thermodynamic_factor(298.15, 1e5, x=x, phase="liquid", amount_mol=4,
+                                     dependent=["s1", "s2"], neutral_combinations=salt)
+    assert alt.chart == [[1], [-0.5], [-0.5]]
+    value = factor.neutral_actions[0][0]
+    assert value is not None and alt.neutral_actions[0][0] == pytest.approx(-0.5 * value, rel=1e-10)
+    formal = model.thermodynamic_factor(298.15, 1e5, x=x, phase="liquid", amount_mol=2, dependent="s0")
+    assert formal.axis_ids == ("s1", "s2") and "EOS single-ion gauge" in formal.basis
+    for i, row in enumerate(formal.gamma):
+        assert row[0] is not None and row[1] is not None
+        assert row[0] + row[1] == pytest.approx(factor.eos_gauge_rows[i+1][0], rel=1e-10)
+    with pytest.raises(ValueError, match="charges"):
+        model.thermodynamic_factor(298.15, 1e5, x=x, phase="liquid", amount_mol=2, dependent=["s1", "s1"])
+    with pytest.raises(ValueError, match="charge neutral"):
+        model.thermodynamic_factor(298.15, 1e5, x=x, phase="liquid", amount_mol=2,
+                                   dependent=["s0", "s2"], neutral_combinations=[{"s1": 1}])
+    with pytest.raises(ValueError, match="positive support"):
+        model.thermodynamic_factor(298.15, 1e5, x=[1, 0, 0], phase="liquid", amount_mol=2, dependent="s0")

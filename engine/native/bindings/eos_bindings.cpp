@@ -243,6 +243,9 @@ void register_eos(nb::module_& module) {
     EPCSAFT_RESULT(module, PropertyActionResult, observable, component, value, action, status, energy_order);
     EPCSAFT_DOMAIN_CLASS(module, DenseDensityActions)
         EPCSAFT_READONLY(DenseDensityActions, axes, jacobian, hessian, units, formal_ionic);
+    EPCSAFT_DOMAIN_CLASS(module, ThermodynamicFactor)
+        EPCSAFT_READONLY(ThermodynamicFactor, axes, dependent, basis, chart, gamma, eos_gauge_rows, neutral_actions,
+            row_status, neutral_status);
     EPCSAFT_DOMAIN_CLASS(module, DensePressureActions)
         EPCSAFT_READONLY(DensePressureActions, axes, jacobian, hessian, units, formal_ionic);
     EPCSAFT_ENUM(module, DensityBranch, Unspecified, Vapor, Liquid)
@@ -480,6 +483,16 @@ void register_eos(nb::module_& module) {
             return domain_point_if(model.pressure_derivatives(t, p, x, branch, rows, axes, hessian, anchor),
                 model, x, t, p, std::nullopt, dense_available);
         }, "temperature"_a, "pressure"_a, "mole_fractions"_a, "branch"_a, "observables"_a, "axes"_a, "hessian"_a, "anchor_density"_a)
+        .def("thermodynamic_factor", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
+            DensityBranch branch, double amount, const std::vector<std::size_t>& dependent,
+            const std::vector<std::vector<double>>& combinations) {
+            return domain_point_if(model.thermodynamic_factor(t, p, x, branch, amount, dependent, combinations),
+                model, x, t, p, std::nullopt, [](const ThermodynamicFactor& factor) {
+                    for (const auto& row : factor.row_status)
+                        if (std::find(row.begin(), row.end(), PropertyActionStatus::Available) != row.end()) return true;
+                    return false;
+                });
+        }, "temperature"_a, "pressure"_a, "mole_fractions"_a, "branch"_a, "amount_mol"_a, "dependent"_a, "neutral_combinations"_a)
         .def("log_fugacity_amount_jacobian", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
                                                  DensityBranch branch, double n, std::optional<double> anchor) {
             return domain_point_if(model.log_fugacity_amount_jacobian(t, p, x, branch, n, anchor),

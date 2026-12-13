@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from . import _core
 from ._declarations import set_fields as _set_fields
-from .equilibrium.problem import _vector
+from .equilibrium.problem import _index, _vector
 from .parameters import Parameters, _record_document
 from .reference import Reference
 
@@ -277,6 +278,23 @@ def _state_coordinate[T](rho: T | None, pressure: T | None) -> T:
 
 def _anchor_density(anchor: State | None) -> float | None:
     return anchor.molar_density if anchor else None
+
+
+@dataclass(frozen=True, slots=True)
+class ThermodynamicFactor:
+    """Dimensionless fixed-T,P composition actions. Full rows follow row_ids, Γ uses axis_ids on both axes."""
+
+    row_ids: tuple[str, ...]
+    axis_ids: tuple[str, ...]
+    dependent_ids: tuple[str, ...]
+    basis: str
+    chart: list[list[float]]
+    gamma: list[list[float | None]]
+    eos_gauge_rows: list[list[float | None]]
+    neutral_actions: list[list[float | None]]
+    row_status: list[list[_core.PropertyActionStatus]]
+    neutral_status: list[list[_core.PropertyActionStatus]]
+    domain_violations: list[_core.OutsideDomain] | None
 
 
 class Mixture:
@@ -779,6 +797,24 @@ class Mixture:
         """
         return self._model.pressure_derivatives(T, P, self._composition(x), _branch(phase), observables,
             self._directions(axes, "pressure", PressureActionDirection), bool(hessian), _anchor_density(anchor))
+
+    def thermodynamic_factor(
+        self, temperature: float, pressure: float, *, x: Sequence[float] | Mapping[str, float], phase: str,
+        amount_mol: float, dependent: str | Sequence[str],
+        neutral_combinations: Sequence[Mapping[str, float]] | None = None,
+    ) -> ThermodynamicFactor:
+        """Return Γ for one dependent species or neutral chart actions for two distinct charges.
+
+        Each neutral combination is a species mapping. Its row contracts unweighted
+        log activities in the given order. Ionic Γ alone is a formal EOS derivative.
+        """
+        ids = self.component_ids
+        names = (dependent,) if isinstance(dependent, str) else tuple(dependent)
+        result = self._model.thermodynamic_factor(temperature, pressure, self._composition(x), _branch(phase),
+            amount_mol, [_index(ids, name) for name in names], [_vector(row, ids) for row in neutral_combinations or ()])
+        return ThermodynamicFactor(ids, tuple(ids[i] for i in result.axes), names, result.basis, result.chart,
+            result.gamma, result.eos_gauge_rows, result.neutral_actions, result.row_status, result.neutral_status,
+            result.domain_violations)
 
     def log_fugacity_amount_jacobian(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str, amount_mol: float,

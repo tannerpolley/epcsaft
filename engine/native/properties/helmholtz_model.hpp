@@ -193,6 +193,28 @@ struct DensePropertyActions final {
     std::vector<std::string> units;  // per row, for physical increments
     bool formal_ionic = false;
 };
+// One normalization row, and optionally one charge row, determine the dependent increments.
+inline void close_composition_column(std::vector<double>& column, const std::vector<int>& z,
+    std::size_t j, const std::vector<std::size_t>& dependent) {
+    column[j] = 1;
+    const auto d = dependent[0];
+    column[d] = -1;
+    if (dependent.size() == 2) {
+        const auto e = dependent[1];
+        column[d] = (double(z[e]) - z[j]) / (double(z[d]) - z[e]);
+        column[e] = -1 - column[d];
+    }
+}
+
+struct ThermodynamicFactor final {
+    std::vector<std::size_t> axes, dependent;
+    std::string basis;
+    std::vector<std::vector<double>> chart;
+    using Matrix = std::vector<std::vector<std::optional<double>>>;
+    Matrix gamma, eos_gauge_rows, neutral_actions;
+    std::vector<std::vector<PropertyActionStatus>> row_status, neutral_status;
+};
+
 using DensePressureActions = DensePropertyActions<PressureActionDirection>;
 using DenseDensityActions = DensePropertyActions<DensityActionDirection>;
 
@@ -759,6 +781,9 @@ public:
     EPC_API DensePressureActions pressure_derivatives(double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&, bool hessian,
         std::optional<double> anchor = std::nullopt) const;
+    EPC_API ThermodynamicFactor thermodynamic_factor(double, double, const std::vector<double>&, DensityBranch,
+        double amount_mol, const std::vector<std::size_t>& dependent,
+        const std::vector<std::vector<double>>& neutral_combinations = {}) const;
     EPC_API DensePressureActions log_fugacity_amount_jacobian(double, double, const std::vector<double>&, DensityBranch,
         double amount_mol, std::optional<double> anchor = std::nullopt) const;
     // Independent first actions on one pressure-closed center, in input direction order.
