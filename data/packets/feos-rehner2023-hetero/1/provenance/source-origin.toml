@@ -1,0 +1,23 @@
+provenance_kind = "source-record-provenance-v1"
+schema_version = 1
+transformations = ["Enclose each unchanged FeOs JSON array in a records field for object-based packet readers. Preserve source order, decimal tokens and absent fields."]
+
+[[records]]
+retained_path = "parameters/groups.json"
+sha256 = "d2211b5b905050f75bd9cf4f78c3e6ddd2faa9d3b01ebb9377a76c4a587470d4"
+origin_repository = "feos-org/feos"
+origin_commit = "af84e3f9da2fac2d102d449cd07cbbb48237617b"
+origin_tree = "1e7fb4770d9055b96d010e0b3f3f2d0241269508"
+origin_path = "parameters/pcsaft/rehner2023_hetero.json"
+origin_sha256 = "893d3e2d1e2dc87ef7928f9b60aafedae2504f227c570cca6a595934379b94f0"
+recipe = "data/tools/import_feos.py"
+
+[[records]]
+retained_path = "parameters/binary.json"
+sha256 = "37801e31f825f13e78145fa3bc2768e9038f4596283a39ed1937017e7412dc21"
+origin_repository = "feos-org/feos"
+origin_commit = "af84e3f9da2fac2d102d449cd07cbbb48237617b"
+origin_tree = "1e7fb4770d9055b96d010e0b3f3f2d0241269508"
+origin_path = "parameters/pcsaft/rehner2023_hetero_binary.json"
+origin_sha256 = "915c1e2051530d2ea63ac3c3b46d022cc8caf1609cb1cc535dcc6b81123a8118"
+recipe = "data/tools/import_feos.py"
