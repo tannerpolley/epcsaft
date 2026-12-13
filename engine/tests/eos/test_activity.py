@@ -573,6 +573,35 @@ def test_henry_constant_matches_clapeyron(evidence: Any) -> None:
     assert refused.status == NeutralReferenceStatus.NonNeutralDeclaration and refused.henry_constant_px is None
 
 
+@pytest.mark.parametrize("molality", [1e-13, 1e-6])
+def test_sechenov_resolution_under_solvent_permutation(molality: float, evidence: Any) -> None:
+    from epcsaft import SechenovStatus
+
+    path = parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7)
+    rows = []
+    for solvents, blend in [(("water", "ethanol"), (0.9, 0.1)), (("ethanol", "water"), (0.1, 0.9))]:
+        ions = ("sodium-cation", "chloride-anion")
+        model = Mixture(Parameters.from_json(path, components=(*solvents, "isobutanol", *ions)))
+        ref = model.reference(293.15, 1e5, solvent_fractions=(*blend, 0, 0, 0), ions=ions, stoichiometry=(1, 1))
+        (row,) = ref.sechenov(solutes=["isobutanol"], molality=molality)
+        zero, salt = row.salt_free.log_henry_pm, row.brine.log_henry_pm
+        assert zero is not None and salt is not None and math.isfinite(zero) and math.isfinite(salt)
+        assert row.candidate is not None and math.isfinite(row.candidate)
+        assert row.uncertainty is not None and math.isfinite(row.uncertainty) and row.uncertainty > 0
+        evidence.observe(solvents[0], molality=molality, salt_free=zero, brine=salt,
+                         candidate=row.candidate, uncertainty=row.uncertainty, status=str(row.status))
+        assert abs(row.candidate - (salt - zero) / math.log(10) / molality) <= row.uncertainty
+        if molality == 1e-13:
+            assert row.status == SechenovStatus.Unresolved and row.coefficient is None
+            assert abs(row.candidate) <= row.uncertainty
+        else:
+            assert row.status == SechenovStatus.Available and row.coefficient == row.candidate
+            assert row.candidate > row.uncertainty
+        rows.append((row.candidate, row.uncertainty))
+    (a, ea), (b, eb) = rows
+    assert abs(a - b) <= ea + eb
+
+
 def test_henry_and_sechenov_on_a_fixed_solvent_blend(evidence: Any) -> None:
     """Dilute f/x and f/m independently on one mole of solvent, retaining the salt loading."""
     from epcsaft import ParameterError

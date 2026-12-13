@@ -1101,6 +1101,8 @@ class PropertyActionStatus:
     """A consumed species mass is missing."""
     EnergyOrderUnavailable: PropertyActionStatus
     """The required energy coefficient is unsupported."""
+    UnlikeEnergyRoot: PropertyActionStatus
+    """A live unlike dispersion energy has a singular square root at zero."""
 
 class ParameterActionDirection:
     """Physical increment of one native parameter direction."""
@@ -4905,14 +4907,31 @@ class SechenovEndpoint:
     status: NeutralReferenceStatus
     message: str
 
+class SechenovStatus:
+    """Numerical qualification of a molecular salting-out secant."""
+    EndpointUnavailable: SechenovStatus
+    """One or both endpoint logarithms are unavailable."""
+    Nonfinite: SechenovStatus
+    """A finite secant or its numerical uncertainty could not be established."""
+    Unresolved: SechenovStatus
+    """The propagated numerical interval includes zero."""
+    Available: SechenovStatus
+    """The sign is resolved."""
+
 class SechenovSecant:
     """Matched molecular Henry comparison, in component order."""
     domain_violations: list[OutsideDomain] | None
     component_index: int
     salt_free: SechenovEndpoint
     brine: SechenovEndpoint
+    status: SechenovStatus
+    """Qualification of the endpoint difference."""
+    candidate: float | None
+    """Finite decimal log ratio per formula molality, kg/mol, including unresolved results."""
+    uncertainty: float | None
+    """Absolute propagated numerical error estimate in kg/mol of formula units."""
     coefficient: float | None
-    """Decimal log of the H^pm ratio per formula molality, kg/mol of formula units."""
+    """Signed candidate in kg/mol of formula units when the interval excludes zero."""
 
 def sechenov(model: HelmholtzModel, temperature: float, pressure: float, solvent_fractions: Sequence[float],
              solute_indices: Sequence[int], ion_indices: tuple[int, int], stoichiometry: tuple[int, int],

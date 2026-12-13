@@ -852,74 +852,107 @@ void core_c2_parameter_coordinates() {
                                    recording_support::field("S", std::vector<double>{2.0, 3.0})}));
 }
 
-void henry_columns() {
+static void check_henry_column(const epcsaft::Parameters& parameters, const std::vector<double>& background,
+    std::size_t probe, double t, double p, const epcsaft::ActiveParameter& coordinate,
+    const epcsaft::HenryParameterColumn& column, const std::string& label, double step) {
     using namespace epcsaft;
     using namespace recording_support;
     constexpr auto liquid = DensityBranch::Liquid;
+    std::vector<double> pure(background.size());
+    pure[probe] = 1;
+    const bool diameter = coordinate.family == ParameterFamily::SigmaConstant;
+    // Independent pressure closures. A solvent parameter moves the background density;
+    // a probe parameter moves the pure denominator even at zero probe concentration.
+    struct Sample { std::array<double, 3> value, error; };
+    const auto sample = [&](double h) {
+        auto shifted = parameters;
+        detail::family_values(shifted, coordinate.family).first[coordinate.indices.front()] += h;
+        const HelmholtzModel neighbor(shifted);
+        const auto state = [&](const auto& x) {
+            const auto s = neighbor.state_at_pressure(t, p, x, liquid, {}, true);
+            CHECK(s.returned_density_branch() == liquid && s.density_pressure_closure->requested_tolerance_met);
+            // d ln(f_i/x_i) / dP = partial molar volume / RT.
+            const double log_phi = s.log_fugacity_coefficient->at(probe).value();
+            const double error = std::abs(s.partial_molar_volume->at(probe).value() *
+                s.density_pressure_closure->signed_residual_pa) / (GAS_CONSTANT_J_PER_MOL_K * t)
+                + policy::REFERENCE_LOG_FLOOR.value * std::max(1., std::abs(log_phi));
+            return std::pair{log_phi, error};
+        };
+        const auto [a, ea] = state(background);
+        const auto [b, eb] = state(pure);
+        const double henry = p * std::exp(a);
+        return Sample{{a + std::log(p), henry, a - b}, {ea, henry * ea, ea + eb}};
+    };
+    const std::array exact{column.log_henry.value(), column.henry_constant_px.value(),
+                           column.log_gamma_infinity.value()};
+    const std::array names{"lnH", "H", "lnGamma"};
+    std::array<double, 3> previous{}, rounding{}, coarse_change{};
+    for (double h : {step, step / 2, step / 4}) {
+        const auto plus = sample(h), minus = sample(-h);
+        for (std::size_t k = 0; k < exact.size(); ++k) {
+            const auto name = "henry/" + label + "/" + names[k];
+            const double difference = (plus.value[k] - minus.value[k]) / (2 * h);
+            const double change = std::abs(difference - previous[k]);
+            // Halving a centered step removes three times the fine leading error.
+            const double tau = std::max(1e-12, 2 * change / (3 * std::abs(exact[k])));
+            const auto check = core::difference_check(name, exact[k], plus.value[k], minus.value[k],
+                plus.error[k], minus.error[k], h, tau, 1.);
+            const auto inputs = fields({field(diameter ? "step_A" : "step_K", h), field("plus", plus.value[k]),
+                field("minus", minus.value[k]), field("roundoff", check.roundoff), field("tau", tau)});
+            const auto unit = diameter ? (k == 1 ? "Pa/A" : "1/A") : (k == 1 ? "Pa/K" : "1/K");
+            observe(name + "/" + std::to_string(h), names[k], unit, exact[k], difference, "central", inputs);
+            if (h == step / 2) coarse_change[k] = change;
+            if (h == step / 4) {
+                const double richardson = (4 * difference - previous[k]) / 3;
+                const double floor = (4 * check.roundoff + rounding[k]) / 3;
+                compare_custom(name, names[k], unit, exact[k], richardson,
+                    "contracting central differences within propagated error and Richardson rtol 1e-7",
+                    change < coarse_change[k] && check.status == "passed" &&
+                    std::abs(richardson - exact[k]) <= 1e-7 * std::abs(exact[k]),
+                    "Richardson", fields({inputs, field("richardson_floor", floor)}));
+            }
+            previous[k] = difference;
+            rounding[k] = check.roundoff;
+        }
+    }
+}
+
+void henry_columns() {
+    using namespace epcsaft;
     constexpr double t = 298.15, p = 1e5;
     const auto parameters = properties_support::nine_species();
-    const std::vector<double> brine{0.96, 0, 0, 0.02, 0.02, 0, 0, 0, 0}, pure{0, 1, 0, 0, 0, 0, 0, 0, 0};
+    const std::vector<double> brine{0.96, 0, 0, 0.02, 0.02, 0, 0, 0, 0};
     const auto family = ParameterFamily::DispersionEnergyOverK;
     const HelmholtzModel model(parameters, {{family, {0}}, {family, {1}}});
     const auto row = henry_constants(model, t, p, brine, {1}).front();
     CHECK(row.henry_constant_px && row.log_gamma_infinity && row.parameter_columns.size() == 2);
-    // Independent pressure closures. A solvent parameter moves the background density;
-    // a probe parameter moves the pure denominator even at zero probe concentration.
-    struct Sample { std::array<double, 3> value, error; };
-    for (std::size_t j : {0, 1}) {
-        const auto sample = [&](double h) {
-            auto shifted = parameters;
-            shifted.dispersion_energy_over_k[j] += h;
-            const HelmholtzModel neighbor(shifted);
-            const auto state = [&](const auto& x) {
-                const auto s = neighbor.state_at_pressure(t, p, x, liquid, {}, true);
-                CHECK(s.returned_density_branch() == liquid && s.density_pressure_closure->requested_tolerance_met);
-                // d ln(f_i/x_i) / dP = partial molar volume / RT.
-                const double log_phi = s.log_fugacity_coefficient->at(1).value();
-                const double error = std::abs(s.partial_molar_volume->at(1).value() *
-                    s.density_pressure_closure->signed_residual_pa) / (GAS_CONSTANT_J_PER_MOL_K * t)
-                    + 1e-12 * std::max(1., std::abs(log_phi));
-                return std::pair{log_phi, error};
-            };
-            const auto [a, ea] = state(brine);
-            const auto [b, eb] = state(pure);
-            const double henry = p * std::exp(a);
-            return Sample{{a + std::log(p), henry, a - b}, {ea, henry * ea, ea + eb}};
-        };
-        const auto& column = row.parameter_columns[j];
-        const std::array exact{column.log_henry.value(), column.henry_constant_px.value(),
-                               column.log_gamma_infinity.value()};
-        const std::array names{"lnH", "H", "lnGamma"};
-        std::array<double, 3> previous{}, rounding{}, coarse_change{};
-        for (double h : {0.1, 0.05, 0.025}) {
-            const auto plus = sample(h), minus = sample(-h);
-            for (std::size_t k = 0; k < exact.size(); ++k) {
-                const auto name = "henry/" + std::to_string(j) + "/" + names[k];
-                const double difference = (plus.value[k] - minus.value[k]) / (2 * h);
-                const double change = std::abs(difference - previous[k]);
-                // Halving a centered step removes three times the fine leading error.
-                const double tau = std::max(1e-12, 2 * change / (3 * std::abs(exact[k])));
-                const auto check = core::difference_check(name, exact[k], plus.value[k], minus.value[k],
-                    plus.error[k], minus.error[k], h, tau, 1.);
-                const auto inputs = fields({field("step_K", h), field("plus", plus.value[k]),
-                    field("minus", minus.value[k]), field("roundoff", check.roundoff), field("tau", tau)});
-                const auto unit = k == 1 ? "Pa/K" : "1/K";
-                observe(name + "/" + std::to_string(h), names[k], unit, exact[k], difference, "central", inputs);
-                if (h == 0.05) coarse_change[k] = change;
-                if (h == 0.025) {
-                    const double richardson = (4 * difference - previous[k]) / 3;
-                    const double floor = (4 * check.roundoff + rounding[k]) / 3;
-                    compare_custom(name, names[k], unit, exact[k], richardson,
-                        "contracting central differences within propagated error and Richardson rtol 1e-7",
-                        change < coarse_change[k] && check.status == "passed" &&
-                        std::abs(richardson - exact[k]) <= 1e-7 * std::abs(exact[k]),
-                        "Richardson", fields({inputs, field("richardson_floor", floor)}));
-                }
-                previous[k] = difference;
-                rounding[k] = check.roundoff;
-            }
-        }
-    }
+    for (std::size_t j : {0, 1})
+        check_henry_column(parameters, brine, 1, t, p, model.active_parameters()[j], row.parameter_columns[j],
+            std::to_string(j), 0.1);
+
+    // The zero-energy species is a spectator for methane, then the probe itself on the same pressure lift.
+    auto ternary = properties_support::neutral_ternary();
+    ternary.dispersion_energy_over_k[1] = 0;
+    const ActiveParameter energy{family, {1}}, sigma{ParameterFamily::SigmaConstant, {2}};
+    const std::vector<double> propane{0, 0, 1};
+    const auto both = henry_constants(HelmholtzModel(ternary, {energy, sigma}), 140, 1e6, propane, {0, 1});
+    const auto alone = henry_constants(HelmholtzModel(ternary, {sigma}), 140, 1e6, propane, {0}).front();
+    const auto& spectator = both[0].parameter_columns[0];
+    CHECK(spectator.henry_constant_px == 0 && spectator.log_gamma_infinity == 0);
+    const auto& diameter = both[0].parameter_columns[1];
+    using namespace recording_support;
+    compare("henry/combined/H", "H", "Pa/A", diameter.henry_constant_px.value(),
+        alone.parameter_columns[0].henry_constant_px.value(), Rule::SymmetricClose, 0, 1e-10, "single coordinate");
+    compare("henry/combined/lnGamma", "lnGamma", "1/A", diameter.log_gamma_infinity.value(),
+        alone.parameter_columns[0].log_gamma_infinity.value(), Rule::SymmetricClose, 0, 1e-10, "single coordinate");
+    check_henry_column(ternary, propane, 0, 140, 1e6, sigma, diameter, "diameter", 0.002);
+    const auto& singular = both[1].parameter_columns[0];
+    CHECK(both[1].henry_constant_px && both[1].parameter_columns[1].henry_constant_px &&
+        singular.insertion_status == PropertyActionStatus::UnlikeEnergyRoot && !singular.log_henry && !singular.henry_constant_px);
+    // With the unlike attraction disabled, the probe's effective diameter still depends on its energy.
+    ternary.k_ij[5] = ternary.k_ij[7] = 1;
+    const auto smooth = henry_constants(HelmholtzModel(ternary, {energy}), 140, 1e6, propane, {1}).front();
+    CHECK(smooth.parameter_columns[0].log_henry.value() > 0);
 }
 
 // #423: a sole cold root below the stored negative-slope sample is vapor-side and is no liquid reference.

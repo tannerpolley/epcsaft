@@ -375,6 +375,10 @@ its numeric integer value, not a physical quantity.
    :members:
    :undoc-members:
 
+.. autoapiclass:: epcsaft._core.SechenovStatus
+   :members:
+   :undoc-members:
+
 .. autoapiclass:: epcsaft._core.SechenovSecant
    :members:
    :undoc-members:

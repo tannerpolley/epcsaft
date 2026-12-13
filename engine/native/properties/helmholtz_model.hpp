@@ -160,7 +160,7 @@ enum class PropertyActionStatus {
     Available, MissingThermochemistry, OutsideInterval, ThermalBoundary,
     SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
     AssociationResidual, DensityUnavailable, PressureSingular,
-    CentralPropertyUnavailable, Nonfinite, MissingMolarMass, EnergyOrderUnavailable
+    CentralPropertyUnavailable, Nonfinite, MissingMolarMass, EnergyOrderUnavailable, UnlikeEnergyRoot
 };
 struct EPC_EXCEPTION AssociationJacobianFailure final : std::runtime_error {
     AssociationJacobianFailure(PropertyActionStatus status, const std::string& message)
@@ -819,7 +819,7 @@ public:
 
     void validate_composition(const std::vector<double>& composition) const;
     void close_reference(MixingReference&, double, double, const std::vector<double>&, DensityBranch,
-        DensityScanCache*, bool sibling = false) const;
+        DensityScanCache*, bool sibling = false, bool derived = false) const;
     MixingReference pure_reference(double, double, std::size_t, DensityBranch,
         const MixingReference* endpoint = nullptr) const;
 
@@ -973,6 +973,7 @@ struct HenryConstant final {
     std::string message;
     MixingReference pure_liquid;
     std::optional<double> log_gamma_infinity, gamma_infinity;
+    std::optional<double> log_uncertainty;  // endpoint evaluation for a secant
     std::vector<HenryParameterColumn> parameter_columns;
 };
 EPC_API std::vector<HenryConstant> henry_constants(const HelmholtzModel& model, double temperature, double pressure,
@@ -984,10 +985,15 @@ struct SechenovEndpoint final {
     NeutralReferenceStatus status;
     std::string message;
 };
+enum class SechenovStatus { EndpointUnavailable, Nonfinite, Unresolved, Available };
 struct SechenovSecant final {
     std::size_t component_index;
     SechenovEndpoint salt_free, brine;
-    std::optional<double> coefficient;  // decimal log ratio per formula molality
+    SechenovStatus status = SechenovStatus::EndpointUnavailable;
+    std::optional<double> candidate, uncertainty;  // kg/mol of formula units
+    std::optional<double> coefficient() const {
+        return status == SechenovStatus::Available ? candidate : std::nullopt;
+    }
 };
 EPC_API std::vector<SechenovSecant> sechenov(const HelmholtzModel&, double temperature, double pressure,
     const std::vector<double>& solvent_fractions, const std::vector<std::size_t>& solute_indices,

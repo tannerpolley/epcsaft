@@ -51,7 +51,8 @@ struct HelmholtzTape final {
         double ideal_pressure = 0.0,
         bool include_residual = true,
         bool reference_insertion = false,
-        bool ion_free_insertion = false
+        bool ion_free_insertion = false,
+        bool checked_roots = false
     ) {
         const auto& p = model.parameters();
         const auto components = p.component_count(), width = point.size();
@@ -81,7 +82,8 @@ struct HelmholtzTape final {
             const std::vector<AD> fractions(input.begin() + width, input.end());
             const auto strength = p.ideal_gas ? std::vector<AD>{} : association_delta(temperature, density, x, mapped, sigma, diameter);
             const auto products = association_products(density, x, mapped, fractions, strength);
-            const auto terms = residual_helmholtz(temperature, density, x, mapped, sigma, diameter, fractions, products);
+            const auto terms = residual_helmholtz<AD, ParameterRecord<AD>, AD>(temperature, density, x, mapped,
+                sigma, diameter, fractions, products, nullptr, checked_roots);
             output.push_back(extensive_residual_helmholtz(total, terms, electro.screening, born, p));
             output.insert(output.end(), products.second.begin(), products.second.end());
             if (contributions) output.insert(output.end(), {terms.hard_chain, terms.dispersion, terms.association,

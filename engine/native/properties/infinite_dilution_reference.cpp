@@ -236,7 +236,7 @@ std::optional<double> log_phi(const State &s, std::size_t i) {
 } // namespace
 
 void HelmholtzModel::close_reference(MixingReference &ref, double t, double p, const std::vector<double> &composition,
-                                     Branch side, DensityScanCache *scan, bool sibling) const {
+                                     Branch side, DensityScanCache *scan, bool sibling, bool derived) const {
     if (side == Branch::Unspecified) {
         ref.status = Status::MissingBranch;
         ref.cause = "explicit density branch required";
@@ -249,7 +249,7 @@ void HelmholtzModel::close_reference(MixingReference &ref, double t, double p, c
     }
     auto &slot = sibling ? ref.sibling : ref.state;
     try {
-        slot = state_at_pressure_cached(t, p, composition, side, {}, false, true, scan);
+        slot = state_at_pressure_cached(t, p, composition, side, {}, derived, true, scan);
     } catch (const core::FluidDomainError &error) {
         ref.status = Status::BranchUnavailable;
         ref.cause = error.what();
@@ -796,7 +796,7 @@ std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, 
     const auto values = request == HenryRequest::Full ? model.active_parameter_values() : std::vector<double>{};
     MixingReference background;
     if (std::any_of(solutes.begin(), solutes.end(), [&](auto i) { return z[i] == 0; }))
-        model.close_reference(background, t, p, x, Branch::Liquid, nullptr);
+        model.close_reference(background, t, p, x, Branch::Liquid, nullptr, false, request == HenryRequest::Endpoint);
     std::vector<HenryConstant> result;
     result.reserve(solutes.size());
     for (const auto i : solutes) {
@@ -829,7 +829,19 @@ std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, 
         } else {
             item.message = "Henry constant transform is nonfinite or zero";
         }
-        if (request == HenryRequest::Endpoint) continue;
+        if (request == HenryRequest::Endpoint) {
+            // d ln H / dP = Vbar_i / RT. Use the closed state's actual pressure defect and site floor.
+            const auto &s = *background.state;
+            const auto &closure = *s.density_pressure_closure;
+            const double rho = s.molar_density;
+            const double dp = std::abs(closure.signed_residual_pa) +
+                properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
+                s.density_convergence->floor.value_or(0) * rho * rt;
+            if (s.partial_molar_volume && s.partial_molar_volume->at(i))
+                item.log_uncertainty = std::abs(*s.partial_molar_volume->at(i)) * dp / rt +
+                    policy::REFERENCE_LOG_FLOOR.value * std::max(1., std::abs(*central.action - std::log(p / rt)));
+            continue;
+        }
         auto &pure = item.pure_liquid;
         pure = model.pure_reference(t, p, i, Branch::Liquid);
         if (pure.status == Status::Available) {
@@ -875,18 +887,15 @@ std::vector<SechenovSecant> sechenov(const HelmholtzModel &model, double t, doub
                                      const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu,
                                      double molality, std::vector<double> *brine_composition) {
     const auto &parameters = model.parameters();
-    validate_ionic_reference(parameters, solvent, ions, nu);
-    const auto brine = formula_composition(solvent, parameters, ions, nu, molality);
+    const double mass = reference_solvent_mass(solvent, parameters, ions, nu, true);
+    double ratio;
+    const auto brine = formula_composition(solvent, parameters, ions, nu, molality, {}, &ratio);
     if (brine_composition) *brine_composition = brine;
     const auto zero = insert_probes(model, t, p, solvent, indices, HenryRequest::Endpoint);
     const auto salt = insert_probes(model, t, p, brine, indices, HenryRequest::Endpoint);
-    const auto log_scale = [&](const std::vector<double> &x) {
-        double mass = 0;
-        for (std::size_t i = 0; i < x.size(); ++i)
-            if (solvent[i] > 0) mass += x[i] * parameters.molar_mass_kg_per_mol[i];
-        return std::log(GAS_CONSTANT_J_PER_MOL_K * t) + std::log(mass);
-    };
-    const double zero_scale = log_scale(solvent), brine_scale = log_scale(brine);
+    // The solvent mass per mole of solution falls by exactly 1/(1 + added ions per mole of solvent).
+    const double zero_scale = std::log(GAS_CONSTANT_J_PER_MOL_K * t) + std::log(mass);
+    const double dilution = std::log1p(ratio), brine_scale = zero_scale - dilution;
     const auto endpoint = [](const HenryConstant &h, double scale, double m) {
         SechenovEndpoint out{m, {}, h.status, h.message};
         if (h.raw_log_reference) {
@@ -904,12 +913,22 @@ std::vector<SechenovSecant> sechenov(const HelmholtzModel &model, double t, doub
     };
     std::vector<SechenovSecant> result;
     for (std::size_t j = 0; j < zero.size(); ++j) {
-        auto &row = result.emplace_back(SechenovSecant{zero[j].component_index, endpoint(zero[j], zero_scale, 0),
-                                                       endpoint(salt[j], brine_scale, molality), {}});
-        if (row.brine.log_henry_pm && row.salt_free.log_henry_pm) {
-            const double k = (*row.brine.log_henry_pm - *row.salt_free.log_henry_pm) / std::log(10.0) / molality;
-            if (std::isfinite(k)) row.coefficient = k;
-        }
+        auto &row = result.emplace_back();
+        row.component_index = zero[j].component_index;
+        row.salt_free = endpoint(zero[j], zero_scale, 0);
+        row.brine = endpoint(salt[j], brine_scale, molality);
+        if (!row.brine.log_henry_pm || !row.salt_free.log_henry_pm) continue;
+        // Cancel the common RT and solvent mass before rounding either endpoint log.
+        const double delta = (*salt[j].raw_log_reference - *zero[j].raw_log_reference) - dilution;
+        const double k = delta / std::log(10.0) / molality;
+        row.status = SechenovStatus::Nonfinite;
+        if (!std::isfinite(k)) continue;
+        row.candidate = k;
+        if (!zero[j].log_uncertainty || !salt[j].log_uncertainty) continue;
+        const double error = (*zero[j].log_uncertainty + *salt[j].log_uncertainty) / std::log(10.0) / molality;
+        if (!std::isfinite(error)) continue;
+        row.uncertainty = error;
+        row.status = std::abs(k) > error ? SechenovStatus::Available : SechenovStatus::Unresolved;
     }
     return result;
 }
