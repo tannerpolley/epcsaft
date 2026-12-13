@@ -567,7 +567,7 @@
       "packet_id": "luebbert-2017-felodipine",
       "packet_version": "1",
       "packet_path": "data/packets/luebbert-2017-felodipine/1",
-      "packet_fingerprint": "3266f98f557025c8de1d4ac65bae72fc9be1f9e2fd641d243ae60367e97eac95",
+      "packet_fingerprint": "7eccded1d5dc85fb5088035d5ec107ed546724fd251b88c37f0b6a94f17cc862",
       "materialization": "byte-for-byte"
     }
   ]

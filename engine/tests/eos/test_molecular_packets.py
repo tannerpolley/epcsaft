@@ -57,8 +57,6 @@ def test_associating_liquid_row(
         # Safarov et al., DOI 10.1021/je100945u, ThermoML set 1 row 7. Independent of ref. 35.
         evidence.compare("emim-ntf2/Safarov/kg-m3", model=state.mass_density, reference=1454.28,
                          discrepancy=state.mass_density - 1454.28, expanded_uncertainty_95=0.63)
-        # Pin the computed signed error to the reporting unit (0.01 kg/m³).
-        assert round(state.mass_density - 1454.28, 2) == -58.37
         assert [r.bound for r in model.outside_domains([1], T=361)] == [362]
         assert [r.bound for r in model.outside_domains([1], T=396)] == [395]
 

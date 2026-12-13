@@ -5,7 +5,7 @@ title = "Felodipine liquid"
 description = "Luebbert et al. Table 9, pure felodipine liquid with two donors and two acceptors. No solid, solvent or solubility model."
 license_or_use_basis = "CC-BY-4.0 author-fitted row. See sources/NOTICE.txt for attribution and changes."
 attribution = "© 2017 Christian Luebbert, Fabian Huxoll and Gabriele Sadowski. https://doi.org/10.3390/molecules22020296"
-tolerance_rationale = "The source provides fitted coefficients without an independent liquid-density reference. A liquid calculation tests implementation only."
+tolerance_rationale = "Table 4 cites a density for FEL(I) from Marsac et al. without the temperature and pressure needed for comparison at 423.15 K and 101325 Pa. The liquid calculation tests implementation only."
 
 [[sources]]
 source_id = "luebbert-2017-felodipine"
