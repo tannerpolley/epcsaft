@@ -153,6 +153,13 @@ void states(ElectrolyteForm form) {
     const std::vector<ActiveParameter> active{{ParameterFamily::ContactDistance,{11,14}}};
     const HelmholtzModel model(p, active);
     const auto state = model.state(T, rho, x);
+    auto off = salt(false, form);
+    off.permittivity_form = p.permittivity_form;
+    off.dielectric_volume_m3_per_mol = p.dielectric_volume_m3_per_mol;
+    off.dielectric_temperature_k = p.dielectric_temperature_k;
+    const auto plain = HelmholtzModel(off).state(T, rho, x);
+    CHECK(state.debye_huckel == plain.debye_huckel && state.msa == plain.msa && state.born == plain.born);
+    CHECK(state.bulk_relative_permittivity == plain.bulk_relative_permittivity);
     const auto sigma = segment_sigma(T,p), diameter = segment_diameter(T,p,sigma);
     const double central = association_delta(T, rho, x, p, sigma, diameter)[11];
     const double ell = vacuum / (T*(1+rho*x[0]*.0005*(1100/T-1))), b = 4*ell/a;
@@ -167,6 +174,12 @@ void states(ElectrolyteForm form) {
         const double qi = (2-c*pn*d*d)*u, qj = (-2-c*pn*e*e)*v;
         relative(gamma*gamma, PI*ell*n*(qi*qi+qj*qj));
         exponent = -2*ell*(qi*qj+4)/(d+e);
+        auto matched = p;
+        matched.msa_diameter_angstrom = {0,a,a};
+        const double restricted = (std::sqrt(1+2*kappa*a)-1)/(2*a);
+        const double amplitude = 1/(1+restricted*a);
+        relative(association_delta(T,rho,x,matched,sigma,diameter)[11],
+                 integral(b)*contact(matched,rho,x).first*std::exp(b*(amplitude*amplitude-1)));
     }
     relative(central, integral(b) * contact(p,rho,x).first * std::exp(exponent));
     const double X = 2/(1+std::sqrt(1+4*n*central));
@@ -233,6 +246,14 @@ void states(ElectrolyteForm form) {
     verify("Vx",{volume,salt_direction});
     verify("TVx",{thermal,volume,salt_direction});
     verify("Tva",{thermal,volume,distance});
+    const auto pressure = [&](double h, int order) {
+        const DensityActionDirection direction{0.,rho,{0.,0.,0.},{}};
+        const auto row = model.density_actions(T,rho*(1+h),x,{PropertyObservable::Pressure},
+                                              std::vector<DensityActionDirection>(order,direction)).results.front();
+        return order ? row.action.value() : row.value.value();
+    };
+    for (int k=1; k<=3; ++k)
+        ladder(prefix+"P-rho"+std::to_string(k),"Pa",pressure(0,k),steps,[&](double h) { return pressure(h,k-1); },context);
     // The third action of Cv consumes fifth derivatives of the Helmholtz energy.
     const auto cv = [&](double h, int order) {
         const DensityActionDirection direction{T,0.,{0.,0.,0.},{}};

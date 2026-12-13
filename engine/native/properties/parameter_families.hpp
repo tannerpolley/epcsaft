@@ -59,7 +59,7 @@ inline void validate_active_support(const Parameters& parameters, ParameterFamil
     if (family == ParameterFamily::ContactDistance || family == ParameterFamily::AssociationEnergyOverK
         || family == ParameterFamily::AssociationVolume)
         for (auto i : indices)
-            if (i >= parameters.association_active.size() ||
+            if (i < parameters.association_active.size() &&
                 (parameters.association_active[i] == ASSOCIATION_ION_PAIR_EDGE) != (family == ParameterFamily::ContactDistance))
                 throw std::invalid_argument("contact_distance is the sole coordinate of an ion-pair edge");
     if (!moment_family(family)) return;

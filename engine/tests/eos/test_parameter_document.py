@@ -950,6 +950,10 @@ def test_ion_pair_length_admission() -> None:
     doc["topology"]["edges"][-1]["contact_distance"]["value"]["unit"] = "kelvin"
     with pytest.raises(ParameterError, match="angstrom"):
         Parameters.from_mapping(doc, components=AQUEOUS)
+    doc = ion_pair_document(4.25)
+    doc["topology"]["edges"][-1]["contact_distance"]["identity"] = "association/water/a/water/b/volume"
+    with pytest.raises(ParameterError, match="duplicate association identity"):
+        Parameters.from_mapping(doc, components=AQUEOUS)
 
 
 def solvent_volume_weighting_document() -> dict[str, Any]:
