@@ -1,12 +1,21 @@
 #include "regression_checks_shared.hpp"
 #include "regression/pareto.hpp"
+#include "regression/global_search.hpp"
+#include "regression/profile.hpp"
+#include <atomic>
+#include <condition_variable>
+#include <map>
+#include <mutex>
+#include <thread>
 
 #if defined(__linux__) && defined(__GLIBCXX__)
 // Advance the private archive's clock during the first unweighted density check.
 using Clock = std::chrono::steady_clock;
+static std::atomic<bool> expired{false};
 static const epcsaft::core::CalculationWork* timed_work = nullptr;
 extern "C" Clock::time_point __real__ZNSt6chrono3_V212steady_clock3nowEv();
 extern "C" Clock::time_point __wrap__ZNSt6chrono3_V212steady_clock3nowEv() {
+    if (expired.load()) return __real__ZNSt6chrono3_V212steady_clock3nowEv() + std::chrono::minutes(1);
     if (!timed_work) return __real__ZNSt6chrono3_V212steady_clock3nowEv();
     return Clock::time_point{} + std::chrono::seconds(timed_work->counts().root_calls ? 1 : 0);
 }
@@ -25,6 +34,71 @@ FitRequest law() {
     request.coordinates.coordinates.front().upper = 2.0;
     request.controls.workers = 1;
     return request;
+}
+
+void check_candidates() {
+    const auto request = law();
+    const auto base = fit(request);
+    const GlobalFitControls search{GlobalSampler::Sobol, 7, 42, DifferentialEvolution{4, 1, 0.8, 0.9},
+        3, 0.0, 12, 100, 30};
+    const std::vector<double> grid{-0.5, 0.25, 0.75, 1.25};
+    struct Rendezvous {
+        std::size_t calls = 0;
+        std::map<std::size_t, std::thread::id> arrivals;
+        bool overlap = false;
+    };
+    static std::mutex mutex;
+    static std::condition_variable ready;
+    static std::map<FitBatch, Rendezvous> batches;
+    static int expected;
+    for (int workers : {1, 2, 4}) {
+        batches.clear();
+        expected = workers;
+        auto trial = request;
+        trial.controls.workers = workers;
+        candidate_probe = [](FitBatch batch, std::size_t index, int inner) {
+            std::unique_lock lock(mutex);
+            CHECK(inner == 1);
+            auto& state = batches[batch];
+            ++state.calls;
+            if (batch == FitBatch::Screen && state.calls == 1) return;  // Dedicated sample zero.
+            state.arrivals.emplace(index, std::this_thread::get_id());
+            if (expected == 1 || state.overlap) return;
+            if (state.arrivals.size() == 2) {
+                state.overlap = state.arrivals.begin()->second != state.arrivals.rbegin()->second;
+                ready.notify_all();
+            }
+            CHECK(ready.wait_for(lock, std::chrono::seconds(5), [&] { return state.overlap; }));
+        };
+        const auto global = global_fit(trial, search);
+        const auto scan = profile_likelihood(trial, base, 0, grid, {1.0}, ProfileNoiseScale::Known, 30);
+        const auto front = pareto(trial, groups, EpsilonConstraint{0, {0.25}}, tolerance, 100, 30);
+        candidate_probe = nullptr;
+        CHECK(global.polished.size() == 4 && global.generations.size() == 1);
+        CHECK(!scan.time_limit_reached && front.stop == ParetoStop::None);
+        CHECK(batches.size() == 5);
+        for (const auto& [batch, state] : batches) {
+            CHECK(state.arrivals.size() >= 2 && state.overlap == (workers > 1));
+            if (workers == 1)
+                for (const auto& entry : state.arrivals) CHECK(entry.second == std::this_thread::get_id());
+        }
+    }
+#if defined(__linux__) && defined(__GLIBCXX__)
+    // Advance the clock inside the first attempted candidate, before admitting the next.
+    candidate_probe = [](FitBatch batch, std::size_t, int) {
+        if (batch != FitBatch::Screen) expired = true;
+    };
+    const auto partial = global_fit(request, search);
+    expired = false;
+    const auto stopped = profile_likelihood(request, base, 0, grid, {1.0}, ProfileNoiseScale::Known, 30);
+    expired = false;
+    candidate_probe = nullptr;
+    CHECK(partial.budget_stop == GlobalBudgetStop::Time && partial.de_status == GlobalDeStatus::Stopped);
+    CHECK(partial.samples.size() == 9 && partial.samples.back().stage == GlobalSampleStage::Evolved);
+    CHECK(partial.generations.empty() && partial.polished.empty() && !partial.declared_start_guarantee_established);
+    CHECK(stopped.time_limit_reached && stopped.points[1].status != "not_run");
+    for (auto i : {0, 2, 3}) CHECK(stopped.points[i].status == "not_run" && stopped.points[i].termination == "time_limit");
+#endif
 }
 
 void check_front() {
@@ -154,6 +228,7 @@ void check_flags() {
 int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
+        {{"native.regression.candidate-workers", "candidates"}, check_candidates},
         {{"native.regression.pareto-front", "front"}, check_front},
 #if defined(__linux__) && defined(__GLIBCXX__)
         {{"native.regression.pareto-deadline", "deadline"}, check_deadline},

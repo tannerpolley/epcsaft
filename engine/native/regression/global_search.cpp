@@ -128,10 +128,6 @@ double in_box(double lower, double upper, double fraction) {
     return std::clamp(lower + fraction * span, lower, upper);
 }
 
-double remaining(Clock::time_point deadline) {
-    return std::chrono::duration<double>(deadline - Clock::now()).count();
-}
-
 void validate_screen(const GlobalFitControls& controls) {
     require(controls.sampler == GlobalSampler::Sobol || controls.sampler == GlobalSampler::LatinHypercube,
         "global fit needs a Sobol or LatinHypercube sampler");
@@ -168,11 +164,11 @@ bool close(const Point& a, const Point& b, double distance) {
 class Screen final {
 public:
     Screen(const GlobalBox& box, const GlobalFitControls& controls,
-        Clock::time_point deadline, const GlobalCostFunction& evaluate)
-        : box_(box), controls_(controls), deadline_(deadline), evaluate_(evaluate), random_(controls.seed) {}
+        Clock::time_point deadline, const GlobalCostFunction& evaluate, int workers)
+        : box_(box), controls_(controls), deadline_(deadline), evaluate_(evaluate), workers_(workers), random_(controls.seed) {}
 
     GlobalFitResult run(const Point& start) {
-        if (record(start, GlobalSampleStage::Screened)) {
+        if (record({start}, GlobalSampleStage::Screened)) {
             if (controls_.sampler == GlobalSampler::Sobol) sobol();
             else latin_hypercube();
         }
@@ -201,22 +197,33 @@ private:
         return false;
     }
 
-    bool record(Point point, GlobalSampleStage stage) {
+    bool record(std::vector<Point> points, GlobalSampleStage stage) {
         if (!can_evaluate()) return false;
-        auto value = evaluate_(point);
-        if (value.status != ObservationStatus::Available) value.cost.reset();
-        else if (!value.cost || !std::isfinite(*value.cost))
-            value = {std::nullopt, ObservationStatus::Nonfinite, "screen objective is unavailable or nonfinite"};
-        ++result_.screen_evaluations;
-        result_.samples.push_back({std::move(point), std::move(value), stage});
-        time_left();
-        return true;
+        const auto first = result_.samples.size();
+        const auto count = std::min(points.size(), controls_.screen_evaluation_budget - first);
+        result_.samples.resize(first + count);
+        const auto batch = stage == GlobalSampleStage::Screened ? FitBatch::Screen : FitBatch::Evolution;
+        const auto attempted = run_fit_candidates(batch, count, workers_, deadline_, [&](std::size_t i) {
+            auto value = evaluate_(points[i]);
+            if (value.status != ObservationStatus::Available) value.cost.reset();
+            else if (!value.cost || !std::isfinite(*value.cost))
+                value = {std::nullopt, ObservationStatus::Nonfinite, "screen objective is unavailable or nonfinite"};
+            result_.samples[first + i] = {std::move(points[i]), std::move(value), stage};
+        });
+        result_.samples.resize(first + attempted);
+        result_.screen_evaluations = result_.samples.size();
+        if (time_left() && count < points.size()) result_.budget_stop = GlobalBudgetStop::Evaluations;
+        return attempted == points.size();
     }
 
     void sobol() {
         const auto directions = sobol_directions(box_.first.size());
         std::vector<std::uint64_t> state(directions.size());
-        for (std::size_t i = 0; i < controls_.sample_count && can_evaluate(); ++i) {
+        if (!controls_.sample_count || !can_evaluate()) return;
+        const auto planned = std::min(controls_.sample_count, controls_.screen_evaluation_budget - result_.screen_evaluations);
+        std::vector<Point> points;
+        for (std::size_t i = 0; i < planned; ++i) {
+            if (!time_left()) return;
             std::size_t column = 0;
             for (auto bits = i + 1; (bits & 1u) == 0; bits >>= 1) ++column;
             Point point(state.size());
@@ -224,8 +231,10 @@ private:
                 state[d] ^= directions[d][column];
                 point[d] = in_box(box_.first[d], box_.second[d], unit_real(state[d]));
             }
-            if (!record(std::move(point), GlobalSampleStage::Screened)) break;
+            points.push_back(std::move(point));
         }
+        record(std::move(points), GlobalSampleStage::Screened);
+        if (planned < controls_.sample_count) can_evaluate();
     }
 
     void latin_hypercube() {
@@ -245,7 +254,7 @@ private:
                 points[i][d] = in_box(box_.first[d], box_.second[d], stratum);
             }
         }
-        for (auto& point : points) if (!record(std::move(point), GlobalSampleStage::Screened)) return;
+        record(std::move(points), GlobalSampleStage::Screened);
         if (planned < count) can_evaluate();  // The omitted points still belong to the declared design.
     }
 
@@ -301,7 +310,7 @@ private:
                 trials.push_back(make_trial(population, target, de));
             }
             const auto first = result_.samples.size();
-            for (auto& trial : trials) if (!record(std::move(trial), GlobalSampleStage::Evolved)) return;
+            if (!record(std::move(trials), GlobalSampleStage::Evolved)) return;
             double best = std::numeric_limits<double>::infinity();
             for (std::size_t target = 0; target < population.size(); ++target) {
                 const auto index = first + target;
@@ -332,6 +341,7 @@ private:
     const GlobalFitControls& controls_;
     Clock::time_point deadline_;
     const GlobalCostFunction& evaluate_;
+    int workers_;
     Random random_;
     GlobalFitResult result_;
 };
@@ -372,55 +382,50 @@ void summarize_polishes(GlobalFitResult& result, double distance) {
 }  // namespace
 
 GlobalFitResult global_screen(const Point& start, const GlobalBox& box, const GlobalFitControls& controls,
-    Clock::time_point deadline, const GlobalCostFunction& cost) {
+    Clock::time_point deadline, const GlobalCostFunction& cost, int workers) {
     validate_screen(controls);
     validate_box(start, box, controls.sampler);
-    return Screen(box, controls, deadline, cost).run(start);
+    return Screen(box, controls, deadline, cost, workers).run(start);
 }
 
 GlobalFitResult global_fit(FitRequest request, const GlobalFitControls& controls) {
     core::Scope scope("global_fit");
-    const auto begin = Clock::now();
     require(std::isfinite(controls.maximum_elapsed_time_seconds) && controls.maximum_elapsed_time_seconds > 0.0,
         "global fit maximum_elapsed_time_seconds must be finite and positive");
     require(!request.minimax, "global fit refuses minimax");
-    const auto duration = std::chrono::duration<double>(controls.maximum_elapsed_time_seconds);
-    const auto deadline = duration >= Clock::time_point::max() - begin ? Clock::time_point::max()
-        : begin + std::chrono::duration_cast<Clock::duration>(duration);
+    const auto deadline = fit_deadline_after(controls.maximum_elapsed_time_seconds);
+    request.evaluation_deadline = deadline;
     request.controls.maximum_iterations = controls.maximum_iterations;
     request.controls.maximum_elapsed_time_seconds = controls.maximum_elapsed_time_seconds;
 
-    auto result = [&] {
+    const auto workers = std::exchange(request.controls.workers, 1);
+    FitPointEvaluator chart(request, deadline);
+    auto result = global_screen(chart.declared_start(), chart.bounds(), controls, deadline, [&](const Point& point) {
         FitPointEvaluator evaluator(request, deadline);
-        return global_screen(evaluator.declared_start(), evaluator.bounds(), controls, deadline, [&](const Point& point) {
-            auto value = evaluator.evaluate(point, false);
-            if (value.failure) return GlobalCost{std::nullopt, value.failure->status, std::move(value.failure->message)};
-            if (value.outside_bounds) return GlobalCost{std::nullopt, ObservationStatus::InadmissibleTrial, "point outside bounds"};
-            return GlobalCost{value.cost, ObservationStatus::Available, {}};
-        });
-    }();
+        auto value = evaluator.evaluate(point, false);
+        if (value.failure) return GlobalCost{std::nullopt, value.failure->status, std::move(value.failure->message)};
+        if (value.outside_bounds) return GlobalCost{std::nullopt, ObservationStatus::InadmissibleTrial, "point outside bounds"};
+        return GlobalCost{value.cost, ObservationStatus::Available, {}};
+    }, workers);
 
     const auto polish = [&](std::size_t sample, bool declared) {
-        const double seconds = remaining(deadline);
-        if (seconds <= 0.0) {
-            result.budget_stop = GlobalBudgetStop::Time;
-            return false;
-        }
-        request.controls.maximum_elapsed_time_seconds = seconds;
         auto fit = fit_from_start(request, declared ? nullptr : &result.samples[sample].point, deadline);
-        result.polish_evaluations += fit.residual_evaluations + fit.jacobian_evaluations;
-        result.polished.push_back({result.samples.empty() ? std::nullopt : std::optional{sample}, declared, std::move(fit)});
-        if (remaining(deadline) <= 0.0) {
-            result.budget_stop = GlobalBudgetStop::Time;
-            return false;
-        }
-        if (declared) result.declared_start_guarantee_established = result.polished.back().fit.usable;
-        return true;
+        return GlobalPolish{result.samples.empty() ? std::nullopt : std::optional{sample}, declared, std::move(fit)};
     };
-    if (polish(0, true))
-        for (const auto index : result.selected) if (!polish(index, false)) break;
+    if (Clock::now() < deadline) {
+        result.polished.push_back(polish(0, true));
+        if (Clock::now() < deadline) {
+            result.declared_start_guarantee_established = result.polished.front().fit.usable;
+            result.polished.resize(1 + result.selected.size());
+            const auto attempted = run_fit_candidates(FitBatch::Polish, result.selected.size(), workers, deadline,
+                [&](std::size_t i) { result.polished[i + 1] = polish(result.selected[i], false); });
+            result.polished.resize(1 + attempted);
+        }
+    }
+    for (const auto& record : result.polished)
+        result.polish_evaluations += record.fit.residual_evaluations + record.fit.jacobian_evaluations;
     summarize_polishes(result, controls.cluster_distance);
-    if (remaining(deadline) <= 0.0) result.budget_stop = GlobalBudgetStop::Time;
+    if (Clock::now() >= deadline) result.budget_stop = GlobalBudgetStop::Time;
     return result;
 }
 

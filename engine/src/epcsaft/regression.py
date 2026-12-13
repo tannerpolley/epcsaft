@@ -1154,8 +1154,9 @@ def global_fit(
     including any active measured inputs. Every coordinate needs finite
     bounds, and minimax is refused.
 
-    ``fit_controls`` supplies the solver options, workers and loss. The
-    search controls supply the fixed iteration maximum per polish and the
+    ``fit_controls`` supplies the solver options, workers and loss. Workers
+    evaluate independent samples, trials and selected polishes, each on
+    one thread. The search controls supply the fixed iteration maximum per polish and the
     wall-time limit for the whole run. The declared start is polished in
     addition to up to ``polish_count`` selections. Exact copies of the
     declared start do not consume a selection. Failed samples retain their
@@ -1197,7 +1198,8 @@ def pareto(
     Use EpsilonConstraint(primary, levels) with a zero-based primary group
     and levels strictly between zero and one, or AugmentedChebyshev(weights,
     augmentation) with positive weight vectors and nonnegative augmentation.
-    Each anchor and sweep solve uses the fit controls. The sweep shares an
+    Workers may fit anchors concurrently. Sweep points run in order from
+    the last evaluated endpoint. Each solve uses the fit controls. The sweep shares an
     iteration budget and the whole run shares the wall time in seconds.
 
     Inspect stop, the anchor fits and the payoff table before using the local
@@ -1239,7 +1241,8 @@ def profile_likelihood(
     profile commonly uses 1.0, 2.705543, 3.841459 or 6.634897. A positive base
     variance factor also yields ``delta_scaled``.
 
-    ``seconds`` bounds the run, including both branch chains. The optional
+    Workers may scan the two sides concurrently. Within each side, points
+    run in outward order. ``seconds`` bounds the whole run. The optional
     ``point_iterations`` supplies one positive maximum per grid entry.
     Otherwise each point gets the iteration maximum in ``controls``.
     Points retain their termination and candidate cost. Unfinished points

@@ -4188,7 +4188,15 @@ failure and reduces the objective in observation order. Every partition's
 trial starts and cache are committed together after the evaluation succeeds.
 Sparse Ipopt attempts are serialized by the common guard, including those
 selected by an explicit override. Bootstrap refits parallelize independent
-draws, with each draw running its fits on one thread. The Python binding
+draws, with each draw running its fits on one thread. The same scheduler
+assigns whole screen points, evolution trials, selected polishes, profile
+sides and Pareto anchors to workers. Each candidate owns its mutable state
+and uses a single inner worker. The caller reserves no extra thread. A
+trace, work limit or association observation scope keeps execution serial.
+Admit candidates in index order until the run deadline, join all attempted
+work and reduce results in their declared order. With nonbinding wall time,
+worker count leaves numerical results, statuses and counts bitwise unchanged.
+The Python binding
 releases the GIL during native fitting. Only the caller polls for Python
 signals, and `KeyboardInterrupt` reaches it after all of the fit's workers
 have joined. Named scalar ln K and stored
@@ -4364,7 +4372,7 @@ measured-input directions.
 EqID: `pareto_scalarization` uses at least two nonempty, disjoint groups
 of positive-weight data rows. Exclude ungrouped rows. Refuse robust loss,
 priors, measurement uncertainty, stability rows and a minimax declaration.
-Fit each anchor serially with the other weights zero, using the same declared
+Fit anchors independently with the other weights zero, using the same declared
 start and per-fit limits. Evaluate all groups at each anchor. Retain the
 anchor fits and payoff rows on failure. A missing or unsettled anchor or
 an unavailable payoff prevents normalization. Report each group with
@@ -4401,7 +4409,8 @@ indexes the declared optimizer chart. Its grid values use base-coordinate units,
 before multiplication by target coefficients. Dependent held rows and
 measured-input columns cannot be scanned. A minimax fit cannot be profiled.
 
-Split the grid at the base and traverse each side outward. Give each point one
+Split the grid at the base. The two sides may run concurrently, each in
+sequential outward order. Give each point one
 native `fit_from_start` call with equal physical lower and upper bounds on that
 coordinate. Start from the last usable converged nuisance point on that side,
 initially the base. A grid entry at the base gets its own fit. Keep the results
@@ -4450,7 +4459,8 @@ permutes $N$ centered strata in each dimension. Both samplers map the unit
 box to the declared bounds. Latin-hypercube permutations and differential
 evolution use the declared seed with the native 64-bit Mersenne Twister,
 rejection for integer draws and the high 53 bits for unit-interval draws.
-An unavailable screen point retains its typed cause and has no cost.
+Generate samples in deterministic order before dispatch. An unavailable
+screen point retains its typed cause and has no cost.
 
 For differential evolution, declare $NP\ge 4$, the number of generations,
 $0<F_{\mathrm{DE}}\le 2$ and $0\le CR\le 1$. Start with the lowest-cost
@@ -4466,7 +4476,7 @@ Sort successful screened and evolved points by cost and sample index.
 Reserve the declared start separately and skip exact copies of that point.
 Select up to $K$ with infinity-norm distances strictly greater than $d$
 from every prior selection. Polish the declared start first, outside $K$,
-then polish each selection through `fit_from_start` with the same fixed
+then independently polish each selection through `fit_from_start` with the same fixed
 iteration limit. Charge only the value-only calls to the screen counter
 and count the local fit residual and Jacobian calls separately. A screen
 evaluation stop still allows the polishes within remaining wall time.

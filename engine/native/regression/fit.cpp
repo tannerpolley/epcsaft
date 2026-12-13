@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -313,6 +314,13 @@ struct RowLayout {
     }
 };
 
+struct CandidateContext {
+    CandidateProbe probe;
+    FitBatch batch;
+    std::size_t index;
+};
+thread_local const CandidateContext* current_candidate = nullptr;
+
 thread_local FitInterruptPoll fit_interrupt_poll = nullptr;
 thread_local const std::atomic<bool>* fit_cancellation = nullptr;
 
@@ -379,6 +387,43 @@ unsigned long process_id() {
 }
 
 }  // namespace
+
+std::chrono::steady_clock::time_point fit_deadline_after(double seconds) {
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto duration = std::chrono::duration<double>(seconds);
+    return duration >= Clock::time_point::max() - start ? Clock::time_point::max()
+        : start + std::chrono::duration_cast<Clock::duration>(duration);
+}
+
+thread_local CandidateProbe candidate_probe = nullptr;
+
+std::size_t run_fit_candidates(FitBatch batch, std::size_t count, int requested,
+    std::chrono::steady_clock::time_point deadline, const std::function<void(std::size_t)>& body) {
+    const auto workers = std::min(count, fit_workers(requested));
+    const auto probe = candidate_probe;
+    std::mutex admission;
+    std::size_t next = 0;
+    run_fit_partitions(workers, workers, [&](std::size_t) {
+        for (;;) {
+            if (interrupted()) throw FitInterrupted{};
+            std::size_t index;
+            {
+                // Check and reserve together so a deadline cannot leave holes in objective order.
+                std::lock_guard lock(admission);
+                if (next == count || std::chrono::steady_clock::now() >= deadline) return;
+                index = next++;
+            }
+            const CandidateContext candidate{probe, batch, index};
+            struct Restore {
+                const CandidateContext* previous;
+                ~Restore() { current_candidate = previous; }
+            } restore{std::exchange(current_candidate, &candidate)};
+            body(index);
+        }
+    });
+    return next;
+}
 
 StabilityTransition stability_transition(std::size_t row, const std::vector<double>& previous_point, const Prediction& previous,
     const std::vector<double>& point, const Prediction& current) {
@@ -510,6 +555,8 @@ struct ObservationEvaluator::Impl final {
     }
 
     void start_workers(int requested) {
+        if (current_candidate && current_candidate->probe)
+            current_candidate->probe(current_candidate->batch, current_candidate->index, requested);
         poll_cancel = true;
         const auto count = std::min(n, fit_workers(requested));
         if (count < 2) return;

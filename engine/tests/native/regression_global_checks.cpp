@@ -3,6 +3,7 @@
 #include "regression/global_search.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <set>
 
@@ -113,14 +114,21 @@ void budgets_and_refusals() {
     CHECK(short_run.selected == successful);
 
     controls.screen_evaluation_budget = 13;
-    auto evaluations = 0u;
-    const auto interrupted = screen({0.0, 0.0}, unit, controls, [&](const Point& point) {
-        if (++evaluations > 8) return GlobalCost{std::nullopt, ObservationStatus::DensityUnavailable, "failed evolved trial"};
-        return refusal(point);
-    });
+    // Reject all evolved points independently of completion order.
+    std::atomic<unsigned> evaluations{0};
+    const auto interrupted = global_screen({0.0, 0.0}, unit, controls, GlobalSearchClock::time_point::max(),
+        [&](const Point& point) {
+            if (++evaluations > 8) return GlobalCost{std::nullopt, ObservationStatus::DensityUnavailable, "failed evolved trial"};
+            return refusal(point);
+        }, 4);
     CHECK(interrupted.screen_evaluations == 13 && interrupted.budget_stop == GlobalBudgetStop::Evaluations);
     CHECK(interrupted.de_status == GlobalDeStatus::Stopped && interrupted.generations == std::vector<double>{0.0});
-    CHECK(interrupted.samples.back().stage == GlobalSampleStage::Evolved && !interrupted.samples.back().evaluation.cost);
+    CHECK(evaluations == 13 && interrupted.samples.size() == 13);
+    for (std::size_t i = 8; i < interrupted.samples.size(); ++i) {
+        const auto& trial = interrupted.samples[i];
+        CHECK(trial.stage == GlobalSampleStage::Evolved && !trial.evaluation.cost);
+        CHECK(trial.evaluation.status == ObservationStatus::DensityUnavailable && trial.evaluation.cause == "failed evolved trial");
+    }
     CHECK(interrupted.selected.back() < 8);
 
     auto invalid = unit;
