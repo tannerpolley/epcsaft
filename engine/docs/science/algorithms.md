@@ -4114,6 +4114,15 @@ observables on a critical declaration (EqID: `critical_equations`).
 Pressure-closed isochoric heat capacity reads total molar `c_v`
 (EqID: `total_heat_capacity_cv`) and its first parameter actions from Properties.
 Missing or out-of-interval thermochemistry returns `thermochemistry_unavailable`.
+Group response observations by identical T, P, composition and declared branch.
+Close density once for the State values and request distinct Properties
+observables together for the exact first actions at fixed controls.
+Compressibility and isobaric expansivity need a positive mechanical slope
+and no caloric record. Joule–Thomson also needs positive total molar
+$c_p$. Sound speed additionally requires positive $c_v$ and molar masses
+for occupied species. Preserve the pressure or action refusal for the
+affected row. Use scaled differences for signed data, including negative
+Joule–Thomson coefficients.
 Pure-component saturation enthalpy of vaporization projects vapor minus liquid
 residual enthalpy from one solved-state first-action batch (EqID: `residual_enthalpy`).
 A coalesced phase pair is a topology event.

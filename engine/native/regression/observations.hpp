@@ -24,7 +24,8 @@ enum class ObservationKind {
     Density, IsobaricHeatCapacity, EquilibriumIsobaricHeatCapacity, PhaseDensity, EquilibriumPressure, EquilibriumTemperature, PhaseMoleFraction,
     PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, LogEquilibriumConstant, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, SystemEnthalpy, FeedEnthalpy, Stability,
     PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration,
-    IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial
+    IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial,
+        SpeedOfSound, IsothermalCompressibility, ThermalExpansivity, JouleThomson
 };
 EPC_API bool addition(ObservationKind kind);
 EPC_API bool pressure_closed(ObservationKind kind);

@@ -1148,7 +1148,8 @@ inline std::optional<std::string> liquid_reference_refusal(const State& state) {
 }
 // Anchored closure, regularity-checked; a failed anchor is retried once cold on the same branch.
 State close_density(const HelmholtzModel& model, double temperature, double pressure,
-                    const std::vector<double>& composition, DensityBranch branch, std::optional<double> prior_density, bool fixed_parameters = false);
+                    const std::vector<double>& composition, DensityBranch branch, std::optional<double> prior_density, bool fixed_parameters = false,
+                    bool derived_properties = false);
 }  // namespace properties
 
 }  // namespace epcsaft

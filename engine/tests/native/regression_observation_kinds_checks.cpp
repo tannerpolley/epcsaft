@@ -234,6 +234,136 @@ void check_permittivity_coordinates() {
     }
 }
 
+void check_response_observations() {
+    auto request = propane_request();
+    auto thermal = caloric_specification_checks::records(true);
+    thermal.component_intervals[0][0].lower = 290.0;
+    request.thermochemistry = thermal;
+    auto row = density(290.0, 1e6, {1.0}, DensityBranch::Liquid);
+    row.form = ResidualForm::Difference;
+    row.scale = 1.0;
+    for (auto kind : {O::JouleThomson, O::ThermalExpansivity, O::IsothermalCompressibility, O::SpeedOfSound,
+                      O::IsobaricHeatCapacity, O::Density, O::ThermalExpansivity}) {
+        row.kind = kind;
+        request.observations.push_back(row);
+    }
+    const auto at = evaluated_columns(request, {0.0, 0.0});
+    const auto& y = at.predictions;
+    CHECK(agree("response/JT", "mu_JT", "K/Pa", y[0], (row.temperature * y[1] - 1.0) / (y[5] * y[4]), 0.0, 1e-10,
+        fields({field("alpha_P", y[1]), field("rho", y[5]), field("cp", y[4])})));
+    CHECK(y[1] == y[6] && at.gradient[2] == at.gradient[12] && at.gradient[3] == at.gradient[13]);
+    const auto& jt = request.observations[0];
+    CHECK(same_state(jt, row));
+    row.branch = DensityBranch::Vapor;
+    CHECK(!same_state(jt, row));
+
+    const HelmholtzModel model(request.parameters, {}, thermal);
+    auto center = predict(model, jt);
+    ObservationInputDirection temperature;
+    temperature.state.temperature_k = 1.0;
+    temperature.state.feed_amounts_mol = {0.0};
+    const auto actions = differentiate_group(model, {&jt, &request.observations[1]}, center, {}, {temperature});
+    CHECK(actions[0].status == ObservationStatus::ActionUnavailable && actions[0].message.find("thermal_boundary") != std::string::npos);
+    CHECK(actions[1].status == ObservationStatus::Available && std::isfinite(actions[1].value.at(0)));
+    // A pressure solve normally filters unstable roots. Exercise the projection guard at the singular limit.
+    center.state->pressure_density_derivative = 0.0;
+    project_prediction(model, jt, center);
+    CHECK(center.status == ObservationStatus::DensityUnavailable && !center.value && center.message.find("slope") != std::string::npos);
+
+    auto ions = properties_support::aqueous_electrolyte();
+    ions.molar_mass_kg_per_mol[1] = 0.0;
+    thermal.component_intervals.resize(3, thermal.component_intervals.front());
+    const HelmholtzModel brine(ions, {{ParameterFamily::DispersionEnergyOverK, {1}}}, thermal);
+    row = jt;
+    row.temperature = 298.15;
+    row.pressure = 1e5;
+    row.composition = {0.96, 0.02, 0.02};
+    temperature.state.feed_amounts_mol.resize(3);
+    const auto mixed = [&](const HelmholtzModel& fluid, O refused, ObservationStatus cause, O available) {
+        auto bad = row, good = row;
+        bad.kind = refused;
+        good.kind = available;
+        const auto failure = predict(fluid, bad);
+        const auto witness = predict(fluid, good);
+        CHECK(failure.status == cause && !failure.value && witness.status == ObservationStatus::Available);
+        const auto expected = differentiate_group(fluid, {&good}, witness, {}, {temperature}).front();
+        CHECK(expected.status == ObservationStatus::Available && expected.value.size() == 2);
+        std::vector<const Observation*> rows{&bad, &good};
+        for (std::size_t rejected : {0, 1}) {
+            auto shared = rejected == 0 ? failure : witness;
+            const auto group = differentiate_group(fluid, rows, shared, {}, {temperature});
+            const auto& valid = group[1 - rejected];
+            const auto& invalid = group[rejected];
+            CHECK(valid.status == ObservationStatus::Available && valid.value == expected.value);
+            CHECK(invalid.status == cause && invalid.message == failure.message && invalid.value.empty());
+            project_prediction(fluid, good, shared);
+            CHECK(shared.status == ObservationStatus::Available && shared.value == witness.value);
+            std::swap(rows[0], rows[1]);
+        }
+    };
+    mixed(brine, O::SpeedOfSound, ObservationStatus::MissingMolarMass, O::JouleThomson);
+    const HelmholtzModel no_thermal(request.parameters, {{ParameterFamily::DispersionEnergyOverK, {0}}});
+    row = jt;
+    temperature.state.feed_amounts_mol.resize(1);
+    mixed(no_thermal, O::JouleThomson, ObservationStatus::ThermochemistryUnavailable, O::IsothermalCompressibility);
+    mixed(no_thermal, O::SpeedOfSound, ObservationStatus::ThermochemistryUnavailable, O::ThermalExpansivity);
+
+    FitRequest ethane;
+    ethane.parameters = properties_support::ethane();
+    ethane.controls = budgeted_controls();
+    auto& diameter = ethane.coordinates.coordinates.emplace_back();
+    diameter.targets = {{ParameterFamily::SigmaConstant, {0}}};
+    diameter.origin = ethane.parameters.sigma_constant[0];
+    diameter.scale = 0.1;
+    auto alpha = jt;
+    alpha.branch = DensityBranch::Vapor;
+    alpha.kind = O::ThermalExpansivity;
+    alpha.observed = predict(HelmholtzModel(ethane.parameters), alpha).value.value();
+    auto missing = alpha;
+    missing.kind = O::JouleThomson;
+    ethane.observations = {alpha};
+    const auto traced = [](const FitRequest& fit_request, const std::vector<Observation>& predictions) {
+        core::CalculationWork work;
+        auto result = fit(fit_request, predictions);
+        CHECK(result.usable && work.counts().root_calls > 0);
+        return std::pair{std::move(result), work.counts().root_calls};
+    };
+    const auto baseline = traced(ethane, {}).second;
+    auto measured = ethane;
+    measured.uncertainty.emplace().output_sigma = {1.0};
+    const auto single_solves = traced(measured, {alpha}).second;
+    std::vector<Observation> pair{missing, alpha};
+    for (std::size_t bad : {0, 1}) {
+        auto checks = ethane;
+        checks.observations.insert(checks.observations.end(), pair.begin(), pair.end());
+        checks.weights = {1, 0, 0};
+        const auto [reported, check_solves] = traced(checks, {});
+        CHECK(reported.statuses[1 + bad] == ObservationStatus::ThermochemistryUnavailable);
+        CHECK(reported.statuses[2 - bad] == ObservationStatus::Available && reported.predictions[2 - bad] == alpha.observed);
+        const auto [predicted, prediction_solves] = traced(ethane, pair);
+        const auto& refused = predicted.prediction_uncertainty.at(bad);
+        const auto& valid = predicted.prediction_uncertainty.at(1 - bad);
+        CHECK(refused.observation_status == ObservationStatus::ThermochemistryUnavailable
+            && refused.message == "missing_record" && !refused.value && !refused.variance);
+        CHECK(valid.observation_status == ObservationStatus::Available && valid.value == alpha.observed);
+        const auto [propagated, column_solves] = traced(measured, pair);
+        const auto& variance = propagated.prediction_uncertainty.at(1 - bad);
+        // One parameter fitted to one measurement reproduces its declared variance.
+        const auto id = "response/report/JT-" + std::to_string(bad);
+        CHECK(variance.variance && agree(id, "expansivity variance", "1/K^2", *variance.variance, 1.0, 0, 1e-10,
+            fields({field("alpha_P", *valid.value), field("cause", refused.message)})));
+        CHECK(truth(id + "/work", check_solves == baseline + 1 && prediction_solves == baseline + 1
+            && column_solves == single_solves, fields({field("fit", baseline), field("check", check_solves),
+                field("prediction", prediction_solves), field("single", single_solves), field("columns", column_solves)})));
+        checks.observations = pair;
+        checks.weights.clear();
+        const auto rejected = fit(checks);
+        CHECK(!rejected.usable && rejected.failures.at(0).observation == bad
+            && rejected.failures.at(0).status == ObservationStatus::ThermochemistryUnavailable);
+        std::swap(pair[0], pair[1]);
+    }
+}
+
 void check_virial_observations() {
     auto request = propane_request();
     const auto& p = request.parameters;
@@ -578,6 +708,7 @@ void check_cell_potential() {
 int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
+        {{"native.regression.response-observations", "response"}, check_response_observations},
         {{"native.regression.virial-observations", "virial"}, check_virial_observations},
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},
         {{"native.regression.caloric-observation-kinds", "caloric"}, check_caloric_observation_kinds},
