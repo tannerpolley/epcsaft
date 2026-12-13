@@ -3,13 +3,14 @@ status: accepted
 date: 2026-10-01
 ---
 
-# Native tangent-plane testing and fluid phase discovery
+# Native tangent-plane testing and phase discovery
 
 Kind: thermodynamic method and computational ownership.
 
-The owner [adopted D1–D10 in #223](https://github.com/tannerpolley/ePC-SAFT/issues/223#issuecomment-5943111636).
-The subsequent [Ready review](https://github.com/tannerpolley/ePC-SAFT/issues/223#issuecomment-5943167683)
-accepts the design for Build; it is not delivered numerical qualification.
+The owner adopted D1–D10 in the former tracker (#223, comment 5943111636).
+The readiness review (comment 5943167683) covered the design. The
+[original implementation](https://github.com/tannerpolley/epcsaft/commit/55d9a1c2a232e9c4b7575ef30d5ca242865b468e) and
+[subsequent qualification](https://github.com/tannerpolley/epcsaft/commit/cda7bdbad4731cf4ad4bbd9208d9aeaec834635e) have separate records.
 Local reduced-Hessian positivity cannot exclude a remote lower-G fluid split.
 Michelsen1982 Part I, Baker–Pierce–Luks1982, Perdomo2025 §3.3 and Ascani2022
 §3.3 support tangent-plane testing; the conserved reacting-plane and donor
@@ -36,14 +37,16 @@ cost diagnostics; they never determine a thermodynamic or solver decision.
   defaults. Charge-neutral reconstruction admits ionic Liquid and the explicit
   `DensityTemperature` Vapor declarations described in the #771 amendment below. Declaration
   solves, trial invocations and trial rounds have separate finite budgets.
-- **D5:** unresolved resolved descent makes discovery unsuccessful, with
-  retained diagnostics. Replacement at the balance-rank phase limit and
-  generalized multi-donor/reactive withdrawal are separately scoped.
+
+- **D5 (amended 2026-12-12):** resolve a descending witness by a
+  conserving addition or replacement as described below. If the change
+  cannot be resolved, retain the candidate and report incomplete discovery.
 - **D6/D7:** `Discover()` and `stability_test(...)` are explicit only. Test
   pinned/free-intensive declared results at solved T/P with frozen actual
   standards and positive donors. Declared solves, continuation, parameter
   fitting and ASL perform no implicit search; their numerical values and work
   counts must be unchanged. Discover once, then use the discovered declaration.
+
 - **D8:** refined FeOs neutral comparisons are the required independent
   implementation comparison; Clapeyron remains optional. Achieved reference
   refinement is required before composition/density comparisons.
@@ -68,11 +71,11 @@ removal merges or transfers finite inventory using the existing topology events.
 ## Alternatives and limits
 
 Reject restoration of HELD2/GREPE and its separate Python/SciPy searches.
-Reuse retained numerical cases and lessons in `analyses/phase-stability-cutover`,
-not the deleted implementation. Reject a separate tangent-plane minimizer and
-implicit stability work in known-topology calculations. Random/Powell search,
-global-bound methods, rigorous error enclosures, free-intensive discovery and
-continuation across phase appearance are not adopted.
+Reuse the numerical cases in the
+[phase-stability benchmark](https://github.com/tannerpolley/epcsaft-validation/blob/main/benchmarks/phase-stability-cutover/README.md). Reject a separate tangent-plane minimizer and
+implicit stability work in known-topology calculations. Random/Powell search
+remains excluded. The 2026-12-12 amendment below defines the scope of
+explicit discovery, monitored continuation and bounded certification.
 
 The explicit native path has retained numerical qualification on the stated
 neutral and admitted density-dependent ionic/reacting cases; the independent
@@ -137,15 +140,15 @@ amount-weighted reference; the old unweighted expression has relative error
 0.99 and fails the unchanged 1e-13 criterion. The same discovery preserves
 the neutral intensive split and extensive Gibbs scaling. Cold declared and
 supplied-result public reuse at this feed scale then coalesced; that
-pre-existing conditioning limit was removed by
-[#243](https://github.com/tannerpolley/ePC-SAFT/issues/243) (PR #400). Original qualified
+conditioning limit was removed by the
+[amount scaling change](https://github.com/tannerpolley/epcsaft/commit/1f7e8931d2c8ea9caf6bcfe07dde9265b69b4940) (former #243). Original qualified
 reuse cases and frozen declared work remain unchanged. No driver equilibration
 is adopted here, and no universal reuse guarantee is claimed.
 
 ## Addendum: explicit cooling-onset dew
 
 The owner adopted this operation on 2026-10-10 in
-[#391](https://github.com/tannerpolley/ePC-SAFT/issues/391), after a Ready-with-changes
+[the cooling-onset change](https://github.com/tannerpolley/epcsaft/commit/9b28de5f7852d5ff101c92f62ae3f805c2cbbfb3) (former #391), after a Ready-with-changes
 readiness review. `cooling_onset(compiled)` is a third explicit search beside
 `Discover()` and `stability_test(...)`, with free temperature at fixed pressure and
 vapor composition. Its principle: the dew is the first liquid to appear on cooling the
@@ -162,7 +165,8 @@ It is numerical recovery, not a global-stability certificate.
 ## Addendum: condensed-side admission for density-independent permittivity (#568)
 
 The owner adopted this amendment on 2026-10-16 in
-[#568](https://github.com/tannerpolley/ePC-SAFT/issues/568). It supersedes the form-only refusal of the 2026-10-02
+[the liquid-side admission change](https://github.com/tannerpolley/epcsaft/commit/300f1b48163f4b081918a3d6cf6fe6e03bde0370).
+It supersedes the form-only refusal of the 2026-10-02
 addendum for `IonSuppression` (all choices) and `ComponentMixing`. Their electrolyte terms remain defined only
 for condensed phases. Charged trials under these forms are now admitted point by point, inside that domain only.
 A charged trial point is admitted when it coincides with a stable density root of its own composition at the
@@ -246,11 +250,12 @@ owns the procedure, budget and accounting.
 
 ## Vanished reactive liquid at fixed temperature and pressure
 
-[Issue #296](https://github.com/tannerpolley/epcsaft/issues/296) adopts the
+[The #296 transfer rule](https://github.com/tannerpolley/epcsaft/commit/94d3a6bceff08e6af0b82ab98ab14d406ed39c31) uses the
 neutral vapor reservoir plane and signed transfer on the original reaction
 invariants. The bounded search covers two free phases with reachable neutral
 vapor inventories and no retained vapor reaction. The exact trial driver tests
-the original ionic liquid support. [Issue #301](https://github.com/tannerpolley/epcsaft/issues/301)
+the original ionic liquid support.
+[The #301 endpoint rule](https://github.com/tannerpolley/epcsaft/commit/aaef7874fcad3714404ea0cef5d6b428ca2b1e6b)
 classifies a converged endpoint that coincides with the admitted vapor in
 composition and molar volume as a return to the parent. A distinct endpoint
 that misses the liquid pressure-root window stays undecided. A finite balanced
@@ -303,3 +308,53 @@ available. A qualified integral uses its own estimated interval. Final fit
 acceptance fails when any stability observation has a witness, regardless of
 observation order. [ALG-STABILITY](../../../engine/docs/science/algorithms.md#alg-stability)
 owns the numerical comparison and reporting rules.
+
+## Explicit searches adopted 2026-12-12
+
+The [#472 design](https://github.com/tannerpolley/epcsaft/issues/472#issuecomment-7566769484)
+and its [first](https://github.com/tannerpolley/epcsaft/issues/472#issuecomment-7567275850)
+and [second revisions](https://github.com/tannerpolley/epcsaft/issues/472#issuecomment-7567390611)
+define these extensions. They do not expand the numerical evidence above.
+
+**S2, replacement and withdrawal.** At the balance-rank limit, a descending
+trial may replace a phase. Use the same frozen-state linear program as
+[ADR 0013](0013-pure-solids-one-driver.md) to minimize reduced cost over
+nonnegative amounts subject to the conserved balances. Present solids count
+and may leave. Require a resolved decrease for the seed and verify the actual
+Gibbs decrease and rows after solving the new declaration. If one donor
+cannot supply a trial, maximize the transferable amount across available
+fluid inventories while conserving moieties and preserving charge neutrality
+in each donor. Recheck descent for a finite split at common frozen standards.
+Reactions can change individual species amounts while preserving these balances.
+
+**S9, free intensives.** Nest Full fixed-T,P discovery inside Michelsen
+state-function maximization over temperature for PH/PS, pressure for TV and
+both for UV. Apply [ADR 0017](0017-equilibrium-specifications-and-paths.md)
+to reference states. An incomplete inner
+search cannot accept a step, bound a bracket or supply a phase set. At a
+phase change use complete endpoints to seed the declared problem. Close
+all conserved balances and specified totals and complete a final stability
+check. Retain the candidate and diagnostics if discovery stays incomplete.
+
+**P3, appearance.** [#473](https://github.com/tannerpolley/epcsaft/issues/473#issuecomment-7567742169)
+admits an explicit minimizing monitor. Track each stationary local minimum of
+tangent-plane distance (TPD) from its own previous composition and density,
+preserving phase kind, support and seed history. Opposite signs beyond the
+estimated errors for the same minimum bracket appearance. A return to the
+parent, a branch jump or an unresolved minimum cannot establish a bracket.
+Finite conserved descent is a separate test. Diagram builders are explicit
+searches. Unmonitored traces perform no trial work.
+
+**S12, optional stability tests only.** Neither `Discover` nor flash invokes
+these modes. `global` adds deterministic deflated restarts to Full search.
+Evaluate and admit stationary points on the original TPD. The enlarged
+finite set still supplies no certificate.
+
+Implement `certified` v1 last, for neutral non-associating models of at
+most three components. Enclose the volume-based distance on the declared
+nonnegative density domain up to the packing limit. Include zero-density
+and clipped packing faces and outward-rounded uncertainty in the parent
+plane. Stability requires a lower bound on the whole domain with its stated
+allowance. Certified instability requires a negative upper bound at a point.
+Keep a numerical witness distinct from proof. Open boxes at the work limit
+leave the result undecided with the remaining count and lower bound.

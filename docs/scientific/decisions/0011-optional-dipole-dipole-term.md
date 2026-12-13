@@ -6,7 +6,7 @@ date: 2026-09-23
 # Admit an optional Gross–Vrabec dipole–dipole residual term
 
 Kind: scientific model admission (#28). This partially supersedes ADR 0006 for
-the dipole–dipole term only.
+the dipole–dipole term and, with ADR 0014, the combined model.
 
 ## Context
 
@@ -21,7 +21,7 @@ polar model is only meaningful together with its own parameters.
 
 ## Decision
 
-- **Opt-in family.** `model_families` gains an optional `polar` kind. Its choices
+- **Opt-in family.** `model_families` gains an optional `polar` kind. Its original choices
   are `none`, which is also the default when the kind is absent, and
   `dipole-dipole`; [ADR 0014](0014-optional-quadrupole-quadrupole-term.md) adds
   `quadrupole-quadrupole`.
@@ -33,6 +33,7 @@ polar model is only meaningful together with its own parameters.
   distinct from the #27 relative-permittivity records `dipole_scaling`,
   `polarizability_scaling` and `correlation_integral_parameter`. Neither set
   feeds the other equation, and they are never translated into each other.
+
 - **Where the equation lives.** The Contributions layer owns it, in
   `multipole_helmholtz`, shared with the quadrupole term since ADR 0014, using the equations cited in [equations](../../../engine/docs/equations.md#dipolar_helmholtz).
   It shares η, σ_i and ε_i with dispersion on the same tape.
@@ -43,9 +44,21 @@ polar model is only meaningful together with its own parameters.
 - **Comparisons.** A polar model is compared only with its own published or
   documented-refit parameters, against a nonpolar model with its own parameters
   on the same data. It is never added to nonpolar-fitted parameters.
-- **Still retired.** The Vrabec–Gross dipole–quadrupole cross term remains retired
-  under ADR 0006 until a separate owner approval; the quadrupole–quadrupole term is
-  admitted by ADR 0014.
+
+## Amendment adopted 2026-12-12
+
+[#466](https://github.com/tannerpolley/epcsaft/issues/466) admits simultaneous
+dipole and quadrupole contributions with the Vrabec–Gross (2008) cross term
+$a^{\mu Q}$ under [ADR 0014](0014-optional-quadrupole-quadrupole-term.md).
+For $m_i>2$, apply the Gross and Vrabec (2006) Padé convention to the dipole
+term. Clamp the pair and triplet geometric means to 2 **after** mixing in
+the J integrals. Retain the physical segment counts elsewhere. For example,
+counts 1 and 4 give a pair argument of 2. The cap does not extend the
+simulation range.
+
+Under [#475 D2, slice P1](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903),
+$\mu$ stays fixed by default and may be active, in which case the fitted
+moment is an effective parameter of a documented refit.
 
 ## Validity and verification
 
@@ -59,5 +72,5 @@ for composition derivatives above first order along the direction of an absent
 dipolar species.
 
 Numerical evidence and the model/parameter comparison live in
-[analyses/2026-polar-dipole](../../../analyses/2026-polar-dipole/README.md) and
+[the dipole reproduction](https://github.com/tannerpolley/epcsaft-validation/blob/main/reproductions/2026-polar-dipole/README.md) and
 `engine/tests/eos/test_dipolar.py`.
