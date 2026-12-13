@@ -359,3 +359,90 @@ def test_cell_potential_calibration(evidence: Any) -> None:
         assert refused.status == "invalid_setup" and "shift on a calibration law" in refused.message
     evidence.observe("cell/refusals", charged_terms=True, electron_count=True, missing_law=True,
                      nonpositive_activity=True, name_collision=True, enthalpy_shift=True, log_shift=True)
+
+
+@pytest.mark.parametrize("associated", [False, True])
+def test_virial_columns_and_recovery(associated: bool, evidence: Any) -> None:
+    if associated:
+        parameters = synthetic_parameters([ETHANE], [("association_energy_over_k", (0, 1), 1804.17),
+                                                      ("association_volume", (0, 1), 0.2039)], ([0, 0], [1, 1]))
+    else:
+        parameters = synthetic_parameters([ETHANE])
+    model = Pure(parameters)
+    coordinates = [reg.coordinate(parameters, [(family, "s0", 1.0)], origin=value, scale=step, bounds=(0.8 * value, 1.2 * value))
+                   for family, value, step in zip(("segment_count", "segment_diameter", "dispersion_energy_over_k"),
+                                                  ETHANE[1:], (0.1, 0.1, 10.), strict=True)]
+    if associated:
+        coordinates.extend(reg.coordinate(parameters, [(family, parameters.site_ids, 1.0)], origin=value, scale=step)
+                           for family, value, step in (("association_energy_over_k", 1804.17, 100.), ("association_volume", 0.2039, 0.01)))
+    rows = []
+    for temperature in (300., 350., 400.):
+        owner = model.virial_coefficients(temperature)
+        for declare, value, unit in ((reg.second_virial, owner.second, "m^3/mol"), (reg.third_virial, owner.third, "m^6/mol^2")):
+            item = declare(parameters, temperature, {"s0": 1.}, observed=value, form="difference", scale=abs(value))
+            prediction = reg.predict(model, item)
+            assert prediction.unit == unit and prediction.value == value and prediction.residual == 0.
+            assert prediction.branch is None and prediction.solved is None
+            rows.append(item)
+    label = "virial/associated" if associated else "virial/pure"
+    check_columns(evidence, label, parameters, rows, coordinates)
+    for index, kind in enumerate(("B", "C")):
+        recovered(evidence, f"{label}/{kind}", parameters, rows[index::2], coordinates[1])
+
+
+def test_virial_ties_and_reaction_columns(evidence: Any) -> None:
+    parameters = synthetic_parameters([ETHANE, ETHANE], [("k_ij", (0, 1), 0.03)])
+    coordinates = [
+        reg.coordinate(parameters, [("segment_diameter", "s0", 1.), ("segment_diameter", "s1", 1.1)], origin=ETHANE[2], scale=0.1),
+        reg.reaction_coordinate("cal", "a", origin=1., scale=1.),
+        reg.coordinate(parameters, [("k_ij", ("s0", "s1"), 1.)], origin=0.03, scale=0.01),
+    ]
+    laws = {"cal": reg.ReactionLogPolynomial(1., 0., 0., 0., 300., 250., 450., "calibration")}
+    rows = [declare(parameters, 300., {"s1": 1 - x, "s0": x}, observed=0., form="difference", scale=1.)
+            for x in (0.25, 0.75) for declare in (reg.third_virial, reg.second_virial)]
+    check_columns(evidence, "virial/tied", parameters, rows, coordinates, calibration_laws=laws)
+    result = reg.differentiate(parameters, coordinates, rows, optimizer=[0.] * 3, calibration_laws=laws)
+    assert result.gradient[3::4] == result.optimizer_gradient[1::3] == [0.] * len(rows)
+    assert result.predictions[0] != result.predictions[2]
+
+
+def test_virial_admission_and_individual_refusals() -> None:
+    parameters = synthetic_parameters([(16.04, 1., 3.7039, 0.), ETHANE], [("k_ij", (0, 1), 0.)])
+    model = Mixture(parameters, active_parameters=[reg.active_parameter(parameters, "dispersion_energy_over_k", "s0"),
+                                                   reg.active_parameter(parameters, "segment_diameter", "s1")])
+    x = {"s1": 0.5, "s0": 0.5}
+    owner = model.virial_coefficients(300., x, parameter_columns=True)
+    for declare, name in ((reg.second_virial, "second"), (reg.third_virial, "third")):
+        item = declare(parameters, 300., x, observed=0., form="difference", scale=1.)
+        gradient = reg.differentiate(model, item)
+        assert gradient.central_value == getattr(owner, name) == available(model, item)
+        assert gradient.status == STATUS.ActionUnavailable and "column 0: UnlikeEnergyRoot" in gradient.message
+        assert gradient.virial_columns[0].status == _core.VirialParameterStatus.UnlikeEnergyRoot
+        assert gradient.value[1] == getattr(owner.parameter_columns[1], name)
+        for temperature, fractions in ((0., x), (float("inf"), x), (300., {"s0": 0.2}),
+                                       (300., {"s0": -0.1, "s1": 1.1}), (300., {"s0": float("nan")})):
+            with pytest.raises(ParameterError):
+                reg.predict(model, declare(parameters, temperature, fractions, observed=0., form="difference", scale=1.))
+        charged = held_parameters()
+        with pytest.raises(ParameterError, match="neutral model"):
+            reg.predict(Mixture(charged), declare(charged, 300., {"water": 1.}, observed=0., form="difference", scale=1.))
+    coordinates = [reg.coordinate(parameters, [(family, name, 1.)], origin=value, scale=1.)
+                   for family, name, value in (("dispersion_energy_over_k", "s0", 0.), ("segment_diameter", "s1", ETHANE[2]))]
+    rows = [declare(parameters, 300., x, observed=0., form="difference", scale=1.) for declare in (reg.second_virial, reg.third_virial)]
+    failed = reg.fit(parameters, coordinates, rows, controls=reg.FitControls(maximum_iterations=10, maximum_elapsed_time_seconds=60))
+    failure = failed.failures[0]
+    assert failure.status == STATUS.ActionUnavailable and failure.central_value == owner.second
+    assert failure.virial_columns[0].status == _core.VirialParameterStatus.UnlikeEnergyRoot
+    assert failure.virial_columns[1].second == owner.parameter_columns[1].second
+    face = {"s1": 1.}
+    log_row = reg.second_virial(parameters, 300., face, observed=1., form="log_ratio")
+    prediction = reg.predict(model, log_row)
+    assert prediction.status == STATUS.NonpositiveLogArgument and prediction.value is not None and prediction.value < 0.
+    log_row.observed = -1.
+    with pytest.raises(ParameterError, match="positive LogRatio"):
+        reg.predict(model, log_row)
+    positive = model.virial_coefficients(300., face).third
+    assert positive > 0.
+    log_c = reg.third_virial(parameters, 300., face, observed=positive, form="log_ratio")
+    assert reg.predict(model, log_c).residual == 0.
+    assert reg.differentiate(model, log_c).value[0] == 0.

@@ -271,6 +271,18 @@ its numeric integer value, not a physical quantity.
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.DenseDensityActions
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __int__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.DensePressureActions
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __int__, __enter__, __exit__
+
 .. autoapiclass:: epcsaft._core.PropertyActionBatch
    :members:
    :undoc-members:

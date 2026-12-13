@@ -110,7 +110,7 @@ std::vector<Observation> prediction_reaction_basis(const CoordinateSet& set, con
     std::vector<Observation> basis;
     for (const auto& row : admitted) {
         if (needed.empty()) break;
-        if (pressure_closed(row.kind) || electrolyte_observation(row.kind)) continue;
+        if (direct_observation(row.kind)) continue;
         const auto remaining = needed.size();
         visit_problems(row, false, [&](const auto& problem) {
             for (const auto& reaction : problem.reactions) needed.erase(reaction.name);
@@ -205,7 +205,7 @@ double admit_reaction_law(const ReactionCoordinate& target, std::size_t componen
         for (const auto& solid : problem.solids) admit(equilibrium::solid_law(solid), solid.molar_volume_m3_per_mol);
     };
     for (const auto& observation : observations) {
-        if (pressure_closed(observation.kind) || electrolyte_observation(observation.kind)) continue;
+        if (direct_observation(observation.kind)) continue;
         visit_problems(observation, false, admit_problem);
     }
     check(prior.has_value(), "unmatched name");

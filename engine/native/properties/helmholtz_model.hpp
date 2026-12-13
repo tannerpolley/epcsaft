@@ -138,7 +138,9 @@ enum class PropertyObservable {
     TotalIsochoricHeatCapacity,
     MolarVolumeTemperatureDerivative,
     MolarVolumePressureDerivative,
-    LogFugacityCoefficient  // pressure chart only; one result per component, tagged by `component`
+    LogFugacityCoefficient,  // one result per component, tagged by `component`
+    Pressure, CompressibilityFactor, IsothermalCompressibility, IsobaricExpansivity,
+    SpeedOfSound, JouleThomsonCoefficient
 };
 // The first CALORIC_PROPERTY_COUNT members are three families (ideal 0, residual 1, total 2) of
 // five kinds (enthalpy 0, internal energy 1, entropy 2, Cp 3, Cv 4), in that order.
@@ -158,7 +160,7 @@ enum class PropertyActionStatus {
     Available, MissingThermochemistry, OutsideInterval, ThermalBoundary,
     SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
     AssociationResidual, DensityUnavailable, PressureSingular,
-    CentralPropertyUnavailable, Nonfinite
+    CentralPropertyUnavailable, Nonfinite, MissingMolarMass, EnergyOrderUnavailable
 };
 struct EPC_EXCEPTION AssociationJacobianFailure final : std::runtime_error {
     AssociationJacobianFailure(PropertyActionStatus status, const std::string& message)
@@ -182,6 +184,17 @@ struct PropertyActionResult final {
     PropertyActionStatus status = PropertyActionStatus::Nonfinite;
     std::size_t energy_order = 0;
 };
+
+template<class Direction>
+struct DensePropertyActions final {
+    std::vector<Direction> axes;
+    std::vector<std::vector<PropertyActionResult>> jacobian;  // row, axis
+    std::vector<std::vector<std::vector<PropertyActionResult>>> hessian;  // row, axis, axis
+    std::vector<std::string> units;  // per row, for physical increments
+    bool formal_ionic = false;
+};
+using DensePressureActions = DensePropertyActions<PressureActionDirection>;
+using DenseDensityActions = DensePropertyActions<DensityActionDirection>;
 
 enum class DensityBranch { Unspecified, Vapor, Liquid };
 
@@ -311,6 +324,8 @@ struct VirialCoefficientActions final {
     double second = 0.0, third = 0.0, second_action = 0.0, third_action = 0.0;
 };
 
+enum class PartialHeatCapacities : bool { Omit, Include };
+
 struct State final {
     std::shared_ptr<const char> model;
     double temperature = NAN, requested_pressure = NAN;
@@ -376,11 +391,14 @@ struct State final {
     std::optional<std::size_t> stable_root_count;
     properties::DensityLoopWitnesses density_loop;
     properties::DensitySide density_side() const { return density_loop.density_side(density_branch, molar_density); }
-    // Set only by state(..., derived_properties = true); fixed composition, SI molar units.
+    // Derived properties at fixed composition in SI molar units.
     std::optional<double> isothermal_compressibility, isobaric_expansivity, heat_capacity_ratio,
         isentropic_compressibility, speed_of_sound, joule_thomson_coefficient;
     std::optional<std::vector<std::optional<double>>> partial_molar_volume, partial_molar_enthalpy,
-        partial_molar_entropy;  // component order
+        partial_molar_entropy, partial_molar_internal_energy;
+    // Third-order mixture actions require an explicit partial_heat_capacities request.
+    std::optional<std::vector<std::optional<double>>> partial_molar_isobaric_heat_capacity,
+        partial_molar_isochoric_heat_capacity;  // component order
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
 
@@ -690,7 +708,8 @@ public:
     ) const;
     EPC_API StateBatch states(const std::vector<double>& temperature, const std::vector<double>& input,
         const std::vector<std::vector<double>>& composition, bool at_pressure, DensityBranch branch,
-        bool derived_properties = false, unsigned workers = 1) const;
+        bool derived_properties = false, unsigned workers = 1,
+        PartialHeatCapacities partial_heat_capacities = PartialHeatCapacities::Omit) const;
     EPC_API std::vector<double> bulk_relative_permittivity_series(const std::vector<double>& temperature,
         const std::vector<double>& density, const std::vector<std::vector<double>>& composition,
         const std::vector<double>& parameter_direction = {}) const;
@@ -698,7 +717,7 @@ public:
         double temperature,
         double molar_density,
         const std::vector<double>& mole_fractions,
-        bool derived_properties = false
+        bool derived_properties = false, PartialHeatCapacities partial_heat_capacities = PartialHeatCapacities::Omit
     ) const;
     EPC_API LogFugacityTerms log_fugacity_terms(
         double temperature, double molar_density, const std::vector<double>& mole_fractions) const;
@@ -716,7 +735,8 @@ public:
         const std::vector<double>& mole_fractions,
         DensityBranch branch,
         std::optional<double> anchor_density = std::nullopt,
-        bool derived_properties = false, bool fixed_parameters = false
+        bool derived_properties = false, bool fixed_parameters = false,
+        PartialHeatCapacities partial_heat_capacities = PartialHeatCapacities::Omit
     ) const;
     // RegularPart omits only -R x log(x) of absent species. The caller owns its contribution along the composed path.
     enum class AbsentIdealMixing { Include, RegularPart };
@@ -732,6 +752,13 @@ public:
         const std::vector<PressureActionDirection>&,
         std::optional<double> = std::nullopt
     ) const;
+    EPC_API DenseDensityActions density_derivatives(double, double, const std::vector<double>&,
+        const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, bool hessian) const;
+    EPC_API DensePressureActions pressure_derivatives(double, double, const std::vector<double>&, DensityBranch,
+        const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&, bool hessian,
+        std::optional<double> anchor = std::nullopt) const;
+    EPC_API DensePressureActions log_fugacity_amount_jacobian(double, double, const std::vector<double>&, DensityBranch,
+        double amount_mol, std::optional<double> anchor = std::nullopt) const;
     // Independent first actions on one pressure-closed center, in input direction order.
     EPC_API std::vector<PropertyActionBatch> pressure_first_actions(
         double, double, const std::vector<double>&, DensityBranch,
@@ -788,16 +815,18 @@ public:
     EPC_API std::vector<double> active_parameter_values() const;
     const std::optional<ThermochemistryRecord>& thermochemistry() const { return *thermal_record_; }
 
+    void validate_virial_inputs(double temperature, const std::vector<double>& composition) const;
     void validate_composition(const std::vector<double>& composition) const;
 
 private:
     State state_at_pressure_cached(
         double temperature, double pressure, const std::vector<double>& mole_fractions, DensityBranch branch,
-        std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters, DensityScanCache* scan
+        std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters, DensityScanCache* scan,
+        PartialHeatCapacities partial_heat_capacities = PartialHeatCapacities::Omit
     ) const;
     // `composition_admitted`: the caller has already validated this composition.
     State state(double temperature, double molar_density, const std::vector<double>& mole_fractions,
-        bool derived_properties, bool composition_admitted, bool fixed_parameters = false,
+        bool derived_properties, bool composition_admitted, bool fixed_parameters, PartialHeatCapacities partial_heat_capacities,
         const DensityRoot* root = nullptr, properties::PressurePoint* pressure_sample = nullptr) const;
     // Packing coefficient for an already validated temperature and composition.
     double admitted_packing_coefficient(double temperature, const std::vector<double>& mole_fractions) const;

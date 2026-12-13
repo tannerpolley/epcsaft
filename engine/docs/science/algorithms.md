@@ -3396,19 +3396,43 @@ methane/ethane liquid at 180 K and 3 MPa (`dV/V ~ 3e-9`) misses
 `sum_i x_i d ln(phi_i)/dP = 1/(rho R T) - 1/P` by 2.6e-9 relative; scaled, the
 identity holds to rounding.
 
-| Caloric family | Value energy order | First action | Second action | Third action |
+| Homogeneous observable | Value energy order | First action | Second action | Third action |
 |---|---:|---:|---:|---:|
 | `h`, `u`, `s` | 1 | 2 | 3 | 4 |
 | `cp`, `cv` | 2 | 3 | 4 | 5 |
-| `ln(phi_i)` | 1 | 2 | 3 | 4 |
+| EOS pressure, Z, `ln(phi_i)` | 1 | 2 | 3 | 4 |
+| Isothermal compressibility, isobaric expansivity, sound speed, Joule–Thomson coefficient | 2 | 3 | 4 | 5 |
 
-Component `ln(phi_i)` (EqID: `log_fugacity_coefficient`) is a residual
-pressure-chart request that returns one result per component, tagged by its
-index; a density-chart request is an input error. Its jet is `d(A_res/RT)/dn_i`
+On the density chart pressure is the EOS pressure. On the pressure chart
+the prescribed pressure has its input increment as first action and zero
+higher actions. Both charts report Z at the achieved EOS pressure. Project
+the volume partials and heat capacities along the same lifted jet to form
+the four frozen responses. Only sound speed consumes mixture molar mass
+and its composition action. Compressibility and expansivity require a
+positive mechanical slope and remain available without ideal calorics.
+The chart accepts zero through three directions. The tape supplies up to
+energy order five. A row requiring a higher coefficient keeps its central
+value and reports `EnergyOrderUnavailable`. Support, association and thermal
+boundary refusals retain their more specific causes.
+
+Dense extraction evaluates the ordered axes at one center and mirrors
+each mixed second action. The explicit amount columns of
+`log_fugacity_amount_jacobian` allow formal off-neutral directions only
+at an electroneutral center. The ordinary chart keeps both composition
+constraints. For `partial_molar_calorics`, the density increment for
+`e_i - x` is `rho (1 - rho vbar_i)`. The partial internal energy needs
+the T and V Hessian columns already used for partial enthalpy and volume.
+Only an explicit request for partial heat capacities evaluates the residual
+mixture actions of order three. Cp and Cv share the same directional paths
+and use each species' own ideal contribution.
+
+Component `ln(phi_i)` (EqID: `log_fugacity_coefficient`) returns one result
+per component in either chart, tagged by its index. Its jet is `d(A_res/RT)/dn_i`
 at fixed `T`, total `V` and other amounts, the polarized path over the requested
 directions plus the unit amount direction `e_i` at the unit-mole central state,
 taken through the same implicit density chain as the caloric family. From it the
-jet subtracts `ln Z` with `Z = P/(R T rho)` at the prescribed pressure, as
+jet subtracts the logarithm of the EOS compressibility on the density chart.
+On the pressure chart it subtracts `ln(P_*/(R T rho))` at the prescribed pressure, as
 `state_at_pressure` does: the exact finite jet logarithm of the linear `P` and `T`
 paths and the total density actions. In the dense methane/ethane liquid at
 150 K, 0.1 MPa and `x_CH4 = 0.05` (`Z = 4.1e-3`), the density form
@@ -4160,6 +4184,18 @@ source record directly (EqID: `source_log_equilibrium_constant_observation`).
 It skips equilibrium compilation, reference transfer and solving; its exact
 columns reuse the coefficient basis above, with zero EOS/other-reaction columns.
 It admits Difference residuals only and shares named-coordinate admission.
+`SecondVirial` and `ThirdVirial` share one ALG-VIRIAL evaluation per identical
+temperature and composition. Require finite positive $T$ in K and finite,
+nonnegative normalized mole fractions in model order. Every declared species
+must be neutral, including species at zero fraction. Neither row needs a
+pressure, branch, density solve or thermochemistry. The signed coefficients
+use Difference with a scale in the coefficient's units. LogRatio requires
+positive target and prediction. The coordinate map contracts the active
+parameter columns at fixed $T,x$ and reaction columns are zero. A refused
+column preserves the central coefficient, other actions and its indexed
+Properties cause in `PredictionGradient.virial_columns`. Polar cancellation
+on occupied support instead blocks the central value with the ALG-VIRIAL cause.
+
 `CellPotential` admits one fixed-T/P liquid problem and a Difference residual in
 volts (EqID: `regression_cell_potential`). It batches the selected activities
 with the other solved-state actions. The activity quotient reuses the log-linear

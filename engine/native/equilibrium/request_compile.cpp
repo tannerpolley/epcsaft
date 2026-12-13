@@ -218,14 +218,14 @@ void normalize_trial_feed(CompiledSystem& compiled) {
     compiled.balance = matvec(compiled.B, compiled.n_feed);
 }
 
-std::vector<double> feed_composition(const HelmholtzModel& model, const FeedSpec& feed) {
+std::pair<std::vector<double>, double> feed_inventory(const HelmholtzModel& model, const FeedSpec& feed) {
     core::Scope scope("feed_composition");
     CompiledSystem compiled;
     compiled.model = &model;
     compiled.n_feed = resolve_feed(model, feed);
     admit_trial_feed(compiled);
     normalize_trial_feed(compiled);
-    return std::move(compiled.feed_composition);
+    return {std::move(compiled.feed_composition), compiled.feed_total};
 }
 
 bool CompiledSystem::has_molar_targets() const {

@@ -150,6 +150,7 @@ struct TrialFailure final {
     std::optional<core::Convergence> first_numerical_failure;
     std::optional<double> central_value{};
     std::optional<core::Convergence> convergence{};
+    std::vector<VirialParameterColumn> virial_columns{};
 };
 
 // NotEvaluated until a usable candidate's covariance is examined. Available needs a settled interior point of

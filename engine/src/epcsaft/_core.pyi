@@ -1048,9 +1048,21 @@ class PropertyObservable:
     MolarVolumePressureDerivative: PropertyObservable
     """Molar volume derivative at fixed temperature and composition, m³/(mol Pa)."""
     LogFugacityCoefficient: PropertyObservable
-    """Natural logarithm of the component fugacity coefficient, dimensionless; pressure-chart only,
+    """Natural logarithm of the component fugacity coefficient, dimensionless,
     one returned result per component.
     """
+    Pressure: PropertyObservable
+    """EOS pressure on the density chart or prescribed pressure on the pressure chart, Pa."""
+    CompressibilityFactor: PropertyObservable
+    """Achieved EOS compressibility factor, dimensionless."""
+    IsothermalCompressibility: PropertyObservable
+    """Isothermal compressibility, 1/Pa."""
+    IsobaricExpansivity: PropertyObservable
+    """Isobaric expansivity, 1/K."""
+    SpeedOfSound: PropertyObservable
+    """Frozen sound speed, m/s."""
+    JouleThomsonCoefficient: PropertyObservable
+    """Isenthalpic temperature slope, K/Pa."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -1085,6 +1097,10 @@ class PropertyActionStatus:
     """The central observable is unavailable."""
     Nonfinite: PropertyActionStatus
     """A required value or derivative is nonfinite."""
+    MissingMolarMass: PropertyActionStatus
+    """A consumed species mass is missing."""
+    EnergyOrderUnavailable: PropertyActionStatus
+    """The required energy coefficient is unsupported."""
 
 class ParameterActionDirection:
     """Physical increment of one native parameter direction."""
@@ -1344,6 +1360,24 @@ class PropertyActionDiagnostics:
 
     first_numerical_failure: Optional[Convergence]
     """Earliest observed numerical refusal, separate from final convergence."""
+
+class DenseDensityActions:
+    """Derivative entries in observable/component order, then axis order."""
+    axes: list[DensityActionDirection]
+    jacobian: list[list[PropertyActionResult]]
+    hessian: list[list[list[PropertyActionResult]]]
+    units: list[str]
+    formal_ionic: bool
+    domain_violations: list[OutsideDomain] | None
+
+class DensePressureActions:
+    """Derivative entries in observable/component order, then axis order."""
+    axes: list[PressureActionDirection]
+    jacobian: list[list[PropertyActionResult]]
+    hessian: list[list[list[PropertyActionResult]]]
+    units: list[str]
+    formal_ionic: bool
+    domain_violations: list[OutsideDomain] | None
 
 class PropertyActionBatch:
     """Property actions sharing one central state and implicit work."""
@@ -1648,6 +1682,14 @@ class State:
     properties were not requested; otherwise a length-n list. Entries are None
     without a positive finite pressure slope or admitted thermochemistry, for unavailable
     insertions, or for nonfinite results."""
+    partial_molar_internal_energy: Optional[list[Optional[float]]]
+    """Derived partial internal energies in J/mol. Each species needs its own thermal record.
+    Individual ion entries use the formal EOS convention.
+    """
+    partial_molar_isobaric_heat_capacity: Optional[list[Optional[float]]]
+    """Partial isobaric heat capacities in J/(mol K), in component order, when partial_heat_capacities is requested."""
+    partial_molar_isochoric_heat_capacity: Optional[list[Optional[float]]]
+    """Partial frozen Cv in J/(mol K) at fixed T and P, when partial_heat_capacities is requested."""
     partial_molar_entropy: Optional[list[Optional[float]]]
     """Partial molar entropies in J/(mol K), in component_ids order. None when derived
     properties were not requested; otherwise a length-n list. Entries are None
@@ -1925,6 +1967,9 @@ class StateBatch:
     joule_thomson_coefficient: list[Optional[Optional[float]]]
     partial_molar_volume: list[Optional[Optional[list[Optional[float]]]]]
     partial_molar_enthalpy: list[Optional[Optional[list[Optional[float]]]]]
+    partial_molar_internal_energy: list[Optional[Optional[list[Optional[float]]]]]
+    partial_molar_isobaric_heat_capacity: list[Optional[Optional[list[Optional[float]]]]]
+    partial_molar_isochoric_heat_capacity: list[Optional[Optional[list[Optional[float]]]]]
     partial_molar_entropy: list[Optional[Optional[list[Optional[float]]]]]
     first_numerical_failure: list[Optional[Optional[Convergence]]]
 
@@ -1966,9 +2011,9 @@ class HelmholtzModel:
             None.
         """
         ...
-    def states(self, temperature: Sequence[float], input: Sequence[float], composition: Sequence[Sequence[float]], at_pressure: bool, branch: DensityBranch, derived_properties: bool, workers: int = 1) -> StateBatch: ...
+    def states(self, temperature: Sequence[float], input: Sequence[float], composition: Sequence[Sequence[float]], at_pressure: bool, branch: DensityBranch, derived_properties: bool, workers: int = 1, partial_heat_capacities: bool = False) -> StateBatch: ...
     def state(self, temperature: float, molar_density: float, mole_fractions: Sequence[float],
-              derived_properties: bool = False) -> State:
+              derived_properties: bool = False, partial_heat_capacities: bool = False) -> State:
         """Evaluate one homogeneous state on the density chart.
 
         Parameters
@@ -1980,7 +2025,9 @@ class HelmholtzModel:
         mole_fractions : Sequence[float]
             Length n, dimensionless mole fractions in component_ids order; normalized and charge neutral.
         derived_properties : bool
-            Request fixed-composition response functions and partial molar quantities in addition to the ordinary state.
+            Request responses and partial molar volume, enthalpy, entropy and internal energy.
+        partial_heat_capacities : bool
+            Include derived properties and partial molar Cp and Cv.
 
         Returns
         -------
@@ -2041,9 +2088,17 @@ class HelmholtzModel:
 
         Notes
         -----
-        One through three directions form the mixed contraction; none returns values only. All action units equal the observable unit. LogFugacityCoefficient is refused on this chart; see ALG-ACTIONS.
+        One through three directions form the mixed contraction; none returns values only. All action units equal the observable unit.
         """
         ...
+    def density_derivatives(self, temperature: float, molar_density: float, mole_fractions: Sequence[float],
+                            observables: Sequence[PropertyObservable], axes: Sequence[DensityActionDirection],
+                            hessian: bool) -> DenseDensityActions: ...
+    def pressure_derivatives(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
+                             branch: DensityBranch, observables: Sequence[PropertyObservable], axes: Sequence[PressureActionDirection],
+                             hessian: bool, anchor_density: float | None) -> DensePressureActions: ...
+    def log_fugacity_amount_jacobian(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
+                                     branch: DensityBranch, amount_mol: float, anchor_density: float | None) -> DensePressureActions: ...
     def pressure_first_actions(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
                                branch: DensityBranch, observables: Sequence[PropertyObservable],
                                directions: Sequence[PressureActionDirection],
@@ -2108,7 +2163,7 @@ class HelmholtzModel:
         """
         ...
     def state_at_pressure(self, temperature: float, pressure: float, mole_fractions: Sequence[float], branch: DensityBranch,
-                          anchor_density: Optional[float] = None, derived_properties: bool = False) -> State:
+                          anchor_density: Optional[float] = None, derived_properties: bool = False, partial_heat_capacities: bool = False) -> State:
         """Close the EOS pressure on a declared density branch.
 
         Parameters
@@ -2124,7 +2179,9 @@ class HelmholtzModel:
         anchor_density : Optional[float]
             Optional previous density in mol/m^3 for the same branch; None requests an unanchored search.
         derived_properties : bool
-            Request fixed-composition response functions and partial molar quantities in addition to the ordinary state.
+            Request responses and partial molar volume, enthalpy, entropy and internal energy.
+        partial_heat_capacities : bool
+            Include derived properties and partial molar Cp and Cv.
 
         Returns
         -------
@@ -4548,6 +4605,7 @@ def salt_solute_molalities(model: HelmholtzModel, solvent: int, salts: Mapping[s
     """Expand named neutral ion formulas to species molalities in component order."""
     ...
 
+def feed_inventory(model: HelmholtzModel, feed: FeedSpec) -> tuple[list[float], float]: ...
 def feed_composition(model: HelmholtzModel, feed: FeedSpec) -> list[float]: ...
 
 @overload
@@ -5012,6 +5070,10 @@ class ObservationKind:
     """Solved amount in mol of the selected Free solid."""
     SolidSaturationIndex: ObservationKind
     """Saturation index in decades for the selected Pinned(0) solid at fixed T."""
+    SecondVirial: ObservationKind
+    """Second molar virial coefficient in m³/mol for a neutral model at fixed T and x."""
+    ThirdVirial: ObservationKind
+    """Third molar virial coefficient in m⁶/mol² for a neutral model at fixed T and x."""
     CellPotential: ObservationKind
     """Reference-fugacity cell potential in volts for a fixed-T/P liquid."""
     IsobaricHeatCapacity: ObservationKind
@@ -5157,7 +5219,7 @@ class Observation:
     kind: ObservationKind
     """Observation quantity, unit and native consumer; see ObservationKind."""
     temperature: float
-    """Pressure-closed or feed-state temperature in K; equilibrium observations use
+    """Virial, pressure-closed or feed-state temperature in K; equilibrium observations use
     problem.temperature instead.
     """
     pressure: float
@@ -5278,12 +5340,14 @@ class PredictionGradient:
     """Central observation value retained where available on action refusal."""
     refusal_convergence: Optional[Convergence]
     parameter_actions: list[ResidualEnergyAction]
+    virial_columns: list[VirialParameterColumn]
+    """On virial action refusal, the Properties columns in active order with individual causes."""
     raw_minimum: list[float]
 
     value: list[float]
     """Physical prediction partials in model active-parameter order, with requested
     reaction-coordinate columns where the consumer supplies them; unit divided by each native
-    coefficient unit. Empty on refusal.
+    coefficient unit. A refused virial action leaves NaN in its slot and retains valid columns.
     """
     status: ObservationStatus
     """Availability or blocking native action cause."""
@@ -5509,6 +5573,8 @@ class TrialFailure:
     """Retained refusal at one optimizer trial."""
 
     parameter_actions: list[ResidualEnergyAction]
+    virial_columns: list[VirialParameterColumn]
+    """Individual Properties columns in active order on virial action refusal."""
     central_value: Optional[float]
     """Available central value of the refused row."""
     convergence: Optional[Convergence]

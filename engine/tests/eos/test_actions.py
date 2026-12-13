@@ -6,6 +6,7 @@ import pytest
 
 from epcsaft import (
     DensityActionDirection,
+    DomainWarning,
     Mixture,
     ParameterError,
     Parameters,
@@ -174,3 +175,69 @@ def test_public_action_rejects_invalid_directions() -> None:
             298.15, 55000.0, x=(0.98, 0.01, 0.01), observables=(observable,),
             directions=(DensityActionDirection(0.0, 0.0, (0.0, 0.001, -0.001)),),
         )
+
+
+@pytest.mark.parametrize("rho, positive", [(19722.398993295436, False), (19722.398993295443, True)])
+def test_density_actions_at_cold_liquid_pressure_cancellation(rho: float, positive: bool) -> None:
+    # Two representable density steps straddle P = 0. Compare to State on this platform.
+    model = Mixture(Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane", "ethane")))
+    x = (0.05, 0.95)
+    state = model.state(150, rho=rho, x=x)
+    o = PropertyObservable
+    pressure, z, *logs = model.density_actions(
+        150, rho, x=x, observables=[o.Pressure, o.CompressibilityFactor, o.LogFugacityCoefficient],
+        directions=[DensityActionDirection(1, 0, (0, 0))],
+    ).results
+    assert (state.pressure > 0) == positive
+    assert pressure.value == pytest.approx(state.pressure, rel=1e-10, abs=0)
+    assert z.value == pytest.approx(state.compressibility_factor, rel=1e-10, abs=0)
+    assert pressure.action is not None and z.action is not None
+    if positive:
+        assert state.log_fugacity_coefficient is not None
+        assert [row.value for row in logs] == pytest.approx(state.log_fugacity_coefficient, rel=1e-10, abs=0)
+        assert all(row.action is not None for row in logs)
+    else:
+        assert state.log_fugacity_coefficient is None
+        assert all(row.status == PropertyActionStatus.CentralPropertyUnavailable
+                   and row.value is None and row.action is None for row in logs)
+
+
+def test_associating_liquid_density_pressure_and_slope() -> None:
+    model = Mixture(Parameters.from_json(parameters_json("figiel-yu-held-2025", 3),
+                                         components=("water", "sodium-cation", "chloride-anion")))
+    x = (0.98, 0.01, 0.01)
+    # Numerical control below the reported 1-bar domain. Use the achieved pressure at the returned density.
+    with pytest.warns(DomainWarning, match="figiel-298-k-1-bar"):
+        liquid = model.state(298.15, P=1.0, x=x, phase="liquid")
+        pressure, = model.density_actions(
+            298.15, liquid.molar_density, x=x, observables=[PropertyObservable.Pressure],
+            directions=[DensityActionDirection(0, 1, (0, 0, 0))],
+        ).results
+    assert pressure.value == pytest.approx(liquid.pressure, rel=1e-10, abs=0)
+    assert pressure.action == pytest.approx(liquid.pressure_density_derivative, rel=1e-10, abs=0)
+
+
+def test_dense_axes_and_independent_response_availability() -> None:
+    model = Mixture(Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane", "ethane")))
+    o = PropertyObservable
+    x = (0.4, 0.6)
+    axes = [DensityActionDirection(molar_density=1, composition=(0, 0)), DensityActionDirection(composition=(1, -1))]
+    rows = [o.Pressure, o.LogFugacityCoefficient, o.IsothermalCompressibility, o.IsobaricExpansivity,
+            o.JouleThomsonCoefficient, o.SpeedOfSound]
+    dense = model.density_derivatives(300, 200, x=x, observables=rows, axes=axes, hessian=True)
+    assert dense.units == ["Pa", "1", "1", "1/Pa", "1/K", "K/Pa", "m/s"]
+    assert [a.molar_density for a in dense.axes] == [1, 0]
+    assert dense.jacobian[0][0].action == pytest.approx(model.state(300, rho=200, x=x).pressure_density_derivative,
+                                                       rel=1e-10, abs=0)
+    assert [dense.jacobian[i][0].component for i in (1, 2)] == [0, 1]
+    assert all(entry.action is not None for row in dense.jacobian[:5] for entry in row)
+    assert all(entry.status == PropertyActionStatus.MissingThermochemistry and entry.action is None
+               for row in dense.jacobian[5:] for entry in row)
+    assert dense.hessian[2][0][1].action == dense.hessian[2][1][0].action
+    assert dense.hessian[4][0][1].energy_order == 4 and dense.hessian[4][0][1].action is not None
+    assert dense.hessian[6][1][1].status == PropertyActionStatus.MissingThermochemistry
+    with pytest.warns(DomainWarning, match="methane-fit-range"):
+        outside = model.density_derivatives(301, 200, x=x, observables=[o.Pressure], axes=axes)
+    assert outside.domain_violations and outside.jacobian[0][0].action is not None
+    with pytest.raises(ParameterError, match="composition balance"):
+        model.density_derivatives(300, 200, x=x, observables=rows, axes=[DensityActionDirection(composition=(1, 0))])
