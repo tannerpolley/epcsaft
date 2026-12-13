@@ -17,6 +17,9 @@ namespace epcsaft::equilibrium {
 CompiledSystem compile_reaction_relaxed_split(const HelmholtzModel&, const EquilibriumProblem&);
 
 using core::exact_zero_dot;
+void validate_reaction_set(std::size_t, const std::vector<ReactionSpec>&);
+bool conserves_charge(const std::vector<int>&, const std::vector<double>&);
+void admit_snapshot(const PhaseSnapshot&, const std::vector<int>&, const Parameters*);
 bool same_problem_state(const EquilibriumProblem&, const EquilibriumProblem&);
 bool same_solved_problem(const EquilibriumProblem&, const EquilibriumProblem&);
 bool same_stability_options(const StabilityOptions&, const StabilityOptions&);

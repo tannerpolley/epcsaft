@@ -1458,6 +1458,20 @@ M_{ij}=\left(\frac{\partial\ln\phi_i}{\partial n_j}\right)_{T,P,n_{k\ne j}}
 s^\mathsf{T}M\nu\quad(s^\mathsf{T}z=z^\mathsf{T}\nu=0).
 $$
 
+## `maxwell_stefan_factor`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Chain rule for `log_fugacity_amount_jacobian` and the ideal mixing logarithm
+- Description: Dimensionless fixed T,P actions on a regular branch with positive mole fractions. The independent rows of B form the identity. For one dependent species d use columns $e_j-e_d$ and retain the independent rows I of R for the formal factor. With two distinct dependent charges impose both normalization and electroneutrality.
+- Change note: All rows of R use the EOS single-ion gauge. On the neutral chart a potential shift $z\lambda(x)$ cancels in the neutral contraction taken before mole fraction weighting. No mobility or transport law enters.
+
+$$
+D=\operatorname{diag}(1/x)B+NM B,\quad
+R=\operatorname{diag}(x)D,\quad \Gamma=R_{I,:},\qquad
+S^\mathsf{T}D\quad (z^\mathsf{T}S=z^\mathsf{T}B=0,\ \mathbf{1}^\mathsf{T}B=0).
+$$
+
 ## `homogeneous_free_energies`
 
 - Section: Thermodynamic properties
@@ -2189,6 +2203,31 @@ $$
 \ln Q_b=\sum_i\nu_i\ln a_i^{b},\qquad
 \ln K_b=-\frac{\sum_i\nu_i\mu_i^{\circ,b}}{RT},\qquad
 \ln Q_P=\sum_i\nu_i\ln\frac{f_i}{P^\circ}.
+$$
+
+## `reaction_driving_force`
+
+- Section: Equilibrium / Reaction standard states
+- Status: Exact derivation
+- Source: Products-positive chemical potentials in `reaction_activity_quotient`
+- Description: Forward reaction affinity in J/mol-reaction for a balanced direction on an independent phase snapshot. The standard target t and quotient use the same basis.
+- Change note: Convert a referenced law to the density standard once through `neutral_reaction_reference_transfer`. A positive value drives products.
+
+$$
+t=-RT\ln K,\qquad A=-t-RT\ln Q=RT\ln(K/Q).
+$$
+
+## `phase_transfer_driving_force`
+
+- Section: Equilibrium / Reaction standard states
+- Status: Exact derivation
+- Source: Difference of chemical potentials on the shared EOS density standard in `reaction_activity_quotient`
+- Description: Driving force in J/mol of the declared neutral transfer from donor d to receiver r at common T and separate pressures and compositions.
+- Change note: Independent single-ion gauge shifts cancel in each phase. Charged transport requires an electrical potential difference outside this convention.
+
+$$
+A_{d\to r}=\nu^\mathsf{T}(\mu^d-\mu^r)
+=RT\sum_i\nu_i(\ln a_i^d-\ln a_i^r),\qquad z^\mathsf{T}\nu=0.
 $$
 
 ## `ideal_mole_fraction_reaction`

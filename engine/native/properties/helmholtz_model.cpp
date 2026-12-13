@@ -6,6 +6,7 @@
 #include "contributions/helmholtz.hpp"
 #include "properties/helmholtz_tape.hpp"
 #include "core/parallel.hpp"
+#include "core/exact_zero_dot.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2441,12 +2442,21 @@ DensePressureActions HelmholtzModel::pressure_derivatives(double t, double p, co
 DensePressureActions HelmholtzModel::log_fugacity_amount_jacobian(double t, double p, const std::vector<double>& x,
     DensityBranch branch, double amount, std::optional<double> anchor) const {
     core::Scope scope("log_fugacity_amount_jacobian");
+    validate_electroneutrality(x);
+    return amount_jacobian(t, p, x, branch, amount, anchor, false);
+}
+
+DensePressureActions HelmholtzModel::amount_jacobian(double t, double p, const std::vector<double>& x,
+    DensityBranch branch, double amount, std::optional<double> anchor, bool require_snapshot) const {
     require(std::isfinite(amount) && amount > 0.0, "phase amount in mol");
     require(std::isfinite(t) && t > 0.0, "temperature");
     require(std::isfinite(p) && p > 0.0, "pressure");
-    validate_electroneutrality(x);
     const std::vector observables{PropertyObservable::LogFugacityCoefficient};
-    const auto resolved = pressure_action_root(t, p, x, branch, observables, 1, anchor);
+    auto resolved = pressure_action_root(t, p, x, branch, observables, 1, anchor);
+    if (const auto* root = std::get_if<DensityRoot>(&resolved); require_snapshot && root) {
+        if (const auto refusal = root->density_loop.snapshot_refusal(root->branch, root->molar_density, branch, parameters_, x))
+            resolved = unavailable_pressure_action(std::runtime_error(*refusal), 1, x.size(), observables);
+    }
     // Only these internally constructed columns may leave the electroneutral tangent space.
     std::vector<PressureActionDirection> axes(x.size());
     for (std::size_t j = 0; j < x.size(); ++j)
@@ -2462,6 +2472,70 @@ DensePressureActions HelmholtzModel::log_fugacity_amount_jacobian(double t, doub
     out.units.assign(x.size(), "1/mol");
     out.formal_ionic = std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(),
         [](auto z) { return z != 0; });
+    return out;
+}
+
+// EqID maxwell_stefan_factor. Only the amount Jacobian evaluates formal off-neutral directions.
+ThermodynamicFactor HelmholtzModel::thermodynamic_factor(double t, double p, const std::vector<double>& x,
+    DensityBranch branch, double amount, const std::vector<std::size_t>& dependent,
+    const std::vector<std::vector<double>>& combinations) const {
+    core::Scope scope("thermodynamic_factor");
+    validate_electroneutrality(x);
+    const auto n = x.size();
+    const auto& z = parameters_.charge_number;
+    const bool formal = dependent.size() == 1;
+    require(std::all_of(x.begin(), x.end(), [](double v) { return v > 0; }), "factor requires positive support");
+    require((formal || dependent.size() == 2) && dependent.size() < n
+        && std::all_of(dependent.begin(), dependent.end(), [n](auto i) { return i < n; }), "factor dependent components");
+    require(formal || z[dependent[0]] != z[dependent[1]], "dependent charges must differ");
+    const std::vector<double> charge(z.begin(), z.end());
+    for (const auto& v : combinations)
+        require(v.size() == n && core::exact_zero_dot(v, charge), "factor combination must be charge neutral");
+    const auto m = amount_jacobian(t, p, x, branch, amount, {}, true);
+    require(!formal || !m.formal_ionic || combinations.empty(), "ionic combinations require a charge-neutral chart");
+    ThermodynamicFactor out;
+    out.basis = formal ? "fixed T,P mole fraction, normalization only, EOS single-ion gauge"
+                       : "fixed T,P mole fraction, charge neutral, EOS single-ion gauge";
+    out.dependent = dependent;
+    out.chart.resize(n);
+    out.eos_gauge_rows.resize(n);
+    out.row_status.resize(n);
+    out.neutral_actions.resize(combinations.size());
+    out.neutral_status.resize(combinations.size());
+    for (std::size_t j = 0; j < n; ++j) {
+        if (std::find(dependent.begin(), dependent.end(), j) != dependent.end()) continue;
+        out.axes.push_back(j);
+        std::vector<double> b(n), d(n);
+        close_composition_column(b, z, j, dependent);
+        for (std::size_t i = 0; i < n; ++i) {
+            out.chart[i].push_back(b[i]);
+            auto status = PropertyActionStatus::Available;
+            d[i] = b[i] / x[i];
+            for (std::size_t k = 0; k < n; ++k) if (b[k] != 0) {
+                const auto& entry = m.jacobian[i][k];
+                if (entry.status != PropertyActionStatus::Available) { status = entry.status; break; }
+                d[i] += amount * entry.action.value() * b[k];
+            }
+            if (!std::isfinite(d[i])) status = PropertyActionStatus::Nonfinite;
+            out.row_status[i].push_back(status);
+            out.eos_gauge_rows[i].push_back(status == PropertyActionStatus::Available
+                ? std::optional<double>(x[i] * d[i]) : std::nullopt);
+        }
+        for (std::size_t r = 0; r < combinations.size(); ++r) {
+            auto status = PropertyActionStatus::Available;
+            double value = 0;
+            for (std::size_t i = 0; i < n; ++i) if (combinations[r][i] != 0) {
+                status = out.row_status[i].back();
+                if (status != PropertyActionStatus::Available) break;
+                value += combinations[r][i] * d[i];
+            }
+            if (!std::isfinite(value)) status = PropertyActionStatus::Nonfinite;
+            out.neutral_status[r].push_back(status);
+            out.neutral_actions[r].push_back(status == PropertyActionStatus::Available
+                ? std::optional<double>(value) : std::nullopt);
+        }
+    }
+    if (formal) for (auto i : out.axes) out.gamma.push_back(out.eos_gauge_rows[i]);
     return out;
 }
 
