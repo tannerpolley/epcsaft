@@ -2,134 +2,251 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import cast
+from collections.abc import Callable, Mapping
+from dataclasses import fields
+from numbers import Real
+from typing import Any, cast
 
 from .. import _core
-from .._declarations import array as _array, mapping as _mapping, set_fields as _set_fields
+from .._declarations import array, mapping, set_fields
+from .._units import TARGET_UNITS, si, values
 from .problem import (
-    _TARGETS, Amounts, Discover, Feed, Free, MassFractions, Molalities,
-    MoleFractions, NeutralReference, Phase, Pinned, Problem, Reaction,
+    Amounts, Discover, Feed, Free, MassFractions, Molalities, MoleFractions,
+    NeutralReference, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial,
+    ReactionReference, Solid,
 )
 
 
-def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
-    allowed = {
-        "phases", "T", "P", "feed", "prescribed_liquid_composition", "reactions", "standard_gibbs_j_per_mol",
-        "topology_declared", "row_tolerance", "neutral_reference", *_TARGETS,
-    }
-    if unknown := set(mapping) - allowed:
-        raise _core.ParameterError(f"unknown Problem key {', '.join(sorted(map(str, unknown)))}")
-    phases = mapping.get("phases")
-    if not isinstance(phases, Discover):
-        phases = Discover() if phases == "discover" else tuple(map(_phase_from_mapping, _records(phases, "phases")))
-    prescribed, feed = (mapping.get(key) for key in ("prescribed_liquid_composition", "feed"))
-    feed = _feed_from_mapping(feed) if prescribed is None or feed is not None else None
-    reactions = tuple(map(_reaction_from_mapping, _records(mapping.get("reactions", ()), "reactions")))
-    topology = mapping.get("topology_declared")
-    if not isinstance(topology, bool | None):
-        raise _core.ParameterError(f"topology_declared must be a bool, got {topology!r}")
-    return _set_fields(
-        Problem(
-            phases=phases, T=_intensive_from_mapping(mapping.get("T"), "T"), P=_intensive_from_mapping(mapping.get("P"), "P"),
-            feed=feed, reactions=reactions, topology_declared=topology,
-            prescribed_liquid_composition=None if prescribed is None else cast(Mapping[str, float], _record(prescribed, "prescribed_liquid_composition")),
-            standard_gibbs_j_per_mol=tuple(cast(Sequence[float], mapping.get("standard_gibbs_j_per_mol", ()))),
-            neutral_reference=_neutral_reference_from_mapping(mapping.get("neutral_reference")),
-        ),
-        **{name: mapping[name] for name in (*_TARGETS, "row_tolerance") if name in mapping},
-    )
+def _record(value: object, name: str, *keys: str) -> dict[str, Any]:
+    record = dict(mapping(value, name))
+    if keys and (unknown := record.keys() - set(keys)):
+        raise _core.ParameterError(f"unknown {name} key {', '.join(sorted(map(str, unknown)))}")
+    return record
 
 
-def _records(value: object, name: str) -> Sequence[Mapping[str, object]]:
-    return tuple(_record(item, name) for item in _array(value, name, sequence=True))
+def _choice[T](kind: type[T], value: object, name: str) -> T:
+    if isinstance(value, str):
+        value = getattr(kind, value, None)
+    if not isinstance(value, kind):
+        raise _core.ParameterError(f"invalid {name}, expected a {kind.__name__} member")
+    return value
 
 
-def _record(value: object, name: str) -> Mapping[str, object]:
-    return _mapping(value, name, entries=True)
+def problem_from_mapping(declaration: Mapping[str, object]) -> Problem:
+    # Pass keywords through the typed constructors for defaults and unknown-key checks.
+    data = _record(declaration, "Problem", *(field.name for field in fields(Problem)))
+    try:
+        for key in ("T", "P"):
+            data[key] = _intensive(data.get(key), key)
+        if not isinstance(data.get("topology_declared"), bool | None):
+            raise _core.ParameterError("topology_declared must be a bool or None")
+        if not isinstance(data.get("azeotrope", False), bool):
+            raise _core.ParameterError("azeotrope must be a bool")
+        for key in (*TARGET_UNITS, "row_tolerance"):
+            if data.get(key) is not None:
+                _scalar(data[key], key)
+        if isinstance(data.get("standard_gibbs_j_per_mol"), (Mapping, str, bytes)):
+            raise _core.ParameterError("standard_gibbs_j_per_mol must be a sequence")
+        phases = data.get("phases", ())
+        if isinstance(phases, str) and phases == "discover":
+            data["phases"] = Discover()
+        elif isinstance(phases, Mapping):
+            discovery = _record(phases, "discovery")
+            if discovery.get("trials") is not None:
+                discovery["trials"] = _phases(discovery["trials"])
+            data["phases"] = Discover(**discovery)
+        elif not isinstance(phases, Discover) and phases is not None:
+            data["phases"] = _phases(phases)
+        if (feed := data.get("feed")) is not None and not isinstance(feed, Feed):
+            data["feed"] = _feed(feed)
+        if (composition := data.get("prescribed_liquid_composition")) is not None:
+            mapping(composition, "prescribed_liquid_composition")
+        if (neutral := data.get("neutral_reference")) is not None and not isinstance(neutral, NeutralReference):
+            data["neutral_reference"] = _neutral_reference(neutral)
+        for key, cls in (("critical", _core.CriticalDeclaration), ("spinodal", _core.SpinodalDeclaration)):
+            if (seed := data.get(key)) is not None and not isinstance(seed, cls):
+                data[key] = _seed(seed, key, cls)
+        if (condition := data.get("envelope")) is not None and not isinstance(condition, _core.EnvelopeCondition):
+            record = _record(condition, "envelope", "kind", "component", "target")
+            if "kind" in record:
+                record["kind"] = _choice(_core.EnvelopeCoordinate, record["kind"], "envelope kind")
+            if "target" in record:
+                record["target"] = si(record["target"], "", "envelope target")
+            data["envelope"] = set_fields(_core.EnvelopeCondition(), **record)
+        if data.get("reactions") is not None:
+            data["reactions"] = [_reaction(item) for item in array(data["reactions"], "reactions")]
+        if data.get("solids") is not None:
+            data["solids"] = [_solid(item) for item in array(data["solids"], "solids")]
+        return Problem(**data)
+    except (KeyError, TypeError) as error:
+        raise _core.ParameterError(f"invalid Problem declaration: {error}") from error
 
 
-def _neutral_reference_from_mapping(value: object) -> NeutralReference | None:
-    if value is None or isinstance(value, NeutralReference):
+def _seed[T](seed: object, key: str, cls: type[T]) -> T:
+    keys = ["density_guess_mol_per_m3", "mode_guess"]
+    if key == "spinodal":
+        keys.append("density_nodes")
+    record = _record(seed, key, *keys)
+    if "density_guess_mol_per_m3" in record:
+        record["density_guess_mol_per_m3"] = si(record["density_guess_mol_per_m3"], "mol/m**3", key)
+    for field, unit in (("mode_guess", ""), ("density_nodes", "mol/m**3")):
+        if field in record:
+            record[field] = values(record[field], unit, field)
+    return set_fields(cls(), **record)
+
+
+def _neutral_reference(neutral: object) -> NeutralReference:
+    ref = _record(neutral, "neutral_reference")
+    if not isinstance(ref["solvent"], str):
+        raise _core.ParameterError("neutral_reference requires a solvent name")
+    mapping(ref["solute_molality_ratios"], "solute_molality_ratios")
+    if (choices := ref.get("species_reference")) is not None:
+        ref["species_reference"] = {
+            name: _choice(_core.SpeciesReference, choice, "species_reference")
+            for name, choice in mapping(choices, "species_reference").items()
+        }
+    return NeutralReference(**ref)
+
+
+def _scalar(value: object, name: str) -> float:
+    if isinstance(value, bool) or not (isinstance(value, Real) or hasattr(value, "m_as")):
+        raise _core.ParameterError(f"{name} requires a number or quantity")
+    return cast(float, value)
+
+
+def _intensive(value: object, name: str) -> float | Free:
+    if isinstance(value, Free):
         return value
-    record = _record(value, "neutral_reference")
-    solvent, ratios = record.get("solvent"), record.get("solute_molality_ratios")
-    if not isinstance(solvent, str) or not isinstance(ratios, Mapping) or "standard_molality_mol_per_kg" not in record:
-        raise _core.ParameterError("neutral_reference requires solvent, solute_molality_ratios and standard_molality_mol_per_kg")
-    return NeutralReference(solvent=solvent, solute_molality_ratios=ratios,
-                            standard_molality_mol_per_kg=cast(float, record["standard_molality_mol_per_kg"]),
-                            species_reference=cast(Mapping[str, _core.SpeciesReference] | None, record.get("species_reference")))
-
-
-def _reaction_reference_from_mapping(value: object) -> _core.ReactionReference | None:
-    if value is None or isinstance(value, _core.ReactionReference):
-        return value
-    record = _record(value, "reaction reference")
-    basis = record.get("source_basis")
-    if isinstance(basis, str):
-        basis = getattr(_core.ReferenceSourceBasis, basis, None)
-    if not isinstance(basis, _core.ReferenceSourceBasis):
-        raise _core.ParameterError("reaction reference requires an explicit source_basis")
-    return _core.ReactionReference(basis, cast(float | None, record.get("reference_pressure_pa")))
-
-
-def _phase_from_mapping(value: Mapping[str, object]) -> Phase:
-    amount_value = {"status": "free"} if value.get("amount") is None else value.get("amount")  # omitted: free
-    if not isinstance(amount_value, Mapping):
-        raise _core.ParameterError(f"phase {value.get('name')} amount must be a mapping, got {amount_value!r}")
-    status, guess = amount_value.get("status"), amount_value.get("guess")
-    if status == "pinned" and amount_value.get("value") is not None:
-        amount: Free | Pinned = Pinned(float(amount_value["value"]))
-    elif status == "free":
-        amount = Free(None if guess is None else float(guess))
-    else:
-        raise _core.ParameterError(f"pinned amount of phase {value.get('name')} requires a value" if status == "pinned" else f"unknown amount status {status}")
-    return Phase(
-        str(value.get("name", "")),
-        support=cast(Sequence[str] | None, value.get("support")),
-        amount=amount,
-        kind=cast(str | None, value.get("kind")),
-        composition_guess=cast(Sequence[float], value.get("composition_guess", ())),
-        packing_guess=cast(float | None, value.get("packing_guess")),
-    )
-
-
-def _intensive_from_mapping(value: object, name: str) -> float | Free:
-    if isinstance(value, Mapping) and value.get("free") is True:
-        guess = value.get("guess")
-        return Free(None if guess is None else float(guess))
     if isinstance(value, Mapping):
-        value = value.get("value")  # a fixed intensive value is never defaulted
-    if isinstance(value, (int, float)):
-        return float(value)
-    raise _core.ParameterError(f"missing {name} value")
+        free = value.get("free", False)
+        if not isinstance(free, bool):
+            raise _core.ParameterError(f"{name}.free must be a bool")
+        record = _record(value, name, "free", "guess" if free else "value")
+        if free:
+            guess = record.get("guess")
+            return Free(None if guess is None else _scalar(guess, name))
+        value = record.get("value")
+    if value is None:
+        raise _core.ParameterError(f"missing {name} value")
+    return _scalar(value, name)
 
 
-def _feed_from_mapping(value: object) -> Feed:
+def _amount(value: object) -> Free | Pinned:
+    if value is None:
+        return Free()
+    if isinstance(value, Free | Pinned):
+        return value
+    record = _record(value, "amount")
+    status = record.pop("status", None)
+    if status == "free":
+        return Free(**record)
+    if status == "pinned":
+        if record.get("value") is None:
+            raise _core.ParameterError("pinned amount requires a value")
+        _scalar(record["value"], "pinned amount")
+        return Pinned(**record)
+    raise _core.ParameterError(f"unknown amount status {status}")
+
+
+def _phases(value: object) -> list[Phase]:
+    phases = []
+    for item in array(value, "phases"):
+        if isinstance(item, Phase):
+            phases.append(item)
+            continue
+        phase = _record(item, "phase")
+        if phase.get("support") is not None:
+            array(phase["support"], "support")
+        if isinstance(phase.get("composition_guess"), (str, bytes)):
+            raise _core.ParameterError("composition_guess requires a sequence or mapping")
+        phase["amount"] = _amount(phase.get("amount"))
+        phases.append(Phase(**phase))
+    return phases
+
+
+def _feed(value: object) -> Feed:
     record = _record(value, "feed")
-    values = cast(Mapping[str, float], record.get("values"))
-    basis = record.get("basis")
-    constructors = {"mole_fractions": MoleFractions, "amounts": Amounts, "mass_fractions": MassFractions}
-    if isinstance(basis, str) and basis in constructors:
-        return constructors[basis](values)
-    if basis == "molalities":
-        if "solvent_mass_kg" not in record:
-            raise _core.ParameterError("missing solvent_mass_kg")
-        return Molalities(
-            values,
-            solvent=cast(Sequence[str], record.get("solvent", ())),
-            solvent_mass_kg=cast(float, record["solvent_mass_kg"]),
-        )
-    raise _core.ParameterError(f"unknown feed basis {basis}; expected mole_fractions/amounts/mass_fractions/molalities")
+    basis = record.pop("basis", None)
+    constructors: dict[str, type[Feed]] = {
+        "mole_fractions": MoleFractions, "amounts": Amounts, "mass_fractions": MassFractions, "molalities": Molalities,
+    }
+    if not isinstance(basis, str) or basis not in constructors:
+        raise _core.ParameterError(f"unknown feed basis {basis}; expected mole_fractions/amounts/mass_fractions/molalities")
+    mapping(record["values"], "feed values")
+    if "solvent" in record:
+        array(record["solvent"], "solvent")
+    return constructors[basis](**record)
 
 
-def _reaction_from_mapping(value: Mapping[str, object]) -> Reaction:
-    if (stoichiometry := value.get("stoichiometry")) is None:
-        raise _core.ParameterError("reaction stoichiometry is required")
-    return Reaction(
-        cast(Mapping[str, float], stoichiometry), name=str(value.get("name", "")),
-        reference=_reaction_reference_from_mapping(value.get("reference")),
-        equilibrium_constant=cast(float | None, value.get("equilibrium_constant")),
-        affinity_j_per_mol=cast(float | None, value.get("affinity_j_per_mol")),
-        correlation=cast(_core.ReactionLogPolynomial | None, value.get("correlation")),
-    )
+def _chemistry(value: object, name: str) -> dict[str, Any]:
+    record = _record(value, name)
+    if (ref := record.get("reference")) is not None and not isinstance(ref, _core.ReactionReference):
+        reference = _record(ref, "reaction reference")
+        reference["source_basis"] = _choice(_core.ReferenceSourceBasis, reference.get("source_basis"), "source_basis")
+        record["reference"] = ReactionReference(**reference)
+    if (law := record.get("correlation")) is not None and not isinstance(law, _core.ReactionLogPolynomial):
+        record["correlation"] = ReactionLogPolynomial(**_record(law, "correlation"))
+    return record
+
+
+def _reaction(value: object) -> Reaction:
+    if isinstance(value, Reaction):
+        return value
+    record = _chemistry(value, "reaction")
+    mapping(record["stoichiometry"], "reaction stoichiometry")
+    return Reaction(**record)
+
+
+def _solid(value: object) -> Solid:
+    if isinstance(value, Solid):
+        return value
+    record = _chemistry(value, "solid")
+    mapping(record["formula"], "solid formula")
+    if record.get("reference") is None:
+        raise _core.ParameterError("solid requires a reaction reference")
+    record["amount"] = _amount(record.get("amount"))
+    if "calorics" in record:
+        record["calorics"] = [_interval(item) for item in array(record["calorics"], "calorics")]
+    return Solid(**record)
+
+
+def _interval(value: object) -> _core.IdealInterval:
+    if isinstance(value, _core.IdealInterval):
+        return value
+    interval = _record(value, "caloric interval", "lower", "upper", "lower_inclusive", "upper_inclusive", "correlation")
+    for key in ("lower", "upper"):
+        interval[key] = si(interval[key], "K", key)
+    if not isinstance(interval["correlation"], _core.IdealCorrelation):
+        data = _record(interval["correlation"], "ideal correlation", "form", "source_pressure")
+        form = data["form"]
+        if isinstance(form, Mapping):
+            form = _ideal_form(form)
+        interval["correlation"] = _core.IdealCorrelation(form, si(data["source_pressure"], "Pa", "source_pressure"))
+    return _core.IdealInterval(**interval)
+
+
+def _ideal_form(value: Mapping[str, object]) -> _core.IdealForm:
+    data = _record(value, "caloric form")
+    kind = data.pop("kind")
+    coefficients = data.pop("coefficients")
+    constructor: Callable[..., _core.IdealForm]
+    cp = "J/(mol*K)"
+    if kind == "shomate":
+        units = [cp] * 5 + ["kJ/mol", cp, "kJ/mol"]
+        data["formation_enthalpy"] = si(data["formation_enthalpy"], "J/mol", "formation_enthalpy")
+        constructor = _core.IdealShomate
+    elif kind in ("polynomial", "dippr107"):
+        units = ([f"J/(mol*K**{i + 1})" for i in range(len(coefficients))] if kind == "polynomial"
+                 else [cp, cp, "K", cp, "K"])
+        for field, unit in (("reference_temperature", "K"), ("reference_enthalpy", "J/mol"), ("reference_entropy", cp)):
+            data[field] = si(data[field], unit, field)
+        constructor = _core.IdealPolynomial if kind == "polynomial" else _core.IdealDIPPR107
+    elif kind in ("nasa7", "nasa9"):
+        units = (["K**2", "K"] if kind == "nasa9" else []) + ["", "1/K", "1/K**2", "1/K**3", "1/K**4", "K", ""]
+        constructor = _core.IdealNASA7 if kind == "nasa7" else _core.IdealNASA9
+    else:
+        raise _core.ParameterError(f"unknown caloric form {kind}")
+    if isinstance(coefficients, (Mapping, str, bytes)) or len(coefficients) != len(units):
+        raise _core.ParameterError(f"{kind} requires {len(units)} coefficients")
+    converted = [si(c, unit, "coefficient", increment=True) for c, unit in zip(coefficients, units, strict=True)]
+    return constructor(converted, **data)
