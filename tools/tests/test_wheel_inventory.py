@@ -88,7 +88,7 @@ def binaries(platform, abi="cp313"):
         "epcsaft/" + native: emit(cpu, [lock]),
         "epcsaft/" + lock: emit(cpu, []),
         "epcsaft/" + asl: emit(cpu, [lock, dep]),
-        "epcsaft/" + dep: emit(cpu, []),
+        "epcsaft/" + dep: emit(cpu, ["PSAPI.DLL"] if platform == "win_amd64" else []),
     }
 
 

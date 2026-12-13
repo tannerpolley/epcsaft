@@ -20,7 +20,7 @@ PE_SYSTEM = {
     "kernel32.dll", "kernelbase.dll", "advapi32.dll", "user32.dll", "shell32.dll", "ole32.dll",
     "oleaut32.dll", "ws2_32.dll", "bcrypt.dll", "ntdll.dll", "ucrtbase.dll", "msvcrt.dll",
     "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "rpcrt4.dll", "shlwapi.dll",
-    "version.dll", "gdi32.dll", "crypt32.dll", "python3.dll",
+    "version.dll", "gdi32.dll", "crypt32.dll", "psapi.dll", "python3.dll",
 }
 NATIVE_SUFFIX = re.compile(r"\.(?:so(?:\.\d+)*|dll|dylib|pyd)$", re.I)
 MACH_MAGIC = {bytes.fromhex(s) for s in ("cffaedfe", "feedfacf", "cafebabe", "cafebabf")}
