@@ -75,3 +75,12 @@ def test_explicit_cross_packet_pair_keeps_both_versions() -> None:
     assert model.component_ids == pair
     with pytest.raises(ParameterError, match="keep components"):
         Mixture.from_names([*pair, "ethane"], packet=[*versions, versions[0]])
+
+
+def test_current_directory_keeps_catalog_index_and_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(PACKETS)
+    model = Pure.from_name("XLYOFNOQVPJJNP-UHFFFAOYSA-N", packet=PURE, root=".")
+    assert model.component_ids == ("water",)
+    assert model.packet_provenance[0]["packet_fingerprint"] == Pure.from_name(
+        "water", packet=PURE, root=PACKETS
+    ).packet_provenance[0]["packet_fingerprint"]

@@ -286,7 +286,7 @@ def find_packets(query: str, root: str | Path | None = None, *, structure: bool 
     ValueError
         The query is invalid SMILES in structure mode.
     """
-    directory = installed_packet_root() if root is None else Path(root)
+    directory = installed_packet_root() if root is None else Path(root).absolute()
     if not directory.is_dir():
         raise FileNotFoundError(f"No packet directory at {directory}. Pass root= with the path to a packet directory.")
     canonical = _structure_parser() if structure else None
@@ -367,7 +367,7 @@ def _named_parameters(
     names: Sequence[str], packet: str | Sequence[str], root: str | Path | None,
     k_ij: Mapping[tuple[str, str], float] | None, l_ij: Mapping[tuple[str, str], float] | None,
 ) -> tuple[Parameters, tuple[dict[str, Any], ...]]:
-    directory = installed_packet_root() if root is None else Path(root)
+    directory = installed_packet_root() if root is None else Path(root).absolute()
     if isinstance(names, str) or len(names) == 0:
         raise ParameterError("supply a sequence of component names")
     versions = [packet] * len(names) if isinstance(packet, str) else packet
