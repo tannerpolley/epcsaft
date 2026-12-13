@@ -14,13 +14,14 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, overload
 
-from . import _core
+from . import _core, equilibrium as _equilibrium
 from ._declarations import enum_members as _enum_members, set_fields as _set_fields
 from ._log import logged
+from ._units import parameter_unit, si, values
 from ._core import (
     MinimaxRequest, MinimaxResult, MinimaxRow, ObservationEvaluation, HydrationHold, HoldResult, EvaluatedCoordinates, CheckMetric, CheckGroup, CheckResult,
     CoordinateTarget, Coordinate, CoordinateSet, FitControls, FitCovariance, FitLoss, FitResult, GaussianPrior, LossKind,
-    Observation, PredictionUncertainty, ObservationKind, ReactionLogPolynomial,
+    Observation, PredictionUncertainty, ObservationKind,
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
     MeasuredInputKind, MeasuredInput, MeasurementGroup, MeasurementUncertainty, InputReconciliation,
     DifferentialEvolution, GlobalFitControls, GlobalFitResult, GlobalMinimum, GlobalPolish, GlobalSample, GlobalSampler,
@@ -32,6 +33,8 @@ from ._core import (
 from .eos import Mixture, Pure, ThermochemistryRecord, _branch
 from .equilibrium import StabilityOptions, Amounts, Discover, Free, Phase, Pinned, Problem
 from .parameters import ParameterError, Parameters
+
+ReactionLogPolynomial = _equilibrium.ReactionLogPolynomial
 
 _FAMILIES = _enum_members(
     _core.ParameterFamily,
@@ -46,7 +49,8 @@ _FAMILIES = _enum_members(
 _PAIRS = {"k_ij", "l_ij", "k_ij_reciprocal_temperature_slope"}
 _SITE_PAIRS = {"association_energy_over_k", "association_volume"}
 _FORMS = {"difference": ResidualForm.Difference, "log_ratio": ResidualForm.LogRatio}
-_MEASURED_KINDS = _enum_members(MeasuredInputKind, "temperature pressure mole_fraction molality")
+_MEASURED_UNITS = {"temperature": "K", "pressure": "Pa", "mole_fraction": "mol/mol", "molality": "mol/kg"}
+_MEASURED_KINDS = _enum_members(MeasuredInputKind, " ".join(_MEASURED_UNITS))
 _ELECTROLYTE_KINDS = _enum_members(
     ObservationKind,
     "mean_ionic_activity_coefficient osmotic_coefficient solvation_gibbs_energy transfer_gibbs_energy bulk_relative_permittivity",
@@ -81,7 +85,7 @@ __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "Observ
            "predict", "log_linear", "cell_potential", "ReactionLogPolynomial", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
-           "measured_input", "measurement_group", "saturation_pressure_observation", "BootstrapRecord", "BootstrapResult",
+           "measured_input", "measurement_group", "measurement_uncertainty", "saturation_pressure_observation", "BootstrapRecord", "BootstrapResult",
            "RefitRange", "RefitStart", "RefitStatistics", "bootstrap_multiplicities", "summarize_bootstrap",
            "global_fit", "DifferentialEvolution", "GlobalFitControls", "GlobalFitResult", "GlobalMinimum",
            "GlobalPolish", "GlobalSample", "GlobalSampler",
@@ -134,8 +138,10 @@ def measured_input(parameters: Parameters, kind: str, *, sigma: float, bounds: t
     """
     if kind not in _MEASURED_KINDS or (kind == "mole_fraction") != (species is not None):
         raise ParameterError("a measured input needs a known kind and only mole_fraction needs a species")
-    lower, upper = bounds
-    result = _set_fields(MeasuredInput(), kind=_MEASURED_KINDS[kind], sigma=sigma, lower=lower, upper=upper, unit=unit)
+    native = _MEASURED_UNITS[kind]
+    lower, upper = values(bounds, native, "bounds")
+    result = _set_fields(MeasuredInput(), kind=_MEASURED_KINDS[kind], sigma=si(sigma, native, "sigma", increment=True),
+                         lower=lower, upper=upper, unit=unit)
     if species is not None:
         result.species = _index(parameters.component_ids, species, "measured component")
     return result
@@ -178,7 +184,7 @@ def measurement_group(parameters: Parameters, rows: Sequence[int], inputs: Seque
     if dependent_species is not None:
         result.dependent_species = [_index(parameters.component_ids, name, "dependent component") for name in dependent_species]
     if feed_total_mol is not None:
-        result.feed_total_mol = feed_total_mol
+        result.feed_total_mol = si(feed_total_mol, "mol", "feed_total_mol")
     return result
 
 
@@ -304,25 +310,36 @@ def coordinate(parameters: Parameters, targets: Sequence[tuple[str, object, floa
     Native chart admission checks scales, bounds and conflicting targets.
     A fitted polar moment requires a positive moment and count and strictly
     positive mapped bounds. It is an effective parameter of a documented refit.
-    For a source dielectric-volume coordinate in L/mol, coefficient 1e-3
+    Quantity inputs use the common target family unit with dimensionless
+    coefficients. For a plain source dielectric-volume coordinate in L/mol, coefficient 1e-3
     converts to native m³/mol (ALG-PARAMETERS and ALG-FIT).
     """
     rows = [
-        _set_fields(CoordinateTarget(), indices=_slot(parameters, family, name), family=_FAMILIES[family], coefficient=coefficient)
+        _set_fields(CoordinateTarget(), indices=_slot(parameters, family, name), family=_FAMILIES[family], coefficient=si(coefficient, "", "coefficient"))
         for family, name, coefficient in targets
     ]
-    return _coordinate(origin, scale, bounds, targets=rows)
+    unit = ""
+    if any(hasattr(value, "m_as") for value in (origin, scale, *(bounds if bounds is not None else ()))):
+        units = {parameter_unit(row.family, parameters, row.indices) for row in rows}
+        if len(units) != 1:
+            raise ParameterError("a quantity coordinate requires targets with one common native unit")
+        unit = units.pop()
+    return _coordinate(origin, scale, bounds, unit=unit, targets=rows)
 
 
-def _coordinate(origin: float, scale: float, bounds: tuple[float, float] | None, **fields: object) -> Coordinate:
+def _coordinate(origin: float, scale: float, bounds: tuple[float, float] | None, *, unit: str, **fields: object) -> Coordinate:
     lower, upper = (-math.inf, math.inf) if bounds is None else bounds
-    return _set_fields(Coordinate(), origin=origin, scale=scale, lower=lower, upper=upper, **fields)
+    return _set_fields(Coordinate(), origin=si(origin, unit, "origin", increment=True),
+                       scale=si(scale, unit, "scale", increment=True), lower=si(lower, unit, "lower", increment=True),
+                       upper=si(upper, unit, "upper", increment=True), **fields)
 
 
 def _reaction_coordinate(origin: float, scale: float, bounds: tuple[float, float] | None,
                          coefficient: _core.ReactionCoefficient, **fields: object) -> Coordinate:
     target = _set_fields(_core.ReactionCoordinate(), coefficient=coefficient, **fields)
-    return _coordinate(origin, scale, bounds, reaction=target)
+    unit = {_core.ReactionCoefficient.B: "K", _core.ReactionCoefficient.D: "1/K",
+            _core.ReactionCoefficient.EnthalpyShift: "J/mol"}.get(coefficient, "")
+    return _coordinate(origin, scale, bounds, unit=unit, reaction=target)
 
 
 def reaction_coordinate(name: str, coefficient: str, *, origin: float, scale: float,
@@ -379,7 +396,7 @@ def reaction_log_shift(targets: Mapping[str, float], *, origin: float, scale: fl
     ln K. The chart is q = origin + scale*v with optional inclusive bounds on q.
     The declared reaction laws define the q = 0 starting point.
     """
-    return _reaction_coordinate(origin, scale, bounds, _core.ReactionCoefficient.LogShift, log_shifts=dict(targets))
+    return _reaction_coordinate(origin, scale, bounds, _core.ReactionCoefficient.LogShift, log_shifts={key: si(value, "", key) for key, value in targets.items()})
 
 
 def reaction_enthalpy_shift(name: str, *, pivot_temperature: float, origin: float, scale: float,
@@ -418,15 +435,15 @@ def reaction_enthalpy_shift(name: str, *, pivot_temperature: float, origin: floa
     300.0
     """
     return _reaction_coordinate(
-        origin, scale, bounds, _core.ReactionCoefficient.EnthalpyShift, name=name, pivot_temperature=pivot_temperature
+        origin, scale, bounds, _core.ReactionCoefficient.EnthalpyShift, name=name, pivot_temperature=si(pivot_temperature, "K", "pivot_temperature")
     )
 
 
-def _composition(parameters: Parameters, mapping: Mapping[str, float], what: str) -> list[float]:
+def _composition(parameters: Parameters, mapping: Mapping[str, float], what: str, unit: str) -> list[float]:
     ids = parameters.component_ids
     for name in mapping:
         _index(ids, name, what)
-    return [mapping.get(name, 0.0) for name in ids]
+    return [si(mapping.get(name, 0.0), unit, name) for name in ids]
 
 
 def _species(parameters: Parameters, names: Sequence[str] | None) -> list[int]:
@@ -440,13 +457,60 @@ def _declared(problem: Problem, message: str) -> Sequence[Phase]:
     return phases
 
 
+_OBSERVATION_UNITS = {
+    ObservationKind.SecondVirial: "m**3/mol", ObservationKind.ThirdVirial: "m**6/mol**2",
+    ObservationKind.EquilibriumTemperature: "K", ObservationKind.EquilibriumPressure: "Pa",
+    ObservationKind.PartialPressure: "Pa", ObservationKind.SolidAmount: "mol", ObservationKind.CellPotential: "V",
+    ObservationKind.PhaseConcentration: "mol/m**3", ObservationKind.CountercurrentConcentration: "mol/m**3",
+    ObservationKind.IsobaricHeatCapacity: "J/(mol*K)", ObservationKind.IsochoricHeatCapacity: "J/(mol*K)",
+    ObservationKind.EquilibriumIsobaricHeatCapacity: "J/(mol*K)", ObservationKind.EnthalpyOfVaporization: "J/mol",
+    ObservationKind.AdditionEnthalpy: "J/mol", ObservationKind.SaturationCappedAdditionEnthalpy: "J/mol",
+    ObservationKind.SolvationGibbsEnergy: "J/mol",
+    ObservationKind.TransferGibbsEnergy: "J/mol",
+}
+
+
+def _observation_unit(kind: ObservationKind, mass_basis: bool) -> str:
+    if kind in (ObservationKind.Density, ObservationKind.PhaseDensity):
+        return "kg/m**3" if mass_basis else "mol/m**3"
+    return _OBSERVATION_UNITS.get(kind, "")
+
+
+def measurement_uncertainty(observations: Sequence[Observation], *, output_sigma: Sequence[float],
+                            groups: Sequence[MeasurementGroup] | None = None, weights: Sequence[float] | None = None,
+                            covariance: Sequence[float] | None = None, correlation: Sequence[float] | None = None,
+                            ) -> MeasurementUncertainty:
+    """Declare output errors and optional flattened row-major joint measurement errors.
+
+    Supply one sigma per observation in its physical unit. Covariance entries
+    use products of the positive-weight output units followed by active input
+    units in group order. Pass the same weights as for fitting if rows are
+    excluded. Native admission and whitening apply to the converted record.
+    """
+    units = [_observation_unit(row.kind, row.mass_basis) for row in observations]
+    result = _set_fields(MeasurementUncertainty(), correlation=values(correlation, "", "correlation"),
+                         output_sigma=[si(s, unit, "output_sigma", increment=True)
+                                       for s, unit in zip(output_sigma, units, strict=True)])
+    if groups is not None:
+        result.groups = list(groups)
+    if covariance is not None:
+        active = {i for i, row in enumerate(observations) if row.kind != ObservationKind.Stability
+                  and (weights is None or len(weights) == 0 or weights[i] > 0)}
+        axes = [unit or "1" for i, unit in enumerate(units) if i in active]
+        axes.extend(item.unit for group in result.groups if active.intersection(group.rows) for item in group.inputs if item.sigma > 0)
+        products = (f"({left})*({right})" for left in axes for right in axes)
+        result.covariance = [si(v, unit, "covariance") for v, unit in zip(covariance, products, strict=True)]
+    return result
+
+
 def _finish(result: Observation, observed: float, form: str, scale: float | None, mass_basis: bool) -> Observation:
     if form not in _FORMS:
         raise ParameterError(f"unknown residual form {form}; expected one of {', '.join(_FORMS)}")
     if (scale is None) != (form == "log_ratio"):
         raise ParameterError("a difference residual needs its scale; a log_ratio residual has none")
-    result.observed, result.form, result.mass_basis = observed, _FORMS[form], mass_basis
-    result.scale = 1.0 if scale is None else scale
+    unit = _observation_unit(result.kind, mass_basis)
+    result.observed, result.form, result.mass_basis = si(observed, unit, "observed"), _FORMS[form], mass_basis
+    result.scale = 1.0 if scale is None else si(scale, unit, "scale", increment=True)
     return result
 
 
@@ -663,8 +727,9 @@ def second_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, o
     """Declare the second virial coefficient B in m³/mol at T in K.
 
     Supply normalized mole fractions x by name. Every declared species must
-    be neutral, including absent species. Use a positive scale in m³/mol for
-    signed differences. A log ratio requires positive observed and predicted B.
+    be neutral, including absent species. Supply observed, any positive
+    difference scale and output sigma in m³/mol. Compatible quantities are
+    converted for all inputs. A log ratio requires positive observed and predicted B.
     """
     return _virial(parameters, ObservationKind.SecondVirial, T, x, observed, form, scale)
 
@@ -674,21 +739,24 @@ def third_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, ob
     """Declare the third virial coefficient C in m⁶/mol² at T in K.
 
     Composition and residual forms follow :func:`second_virial`. Supply
-    the observation and any difference scale in m⁶/mol².
+    observed, any difference scale and output sigma in m⁶/mol². Compatible
+    quantities are converted for all inputs.
     """
     return _virial(parameters, ObservationKind.ThirdVirial, T, x, observed, form, scale)
 
 
 def _virial(parameters: Parameters, kind: ObservationKind, T: float, x: Mapping[str, float],
              observed: float, form: str, scale: float | None) -> Observation:
-    row = _set_fields(Observation(), kind=kind, temperature=T, composition=_composition(parameters, x, "species"))
+    row = _set_fields(Observation(), kind=kind, temperature=si(T, "K", "T"),
+                      composition=_composition(parameters, x, "species", ""))
     return _finish(row, observed, form, scale, False)
 
 
 def _pressure_closed(parameters: Parameters, kind: ObservationKind, T: float, P: float, x: Mapping[str, float],
                      phase: str, observed: float, form: str, scale: float | None, mass_basis: bool) -> Observation:
     result = _set_fields(
-        Observation(), kind=kind, temperature=T, pressure=P, composition=_composition(parameters, x, "species"), branch=_branch(phase)
+        Observation(), kind=kind, temperature=si(T, "K", "T"), pressure=si(P, "Pa", "P"),
+        composition=_composition(parameters, x, "species", ""), branch=_branch(phase)
     )
     return _finish(result, observed, form, scale, mass_basis)
 
@@ -779,7 +847,7 @@ def observation(parameters: Parameters, kind: str, problem: Problem, *, observed
     declared = _declared(problem, "a regression observation needs declared phases")
     result = _set_fields(Observation(), kind=_KINDS[kind], negative_log10=negative_log10 is True)
     if analytical_solute_molality is not None:
-        result.analytical_solute_molality = analytical_solute_molality
+        result.analytical_solute_molality = si(analytical_solute_molality, "mol/kg", "analytical_solute_molality")
     if kind.startswith("critical_") and problem.critical is None:
         raise ParameterError(f"{kind} needs a critical declaration")
     if phase is None and kind not in (
@@ -822,7 +890,7 @@ def log_linear(terms: Sequence[tuple[float, Observation]], *, observed: float,
     if not terms:
         raise ParameterError("log-linear observation needs terms")
     return _finish(_set_fields(Observation(), kind=ObservationKind.LogLinear, problem=terms[0][1].problem,
-                               log_terms=list(terms)), observed, form, scale, False)
+                               log_terms=[(si(factor, "", "coefficient"), row) for factor, row in terms]), observed, form, scale, False)
 
 
 def cell_potential(terms: Sequence[tuple[float, Observation]], *, calibration_law: str,
@@ -838,7 +906,7 @@ def cell_potential(terms: Sequence[tuple[float, Observation]], *, calibration_la
     if not terms:
         raise ParameterError("cell potential needs activity terms")
     return _finish(_set_fields(Observation(), kind=ObservationKind.CellPotential, problem=terms[0][1].problem,
-                               reaction=calibration_law, electron_count=electron_count, log_terms=list(terms)),
+                               reaction=calibration_law, electron_count=si(electron_count, "", "electron_count"), log_terms=[(si(factor, "", "coefficient"), row) for factor, row in terms]),
                    observed, "difference", scale, False)
 
 
@@ -864,14 +932,15 @@ def countercurrent_concentration(
     def columns(mapping: Mapping[str, Mapping[str, float]]) -> list[list[float]]:
         transfer = [[0.0] * len(ids) for _ in ids]
         for name, column in mapping.items():
-            transfer[_index(ids, name, "outlet component")] = _composition(parameters, column, "feed component")
+            transfer[_index(ids, name, "outlet component")] = _composition(parameters, column, "feed component", "")
         return transfer
 
     linked = _core._Countercurrent()
     linked.stages = [stage._native(parameters) for stage in stages]
-    linked.fixed_feeds = [_composition(parameters, feed, "feed component") for feed in fixed_feeds]
+    linked.fixed_feeds = [_composition(parameters, feed, "feed component", "mol") for feed in fixed_feeds]
     linked.aqueous_transfer, linked.organic_transfer = columns(aqueous_transfer), columns(organic_transfer)
-    linked.volume_m3, linked.link_tolerance, linked.max_sweeps = volume_m3, link_tolerance, max_sweeps
+    linked.volume_m3 = si(volume_m3, "m**3", "volume_m3")
+    linked.link_tolerance, linked.max_sweeps = si(link_tolerance, "mol", "link_tolerance"), max_sweeps
     result = _set_fields(Observation(), kind=ObservationKind.CountercurrentConcentration, countercurrent=linked,
                          species=[_index(ids, species, "terminal aqueous component")])
     return _finish(result, observed, form, scale, False)
@@ -932,8 +1001,9 @@ def saturation_capped_addition_enthalpy(parameters: Parameters, initial: Problem
     result = addition_enthalpy(parameters, initial, bubble, feed, basis_amount, T, P,
                               phase=phase, observed=observed, form=form, scale=scale)
     result.kind = ObservationKind.SaturationCappedAdditionEnthalpy
-    result.basis_amount, result.loading_cap = basis_amount, loading_cap
-    result.loading_bounds, result.loading_grid = loading_bounds, list(loading_grid)
+    result.basis_amount, result.loading_cap = result.feed_amount, si(loading_cap, "", "loading_cap")
+    result.loading_bounds = tuple(values(loading_bounds, "", "loading_bounds"))
+    result.loading_grid = values(loading_grid, "", "loading_grid")
     return result
 
 
@@ -987,7 +1057,7 @@ def addition_enthalpy(parameters: Parameters, initial: Problem, final: Problem, 
     result = _pressure_closed(parameters, ObservationKind.AdditionEnthalpy, T, P, feed, phase,
                               observed, form, scale, False)
     result.problem, result.final_problem = initial._native(parameters), final._native(parameters)
-    result.feed_amount = amount
+    result.feed_amount = si(amount, "mol", "amount")
     return result
 
 
@@ -1532,14 +1602,14 @@ def electrolyte(parameters: Parameters, kind: str, T: float, P: float, x: Mappin
         raise ParameterError(f"unknown electrolyte observation {kind}; expected one of {', '.join(_ELECTROLYTE_KINDS)}")
     result = _pressure_closed(parameters, _ELECTROLYTE_KINDS[kind], T, P, x, "liquid", observed, form, scale, False)
     result.ion_indices = (_index(parameters.component_ids, ions[0], "ion"), _index(parameters.component_ids, ions[1], "ion"))
-    result.stoichiometry, result.molality = stoichiometry, molality
+    result.stoichiometry, result.molality = stoichiometry, si(molality, "mol/kg", "molality")
     result.species = [] if species is None else [_index(parameters.component_ids, species, "ion")]
     for field, mapping, label in (
         ("reference_composition", reference, "reference component"),
         ("finite_solute_molalities", solute_molalities, "solute"),
     ):
         if mapping is not None:
-            setattr(result, field, _composition(parameters, mapping, label))
+            setattr(result, field, _composition(parameters, mapping, label, "mol/kg" if field == "finite_solute_molalities" else ""))
     return result
 
 
@@ -1613,8 +1683,11 @@ def hydration_hold(reference: Observation, *, bracket: tuple[float, float], ener
     chart derivative. Invalid or unresolved holds retain their causes (ALG-FIT).
     """
     result = HydrationHold()
-    result.reference, result.lower, result.upper = reference, *bracket
-    result.energy_tolerance, result.diameter_tolerance, result.maximum_iterations = energy_tolerance, diameter_tolerance, maximum_iterations
+    result.reference = reference
+    result.lower, result.upper = values(bracket, "angstrom", "bracket")
+    result.energy_tolerance = si(energy_tolerance, "J/mol", "energy_tolerance")
+    result.diameter_tolerance = si(diameter_tolerance, "angstrom", "diameter_tolerance")
+    result.maximum_iterations = maximum_iterations
     return result
 
 
@@ -1709,6 +1782,7 @@ def saturation_pressure_observation(parameters: Parameters, *, component: str, T
     """
     if parameters.component_ids != (component,):
         raise ParameterError(f"saturation_pressure_observation requires only component {component!r}; select pure parameters")
+    observed = si(observed, "Pa", "observed")
     problem = Problem(T=T, P=Free(observed), feed=Amounts({component: 1.0}),
                       phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))])
     return observation(parameters, "pressure", problem, observed=observed, form=form, scale=scale)
@@ -1726,9 +1800,9 @@ def stability(parameters: Parameters, problem: Problem, *, scale: float,
     unresolved searches supply no stable zero. A finite penalty is no global
     stability certificate and can leave a resolved witness at the endpoint.
     """
-    result = _set_fields(Observation(), kind=ObservationKind.Stability, problem=problem._native(parameters), scale=scale,
+    result = _set_fields(Observation(), kind=ObservationKind.Stability, problem=problem._native(parameters), scale=si(scale, "", "scale"),
                          stability_options=StabilityOptions() if options is None else options,
                          pressure_reference=None if pressure_reference is None else pressure_reference._native(parameters))
     if pressure_ratio is not None:
-        result.pressure_ratio = pressure_ratio
+        result.pressure_ratio = si(pressure_ratio, "", "pressure_ratio")
     return result

@@ -9,7 +9,7 @@ import pytest
 
 from epcsaft import Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import regression as reg
-from epcsaft.equilibrium import Amounts, CriticalDeclaration, Free, Phase, Pinned, Problem, Reaction, solve_equilibrium
+from epcsaft.equilibrium import Amounts, CriticalDeclaration, Free, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial, solve_equilibrium
 from tests.native_inputs import ETHANE, HALITE_LN_K, HALITE_PARAMETERS, HALITE_T, aqueous_electrolyte, halite_in_water, held_parameters, p3_forms, parameters as synthetic_parameters, record
 from tests.packets import parameters_json
 
@@ -246,7 +246,7 @@ def test_cell_potential_calibration(evidence: Any) -> None:
     faraday = 6.02214076e23 * 1.602176634e-19
     molality = 0.1
     truth = (6.0, 120.0, 1.2, 0.0)
-    law = reg.ReactionLogPolynomial(*truth, 300.0, 250.0, 450.0, "Harned")
+    law = ReactionLogPolynomial(*truth, 300.0, 250.0, 450.0, "Harned")
     laws = {law_name: law}
 
     def declaration(T: float, salt: float = molality) -> Problem:
