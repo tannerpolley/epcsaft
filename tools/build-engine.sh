@@ -110,7 +110,7 @@ build_wheel() {
         auditwheel show "$repaired"/epcsaft-*.whl | tee /wheel-evidence/auditwheel.txt
     else
         SOURCE_DATE_EPOCH="$epoch" "$python" tools/collect-wheel-licenses.py "$repaired"/epcsaft-*.whl "${prefixes[@]}"
-    fi
+    fi >&2
     mv "$repaired"/epcsaft-*.whl "$1/"
     rm -rf -- "$1/unrepaired"
     find "$1" -maxdepth 1 -name 'epcsaft-*.whl'
