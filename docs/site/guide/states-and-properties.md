@@ -45,10 +45,10 @@ also includes composition response and is a different observable.
 
 ## Supply ideal thermal records
 
-The Engine reads polynomial, Shomate, NASA7, NASA9 and DIPPR107 ideal thermal
+The Engine reads polynomial, Shomate, NASA7, NASA9, DIPPR107, Planck–Einstein and RMG Wilhoit ideal thermal
 forms through declared intervals and reference constants. A
 `ThermochemistryRecord` follows the EOS component order and supplies its
-pressure standard. `ThermochemistryPacket` reads NASA9 and centred-polynomial
+pressure standard. `ThermochemistryPacket` reads NASA9, centred-polynomial and anchored correlation
 packets and selects named species into that order. Native preparation converts
 NASA9 coefficients from the source gas constant to the Engine convention.
 
@@ -58,8 +58,11 @@ The MEA packet uses 283 < T < 1000 K and declares zero enthalpy and entropy at
 298.15 K and 1 bar for sensible-property balances with conserved MEA. The
 Engine fixture (`engine/tests/native_inputs.py`), MEA-Absorption-Column
 (`reactive_bundle.py`) and Amine-Thermodynamics define their own MEA references.
-Reaction enthalpy requires a formation basis. The published MDEA correlation
-requires a sum of Planck–Einstein terms. Burcat's piperazine record is cited
+Reaction enthalpy requires a formation basis. For MDEA, Neumann et al. (2022),
+[Table 8](https://doi.org/10.1007/s10765-021-02933-7), give a constant of 4
+and two Planck–Einstein oscillators. Supply the ideal-gas enthalpy and entropy
+anchors separately. The paper's boiling-point reference applies to the
+complete fluid. Burcat's piperazine record is cited
 for reference because its licence restricts redistribution for commercial use.
 
 Keep source interval endpoints and anchors. Gaps and ambiguous overlaps are

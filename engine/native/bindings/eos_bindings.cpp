@@ -131,6 +131,14 @@ void register_thermal_inputs(nb::module_& module) {
         .def(nb::init<std::array<double, 5>, double, double, double>(), "coefficients"_a, "reference_temperature"_a,
             "reference_enthalpy"_a, "reference_entropy"_a)
         EPCSAFT_READWRITE(IdealDIPPR107, coefficients, reference_temperature, reference_enthalpy, reference_entropy);
+    EPCSAFT_CLASS(module, IdealOscillatorSum)
+        .def(nb::init<std::vector<double>, double, double, double>(), "coefficients"_a, "reference_temperature"_a,
+            "reference_enthalpy"_a, "reference_entropy"_a)
+        EPCSAFT_READWRITE(IdealOscillatorSum, coefficients, reference_temperature, reference_enthalpy, reference_entropy);
+    EPCSAFT_CLASS(module, IdealScaledPolynomial)
+        .def(nb::init<std::array<double, 7>, double, double, double>(), "coefficients"_a, "reference_temperature"_a,
+            "reference_enthalpy"_a, "reference_entropy"_a)
+        EPCSAFT_READWRITE(IdealScaledPolynomial, coefficients, reference_temperature, reference_enthalpy, reference_entropy);
     EPCSAFT_CLASS(module, IdealCorrelation)
         .def(nb::init<decltype(IdealCorrelation::form), double>(), "form"_a, "source_pressure"_a)
         EPCSAFT_READWRITE(IdealCorrelation, form, source_pressure);
@@ -200,6 +208,10 @@ void register_eos(nb::module_& module) {
         .def(nb::init<const ParameterDocument&>(), "source"_a)
         EPCSAFT_COPIED(ParameterDocument, entries);
     module.def("build_parameters", &build_parameters, "document"_a);
+    module.def("validate_thermochemistry", [](const ThermochemistryRecord& record, std::size_t count) {
+        core::Scope scope("validate_thermochemistry");
+        validate_thermochemistry(record, count);
+    }, "record"_a, "component_count"_a);
     module.def("prepare_thermochemistry", &prepare_thermochemistry, "record"_a, "source_gas_constant"_a);
     module.def("fitted_document", &fitted_document, "start"_a, "fitted"_a);
 

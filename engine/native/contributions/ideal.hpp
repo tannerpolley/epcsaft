@@ -29,8 +29,21 @@ struct IdealDIPPR107 final {
     std::array<double, 5> coefficients; // A, B, C, D, E; SI molar heat capacity
     double reference_temperature, reference_enthalpy, reference_entropy;
 };
+struct IdealOscillatorSum final {
+    std::vector<double> coefficients; // R_s, n_0, then (m, Theta) pairs
+    double reference_temperature, reference_enthalpy, reference_entropy;
+};
+struct IdealScaledPolynomial final {
+    std::array<double, 7> coefficients; // C_0, C_inf, B, a_0 ... a_3
+    double reference_temperature, reference_enthalpy, reference_entropy;
+};
+template <class C>
+inline constexpr bool ideal_has_anchor = std::is_same_v<C, IdealPolynomial> || std::is_same_v<C, IdealDIPPR107>
+    || std::is_same_v<C, IdealOscillatorSum> || std::is_same_v<C, IdealScaledPolynomial>;
+
 struct IdealCorrelation final {
-    std::variant<IdealPolynomial, IdealShomate, IdealNASA7, IdealNASA9, IdealDIPPR107> form;
+    std::variant<IdealPolynomial, IdealShomate, IdealNASA7, IdealNASA9, IdealDIPPR107,
+                 IdealOscillatorSum, IdealScaledPolynomial> form;
     double source_pressure;
 };
 struct IdealInterval final {
@@ -64,7 +77,16 @@ inline void validate_ideal_intervals(const std::vector<IdealInterval>& intervals
             using C = std::decay_t<decltype(c)>;
             if (c.coefficients.empty()) throw std::invalid_argument("missing ideal coefficients");
             if (!all_finite(c.coefficients)) throw std::invalid_argument("nonfinite ideal coefficient");
-            if constexpr (std::is_same_v<C, IdealPolynomial> || std::is_same_v<C, IdealDIPPR107>) {
+            if constexpr (std::is_same_v<C, IdealOscillatorSum>) {
+                const auto& a = c.coefficients;
+                if (a.size() < 4 || a.size() % 2 != 0 || a[0] <= 0.0)
+                    throw std::invalid_argument("expected positive source gas constant and complete oscillator pairs");
+                for (std::size_t j = 3; j < a.size(); j += 2)
+                    if (a[j] <= 0.0) throw std::invalid_argument("nonpositive oscillator temperature");
+            } else if constexpr (std::is_same_v<C, IdealScaledPolynomial>) {
+                if (c.coefficients[2] <= 0.0) throw std::invalid_argument("nonpositive Wilhoit temperature scale");
+            }
+            if constexpr (ideal_has_anchor<C>) {
                 if (!(c.reference_temperature > 0.0) || !std::isfinite(c.reference_temperature)
                     || !std::isfinite(c.reference_enthalpy) || !std::isfinite(c.reference_entropy))
                     throw std::invalid_argument("invalid ideal thermal anchor");
@@ -149,6 +171,56 @@ Scalar ideal_polynomial_entropy(const std::vector<double>& coefficients,
     return result;
 }
 
+// EqID: cp_ideal_planck_einstein
+// EqID: cp_ideal_dippr_107
+// DIPPR's sinh oscillator has u = 2 |C| / T. Keep its original half-argument.
+template <typename Scalar>
+void add_ideal_oscillator(IdealThermalValue<Scalar>& value, const Scalar& t, double weight,
+                          const Scalar& u, const Scalar& half, bool cosh_term) {
+    const Scalar q = scalar_exp(Scalar(-u));
+    const Scalar denominator = cosh_term ? Scalar(1.0)+q : Scalar(-scalar_expm1(Scalar(-u)));
+    const Scalar ratio = u*scalar_exp(Scalar(-half))/denominator;
+    const Scalar tail = u*q/denominator;
+    value.cp += weight*ratio*ratio;
+    value.h += weight*t*tail;
+    value.s += weight*(cosh_term ? Scalar(tail+scalar_log1p(q)) : Scalar(tail-scalar_log(denominator)));
+}
+
+// EqID: cp_ideal_wilhoit_rmg
+template <typename Scalar>
+IdealThermalValue<Scalar> scaled_temperature_terms(const IdealScaledPolynomial& form, const Scalar& t) {
+    const auto& a = form.coefficients;
+    const double B = a[2], dc = a[1]-a[0];
+    const double b[] = {1.0-a[3], a[3]-a[4], a[4]-a[5], a[5]-a[6], a[6]};
+    const Scalar y = t/(t+B), complement = Scalar(B)/(t+B);
+    std::array<Scalar, 7> powers{Scalar(1.0)};
+    Scalar direct = scalar_log1p(t/Scalar(B));
+    for (int j = 1; j <= 6; ++j) {
+        powers[j] = powers[j-1]*y;
+        if (j < 6) direct -= powers[j]/Scalar(j);
+    }
+    // ALG-CALORICS: sum the two positive tails once, then descend without subtraction.
+    const Scalar half(0.5);
+    const Scalar z = scalar_select_less(y, half, y, half);
+    Scalar l6(0.0), h6(0.0);
+    for (int n = 100; n >= 7; --n) {
+        l6 = Scalar(1.0/n) + z*l6;
+        h6 = Scalar((n-6.0)/n) + z*h6;
+    }
+    Scalar l = scalar_select_less(y, half, powers[6]*(Scalar(1.0/6.0)+z*l6), direct);
+    Scalar h = scalar_select_less(y, half, powers[6]*z*h6, powers[6]/complement - 6.0*direct);
+    IdealThermalValue<Scalar> value{Scalar(a[0]), a[0]*t, a[0]*scalar_log(t/Scalar(form.reference_temperature))};
+    for (int j = 6; j >= 2; --j) {
+        const double coefficient = dc*b[j-2];
+        value.cp += coefficient*powers[j];
+        value.h += coefficient*B*h;
+        value.s += coefficient*l;
+        h += l;
+        l += powers[j-1]/Scalar(j-1);
+    }
+    return value;
+}
+
 // EqID: cp_ideal_constant
 // EqID: cp_ideal_polynomial
 // EqID: cp_ideal_shomate
@@ -199,6 +271,22 @@ IdealThermalValue<Scalar> evaluate_ideal_correlation(
             return {R*(value.cp+poly[1]*T+poly[2]*t2+poly[3]*t3+poly[4]*t4),
                 R*(value.h+poly[1]*t2/2.0+poly[2]*t3/3.0+poly[3]*t4/4.0+poly[4]*t4*T/5.0+poly[5]),
                 R*(value.s+poly[1]*T+poly[2]*t2/2.0+poly[3]*t3/3.0+poly[4]*t4/4.0+poly[6])};
+        } else if constexpr (std::is_same_v<C, IdealOscillatorSum> || std::is_same_v<C, IdealScaledPolynomial>) {
+            auto terms = [&](const Scalar& t) {
+                if constexpr (std::is_same_v<C, IdealScaledPolynomial>) {
+                    return scaled_temperature_terms(c, t);
+                } else {
+                    IdealThermalValue<Scalar> value{Scalar(a[1]), a[1]*t, a[1]*scalar_log(t/Scalar(c.reference_temperature))};
+                    for (std::size_t i = 2; i < a.size(); i += 2) {
+                        const Scalar u = Scalar(a[i+1])/t;
+                        add_ideal_oscillator(value, t, a[i], u, Scalar(0.5)*u, false);
+                    }
+                    return IdealThermalValue<Scalar>{a[0]*value.cp, a[0]*value.h, a[0]*value.s};
+                }
+            };
+            const auto value = terms(T), anchor = terms(Scalar(c.reference_temperature));
+            return {value.cp, c.reference_enthalpy + (value.h-anchor.h),
+                    c.reference_entropy + (value.s-anchor.s)};
         } else {
             // Even arguments; remove constant primitive offsets before taking
             // differences. exp(-2u) never overflows at large positive u.
@@ -210,14 +298,8 @@ IdealThermalValue<Scalar> evaluate_ideal_correlation(
                         if (term == 0) { value.cp += weight; value.h += weight*t; value.s += weight*scalar_log(t); }
                         continue;
                     }
-                    const Scalar u = Scalar(energy)/t, q = scalar_exp(Scalar(-2.0)*u);
-                    const Scalar denominator = term == 0 ? Scalar(-scalar_expm1(Scalar(-2.0)*u)) : Scalar(1.0)+q;
-                    const Scalar ratio = Scalar(2.0)*u*scalar_exp(Scalar(-u))/denominator;
-                    const Scalar tail = Scalar(2.0)*u*q/denominator;
-                    value.cp += weight*ratio*ratio;
-                    value.h += weight*t*tail;
-                    value.s += weight*(term == 0 ? Scalar(tail-scalar_log(denominator))
-                                                : Scalar(tail+scalar_log1p(q)));
+                    const Scalar u = Scalar(energy)/t;
+                    add_ideal_oscillator(value, t, weight, Scalar(2.0)*u, u, term == 1);
                 }
                 return value;
             };

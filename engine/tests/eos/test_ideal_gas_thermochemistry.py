@@ -13,6 +13,15 @@ import pytest
 
 from epcsaft import (
     GAS_CONSTANT_J_PER_MOL_K as R,
+    DensityActionDirection,
+    IdealCorrelation,
+    IdealOscillatorSum,
+    IdealPolynomial,
+    IdealScaledPolynomial,
+    PressureActionDirection,
+    PropertyActionStatus,
+    PropertyObservable,
+    _core,
     IdealInterval,
     Mixture,
     ParameterError,
@@ -383,3 +392,200 @@ def test_formation_reference_survives_nasa_preparation_and_component_selection(t
     assert point.enthalpyF == point.enthalpy
     with pytest.raises(StatePointError, match="entropy on Formation basis: untagged thermal curve"):
         _ = point.entropyF
+
+
+# Neumann et al. (2022), Table 8, and RMG-Py 3.2.0 wilhoitTest.py.
+MDEA = [8.314462618, 4., 31.94, 800., 29.98, 2382.]
+ETHANE = [4*R, 21.5*R, 1068.68, .0977518, -16.3067, 26.2524, -12.6785]
+
+
+def correlation_document() -> dict[str, Any]:
+    def species(name: str, tag: str, coefficients: list[float], lo: float, hi: float, anchor: float) -> dict[str, Any]:
+        return {"species_id": name, "intervals": [{
+            "form": tag, "coefficients": coefficients.copy(), "lower_K": lo, "upper_K": hi,
+            "lower_inclusive": True, "upper_inclusive": True, "reference_temperature_K": anchor,
+            "reference_enthalpy_J_per_mol": 0., "reference_entropy_J_per_mol_K": 0.,
+        }]}
+    return {"schema": "ideal-gas-cp-correlation-records", "schema_version": 1, "standard_pressure_Pa": P0,
+            "species": [species("MDEA", "planck-einstein", MDEA, 298., 650., T0),
+                        species("ethane", "wilhoit-rmg", ETHANE, 300., 3000., 400.)]}
+
+
+def load_correlations(tmp_path: Path, document: dict[str, Any]) -> ThermochemistryPacket:
+    path = tmp_path / "curves.json"
+    path.write_text(json.dumps(document))
+    return ThermochemistryPacket(path)
+
+
+@pytest.mark.parametrize("species,t,cp,h,s", [
+    # Positive-exponential oscillator primitives and direct RMG get_enthalpy/get_entropy
+    # increments evaluated in long double, without primitive offsets. SI molar units.
+    ("MDEA", 300., 190.40387467679233, 351.13474563593345, 1.1740691045099214),
+    ("MDEA", 450., 274.13601419283074, 35472.948870355806, 94.96872007181527),
+    ("MDEA", 650., 358.00353792113283, 99173.77083936231, 211.14369082591746),
+    ("ethane", 400., 7.803273337735782*R, 0., 0.),
+    ("ethane", 1000., 14.601262197109849*R, 57702.74300963386, 84.12937363750692),
+    ("ethane", 2000., 18.911751071541643*R, 200675.03082476697, 181.80994218529456),
+])
+def test_source_correlations(tmp_path: Path, evidence: Any, species: str, t: float, cp: float, h: float, s: float) -> None:
+    model = pure(load_correlations(tmp_path, correlation_document()).select([species]))
+    for label, actual, expected in zip(("Cp", "H", "S"), ideal_values(model, t), (cp, h, s), strict=True):
+        same(evidence, f"{species}/{t}/{label}", actual, expected, atol=0., rtol=1e-10)
+
+
+@pytest.mark.parametrize("index,field,bad", [
+    (0, "coefficients", MDEA[:2]), (0, "coefficients", MDEA[:-1]), (0, "coefficients", [0., *MDEA[1:]]),
+    (0, "coefficients", [True, *MDEA[1:]]), (0, "coefficients", [*MDEA[:-1], -1.]),
+    (0, "coefficients", [*MDEA[:-1], math.inf]), (1, "coefficients", ETHANE + [1.]),
+    (1, "coefficients", [*ETHANE[:2], 0., *ETHANE[3:]]), (1, "coefficients", [*ETHANE[:2], True, *ETHANE[3:]]),
+    (1, "coefficients", [*ETHANE[:-1], math.nan]), (0, "reference_temperature_K", 0.),
+    (0, "reference_temperature_K", True), (1, "reference_temperature_K", 299.),
+    (1, "reference_entropy_J_per_mol_K", math.nan), (1, "reference_entropy_J_per_mol_K", False),
+    (0, "reference_enthalpy_J_per_mol", math.inf), (0, "reference_enthalpy_J_per_mol", True),
+    (0, "lower_K", True), (1, "upper_K", True),
+    (1, "form", "wilhoit"), (0, "lower_inclusive", 1),
+])
+def test_correlation_admission(tmp_path: Path, index: int, field: str, bad: object) -> None:
+    doc = correlation_document()
+    doc["species"][index]["intervals"][0][field] = bad
+    with pytest.raises(ParameterError):
+        load_correlations(tmp_path, doc)
+
+
+def test_correlation_packet_structure(tmp_path: Path) -> None:
+    doc = correlation_document()
+    with pytest.raises(ParameterError, match="form or version"):
+        load_correlations(tmp_path, doc | {"schema_version": True})
+    for pressure in (0., -1., math.inf, True):
+        with pytest.raises(ParameterError, match="pressure"):
+            load_correlations(tmp_path, doc | {"standard_pressure_Pa": pressure})
+    mdea, ethane = doc["species"]
+    with pytest.raises(ParameterError, match="duplicate"):
+        load_correlations(tmp_path, doc | {"species": [mdea, mdea]})
+    with pytest.raises(ParameterError, match="missing ideal intervals"):
+        load_correlations(tmp_path, doc | {"species": [mdea | {"intervals": []}]})
+    for row in (mdea, ethane):
+        interval = row["intervals"][0]
+        for key in interval:
+            with pytest.raises(KeyError):
+                load_correlations(tmp_path, doc | {"species": [row | {"intervals": [
+                    {k: v for k, v in interval.items() if k != key}]}]})
+
+
+def test_correlation_join_and_reselection(tmp_path: Path, evidence: Any) -> None:
+    doc = correlation_document()
+    left, right = (item["intervals"][0] for item in doc["species"])
+    left.update(upper_K=400., upper_inclusive=False)
+    right.update(lower_K=400., reference_enthalpy_J_per_mol=123.)
+    doc["species"] = [{"species_id": "probe", "intervals": [right, left]}]
+    model = pure(load_correlations(tmp_path, doc).select(["probe"]))
+    for t in (350., 400., 500., 350.):
+        action = model.density_actions(t, 10., observables=[PropertyObservable.IdealEnthalpy],
+                                       directions=[DensityActionDirection(1.)]).results[0]
+        if t == 400.:
+            assert action.value == 123. and action.status == PropertyActionStatus.ThermalBoundary and action.action is None
+        else:
+            source = "MDEA" if t < 400. else "ethane"
+            reference = pure(load_correlations(tmp_path, correlation_document()).select([source]))
+            cp = ideal_values(reference, t)[0]
+            assert cp is not None
+            same(evidence, f"reselect/{t}", action.action, cp, atol=0., rtol=1e-10)
+    for upper in (399., 401.):
+        left.update(upper_K=upper)
+        with pytest.raises(ParameterError, match="overlapping or gapped"):
+            load_correlations(tmp_path, doc)
+    left.update(upper_K=400., upper_inclusive=True)
+    with pytest.raises(ParameterError, match="overlapping or gapped"):
+        load_correlations(tmp_path, doc)
+    right.update(lower_inclusive=False)
+    with pytest.raises(ParameterError, match="anchor outside"):
+        load_correlations(tmp_path, doc)
+
+
+def test_correlation_permutation_and_coverage(tmp_path: Path, evidence: Any) -> None:
+    packet = load_correlations(tmp_path, correlation_document())
+    curves = packet.select(["ethane", "MDEA"]).component_intervals
+    first, second = (group[0].correlation.form for group in curves)
+    assert isinstance(first, IdealScaledPolynomial) and first.coefficients == ETHANE
+    assert isinstance(second, IdealOscillatorSum) and second.coefficients == MDEA
+    poly = IdealInterval(300., 800., True, True, IdealCorrelation(IdealPolynomial([35.], 400., 0., 0.), P0))
+    curves.append([poly])
+
+    def ideal_parameters(names: list[str]) -> Parameters:
+        gas = _core.ParameterDocument()
+        gas.component_ids = names
+        gas.base_choice, gas.association_choice, gas.electrolyte_choice, gas.permittivity_choice = "ideal-gas", "none", "none", "none"
+        masses = {"ethane": 30.07, "MDEA": 119.16, "probe": 40.}
+        entries = []
+        for i, name in enumerate(names):
+            entry = _core.ParameterEntry()
+            entry.identity, entry.field, entry.index = name, "molar_mass", [i]
+            entry.magnitude, entry.unit = masses[name], "gram / mole"
+            entries.append(entry)
+        gas.entries = entries
+        return Parameters(_core.build_parameters(gas), tuple(names), ())
+
+    names = ["ethane", "MDEA", "probe"]
+    params = ideal_parameters(names)
+    x = [.2, .5, .3]
+    model = Mixture(params, thermochemistry=ThermochemistryRecord(P0, curves))
+    state = model.state(450., rho=10., x=x)
+    cp, cv = state.total_isobaric_heat_capacity, state.total_isochoric_heat_capacity
+    assert cp is not None and cv is not None
+    same(evidence, "mixed/Cp-Cv", cp-cv, R, atol=0., rtol=1e-10)
+    permuted = Mixture(ideal_parameters(names[::-1]), thermochemistry=ThermochemistryRecord(P0, curves[::-1]))
+    other = permuted.state(450., rho=10., x=x[::-1])
+    same(evidence, "mixed/permuted Cp", other.total_isobaric_heat_capacity, cp, atol=0., rtol=1e-10)
+    missing = Mixture(params, thermochemistry=ThermochemistryRecord(P0, [*curves[:2], []]))
+    absent = missing.state(450., rho=10., x=x)
+    assert absent.thermochemistry_status == ThermochemistryStatus.MissingRecord and absent.total_enthalpy is None
+    assert absent.residual_enthalpy == state.residual_enthalpy == 0.
+
+
+@pytest.mark.parametrize("species", ["MDEA", "ethane"])
+def test_correlation_pressure_and_actions(tmp_path: Path, species: str, evidence: Any) -> None:
+    doc = correlation_document()
+    record = load_correlations(tmp_path, doc).select([species])
+    model = pure(record)
+    t = 450.
+    shifted = load_correlations(tmp_path, doc | {"standard_pressure_Pa": 2*P0}).select([species])
+    # Hold the source fixed at 2 bar, request a 1 bar standard and then a 1 bar state.
+    shifted.standard_pressure = P0
+    cp, h, s = ideal_values(model, t)
+    cp2, h2, s2 = ideal_values(pure(shifted), t)
+    assert s is not None and s2 is not None and cp == cp2 and h == h2
+    same(evidence, "entropy/source pressure", s2-s, -R*math.log(P0/(2*P0)), atol=0., rtol=1e-10)
+    state = model.state(t, P=P0, phase="vapor")
+    bare = Pure(model.parameters).state(t, rho=state.molar_density)
+    assert state.residual_enthalpy == bare.residual_enthalpy and state.residual_entropy == bare.residual_entropy
+    assert state.total_isobaric_heat_capacity is not None
+
+    def actions(temperature: float, order: int) -> list[float]:
+        results = model.pressure_actions(temperature, P0, phase="vapor",
+            observables=[PropertyObservable.TotalEnthalpy, PropertyObservable.TotalEntropy],
+            directions=[PressureActionDirection(1.)]*order).results
+        rows = []
+        for result in results:
+            value = result.action if order else result.value
+            assert result.status == PropertyActionStatus.Available and value is not None
+            rows.append(value)
+        return rows
+
+    dh, ds = actions(t, 1)
+    for name, value in (("dH", dh), ("TdS", t*ds)):
+        same(evidence, name, value, state.total_isobaric_heat_capacity, atol=0., rtol=1e-10)
+    for order in (1, 2, 3):
+        slopes = [[(a-b)/(2*step) for a, b in zip(actions(t+step, order-1), actions(t-step, order-1), strict=True)]
+                  for step in (2., 1., .5)]
+        for i, exact in enumerate(actions(t, order)):
+            a, b, c = (row[i] for row in slopes)
+            coarse, fine = (4*b-a)/3, (4*c-b)/3
+            evidence.observe(f"step-halving/{order}/{i}", centered=[a, b, c], richardson=[coarse, fine], exact=exact)
+            assert abs(fine-coarse) < 1e-8*abs(fine)
+            same(evidence, f"action/{order}/{i}", exact, fine, atol=0., rtol=1e-8)
+    for target, h_goal, s_goal in (("PH", state.total_enthalpy, None), ("PS", None, state.total_entropy)):
+        problem = eq.Problem(T=eq.Free(445.), P=P0, feed=eq.Amounts({"s0": 1.}), phases=[eq.Phase("V", kind="vapor")],
+                             enthalpy_j=h_goal, entropy_j_per_k=s_goal)
+        solved = eq.solve_equilibrium(model, problem)
+        assert solved.success and solved.requested_tolerance_met, (solved.message, solved.classified_residuals)
+        same(evidence, target, solved.temperature, t, atol=0., rtol=1e-10)
