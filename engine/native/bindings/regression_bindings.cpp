@@ -92,7 +92,7 @@ void register_regression(nb::module_& module) {
             TransferGibbsEnergy, BulkRelativePermittivity, IsobaricHeatCapacity, EquilibriumIsobaricHeatCapacity,
             LogEquilibriumConstant, Density, PhaseDensity, EquilibriumPressure, EquilibriumTemperature,
             PhaseMoleFraction, PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, Stability, PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration,
-            IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential);
+            IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial);
     EPCSAFT_ENUM(module, ResidualForm, Difference, LogRatio);
     EPCSAFT_ENUM(module, ObservationStatus, NotEvaluated, ReferenceUnavailable, Available, ThermochemistryUnavailable,
             DensityUnavailable, CentralSolveUnavailable, TopologyEvent, MissingMolarMass, NonpositiveLogArgument,
@@ -129,7 +129,7 @@ void register_regression(nb::module_& module) {
         .def_prop_ro("countercurrent_stages", [](const Prediction& p) {
             return p.countercurrent ? p.countercurrent->solved : std::vector<std::optional<equilibrium::EquilibriumResult>>{};
         });
-    EPCSAFT_RESULT(module, PredictionGradient, value, raw_minimum, status, message, parameter_actions, first_numerical_failure, refusal_convergence, central_value);
+    EPCSAFT_RESULT(module, PredictionGradient, value, raw_minimum, status, message, parameter_actions, first_numerical_failure, refusal_convergence, central_value, virial_columns);
     EPCSAFT_ENUM(module, ReactionCoefficient, A, B, C, D, EnthalpyShift, LogShift);
     EPCSAFT_RECORD(module, ReactionCoordinate, name, coefficient, pivot_temperature, log_shifts);
     EPCSAFT_RECORD(module, CoordinateTarget, family, indices, coefficient);
@@ -165,7 +165,7 @@ void register_regression(nb::module_& module) {
         controls.def_prop_rw(name, [i](const FitControls& c) { return c.solver_options.value(i); }, [i](FitControls& c, nb::object v) {
             bindings::solver_option(c.solver_options, policy::SOLVER_POLICIES[i]->name, v, ALL_SCOPE, true);
         }, nb::for_setter("v"_a.none()));
-    EPCSAFT_RESULT(module, TrialFailure, trial, observation, optimizer, status, message, jacobian, parameter_actions, first_numerical_failure, central_value, convergence);
+    EPCSAFT_RESULT(module, TrialFailure, trial, observation, optimizer, status, message, jacobian, parameter_actions, first_numerical_failure, central_value, convergence, virial_columns);
     EPCSAFT_RESULT(module, FitCovariance, assumption, rank, data_rank, singular_values, left_vectors, right_vectors,
             information_singular_values, information_margin, prior_variance_ratio, prior_contrast_variance_ratio,
             projected_gradient_norm, objective_rows, active_bounds, optimizer, physical, variance_factor,
