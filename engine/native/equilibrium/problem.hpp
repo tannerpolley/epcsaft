@@ -1434,6 +1434,49 @@ struct SolvedStateActionBatch final {
     SolvedStateActionDiagnostics diagnostics;
 };
 
+enum class BoundaryKind { PhaseAppears, PhaseDisappears, SolidOnset, SolidExhausted };
+enum class BoundarySide { Before, After, Both };
+enum class BoundaryQuantity { FluidAmountFraction, SolidAmountFraction, StationaryTPD, NegativeSaturationIndex };
+enum class BoundaryStatus {
+    Supplied, Located, Unlocated, Transverse, GrazingEvent, InconsistentEventSide,
+    SimultaneousEvents, CoalescedPhases, SingularJacobian, Unavailable
+};
+
+struct BoundaryIndicator final {
+    BoundaryQuantity quantity = BoundaryQuantity::FluidAmountFraction;
+    std::optional<double> value, slope, error;
+    double correction = 0, floor = 0, defect = 0, center = 0, arithmetic = 0;
+    SolvedStateActionStatus status = SolvedStateActionStatus::CentralSolveUnavailable;
+    bool resolved() const { return slope && error && std::abs(*slope) > *error; }
+};
+
+struct BoundaryBranch final {
+    EquilibriumProblem declaration;
+    BoundaryIndicator indicator;
+    std::optional<SolvedStateActionBatch> actions;
+    // Conversion from one unit of oriented arclength to the external path coordinate.
+    std::optional<double> path_rate;
+};
+
+struct BoundaryPath final {
+    SolvedStateActionDirection direction;
+    std::optional<SolvedStateActionDirection> uncertainty;
+    std::optional<double> lever, arclength;
+};
+
+// Shared by supplied local actions and the continuation driver's located events.
+struct BoundaryEvent final {
+    BoundaryKind kind;
+    std::string name;
+    EquilibriumResult boundary;
+    BoundaryBranch before, after;
+    BoundaryPath path;
+    BoundarySide side = BoundarySide::Both;
+    std::optional<std::pair<double, double>> bracket;
+    BoundaryStatus status = BoundaryStatus::Supplied;
+    std::string cause;
+};
+
 inline const char* solved_state_status_name(SolvedStateActionStatus status) noexcept {
     switch (status) {
     case SolvedStateActionStatus::Available: return "available";
