@@ -65,6 +65,55 @@ void recover(const std::string& id, FitRequest request, const std::vector<double
 }
 }
 
+void check_response_observations() {
+    auto request = propane_request();
+    auto thermal = caloric_specification_checks::records(true);
+    thermal.component_intervals[0][0].lower = 290.0;
+    request.thermochemistry = thermal;
+    auto row = density(290.0, 1e6, {1.0}, DensityBranch::Liquid);
+    row.form = ResidualForm::Difference;
+    row.scale = 1.0;
+    for (auto kind : {O::JouleThomson, O::ThermalExpansivity, O::IsothermalCompressibility, O::SpeedOfSound,
+                      O::IsobaricHeatCapacity, O::Density, O::ThermalExpansivity}) {
+        row.kind = kind;
+        request.observations.push_back(row);
+    }
+    const auto at = evaluated_columns(request, {0.0, 0.0});
+    const auto& y = at.predictions;
+    CHECK(agree("response/JT", "mu_JT", "K/Pa", y[0], (row.temperature * y[1] - 1.0) / (y[5] * y[4]), 0.0, 1e-10,
+        fields({field("alpha_P", y[1]), field("rho", y[5]), field("cp", y[4])})));
+    CHECK(y[1] == y[6] && at.gradient[2] == at.gradient[12] && at.gradient[3] == at.gradient[13]);
+    const auto& jt = request.observations[0];
+    CHECK(same_state(jt, row));
+    row.branch = DensityBranch::Vapor;
+    CHECK(!same_state(jt, row));
+
+    const HelmholtzModel model(request.parameters, {}, thermal);
+    auto center = predict(model, jt);
+    ObservationInputDirection temperature;
+    temperature.state.temperature_k = 1.0;
+    temperature.state.feed_amounts_mol = {0.0};
+    const auto actions = differentiate_group(model, {&jt, &request.observations[1]}, center, {}, {temperature});
+    CHECK(actions[0].status == ObservationStatus::ActionUnavailable && actions[0].message.find("thermal_boundary") != std::string::npos);
+    CHECK(actions[1].status == ObservationStatus::Available && std::isfinite(actions[1].value.at(0)));
+    // A pressure solve normally filters unstable roots. Exercise the projection guard at the singular limit.
+    center.state->pressure_density_derivative = 0.0;
+    project_prediction(model, jt, center);
+    CHECK(center.status == ObservationStatus::DensityUnavailable && !center.value && center.message.find("slope") != std::string::npos);
+
+    auto ions = properties_support::aqueous_electrolyte();
+    ions.molar_mass_kg_per_mol[1] = 0.0;
+    thermal.component_intervals.resize(3, thermal.component_intervals.front());
+    const HelmholtzModel brine(ions, {}, thermal);
+    row = jt;
+    row.temperature = 298.15;
+    row.pressure = 1e5;
+    row.composition = {0.96, 0.02, 0.02};
+    CHECK(predict(brine, row).status == ObservationStatus::Available);
+    row.kind = O::SpeedOfSound;
+    CHECK(predict(brine, row).status == ObservationStatus::MissingMolarMass);
+}
+
 void check_virial_observations() {
     auto request = propane_request();
     const auto& p = request.parameters;
@@ -297,6 +346,7 @@ void check_cell_potential() {
 int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
+        {{"native.regression.response-observations", "response"}, check_response_observations},
         {{"native.regression.virial-observations", "virial"}, check_virial_observations},
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},
         {{"native.regression.caloric-observation-kinds", "caloric"}, check_caloric_observation_kinds},

@@ -72,7 +72,8 @@ _KINDS = {
 }
 __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitLoss", "FitResult", "GaussianPrior", "LossKind", "PredictionUncertainty", "Observation", "ObservationKind",
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
-           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity", "second_virial", "third_virial",
+           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity",
+           "speed_of_sound", "isothermal_compressibility", "thermal_expansivity", "joule_thomson", "second_virial", "third_virial",
            "differentiate", "fit", "fitted_parameters", "observation",
            "predict", "log_linear", "cell_potential", "ReactionLogPolynomial", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
@@ -533,6 +534,42 @@ def isochoric_heat_capacity(parameters: Parameters, T: float, P: float, x: Mappi
     The residual form and scale follow :func:`isobaric_heat_capacity`.
     """
     return _pressure_closed(parameters, ObservationKind.IsochoricHeatCapacity, T, P, x, phase, observed, form, scale, False)
+
+
+def speed_of_sound(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                   observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare speed of sound in m/s at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Supply molar masses and thermochemistry covering T.
+    """
+    return _pressure_closed(parameters, ObservationKind.SpeedOfSound, T, P, x, phase, observed, form, scale, False)
+
+
+def isothermal_compressibility(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                               observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare isothermal compressibility in 1/Pa at fixed T, P and composition.
+
+    Select the liquid or vapor branch. No thermochemistry record is required.
+    """
+    return _pressure_closed(parameters, ObservationKind.IsothermalCompressibility, T, P, x, phase, observed, form, scale, False)
+
+
+def thermal_expansivity(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                        observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare isobaric thermal expansivity in 1/K at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Use a scaled difference for signed data. No caloric record is required.
+    """
+    return _pressure_closed(parameters, ObservationKind.ThermalExpansivity, T, P, x, phase, observed, form, scale, False)
+
+
+def joule_thomson(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                  observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare the Joule–Thomson coefficient in K/Pa at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Supply thermochemistry covering T. Use a scaled difference for signed data.
+    """
+    return _pressure_closed(parameters, ObservationKind.JouleThomson, T, P, x, phase, observed, form, scale, False)
 
 
 def second_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, observed: float,

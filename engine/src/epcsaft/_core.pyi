@@ -5073,6 +5073,10 @@ class ObservationKind:
     SecondVirial: ObservationKind
     """Second molar virial coefficient in m³/mol for a neutral model at fixed T and x."""
     ThirdVirial: ObservationKind
+    SpeedOfSound: ObservationKind
+    IsothermalCompressibility: ObservationKind
+    ThermalExpansivity: ObservationKind
+    JouleThomson: ObservationKind
     """Third molar virial coefficient in m⁶/mol² for a neutral model at fixed T and x."""
     CellPotential: ObservationKind
     """Reference-fugacity cell potential in volts for a fixed-T/P liquid."""

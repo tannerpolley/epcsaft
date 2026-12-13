@@ -10,7 +10,7 @@ import pytest
 from epcsaft import Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import regression as reg
 from epcsaft.equilibrium import Amounts, CriticalDeclaration, Free, Phase, Pinned, Problem, Reaction, solve_equilibrium
-from tests.native_inputs import ETHANE, HALITE_LN_K, HALITE_T, halite_in_water, held_parameters, p3_forms, parameters as synthetic_parameters, record
+from tests.native_inputs import ETHANE, HALITE_LN_K, HALITE_T, aqueous_electrolyte, halite_in_water, held_parameters, p3_forms, parameters as synthetic_parameters, record
 from tests.packets import parameters_json
 
 STATUS = reg.ObservationStatus
@@ -348,6 +348,71 @@ def test_cell_potential_calibration(evidence: Any) -> None:
         assert refused.status == "invalid_setup" and "shift on a calibration law" in refused.message
     evidence.observe("cell/refusals", charged_terms=True, electron_count=True, missing_law=True,
                      nonpositive_activity=True, name_collision=True, enthalpy_shift=True, log_shift=True)
+
+
+RESPONSES = (
+    (reg.speed_of_sound, "speed_of_sound", "m/s"),
+    (reg.isothermal_compressibility, "isothermal_compressibility", "1/Pa"),
+    (reg.thermal_expansivity, "isobaric_expansivity", "1/K"),
+    (reg.joule_thomson, "joule_thomson_coefficient", "K/Pa"),
+)
+
+
+@pytest.mark.parametrize("fixture", ["propane", "water", "brine"])
+def test_pressure_response_columns_and_recovery(fixture: str, evidence: Any) -> None:
+    if fixture == "brine":
+        parameters = aqueous_electrolyte()
+        x = {"s0": 0.96, "s1": 0.02, "s2": 0.02}
+        directions = [("dispersion_energy_over_k", "s1", 230., 10.),
+                      ("segment_diameter", "s2", 2.756, 0.1),
+                      ("k_ij", ("s0", "s1"), -0.3, 0.1)]
+    else:
+        propane = fixture == "propane"
+        packet = "gross-2001-propane" if propane else "ascani-2022-case-study-2-electrolyte-lle"
+        parameters = Parameters.from_json(parameters_json(packet, 3), components=(fixture,))
+        x = {fixture: 1.}
+        directions = [("dispersion_energy_over_k", fixture, 208.11 if propane else 353.95, 10.),
+                      ("segment_diameter", fixture, 3.6184 if propane else 2.7927, 0.1)]
+    coordinates = [reg.coordinate(parameters, [(family, target, 1.)], origin=origin, scale=scale,
+                                  bounds=(origin - 2 * scale, origin + 2 * scale))
+                   for family, target, origin, scale in directions]
+    if fixture == "water":
+        coordinates.extend(reg.coordinate(parameters, [(family, parameters.site_ids, 1.)], origin=value, scale=step)
+                           for family, value, step in (("association_energy_over_k", 2425.7, 100.), ("association_volume", 0.04509, 0.005)))
+    thermal = record(*(p3_forms()["polynomial"] for _ in x))
+    model = (Mixture if fixture == "brine" else Pure)(parameters, thermochemistry=thermal)
+    rows = []
+    label = f"response/{fixture}"
+    points = [(290., 1e6, "liquid"), (330., 5e5, "vapor")] if fixture == "propane" else [(298.15, 1e5, "liquid")]
+    for T, P, phase in points:
+        state = model.state(T, P=P, x=x, phase=phase, derived_properties=True)
+        for declare, name, unit in RESPONSES:
+            expected = getattr(state, name)
+            assert expected is not None and expected != 0.
+            item = declare(parameters, T, P, x, phase=phase, observed=0., form="difference", scale=abs(expected))
+            prediction = reg.predict(model, item)
+            evidence.compare(f"{label}/{phase}/{name}", prediction.value, expected, unit=prediction.unit)
+            assert prediction.status == STATUS.Available and prediction.unit == unit
+            assert prediction.value == pytest.approx(expected, rel=1e-10, abs=0.)
+            assert prediction.residual == pytest.approx(1. if expected > 0 else -1., rel=1e-10)
+            rows.append(item)
+    check_columns(evidence, label, parameters, rows, coordinates, thermal)
+    if fixture == "propane":
+        for i, (_, name, _) in enumerate(RESPONSES):
+            recovered(evidence, f"{label}/{name}", parameters, rows[i::len(RESPONSES)], coordinates[0], thermal)
+
+
+def test_pressure_response_independent_availability(evidence: Any) -> None:
+    parameters = synthetic_parameters([ETHANE])
+    rows = [declare(parameters, 290., 1e6, {"s0": 1.}, phase="vapor", observed=0., form="difference", scale=1.)
+            for declare, _, _ in RESPONSES]
+    coordinate = reg.coordinate(parameters, [("segment_diameter", "s0", 1.)], origin=ETHANE[2], scale=0.1)
+    for thermal, cause in ((None, "missing_record"), (record(p3_forms()["polynomial"], lower=300.), "outside_interval")):
+        model = Pure(parameters, thermochemistry=thermal)
+        for item in (rows[0], rows[3]):
+            prediction = reg.predict(model, item)
+            assert prediction.status == STATUS.ThermochemistryUnavailable and cause in prediction.message
+        check_columns(evidence, f"response/{cause}", parameters, rows[1:3], [coordinate], thermal)
 
 
 @pytest.mark.parametrize("associated", [False, True])

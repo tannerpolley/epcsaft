@@ -38,7 +38,7 @@ static Dual dual(double value, double action = 0.0) {
     return result;
 }
 
-enum class Owner { Virial, Electrolyte, Pressure, Equilibrium, Law, Addition, Stability, Countercurrent };
+enum class Owner { Virial, Electrolyte, Pressure, Response, Equilibrium, Law, Addition, Stability, Countercurrent };
 enum Selection { None = 0, Species = 1, CanHaveSolids = 2, Caloric = 4 };
 enum class Formula { Primitive, Sum, PressureTimesSum, DensityTimesSum, Ratio, Fraction, Density, Activity, LogLinear, Vaporization };
 struct Spec {
@@ -48,7 +48,12 @@ struct Spec {
     unsigned selection = None;
     Kind observable = Kind::Temperature;
     Formula formula = Formula::Primitive;
+    PropertyObservable response{};
+    std::optional<double> State::*field = nullptr;
 };
+constexpr Spec response(O kind, const char* unit, PropertyObservable observable, std::optional<double> State::*field) {
+    return {kind, Owner::Response, unit, None, Kind::Temperature, Formula::Primitive, observable, field};
+}
 constexpr Spec inventory[] = {
     {O::MeanIonicActivityCoefficient, Owner::Electrolyte, "1"},
     {O::OsmoticCoefficient, Owner::Electrolyte, "1"},
@@ -86,11 +91,15 @@ constexpr Spec inventory[] = {
     {O::CellPotential, Owner::Equilibrium, "V", None, Kind::Temperature, Formula::LogLinear},
     {O::SecondVirial, Owner::Virial, "m^3/mol"},
     {O::ThirdVirial, Owner::Virial, "m^6/mol^2"},
+    response(O::SpeedOfSound, "m/s", PropertyObservable::SpeedOfSound, &State::speed_of_sound),
+    response(O::IsothermalCompressibility, "1/Pa", PropertyObservable::IsothermalCompressibility, &State::isothermal_compressibility),
+    response(O::ThermalExpansivity, "1/K", PropertyObservable::IsobaricExpansivity, &State::isobaric_expansivity),
+    response(O::JouleThomson, "K/Pa", PropertyObservable::JouleThomsonCoefficient, &State::joule_thomson_coefficient),
 };
 static_assert([] {
     for (std::size_t i = 0; i < std::size(inventory); ++i)
         if (static_cast<std::size_t>(inventory[i].kind) != i) return false;
-    return std::size(inventory) == static_cast<std::size_t>(O::ThirdVirial) + 1;
+    return std::size(inventory) == static_cast<std::size_t>(O::JouleThomson) + 1;
 }());
 static const Spec& spec(O kind) {
     const auto i = static_cast<std::size_t>(kind);
@@ -139,14 +148,14 @@ static bool same_pressure_point(const Observation& a, const Observation& b) {
         && core::bitwise_equal(a.composition, b.composition) && a.branch == b.branch;
 }
 bool addition(O k) { return spec(k).owner == Owner::Addition; }
-bool pressure_closed(O k) { return spec(k).owner == Owner::Pressure; }
+bool pressure_closed(O k) { return spec(k).owner == Owner::Pressure || spec(k).owner == Owner::Response; }
 bool electrolyte_observation(O k) { return spec(k).owner == Owner::Electrolyte; }
 bool direct_observation(O k) {
     return pressure_closed(k) || electrolyte_observation(k) || spec(k).owner == Owner::Virial;
 }
 bool batchable(O k) {
     const auto owner = spec(k).owner;
-    return owner == Owner::Equilibrium || owner == Owner::Electrolyte || owner == Owner::Virial;
+    return owner == Owner::Response || owner == Owner::Equilibrium || owner == Owner::Electrolyte || owner == Owner::Virial;
 }
 
 const char* observation_status_name(ObservationStatus status) noexcept {
@@ -224,6 +233,7 @@ static bool same_electrolyte_inputs(const Observation& left, const Observation& 
 bool same_state(const Observation& left, const Observation& right) {
     const auto owner = spec(left.kind).owner;
     if (left.countercurrent || right.countercurrent || !batchable(left.kind) || owner != spec(right.kind).owner) return false;
+    if (owner == Owner::Response) return same_pressure_point(left, right);
     if (owner == Owner::Virial)
         return core::bitwise_equal(left.temperature, right.temperature) && core::bitwise_equal(left.composition, right.composition);
     if (owner == Owner::Electrolyte)
@@ -395,6 +405,8 @@ bool validate_declaration(const Observation& row, const HelmholtzModel& model, c
             && std::count(row.composition.begin(), row.composition.end(), 1.0) == 1
             && std::count(row.composition.begin(), row.composition.end(), 0.0) == components - 1, "pure added feed");
     }
+    if (spec(k).owner == Owner::Response)
+        require(row.branch != DensityBranch::Unspecified, "response requires a declared density branch");
     if (pressure_closed(k) || k == O::AdditionEnthalpy) {
         require(positive(row.temperature), "temperature");
         require(positive(row.pressure), "pressure");
@@ -1180,8 +1192,31 @@ public:
     }
 };
 
+static void refuse_thermal(Prediction& result, ThermochemistryStatus thermal) {
+    refuse(result, Status::ThermochemistryUnavailable, thermal == ThermochemistryStatus::MissingRecord ? "missing_record"
+        : thermal == ThermochemistryStatus::OutsideInterval ? "outside_interval" : "nonfinite");
+}
+
 void project_prediction(const HelmholtzModel& model, const Observation& row, Prediction& result, const CalibrationLaws& calibration_laws) {
     const auto owner = spec(row.kind).owner;
+    if (owner == Owner::Response) {
+        result.unit = spec(row.kind).unit;
+        result.message.clear();
+        result.value.reset();
+        result.residual.reset();
+        if (!result.state || result.state->requested_density_branch != row.branch
+            || !result.state->closed_at(model.identity(), row.temperature, row.pressure, row.composition))
+            return refuse(result, Status::CentralSolveUnavailable, "response prediction model or state mismatch");
+        const auto& state = *result.state;
+        if (!positive(state.pressure_density_derivative))
+            return refuse(result, Status::DensityUnavailable, "nonpositive mechanical slope");
+        if (const auto value = state.*spec(row.kind).field) return finish(result, row, *value);
+        if ((row.kind == O::SpeedOfSound || row.kind == O::JouleThomson)
+            && state.thermochemistry_status != ThermochemistryStatus::Available)
+            return refuse_thermal(result, state.thermochemistry_status);
+        if (row.kind == O::SpeedOfSound && !state.molar_mass) return refuse(result, Status::MissingMolarMass);
+        return refuse(result, Status::CentralSolveUnavailable, "response unavailable");
+    }
     if (owner == Owner::Virial) {
         result.unit = spec(row.kind).unit;
         result.value.reset();
@@ -1229,6 +1264,10 @@ static void publish_pressure(const HelmholtzModel& model, const Observation& row
     core::retain_first(result.first_numerical_failure, state.first_numerical_failure);
     result.branch = state.density_branch;
     result.stable_root_count = state.stable_root_count;
+    if (spec(row.kind).owner == Owner::Response) {
+        result.state = std::move(state);
+        return project_prediction(model, row, result);
+    }
     auto thermal = state.thermochemistry_status;
     std::optional<double> value;
     if (row.kind == O::FeedEnthalpy) {
@@ -1247,9 +1286,7 @@ static void publish_pressure(const HelmholtzModel& model, const Observation& row
         }
     } else if (row.kind == O::Density) value = state.molar_density;
     else value = state.caloric(pressure_heat_capacity(row.kind));
-    if (!value.has_value())
-        return refuse(result, Status::ThermochemistryUnavailable, thermal == ThermochemistryStatus::MissingRecord ? "missing_record"
-            : thermal == ThermochemistryStatus::OutsideInterval ? "outside_interval" : "nonfinite");
+    if (!value) return refuse_thermal(result, thermal);
     bool missing = false;
     const double projected = pressure_value(model, row, dual(*value), {}, missing).c[0];
     if (missing) return refuse(result, Status::MissingMolarMass);
@@ -1257,67 +1294,87 @@ static void publish_pressure(const HelmholtzModel& model, const Observation& row
     result.state = std::move(state);
 }
 
-static PredictionGradient pressure_gradient(const HelmholtzModel& model, const Observation& row, const Prediction& center,
+static std::vector<PredictionGradient> pressure_gradients(const HelmholtzModel& model, const std::vector<const Observation*>& rows, const Prediction& center,
     const std::vector<ObservationInputDirection>& inputs, std::size_t reaction_columns) {
-    if (center.status != Status::Available) return unavailable_gradient(center);
+    if (center.status != Status::Available) return std::vector(rows.size(), unavailable_gradient(center));
+    const auto& row = *rows.front();
     const auto& state = center.state;
     std::optional<double> density;
     if (state && state->requested_density_branch == row.branch
         && state->closed_at(model.identity(), row.temperature, row.pressure, row.composition))
         density = state->molar_density;
+    if (spec(row.kind).owner == Owner::Response && (!density ||
+        std::any_of(rows.begin(), rows.end(), [&](const auto* item) { return !same_state(row, *item); })))
+        return std::vector(rows.size(), unavailable_gradient(Status::ActionUnavailable, "response prediction model or state mismatch"));
     const auto anchor = row.branch != DensityBranch::Unspecified && density
         && properties::regular_density(*density, state->pressure_density_derivative, state->density_convergence) ? density : std::nullopt;
     const bool density_row = row.kind == O::Density;
-    PredictionGradient result;
+    std::vector<PredictionGradient> results(rows.size());
+    for (auto& result : results) result.status = Status::Available;
     for (bool measured : {false, true}) {
         std::vector<PressureActionDirection> directions;
         if (measured) {
-            result.value.resize(model.active_parameters().size() + reaction_columns, 0.0);
+            for (auto& result : results) if (result.status == Status::Available)
+                result.value.resize(model.active_parameters().size() + reaction_columns, 0.0);
             for (const auto& input : inputs)
                 directions.push_back({input.state.temperature_k, input.state.pressure_pa, input.state.feed_amounts_mol, {}});
         } else for (const auto& parameter : model.active_parameters())
             directions.push_back({0.0, 0.0, std::vector<double>(model.parameters().component_count()),
                 {{parameter.family, parameter.indices, 1.0}}});
         if (directions.empty()) continue;
-        const auto properties = density_row ? std::vector<PropertyObservable>{} :
-            std::vector{!measured && row.kind == O::FeedEnthalpy ? PropertyObservable::ResidualEnthalpy : pressure_heat_capacity(row.kind)};
+        std::vector<PropertyObservable> properties;
+        std::vector<std::size_t> indices;
+        if (!density_row) for (const auto* item : rows) {
+            const auto kind = item->kind;
+            const auto observable = spec(kind).owner == Owner::Response ? spec(kind).response
+                : !measured && kind == O::FeedEnthalpy ? PropertyObservable::ResidualEnthalpy : pressure_heat_capacity(kind);
+            const auto found = std::find(properties.begin(), properties.end(), observable);
+            indices.push_back(found - properties.begin());
+            if (found == properties.end()) properties.push_back(observable);
+        }
         const auto evaluate = [&](const auto& columns, auto start) {
             return model.pressure_first_actions(row.temperature, row.pressure, row.composition, row.branch, properties, columns, start);
         };
-        const bool probe = !measured && anchor && directions.size() > 1;
+        const bool probe = !measured && anchor && directions.size() > 1 && spec(row.kind).owner != Owner::Response;
         auto columns = probe ? evaluate(std::vector{directions.front()}, anchor) : evaluate(directions, measured ? density : anchor);
         const auto& first = columns.front();
-        core::retain_first(result.first_numerical_failure, first.diagnostics.first_numerical_failure);
+        for (auto& result : results) core::retain_first(result.first_numerical_failure, first.diagnostics.first_numerical_failure);
         if (!measured && anchor && !first.density_structure_refused) {
             const bool retry = first.density_status != PropertyActionStatus::Available || !first.molar_density ||
                 !properties::regular_density(*first.molar_density, first.diagnostics.pressure_density_derivative, first.density_convergence);
             if (probe || retry) columns = evaluate(directions, retry ? std::nullopt : anchor);
         }
-        for (std::size_t k = 0; k < columns.size(); ++k) {
-            const auto& column = columns[k];
-            core::retain_first(result.first_numerical_failure, column.diagnostics.first_numerical_failure);
-            const bool density_failed = column.density_status != PropertyActionStatus::Available;
-            const auto status = density_failed || density_row ? column.density_status : column.results.front().status;
-            if (column.density_structure_refused || status != PropertyActionStatus::Available) {
-                if (measured || density_failed || column.density_structure_refused) result.refusal_convergence = column.density_convergence;
-                result.message = measured ? "pressure input action: " + column.density_message : solved_state_status_name(solved_state_status(status));
-                if (!measured && density_failed && !column.density_message.empty()) result.message += ": " + column.density_message;
-                result.value.clear();
-                return result;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto& result = results[i];
+            if (result.status != Status::Available) continue;
+            for (std::size_t k = 0; k < columns.size(); ++k) {
+                const auto& column = columns[k];
+                core::retain_first(result.first_numerical_failure, column.diagnostics.first_numerical_failure);
+                const bool density_failed = column.density_status != PropertyActionStatus::Available;
+                const auto status = density_failed || density_row ? column.density_status : column.results[indices[i]].status;
+                if (column.density_structure_refused || status != PropertyActionStatus::Available) {
+                    if (measured || density_failed || column.density_structure_refused) result.refusal_convergence = column.density_convergence;
+                    result.message = solved_state_status_name(solved_state_status(status));
+                    if (measured) result.message = "pressure input action: " + result.message;
+                    if (density_failed && !column.density_message.empty()) result.message += ": " + column.density_message;
+                    result.value.clear();
+                    result.status = Status::ActionUnavailable;
+                    break;
+                }
+                bool missing = false;
+                const auto raw = dual(density_row ? *column.molar_density : 0.0,
+                    density_row ? column.density_action.front() : *column.results[indices[i]].action);
+                const auto action = pressure_value(model, row, raw, measured ? directions[k].composition : std::vector<double>{}, missing).c[1];
+                if (!std::isfinite(action)) {
+                    result.value.clear();
+                    result.status = Status::ActionUnavailable;
+                    break;
+                }
+                result.value.push_back(action);
             }
-            bool missing = false;
-            const auto raw = dual(density_row ? *column.molar_density : 0.0,
-                density_row ? column.density_action.front() : *column.results.front().action);
-            const auto action = pressure_value(model, row, raw, measured ? directions[k].composition : std::vector<double>{}, missing).c[1];
-            if (!std::isfinite(action)) {
-                result.value.clear();
-                return result;
-            }
-            result.value.push_back(action);
         }
     }
-    result.status = Status::Available;
-    return result;
+    return results;
 }
 static constexpr auto unlimited = std::numeric_limits<std::size_t>::max();
 
@@ -1630,7 +1687,7 @@ Prediction ObservationPredictor::pressure(const Observation& row, const Predicti
     };
     const auto close = [&](const auto& x, const State* old) {
         const auto anchor = prior(old, x, row.branch);
-        auto state = properties::close_density(model, row.temperature, row.pressure, x, row.branch, anchor);
+        auto state = properties::close_density(model, row.temperature, row.pressure, x, row.branch, anchor, false, spec(row.kind).owner == Owner::Response);
         accepted(state, old, anchor);
         return state;
     };
@@ -1738,6 +1795,7 @@ Prediction predict(const HelmholtzModel& model, const Observation& row, const st
         return result;
     }
     case Owner::Countercurrent: return predict_countercurrent(model, row, previous, deadline);
+    case Owner::Response:
     case Owner::Pressure:
     case Owner::Electrolyte: return predictor.pressure(row, previous, previous_model, same_parameters);
     case Owner::Law: {
@@ -2079,7 +2137,7 @@ static PredictionGradient addition_gradient(const HelmholtzModel& model, const O
     auto final = differentiate_group(model, {&item}, center, coordinates).front();
     if (heat_refused(final, Endpoint::Final, initial.first_numerical_failure)) return final;
     select_heat_endpoint(item, Endpoint::Feed);
-    auto feed = endpoint_gradient([&] { return pressure_gradient(model, item, prediction, {}, 0); });
+    auto feed = endpoint_gradient([&] { return pressure_gradients(model, {&item}, prediction, {}, 0).front(); });
     if (heat_refused(feed, Endpoint::Feed, initial.first_numerical_failure)) return feed;
     initial.central_value = prediction.value;
     initial.value.resize(width, 0.0);
@@ -2272,10 +2330,11 @@ std::vector<PredictionGradient> differentiate_group(const HelmholtzModel& model,
         for (const auto* item : rows) results.push_back(virial_gradient(model, *item, center, reactions.size()));
         return results;
     }
+    if (owner == Owner::Response) return pressure_gradients(model, rows, center, inputs, reactions.size());
     if (owner == Owner::Pressure || owner == Owner::Electrolyte) {
         std::vector<PredictionGradient> results;
         for (const auto* item : rows)
-            results.push_back(pressure_closed(item->kind) ? pressure_gradient(model, *item, center, inputs, reactions.size())
+            results.push_back(pressure_closed(item->kind) ? pressure_gradients(model, {item}, center, inputs, reactions.size()).front()
                 : electrolyte_gradient(model, *item, center, inputs, reactions.size()));
         return results;
     }

@@ -23,6 +23,14 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.isochoric_heat_capacity
 
+.. autoapifunction:: epcsaft.regression.speed_of_sound
+
+.. autoapifunction:: epcsaft.regression.isothermal_compressibility
+
+.. autoapifunction:: epcsaft.regression.thermal_expansivity
+
+.. autoapifunction:: epcsaft.regression.joule_thomson
+
 .. autoapifunction:: epcsaft.regression.second_virial
 
 .. autoapifunction:: epcsaft.regression.third_virial

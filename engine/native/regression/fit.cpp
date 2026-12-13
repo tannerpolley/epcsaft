@@ -646,7 +646,7 @@ struct ObservationEvaluator::Impl final {
             direction.molality = column.kind == InputKind::Molality;
             directions.push_back(std::move(direction));
         }
-        if (pressure_closed(row.kind) && directions.empty()) return {differentiate(*trial.model, row, value)};
+        if (pressure_closed(row.kind) && !batchable(row.kind) && directions.empty()) return {differentiate(*trial.model, row, value)};
         return differentiate_group(*trial.model, graph.select(graph.anchor[i], rows, &weights), value, request.coordinates, directions,
             [&](const double* gradient, double* mapped) { chain(request, trial.rows.chart.map, 1, gradient, mapped); }, &cache.references, calibration_laws(trial));
     }

@@ -1392,7 +1392,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Isobaric expansivity at fixed composition.
-- Change note: Computed only on a derived_properties request; unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
+- Change note: Available to State and pressure-closed regression. Unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
 
 $$
 \alpha_P=\frac{1}{v}\left(\frac{\partial v}{\partial T}\right)_{P,\boldsymbol{x}}=\frac{P_T}{\rho_m P_\rho},\qquad P_T=\frac{P}{T}-RT\Phi_{VT}.
@@ -1404,7 +1404,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Isothermal compressibility at fixed composition.
-- Change note: Computed only on a derived_properties request; unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
+- Change note: Available to State and pressure-closed regression. Unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
 
 $$
 \kappa_T=-\frac{1}{v}\left(\frac{\partial v}{\partial P}\right)_{T,\boldsymbol{x}}=\frac{1}{\rho_m P_\rho},\qquad P_\rho=\left(\frac{\partial P}{\partial\rho_m}\right)_{T,\boldsymbol{x}}.
@@ -1416,7 +1416,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Joule-Thomson coefficient (dT/dP at constant molar enthalpy) in K/Pa; negative values are physical.
-- Change note: Computed only on request; unavailable unless total c_p is available and positive. Numerator and denominator are both molar.
+- Change note: Available to State and pressure-closed regression. Unavailable unless total c_p is available and positive. Numerator and denominator are both molar.
 
 $$
 \mu_{JT}=\left(\frac{\partial T}{\partial P}\right)_{h,\boldsymbol{x}}=\frac{Tv_T-v}{c_p},\qquad v_T=\left(\frac{\partial v}{\partial T}\right)_{P,\boldsymbol{x}}=-\frac{P_T}{P_v}.
@@ -2361,7 +2361,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Thermodynamic speed of sound in m/s: the composition-frozen acoustic limit without transport, chemical relaxation or phase redistribution.
-- Change note: Computed only on request; availability of `isentropic_compressibility`, plus a positive molar mass for every occupied species. M is in kg/mol; zero-fraction species do not contribute.
+- Change note: State and pressure-closed regression require `isentropic_compressibility`, plus a positive molar mass for every occupied species. M is in kg/mol; zero-fraction species do not contribute.
 
 $$
 w=\frac{1}{\sqrt{\rho_m M\kappa_S}}=\sqrt{\frac{c_p}{c_v}\frac{P_\rho}{M}},\qquad M=\sum_i x_iM_i.
