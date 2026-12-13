@@ -268,11 +268,11 @@ def test_thermal_coefficient_change_at_fixed_species(cls: Any, coeffs: list[floa
     assert closed_value == native_closed
     with pytest.raises(RuntimeError, match="epcsaft_property:"):
         property_fgh(property_asl_record(open_model), [250., 1e6, 1.], 1, 0)
-    # Entropy anchor and source pressure enter the ASL record distinctly.
+    # Entropy anchor and source pressure enter the ASL record distinctly (each isolated).
     shifted = cls(coeffs, 275., 100., 125.)
     assert property_asl_record(Pure(params, thermochemistry=record(shifted))) != property_asl_record(original)
-    p2_interval = IdealInterval(200., 450., True, True, IdealCorrelation(form, 2e5))
-    assert property_asl_record(Pure(params, thermochemistry=ThermochemistryRecord(2e5, [[p2_interval]]))) != property_asl_record(original)
+    p2_interval = IdealInterval(250., 450., True, True, IdealCorrelation(form, 2e5))
+    assert property_asl_record(Pure(params, thermochemistry=ThermochemistryRecord(1e5, [[p2_interval]]))) != property_asl_record(closed_model)
 
 
 CHARGED = {"NaCl": (("held-cameretti-sadowski-2008", 3), BRINE, [0.96, 0.02, 0.02], [0.0, 1.0, 1.0]),

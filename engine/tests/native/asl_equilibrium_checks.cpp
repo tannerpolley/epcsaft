@@ -353,49 +353,41 @@ void check_asl_ideal_correlation_roundtrip_and_request_identity() {
         return p;
     };
 
-    const IdealInterval base_osc{250.0, 600.0, true, true, IdealCorrelation{osc, 1.0e5}};
-    const auto base_problem = make_problem(base_osc);
-    const auto compiled = eq::compile_problem(model, base_problem, species);
-    {
-        epcsaft::core::Capture trace(true);
-        const auto reused = eq::refresh_problem(model, base_problem, species, compiled);
-        CHECK(spans(trace, "compile_problem") == 0);
-        CHECK(reused.problem.solids.size() == 1);
-    }
-
-    auto osc_coeff = osc; osc_coeff.coefficients.back() += 1.0;
-    auto osc_tr = osc; osc_tr.reference_temperature += 1.0;
-    auto osc_hr = osc; osc_hr.reference_enthalpy += 1.0;
-    auto osc_sr = osc; osc_sr.reference_entropy += 1.0;
-    auto wil_coeff = wil; wil_coeff.coefficients.back() += 0.1;
-    auto wil_sr = wil; wil_sr.reference_entropy += 10.0;
-    const std::vector<IdealInterval> osc_mutations = {
-        {250.0, 600.0, true, true, IdealCorrelation{osc_coeff, 1.0e5}},
-        {250.0, 600.0, true, true, IdealCorrelation{osc_tr, 1.0e5}},
-        {250.0, 600.0, true, true, IdealCorrelation{osc_hr, 1.0e5}},
-        {250.0, 600.0, true, true, IdealCorrelation{osc_sr, 1.0e5}},
-        {250.0, 600.0, true, true, IdealCorrelation{osc, 2.0e5}},
-        {251.0, 600.0, true, true, IdealCorrelation{osc, 1.0e5}},
-        {250.0, 601.0, true, true, IdealCorrelation{osc, 1.0e5}},
-        {250.0, 600.0, false, true, IdealCorrelation{osc, 1.0e5}},
-        {250.0, 600.0, true, false, IdealCorrelation{osc, 1.0e5}},
-        {250.0, 600.0, true, true, IdealCorrelation{wil, 1.0e5}},
+    auto check_caloric_identity = [&](const auto& base_form, const decltype(IdealCorrelation::form)& other_form) {
+        const IdealInterval base_interval{250.0, 600.0, true, true, IdealCorrelation{base_form, 1.0e5}};
+        const auto base_problem = make_problem(base_interval);
+        const auto compiled = eq::compile_problem(model, base_problem, species);
+        {
+            epcsaft::core::Capture trace(true);
+            const auto reused = eq::refresh_problem(model, base_problem, species, compiled);
+            CHECK(spans(trace, "compile_problem") == 0);
+            CHECK(reused.problem.solids.size() == 1);
+        }
+        auto coeff = base_form; coeff.coefficients.back() += 0.5;
+        auto tr = base_form; tr.reference_temperature += 1.0;
+        auto hr = base_form; hr.reference_enthalpy += 1.0;
+        auto sr = base_form; sr.reference_entropy += 1.0;
+        const std::vector<IdealInterval> mutations = {
+            {250.0, 600.0, true, true, IdealCorrelation{coeff, 1.0e5}},
+            {250.0, 600.0, true, true, IdealCorrelation{tr, 1.0e5}},
+            {250.0, 600.0, true, true, IdealCorrelation{hr, 1.0e5}},
+            {250.0, 600.0, true, true, IdealCorrelation{sr, 1.0e5}},
+            {250.0, 600.0, true, true, IdealCorrelation{base_form, 2.0e5}},
+            {251.0, 600.0, true, true, IdealCorrelation{base_form, 1.0e5}},
+            {250.0, 601.0, true, true, IdealCorrelation{base_form, 1.0e5}},
+            {250.0, 600.0, false, true, IdealCorrelation{base_form, 1.0e5}},
+            {250.0, 600.0, true, false, IdealCorrelation{base_form, 1.0e5}},
+            {250.0, 600.0, true, true, IdealCorrelation{other_form, 1.0e5}},
+        };
+        for (const auto& mutated : mutations) {
+            epcsaft::core::Capture trace(true);
+            const auto refreshed = eq::refresh_problem(model, make_problem(mutated), species, compiled);
+            CHECK(spans(trace, "compile_problem") == 1);
+            CHECK(refreshed.problem.solids[0].calorics[0].lower == mutated.lower);
+        }
     };
-    for (const auto& mutated : osc_mutations) {
-        epcsaft::core::Capture trace(true);
-        const auto refreshed = eq::refresh_problem(model, make_problem(mutated), species, compiled);
-        CHECK(spans(trace, "compile_problem") == 1);
-        CHECK(refreshed.problem.solids[0].calorics[0].lower == mutated.lower);
-    }
-    const IdealInterval base_wil{250.0, 600.0, true, true, IdealCorrelation{wil, 1.0e5}};
-    const auto compiled_wil = eq::compile_problem(model, make_problem(base_wil), species);
-    for (const auto& mutated : {IdealInterval{250.0, 600.0, true, true, IdealCorrelation{wil_coeff, 1.0e5}},
-                                IdealInterval{250.0, 600.0, true, true, IdealCorrelation{wil_sr, 1.0e5}}}) {
-        epcsaft::core::Capture trace(true);
-        const auto refreshed = eq::refresh_problem(model, make_problem(mutated), species, compiled_wil);
-        CHECK(spans(trace, "compile_problem") == 1);
-        CHECK(refreshed.problem.solids[0].calorics[0].lower == mutated.lower);
-    }
+    check_caloric_identity(osc, wil);
+    check_caloric_identity(wil, osc);
 }
 
 }  // namespace
