@@ -231,6 +231,140 @@ double reference_solvent_mass(const std::vector<double> &x, const Parameters &p,
 
 } // namespace
 
+MixingProperties HelmholtzModel::mixing_properties(double t, double p, const std::vector<double> &x, Branch branch,
+                                                  const std::vector<Branch> &phases,
+                                                  const std::vector<MixingQuantity> &quantities) const {
+    core::Scope scope("mixing_properties");
+    using Status = MixingStatus;
+    using Q = MixingQuantity;
+    validate_composition(x);
+    if (phases.size() != x.size() || quantities.empty())
+        throw std::invalid_argument("mixing requires component-order pure branches and at least one quantity");
+    MixingProperties out;
+    out.pure.resize(x.size());
+    const auto close = [&](MixingReference &ref, const std::vector<double> &composition, Branch side,
+                           DensityScanCache *scan, bool sibling = false) {
+        if (side == Branch::Unspecified) {
+            ref.status = Status::MissingBranch;
+            ref.cause = "explicit density branch required";
+            return;
+        }
+        if (parameters_.ideal_gas && side == Branch::Liquid) {
+            ref.status = Status::BranchUnavailable;
+            ref.cause = "ideal gas has no liquid branch";
+            return;
+        }
+        auto &slot = sibling ? ref.sibling : ref.state;
+        try {
+            slot = state_at_pressure_cached(t, p, composition, side, {}, false, true, scan);
+        } catch (const std::runtime_error &error) {
+            ref.status = Status::DensityUnavailable;
+            ref.cause = error.what();
+            return;
+        }
+        const auto &s = *slot;
+        if (!s.density_pressure_closure->requested_tolerance_met ||
+            !properties::regular_density(s.molar_density, s.pressure_density_derivative, s.density_convergence)) {
+            ref.status = Status::DensityUnavailable;
+            ref.cause = "pressure closure or positive regular density response unavailable";
+        } else if (const auto cause = s.density_loop.density_reference_refusal(s.density_branch, s.molar_density, side)) {
+            ref.status = Status::BranchUnavailable;
+            ref.cause = *cause;
+        } else if (side == Branch::Liquid && s.returned_density_branch() != side) {
+            ref.status = Status::BranchUnavailable;
+            ref.cause = "finite density search did not establish liquid identity";
+        } else {
+            ref.status = Status::Available;
+        }
+    };
+    out.mixture.requested = branch;
+    close(out.mixture, x, branch, nullptr);
+    const auto log_phi = [](const State &s, std::size_t i) {
+        return s.log_fugacity_coefficient ? (*s.log_fugacity_coefficient)[i] : std::nullopt;
+    };
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        auto &ref = out.pure[i];
+        ref.requested = phases[i];
+        if (x[i] == 0) continue;
+        if (parameters_.charge_number[i] != 0) {
+            ref.status = Status::ChargedSpecies;
+            ref.cause = "occupied ion has no neutral pure reference";
+            continue;
+        }
+        const auto pure = unit(x.size(), i);
+        DensityScanCache scan;
+        if (x == pure && branch == phases[i])
+            ref = out.mixture;
+        else
+            close(ref, pure, phases[i], &scan);
+        if (ref.status != Status::Available || ref.state->stable_root_count == 1) continue;
+        const auto other = phases[i] == Branch::Liquid ? Branch::Vapor : Branch::Liquid;
+        if (x == pure && branch == other && out.mixture.status == Status::Available)
+            ref.sibling = out.mixture.state;
+        else
+            close(ref, pure, other, &scan, true);
+        if (ref.status != Status::Available) continue;
+        const auto selected = log_phi(*ref.state, i), alternate = log_phi(*ref.sibling, i);
+        if (!selected || !alternate || !std::isfinite(*selected - *alternate) ||
+            ref.state->molar_density == ref.sibling->molar_density) {
+            ref.status = Status::PropertyUnavailable;
+            ref.cause = "distinct pure sibling fugacity comparison unavailable";
+            continue;
+        }
+        ref.log_phi_gap = *selected - *alternate;
+        if (*ref.log_phi_gap > solver_options().value(policy::row)) {
+            ref.status = Status::UnstableReference;
+            ref.cause = "selected pure branch has higher Gibbs energy than its sibling";
+        }
+    }
+    const bool admitted = out.mixture.status == Status::Available &&
+        std::all_of(out.pure.begin(), out.pure.end(), [](const auto &r) {
+            return r.status == Status::Available || r.status == Status::Absent;
+        });
+    const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    double ideal = 0, g = 0, h = 0, v = 0, cp = 0;
+    if (admitted) {
+        const auto &mix = *out.mixture.state;
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            if (x[i] == 0) continue;
+            const auto &pure = *out.pure[i].state;
+            const auto delta = [&](PropertyObservable q) {
+                return mix.caloric(q).value_or(NAN) - pure.caloric(q).value_or(NAN);
+            };
+            ideal += x[i] * std::log(x[i]);
+            g += x[i] * (log_phi(mix, i).value_or(NAN) - log_phi(pure, i).value_or(NAN));
+            h += x[i] * delta(PropertyObservable::ResidualEnthalpy);
+            cp += x[i] * delta(PropertyObservable::ResidualIsobaricHeatCapacity);
+            v += x[i] * (mix.molar_volume() - pure.molar_volume());
+        }
+        g *= rt;
+    }
+    const auto read = [&](Q q) {
+        switch (q) {
+        case Q::ExcessGibbs: return g;
+        case Q::MixingGibbs: return g + rt * ideal;
+        case Q::ExcessEntropy: return (h - g) / t;
+        case Q::MixingEntropy: return (h - g) / t - GAS_CONSTANT_J_PER_MOL_K * ideal;
+        case Q::ExcessEnthalpy:
+        case Q::MixingEnthalpy: return h;
+        case Q::ExcessVolume:
+        case Q::MixingVolume: return v;
+        case Q::ExcessIsobaricHeatCapacity: return cp;
+        }
+        throw std::invalid_argument("unknown mixing quantity");
+    };
+    for (auto q : quantities) {
+        const double value = read(q);
+        if (!admitted)
+            out.results.push_back({q, Status::MissingReference, {}});
+        else if (!std::isfinite(value))
+            out.results.push_back({q, Status::PropertyUnavailable, {}});
+        else
+            out.results.push_back({q, Status::Available, value});
+    }
+    return out;
+}
+
 struct NeutralReferenceTrace {
     std::optional<State> solvent;
     std::vector<std::optional<State>> pure;
