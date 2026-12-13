@@ -1434,7 +1434,7 @@ struct StructuredSearch {
 };
 
 std::vector<Crossing> search_interval(Isotherm& iso, DensityBranch branch, bool sibling, std::optional<double> start) {
-    const auto [lower, upper] = iso.domain;
+    const double lower = iso.domain[0], upper = iso.domain[1];
     const auto& model = iso.series.model;
     const double t = iso.series.temperature, p = iso.target, ideal = p / iso.rt;
     auto& scope = iso.scope;
