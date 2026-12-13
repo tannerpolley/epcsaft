@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from epcsaft import StateBatch, _core, equilibrium as eq, regression
+from epcsaft import ActiveParameter, Mixture, ParameterFamily, StateBatch, _core, equilibrium as eq, regression
 from tests.eos.test_state_arrays import model_for
 from tests.equilibrium.test_continuation import bubble, mixture
 from tests.native_inputs import budget
@@ -45,6 +45,22 @@ def test_state_rows_keep_failed_and_unavailable_values() -> None:
     assert batch.pressure[0] == scalar.pressure
     del batch
     assert arrays["fugacity"][0].tolist() == scalar.fugacity
+
+
+def test_all_failed_batches_keep_native_widths() -> None:
+    salt = model_for("salt").states([298.15], P=1e5, phase="liquid", x=[.98, .012, .008])
+    active = Mixture(mixture().parameters, active_parameters=[ActiveParameter(ParameterFamily.DispersionEnergyOverK, [0])])
+    binary = active.states([180.0], rho=1.0, x=[.5, .4])
+    for batch, cause in ((salt, "charge sum"), (binary, "composition sum")):
+        data = record(batch)
+        assert data["status"] == ["ParameterError"] and cause in data["cause"][0]
+        assert data["fugacity"] == [None]
+        arrays = batch.to_numpy()
+        assert data["axes"] == arrays["attrs"]["axes"]
+        for axis, field in (("component", "fugacity"), ("site", "site_fractions"),
+                            ("parameter_column", "log_fugacity_parameter_derivative")):
+            assert data["axes"][axis] == list(range(batch.array(field).shape[1]))
+            assert np.isnan(arrays[field]).all()
 
 
 def test_equilibrium_state_and_refusal() -> None:
@@ -158,6 +174,8 @@ for package in ("pandas", "xarray", "numpy"):
     sys.modules[package] = None
 from epcsaft.equilibrium import solve_equilibrium
 from tests.equilibrium.test_continuation import mixture, bubble
+batch = mixture().states([180.0], rho=1.0, x=[.5, .4])
+assert batch.to_json() and batch.to_dict()["axes"]["component"] == [0, 1]
 result = solve_equilibrium(mixture(), bubble(180.0))
 assert result.to_json() and result.to_dict()["pressure"] == result.pressure
 for method in (result.to_numpy, result.to_pandas, result.to_xarray):

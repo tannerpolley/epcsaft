@@ -114,7 +114,12 @@ class _StateInputs:
             composition = cast(Sequence[Sequence[float]], x)
         else:
             composition = (cast(Sequence[float], x),)
-        return self._model.states(T, values, composition, P is not None, branch, bool(derived_properties), workers)
+        batch = self._model.states(T, values, composition, P is not None, branch, bool(derived_properties), workers)
+        # Failed rows have no vectors from which to recover the native column widths.
+        parameters = self.parameters._native
+        components = parameters.component_count
+        vars(batch)["_axis_widths"] = (components, parameters.site_count, components * len(self._model.active_parameter_values))
+        return batch
 
     def virial_coefficients(
         self, T: float, x: Mapping[str, float] | Sequence[float] | None = None, *,

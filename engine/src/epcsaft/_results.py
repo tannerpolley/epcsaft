@@ -97,9 +97,9 @@ def to_dict(self: _Result) -> _Record:
     if isinstance(self, _core.StateBatch):
         basis = "homogeneous state, molar unless prefixed mass_"
         units = {name: unit for name, unit in _STATE_UNITS.items() if name in data}
-        axes = dict(row=_indices(len(data["status"])), component=_indices(_width(data["component_property_status"])),
-                    site=_indices(_width(data["site_fractions"])),
-                    parameter_column=_indices(_width(data["log_fugacity_parameter_derivative"])))
+        components, sites, columns = vars(self)["_axis_widths"]
+        axes = dict(row=_indices(len(data["status"])), component=_indices(components),
+                    site=_indices(sites), parameter_column=_indices(columns))
     elif isinstance(self, _core.FitResult):
         basis = "observation order including excluded rows, physical chart and dimensionless optimizer order"
         units = dict(predictions="observation unit", residuals="1", weighted_residuals="1", robust_weights="1",
@@ -159,7 +159,6 @@ def to_numpy(self: _Result) -> _Record:
             dims: tuple[str, ...] = ("row",)
             if array.ndim == 2:
                 axis = {"site_fractions": "site", "log_fugacity_parameter_derivative": "parameter_column"}.get(name, "component")
-                axes[axis] = _indices(array.shape[1])
                 dims += (axis,)
             arrays[name], dimensions[name] = array, dims
             del data[name]
