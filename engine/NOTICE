@@ -78,6 +78,38 @@ Other build environments must retain the notices for their selected distribution
 
 Bundled source and coefficient distributions
 
+Joe–Kuo Sobol direction numbers (dimensions 2 through 32 of the
+new-joe-kuo-6.21201 table) from https://web.maths.unsw.edu.au/~fkuo/sobol/.
+
+Copyright(c) 2008, Frances Y. Kuo and Stephen Joe
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+    * Neither the names of the copyright holders nor the names of the
+      University of New South Wales and the University of Waikato
+      and its contributors may be used to endorse or promote products derived
+      from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 * engine/data/superancillary/pcsaft.json: SAFTsuperanc 0.0.7, commit
   a3aaf0c39f78b053ef12a97339449140f2c7b0f8, from
   https://github.com/usnistgov/SAFTsuperanc.
@@ -95,7 +127,7 @@ Bundled source and coefficient distributions
   1.2-or-later. Source and full notice remain in the file header.
   https://www.latex-project.org/lppl/
 
-Bundled parameter and caloric packets
+Bundled parameter, caloric and solid packets
 
 Wheels, the Python source distribution and Conda use the selection in
 engine/data/bundled-packets.json. Each packet retains its pinned upstream
@@ -114,6 +146,22 @@ identity, license and provenance. Installed copies are in epcsaft/data/packets.
   Each packet retains the upstream terms and attribution in
   sources/LICENSE.txt and sources/NOTICE.txt. The technical publication
   NASA/TP-2002-211556 is cited separately.
+* LicenseRef-USGS-PHREEQC covers the five phreeqc-* version 1 packets.
+  These are modified extracts of the U.S. Geological Survey PHREEQC
+  Version 3 public-domain pitzer.dat database (Parkhurst and Appelo).
+  On 2026-12-09 the epcsaft maintainers selected seven PHASES rows,
+  converted log10 K to ln K and converted molar volumes from cm³/mol to
+  m³/mol. Each packet includes the User Rights Notice in sources/NOTICE.txt
+  and identifies the original in packet.toml. Obtain the full distribution
+  at https://www.usgs.gov/software/phreeqc-version-3.
+* LicenseRef-IAPWS-2009 applies to the normal melting point and specific
+  volume in iapws-2009-ice-ih/1 from Table 6 of IAPWS R10-06(2009),
+  © 2009 International Association for the Properties of Water and Steam.
+  The release permits publication in whole or in part with attribution
+  to the Association. See https://iapws.org/public/documents/S1atB/Ice-Rev2009.pdf.
+  The heat of fusion is a numerical datum from A. H. Harvey (2019).
+  The water molar mass comes from the NASA CEA distribution above.
+  The packet.toml file identifies each contribution separately.
 
 Retained data
 

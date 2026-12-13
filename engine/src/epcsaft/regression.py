@@ -23,6 +23,7 @@ from ._core import (
     Observation, PredictionUncertainty, ObservationKind, ReactionLogPolynomial,
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
     MeasuredInputKind, MeasuredInput, MeasurementGroup, MeasurementUncertainty, InputReconciliation,
+    DifferentialEvolution, GlobalFitControls, GlobalFitResult, GlobalMinimum, GlobalPolish, GlobalSample, GlobalSampler,
     ProfileResult, ProfilePoint, ProfileInterval, ProfileLimit,
     LogTargetEvaluator, LogTargetResult, TargetColumnRole, DesignCandidate, DesignResult, DesignScore, DesignStatus, DesignStep,
     BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
@@ -77,6 +78,8 @@ __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "Observ
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
            "measured_input", "measurement_group", "saturation_pressure_observation", "BootstrapRecord", "BootstrapResult",
            "RefitRange", "RefitStart", "RefitStatistics", "bootstrap_multiplicities", "summarize_bootstrap",
+           "global_fit", "DifferentialEvolution", "GlobalFitControls", "GlobalFitResult", "GlobalMinimum",
+           "GlobalPolish", "GlobalSample", "GlobalSampler",
            "profile_likelihood", "ProfileResult", "ProfilePoint", "ProfileInterval", "ProfileLimit",
            "log_target_evaluator", "LogTargetEvaluator", "LogTargetResult", "TargetColumnRole",
            "score_design", "DesignCandidate", "DesignResult", "DesignScore", "DesignStatus", "DesignStep")
@@ -185,12 +188,12 @@ def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
     if family not in _FAMILIES:
         raise ParameterError(f"unknown parameter family {family}; expected one of {', '.join(_FAMILIES)}")
     if family.startswith("cation_"):
-        from .parameters import _cation_mixing
-        records = _cation_mixing(parameters._source[0] if parameters._source else {}, parameters.component_ids)
+        from .parameters import _ion_mixing
+        records = _ion_mixing(parameters._source[0] if parameters._source else {}, parameters.component_ids)
         if target is None and len(records) == 1:
             return [0]
         pair = sorted(target) if isinstance(target, tuple) and len(target) == 2 else []
-        return [_index([r["cations"] for r in records], pair, "cation pair")]
+        return [_index([r["ions"] for r in records], pair, "cation pair")]
     if family in ("born_c_dielectric", "ionic_region_relative_permittivity"):
         if target is not None:
             raise ParameterError(f"{family} is global and takes no component target")
@@ -1091,6 +1094,47 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         None if starts is None else [list(start) for start in starts], shared_iterations, shared_seconds, minimax, uncertainty,
         () if prediction_rows is None else prediction_rows, () if groups is None else groups, bootstrap,
         () if priors is None else priors, dict(calibration_laws or {}))
+
+
+def global_fit(
+        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        controls: GlobalFitControls, fit_controls: FitControls, weights: Sequence[float] | None = None,
+        thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
+        checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, singular_vectors: bool | None = None,
+        minimax: MinimaxRequest | None = None, uncertainty: MeasurementUncertainty | None = None,
+        groups: Sequence[int] | None = None, priors: Sequence[GaussianPrior] | None = None,
+        calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None,
+) -> GlobalFitResult:
+    """Screen a bounded fit and polish diverse starts with native least squares.
+
+    Declare all search controls, including ``de=None`` to omit differential
+    evolution. The declared fit start is sample zero and the sampler adds
+    ``sample_count`` points. Sobol accepts up to 32 optimizer coordinates,
+    including any active measured inputs. Every coordinate needs finite
+    bounds, and minimax is refused.
+
+    ``fit_controls`` supplies the solver options, workers and loss. The
+    search controls supply the fixed iteration maximum per polish and the
+    wall-time limit for the whole run. The declared start is polished in
+    addition to up to ``polish_count`` selections. Exact copies of the
+    declared start do not consume a selection. Failed samples retain their
+    typed cause. The screen counts value-only calls, including DE trials.
+    The polish counter sums the residual and Jacobian evaluations of the
+    local fits. A screen evaluation stop still permits polishing.
+
+    ``best`` is the lowest-cost usable local fit found. Its termination is
+    retained even when it hits an iteration limit. ``minima`` groups usable
+    converged fits within the optimizer-space infinity-norm distance of each
+    cluster representative. A time stop may leave a partial run and an
+    unestablished declared-start comparison. The search gives no certificate
+    of global optimality.
+    """
+    return logged(
+        _core.global_fit, parameters._native, thermochemistry, coordinates, observations,
+        () if weights is None else weights, fit_controls, controls, () if holds is None else holds,
+        () if checks is None else checks, None if baseline is None else baseline._native, bool(singular_vectors),
+        minimax, uncertainty, () if groups is None else groups, () if priors is None else priors,
+        dict(calibration_laws or {}))
 
 
 def profile_likelihood(
