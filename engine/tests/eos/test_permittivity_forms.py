@@ -313,7 +313,7 @@ def test_ion_pair_liquid_below_nonpositive_permittivity_endpoint() -> None:
         if name == "water":
             next(r for r in rows if r["family"] == "dielectric_temperature")["value"]["magnitude"] = 287.5
         else:
-            rows.append(_zuber_coefficient(f"{name}/alpha", "ion_suppression_coefficient", -24.5))
+            rows.append(_zuber_coefficient(f"{name}/alpha", "ion_specific_suppression_coefficient", -24.5))
     model = Mixture(Parameters.from_mapping(doc, components=COMPONENTS))
     assert model.state(T, rho=56033, x=X).pressure < 1e5 < model.state(T, rho=56034, x=X).pressure
     liquid = model.state(T, P=1e5, x=X, phase="liquid")
