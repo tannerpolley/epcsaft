@@ -6,6 +6,7 @@
 #include "core/linear_error.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/trace.hpp"
+#include "core/x87_precision.hpp"
 #include "equilibrium/stoichiometry.hpp"
 
 #include <Eigen/LU>
@@ -1468,35 +1469,64 @@ PhysicalProjection<Base> physical_projection(const CompiledSystem& c, const Phas
 template PhysicalProjection<double> physical_projection(const CompiledSystem&, const PhasePoint&);
 template PhysicalProjection<WiderScalar> physical_projection(const CompiledSystem&, const PhasePointValues<WiderScalar>&);
 
-EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& declared, const EquilibriumResult& result,
-    const PhasePoint* prepared, bool counted, bool plane_rows, const Series& prescribed, bool) {
+template <typename Base>
+static EquilibriumNumericalEstimates numerical_estimates(const CompiledSystem& declared, const EquilibriumResult& result,
+    const PhasePointValues<Base>* prepared, bool plane_rows, const Series& prescribed, bool replay,
+    const std::vector<Base>& internal, const DriverLimits* limits) {
+    using Vector = typename PhysicalProjection<Base>::Vector;
     if (result.has_state() && !same_result_origin(declared, result))
         throw std::invalid_argument("numerical estimate result does not match the compiled system");
-    core::CalculationWork work(counted);
     EquilibriumNumericalEstimates out;
     out.dimension = result.coordinates.size();
+    out.precision_bits = std::numeric_limits<Base>::digits;
     if (!result.has_state() || !result.declaration) {
         out.cause = "original_state_unavailable";
         return out;
     }
     try {
+        if constexpr (std::is_same_v<Base, double>) {
+            const auto* endpoint = result.prepared_endpoint.get();
+            if (!endpoint || !core::bitwise_equal(endpoint->point, result.coordinates)) endpoint = nullptr;
+            if (prepared != endpoint) prepared = nullptr;
+            const auto& stored = result.numerical_estimates;
+            if (!replay && !plane_rows && prescribed.empty() && endpoint && stored
+                && stored->precision_bits == std::numeric_limits<WiderScalar>::digits
+                && stored->dimension == out.dimension && stored->residuals.size() == out.dimension)
+                return *stored;
+        } else {
+            if (!internal.empty() && internal.size() != out.dimension) throw std::invalid_argument("internal coordinate shape");
+            if (!vector(internal).allFinite()) {
+                out.cause = "nonfinite_internal_coordinates";
+                return out;
+            }
+        }
         const auto c = classify_result(declared, result);
-        const bool reuse = prepared && prepared == result.prepared_endpoint.get()
-            && core::bitwise_equal(prepared->point, result.coordinates);
-        const auto owned = reuse ? std::nullopt : std::optional(c.prepare(result.coordinates, false));
+        const auto prepare = [&](const std::vector<Base>& point, bool state_only) {
+            if (limits && (limits->expired() || !limits->spend(limits->evaluations, limits->evaluation_cap)))
+                throw BudgetExhausted("work budget exhausted during returned-point estimate");
+            return c.prepare_values(point, state_only);
+        };
+        const auto exported = [&] {
+            if constexpr (std::is_same_v<Base, double>) return prepare(result.coordinates, false);
+            else return prepare(std::vector<Base>(result.coordinates.begin(), result.coordinates.end()), false);
+        };
+        const auto owned = prepared ? std::nullopt : std::optional(exported());
         const auto& at = owned ? *owned : *prepared;
-        if (!(at.pressure > 0.0 && std::isfinite(at.pressure))) {
+        if (!(at.pressure > 0.0 && wide_math::isfinite(at.pressure))) {
             out.cause = "nonpositive_or_nonfinite_pressure";
             return out;
         }
         const auto n = at.point.size(), m = c.component_count();
-        const auto u = c.row_uncertainty(at);
+        const auto u = [&] {
+            if constexpr (std::is_same_v<Base, double>) return c.row_uncertainty(at);
+            else return c.row_uncertainty_at(at, {});
+        }();
         if (!u.cause.empty() || c.rows.size() != n) {
             out.cause = u.cause.empty() ? "defining_jacobian_shape" : u.cause;
             return out;
         }
         const auto j = matrix(c.jacobian_at(at), n, n);
-        const auto map = plane_rows ? PhysicalProjection<double>{} : physical_projection(c, at);
+        const auto map = plane_rows ? PhysicalProjection<Base>{} : physical_projection(c, at);
         const Vector scale = plane_rows ? physical_scale(c, at) : map.scale;
         Vector floor = row_floor(j, scale, u);
         if (!prescribed.empty()) {
@@ -1520,36 +1550,63 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
         }
         if (!c.reference_diagnostics.empty() || !c.solids.empty())
             out.source_reference_method = "local source-reference error projected by the defining Jacobian";
-        out.row_terms = u.terms;
-        out.row_inner = u.inner;
-        out.row_floor = coefficients(floor);
-        out.physical_scale = coefficients(scale);
+        const auto narrow = [](const auto& values) {
+            return Series(values.data(), values.data() + values.size());
+        };
+        out.row_terms = narrow(u.terms);
+        out.row_inner = narrow(u.inner);
+        out.row_floor = narrow(floor);
+        out.physical_scale = narrow(scale);
         out.cause.clear();
         if (plane_rows) return out;
-        out.residuals = c.evaluate_at(at).values;
-        const EquilibratedFactor f(j);
+        const auto rows = c.evaluate_at(at).values;
+        out.residuals = narrow(rows);
+        const auto f = [&] {
+            if constexpr (std::is_same_v<Base, double>) return EquilibratedFactor(j);
+            // The wide returned-point solve equilibrates J diag(h), with h already included in the floor.
+            else return EquilibratedSystem<Base>(j * scale.asDiagonal());
+        }();
         if (f.factored) {
             out.rank = f.lu.rank();
-            out.threshold = f.lu.threshold();
+            out.threshold = double(f.lu.threshold());
         }
-        if (f.status() != Status::Available || !floor.allFinite() || !all_numeric(out.residuals)) {
+        if (f.status() != Status::Available || !floor.allFinite() || !vector(rows).allFinite()) {
             out.cause = !f.factored ? "nonfinite_defining_jacobian" : out.rank != n ? "defining_jacobian_rank" : "nonfinite_ordinates";
             return out;
         }
-        out.inverse_norm = matrix_norm(f.lu.inverse());
-        out.condition = matrix_norm(f.scaled) * out.inverse_norm;
-        const Vector rhs = f.row.cwiseProduct(vector(out.residuals));
-        const Vector d = f.solve_scaled(rhs);
-        out.backward_error = f.error(core::compensated_defect(f.scaled, d, rhs), d, rhs);
-        Vector radius = f.radii(map.gradient, vector(out.residuals), floor);
+        Vector radius;
+        if constexpr (std::is_same_v<Base, double>) {
+            out.inverse_norm = matrix_norm(f.lu.inverse());
+            out.condition = matrix_norm(f.scaled) * out.inverse_norm;
+            const Vector rhs = f.row.cwiseProduct(vector(rows));
+            const Vector d = f.solve_scaled(rhs);
+            out.backward_error = f.error(core::compensated_defect(f.scaled, d, rhs), d, rhs);
+            radius = f.radii(map.gradient, vector(rows), floor);
+        } else {
+            auto e = core::linear_error(j, vector(rows), map.gradient, floor, f.row, scale.cwiseProduct(f.column), &f.lu);
+            out.inverse_norm = double(e.inverse_norm);
+            out.condition = double(e.condition);
+            out.backward_error = double(e.backward);
+            if (!e.cause.empty()) {
+                out.cause = e.cause;
+                return out;
+            }
+            radius = std::move(e.radius);
+        }
+        Vector before;
+        if (!internal.empty()) before = physical_projection(c, prepare(internal, true)).values;
         const auto project = [&](std::size_t i, double published, bool positive = false) {
+            if (before.size()) radius[i] += positive ? log_difference(map.values[i], before[i])
+                                                   : wide_math::abs(map.values[i] - before[i]);
             auto value = project_numerical_estimate(published, map.values[i], radius[i], positive, map.gradient.row(i).isZero(0.0));
+            if constexpr (!std::is_same_v<Base, double>)
+                if (!value.available && out.cause.empty()) out.cause = value.cause;
             radius[i] = positive ? value.chart : value.absolute;
             return value;
         };
         out.temperature = project(0, *result.temperature);
         out.pressure = project(1, *result.pressure);
-        if (c.problem.loading) out.loading = project(radius.size() - 1, map.values[map.values.size() - 1]);
+        if (c.problem.loading) out.loading = project(radius.size() - 1, double(map.values[map.values.size() - 1]));
         bool domain = radius.allFinite();
         for (std::size_t p = 0; p < at.amount.size(); ++p) {
             const auto i = 2 + p * (3 + m);
@@ -1576,7 +1633,9 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
                 domain &= out.composition.back().absolute <= std::min(x, 1.0 - x);
             }
         }
-        out.physical_radius = physical_radius(c, at, radius);
+        if (limits) limits->check();
+        if (!out.cause.empty()) return out;
+        out.physical_radius = double(physical_radius(c, at, radius));
         if (!domain) {
             out.cause = "unresolved_domain";
             const auto unresolved = [&](auto& e) { e.resolved = false; e.cause = out.cause; };
@@ -1594,9 +1653,17 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
 }
 
 EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result,
-    const std::vector<WiderScalar>&, const DriverLimits* limits) {
+    const PhasePoint* prepared, bool counted, bool plane_rows, const Series& prescribed, bool replay) {
+    core::CalculationWork work(counted);
+    return numerical_estimates<double>(c, result, prepared, plane_rows, prescribed, replay, {}, nullptr);
+}
+
+EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result,
+    const std::vector<WiderScalar>& internal, const DriverLimits* limits) {
     if (limits) limits->check();
-    return equilibrium_numerical_estimates(c, result);
+    [[maybe_unused]] const core::ScopedX87Precision precision;
+    core::CalculationWork work(core::CalculationWork::active_limit() != nullptr);
+    return numerical_estimates<WiderScalar>(c, result, nullptr, false, {}, false, internal, limits);
 }
 
 EquilibriumNumericalEstimates equilibrium_numerical_estimates(const HelmholtzModel& model, const EquilibriumResult& result) {

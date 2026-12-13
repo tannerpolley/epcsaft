@@ -11,36 +11,41 @@ using Kind = SolvedStateObservableKind;
 using Status = SolvedStateActionStatus;
 using Series = std::vector<double>;
 
-inline auto vector(const Series& values) { return Eigen::Map<const Vector>(values.data(), values.size()); }
+template <typename Base>
+inline auto vector(const std::vector<Base>& values) {
+    return Eigen::Map<const Eigen::Matrix<Base, Eigen::Dynamic, 1>>(values.data(), values.size());
+}
 inline Series coefficients(const Vector& values) { return {values.data(), values.data() + values.size()}; }
-inline Matrix matrix(const Series& values, std::size_t rows, std::size_t columns) {
+template <typename Base>
+inline Eigen::Matrix<Base, Eigen::Dynamic, Eigen::Dynamic> matrix(const std::vector<Base>& values, std::size_t rows, std::size_t columns) {
     if (values.size() != rows * columns) throw std::invalid_argument("equilibrium Jacobian shape");
-    using RowMajor = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+    using RowMajor = Eigen::Matrix<Base, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
     return Eigen::Map<const RowMajor>(values.data(), rows, columns);
 }
 inline double norm(const Vector& v) { return v.lpNorm<Eigen::Infinity>(); }
 inline double matrix_norm(const Matrix& m) { return m.cwiseAbs().rowwise().sum().maxCoeff(); }
 inline bool moves(const Series& values) { return std::any_of(values.begin(), values.end(), [](double v) { return v != 0.0; }); }
 
-struct EquilibratedFactor {
-    Matrix scaled;
-    Vector row, column;
-    Eigen::FullPivLU<Matrix> lu;
+template <typename Base>
+struct EquilibratedSystem {
+    Eigen::Matrix<Base, Eigen::Dynamic, Eigen::Dynamic> scaled;
+    Eigen::Matrix<Base, Eigen::Dynamic, 1> row, column;
+    Eigen::FullPivLU<decltype(scaled)> lu;
     bool factored = false;
     bool scale_overflow = false;
-    mutable std::optional<double> condition;
 
-    explicit EquilibratedFactor(const Matrix& j) {
+    explicit EquilibratedSystem(const decltype(scaled)& j) {
         if (!j.size() || !j.allFinite()) return;
-        const auto power = [&](double v) {
+        const auto power = [&](Base v) -> Base {
+            using std::exp2, std::log2, std::round;
             if (v == 0.0) return 1.0;
-            const double exponent = -std::round(std::log2(v));
+            const Base exponent = -round(log2(v));
             // Leave a line unscaled when no finite power of two can normalize it.
-            if (exponent >= std::numeric_limits<double>::max_exponent) {
+            if (exponent >= std::numeric_limits<Base>::max_exponent) {
                 scale_overflow = true;
                 return 1.0;
             }
-            return std::exp2(std::max(exponent, -1022.0));
+            return exp2(std::max(exponent, Base(std::numeric_limits<Base>::min_exponent - 1)));
         };
         column = j.cwiseAbs().colwise().maxCoeff().transpose().unaryExpr(power);
         scaled = j * column.asDiagonal();
@@ -56,6 +61,11 @@ struct EquilibratedFactor {
         if (!factored || scaled.rows() != scaled.cols()) return Status::NonfiniteJacobian;
         return lu.rank() == scaled.cols() ? Status::Available : Status::RankDeficient;
     }
+};
+
+struct EquilibratedFactor : EquilibratedSystem<double> {
+    using EquilibratedSystem::EquilibratedSystem;
+    mutable std::optional<double> condition;
 
     double conditioning() const {
         if (!condition) condition = matrix_norm(scaled) * matrix_norm(lu.inverse());
@@ -171,16 +181,18 @@ struct Center {
     }
 };
 
-inline Vector physical_scale(const CompiledSystem& c, const PhasePoint& at) {
-    Vector scale = Vector::Ones(at.point.size());
+template <typename Base>
+inline auto physical_scale(const CompiledSystem& c, const PhasePointValues<Base>& at) {
+    Eigen::Matrix<Base, Eigen::Dynamic, 1> scale = Eigen::Matrix<Base, Eigen::Dynamic, 1>::Ones(at.point.size());
     if (c.problem.pressure.free) scale[c.primal_size - 1] = pressure_scale(at.pressure);
-    if (c.problem.temperature.free) scale[c.primal_size - c.free_intensive_count] = std::max(at.temperature, 1.0);
+    if (c.problem.temperature.free) scale[c.primal_size - c.free_intensive_count] = std::max(at.temperature, Base(1));
     for (const auto& solid : c.solids) if (solid.column) scale[*solid.column] = c.feed_total;
     for (const auto& shape : at.shape) if (shape.amount) scale[*shape.amount] = c.feed_total;
     return scale;
 }
 
-inline Vector row_floor(const Matrix& j, const Vector& scale, const RowUncertainty& u) {
+template <typename Jacobian, typename Scale, typename Base>
+inline auto row_floor(const Jacobian& j, const Scale& scale, const RowUncertaintyValues<Base>& u) {
     return core::canonical_row_floor(j, scale, vector(u.terms), vector(u.inner));
 }
 

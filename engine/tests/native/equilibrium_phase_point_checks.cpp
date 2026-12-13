@@ -921,6 +921,52 @@ void check_s2() {
 void check_pure_saturation() {
     using namespace epcsaft;
     using namespace epcsaft::equilibrium;
+    {
+        // A quarter-ulp pressure displacement vanishes if the internal point is narrowed.
+        const HelmholtzModel model(properties_support::neutral_binary());
+        const auto c = compile_problem(model, equilibrium_support::bubble_at(180.0));
+        auto result = solve_compiled(c);
+        CHECK(result.has_state() && result.prepared_endpoint);
+        std::vector<WiderScalar> internal(result.coordinates.begin(), result.coordinates.end());
+        const auto exported = equilibrium_numerical_estimates(c, result, internal);
+        const auto rows = c.evaluate_at(c.prepare_values(internal, false)).values;
+        CHECK(exported.residuals.size() == rows.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) CHECK(exported.residuals[i] == double(rows[i]));
+        const double p = *result.pressure, dp = (std::nextafter(p, INFINITY) - p) / 4;
+        internal[c.primal_size - 1] += dp;
+        constexpr double dlog = 0x1p-20;
+        internal[c.shape[1].volume] += dlog;
+        const auto moved = equilibrium_numerical_estimates(c, result, internal);
+        CHECK(exported.cause.empty() && moved.cause.empty());
+        CHECK(moved.precision_bits == std::numeric_limits<WiderScalar>::digits);
+        CHECK(exported.pressure.absolute >= p * std::numeric_limits<double>::epsilon());
+        CHECK(moved.residuals == exported.residuals && moved.physical_radius > exported.physical_radius);
+        recording_support::compare("wide-export/P", "pressure radius increment", "Pa",
+            moved.pressure.absolute - exported.pressure.absolute, dp, recording_support::Rule::SymmetricClose,
+            0, 1e-10, "internal pressure displacement");
+        recording_support::compare("wide-export/rho", "log density radius increment", "1",
+            moved.densities.at(1).chart - exported.densities.at(1).chart, dlog, recording_support::Rule::SymmetricClose,
+            0, 1e-10, "log packing displacement at fixed composition and temperature");
+        result.numerical_estimates = moved;
+        const auto observed = equilibrium_numerical_estimates(model, result);
+        CHECK(observed.precision_bits == moved.precision_bits && observed.pressure.absolute == moved.pressure.absolute
+            && observed.physical_radius == moved.physical_radius && observed.residuals == moved.residuals);
+        const auto replayed = equilibrium_numerical_estimates(c, result, nullptr, false, false, {}, true);
+        CHECK(replayed.precision_bits == std::numeric_limits<double>::digits && replayed.residuals == c.evaluate(result.coordinates).values);
+
+        auto singular = c;
+        singular.rows.back() = singular.rows.front();
+        const auto rank = equilibrium_numerical_estimates(singular, result, internal);
+        CHECK(rank.cause == "defining_jacobian_rank" && rank.rank < rank.dimension && !std::isfinite(rank.physical_radius));
+        internal.front() = std::numeric_limits<WiderScalar>::quiet_NaN();
+        const auto invalid = equilibrium_numerical_estimates(c, result, internal);
+        CHECK(invalid.cause == "nonfinite_internal_coordinates" && !std::isfinite(invalid.physical_radius));
+        std::printf("wide-export,bits=%zu,radius=%.17g,moved=%.17g,observed=%.17g,rank=%zu/%zu,%s,%s\n",
+            moved.precision_bits, exported.physical_radius, moved.physical_radius, observed.physical_radius,
+            rank.rank, rank.dimension, rank.cause.c_str(), invalid.cause.c_str());
+        result.coordinates[c.primal_size - 1] = NAN;
+        CHECK(equilibrium_numerical_estimates(c, result).cause == "nonpositive_or_nonfinite_pressure");
+    }
     const HelmholtzModel propane(caloric_specification_checks::propane_parameters());
     for (const auto& [temperature, observed_move] : std::vector<std::pair<double, double>>{{300, 0}, {375.13, 1.8e-10}, {375.139, 9.5e-9}}) {
         auto problem = equilibrium_support::bubble_at(temperature); problem.feed.values = {1};
