@@ -163,6 +163,10 @@ else
     highs_dep = highs_project.get_variable('highs_dep')
     highs_conf_file = highs_project.get_variable('highs_conf_file')
   endif
+  # Static HiGHS uses dlopen and friends, separate from libc on the Conda Linux sysroot.
+  if linux
+    highs_dep = declare_dependency(dependencies: [highs_dep, cpp.find_library('dl')])
+  endif
 
   # The order is the layer order. Nothing here may include nanobind — that is
   # bindings/, and it is the only place. contributions/ is header-only: the terms
@@ -367,6 +371,7 @@ properties_checks = executable(
         'tests/native/properties_virial_checks.cpp',
         'tests/native/properties_temperature_law_checks.cpp',
         'tests/native/properties_pathway_weight_checks.cpp',
+        'tests/native/properties_ion_mixing_checks.cpp',
         'tests/native/properties_cation_mixing_checks.cpp'),
   dependencies: private_check_deps,
   kwargs: private_check_kwargs,
