@@ -82,9 +82,11 @@ def test_bubble_boundary_actions(evidence: Any) -> None:
     dp_dt = eq.derivative(model, state, "Pressure", "temperature_k").action
     assert dp_dt is not None
     location = eq.BoundaryLocation("pressure_pa", raise_p, warm)
+    fraction = ("PhaseFraction", "V")
+    cp = "EquilibriumIsobaricHeatCapacity"
     result = eq.boundary_actions(model, event, [
-        ("PhaseFraction", "V"), ("PhaseCompressibilityFactor", "V"),
-        ("PhaseLogFugacityCoefficient", "V", "nitrogen"), ("PhaseMolarDensity", "L"),
+        fraction, ("PhaseCompressibilityFactor", "V"),
+        ("PhaseLogFugacityCoefficient", "V", "nitrogen"), ("PhaseMolarDensity", "L"), cp,
     ], location)
     assert result.event.status == eq.BoundaryStatus.Transverse, result.event.cause
     assert result.location is not None and result.location.denominator.resolved
@@ -98,7 +100,10 @@ def test_bubble_boundary_actions(evidence: Any) -> None:
         assert absent.status == eq.SolvedStateActionStatus.PhaseBoundaryNotDifferentiable
         assert absent.value is absent.action is None
     assert left.actions.results[3].action is not None
-    share, z, ln_phi, density = right.actions.results
+    share, z, ln_phi, density, right_cp = right.actions.results
+    for heat_capacity in (left.actions.results[-1], right_cp):
+        assert heat_capacity.status == eq.SolvedStateActionStatus.Available
+        assert heat_capacity.value is not None and heat_capacity.action is not None
     assert share.value == 0 and share.action is not None and share.action > 0
     same(evidence, "bubble/event/vapor_fraction_per_arc", share.action, right.indicator.slope, rtol=1e-10)
     vapor = model.state(240., rho=state.molar_densities[1], x=state.phase_mole_fractions(1))
@@ -110,7 +115,7 @@ def test_bubble_boundary_actions(evidence: Any) -> None:
 
     rejected = eq.BoundaryEvent(event.kind, "V", state, warm, bracket=(-1., 1.),
                                 status=eq.BoundaryStatus.InconsistentEventSide, cause="negative_after_amount")
-    blocked = eq.boundary_actions(model, rejected, [("PhaseFraction", "V")], location)
+    blocked = eq.boundary_actions(model, rejected, [fraction], location)
     assert (blocked.event.status, blocked.event.cause) == (rejected.status, rejected.cause)
     assert blocked.event.bracket == rejected.bracket and blocked.event.boundary.pressure == state.pressure
     assert blocked.event.before.actions is blocked.event.after.actions is None
@@ -126,6 +131,20 @@ def test_bubble_boundary_actions(evidence: Any) -> None:
     for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", "V"), ("PhaseFraction", "V", "nitrogen")):
         with pytest.raises(ValueError, match="observable"):
             eq.boundary_actions(model, event, [invalid])
+
+    # The after side needs fixed pressure and a free vapor amount.
+    inconsistent = eq.BoundaryEvent(event.kind, "V", state, warm, after=eq.BoundaryBranch(state.declaration))
+    failed = eq.boundary_actions(model, inconsistent, [fraction], location).event
+    expected = (eq.BoundaryStatus.InconsistentEventSide, "inconsistent_event_side")
+    assert (failed.status, failed.cause) == expected
+    for source in (failed, inconsistent):
+        refusal = eq.boundary_actions(model, source, [fraction, cp], location)
+        assert (refusal.event.status, refusal.event.cause) == expected
+        assert refusal.event.before.actions is refusal.event.after.actions is None
+        assert refusal.location is not None and refusal.location.action is None
+    for source in (rejected, blocked.event):
+        with pytest.raises(ValueError, match="observable"):
+            eq.boundary_actions(model, source, ["PhaseFraction"], location)
 
 
 def test_carbon_dioxide_nitrogen_bubble_pressure_actions(evidence: Any) -> None:
