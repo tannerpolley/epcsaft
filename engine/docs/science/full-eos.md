@@ -929,12 +929,12 @@ and `reference_limit_terminal_pair` are retained qualification calculations.
 No terminal-change error is measured by the analytic method; retain actual
 density and site diagnostics without assigning a zero error estimate.
 
-A neutral solute in one pure solvent of an all-neutral model has the
-fugacity-based Henry constant of EqID: `henry_constant_px`, read from one unit
-reaction row of the same reference owner and analytic solvent insertion. It is
-`lim f/x`, not the partial-pressure volatility `p/x`. Normalized
-infinite-dilution activity coefficients tend to one and carry no absolute
-fugacity scale.
+For an absent neutral molecule, EqID: `henry_constant_px` uses fugacity on
+a pure solvent, a solvent blend or an electroneutral brine. Its symmetric
+activity coefficient uses the pure solute liquid standard. The ionic
+asymmetric convention above remains separate. The Sechenov secant compares
+two molecular Henry constants on a solvent-mass basis. It describes those
+endpoints only and excludes speciation and analytical uptake.
 
 Thermochemical standard states and reaction correlations belong to the common
 Engine property/formulation owners; they do not modify the residual EOS.

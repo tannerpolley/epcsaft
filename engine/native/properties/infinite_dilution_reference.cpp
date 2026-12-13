@@ -229,93 +229,105 @@ double reference_solvent_mass(const std::vector<double> &x, const Parameters &p,
     return mass;
 }
 
+using Status = MixingStatus;
+std::optional<double> log_phi(const State &s, std::size_t i) {
+    return s.log_fugacity_coefficient ? (*s.log_fugacity_coefficient)[i] : std::nullopt;
+}
 } // namespace
+
+void HelmholtzModel::close_reference(MixingReference &ref, double t, double p, const std::vector<double> &composition,
+                                     Branch side, DensityScanCache *scan, bool sibling, bool derived) const {
+    if (side == Branch::Unspecified) {
+        ref.status = Status::MissingBranch;
+        ref.cause = "explicit density branch required";
+        return;
+    }
+    if (parameters_.ideal_gas && side == Branch::Liquid) {
+        ref.status = Status::BranchUnavailable;
+        ref.cause = "ideal gas has no liquid branch";
+        return;
+    }
+    auto &slot = sibling ? ref.sibling : ref.state;
+    try {
+        slot = state_at_pressure_cached(t, p, composition, side, {}, derived, true, scan);
+    } catch (const core::FluidDomainError &error) {
+        ref.status = Status::BranchUnavailable;
+        ref.cause = error.what();
+        return;
+    } catch (const std::runtime_error &error) {
+        ref.status = Status::DensityUnavailable;
+        ref.cause = error.what();
+        return;
+    }
+    const auto &s = *slot;
+    if (!s.density_pressure_closure->requested_tolerance_met ||
+        !properties::regular_density(s.molar_density, s.pressure_density_derivative, s.density_convergence)) {
+        ref.status = Status::DensityUnavailable;
+        ref.cause = "pressure closure or positive regular density response unavailable";
+    } else if (const auto cause = s.density_loop.density_reference_refusal(s.density_branch, s.molar_density, side)) {
+        ref.status = Status::BranchUnavailable;
+        ref.cause = *cause;
+    } else if (side == Branch::Liquid && s.returned_density_branch() != side) {
+        ref.status = Status::BranchUnavailable;
+        ref.cause = "finite density search did not establish liquid identity";
+    } else {
+        ref.status = Status::Available;
+    }
+}
+
+MixingReference HelmholtzModel::pure_reference(double t, double p, std::size_t i, Branch side,
+                                               const MixingReference *endpoint) const {
+    MixingReference ref;
+    ref.requested = side;
+    if (parameters_.charge_number.at(i) != 0) {
+        ref.status = Status::ChargedSpecies;
+        ref.cause = "occupied ion has no neutral pure reference";
+        return ref;
+    }
+    const auto pure = unit(parameters_.component_count(), i);
+    DensityScanCache scan;
+    if (endpoint && endpoint->requested == side)
+        ref = *endpoint;
+    else
+        close_reference(ref, t, p, pure, side, &scan);
+    if (ref.status != Status::Available || ref.state->stable_root_count == 1) return ref;
+    const auto other = side == Branch::Liquid ? Branch::Vapor : Branch::Liquid;
+    if (endpoint && endpoint->requested == other && endpoint->status == Status::Available)
+        ref.sibling = endpoint->state;
+    else
+        close_reference(ref, t, p, pure, other, &scan, true);
+    if (ref.status != Status::Available) return ref;
+    const auto selected = log_phi(*ref.state, i), alternate = log_phi(*ref.sibling, i);
+    if (!selected || !alternate || !std::isfinite(*selected - *alternate) ||
+        ref.state->molar_density == ref.sibling->molar_density) {
+        ref.status = Status::PropertyUnavailable;
+        ref.cause = "distinct pure sibling fugacity comparison unavailable";
+        return ref;
+    }
+    ref.log_phi_gap = *selected - *alternate;
+    if (*ref.log_phi_gap > solver_options().value(policy::row)) {
+        ref.status = Status::UnstableReference;
+        ref.cause = "selected pure branch has higher Gibbs energy than its sibling";
+    }
+    return ref;
+}
 
 MixingProperties HelmholtzModel::mixing_properties(double t, double p, const std::vector<double> &x, Branch branch,
                                                   const std::vector<Branch> &phases,
                                                   const std::vector<MixingQuantity> &quantities) const {
     core::Scope scope("mixing_properties");
-    using Status = MixingStatus;
     using Q = MixingQuantity;
     validate_composition(x);
     if (phases.size() != x.size() || quantities.empty())
         throw std::invalid_argument("mixing requires component-order pure branches and at least one quantity");
     MixingProperties out;
     out.pure.resize(x.size());
-    const auto close = [&](MixingReference &ref, const std::vector<double> &composition, Branch side,
-                           DensityScanCache *scan, bool sibling = false) {
-        if (side == Branch::Unspecified) {
-            ref.status = Status::MissingBranch;
-            ref.cause = "explicit density branch required";
-            return;
-        }
-        if (parameters_.ideal_gas && side == Branch::Liquid) {
-            ref.status = Status::BranchUnavailable;
-            ref.cause = "ideal gas has no liquid branch";
-            return;
-        }
-        auto &slot = sibling ? ref.sibling : ref.state;
-        try {
-            slot = state_at_pressure_cached(t, p, composition, side, {}, false, true, scan);
-        } catch (const std::runtime_error &error) {
-            ref.status = Status::DensityUnavailable;
-            ref.cause = error.what();
-            return;
-        }
-        const auto &s = *slot;
-        if (!s.density_pressure_closure->requested_tolerance_met ||
-            !properties::regular_density(s.molar_density, s.pressure_density_derivative, s.density_convergence)) {
-            ref.status = Status::DensityUnavailable;
-            ref.cause = "pressure closure or positive regular density response unavailable";
-        } else if (const auto cause = s.density_loop.density_reference_refusal(s.density_branch, s.molar_density, side)) {
-            ref.status = Status::BranchUnavailable;
-            ref.cause = *cause;
-        } else if (side == Branch::Liquid && s.returned_density_branch() != side) {
-            ref.status = Status::BranchUnavailable;
-            ref.cause = "finite density search did not establish liquid identity";
-        } else {
-            ref.status = Status::Available;
-        }
-    };
     out.mixture.requested = branch;
-    close(out.mixture, x, branch, nullptr);
-    const auto log_phi = [](const State &s, std::size_t i) {
-        return s.log_fugacity_coefficient ? (*s.log_fugacity_coefficient)[i] : std::nullopt;
-    };
+    close_reference(out.mixture, t, p, x, branch, nullptr);
     for (std::size_t i = 0; i < x.size(); ++i) {
-        auto &ref = out.pure[i];
-        ref.requested = phases[i];
-        if (x[i] == 0) continue;
-        if (parameters_.charge_number[i] != 0) {
-            ref.status = Status::ChargedSpecies;
-            ref.cause = "occupied ion has no neutral pure reference";
-            continue;
-        }
-        const auto pure = unit(x.size(), i);
-        DensityScanCache scan;
-        if (x == pure && branch == phases[i])
-            ref = out.mixture;
-        else
-            close(ref, pure, phases[i], &scan);
-        if (ref.status != Status::Available || ref.state->stable_root_count == 1) continue;
-        const auto other = phases[i] == Branch::Liquid ? Branch::Vapor : Branch::Liquid;
-        if (x == pure && branch == other && out.mixture.status == Status::Available)
-            ref.sibling = out.mixture.state;
-        else
-            close(ref, pure, other, &scan, true);
-        if (ref.status != Status::Available) continue;
-        const auto selected = log_phi(*ref.state, i), alternate = log_phi(*ref.sibling, i);
-        if (!selected || !alternate || !std::isfinite(*selected - *alternate) ||
-            ref.state->molar_density == ref.sibling->molar_density) {
-            ref.status = Status::PropertyUnavailable;
-            ref.cause = "distinct pure sibling fugacity comparison unavailable";
-            continue;
-        }
-        ref.log_phi_gap = *selected - *alternate;
-        if (*ref.log_phi_gap > solver_options().value(policy::row)) {
-            ref.status = Status::UnstableReference;
-            ref.cause = "selected pure branch has higher Gibbs energy than its sibling";
-        }
+        out.pure[i].requested = phases[i];
+        if (x[i] != 0)
+            out.pure[i] = pure_reference(t, p, i, phases[i], x == unit(x.size(), i) ? &out.mixture : nullptr);
     }
     const bool admitted = out.mixture.status == Status::Available &&
         std::all_of(out.pure.begin(), out.pure.end(), [](const auto &r) {
@@ -766,46 +778,157 @@ SpeciesActivities species_activities(const std::vector<double> &x, const State *
     return out;
 }
 
+namespace {
+
+enum class HenryRequest { Endpoint, Full };
+
+// EqID: henry_constant_px. One closed liquid and one pressure lift per direction for the whole probe set.
+std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, double p,
+                                         const std::vector<double> &x, std::vector<std::size_t> solutes,
+                                         HenryRequest request) {
+    ReferenceTaylorBatch batch(model, x);
+    const auto &z = model.parameters().charge_number;
+    std::sort(solutes.begin(), solutes.end());
+    if (solutes.empty() || solutes.back() >= x.size() ||
+        std::adjacent_find(solutes.begin(), solutes.end()) != solutes.end() ||
+        std::any_of(solutes.begin(), solutes.end(), [&](auto i) { return x[i] != 0; }))
+        throw std::invalid_argument("Henry constants require distinct known solutes absent from the background");
+    const auto values = request == HenryRequest::Full ? model.active_parameter_values() : std::vector<double>{};
+    MixingReference background;
+    if (std::any_of(solutes.begin(), solutes.end(), [&](auto i) { return z[i] == 0; }))
+        model.close_reference(background, t, p, x, Branch::Liquid, nullptr, false, request == HenryRequest::Endpoint);
+    std::vector<HenryConstant> result;
+    result.reserve(solutes.size());
+    for (const auto i : solutes) {
+        auto &item = result.emplace_back();
+        item.component_index = i;
+        item.parameter_columns.resize(values.size());
+        if (z[i]) {
+            item.status = RefStatus::NonNeutralDeclaration;
+            item.message = "Henry insertion requires a neutral solute";
+            continue;
+        }
+        if (background.status != Status::Available) {
+            item.status = RefStatus::DensityUnavailable;
+            item.message = background.cause;
+            continue;
+        }
+        const auto insertion = unit(x.size(), i);
+        const ReferencePoint point{model, t, *background.state, batch, values};
+        const auto central = point.contract(insertion, {}, false);
+        if (!central.action) {
+            item.message = "neutral insertion unavailable: " + std::to_string(int(central.status));
+            continue;
+        }
+        item.raw_log_reference = central.action;
+        const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
+        const double h = rt * std::exp(*central.action);
+        if (std::isfinite(h) && h > 0) {
+            item.henry_constant_px = h;
+            item.status = RefStatus::Available;
+        } else {
+            item.message = "Henry constant transform is nonfinite or zero";
+        }
+        if (request == HenryRequest::Endpoint) {
+            // d ln H / dP = Vbar_i / RT. Use the closed state's actual pressure defect and site floor.
+            const auto &s = *background.state;
+            const auto &closure = *s.density_pressure_closure;
+            const double rho = s.molar_density;
+            const double dp = std::abs(closure.signed_residual_pa) +
+                properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
+                s.density_convergence->floor.value_or(0) * rho * rt;
+            if (s.partial_molar_volume && s.partial_molar_volume->at(i))
+                item.log_uncertainty = std::abs(*s.partial_molar_volume->at(i)) * dp / rt +
+                    policy::REFERENCE_LOG_FLOOR.value * std::max(1., std::abs(*central.action - std::log(p / rt)));
+            continue;
+        }
+        auto &pure = item.pure_liquid;
+        pure = model.pure_reference(t, p, i, Branch::Liquid);
+        if (pure.status == Status::Available) {
+            const auto denominator = log_phi(*pure.state, i);
+            if (denominator) {
+                const double log_gamma = *central.action - std::log(p / rt) - *denominator;
+                if (std::isfinite(log_gamma)) item.log_gamma_infinity = log_gamma;
+                const double gamma = std::exp(log_gamma);
+                if (std::isfinite(gamma) && gamma > 0) item.gamma_infinity = gamma;
+            } else {
+                pure.status = Status::PropertyUnavailable;
+                pure.cause = "pure liquid log fugacity coefficient unavailable";
+            }
+        }
+        for (std::size_t j = 0; j < values.size(); ++j) {
+            auto &column = item.parameter_columns[j];
+            const auto dl = point.contract(insertion, {0, 0, j}, false);
+            column.insertion_status = dl.status;
+            if (!dl.action) continue;
+            column.log_henry = dl.action;
+            if (item.henry_constant_px && std::isfinite(h * *dl.action))
+                column.henry_constant_px = h * *dl.action;
+            if (!item.log_gamma_infinity) continue;
+            const auto dpure = ReferencePoint{model, t, *pure.state, batch, values}.contract(insertion, {0, 0, j}, false);
+            column.pure_status = dpure.status;
+            if (dpure.action && std::isfinite(*dl.action - *dpure.action))
+                column.log_gamma_infinity = *dl.action - *dpure.action;
+        }
+    }
+    return result;
+}
+
+} // namespace
+
 std::vector<HenryConstant> henry_constants(const HelmholtzModel &model, double t, double p,
                                            const std::vector<double> &x, const std::vector<std::size_t> &indices) {
     core::Scope scope("henry_constants");
+    return insert_probes(model, t, p, x, indices, HenryRequest::Full);
+}
+
+std::vector<SechenovSecant> sechenov(const HelmholtzModel &model, double t, double p,
+                                     const std::vector<double> &solvent, const std::vector<std::size_t> &indices,
+                                     const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu,
+                                     double molality, std::vector<double> *brine_composition) {
     const auto &parameters = model.parameters();
-    const auto count = parameters.component_count(), s = solvent_index(x);
-    auto solutes = indices;
-    std::sort(solutes.begin(), solutes.end());
-    if (x.size() != count || s >= count || x[s] != 1 ||
-        std::count(x.begin(), x.end(), 0.0) != std::ptrdiff_t(count - 1) || solutes.empty() ||
-        solutes.back() >= count || std::adjacent_find(solutes.begin(), solutes.end()) != solutes.end() ||
-        std::binary_search(solutes.begin(), solutes.end(), s))
-        throw std::invalid_argument("henry constants need one pure solvent and distinct known solutes");
-    std::vector<HenryConstant> result(solutes.size());
-    for (std::size_t i = 0; i < result.size(); ++i) result[i].component_index = solutes[i];
-    if (std::any_of(parameters.charge_number.begin(), parameters.charge_number.end(), [](int z) { return z != 0; })) {
-        for (auto &item : result) {
-            item.status = RefStatus::NonNeutralDeclaration;
-            item.message = "henry constants require an all-neutral model";
+    const double mass = reference_solvent_mass(solvent, parameters, ions, nu, true);
+    double ratio;
+    const auto brine = formula_composition(solvent, parameters, ions, nu, molality, {}, &ratio);
+    if (brine_composition) *brine_composition = brine;
+    const auto zero = insert_probes(model, t, p, solvent, indices, HenryRequest::Endpoint);
+    const auto salt = insert_probes(model, t, p, brine, indices, HenryRequest::Endpoint);
+    // The solvent mass per mole of solution falls by exactly 1/(1 + added ions per mole of solvent).
+    const double zero_scale = std::log(GAS_CONSTANT_J_PER_MOL_K * t) + std::log(mass);
+    const double dilution = std::log1p(ratio), brine_scale = zero_scale - dilution;
+    const auto endpoint = [](const HenryConstant &h, double scale, double m) {
+        SechenovEndpoint out{m, {}, h.status, h.message};
+        if (h.raw_log_reference) {
+            const double log_pm = *h.raw_log_reference + scale;
+            if (std::isfinite(log_pm)) {
+                out.log_henry_pm = log_pm;
+                out.status = RefStatus::Available;
+                out.message.clear();
+            } else {
+                out.status = RefStatus::Nonfinite;
+                out.message = "nonfinite molality-scale Henry logarithm";
+            }
         }
-        return result;
-    }
-    NeutralReferenceDeclaration declaration{s, std::vector<double>(count, 1), 1, {}};
-    declaration.solute_molality_ratios[s] = 0;
-    std::vector<std::vector<double>> rows;
-    for (const auto i : solutes) rows.push_back(unit(count, i));
-    const auto refs =
-        reaction_references(model, t, p, declaration, rows, std::vector<ReactionReference>(rows.size()), 0);
-    for (std::size_t i = 0; i < result.size(); ++i) {
-        auto &item = result[i];
-        item.status = refs[i].status;
-        item.message = refs[i].message;
-        item.raw_log_reference = refs[i].partial();
-        if (!item.raw_log_reference) continue;
-        const double value = GAS_CONSTANT_J_PER_MOL_K * t * std::exp(*item.raw_log_reference);
-        if (std::isfinite(value) && value > 0)
-            item.henry_constant_px = value;
-        else {
-            item.status = RefStatus::Nonfinite;
-            item.message = "henry constant transform is nonfinite or zero";
-        }
+        return out;
+    };
+    std::vector<SechenovSecant> result;
+    for (std::size_t j = 0; j < zero.size(); ++j) {
+        auto &row = result.emplace_back();
+        row.component_index = zero[j].component_index;
+        row.salt_free = endpoint(zero[j], zero_scale, 0);
+        row.brine = endpoint(salt[j], brine_scale, molality);
+        if (!row.brine.log_henry_pm || !row.salt_free.log_henry_pm) continue;
+        // Cancel the common RT and solvent mass before rounding either endpoint log.
+        const double delta = (*salt[j].raw_log_reference - *zero[j].raw_log_reference) - dilution;
+        const double k = delta / std::log(10.0) / molality;
+        row.status = SechenovStatus::Nonfinite;
+        if (!std::isfinite(k)) continue;
+        row.candidate = k;
+        if (!zero[j].log_uncertainty || !salt[j].log_uncertainty) continue;
+        const double error = (*zero[j].log_uncertainty + *salt[j].log_uncertainty) / std::log(10.0) / molality;
+        if (!std::isfinite(error)) continue;
+        row.uncertainty = error;
+        row.status = std::abs(k) > error ? SechenovStatus::Available : SechenovStatus::Unresolved;
     }
     return result;
 }

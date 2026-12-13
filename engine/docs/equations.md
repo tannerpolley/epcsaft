@@ -47,11 +47,19 @@ $$
 - Section: Equilibrium / Reaction standard states
 - Status: Exact derivation
 - Source: Fugacity definition with the raw density-standard reference of `neutral_reaction_reference_transfer`
-- Description: Fugacity-based Henry constant in Pa of a neutral solute i in one pure solvent of an all-neutral model: H = lim f_i/x_i, not the partial-pressure volatility p/x.
-- Change note: Admitted per neutral solute on one unit reaction row of `neutral_reaction_reference_transfer`, using the analytic solvent insertion of `infinite_dilution_reference`. Mixed solvents and charged models are refused (NonNeutralDeclaration). The molality form M_s H^px is not exposed.
+- Description: Insert an absent neutral molecule into a normalized electroneutral liquid background b at fixed T and P along x = (1−ε)b + εe_i. The symmetric mole-fraction activity coefficient additionally requires a qualified pure liquid at T and P.
+- Change note: A salt formula amount ξ in mol on a fixed solvent blend defines the endpoint secant in kg/mol of formula units. H^px is in Pa and H^pm in Pa kg/mol. Positive k denotes salting out. Parameter derivatives hold T, P and b fixed.
 
 $$
-H_i^{px}=\lim_{x_i\to0}\frac{f_i}{x_i}=P\phi_i^\infty=RT\rho_0\exp L_i^\infty,\qquad L_i=\ln\frac{\rho_m}{\rho_0}+\Phi_{n_i},\qquad\rho_0=1\ \mathrm{mol\,m^{-3}}.
+\begin{aligned}
+L_i^\infty &= \ln(\rho_m/\rho_0)+\Phi_{n_i},\qquad \rho_0=1\ \mathrm{mol\,m^{-3}},\\
+H_i^{px} &= \lim_{x_i\to0} f_i/x_i=P\phi_i^\infty=RT\rho_0\exp L_i^\infty,\\
+\ln\gamma_i^\infty &= L_i^\infty-\ln(P/(RT\rho_0))-\ln\phi_{i,\mathrm{pure}}^L,\\
+D_\theta\ln H_i^{px} &= D_\theta L_i^\infty,\qquad D_\theta H_i^{px}=H_i^{px}D_\theta L_i^\infty,\\
+D_\theta\ln\gamma_i^\infty &= D_\theta L_i^\infty-D_\theta\ln\phi_{i,\mathrm{pure}}^L,\\
+W &= \sum_{s\in S} n_sM_s,\quad m_i=n_i/W,\quad H_i^{pm}=\lim_{m_i\to0} f_i/m_i=H_i^{px}\sum_{s\in S} b_sM_s,\\
+k_s &= \frac{\log_{10}(H_{i,\mathrm{brine}}^{pm}/H_{i,0}^{pm})}{\xi/W_{\mathrm{brine}}},\qquad \xi>0.
+\end{aligned}
 $$
 
 ## `independent_feed_measurement_coordinates`

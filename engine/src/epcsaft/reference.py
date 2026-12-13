@@ -16,6 +16,7 @@ from . import _core
 Activity = _core.ElectrolyteActivity
 MixingQuantity = _core.MixingQuantity
 MixingStatus = _core.MixingStatus
+SechenovStatus = _core.SechenovStatus
 MixingProperties = _core.MixingProperties
 SolventActivity = _core.SolventActivity
 
@@ -190,33 +191,69 @@ class Reference:
         """
         return _core.solvent_activity(self._model, self.T, self.P, x, self._native)
 
-    def henry_constants(self, *, solutes: Sequence[str]) -> list[_core.HenryConstant]:
-        """Evaluate neutral-solute fugacity-based Henry constants in a pure solvent.
+    def _solute_indices(self, solutes: Sequence[str]) -> list[int]:
+        if any(solute not in self.component_ids for solute in solutes):
+            raise _core.ParameterError(f"unknown solute component in {list(solutes)}")
+        return [self.component_ids.index(solute) for solute in solutes]
+
+    def henry_constants(
+        self, *, solutes: Sequence[str], background: Sequence[float] | None = None,
+    ) -> list[_core.HenryConstant]:
+        """Insert absent neutral molecules into a liquid at the stored T and P.
 
         Parameters
         ----------
         solutes : sequence of str
-            Nonempty, distinct neutral component identifiers excluding the solvent.
-            Results are sorted by component index, regardless of this input order.
+            Distinct component identifiers with zero background mole fraction.
+        background : sequence of float or None
+            Normalized, electroneutral mole fractions in component order, including
+            any dissolved ions. Defaults to the stored solvent fractions.
 
         Returns
         -------
         constants : list of HenryConstant
-            H_i^px = lim(f_i/x_i) in Pa, sorted by component_index, with
-            dimensionless x_i and fugacity f_i in Pa. An ion-containing model or
-            failed reference evaluation returns unavailable entries with status
-            and message; inspect each henry_constant_px before use.
+            H_i^px = lim(f_i/x_i) in Pa, sorted by component index. A charged
+            probe or unavailable liquid gives a per-probe refusal. The symmetric
+            gamma at infinite dilution requires an admitted pure solute liquid.
+            Its absence leaves Henry available. Parameter columns hold T, P
+            and background fixed and follow the model's active order.
 
         Raises
         ------
         ParameterError
-            This is an ionic Reference, a solute name is unknown, the solvent
-            composition is not pure, or the solute set is empty, repeated or
-            contains the solvent.
+            Invalid composition or unknown, occupied, repeated or missing probes.
         """
-        if self._ion_indices is not None:
-            raise _core.ParameterError("NonNeutralDeclaration: Henry constants need a solvent-only reference")
-        if any(solute not in self.component_ids for solute in solutes):
-            raise _core.ParameterError(f"unknown solute component in {list(solutes)}")
-        indices = [self.component_ids.index(solute) for solute in solutes]
-        return _core.henry_constants(self._model, self.T, self.P, self.solvent_fractions, indices)
+        x = self.solvent_fractions if background is None else background
+        return _core.henry_constants(self._model, self.T, self.P, x, self._solute_indices(solutes))
+
+    def sechenov(self, *, solutes: Sequence[str], molality: float) -> list[_core.SechenovSecant]:
+        """Compare Henry constants along this reference's declared salt formula.
+
+        Parameters
+        ----------
+        solutes : sequence of str
+            Absent neutral molecules, as for the Henry constants.
+        molality : float
+            Positive moles of formula units per kg of the stored solvent blend.
+
+        Returns
+        -------
+        secants : list of SechenovSecant
+            Decimal log of brine over salt-free H^pm divided by formula molality
+            in component order. Positive values indicate salting out. Both
+            endpoints use fugacity per probe molality at the same T, P and
+            solvent mole ratios. Only the stored solvents contribute kilograms.
+            ``coefficient`` is available when the sign is resolved. If the
+            numerical interval includes zero, ``status`` is ``SechenovStatus.Unresolved``.
+            Read ``candidate`` and its absolute ``uncertainty`` in kg/mol
+            alongside the two endpoint logs.
+
+        Raises
+        ------
+        ParameterError
+            Missing ionic formula, invalid molality or invalid probes.
+        """
+        return _core.sechenov(
+            self._model, self.T, self.P, self.solvent_fractions, self._solute_indices(solutes),
+            self.ion_indices, self.stoichiometry, molality,
+        )
