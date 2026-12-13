@@ -300,7 +300,48 @@ void first_face(const HelmholtzModel &model, CharacteristicRequest request, Curv
     }
 }
 
+void first_of_three(double k, bool obscure) {
+    // Newton first visits x=0.30 (same sign) or x=0.36 (a later root).
+    const CurvePair seed{1, 1.99982};
+    const CharacteristicRequest request{Curve::Zeno, {1}, {1, 1}, {1, 0}, {2, 2}, seed, seed,
+                                        {1, 0}, {1, 1.e-6, 1, 0}};
+    std::size_t work = 0;
+    const auto trace = trace_level(request, [&](double t, double r) {
+        ++work;
+        CHECK(t >= 1 && t <= 2 && r >= 0 && r <= 2);
+        const double x = t - 1, a = 0.05 - x, b = 0.10 - x, c = 0.36 - x, d = 1 + k * x;
+        const double f = r - 2 + 0.1 * a * b * c * d;
+        const double g = 0.1 * (a * b * c * k - (a * b + b * c + a * c) * d);
+        const double error = obscure && r == 2 && std::abs(x - 0.05) <= tol ? std::abs(g) : 0;
+        return CharacteristicLevel{t * r * (1 + r * f), f, 0, {g, 1}, {error, 0}, 1 + 2 * r * f + r * r, 0};
+    });
+    CHECK(trace.attempts == 1 && trace.retries == 0 && trace.evaluations == work);
+    const auto &last = trace.points.back();
+    std::printf("three crossings k %.17g obscured %d x %.17g r %.17g M %.17g E %.17g work %zu retries %zu "
+                "cause %d brackets %zu rejected %zu\n", k, obscure, last.temperature - 1, last.molar_density,
+                last.level.mechanical_slope, last.projected_error, work, trace.retries, int(trace.cause),
+                trace.brackets.size(), trace.rejected.size());
+    if (obscure) {
+        CHECK(trace.cause == Cause::Transversality || trace.cause == Cause::Resolution);
+        CHECK(trace.stop == ContinuationStop::budget_exhausted && trace.first_failure == trace.cause);
+        CHECK(trace.points.size() == 1 && trace.accepted_steps == 0 && !trace.first_message.empty());
+        CHECK(last.temperature == seed[0] && last.molar_density == seed[1]);
+        CHECK(trace.last_finite && !trace.brackets.empty());
+        CHECK(std::any_of(trace.rejected.begin(), trace.rejected.end(), [](const auto &p) {
+            return p.molar_density == 2 && std::abs(p.temperature - 1.05) <= tol &&
+                   std::abs(p.level.gradient[0]) <= p.level.gradient_error[0];
+        }));
+    } else {
+        verify(trace, Cause::Bound);
+        CHECK(trace.accepted_steps == 1 && last.molar_density == 2);
+        CHECK(std::abs(last.temperature - 1.05) <= tol);
+        CHECK(std::abs(last.level.mechanical_slope - 5) <= tol);
+    }
+}
+
 void double_crossings() {
+    for (double k : {265. / 9, 30.})
+        for (bool obscure : {false, true}) first_of_three(k, obscure);
     for (double sign : {1., -1.})
         for (double offset : {0.1, 0.}) {
             // At offset zero the branch departs inward from the very face it crosses twice.

@@ -1,4 +1,5 @@
 #include "equilibrium/characteristic.hpp"
+#include <map>
 
 namespace epcsaft::equilibrium {
 namespace {
@@ -52,12 +53,35 @@ struct Section {
     }
 };
 
+// Samples are ordered in the direction of travel, including on a face
+// parallel to a normal. Keep the physical coordinate as the unique key.
+struct Edge {
+    Section line;
+    int fixed;
+    double start, rate;
+    std::map<double, Point> samples{};
+    Pair at(double d) const {
+        const double s = std::clamp((d - start) / rate, line.lo, line.hi);
+        return move_by(line.origin, line.axis, s);
+    }
+    double key(const Point &p) const {
+        return fixed ? line.axis[0] * p.temperature : line.axis[1] * p.molar_density;
+    }
+};
+
+double proposal(double a, double b, const Point &low, const Point &high, Pair axis) {
+    const bool left = residual(low) <= residual(high);
+    const auto &level = (left ? low : high).level;
+    return properties::safeguarded_step(a, b, (left ? a : b) - level.residual / dot(level.gradient, axis));
+}
+
 struct Tracer {
     const CharacteristicRequest &request;
     const std::function<CharacteristicLevel(double, double)> &evaluate;
     const Parameters *parameters;
     CharacteristicTrace out{};
     Pair lower{}, upper{};
+    std::vector<Edge> edges{};
     std::size_t refinements = 0;
     Pair scaled(Pair p) const { return {p[0] / request.scales[0], p[1] / request.scales[1]}; }
     Pair scaled(const Point &p) const { return scaled(Pair{p.temperature, p.molar_density}); }
@@ -78,6 +102,10 @@ struct Tracer {
         record.cause = message;
         if (!out.first_numerical_failure) out.first_numerical_failure = record;
         return fail(Cause::Resolution, message);
+    }
+    static void project(Point &p, Pair n) {
+        const double slope = std::abs(dot(p.level.gradient, n)) - derivative_error(p.level, n);
+        p.projected_error = slope > 0 ? residual(p) / slope : INFINITY;
     }
     bool sample(Pair q, Pair n, Point &p) {
         ++out.evaluations;
@@ -103,8 +131,15 @@ struct Tracer {
         const auto &l = p.level;
         const double size = norm(l.gradient);
         if (norm(n) == 0 && size > 0) n = unit(l.gradient);
-        const double slope = std::abs(dot(l.gradient, n)) - derivative_error(l, n);
-        p.projected_error = slope > 0 ? residual(p) / slope : INFINITY;
+        project(p, n);
+        // A clipped normal or law probe can also be a sample of one or both faces.
+        for (auto &edge : edges) {
+            const int j = edge.fixed;
+            const double bound = edge.line.origin[j] == lower[j] ? request.lower[j] : request.upper[j];
+            if ((j ? p.molar_density : p.temperature) != bound) continue;
+            auto [it, inserted] = edge.samples.emplace(edge.key(p), p);
+            if (inserted) project(it->second, edge.line.axis);
+        }
         out.last_finite = p;
         if (size <= norm(l.gradient_error) && residual(p) <= request.tolerance)
             return fail(norm(l.gradient_error) == 0 ? Cause::Singular : Cause::Resolution,
@@ -144,6 +179,34 @@ struct Tracer {
         if (departure || (same && !root(a) && !root(b))) return Interval::Clear;
         return Interval::Bracket;
     }
+    double face_width(const Edge &edge, const Point &lo, const Point &hi) const {
+        return (edge.key(hi) - edge.key(lo)) / request.scales[1 - edge.fixed];
+    }
+    struct Decision {
+        Interval kind = Interval::Clear;
+        const Point *lo = nullptr, *hi = nullptr, *candidate = nullptr;
+    };
+    // Only the first non-clear pair can be refined or released. Revisit the
+    // entire observed prefix even when a new sample came from another section.
+    Decision order(const Edge &edge, double through) const {
+        auto a = edge.samples.begin();
+        const auto end = edge.samples.find(through);
+        auto b = a == end ? a : std::next(a);
+        for (;;) {
+            const bool departure = scaled(a->second) == scaled(out.points.back());
+            const auto kind = classify(a->second, b->second, edge.line.axis, departure);
+            if (kind != Interval::Clear) {
+                const Point *candidate = nullptr;
+                if (kind == Interval::Bracket) {
+                    if (root(a->second)) candidate = &a->second;
+                    else if (root(b->second)) candidate = &b->second;
+                }
+                return {kind, &a->second, &b->second, candidate};
+            }
+            if (b == end) return {};
+            a = b++;
+        }
+    }
     bool subdivide() {
         if (refinements == refinement_limit) return fail(Cause::Resolution, "event subdivision budget");
         ++refinements;
@@ -162,16 +225,51 @@ struct Tracer {
         };
         return check(check, a, b);
     }
-    // ALG-CHARACTERISTIC: correct on a single connected transverse section.
-    bool correct(Section line, Point &result, bool normal = false, const CurveBracket *samples = nullptr) {
+    // The scalar step proposes a sample. Only order() may narrow the face bracket.
+    bool correct_face(const Edge &edge, double through, Decision &decision) {
         const auto before = out.evaluations;
-        auto at = [&](double s, Point &p) { return sample(move_by(line.origin, line.axis, s), line.axis, p); };
+        std::size_t k = 0;
+        for (;;) {
+            decision = order(edge, through);
+            const auto [kind, lo, hi, candidate] = decision;
+            if (kind == Interval::Clear) return true;
+            out.brackets.push_back({*lo, *hi});
+            if (kind == Interval::Split) return true;
+            const auto count = edge.samples.size();
+            if (!connected(*lo, *hi)) return false;
+            if (edge.samples.size() != count) continue;
+            if (candidate) return true;
+            if (!sign(*lo) || !sign(*hi)) return fail(Cause::Resolution, "uncertain face endpoint sign");
+            const double width = face_width(edge, *lo, *hi);
+            const double s = proposal(0, width, *lo, *hi, edge.line.axis);
+            if (k == refinement_limit || !(s > 0 && s < width)) {
+                const auto &last = *out.last_finite;
+                return unresolved("face uncertainty or refinement budget", std::max(residual(last), last.projected_error),
+                                  k, out.evaluations - before);
+            }
+            ++k;
+            Point trial{};
+            if (!sample(move_by(scaled(*lo), edge.line.axis, s), edge.line.axis, trial)) return false;
+            if (edge.samples.size() == count) return fail(Cause::Resolution, "no resolved face refinement");
+        }
+    }
+    // ALG-CHARACTERISTIC: correct on a single connected transverse section.
+    bool correct(Section line, Point &result, std::optional<double> normal_distance = {}) {
+        const auto before = out.evaluations;
+        auto at = [&](double s, Point &p) {
+            // Evaluate the same intersection identically from the face and the
+            // clipped normal. Two rounded constructions can differ by one ulp.
+            if (normal_distance && (s == line.lo || s == line.hi))
+                for (const auto &edge : edges) {
+                    const int j = edge.fixed;
+                    if (edge.rate > 0 && s == (edge.line.origin[j] - line.origin[j]) / line.axis[j])
+                        return sample(edge.at(*normal_distance), line.axis, p);
+                }
+            return sample(move_by(line.origin, line.axis, s), line.axis, p);
+        };
         double a = line.lo, b = line.hi;
         Point low{}, high{};
-        if (samples) {
-            low = samples->front();
-            high = samples->back();
-        } else if (!at(a, low)) return false;
+        if (!at(a, low)) return false;
         if (a == b) {
             result = low;
             if (root(low)) return true;
@@ -179,11 +277,11 @@ struct Tracer {
                 return unresolved("seed outside projected error budget", std::max(residual(low), low.projected_error), 0, 1);
             return fail(Cause::NoBracket, "unverified seed");
         }
-        if (!samples && !at(b, high)) return false;
+        if (!at(b, high)) return false;
         out.brackets.push_back({low, high});
         if (!connected(low, high)) return false;
         const auto slope = [&](const Point &p) { return dot(p.level.gradient, line.axis); };
-        const double orientation = normal || slope(low) > 0 ? 1 : -1;
+        const double orientation = normal_distance || slope(low) > 0 ? 1 : -1;
         const auto transverse = [&](const Point &p) {
             return orientation * slope(p) > derivative_error(p.level, line.axis);
         };
@@ -193,7 +291,7 @@ struct Tracer {
             return fail(Cause::Transversality, "unresolved or reversing transverse derivative");
         }
         // A valid pair of endpoints cannot rescue a failed predictor inside this section.
-        if (normal && a < 0 && b > 0) {
+        if (normal_distance && a < 0 && b > 0) {
             if (!at(0, result)) return false;
             if (!transverse(result)) return fail(Cause::Transversality, "ambiguous predictor");
             if (root(result)) return true;
@@ -216,9 +314,7 @@ struct Tracer {
             return fail(Cause::NoBracket, "no resolved sign bracket");
         std::size_t k = 0;
         while (k < refinement_limit) {
-            const bool left = residual(low) <= residual(high);
-            const auto &best = left ? low : high;
-            const double s = properties::safeguarded_step(a, b, (left ? a : b) - best.level.residual / slope(best));
+            const double s = proposal(a, b, low, high, line.axis);
             if (!(s > a && s < b)) break;
             ++k;
             if (!at(s, result)) return false;
@@ -243,17 +339,12 @@ struct Tracer {
         for (int j : {0, 1})
             if (!line.clip(line.origin[j], n[j], lower[j], upper[j]))
                 return fail(Cause::NoBracket, "section outside bounds");
-        return correct(line, p, true);
+        return correct(line, p, d);
     }
     bool advance(Pair q, Pair v, Pair n, double h, Point &result, bool &face, bool &event) {
         // Each edge is parameterized in increasing forward distance, including the
         // part of a starting face reachable after an inward departure.
-        struct Edge {
-            Section line;
-            int fixed;
-            double start, rate;
-        };
-        std::vector<Edge> edges;
+        edges.clear();
         for (int j : {0, 1})
             for (double bound : {lower[j], upper[j]}) {
                 const int k = 1 - j;
@@ -290,43 +381,41 @@ struct Tracer {
             return true;
         };
         const auto visit = [&](auto &self, double a, double b) -> bool {
+            struct Scan {
+                const Edge &edge;
+                double through;
+                const Point *candidate;
+            };
+            std::vector<Scan> scans;
             double split = INFINITY, first = INFINITY;
             Point hit{};
-            bool reachable = false;
             for (const auto &edge : edges) {
                 auto line = edge.line;
-                if (!line.clip(edge.start, edge.rate, a, std::min({b, first, split}))) continue;
-                reachable = true;
-                const double mid = line.lo + (line.hi - line.lo) / 2;
-                const auto at = [&](double s, Point &p) {
-                    return sample(move_by(line.origin, line.axis, s), line.axis, p);
-                };
-                CurveBracket ends{};
-                auto &lo = ends.front(), &hi = ends.back();
-                Point center{};
-                if (!at(line.lo, lo) || !at(mid, center) || !at(line.hi, hi)) return false;
-                const bool departure = line.origin[edge.fixed] == q[edge.fixed] && line.lo == 0;
-                const auto early = classify(lo, center, line.axis, departure);
-                const auto late = classify(center, hi, line.axis, false);
-                if (early == Interval::Clear && late == Interval::Clear) continue;
-                if (early == Interval::Split || late == Interval::Split) {
-                    if (early == Interval::Split) out.brackets.push_back({lo, center});
-                    if (late == Interval::Split) out.brackets.push_back({center, hi});
-                    const double d = edge.start + edge.rate * mid;
-                    if (!(a < d && d < b) || line.hi - line.lo <= request.tolerance)
+                const double end = std::min({b, first, split});
+                if (!line.clip(edge.start, edge.rate, a, end)) continue;
+                Point p{};
+                const double from = std::max(a, edge.start + edge.rate * edge.line.lo);
+                const double to = std::min(end, edge.start + edge.rate * edge.line.hi);
+                const auto mid = edge.rate > 0 ? edge.at(from + (to - from) / 2)
+                                               : move_by(line.origin, line.axis, line.lo + (line.hi - line.lo) / 2);
+                for (Pair point : {move_by(line.origin, line.axis, line.lo), mid,
+                                   move_by(line.origin, line.axis, line.hi)})
+                    if (!sample(point, line.axis, p)) return false;
+                const double through = edge.key(p);
+                Decision decision;
+                if (!correct_face(edge, through, decision)) return false;
+                if (decision.kind == Interval::Split) {
+                    const auto &lo = *decision.lo, &hi = *decision.hi;
+                    const double width = face_width(edge, lo, hi);
+                    const double d = distance(lo) + edge.rate * width / 2;
+                    if (!(a < d && d < b) || width <= request.tolerance)
                         return fail(Cause::Transversality, "unresolved face order or derivative");
                     split = std::min(split, d);
                     continue;
                 }
-                if (early == Interval::Bracket) {
-                    line.hi = mid;
-                    hi = center;
-                } else {
-                    line.lo = mid;
-                    lo = center;
-                }
-                Point candidate{};
-                if (!correct(line, candidate, false, &ends)) return false;
+                scans.push_back({edge, through, decision.candidate});
+                if (!decision.candidate) continue;
+                const auto &candidate = *decision.candidate;
                 const double d = distance(candidate);
                 const int j = edge.fixed;
                 const double outward = line.origin[j] == upper[j] ? 1 : -1;
@@ -362,7 +451,8 @@ struct Tracer {
                 return halves(split);
             }
             // Retain the proposed endpoint if a preceding section excludes it.
-            const bool bound = first < INFINITY;
+            const bool reachable = !scans.empty(), bound = first < INFINITY;
+            const auto previous = left;
             const double mid = a + (std::min(b, first) - a) / 2;
             if (!bound && !section(q, v, n, b, h, hit))
                 return reachable && out.cause == Cause::NoBracket && halves(mid);
@@ -378,11 +468,22 @@ struct Tracer {
                 }
                 if (event) {
                     out.rejected.push_back(hit);
-                    result = probe;
-                    return true;
+                    hit = probe;
                 }
             }
-            if (!follow(hit)) return false;
+            if (!event && !follow(hit)) return false;
+            // Other edges, corrected normals and law or mechanical refinement
+            // may have changed the first admissible pair since the face solve.
+            for (const auto &scan : scans) {
+                const auto current = order(scan.edge, scan.through);
+                if (current.kind == Interval::Clear && !scan.candidate) continue;
+                if (current.candidate && current.candidate == scan.candidate) continue;
+                if (current.lo) out.brackets.push_back({*current.lo, *current.hi});
+                out.rejected.push_back(hit);
+                left = previous;
+                event = false;
+                return halves(mid);
+            }
             result = hit;
             face = bound;
             return true;

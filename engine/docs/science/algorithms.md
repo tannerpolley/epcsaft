@@ -118,8 +118,15 @@ with the swept rectangle $q+dv+sn$, $0\le d\le h$, $|s|\le h$. Include
 vacuum and possible returns to the starting face. Ignore only the resolved
 inward departure at $d=0$. Visit overlapping intervals in order of $d$.
 Sample $F$ and its forward derivative along each face at both ends and the
-midpoint. Classify **each adjacent pair** before discarding a departure or
-a same-sign interval. Resolve $F_b-F_a$ against
+midpoint. Throughout the attempt, keep one ordered set of observations per
+face, shared across overlapping intervals and their subdivisions. Include
+scalar trials, clipped normal endpoints and law probes on the face. At a
+corner include the point on both faces. Project the error along each face
+using its own derivative. Use the same intersection coordinates for a
+clipped normal and its corresponding face sample.
+
+Classify **each adjacent pair** in order from the start of the observed
+face before discarding any prefix. Resolve $F_b-F_a$ against
 $e_{F_a}+e_{F_b}+\epsilon(|F_a|+|F_b|)$ and each oriented slope against
 its derivative error. Matching nonzero slopes require a change of the
 same sign between distinct samples. An opposite change proves a hidden
@@ -133,13 +140,16 @@ tolerance or isolate the crossings. Split inconsistent or unresolved
 pairs and lost interior brackets, visiting the earlier part first.
 Retain unresolved pairs and retry if subdivision cannot establish order.
 
-Solve each isolated transverse bracket along the face with the same scalar
-corrector. Orient the tangent **at the root** with $v$ and require resolved
-outward motion. Correct on clipped intermediate normals and check progress,
-law connectivity and mechanical slope between consecutive corrected sections.
-An earlier unresolved interval prevents accepting a later root. These checks
-provide local evidence on the traced branch, without a global completeness
-claim.
+Refine the first remaining transverse bracket with the same safeguarded
+scalar proposal. Insert each trial and repeat the ordering test before
+narrowing the bracket or taking an endpoint or a trial within root tolerance.
+Orient the tangent **at the root** with $v$ and require resolved outward
+motion. Correct on clipped intermediate normals and check progress, law
+connectivity and mechanical slope between consecutive corrected sections.
+Recheck the observed prefixes before releasing the candidate. If new samples
+change the first crossing or contradict an earlier interval, return to
+earlier-first subdivision with all observations retained. These checks
+provide local evidence on the traced branch, without a global completeness claim.
 
 Rotate the section through folds. Halve after failure or unresolved ordering
 under the caller's step and retry limits. Each scalar solve has at most
