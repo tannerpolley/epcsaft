@@ -1,19 +1,28 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
-import os,subprocess,sys,shutil,json
+
 r=Path('qualification-runtime').resolve();out=Path(os.environ['IPOPT_PROBE_EVIDENCE']).resolve()/'engine';out.mkdir(parents=True,exist_ok=True)
 os.environ.update(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',EPCSAFT_HSL_LIBRARY='')
 # The Engine uses the presence of an options-file override to disable default recovery.
 os.environ.pop('EPCSAFT_IPOPT_OPTIONS_FILE', None)
 sys.path.insert(0,str(r))
-from platform_names import DARWIN,EXCLUDED,EXE,PACKAGE,WINDOWS,library_environment
+from platform_names import DARWIN, EXCLUDED, EXE, PACKAGE, WINDOWS, library_environment
+
 programs=library_environment(PACKAGE)
 # Unix images carry their own search path, so only the retained programs get one (N4); Windows has none.
 if WINDOWS:os.environ.update(programs)
-import platform,ctypes,time
+import ctypes
+import platform
+import time
+
 if WINDOWS:
  frequency=ctypes.c_longlong();assert ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(frequency))
- clock=dict(qpc_hz=frequency.value,cpu_timer_unit_seconds=1e-7)
-else:clock=dict(perf_counter=vars(time.get_clock_info('perf_counter')),process_time=vars(time.get_clock_info('process_time')))
+ clock={'qpc_hz': frequency.value,'cpu_timer_unit_seconds': 1e-7}
+else:clock={'perf_counter': vars(time.get_clock_info('perf_counter')),'process_time': vars(time.get_clock_info('process_time'))}
 (out/'runner.json').write_text(json.dumps(dict(platform=platform.platform(),machine=platform.machine(),processors=os.cpu_count(),**clock,excluded=EXCLUDED,library_environment=programs,environment={k:os.environ.get(k) for k in ['ImageOS','ImageVersion','RUNNER_NAME','GITHUB_RUN_ID','GITHUB_SHA','OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','PATH','DYLD_LIBRARY_PATH','DYLD_FALLBACK_LIBRARY_PATH','LD_LIBRARY_PATH']},candidate=(r/'candidate.txt').read_text()),indent=2))
 print((out/'runner.json').read_text(),flush=True)
 status=json.loads((r/'build-status.json').read_text());print(json.dumps(status),flush=True)
@@ -23,7 +32,7 @@ def run(name,args,cwd=r,env=None):
  print('Running',name,flush=True)
  if args[0]!=sys.executable:env=programs
  with (out/(name+'.log')).open('w') as f:
-  try:code=subprocess.run([str(x) for x in args],cwd=cwd,env=env and {**os.environ,**env},stdout=f,stderr=subprocess.STDOUT).returncode
+  try:code=subprocess.run([str(x) for x in args],cwd=cwd,env=env and {**os.environ,**env},stdout=f,stderr=subprocess.STDOUT,check=False).returncode
   except OSError as error:f.write(str(error));code=-1
  print((out/(name+'.log')).read_text(),flush=True)
  if code:failures.append((name,code))
@@ -46,9 +55,9 @@ for case in ['F8','F9','M4']:run('properties-'+case,[r/('properties_checks'+EXE)
 run('association-independent',[sys.executable,r/'association-compare.py',out],env=programs)
 run('product',[r/('qualification-product'+EXE)])
 run('installed-additional',[sys.executable,r/'collect-additional.py',r,out/'installed-additional'])
+run('source-reference-comparison',[sys.executable,r/'source-reference-compare.py',out/'installed-additional'])
 for file in (out/'installed-additional').iterdir():
  if file.is_file():shutil.copy2(file,out/file.name)
-run('source-reference-comparison',[sys.executable,r/'source-reference-compare.py',out])
 timing = os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1') == '1'
 if timing:
  run('timing-summary',[sys.executable,r/'summarize-timing.py',out])

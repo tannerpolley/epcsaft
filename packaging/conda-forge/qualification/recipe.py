@@ -26,12 +26,12 @@ if timing not in {'0', '1'}:
     raise SystemExit('EPCSAFT_QUALIFICATION_TIMING must be 0 or 1')
 for old, new in [
     ('          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}',
-     '          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}\n'
-     '          IPOPT_PROBE_EVIDENCE: ${{ env.get("IPOPT_PROBE_EVIDENCE", default="") }}\n'
-     f'          EPCSAFT_QUALIFICATION_TIMING: "{timing}"'),
+     ('          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}\n'
+      '          IPOPT_PROBE_EVIDENCE: ${{ env.get("IPOPT_PROBE_EVIDENCE", default="") }}\n'
+      f'          EPCSAFT_QUALIFICATION_TIMING: "{timing}"')),
     ('        file: ${{ "build-native.bat" if win else "build-native.sh" }}',
-     '          EPCSAFT_QUALIFICATION: "1"\n'
-     '        file: ${{ "build-native.bat" if win else "build-native.sh" }}'),
+     ('          EPCSAFT_QUALIFICATION: "1"\n'
+      '        file: ${{ "build-native.bat" if win else "build-native.sh" }}')),
     ('file: ${{ "build.bat" if win else "build.sh" }}',
      'file: ${{ "qualification/build.bat" if win else "qualification/build.sh" }}'),
     ('        - pip\n',
@@ -54,5 +54,10 @@ for old, new in [
     if text.count(old) != 1:
         raise SystemExit(f'recipe.yaml no longer has exactly one {old!r}')
     text = text.replace(old, new)
+boost_old = '        - if: win or (osx and arm64)\n          then: libboost-headers ==1.89.0\n'
+boost_new = '        - if: win or osx\n          then: libboost-headers ==1.89.0\n'
+if text.count(boost_old) != 2:
+    raise SystemExit(f'recipe.yaml no longer has exactly two {boost_old!r}')
+text = text.replace(boost_old, boost_new)
 recipe.with_name('qualification-recipe.yaml').write_text(text)
 print(recipe.with_name('qualification-recipe.yaml'))

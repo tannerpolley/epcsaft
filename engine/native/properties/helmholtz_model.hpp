@@ -325,11 +325,14 @@ struct ReferenceTaylorKeyLess final {
 class ReferenceTaylorBatch final {
     friend class HelmholtzModel;
 public:
-    explicit ReferenceTaylorBatch(core::ModelToken owner) : model(std::move(owner)) {}
+    enum class Errors { FixedPath, ReactionColumns };
+    explicit ReferenceTaylorBatch(core::ModelToken owner, Errors errors = Errors::FixedPath)
+        : model(std::move(owner)), errors(errors) {}
     ReferenceTaylorBatch(const HelmholtzModel&, const std::vector<double>& neutral_probe_background);
 private:
     const std::vector<double> probe_background;
     const core::ModelToken model;
+    const Errors errors = Errors::FixedPath;
     std::mutex mutex;
     std::map<std::vector<double>, std::shared_ptr<const ReferenceTaylorPreparation>, ReferenceTaylorKeyLess> paths;
 };
@@ -343,6 +346,9 @@ struct ReferenceTaylorError final {
     // Same physical path as ReferenceTaylor. Pressure and its floor are in Pa per path unit.
     std::array<double, 2> fixed{}, pressure{}, pressure_floor{};
     double temperature_coefficient = 0.0;
+    // Fixed-path evidence before site propagation and upward conversion.
+    std::array<WiderScalar, 2> fixed_arithmetic{}, pressure_arithmetic{};
+    std::vector<double> sites, site_defects;
     std::string cause;  // When nonempty the error estimates are unavailable.
 };
 inline double require_component_property(const std::optional<double>& value) {
