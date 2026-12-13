@@ -190,10 +190,32 @@ For independent arrays of homogeneous inputs use
 
 ### Optional Pint quantities
 
-Install `pint` to supply quantities for scalar state inputs and guesses. The
-point converts them to the SI units in the tables above, including offset
-temperatures. Incompatible dimensions raise `StatePointError` and report
-the expected unit. Use molar units for molar inputs.
+Install `epcsaft[units]` to supply Pint scalars or arrays to state and
+reference calls, equilibrium declarations, action directions and fit
+observations. Plain numbers keep their documented units. Use absolute
+temperatures such as `degC` for a state or guess and `delta_degC` or K for
+a temperature direction, residual scale or standard deviation.
+Incompatible dimensions raise `StatePointError` for state-point inputs and
+`ParameterError` for model inputs.
+
+Keep extensive and molar targets distinct. For example, use kJ for
+`enthalpy_j` and kJ/mol for `enthalpy_j_per_mol`. A species mass supplied
+to `Amounts` requires its declared molar mass. In `Molalities`, solutes
+use mol/kg of solvent and solvent entries give relative mol amounts.
+
+Parameter increments follow their native family units. Supply
+`parameters=model.parameters` to `ParameterActionDirection` for a
+temperature-law coefficient whose unit depends on its polynomial power.
+For `SolvedStateActionDirection`, pass the same ordered list of
+`ActiveParameter` objects used to construct the model as
+`parameter_descriptors`, along with `parameters=model.parameters`.
+This distinguishes, for example, a dimensionless intercept from a slope
+in 1/K. When the family alone determines each unit, you can supply
+`parameter_families` instead. Plain increments keep their native units
+even when mixed with quantities.
+
+Use `regression.measurement_uncertainty` to convert output standard
+deviations and covariance entries in observation order.
 
 `point.quantity(name)` and `point.phase(label).quantity(name)` return values
 in canonical SI units using Pint's application registry. They also wrap
@@ -208,6 +230,9 @@ work without Pint.
 >>> Q_ = get_application_registry().Quantity
 >>> propane = Pure(Parameters.from_packets("data/packets", [("feos-gross-sadowski-2001/1", ["propane"])]))
 >>> point = StatePoint(propane, temperature=Q_(26.85, "degC"), pressure=Q_(1, "bar"), phase="Vapor")
+>>> batch = propane.states(Q_([20, 26.85], "degC"), P=Q_(1, "bar"), phase="vapor")
+>>> batch.molar_density[1] == point.density
+True
 >>> point.quantity("temperature").to("K").magnitude
 300.0
 >>> point.phase("V").quantity("pressure").to("bar").magnitude
@@ -221,6 +246,14 @@ Call `point.reference(...)` with the same reference options as
 and returns the Engine's `Reference`. An unsuccessful point or one without
 finite temperature and pressure raises `StatePointError`. Read activities and
 osmotic coefficients through that reference so their standard state is explicit.
+
+For a neutral solute absent from the liquid, `reference.henry_constants`
+accepts an electroneutral `background` in component order as mole fractions
+or a Pint percentage array. Omitting it uses the stored solvent blend.
+With a declared salt formula, `reference.sechenov` takes the formula
+molality in mol/kg of that blend or an equivalent Pint quantity. Its
+coefficient is in kg/mol. Check `status` for an unresolved sign or an
+unavailable endpoint before using the coefficient.
 
 ```{doctest}
 >>> from epcsaft import Mixture, Parameters, StatePoint, equilibrium as eq
