@@ -12,6 +12,10 @@
 #include <numeric>
 
 namespace epcsaft {
+double properties::safeguarded_step(double lower, double upper, double proposal) {
+    return proposal > lower && proposal < upper ? proposal : lower + (upper - lower) / 2;
+}
+
 namespace {
 
 constexpr auto max_steps = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
@@ -551,7 +555,7 @@ struct Isotherm {
             const double next = checked_enclosure && side(best) == 0
                 ? best.rho + std::copysign(0.25 * tolerance() / std::abs(residual_slope(best)), from_lower ? 1.0 : -1.0)
                 : best.rho - value(best) / slope;
-            const auto trial = at(next > low.rho && next < high.rho && next != best.rho ? next : middle);
+            const auto trial = at(properties::safeguarded_step(low.rho, high.rho, next));
             const bool replace_upper = checked_enclosure && side(best) == 0 ? from_lower
                 : checked_enclosure && side(trial) == 0 ? !from_lower : side(trial) != side(low);
             (replace_upper ? high : low) = trial;

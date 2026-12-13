@@ -414,7 +414,58 @@ void solvent_activity_properties() {
         && !vapor_refused.osmotic_coefficient && vapor_refused.osmotic_cause.empty());
 }
 
+void osmotic_pressure_equality() {
+    using namespace epcsaft;
+    using namespace recording_support;
+    constexpr double t = 298.15, p = 5e7, rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    const HelmholtzModel model(properties_support::aqueous_electrolyte());
+    const std::vector<double> solvent{1, 0, 0};
+    const auto ref = solvent_reference(model, t, p, solvent);
+    const auto& start = ref.pure_solvent_state.value();
+    double previous = INFINITY;
+    for (double molality : {3., 0.01, 0.005, 0.0025}) {
+        const auto x = formula_composition(solvent, model.parameters(), {1, 2}, {1, 1}, molality);
+        const auto result = osmotic_pressure(model, t, p, x, 0);
+        CHECK(result.status == OsmoticPressureStatus::Available);
+        const double pi = result.value().value(), cv = result.osmotic_pressure_constant_volume.value();
+        const auto& best = *result.candidate();
+        CHECK(pi > 0 && pi < p && result.lower->residual_j_per_mol <= 0 && result.upper->residual_j_per_mol >= 0);
+        CHECK(std::abs(best.residual_j_per_mol) <= rt * model.solver_options().value(policy::row));
+        CHECK(best.projected_error_pa <= best.pressure_tolerance_pa);
+        // Cold, independent pressure closures. Compare the solvent fugacities instead of the density-standard row.
+        const auto pure = model.state_at_pressure(t, p - pi, solvent, DensityBranch::Liquid);
+        const auto solution = model.state_at_pressure(t, p, x, DensityBranch::Liquid);
+        CHECK(pure.density_pressure_closure->requested_tolerance_met && solution.density_pressure_closure->requested_tolerance_met);
+        const double residual = rt * std::log(pure.fugacity->at(0).value() / solution.fugacity->at(0).value());
+        const double projected = std::abs(residual) * pure.molar_density;
+        CHECK(std::abs(best.projected_error_pa - std::abs(best.residual_j_per_mol) / pure.molar_volume()) <=
+              1e-10 * best.projected_error_pa);
+        const auto id = "osmotic/" + number(molality);
+        const auto inputs = fields({field("T", t), field("P", p), field("x", x), field("Pi", pi), field("Pi_cv", cv),
+                                    field("p_star", pure.requested_pressure), field("residual_J_mol", best.residual_j_per_mol),
+                                    field("projected_Pa", best.projected_error_pa)});
+        compare(id + "/mu", "chemical potential residual", "J/mol", residual, 0, Rule::Absolute,
+                rt * model.solver_options().value(policy::row), 0, "independent fugacity closure", inputs);
+        compare(id + "/pressure", "projected error", "Pa", projected, 0, Rule::Absolute,
+                rt * pure.molar_density * model.solver_options().value(policy::density), 0, "pure molar volume", inputs);
+        const double activity = solvent_activity(model, t, p, x, ref).solvent_activity.value();
+        const double closure = rt * start.molar_density * model.solver_options().value(policy::density);
+        compare(id + "/volume", "constant volume pressure", "Pa", cv, -rt * std::log(activity) * start.molar_density,
+                Rule::Absolute, closure, 0, "common-pressure solvent activity", inputs);
+        // On this compressed liquid the largest |dv/dp| occurs at the low-pressure end.
+        const double dv = pure.molar_volume() * pure.molar_volume() / pure.pressure_density_derivative;
+        const double bound = dv * pi * pi / (2 * start.molar_volume()) + projected + closure;
+        const double difference = std::abs(cv - pi);
+        compare_custom(id + "/quadratic", "constant volume error", "Pa", difference, bound,
+                       "absolute error decreases and stays within the curvature and closure bound",
+                       std::isfinite(bound) && difference <= bound && difference < previous,
+                       "volume derivative bound", inputs);
+        previous = difference;
+    }
+}
+
 void density_and_reference() {
+    osmotic_pressure_equality();
     solvent_activity_properties();
     epcsaft::HelmholtzModel ethane(properties_support::ethane());
     const auto reference_rows = std::array<std::tuple<double, double, double, double>, 2>{

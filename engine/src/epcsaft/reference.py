@@ -18,6 +18,7 @@ Activity = _core.ElectrolyteActivity
 MixingQuantity = _core.MixingQuantity
 MixingStatus = _core.MixingStatus
 SechenovStatus = _core.SechenovStatus
+OsmoticPressureStatus = _core.OsmoticPressureStatus
 MixingProperties = _core.MixingProperties
 SolventActivity = _core.SolventActivity
 
@@ -193,6 +194,35 @@ class Reference:
         its logarithm is natural. It does not replace ionic mean activities.
         """
         return _core.solvent_activity(self._model, self.T, self.P, values(x, "", "x"), self._native)
+
+    def _osmotic_pressure(self, x: Sequence[float], solvent: str, constant_volume_only: bool) -> _core.OsmoticPressure:
+        if solvent not in self.component_ids:
+            raise _core.ParameterError(f"unknown solvent component {solvent}")
+        return _core.osmotic_pressure(
+            self._model, self.T, self.P, values(x, "", "x"), self.component_ids.index(solvent), self._native,
+            constant_volume_only,
+        )
+
+    def osmotic_pressure(self, *, x: Sequence[float], solvent: str) -> _core.OsmoticPressure:
+        """Match the chemical potential of a named neutral solvent across a membrane.
+
+        Supply electroneutral liquid mole fractions in component order with a
+        positive fraction of the solvent. The stored pressure P is on the solution
+        side. On success, value is P minus the pure liquid pressure in Pa.
+        Inspect lower and upper for the evaluated interval and candidate for
+        the closest endpoint, including its residual in J/mol and projected
+        pressure error in Pa. The constant-volume estimate remains separate.
+        """
+        return self._osmotic_pressure(x, solvent, False)
+
+    def osmotic_pressure_constant_volume(self, *, x: Sequence[float], solvent: str) -> float | None:
+        """Estimate osmotic pressure in Pa using the pure solvent volume at stored T and P.
+
+        Supply the same solution mole fractions and solvent name as for
+        osmotic_pressure. This reads only the common-pressure states and
+        returns None when either liquid is unavailable.
+        """
+        return self._osmotic_pressure(x, solvent, True).osmotic_pressure_constant_volume
 
     def _solute_indices(self, solutes: Sequence[str]) -> list[int]:
         if any(solute not in self.component_ids for solute in solutes):
