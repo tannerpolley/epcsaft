@@ -8,7 +8,7 @@ import pytest
 
 from epcsaft import GAS_CONSTANT_J_PER_MOL_K, Mixture, Parameters, Stop
 from tests.native_inputs import packet_metadata, same
-from tests.packets import parameters_json
+from tests.packets import PACKETS, parameters_json
 
 # Issue #372, lead decision A, adopts the Figiel, Yu & Held 2025 SI S2 screening value.
 # The limit is 10% mean absolute relative deviation in molality-scale γ± per aqueous
@@ -664,6 +664,28 @@ def test_henry_and_sechenov_on_a_fixed_solvent_blend(evidence: Any) -> None:
     for bad in ((0.9, 0, 0, 0.1, 0), (0.85, 0.1, 0, 0, 0), (0.8, 0.1, 0.1, 0, 0)):
         with pytest.raises(ParameterError):
             ref.henry_constants(solutes=probe, background=bad)
+
+
+@pytest.mark.parametrize("temperature", [273.15, 373.15])
+def test_nacl_temperature_refit_binary_selection(temperature: float, evidence: Any) -> None:
+    """The local binary selection must preserve both laws away from their reference temperatures."""
+    from epcsaft import DomainWarning
+
+    ions = ("sodium-cation", "chloride-anion")
+    packet = "held-2014-nacl-temperature-refit"
+    direct = Parameters.from_json(parameters_json(packet, 1), components=("water", *ions))
+    selected = Parameters.from_packets(PACKETS, [(f"{packet}/1", ("water", *reversed(ions)))])
+    results = []
+    for parameters in (direct, selected):
+        # The retained 298.15 K chloride citations coexist with the NaCl fit interval.
+        with pytest.warns(DomainWarning, match="held-2014-chlorides-298-15-k-1-bar"):
+            ref = Mixture(parameters).reference(temperature, PRESSURE_PA, solvent_fractions=(1, 0, 0),
+                                                ions=ions, stoichiometry=(1, 1))
+            activity = ref.activity(6.)
+        assert isinstance(activity.osmotic_coefficient, float)
+        results.append((activity.mean_ionic_molality_scale, activity.osmotic_coefficient))
+    for quantity, expected, actual in zip(("gamma_m", "phi"), *results, strict=True):
+        same(evidence, f"{packet}/1/{temperature}/{quantity}", actual, expected, 0., 1e-10)
 
 
 def test_nacl_activity_is_identical_in_held_chloride_refit() -> None:

@@ -6,9 +6,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+
 from epcsaft import Mixture, Parameters, equilibrium as eq
 from epcsaft.parameters import parameter_document
-from tests.packets import PACKETS
+from tests.packets import PACKETS, PUBLIC_ARCHIVE
+
+pytestmark = pytest.mark.skipif(PUBLIC_ARCHIVE, reason="Held inputs are excluded from the public source archive")
 
 CASE = "sodium-acetate-butanol-reacting-lle"
 ANALYSIS = Path(__file__).resolve().parents[1] / "cases" / CASE
