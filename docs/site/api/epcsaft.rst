@@ -60,6 +60,7 @@ Re-exported names
 * ``epcsaft.Activity`` → :py:obj:`epcsaft._core.ElectrolyteActivity`
 * ``epcsaft.Reference`` → :py:obj:`epcsaft.reference.Reference`
 * ``epcsaft.OsmoticPressureStatus`` → :py:obj:`epcsaft._core.OsmoticPressureStatus`
+* ``epcsaft.SechenovStatus`` → :py:obj:`epcsaft._core.SechenovStatus`
 * ``epcsaft.SolventActivity`` → :py:obj:`epcsaft._core.SolventActivity`
 * ``epcsaft.Stop`` → :py:obj:`epcsaft._core.Stop`
 * ``epcsaft.WorkLimit`` → :py:obj:`epcsaft._core.WorkLimit`

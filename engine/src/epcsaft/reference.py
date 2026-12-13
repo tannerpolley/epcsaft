@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from collections.abc import Sequence
 
 from . import _core
+from ._units import si, values
 
 Activity = _core.ElectrolyteActivity
 MixingQuantity = _core.MixingQuantity
@@ -159,8 +160,8 @@ class Reference:
         only neutral combinations are convention-invariant (ALG-REFERENCE).
         """
         return _core.electrolyte_activity(
-            self._model, self.T, self.P, self.solvent_fractions, self.ion_indices, self.stoichiometry, molality, self._native,
-            solute_molalities,
+            self._model, self.T, self.P, self.solvent_fractions, self.ion_indices, self.stoichiometry,
+            si(molality, "mol/kg", "molality"), self._native, values(solute_molalities, "mol/kg", "solute_molalities"),
         )
 
     def solvent_activity(self, *, x: Sequence[float]) -> SolventActivity:
@@ -192,7 +193,7 @@ class Reference:
         The native definition is ``a_w = f_w / f_w_pure`` at the same K and Pa;
         its logarithm is natural. It does not replace ionic mean activities.
         """
-        return _core.solvent_activity(self._model, self.T, self.P, x, self._native)
+        return _core.solvent_activity(self._model, self.T, self.P, values(x, "", "x"), self._native)
 
     def _osmotic_pressure(self, x: Sequence[float], solvent: str, constant_volume_only: bool) -> _core.OsmoticPressure:
         if solvent not in self.component_ids:
@@ -254,7 +255,7 @@ class Reference:
         ParameterError
             Invalid composition or unknown, occupied, repeated or missing probes.
         """
-        x = self.solvent_fractions if background is None else background
+        x = self.solvent_fractions if background is None else values(background, "", "background")
         return _core.henry_constants(self._model, self.T, self.P, x, self._solute_indices(solutes))
 
     def sechenov(self, *, solutes: Sequence[str], molality: float) -> list[_core.SechenovSecant]:
@@ -286,7 +287,7 @@ class Reference:
         """
         return _core.sechenov(
             self._model, self.T, self.P, self.solvent_fractions, self._solute_indices(solutes),
-            self.ion_indices, self.stoichiometry, molality,
+            self.ion_indices, self.stoichiometry, si(molality, "mol/kg", "molality"),
         )
 
     def apparent_properties(

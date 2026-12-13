@@ -46,6 +46,18 @@ def test_local_wheel_provenance(dist: Mock, tmp_path: Path) -> None:
     assert epcsaft.provenance() == (wheel.resolve(), hashlib.sha256(b"current wheel").hexdigest())
 
 
+def test_windows_wheel_url(dist: Mock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wheel = tmp_path / "local %20.whl"
+    wheel.write_bytes(b"wheel")
+    path = "/C:/local%20%2520.whl"
+    convert = Mock(return_value=str(wheel))
+    monkeypatch.setattr("urllib.request.url2pathname", convert)
+    dist.read_text.side_effect = {"direct_url.json": json.dumps({"url": f"file://{path}"})}.__getitem__
+
+    assert epcsaft.provenance() == (wheel.resolve(), hashlib.sha256(b"wheel").hexdigest())
+    convert.assert_called_once_with(path)
+
+
 def test_remote_archive_provenance(dist: Mock) -> None:
     url = "https://example.invalid/epcsaft.tar.gz"
     sha256 = "b" * 64
