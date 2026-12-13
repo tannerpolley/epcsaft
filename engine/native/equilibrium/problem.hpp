@@ -1085,7 +1085,10 @@ struct PhaseSnapshot final {
     std::optional<std::string> standard_state_id;  // omitted uses the model standard
 };
 
+enum class DrivingForceStatus { Available, GaugeDependent, SpeciesUnavailable, StandardUnavailable, PhaseUnavailable, Nonfinite };
+
 struct DrivingForce final {
+    DrivingForceStatus status;
     std::optional<double> affinity_j_per_mol, affinity_over_rt;
     std::string cause;
 };

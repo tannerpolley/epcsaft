@@ -312,6 +312,16 @@ retains its observable, component, value, action and availability cause.
 The returned `units` follow the expanded rows. The separate
 `model.log_fugacity_amount_jacobian` requires a positive `amount_mol`.
 
+For a positive composition use
+`model.thermodynamic_factor(T, P, x=x, phase="liquid", amount_mol=N, dependent="water")`.
+The dimensionless `gamma` matrix uses `axis_ids` for both rows and columns.
+The full `chart` and `eos_gauge_rows` use `row_ids` by `axis_ids`. For ions,
+one dependent gives formal normalization-only columns. Pass two dependent
+names with different charges for a neutral chart. Supply `neutral_combinations`
+as a sequence of species mappings to read `neutral_actions` in that order.
+These contract log activities before weighting. Check `row_status` and
+`neutral_status` for the availability of each entry.
+
 On an equilibrium point, select a phase or component using a tuple such as
 `("density", "L")` or `("fraction", "V", "methane")`. Native observables
 `PhaseAmount`, `PhaseVolume`, `SystemEnthalpy`, `SystemEntropy`,

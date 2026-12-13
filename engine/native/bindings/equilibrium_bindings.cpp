@@ -189,6 +189,15 @@ void register_equilibrium(nb::module_& module) {
     module.def("reaction_activities", nb::overload_cast<const IdealMoleFraction&, const EquilibriumResult&>(&reaction_activities), "model"_a, "result"_a);
     module.attr("EOS_STANDARD_STATE_ID") = EOS_STANDARD_STATE_ID;
     EPCSAFT_ENUM(module, PhaseKind, Liquid, Vapor);
+    EPCSAFT_RECORD(module, PhaseSnapshot, temperature, pressure, kind, mole_fractions, support, amount_mol, standard_state_id);
+    EPCSAFT_ENUM(module, DrivingForceStatus, Available, GaugeDependent, SpeciesUnavailable, StandardUnavailable, PhaseUnavailable, Nonfinite);
+    EPCSAFT_RESULT(module, DrivingForce, status, affinity_j_per_mol, affinity_over_rt, cause);
+    module.def("reaction_affinity", nb::overload_cast<const HelmholtzModel&, const PhaseSnapshot&, const ReactionSpec&,
+        const std::vector<std::vector<double>>&, const std::optional<NeutralReferenceDeclaration>&>(&reaction_affinity),
+        "model"_a, "phase"_a, "reaction"_a, "conserved_rows"_a, "source_reference"_a);
+    module.def("reaction_affinity", nb::overload_cast<const IdealMoleFraction&, const PhaseSnapshot&, const ReactionSpec&,
+        const std::vector<std::vector<double>>&>(&reaction_affinity), "model"_a, "phase"_a, "reaction"_a, "conserved_rows"_a);
+    module.def("phase_transfer_driving_force", &phase_transfer_driving_force, "model"_a, "donor"_a, "receiver"_a, "transfer"_a);
     EPCSAFT_ENUM(module, AmountKind, Free, Pinned);
     EPCSAFT_ENUM(module, FeedKind, MoleFractions, Amounts, MassFractions, Molalities);
     EPCSAFT_RECORD(module, AmountSpec, kind, fraction)
