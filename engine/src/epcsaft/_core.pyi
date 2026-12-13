@@ -763,6 +763,30 @@ class IdealInterval:
         """
         ...
 
+class CaloricBasis:
+    """Thermochemical reference convention, independent of the amount basis."""
+    Declared: CaloricBasis
+    Formation: CaloricBasis
+    NonFormation: CaloricBasis
+
+class CaloricQuantity:
+    Enthalpy: CaloricQuantity
+    Entropy: CaloricQuantity
+    Gibbs: CaloricQuantity
+
+class FormationReference:
+    """Declared H and S curves and signed formation minus nonformation offsets at a source anchor."""
+    enthalpy_basis: CaloricBasis
+    entropy_basis: CaloricBasis
+    reference_state: str
+    reference_temperature: float
+    enthalpy_offset: float | None
+    entropy_offset: float | None
+
+    def __init__(self, enthalpy_basis: CaloricBasis, entropy_basis: CaloricBasis, reference_state: str,
+                 reference_temperature: float, enthalpy_offset: float | None = None,
+                 entropy_offset: float | None = None) -> None: ...
+
 class ThermochemistryRecord:
     """Species ideal-gas caloric records on one pressure standard.
 
@@ -776,8 +800,10 @@ class ThermochemistryRecord:
     """Ragged array of n interval lists in component_ids order; each retained species list states
     its own temperature intervals and endpoint ownership.
     """
-    def __init__(self, standard_pressure: float,
-                 component_intervals: Sequence[Sequence[IdealInterval]]) -> None:
+    formation_references: list[FormationReference | None]
+    """Optional per-species declarations in component order. An empty list leaves all curves untagged."""
+    def __init__(self, standard_pressure: float, component_intervals: Sequence[Sequence[IdealInterval]],
+                 formation_references: Sequence[FormationReference | None] = ()) -> None:
         """Initialize ThermochemistryRecord from the declared inputs.
 
         Parameters
@@ -1412,6 +1438,8 @@ class VirialCoefficientActions:
     """dC along the direction."""
 
 class State:
+    def caloric_on_basis(self, quantity: CaloricQuantity, basis: CaloricBasis, mass: bool = False) -> float:
+        """Project this homogeneous state to the requested molar or mass caloric convention."""
     domain_violations: list[OutsideDomain] | None
     unavailable_properties: list[tuple[str, PropertyActionStatus]]
     rank_records: list[NumericalRank]
@@ -3754,6 +3782,16 @@ class Attempt:
     PhysicalAmounts: Attempt
 
 
+class CoexistenceEnthalpyGap:
+    """Vapor minus liquid enthalpy of a qualified pair at common temperature and pressure."""
+    value: float
+    temperature: float
+    pressure: float
+    liquid_composition: list[float]
+    vapor_composition: list[float]
+    quantity: str
+    unit: str
+
 class EquilibriumResult:
     declaration: EquilibriumProblem | None
     """Detached copy of the recorded declaration, if the solve recorded one."""
@@ -3894,6 +3932,14 @@ class EquilibriumResult:
     def system_property(self, compiled: CompiledSystem, kind: SolvedStateObservableKind, *, molar: bool = False) -> SolvedStateActionResult:
         """System H, S, U or mechanical volume. Molar values use the equilibrium fluid amount."""
         ...
+
+    def phase_caloric(self, compiled: CompiledSystem, phase: int, quantity: CaloricQuantity,
+                      basis: CaloricBasis, mass: bool = False) -> float:
+        """Read a phase caloric in the selected reference convention and SI units."""
+
+    def coexistence_enthalpy_gap(self, compiled: CompiledSystem, liquid: int, vapor: int,
+                                 *, mass: bool = False) -> CoexistenceEnthalpyGap:
+        """Read the enthalpy gap at common T,P for the selected liquid and vapor phase ordinals."""
 
     def phase_mole_fractions(self, phase: int) -> list[float]:
         """Read one declared fluid phase composition.

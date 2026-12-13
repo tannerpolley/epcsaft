@@ -138,9 +138,19 @@ void register_thermal_inputs(nb::module_& module) {
         .def(nb::init<double, double, bool, bool, IdealCorrelation>(), "lower"_a, "upper"_a,
             "lower_inclusive"_a, "upper_inclusive"_a, "correlation"_a)
         EPCSAFT_READWRITE(IdealInterval, lower, upper, lower_inclusive, upper_inclusive, correlation);
+    EPCSAFT_ENUM(module, CaloricBasis, Declared, Formation, NonFormation);
+    EPCSAFT_ENUM(module, CaloricQuantity, Enthalpy, Entropy, Gibbs);
+    EPCSAFT_CLASS(module, FormationReference)
+        .def(nb::init<CaloricBasis, CaloricBasis, std::string, double, std::optional<double>, std::optional<double>>(),
+            "enthalpy_basis"_a, "entropy_basis"_a, "reference_state"_a, "reference_temperature"_a,
+            "enthalpy_offset"_a = std::nullopt, "entropy_offset"_a = std::nullopt)
+        EPCSAFT_READONLY(FormationReference, enthalpy_basis, entropy_basis, reference_state, reference_temperature,
+            enthalpy_offset, entropy_offset);
     EPCSAFT_CLASS(module, ThermochemistryRecord)
-        .def(nb::init<double, std::vector<std::vector<IdealInterval>>>(), "standard_pressure"_a, "component_intervals"_a)
-        EPCSAFT_READWRITE(ThermochemistryRecord, standard_pressure) EPCSAFT_COPIED(ThermochemistryRecord, component_intervals);
+        .def(nb::init<double, std::vector<std::vector<IdealInterval>>, std::vector<std::optional<FormationReference>>>(),
+             "standard_pressure"_a, "component_intervals"_a, "formation_references"_a = std::vector<std::optional<FormationReference>>{})
+        EPCSAFT_READWRITE(ThermochemistryRecord, standard_pressure)
+        EPCSAFT_COPIED(ThermochemistryRecord, component_intervals, formation_references);
     EPCSAFT_CLASS(module, ReactionLogPolynomial)
         .def(nb::init<double, double, double, double, double, double, double, std::string, double, double>(), "a"_a, "b"_a, "c"_a, "d"_a,
             "reference_temperature"_a, "temperature_min"_a,
@@ -267,6 +277,7 @@ void register_eos(nb::module_& module) {
     nb::class_<State> state(module, "State", "One homogeneous state in SI units; mass-basis fields are named explicitly and component lists follow component_ids order.", nb::dynamic_attr());
     state EPCSAFT_DOMAIN_VIOLATIONS.def_prop_ro("returned_density_branch", &State::returned_density_branch)
         .def_prop_ro("density_branch_mismatch", &State::density_branch_mismatch)
+        .def("caloric_on_basis", &State::caloric_on_basis, "quantity"_a, "basis"_a, "mass"_a = false)
         .def_ro("first_numerical_failure", &State::first_numerical_failure)
         EPCSAFT_SOLVER_OPTIONS(State, PROPERTY_SCOPE)
         EPCSAFT_REPR(State, "pressure", "molar_density", "compressibility_factor", "density_branch", "residual_helmholtz");

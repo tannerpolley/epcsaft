@@ -94,6 +94,15 @@ positive compressibility without thermal records. A homogeneous mass-basis
 read requires a positive molar mass for every occupied species. On a
 multiphase StatePoint, select a fluid phase for a mass-specific read.
 
+Explicit formation and nonformation reads require the applicable declarations
+and offsets for occupied species. Referenced reacting phase reads also require
+compatible anchors that determine the requested neutral caloric combination.
+Ordinary calorics still use the supplied integration constants.
+
+`delta_h_vap` requires a qualified liquid–vapor pair on the same coexistence
+result. For a mixture, it reports a phase enthalpy difference with both phase
+compositions. Thermal records are required when the phase compositions differ.
+
 ## Derivatives and support boundaries
 
 Derivative actions describe a smooth fixed branch and declared coordinate

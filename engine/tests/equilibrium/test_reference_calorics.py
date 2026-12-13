@@ -142,6 +142,21 @@ def test_reference_calorics_preserve_residuals_without_consistent_anchors() -> N
         assert item[1].status == Status.Available and item[1].value is not None
 
 
+@pytest.mark.parametrize("empty", [False, True])
+def test_missing_reacting_anchor_identifies_the_requested_basis(empty: bool) -> None:
+    from epcsaft import StatePoint, StatePointError
+
+    model = twin_ethane([], [])
+    if not empty:
+        model = Mixture(model.parameters)
+    problem = dimer_problem(T0, None)
+    point = StatePoint(model, temperature=T0, pressure=P0, feed=problem.feed, phase=problem.phases,
+                       neutral_reference=problem.neutral_reference, reactions=problem.reactions)
+    with pytest.raises(StatePointError, match="species s0 entropy on NonFormation basis"):
+        _ = point.entropyNF
+    assert math.isfinite(point.residualGibbsEnergy)
+
+
 def test_reference_parameter_enthalpy_actions_match_resolves(evidence: Any) -> None:
     """Case N referenced d(nH)/dtheta actions agree with rebuilt-model Richardson ladders."""
     base = dimer_problem(T0, None)
@@ -224,3 +239,117 @@ def test_ionic_reference_calorics_reproduce_native_rows_and_resolves(
     assert abs(fine - action) <= abs(coarse - action) / 2  # O(step^2) toward the action
     same(evidence, name + "/d(nH)/T/resolve", action, fine, rtol=1e-6, atol=0.0,
          inputs={"T_K": 298.15, "P_Pa": 1.0e5, "P_ref_Pa": reference_pressure, "step": 0.05})
+
+
+def test_formation_anchors_on_the_referenced_dimer(evidence: Any) -> None:
+    from epcsaft import CaloricBasis, FormationReference, StatePoint, StatePointError, ThermochemistryRecord
+
+    nf = CaloricBasis.NonFormation
+    ref_a = FormationReference(nf, nf, "dimer common anchor", 300.0, 1200.0, 3.0)
+
+    def point(ref_b: FormationReference | None, curve_b: list[IdealInterval]) -> StatePoint:
+        record = ThermochemistryRecord(1e5, [A_RECORD, curve_b], [ref_a, ref_b])
+        model = Mixture(twin_ethane(A_RECORD, []).parameters, thermochemistry=record)
+        problem = dimer_problem(T0, None)
+        return StatePoint(model, temperature=T0, pressure=P0, feed=problem.feed, phase=problem.phases,
+                          neutral_reference=problem.neutral_reference, reactions=problem.reactions)
+
+    compatible = point(None, []).phase("L")
+    xa, xb = compatible.fraction
+    for name, offset in (("enthalpy", 1200.0), ("entropy", 3.0), ("gibbsEnergy", 1200.0 - T0 * 3.0)):
+        same(evidence, f"formation/reacting-dimer/{name}", compatible[name + "F"] - compatible[name + "NF"],
+             (xa + 2.0 * xb) * offset, 1e-12, 1e-10)
+    inconsistent = point(FormationReference(nf, nf, "different source anchor", 300.0, 2400.0, 6.0), A_RECORD).phase("L")
+    with pytest.raises(StatePointError, match="s1 Gibbs energy on Formation basis: incompatible reacting anchor") as e:
+        _ = inconsistent.gibbsEnergyF
+    evidence.observe("formation/reacting-dimer/incompatible", cause=str(e.value))
+    assert math.isfinite(inconsistent.residualGibbsEnergy)
+
+    # Fix B to the already qualified ordinary reaction calorics at T0. The proposed
+    # Formation anchor then changes the enthalpy reaction contraction by 100 J/mol.
+    assert compatible.state is not None
+    rho = compatible.state.molar_density
+    species_a = Pure(parameters((ETHANE,)), thermochemistry=records(A_RECORD)).state(T0, rho=1e5 / (R * T0))
+    assert species_a.ideal_enthalpy is not None and species_a.ideal_entropy is not None
+    h_b = (compatible.enthalpy - compatible.state.residual_enthalpy - xa * species_a.ideal_enthalpy) / xb
+    mixing_entropy = -R * sum(x * math.log(x * rho * R * T0 / 1e5) for x in (xa, xb))
+    s_b = (compatible.entropy - compatible.state.residual_entropy - mixing_entropy - xa * species_a.ideal_entropy) / xb
+    curve = IdealCorrelation(IdealPolynomial(CP_A, T0, h_b, s_b), 1e5)
+    contradicted = point(FormationReference(nf, nf, "dimer common anchor", 300.0, 2500.0, 6.0),
+                         [IdealInterval(200.0, 400.0, True, True, curve)]).phase("L")
+    same(evidence, "formation/reacting-dimer/contradiction-NF", contradicted.gibbsEnergyNF, compatible.gibbsEnergyNF, 1e-12, 1e-10)
+    same(evidence, "formation/reacting-dimer/contradiction-S", contradicted.entropyF - contradicted.entropyNF,
+         (xa + 2.0 * xb) * 3.0, 1e-12, 1e-10)
+    for quantity in ("enthalpyF", "gibbsEnergyF"):
+        with pytest.raises(StatePointError, match="supplied records inconsistent with reaction .* on Formation basis") as e:
+            contradicted.read(quantity)
+        evidence.observe(f"formation/reacting-dimer/contradiction/{quantity}", cause=str(e.value))
+
+
+def test_reaction_completed_species_checks_supplied_formation_anchor(evidence: Any) -> None:
+    from epcsaft import CaloricBasis, FormationReference, StatePoint, StatePointError, ThermochemistryRecord
+
+    nf = CaloricBasis.NonFormation
+    problem = dimer_problem(T0, None)
+
+    def point(offset: float, source: str = "dimer anchor") -> StatePoint:
+        anchors = [FormationReference(nf, nf, "dimer anchor", 300.0, 1200.0, 3.0),
+                   FormationReference(nf, nf, source, 300.0, offset, 6.0)]
+        model = Mixture(twin_ethane(A_RECORD, []).parameters,
+                        thermochemistry=ThermochemistryRecord(1e5, [A_RECORD, []], anchors))
+        return StatePoint(model, temperature=T0, pressure=P0, feed=problem.feed, phase=problem.phases,
+                          neutral_reference=problem.neutral_reference, reactions=problem.reactions)
+
+    compatible, contradictory = point(2400.0), point(2500.0)
+    xa, xb = compatible.fraction
+    same(evidence, "formation/completed-anchor/enthalpy-shift", compatible.enthalpyF - compatible.enthalpyNF,
+         xa * 1200.0 + xb * 2400.0, 1e-12, 1e-10)
+    same(evidence, "formation/completed-anchor/entropy-shift", contradictory.entropyF - contradictory.entropyNF,
+         xa * 3.0 + xb * 6.0, 1e-12, 1e-10)
+    for name in ("enthalpyF", "enthalpyNF", "gibbsEnergyF", "gibbsEnergyNF"):
+        with pytest.raises(StatePointError, match=r"s1 enthalpy on .* basis: contradictory anchor") as exc:
+            contradictory.read(name)
+        evidence.observe(f"formation/completed-anchor/{name}", supplied=2500.0, implied=2400.0, cause=str(exc.value))
+    incompatible = point(2400.0, "different source anchor")
+    with pytest.raises(StatePointError, match=r"s1 enthalpy on .* basis: incompatible reacting anchor"):
+        _ = incompatible.enthalpyF
+
+
+def test_formation_read_ignores_unoccupied_spectator(evidence: Any) -> None:
+    from epcsaft import CaloricBasis, FormationReference, StatePoint, ThermochemistryRecord
+    from epcsaft.equilibrium import NeutralReference
+
+    nf = CaloricBasis.NonFormation
+    anchor = FormationReference(nf, nf, "dimer anchor", 300.0, 1200.0, 3.0)
+    problem = dimer_problem(T0, None)
+
+    def point(count: int) -> StatePoint:
+        record = ThermochemistryRecord(1e5, [A_RECORD] + [[] for _ in range(count - 1)], [anchor] + [None] * (count - 1))
+        pairs = [("k_ij", (i, j), 0.0) for i in range(count) for j in range(i + 1, count)]
+        model = Mixture(parameters((ETHANE,) * count, pairs), thermochemistry=record)
+        reference = NeutralReference(solvent="s0", solute_molality_ratios={f"s{i}": 1.0 for i in range(1, count)},
+                                     standard_molality_mol_per_kg=1.0)
+        return StatePoint(model, temperature=T0, pressure=P0, feed=problem.feed, phase=problem.phases,
+                          neutral_reference=reference, reactions=problem.reactions)
+
+    binary, ternary = point(2), point(3)
+    assert ternary.fraction[-1] == 0.0
+    same(evidence, "formation/zero-spectator/NF-enthalpy", ternary.enthalpyNF, binary.enthalpyNF,
+         1e-12, 1e-10, composition=ternary.fraction)
+
+
+def test_species_derived_reaction_uses_species_calorics_on_both_bases(evidence: Any) -> None:
+    from epcsaft import CaloricBasis, FormationReference, StatePoint, ThermochemistryRecord
+    from epcsaft.equilibrium import Amounts, Phase, Reaction
+
+    nf = CaloricBasis.NonFormation
+    anchor = FormationReference(nf, nf, "isomer anchor", 300.0, 1200.0, 3.0)
+    model = Mixture(twin_ethane(A_RECORD, A_RECORD).parameters,
+                    thermochemistry=ThermochemistryRecord(1e5, [A_RECORD, A_RECORD], [anchor, anchor]))
+    phase = StatePoint(model, temperature=T0, pressure=P0, feed=Amounts({"s0": 0.8, "s1": 0.2}),
+                       phase=[Phase("L", kind="liquid")], reactions=[Reaction({"s0": -1.0, "s1": 1.0})]).phase("L")
+    assert phase.state is not None
+    fixed = StatePoint(model, temperature=T0, pressure=P0, fraction=(0.5, 0.5), phase="Liquid")
+    same(evidence, "formation/species-derived/composition", phase.fraction[0], 0.5, 1e-12, 1e-12)
+    for name in ("enthalpyNF", "gibbsEnergyNF", "enthalpyF", "gibbsEnergyF"):
+        same(evidence, f"formation/species-derived/{name}", phase.read(name), fixed.read(name), 1e-12, 1e-10)

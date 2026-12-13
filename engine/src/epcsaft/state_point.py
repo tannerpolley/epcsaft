@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal
@@ -12,7 +13,7 @@ from numbers import Real
 from typing import Any
 
 from . import _core, equilibrium as eq
-from .eos import DensityBranch, Mixture, State
+from .eos import CaloricBasis, CaloricQuantity, DensityBranch, Mixture, State
 from .reference import Reference
 
 type _Composition = Sequence[float] | Mapping[str, float]
@@ -51,12 +52,22 @@ _STATE_FIELDS = _FIELDS | _BULK_FIELDS
 _MASS_FIELDS = {
     name: "mass_" + field for name, (field, _, basis) in _STATE_FIELDS.items() if basis == "Mole"
 } | {"density": "mass_density", "volume": "mass_volume"}
+_BASIS_CALORICS = {
+    name + suffix: (quantity, caloric_basis, unit)
+    for name, quantity, unit in (
+        ("enthalpy", CaloricQuantity.Enthalpy, "J/mol"),
+        ("entropy", CaloricQuantity.Entropy, "J/(mol*K)"),
+        ("gibbsEnergy", CaloricQuantity.Gibbs, "J/mol"),
+    )
+    for suffix, caloric_basis in (("F", CaloricBasis.Formation), ("NF", CaloricBasis.NonFormation))
+}
 _FREE_ENERGY_INPUTS = {"gibbsEnergy": "enthalpy", "helmholtzEnergy": "internalEnergy"}
 _PHASE_INPUTS = {"temperature": None, "pressure": None, "fraction": "Mole", "phaseFraction": "Mole"}
 _SINGLE = {kind: (eq.Phase(kind[0], kind=kind.lower()),) for kind in ("Liquid", "Vapor")}
 _BRANCH = {DensityBranch.Liquid: "Liquid", DensityBranch.Vapor: "Vapor", DensityBranch.Unspecified: "Unknown"}
-_NAMES = {name.lower(): name for name in (*_STATE_FIELDS, *_PHASE_INPUTS)} | {
+_NAMES = {name.lower(): name for name in (*_STATE_FIELDS, *_PHASE_INPUTS, *_BASIS_CALORICS, "delta_h_vap")} | {
     "gibbsfreeenergy": "gibbsEnergy", "helmholtzfreeenergy": "helmholtzEnergy",
+    "gibbsfreeenergyf": "gibbsEnergyF", "gibbsfreeenergynf": "gibbsEnergyNF",
 }
 _MOLAR_TARGETS = {
     "enthalpy": "enthalpy_j_per_mol",
@@ -109,7 +120,7 @@ _UNITS = {name: unit for name, (_, unit, _) in _STATE_FIELDS.items()} | dict(
         "temperature=K pressure=Pa fraction= phaseFraction= enthalpy_j=J entropy_j_per_k=J/K "
         "SystemEnthalpy=J SystemEntropy=J/K SystemInternalEnergy=J SystemVolume=m**3"
     ).split()
-)
+) | {name: unit for name, (_, _, unit) in _BASIS_CALORICS.items()} | {"delta_h_vap": "J/mol"}
 _QUANTITY_UNITS = {key: _UNITS[name] for key, name in (_NAMES | _SYSTEM_NAMES).items()}
 _EQUILIBRIUM_NATIVE = (
     "PhaseAmount", "PhaseVolume", "EquilibriumIsobaricHeatCapacity", "SolidAmount", "SolidSaturationIndex", *_SYSTEM_TOTALS.values(),
@@ -158,7 +169,6 @@ _REASONS = {
             "logFugacity kvalue logKvalue",
             "no native state field",
         ),
-        ("enthalpyF enthalpyNF entropyF entropyNF", "the thermal record does not declare its formation convention"),
         ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", "requires a declared Reference from point.reference(...)"),
         ("viscosity thermalConductivity diffusionCoefficient surfaceTension", "transport is an application property"),
     )
@@ -346,7 +356,7 @@ class _Reads:
         except ImportError as exc:
             raise StatePointError("Pint is required for quantity(); install pint to use this method") from exc
         value = self.read(name, basis=basis)
-        if basis is not None and basis.lower() == "mass" and _NAMES.get(base) in _MASS_FIELDS:
+        if basis is not None and basis.lower() == "mass" and _NAMES.get(base) in (*_MASS_FIELDS, *_BASIS_CALORICS, "delta_h_vap"):
             unit = unit.replace("mol", "kg")
         unit = f"({unit or '1'})/{_UNITS[derivative]}" if derivative in ("temperature", "pressure") else unit
         if isinstance(value, Sequence) and any(item is None for item in value):
@@ -381,6 +391,19 @@ class _Phase(_Reads):
         key = _identifier(name)
         if key in self._values:
             return self._values[key]
+        if key == "delta_h_vap":
+            raise StatePointError(f"{name}: unpaired phase; select a coexistence result")
+        if key in _BASIS_CALORICS:
+            quantity, basis, _ = _BASIS_CALORICS[key]
+            try:
+                if self._result is not None:
+                    assert self._compiled is not None and self._index is not None
+                    return self._result.phase_caloric(self._compiled, self._index, quantity, basis, mass)
+                return self.state.caloric_on_basis(quantity, basis, mass)
+            except ValueError as exc:
+                message = re.sub(r"\bspecies (\d+)\b",
+                                 lambda match: f"species {self._model.component_ids[int(match[1])]}", str(exc))
+                raise StatePointError(f"{name}: {message}") from exc
         if self._result is not None:
             if key in _CALORICS:
                 assert self._index is not None
@@ -647,6 +670,30 @@ class StatePoint(_Reads):
             raise StatePointError(f"phase {label!r}: available phases {self.phaseLabels}")
         return self._phases[label]
 
+    def coexistence_enthalpy_gap(self, *, liquid: str | None = None, vapor: str | None = None,
+                                basis: str | None = None) -> eq.CoexistenceEnthalpyGap:
+        """Read the vapor minus liquid enthalpy, with both phase compositions and SI units."""
+        basis = "mole" if basis is None else basis.lower()
+        if basis not in ("mole", "mass"):
+            raise StatePointError("delta_h_vap: expected a Mole or Mass read basis")
+        if self.result is None:
+            raise StatePointError("delta_h_vap: unpaired state; a liquid-vapor coexistence result is required")
+        if self.result.topology_event == eq.TopologyEvent.PhasesCoalesced:
+            raise StatePointError("delta_h_vap: coalesced phases have no coexistence enthalpy gap")
+        if self._compiled is None:
+            raise StatePointError(f"delta_h_vap: unqualified coexistence: {self.result.message}")
+        indices = []
+        for kind, label in (("Liquid", liquid), ("Vapor", vapor)):
+            matches = [p._index for name, p in self._phases.items()
+                       if p.stateOfAggregation == kind and (label is None or label == name)]
+            if len(matches) != 1 or matches[0] is None:
+                raise StatePointError(f"delta_h_vap: select one {kind.lower()} phase from {self.phaseLabels}")
+            indices.append(matches[0])
+        try:
+            return self.result.coexistence_enthalpy_gap(self._compiled, *indices, mass=basis == "mass")
+        except ValueError as exc:
+            raise StatePointError(f"delta_h_vap: {exc}") from exc
+
     def reference(self, **kwargs: Any) -> Reference:
         """Call Mixture.reference at this point's resolved temperature and pressure."""
         self._require_state()
@@ -755,6 +802,8 @@ class StatePoint(_Reads):
         raise StatePointError(f"{wrt}: no native input direction on this equilibrium pair")
 
     def _read(self, name: str, mass: bool) -> Any:
+        if name.lower() == "delta_h_vap":
+            return self.coexistence_enthalpy_gap(basis="Mass" if mass else "Mole").value
         self._require_state()
         result, first = self.result, next(iter(self._phases.values()))
         if "." in name:

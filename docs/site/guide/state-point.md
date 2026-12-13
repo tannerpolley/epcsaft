@@ -112,6 +112,9 @@ CoolProp and FeOs columns give the corresponding names in those interfaces.
 | compressibility | 1/Pa | isothermal_compressibility, positive κₜ | isothermal_compressibility | isothermal_compressibility() |
 | enthalpy | Mole, J/mol | total_enthalpy | Hmolar | molar_enthalpy() |
 | entropy | Mole, J/(mol K) | total_entropy | Smolar | molar_entropy() |
+| enthalpyF, enthalpyNF, gibbsEnergyF, gibbsEnergyNF | Mole, J/mol or Mass, J/kg | Native enthalpy or Gibbs energy on the selected reference basis | — | — |
+| entropyF, entropyNF | Mole, J/(mol K) or Mass, J/(kg K) | Native entropy on the selected reference basis | — | — |
+| delta_h_vap | Mole, J/mol or Mass, J/kg | Vapor enthalpy minus liquid enthalpy on a qualified coexistence result | — | — |
 | internalEnergy | Mole, J/mol | total_internal_energy | Umolar | molar_internal_energy() |
 | heatCapacityCp | Mole, J/(mol K) | total_isobaric_heat_capacity | Cpmolar | molar_isobaric_heat_capacity() |
 | heatCapacityCv | Mole, J/(mol K) | total_isochoric_heat_capacity | Cvmolar | molar_isochoric_heat_capacity() |
@@ -121,6 +124,15 @@ CoolProp and FeOs columns give the corresponding names in those interfaces.
 | enthalpy.Dmoles, entropy.Dmoles, volume.Dmoles | Mole, J/mol, J/(mol K), m³/mol | Partial molar fields on the native state | — | partial_molar_enthalpy(), partial_molar_entropy(), partial_molar_volume() |
 | X.Dtemperature, X.Dpressure | [X]/K, [X]/Pa | Native pressure actions at constant composition and the other intensive | first_partial_deriv | Per-property methods such as dln_phi_dt and dln_phi_dp |
 | Ideal and residual contributions, site fractions, branch diagnostics | Engine units | point.state or point.phase(label).state | Hmolar_residual, Smolar_residual | contribution methods |
+
+On a homogeneous point or fluid phase, `F` selects the formation convention
+and `NF` the nonformation convention. A conversion needs the corresponding
+declared offset. Gibbs energy requires both enthalpy and entropy on the
+requested basis. Use `point.read("enthalpyF", basis="Mass")` for J/kg.
+
+For a mixture, `point.coexistence_enthalpy_gap()` returns both phase compositions
+with the enthalpy difference. A mass read subtracts the two phase-specific
+enthalpies in J/kg. Pass `liquid=` and `vapor=` labels to select a pair.
 
 Every homogeneous state requests derived properties. The five caloric
 properties on an equilibrium phase use the native `PhaseProperty` observable.
@@ -166,11 +178,8 @@ volume because the Mole basis counts fluid phases. The extensive system reads
 include solid volume and available solid calorics.
 
 `StatePointError` names a refused pair, basis, phase or identifier. Examples
-include a pinned fluid declaration, formation-specific calorics, mass properties,
-transport, reference-dependent activities and unconstrained composition
-derivatives. Unsupported names such as `fugacity`, `gibbsEnergy` and
-`molecularWeight` have no native state field. Native declaration and EOS
-exceptions propagate. A returned unsuccessful equilibrium solve leaves
+include a pinned fluid declaration, missing formation data and an unpaired
+`delta_h_vap` request. Native declaration and EOS exceptions propagate. A returned unsuccessful equilibrium solve leaves
 `point.success` false and retains its message, estimates and diagnostics in
 `point.result`. Reading a property then raises with the native message.
 
