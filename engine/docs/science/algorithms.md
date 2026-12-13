@@ -4367,6 +4367,40 @@ Full-rank positive curvature is inverted in the scaled right-singular chart.
 Only the parameter block is mapped back to physical rows after accounting for
 measured-input directions.
 
+### Local Pareto sweeps
+
+EqID: `pareto_scalarization` uses at least two nonempty, disjoint groups
+of positive-weight data rows. Exclude ungrouped rows. Refuse robust loss,
+priors, measurement uncertainty, stability rows and a minimax declaration.
+Fit each anchor serially with the other weights zero, using the same declared
+start and per-fit limits. Evaluate all groups at each anchor. Retain the
+anchor fits and payoff rows on failure. A missing or unsettled anchor or
+an unavailable payoff prevents normalization. Report each group with
+nonpositive range and refuse the sweep when any such group exists.
+
+Run the declared levels or weight vectors in order from the request start,
+then from the last evaluated endpoint. Fit controls cap each solve. Deduct
+sweep iterations from the shared iteration budget and charge the anchors
+and sweep to the shared elapsed time. Keep unstarted entries in place.
+Time-limited runs need not reproduce across hosts.
+
+Use the same Ipopt driver and limited-memory BFGS as guarded minimax. For
+epsilon constraints omit the epigraph column and divide the primary group
+gradient by its range. For Chebyshev initialize the free epigraph variable
+at the largest weighted normalized cost at the start. Its objective derivative
+is one. The coordinate derivative sums the normalized group gradients times
+the corresponding weights and augmentation. The constraint rows use the
+same normalized gradients, weighted in the Chebyshev case.
+
+Reevaluate the endpoint and its exact columns. A point enters comparisons
+when the primal, stationarity, dual-sign and complementarity norms meet the
+declared scaled tolerance. Keep the solver return separately. Compare raw
+costs for strict dominance, requiring no increase in any group and a decrease
+in at least one. Independently mark the first earlier usable point within
+the tolerance in every normalized cost as a duplicate match. A normalized
+cost below minus the tolerance flags an improved ideal estimate. Retain the
+original normalization, all failed points and all dominated points.
+
 ### One-coordinate profile scans
 
 EqID: `parameter_profile_objective` defines the objective difference and level
