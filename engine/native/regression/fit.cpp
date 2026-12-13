@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -318,13 +319,15 @@ struct RowLayout {
     }
 };
 
+struct CandidateContext {
+    CandidateProbe probe;
+    FitBatch batch;
+    std::size_t index;
+};
+thread_local const CandidateContext* current_candidate = nullptr;
+
 thread_local FitInterruptPoll fit_interrupt_poll = nullptr;
 thread_local const std::atomic<bool>* fit_cancellation = nullptr;
-
-bool interrupted() {
-    return fit_cancellation ? fit_cancellation->load(std::memory_order_relaxed)
-        : fit_interrupt_poll && fit_interrupt_poll();
-}
 
 std::size_t fit_workers(int requested) {
     if (core::current_trace() || core::CalculationWork::current() || core::AssociationObservations::current()) return 1;
@@ -342,7 +345,7 @@ void run_fit_partitions(std::size_t count, std::size_t workers, const Body& body
         const auto first = chunk * (count / threads) + std::min(chunk, count % threads);
         const auto last = first + count / threads + (chunk < count % threads);
         for (auto i = first; i < last; ++i) {
-            if (interrupted()) throw FitInterrupted{};
+            check_fit_interrupt();
             body(i);
         }
     };
@@ -364,11 +367,11 @@ void run_fit_partitions(std::size_t count, std::size_t workers, const Body& body
         for (std::size_t i = 0; i < helpers.size(); ++i) {
             auto& helper = helpers[i];
             while (helper.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
-                if (interrupted()) throw FitInterrupted{};
-            if (interrupted()) throw FitInterrupted{};
+                check_fit_interrupt();
+            check_fit_interrupt();
             if (!helper.get()) run(i + 1);
         }
-        if (interrupted()) throw FitInterrupted{};
+        check_fit_interrupt();
     } catch (...) {
         cancelled.store(true, std::memory_order_relaxed);
         throw;  // Async futures join before the cancellation flag leaves scope.
@@ -384,6 +387,43 @@ unsigned long process_id() {
 }
 
 }  // namespace
+
+std::chrono::steady_clock::time_point fit_deadline_after(double seconds) {
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto duration = std::chrono::duration<double>(seconds);
+    return duration >= Clock::time_point::max() - start ? Clock::time_point::max()
+        : start + std::chrono::duration_cast<Clock::duration>(duration);
+}
+
+thread_local CandidateProbe candidate_probe = nullptr;
+
+std::size_t run_fit_candidates(FitBatch batch, std::size_t count, int requested,
+    std::chrono::steady_clock::time_point deadline, const std::function<void(std::size_t)>& body) {
+    const auto workers = std::min(count, fit_workers(requested));
+    const auto probe = candidate_probe;
+    std::mutex admission;
+    std::size_t next = 0;
+    run_fit_partitions(workers, workers, [&](std::size_t) {
+        for (;;) {
+            check_fit_interrupt();
+            std::size_t index;
+            {
+                // Check and reserve together so a deadline cannot leave holes in objective order.
+                std::lock_guard lock(admission);
+                if (next == count || std::chrono::steady_clock::now() >= deadline) return;
+                index = next++;
+            }
+            const CandidateContext candidate{probe, batch, index};
+            struct Restore {
+                const CandidateContext* previous;
+                ~Restore() { current_candidate = previous; }
+            } restore{std::exchange(current_candidate, &candidate)};
+            body(index);
+        }
+    });
+    return next;
+}
 
 StabilityTransition stability_transition(std::size_t row, const std::vector<double>& previous_point, const Prediction& previous,
     const std::vector<double>& point, const Prediction& current) {
@@ -430,6 +470,11 @@ StabilityTransition stability_transition(std::size_t row, const std::vector<doub
         if (!b.event.empty()) add("current point: " + b.event);
     }
     return out;
+}
+
+void check_fit_interrupt() {
+    if (fit_cancellation ? fit_cancellation->load(std::memory_order_relaxed)
+        : fit_interrupt_poll && fit_interrupt_poll()) throw FitInterrupted{};
 }
 
 FitInterruptPoll set_fit_interrupt_poll(FitInterruptPoll poll) { return std::exchange(fit_interrupt_poll, poll); }
@@ -516,6 +561,8 @@ struct ObservationEvaluator::Impl final {
     }
 
     void start_workers(int requested) {
+        if (current_candidate && current_candidate->probe)
+            current_candidate->probe(current_candidate->batch, current_candidate->index, requested);
         poll_cancel = true;
         const auto count = std::min(n, fit_workers(requested));
         if (count < 2) return;
@@ -702,7 +749,7 @@ struct ObservationEvaluator::Impl final {
                 i = owned[k];
                 j = partition ? k : i;
                 if (weights[i] == 0) continue;
-                if (poll_cancel && interrupted()) throw FitInterrupted{};
+                if (poll_cancel) check_fit_interrupt();
                 if (request.expired())
                     return Failure{i, i, ObservationStatus::NotEvaluated, trial.columns, "fit evaluation time limit reached"};
                 const auto g = graph.anchor[i];
@@ -1183,7 +1230,7 @@ std::optional<FitTermination> refine_stationarity(ObservationEvaluator::Impl& ev
         bool improved = false;
         for (double damping = 1.0; remaining > 0; damping *= 0.5) {
             if (elapsed() >= budget) return T::TimeLimit;
-            if (interrupted()) throw FitInterrupted{};
+            check_fit_interrupt();
             const Eigen::VectorXd delta = damping * step;
             box.Plus(point.data(), delta.data(), trial.data());
             if (trial == point) break;
@@ -1744,7 +1791,7 @@ static void validate_request(const FitRequest& request, bool optimizing, const s
     const HelmholtzModel model(request.parameters, set.active_parameters(), request.thermochemistry, request.controls.solver_options);
     require(point_sources || n > 0, "needs observations");
     for (const auto& observation : request.observations) try {
-        if (interrupted()) throw FitInterrupted{};
+        check_fit_interrupt();
         if (point_sources) validate_declaration(observation, model, request.calibration_laws);
         else validate(observation, model, nullptr, request.calibration_laws);
         if (observation.kind == ObservationKind::Stability) require(!request.minimax, "stability penalty rows require least squares");
@@ -2133,7 +2180,14 @@ static FitResult fit_parameters(const FitRequest& request,
         const HelmholtzModel model(result.parameters, {}, request.thermochemistry, request.controls.solver_options);
         ReferenceCache references;
         for (std::size_t i = 0; i < observations.size(); ++i) if (observations[i].kind == ObservationKind::Stability) {
-            auto fresh = predict(model, observations[i], {}, {}, &references);
+            check_fit_interrupt();
+            if (request.expired()) {
+                // The committed penalty is still a value, but cannot certify the fresh search.
+                reduce_stability_acceptance(outcome, {});
+                break;
+            }
+            auto fresh = predict(model, observations[i], {}, {}, &references, nullptr, nullptr, false,
+                request.evaluation_deadline.value_or(std::chrono::steady_clock::time_point::max()));
             auto event = stability_transition(i, optimizer, *result.stability_predictions[i], optimizer, fresh);
             if (!event.kind.empty()) result.stability_transitions.push_back(std::move(event));
             result.stability_predictions[i] = fresh;

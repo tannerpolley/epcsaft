@@ -130,14 +130,26 @@ def thread_count(pid: int) -> int:
     return count
 
 
-def _cleanup_host() -> None:
+def _candidate_fit(count: int) -> Any:
+    from epcsaft import regression as reg
+    from tests.regression.test_loss_prior import constant_rows, controls
+
+    p, coordinate, rows = constant_rows([1.0])
+    search = reg.GlobalFitControls(reg.GlobalSampler.Sobol, count, 42, None, 2, 0.0, count + 1, 100, 30.0)
+    return reg.global_fit(p, [coordinate], rows, controls=search, fit_controls=controls(workers=8)).best
+
+
+def _cleanup_host(candidates: bool) -> None:
     signal.signal(getattr(signal, "SIGBREAK", signal.SIGINT), signal.default_int_handler)
     fit(1)  # Warm imports and numerical pools on the caller without spawning transient fit threads.
     before = thread_count(os.getpid())
     print(f"ready {before}", flush=True)
     try:
         while True:
-            fit(8, 1000)
+            if candidates:
+                _candidate_fit(10000)
+            else:
+                fit(8, 1000)
     except KeyboardInterrupt:
         # On Linux, /proc/<pid>/task reaping can briefly lag pthread_join() completion.
         deadline = time.monotonic() + 2.0
@@ -145,15 +157,16 @@ def _cleanup_host() -> None:
             time.sleep(0.005)
         print(json.dumps(["KeyboardInterrupt", thread_count(os.getpid())]), flush=True)
         sys.stdin.readline()  # The supervisor inspects the thread count while the host stays alive.
-        subsequent = fit(8)
+        subsequent = _candidate_fit(8) if candidates else fit(8)
         assert subsequent.usable and subsequent.status == "converged", subsequent.message
         print("refit converged", flush=True)
 
 
-def test_worker_cancellation() -> None:
+@pytest.mark.parametrize("candidates", [False, True])
+def test_worker_cancellation(candidates: bool) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    command = "from tests.regression.test_worker_processes import _cleanup_host; _cleanup_host()"
+    command = f"from tests.regression.test_worker_processes import _cleanup_host; _cleanup_host({candidates})"
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP") if sys.platform == "win32" else 0
     process = subprocess.Popen([sys.executable, "-c", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, creationflags=flags,
