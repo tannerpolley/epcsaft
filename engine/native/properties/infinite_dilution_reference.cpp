@@ -1146,8 +1146,9 @@ SolventActivity solvent_activity(const HelmholtzModel &model, double t, double p
 }
 
 // EqID: osmotic_pressure. The solution and pure sides use the same density standard.
-OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
-                                 std::size_t s, OsmoticRequest request, const InfiniteDilutionReference *reference) {
+static OsmoticPressure solve_osmotic(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
+                                    std::size_t s, OsmoticRequest request, const InfiniteDilutionReference *reference,
+                                    OsmoticPressure out) {
     using Outcome = OsmoticPressureStatus;
     core::Scope scope("osmotic_pressure");
     model.validate_electroneutrality(x);
@@ -1155,7 +1156,7 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
         throw std::invalid_argument("osmotic pressure requires a neutral solvent with positive mole fraction");
     const auto pure = unit(x.size(), s);
     const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
-    OsmoticPressure out;
+    out.status = Outcome::Unresolved;
     out.chemical_tolerance_j_per_mol = rt * model.solver_options().value(policy::row);
     const auto admitted = [&](const State &state) {
         if (const auto refusal = properties::liquid_reference_refusal(state)) {
@@ -1185,20 +1186,23 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
         return OsmoticEndpoint{std::move(state), pi, residual, projected, limit};
     };
     try {
-        if (reference && reference->pure_solvent_state &&
-            reference->pure_solvent_state->closed_at(model.identity(), t, p, pure))
-            out.pure_at_solution_pressure = reference->pure_solvent_state;
-        else
-            out.pure_at_solution_pressure = model.state_at_pressure(t, p, pure, Branch::Liquid, {}, false, true);
-        if (!admitted(*out.pure_at_solution_pressure)) return out;
-        if (x == pure)
-            out.solution = out.pure_at_solution_pressure;
-        else {
-            out.solution = model.state_at_pressure(t, p, x, Branch::Liquid, {}, false, true);
-            if (!admitted(*out.solution)) return out;
+        if (!out.lower) {
+            if (reference && reference->pure_solvent_state &&
+                reference->pure_solvent_state->closed_at(model.identity(), t, p, pure))
+                out.pure_at_solution_pressure = reference->pure_solvent_state;
+            else
+                out.pure_at_solution_pressure = model.state_at_pressure(t, p, pure, Branch::Liquid, {}, false, true);
+            if (!admitted(*out.pure_at_solution_pressure)) return out;
+            if (x == pure)
+                out.solution = out.pure_at_solution_pressure;
+            else {
+                out.solution = model.state_at_pressure(t, p, x, Branch::Liquid, {}, false, true);
+                if (!admitted(*out.solution)) return out;
+            }
+            out.lower = out.upper = endpoint(*out.pure_at_solution_pressure);
+            out.osmotic_pressure_constant_volume = out.lower->residual_j_per_mol * out.lower->pure.molar_density;
+            out.ln_solvent_activity = -out.lower->residual_j_per_mol / rt;
         }
-        out.lower = out.upper = endpoint(*out.pure_at_solution_pressure);
-        out.osmotic_pressure_constant_volume = out.lower->residual_j_per_mol * out.lower->pure.molar_density;
         if (request == OsmoticRequest::ConstantVolume) {
             out.status = Outcome::ConstantVolumeOnly;
             return out;
@@ -1306,6 +1310,130 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
     } catch (const std::runtime_error &error) {
         out.cause = error.what();
     }
+    return out;
+}
+
+OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
+                                 std::size_t s, OsmoticRequest request, const InfiniteDilutionReference *reference) {
+    return solve_osmotic(model, t, p, x, s, request, reference, {});
+}
+
+const OsmoticPressure &OsmoticPressureChart::prepare(const HelmholtzModel &model, double t, double p,
+                                                    const std::vector<double> &x, std::size_t s, OsmoticRequest request) {
+    if (solvent_ != s || !closure_.solution || !closure_.solution->closed_at(model.identity(), t, p, x)) {
+        closure_ = osmotic_pressure(model, t, p, x, s, request);
+        solvent_ = s;
+    } else if (request == OsmoticRequest::Exact && closure_.status == OsmoticPressureStatus::ConstantVolumeOnly) {
+        closure_ = solve_osmotic(model, t, p, x, s, request, nullptr, std::move(closure_));
+    }
+    request_ = request;
+    return closure_;
+}
+
+OsmoticDerivatives OsmoticPressureChart::derivatives(const HelmholtzModel &model,
+    const std::vector<PressureActionDirection> &axes, bool hessian) const {
+    if (!closure_.ln_solvent_activity || closure_.solution->model != model.identity())
+        throw std::invalid_argument("osmotic derivatives require this model's admitted common-pressure point");
+    const auto &solution = *closure_.solution;
+    const auto &common = *closure_.pure_at_solution_pressure;
+    const auto s = solvent_, n = axes.size();
+    const double t = solution.temperature, x = solution.composition[s];
+    const double r = GAS_CONSTANT_J_PER_MOL_K, rho = common.molar_density, log_a = *closure_.ln_solvent_activity;
+    OsmoticDerivatives out;
+    out.first.resize(n);
+    if (hessian) out.second.assign(n, std::vector<OsmoticRows>(n));
+    const auto checked = [](double value) -> OsmoticAction {
+        if (!std::isfinite(value)) return {{}, ActionStatus::Nonfinite};
+        return {value, ActionStatus::Available};
+    };
+    // Finish one pressure center before leasing the same model workspace for the next.
+    // Keep only the solvent terms, in first then lower-triangle order.
+    const auto visit = [&](const auto &apply) {
+        for (std::size_t i = 0; i < n; ++i) apply(i, i, false, out.first[i]);
+        if (hessian)
+            for (std::size_t i = 0; i < n; ++i)
+                for (std::size_t j = 0; j <= i; ++j) apply(i, j, true, out.second[i][j]);
+    };
+    std::vector<OsmoticAction> sol;
+    auto pure = axes;
+    model.liquid_fugacity_actions(solution, [&](const auto &evaluate) {
+        visit([&](auto i, auto j, bool mixed, OsmoticRows &) {
+            const auto batch = mixed ? evaluate({axes[i], axes[j]}) : evaluate({axes[i]});
+            const auto &solvent = batch.results[s];
+            const double dx = axes[i].composition[s] / x;
+            const double log_x = mixed ? -dx * (axes[j].composition[s] / x) : dx;
+            sol.push_back(solvent.action ? checked(*solvent.action + log_x) : OsmoticAction{{}, solvent.status});
+        });
+    });
+    for (auto &axis : pure) std::fill(axis.composition.begin(), axis.composition.end(), 0.);
+    std::vector<double> scale_first(n);
+    model.liquid_fugacity_actions(common, [&](const auto &evaluate) {
+        std::size_t k = 0;
+        visit([&](auto i, auto j, bool mixed, OsmoticRows &rows) {
+            const auto &a = sol[k++];
+            auto &[exact, cv, activity] = rows;
+            const auto batch = mixed ? evaluate({pure[i], pure[j]}) : evaluate({pure[i]});
+            const auto &solvent = batch.results[s];
+            if (!a.action || !solvent.action) {
+                cv.status = activity.status = !a.action ? a.status : solvent.status;
+                return;
+            }
+            activity = checked(*a.action - *solvent.action);
+            if (!activity.action || batch.density_status != ActionStatus::Available) {
+                cv.status = !activity.action ? activity.status : batch.density_status;
+                return;
+            }
+            // Pi_cv = -R T rho*(P) ln(a_s). Both factors move on the pure parameter path.
+            double product = r * t * rho * *activity.action;
+            if (!mixed) {
+                scale_first[i] = r * (axes[i].temperature * rho + t * batch.density_action[0]);
+                product += scale_first[i] * log_a;
+            } else {
+                const auto &u = out.first[i][1], &v = out.first[j][1];
+                if (!u.action || !v.action) {
+                    cv.status = !u.action ? u.status : v.status;
+                    return;
+                }
+                const double scale_mixed = r * (t * batch.density_mixed_action.value()
+                    + axes[i].temperature * batch.density_action[1] + axes[j].temperature * batch.density_action[0]);
+                product += scale_mixed * log_a + scale_first[i] * *out.first[j][2].action
+                                               + scale_first[j] * *out.first[i][2].action;
+            }
+            cv = checked(-product);
+        });
+    });
+    if (request_ == OsmoticRequest::Exact && closure_.value()) {
+        const auto &shifted = closure_.candidate()->pure;
+        model.liquid_fugacity_actions(shifted, [&](const auto &evaluate) {
+            std::size_t k = 0;
+            visit([&](auto i, auto j, bool mixed, OsmoticRows &rows) {
+                const auto &a = sol[k++];
+                auto &pi = rows[0];
+                if (!a.action) {
+                    pi.status = a.status;
+                    return;
+                }
+                if (mixed && (!out.first[i][0].action || !out.first[j][0].action)) {
+                    pi.status = !out.first[i][0].action ? out.first[i][0].status : out.first[j][0].status;
+                    return;
+                }
+                // F = ln(q phi*/RT) - ln(P x_s phi_s/RT), q = P - Pi. At first order hold
+                // Pi fixed. Then lift both axes by q_i = P_i - Pi_i before taking the mixed
+                // action, so the remaining unknown in either order has coefficient -v*/RT.
+                const auto batch = mixed ? evaluate({pure[i], pure[j]}) : evaluate({pure[i]});
+                const auto &solvent = batch.results[s];
+                if (!solvent.action) {
+                    pi.status = solvent.status;
+                    return;
+                }
+                pi = checked(r * t * shifted.molar_density * (*solvent.action - *a.action));
+                if (!mixed && pi.action) pure[i].pressure -= *pi.action;
+            });
+        });
+    }
+    if (hessian)
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < i; ++j) out.second[j][i] = out.second[i][j];
     return out;
 }
 
