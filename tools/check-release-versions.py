@@ -66,7 +66,10 @@ def main() -> None:
     if f"license: {project_license}" not in updates[ROOT / "CITATION.cff"].splitlines():
         raise SystemExit("CITATION.cff: inconsistent project license")
     engine = tomllib.loads((ROOT / "engine/pyproject.toml").read_text())["project"]
-    if engine["license"] != f"{project_license} AND MIT AND Apache-2.0":
+    if engine["license"] != (
+        f"{project_license} AND MIT AND Apache-2.0"
+        " AND LicenseRef-USGS-PHREEQC AND LicenseRef-IAPWS-2009"
+    ):
         raise SystemExit("engine/pyproject.toml: inconsistent project or bundled data licenses")
     if args.set is not None:
         for path, content in updates.items():

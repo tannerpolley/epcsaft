@@ -250,6 +250,36 @@ into dependent columns and sample/reference fitting actions; an unavailable
 fitting action rejects the observation before Jacobian consumption. Existing
 thermochemistry and component admission reasons retain their meanings.
 
+### Same-sign ion mixing
+
+Use EqIDs `cation_pair_triple_mixing_helmholtz` and
+`unsymmetrical_electrostatic_mixing` on the common Helmholtz tape.
+Evaluate the latter only for unequal charges at positive ionic strength.
+Differentiate the scalar expression including the declared temperature law,
+solvent mass and every ionic amount. This supplies the ionic-strength slope
+in chemical potentials. No independent slope correlation enters the tape.
+
+For $0<x\le 1/2$ evaluate the degree-40 logarithmic series for $j$ by two
+Horner recurrences. With harmonic numbers $H_n$ and Euler's constant $\gamma$,
+
+$$
+j_{lo}=\sum_{n=0}^{40}\frac{(n+3)^n x^n}{(n+3)!n!}
+\left[2(H_n-\gamma)+\frac1{n+1}+\frac1{n+2}-\ln(n+3)+\frac{1-n}{n+3}-\ln x\right].
+$$
+
+For $x\ge2$ use $z=(1/(2x))^{1/8}$ and Clenshaw evaluation of
+$j_{hi}=[1/4+z^4\sum_{m=0}^{47}p_m T_m(2z-1)]/x$. The
+[coefficient derivation and bounds](https://github.com/tannerpolley/epcsaft/issues/467#issuecomment-7568057156)
+use the integral at 48 Chebyshev roots, with the constant coefficient applied
+in full. In the overlap use $t=\ln(2x)/\ln4$ and
+$W(t)=t^4(35-84t+70t^2-20t^3)$. Blend as $j_{lo}+W(t)(j_{hi}-j_{lo})$
+through the midpoint, then use $j_{hi}+W(1-t)(j_{lo}-j_{hi})$.
+The endpoint weights match through three derivatives. On tape replay confine
+each inactive argument to its valid range. There is no lower strength cutoff.
+The differentiated integral supplies the reference for $j$ through order three.
+In particular Table II at $x=24$ prints $J_0=5.57865$ and $J'=0.2374$,
+while the integral gives $5.42677331$ and $0.24372261$.
+
 ## ALG-ASSOCIATION
 
 Optional `trace(diagnostics=True)` observes existing mass-action iterations as
@@ -3324,7 +3354,7 @@ $\pi\ell_B^2 S D-\pi\ell_B C^2/2$ for MSA. The first follows by expanding
 $\Gamma_0^2=\pi\ell_B S$ makes the cubic energy stationary in $\Gamma$, so
 the first correction to $\Gamma$ cancels at quadratic order.
 Singular actions report `ionic_insertion` and preserve the central value. Ionic
-insertions that would activate cation mixing without its solvent are also
+insertions that would activate same-sign mixing without its solvent mass are also
 refused.
 
 Ideal and Total entropy report `support_change` when all requested directions
@@ -3614,6 +3644,19 @@ zero-sum composition directions at the central density's branch. Other
 directions return `unsupported_direction`.
 
 ## ALG-REFERENCE
+
+For EqID `excess_and_mixing_properties`, close the mixture and each occupied
+neutral pure composition using ALG-DENSITY at the same T and target P. Require
+pressure closure and a regular positive slope. Reject a mismatched side and
+require positive liquid identity for a liquid request. A sole root without loop
+evidence can serve a vapor request. Occupied ions have no neutral pure standard.
+Compare distinct admitted pure siblings using the selected minus alternate
+log fugacity coefficient of the occupied component. Refuse a positive gap
+above the equilibrium row tolerance. Within that tolerance retain the
+declared side, including its volume and calorics. Only a matching endpoint
+cancels all differences. The result retains these states for pressure actions.
+This comparison covers the finite search's outer roots and makes no global
+stability claim for the mixture.
 
 Referenced solved-state third actions admit feed directions only at fixed T/P.
 Thermal and mixed thermal/feed third actions retain the Engine refusal;
@@ -5464,13 +5507,13 @@ because that direction carries no temperature slope.
 ### Cation-mixing coordinates
 
 The optional `cation_pair_mixing` and `cation_triple_mixing` families use the
-affine chart. A target names the two cation component ids in either order; it
-resolves to the record's slot after lexicographic ordering of sorted cation
+affine chart. A target names the two like-sign ion component ids in either order; it
+resolves to the record's slot after lexicographic ordering of sorted ion
 pairs. A target without an admitted record is refused. Target `None` is allowed
 only with one record. Native construction and fitted-document writeback use
 the same record order, so a coefficient returns to its named pair.
 The common Helmholtz tape owns their exact columns, including at zero
-coefficients and on an absent-cation face. Native construction owns topology,
+coefficients and on a wet absent-ion face. Native construction owns topology,
 units and coefficient admission; no observation-level activity correction is
 applied. EqID `cation_pair_triple_mixing_helmholtz` states the liquid domain.
 
