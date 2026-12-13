@@ -1,4 +1,5 @@
 // P3, Issue26, energy and Born actions, F8, F9, reference limits and residual cv.
+#include "reference_replay.hpp"
 #include "equilibrium_support.hpp"
 #include "properties/helmholtz_tape.hpp"
 #include "core/bitwise_equal.hpp"
@@ -2049,6 +2050,42 @@ void reference_taylor_signed_zero() {
     CHECK(!std::signbit(cached.volume[1]) && !std::signbit(batched.volume[1]));
 }
 void reference_limits() {
+    {
+        using namespace epcsaft;
+        using namespace epcsaft::equilibrium;
+        const auto p = properties_support::ethane();
+        HelmholtzModel ethane(p);
+        const double volume = 1 / ethane.state_at_pressure(280, 3e6, {1}, DensityBranch::Liquid).molar_density;
+        PressureActionDirection direction;
+        direction.temperature = 280;
+        ReferenceTaylorError e;
+        const auto value = ethane.reference_taylor(280, volume, {1}, {1}, direction, 1, false, &e);
+        CHECK(value.status == PropertyActionStatus::Available && e.temperature_coefficient == 280);
+        using Q = reference_replay::Quad;
+        const auto ref = reference_replay::ethane(p, {280, 280, volume, value.volume[1]});
+        const std::array<Q, 4> centers{-Q(value.contraction[0]), -Q(value.contraction[1]) / 280,
+            Q(e.pressure[0]), Q(e.pressure[1])};
+        const std::array<Q, 4> radii{Q(e.fixed[0]), Q(e.fixed[1]) / 280, Q(e.pressure_floor[0]), Q(e.pressure_floor[1])};
+        for (std::size_t i = 0; i < ref.size(); ++i) {
+            using std::abs;
+            CHECK(std::isfinite(double(radii[i])) && abs(centers[i] - ref[i]) < radii[i]);
+        }
+        for (std::size_t k = 0; k < 2; ++k) {
+            CHECK(e.fixed[k] == std::nextafter(double(e.fixed_arithmetic[k]), INFINITY));
+            CHECK(e.pressure_floor[k] == std::nextafter(double(e.pressure_arithmetic[k]), INFINITY));
+        }
+        direction.temperature = -560;
+        ReferenceTaylorError reverse;
+        const auto reversed = ethane.reference_taylor(280, volume, {1}, {1}, direction, 1, false, &reverse);
+        CHECK(reversed.status == PropertyActionStatus::Available && reverse.temperature_coefficient == -280);
+        CHECK(reverse.pressure[1] == -e.pressure[1] && reversed.contraction[1] == -2 * value.contraction[1]);
+        CHECK(reverse.fixed[1] == 2 * e.fixed[1] && reverse.pressure_floor[1] == e.pressure_floor[1]);
+        const auto methanol = pure_saturation_checks::methanol();
+        HelmholtzModel model(methanol);
+        const auto endpoint = solve_saturation(compile_problem(model, pure_saturation_checks::saturation(300)));
+        CHECK(endpoint.success);
+        CHECK(reference_replay::check_sites(methanol, 300, 1 / endpoint.molar_densities[0], std::cout, 2));
+    }
     // An uncached contraction is the independent numerical path for batch reuse.
     const auto check_paths = [](const epcsaft::Parameters& parameters) {
         using namespace epcsaft;

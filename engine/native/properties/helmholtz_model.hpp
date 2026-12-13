@@ -331,6 +331,9 @@ struct ReferenceTaylor final {
 struct ReferenceTaylorError final {
     std::array<double, 2> fixed{}, pressure{}, pressure_floor{};
     double temperature_coefficient = 0.0;
+    // Fixed-path evidence before site propagation and upward conversion.
+    std::array<WiderScalar, 2> fixed_arithmetic{}, pressure_arithmetic{};
+    std::vector<double> sites, site_defects;
 };
 inline double require_component_property(const std::optional<double>& value) {
     if (!value) throw std::invalid_argument("ionic_insertion: absent charged component property");

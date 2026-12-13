@@ -7,6 +7,7 @@
 #include "properties/helmholtz_tape.hpp"
 #include "core/parallel.hpp"
 #include "core/exact_zero_dot.hpp"
+#include "core/x87_precision.hpp"
 
 #include <algorithm>
 #include <array>
@@ -96,7 +97,14 @@ std::size_t detail::available_cppad_helper_slots(std::size_t limit) {
     return available;
 }
 
+struct ReferenceReplay final {
+    std::vector<double> sites, defects, multipliers;
+    Eigen::MatrixXd inverse;
+    std::size_t operations = 0;
+};
+
 struct ReferenceTaylorPreparation final {
+    std::unique_ptr<ReferenceReplay> replay;
     std::vector<std::vector<double>> path;
     std::vector<double> gradient, pressure;
     PropertyActionDiagnostics diagnostics;
@@ -277,17 +285,24 @@ Eigen::MatrixXd AssociationJacobian::solve_partitioned(const Eigen::Ref<const Ei
     return result;
 }
 
-Eigen::VectorXd AssociationJacobian::solve_transpose(const Eigen::Ref<const Eigen::VectorXd>& rhs) const {
+// Keep the absent-site block triangular, also for the error request's unit columns.
+template<class Matrix>
+static Matrix site_adjoint(const AssociationJacobian& factor, const Eigen::Ref<const Matrix>& rhs) {
+    const auto& [full, supported, present, absent, coupling, diagonal] = factor;
     if (absent.empty()) return full.transpose().solve(rhs);
-    Eigen::VectorXd result(rhs.size());
-    const Eigen::VectorXd insertion = inverse_diagonal.array() * rhs(absent).array();
-    result(absent) = insertion;
+    Matrix result(rhs.rows(), rhs.cols());
+    const Matrix insertion = diagonal.asDiagonal() * rhs(absent, Eigen::all);
+    result(absent, Eigen::all) = insertion;
     if (!present.empty()) {
-        Eigen::VectorXd forcing = rhs(present);
+        Matrix forcing = rhs(present, Eigen::all);
         if (!insertion.isZero(0.0)) forcing.noalias() -= coupling.transpose() * insertion;
-        result(present) = supported->transpose().solve(forcing);
+        result(present, Eigen::all) = supported->transpose().solve(forcing);
     }
     return result;
+}
+
+Eigen::VectorXd AssociationJacobian::solve_transpose(const Eigen::Ref<const Eigen::VectorXd>& rhs) const {
+    return site_adjoint<Eigen::VectorXd>(*this, rhs);
 }
 
 void properties::site_factorization(
@@ -1502,7 +1517,8 @@ bool HelmholtzModel::ensure_tape(detail::HelmholtzWorkspace& workspace, const st
 // in degree, with the same center Jacobian on each diagonal.
 static std::vector<double> coefficient_adjoint(detail::HelmholtzTape& tape, std::size_t order,
     const AssociationJacobian* factor, PropertyActionDiagnostics& work, std::size_t& reverse_count,
-    const std::vector<std::vector<double>>* outputs = nullptr, double* error = nullptr) {
+    const std::vector<std::vector<double>>* outputs = nullptr, double* error = nullptr,
+    ReferenceReplay* replay = nullptr) {
     const auto orders = order + 1, width = tape.regular_count, sites = tape.site_count;
     std::vector<double> weights(orders * tape.function.Range());
     weights[order] = 1.0;
@@ -1519,7 +1535,17 @@ static std::vector<double> coefficient_adjoint(detail::HelmholtzTape& tape, std:
     for (std::size_t j = orders; j-- > 0;) {
         Eigen::VectorXd rhs(sites);
         for (std::size_t a = 0; a < sites; ++a) rhs[a] = gradient[(width + a) * orders + j];
-        const Eigen::VectorXd row = factor->solve_transpose(rhs);
+        Eigen::VectorXd row;
+        if (replay && j == order) {
+            // The same adjoint solve carries the inverse action for defect propagation.
+            Eigen::MatrixXd block(sites, sites + 1);
+            block.col(0) = rhs;
+            block.rightCols(sites).setIdentity();
+            const auto solved = site_adjoint<Eigen::MatrixXd>(*factor, block);
+            row = solved.col(0);
+            replay->inverse = solved.rightCols(sites).transpose();
+        } else row = factor->solve_transpose(rhs);
+        if (replay) replay->multipliers.insert(replay->multipliers.end(), row.data(), row.data() + sites);
         ++work.site_solves;
         std::fill(weights.begin(), weights.end(), 0.0);
         for (std::size_t a = 0; a < sites; ++a) {
@@ -1918,6 +1944,137 @@ ReferenceTaylorBatch::ReferenceTaylorBatch(const HelmholtzModel& owner, const st
     owner.validate_electroneutrality(probe_background);
 }
 
+// ALG-REFERENCE. The adjoint already eliminated the insertion site response.
+// Replay its Lagrangian on the captured path, holding X and its multipliers fixed.
+static ReferenceTaylorError reference_error(const HelmholtzModel& model, const ReferenceTaylorPreparation& series,
+    const std::vector<double>& reference, const std::vector<double>& insertion, bool dilute, bool checked_roots,
+    const std::vector<double>& returned) {
+    [[maybe_unused]] const core::ScopedX87Precision precision;
+    using W = WiderScalar;
+    using S = Taylor<3, W>;
+    const auto& p = model.parameters();
+    const auto& capture = *series.replay;
+    const auto order = series.path.size() - 1, ns = p.site_count(), nc = reference.size();
+    const W t = series.path[0][0], v = series.path[0][1], t1 = order ? series.path[1][0] : 0;
+    const W r = GAS_CONSTANT_J_PER_MOL_K;
+    // Two signs for pressure (3), value (1), thermal (3), plus final assembly.
+    const std::size_t count = 32 + 2 * capture.operations * 4 * (4 * 4 + 2 * 2 + 4 * 4);
+    const W u = count * (std::numeric_limits<W>::epsilon() / 2);
+    const auto arithmetic = [&](double center, W wide, W scale) -> W {
+        return wide_math::abs(W(center) - wide) + u / (1 - u) * scale + count * std::numeric_limits<W>::denorm_min();
+    };
+    const auto upward = [&](W radius) {
+        const double result = std::nextafter(static_cast<double>(radius), INFINITY);
+        if (!(u < 1 && radius >= 0 && std::isfinite(result))) throw std::runtime_error("nonfinite wider reference estimate");
+        return result;
+    };
+    ReferenceTaylorError error;
+    error.sites = capture.sites;
+    error.site_defects = capture.defects;
+    error.temperature_coefficient = static_cast<double>(t1);
+    std::vector<std::array<W, 2>> bounds(ns);
+    struct Extraction { W value = 0, scale = 0, site = 0; };
+    const auto extract = [&](bool pressure, std::size_t degree) {
+        std::array<Extraction, 2> result{};
+        std::vector<std::array<W, 2>> partial(ns);
+        for (const int sign : {1, -1}) {
+            std::vector<S> q(series.path[0].size()), sites(ns), lambda(ns);
+            for (std::size_t k = 0; k <= degree; ++k) {
+                for (std::size_t i = 0; i < q.size(); ++i) q[i].c[k] = series.path[k][i];
+                for (std::size_t a = 0; a < ns; ++a) {
+                    sites[a].c[k] = capture.sites[k * ns + a];
+                    lambda[a].c[k] = capture.multipliers[k * ns + a];
+                }
+            }
+            const auto slot = degree + 1;
+            if (pressure) q[1].c[slot] = sign * v;
+            else for (std::size_t i = 0; i < nc; ++i) q[i + 2].c[slot] = sign * insertion[i];
+            const auto mapped = detail::make_tape_parameters<S>(p, model.active_parameters(), {q.begin() + 2 + nc, q.end()});
+            std::vector<S> x(q.begin() + 2, q.begin() + 2 + nc);
+            const auto total = std::accumulate(x.begin(), x.end(), S(0));
+            for (auto& xi : x) xi /= total;
+            const auto rho = total / q[1];
+            auto [energy, terms, delta, products] = detail::HelmholtzTape::residual_outputs(
+                p, q[0], rho, total, x, reference, mapped, sites, dilute, false, checked_roots);
+            if (ns) {
+                auto sensitivity = association_site_gradient(total, rho, x, mapped, sites, delta,
+                    p.pathway_weight.empty() ? std::array<S, 2>{} : pathway_weights(q[0], x, mapped));
+                std::vector<S> jacobian(ns * ns);
+                for (std::size_t a = 0; a < ns; ++a) {
+                    energy -= lambda[a] * products.second[a];
+                    for (std::size_t b = 0; b < ns; ++b) {
+                        auto& j = jacobian[a * ns + b];
+                        j = sites[a] * rho * NUMBER_DENSITY_PER_ANGSTROM3 * x[p.site_component[b]]
+                            * p.site_multiplicity[b] * delta[a * ns + b];
+                        if (a == b) j += S(1) + products.first[a];
+                        sensitivity[b] -= lambda[a] * j;
+                    }
+                }
+                if (pressure && sign == 1) {
+                    // |J0^-1| (|r_k| + eps * absolute convolution + |J1| e0).
+                    const auto absolute = [](S s) { for (auto& c : s.c) c = wide_math::abs(c); return s; };
+                    for (std::size_t a = 0; a < ns; ++a) {
+                        S bonded;
+                        for (std::size_t b = 0; b < ns; ++b)
+                            bonded += absolute(x[p.site_component[b]]) * p.site_multiplicity[b]
+                                * absolute(sites[b]) * absolute(delta[a * ns + b]);
+                        const auto scale = S(1) + absolute(sites[a]) * (S(1) + absolute(rho) * NUMBER_DENSITY_PER_ANGSTROM3 * bonded);
+                        for (std::size_t k = 0; k <= degree; ++k) {
+                            W rhs = std::abs(capture.defects[k * ns + a])
+                                + std::numeric_limits<double>::epsilon() * std::max(scale.c[k], W(k ? 0 : ns));
+                            for (std::size_t b = 0; b < ns; ++b)
+                                bounds[b][k] += std::abs(capture.inverse(b, a)) * rhs;
+                        }
+                    }
+                    if (degree) for (std::size_t a = 0; a < ns; ++a) {
+                        W rhs = 0;
+                        for (std::size_t b = 0; b < ns; ++b)
+                            rhs += wide_math::abs(jacobian[a * ns + b].c[1]) * bounds[b][0];
+                        for (std::size_t b = 0; b < ns; ++b)
+                            bounds[b][1] += std::abs(capture.inverse(b, a)) * rhs;
+                    }
+                }
+                for (std::size_t a = 0; a < ns; ++a)
+                    for (std::size_t k = 0; k <= degree; ++k)
+                        partial[a][k] += sign * sensitivity[a].c[slot + k] / 2;
+            }
+            for (std::size_t k = 0; k <= degree; ++k) {
+                result[k].value += sign * energy.c[slot + k] / 2;
+                result[k].scale += wide_math::abs(energy.c[slot + k]) / 2;
+            }
+        }
+        for (std::size_t k = 0; k <= degree; ++k)
+            for (std::size_t j = 0; j <= k; ++j)
+                for (std::size_t a = 0; a < ns; ++a)
+                    result[k].site += wide_math::abs(partial[a][k - j]) * bounds[a][j];
+        return result;
+    };
+    const auto pressure = extract(true, order);
+    auto mu = extract(false, 0);
+    if (order) mu[1] = extract(false, 1)[1];
+    S volume(v);
+    if (order) volume.c[1] = series.path[1][1];
+    const auto inverse = W(1) / volume, logarithm = scalar_log(volume);
+    const W net = std::accumulate(insertion.begin(), insertion.end(), W(0));
+    for (std::size_t k = 0; k <= order; ++k) {
+        const W norm = k ? W(series.norm) : W(1), gauge = net * logarithm.c[k];
+        error.fixed_arithmetic[k] = arithmetic(returned[k], (mu[k].value - gauge) * norm,
+            (mu[k].scale + wide_math::abs(gauge)) * norm);
+        error.fixed[k] = upward(error.fixed_arithmetic[k] + mu[k].site * norm);
+        W wide = 0, scale = 0, site = 0;
+        for (std::size_t j = 0; j <= k; ++j) {
+            const W rt = r * (j ? t1 : t);
+            wide += rt * (inverse.c[k - j] - pressure[k - j].value / v);
+            scale += wide_math::abs(rt) * (wide_math::abs(inverse.c[k - j]) + pressure[k - j].scale / v);
+            site += wide_math::abs(rt / v) * pressure[k - j].site;
+        }
+        error.pressure[k] = series.pressure[k];
+        error.pressure_arithmetic[k] = arithmetic(series.pressure[k], wide, scale);
+        error.pressure_floor[k] = upward(error.pressure_arithmetic[k] + site);
+    }
+    return error;
+}
+
 ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::vector<double>& x,
     const std::vector<double>& nu, const PressureActionDirection& d, std::size_t order, bool dilute,
     ReferenceTaylorError* error, ReferenceTaylorBatch* batch) const {
@@ -1962,7 +2119,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     }
     auto key = point;
     key.insert(key.end(), tangent.begin(), tangent.end());
-    key.insert(key.end(), {d.pressure, static_cast<double>(order), static_cast<double>(dilute)});
+    key.insert(key.end(), {d.pressure, static_cast<double>(order), static_cast<double>(dilute), double(error != nullptr)});
     const detail::HelmholtzWorkspaceLease lease(*this);
     auto& workspace = lease.get();
     std::shared_ptr<const ReferenceTaylorPreparation> cached;
@@ -2028,13 +2185,24 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
         }
         tape->site_values = center.site_fractions;
         std::size_t prefix = 0;
-        const auto evaluate = [&](std::size_t k) {
+        const auto evaluate = [&](std::size_t k, ReferenceReplay* replay = nullptr) {
             ++work.directional_paths;
             // The newly closed volume coefficient changes only its own degree and higher degrees.
-            tape->implicit_taylor(series.path, k, factorization.get(), &work.site_solves, &work.forward_sweeps,
-                &work.association_residual, nullptr, nullptr, nullptr, nullptr, prefix);
+            const auto output = tape->implicit_taylor(series.path, k, factorization.get(), &work.site_solves,
+                &work.forward_sweeps, &work.association_residual, nullptr, nullptr, nullptr, nullptr, prefix);
+            if (replay) {
+                replay->operations = tape->function.size_op();
+                replay->sites = tape->site_values;
+                replay->defects.assign(tape->zero_value.begin() + 1, tape->zero_value.begin() + 1 + tape->site_count);
+                if (k) {
+                    replay->sites.insert(replay->sites.end(), tape->taylor_input.begin() + tape->regular_count,
+                        tape->taylor_input.end());
+                    replay->defects.insert(replay->defects.end(), output.begin() + 1, output.begin() + 1 + tape->site_count);
+                }
+            }
             prefix = k;
-            return coefficient_adjoint(*tape, k, factorization.get(), work, workspace.counters.reverse);
+            return coefficient_adjoint(*tape, k, factorization.get(), work, workspace.counters.reverse,
+                nullptr, nullptr, replay);
         };
         const auto pressure_path = [&](std::size_t k, const std::vector<double>& gradient) {
             Taylor<4> temperature(t), volume(v), phi;
@@ -2052,7 +2220,8 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
                 : pressure_path(k, evaluate(k)).c[k];
             series.path[k][1] = close_pressure_coefficient(pv, k == 1 ? dp : 0.0, known, work);
         }
-        series.gradient = evaluate(order);
+        if (error) evaluated.replay = std::make_unique<ReferenceReplay>();
+        series.gradient = evaluate(order, series.replay.get());
         const auto closed = pressure_path(order, series.gradient);
         series.pressure.assign(closed.c.begin(), closed.c.begin() + order + 1);
         for (std::size_t k = 1; k <= order; ++k)
@@ -2070,11 +2239,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     Taylor<4> volume;
     for (std::size_t k = 0; k <= order; ++k) volume.c[k] = series.path[k][1];
     const auto log_volume = scalar_log(volume);
-    const double net = std::accumulate(nu.begin(), nu.end(), 0.0), eps = std::numeric_limits<double>::epsilon();
-    if (error) {
-        *error = {};
-        error->temperature_coefficient = order ? series.path[1][0] : 0.0;
-    }
+    const double net = std::accumulate(nu.begin(), nu.end(), 0.0);
     for (std::size_t k = 0; k <= order; ++k) {
         double mu = 0.0;
         for (std::size_t i = 0; i < nu.size(); ++i) if (nu[i] != 0.0)
@@ -2082,12 +2247,8 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
         const double gauge = net * log_volume.c[k], scale = std::pow(series.norm, k);
         out.contraction.push_back((mu - gauge) * scale);
         out.volume.push_back(volume.c[k] * scale);
-        if (error) {
-            error->fixed[k] = eps * (std::abs(mu) + std::abs(gauge)) * scale;
-            error->pressure[k] = series.pressure[k];
-            error->pressure_floor[k] = eps * (std::abs(series.pressure[k]) + GAS_CONSTANT_J_PER_MOL_K * t / v);
-        }
     }
+    if (error) *error = reference_error(*this, series, x, nu, dilute, checked_roots, out.contraction);
     if (out.diagnostics.association_residual > policy::ASSOCIATION_ACTION_RESIDUAL.value)
         out.status = PropertyActionStatus::AssociationResidual;
     else if (!all_finite(out.contraction) || !all_finite(out.volume)) out.status = PropertyActionStatus::Nonfinite;

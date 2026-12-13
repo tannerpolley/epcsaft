@@ -42,6 +42,31 @@ struct HelmholtzTape final {
     std::vector<double> taylor_input, packed_input, residual_scales;
     const HelmholtzModel* permittivity_domain_model = nullptr;
 
+    // Record and replay the same residual, electrostatic support and site equations.
+    template<class S>
+    static auto residual_outputs(const Parameters& p, const S& temperature, const S& density, const S& total,
+        const std::vector<S>& x, const std::vector<double>& reference, const ParameterRecord<S>& mapped,
+        const std::vector<S>& fractions, bool reference_insertion, bool ion_free, bool checked_roots) {
+        struct Outputs {
+            S energy;
+            std::array<S, ContributionCount> terms;
+            std::vector<S> strength;
+            std::pair<std::vector<S>, std::vector<S>> products;
+        };
+        const auto sigma = segment_sigma(temperature, mapped), diameter = segment_diameter(temperature, mapped, sigma);
+        auto [electro, born] = supported_electrostatics(temperature, density, x, reference, mapped, &sigma, ion_free);
+        if (reference_insertion || ion_free)
+            born = born_contribution(temperature, x, mapped, electro.bulk_relative_permittivity);
+        auto strength = p.ideal_gas ? std::vector<S>{} : association_delta(temperature, density, x, mapped, sigma, diameter,
+            p.contact_distance_angstrom.empty() ? nullptr : &electro);
+        auto products = association_products(density, x, mapped, fractions, strength);
+        const auto terms = residual_helmholtz<S, ParameterRecord<S>, S>(temperature, density, x, mapped,
+            sigma, diameter, fractions, products, nullptr, checked_roots);
+        return Outputs{extensive_residual_helmholtz(total, terms, electro.screening, born, p),
+            {terms.hard_chain, terms.dispersion, terms.association, electro.screening, born, terms.dipolar,
+                terms.cation_mixing, electro.bulk_relative_permittivity}, std::move(strength), std::move(products)};
+    }
+
     static std::unique_ptr<HelmholtzTape> record(
         const HelmholtzModel& model,
         const std::vector<double>& point,
@@ -75,20 +100,13 @@ struct HelmholtzTape final {
         if (include_residual) {
             const auto mapped = make_tape_parameters(p, model.active_parameters(),
                 std::vector<AD>(input.begin() + 2 + components, input.begin() + width));
-            const auto sigma = segment_sigma(temperature, mapped), diameter = segment_diameter(temperature, mapped, sigma);
-            auto [electro, born] = supported_electrostatics(temperature, density, x, reference, mapped, &sigma, ion_free_insertion);
-            if (reference_insertion || ion_free_insertion)
-                born = born_contribution(temperature, x, mapped, electro.bulk_relative_permittivity);
             const std::vector<AD> fractions(input.begin() + width, input.end());
-            const auto strength = p.ideal_gas ? std::vector<AD>{} : association_delta(temperature, density, x, mapped, sigma, diameter,
-                p.contact_distance_angstrom.empty() ? nullptr : &electro);
-            const auto products = association_products(density, x, mapped, fractions, strength);
-            const auto terms = residual_helmholtz<AD, ParameterRecord<AD>, AD>(temperature, density, x, mapped,
-                sigma, diameter, fractions, products, nullptr, checked_roots);
-            output.push_back(extensive_residual_helmholtz(total, terms, electro.screening, born, p));
-            output.insert(output.end(), products.second.begin(), products.second.end());
-            if (contributions) output.insert(output.end(), {terms.hard_chain, terms.dispersion, terms.association,
-                electro.screening, born, terms.dipolar, terms.cation_mixing, electro.bulk_relative_permittivity});
+            auto evaluated = residual_outputs(p, temperature, density, total, x, reference, mapped, fractions,
+                reference_insertion, ion_free_insertion, checked_roots);
+            output.push_back(evaluated.energy);
+            const auto& residuals = evaluated.products.second;
+            output.insert(output.end(), residuals.begin(), residuals.end());
+            if (contributions) output.insert(output.end(), evaluated.terms.begin(), evaluated.terms.end());
         }
         const auto ideal_offset = output.size();
         if (thermal) {
