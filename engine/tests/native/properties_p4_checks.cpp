@@ -1,5 +1,6 @@
 // P4, electrolyte coordinates and Issue10: property actions on parameter and state charts.
 #include "fixtures/association_stress.hpp"
+#include "equilibrium_support.hpp"
 #include "properties_checks_shared.hpp"
 
 #include <iostream>
@@ -228,7 +229,271 @@ double p4_residual_enthalpy_reference(const epcsaft::Parameters& parameters) {
         * (temperature * temperature_derivative + volume * volume_derivative);
 }
 
+namespace {
+using namespace epcsaft;
+using O = PropertyObservable;
+using Values = std::vector<double>;
+
+// Three centered rungs. The full last refinement bounds the leading h² error
+// (one third of that change), plus the operand floor on these regular branches.
+template<class Sample>
+void action_ladder(const std::string& name, const Values& exact, double step, Sample sample) {
+    std::vector<Values> slopes;
+    Values plus, minus;
+    for (double h : {4 * step, 2 * step, step}) {
+        plus = sample(h);
+        minus = sample(-h);
+        CHECK(plus.size() == exact.size() && minus.size() == exact.size());
+        auto& row = slopes.emplace_back();
+        for (std::size_t i = 0; i < exact.size(); ++i) row.push_back((plus[i] - minus[i]) / (2 * h));
+    }
+    for (std::size_t i = 0; i < exact.size(); ++i) {
+        CHECK(std::isfinite(exact[i]) && exact[i] != 0.0);
+        const auto refinement = std::abs(slopes[2][i] - slopes[1][i]);
+        const auto check = core::difference_check(name, exact[i], plus[i], minus[i],
+            1e-12 * std::abs(plus[i]), 1e-12 * std::abs(minus[i]), step, refinement / std::abs(exact[i]), 1.0);
+        recording_support::compare_custom("homogeneous/" + name + "/" + std::to_string(i), name.c_str(), "SI",
+            exact[i], check.difference, "fine_refinement_plus_operand_floor",
+            check.status == "passed" && std::abs(check.difference) > check.roundoff
+                && refinement <= std::abs(slopes[1][i] - slopes[0][i]) + 2 * check.roundoff,
+            "centered-differences", recording_support::fields({recording_support::field("fine_step", step),
+                recording_support::field("coarse", slopes[0][i]), recording_support::field("middle", slopes[1][i]),
+                recording_support::field("operand_floor", check.roundoff)}));
+    }
+}
+
+void homogeneous_responses() {
+    constexpr double T = 300, P = 487070.6864253928;  // 200 mol/m³ in the matched Clapeyron case
+    const auto branch = DensityBranch::Vapor;
+    const Values x{0.4, 0.6};
+    const std::vector<ActiveParameter> active{{ParameterFamily::DispersionEnergyOverK, {0}}};
+    const auto parameters = properties_support::neutral_binary();
+    const auto thermal = p3_binary_record();
+    const HelmholtzModel model(parameters, active, thermal);
+    const auto state = model.state_at_pressure(T, P, x, branch, {}, true);
+    const auto rho = state.molar_density;
+    const std::vector rows{O::SpeedOfSound, O::IsothermalCompressibility, O::IsobaricExpansivity, O::JouleThomsonCoefficient};
+    const auto read = [](const State& s) -> Values {
+        return {s.speed_of_sound.value(), s.isothermal_compressibility.value(),
+            s.isobaric_expansivity.value(), s.joule_thomson_coefficient.value()};
+    };
+    const PressureActionDirection t{1, 0, {0, 0}, {}}, p{0, 6000, {0, 0}, {}},
+        theta{0, 0, {0, 0}, {{active[0].family, active[0].indices, 1}}};
+    const auto first = model.pressure_first_actions(T, P, x, branch, rows, {theta}).front();
+    const auto dense = model.pressure_derivatives(T, P, x, branch, rows, {t, p}, true);
+    // Even the largest mixed stencil (±0.5 K and ±3000 Pa) stays inside the 1% density anchor.
+    const auto enthalpy = model.pressure_derivatives(T, P, x, branch, {O::TotalEnthalpy}, {t, p}, false, rho);
+    const auto& dh = enthalpy.jacobian.front();
+    recording_support::compare("homogeneous/isenthalpic", "Joule-Thomson", "K/Pa", read(state)[3],
+        -dh[1].action.value() / (p.pressure * dh[0].action.value()), recording_support::Rule::SymmetricClose,
+        0, 1e-10, "constant-enthalpy-slope");
+    Values exact, mixed;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        recording_support::compare("homogeneous/central/" + std::to_string(i), "response", dense.units[i].c_str(),
+            first.results[i].value.value(), read(state)[i], recording_support::Rule::SymmetricClose, 0, 1e-10, "state");
+        exact.push_back(first.results[i].action.value());
+        CHECK(dense.jacobian[i][0].action != dense.jacobian[i][1].action);
+        CHECK(dense.hessian[i][0][1].action == dense.hessian[i][1][0].action);
+        mixed.push_back(dense.hessian[i][0][1].action.value());
+    }
+    const auto neighbor = [&](const HelmholtzModel& m, double temp, double pressure, const Values& y, bool derived) {
+        auto s = m.state_at_pressure(temp, pressure, y, branch, rho, derived);
+        // A sole unanchored root has no branch label. Anchored closure retains the requested side.
+        CHECK(s.pressure_density_derivative > 0.0 && !s.density_branch_mismatch()
+            && std::abs(std::log(s.molar_density / rho)) <= policy::DENSITY_ANCHOR_LOG_WINDOW.value);
+        return s;
+    };
+    action_ladder("parameter", exact, 0.025, [&](double h) {
+        const HelmholtzModel shifted(p4_shifted_parameters(parameters, active, {h}), {}, thermal);
+        return read(neighbor(shifted, T, P, x, true));
+    });
+    const auto dt = [&](double temp, double pressure) {
+        auto batch = model.pressure_actions(temp, pressure, x, branch, rows, {t}, rho);
+        Values actions;
+        CHECK(batch.molar_density && std::abs(std::log(*batch.molar_density / rho)) <= policy::DENSITY_ANCHOR_LOG_WINDOW.value);
+        for (const auto& row : batch.results) actions.push_back(row.action.value());
+        return actions;
+    };
+    action_ladder("T-P", mixed, 0.025, [&](double h) { return dt(T, P + p.pressure * h); });
+    const auto third = model.pressure_actions(T, P, x, branch, {O::SpeedOfSound}, {t, t, p}, rho).results.front();
+    CHECK(third.energy_order == 5);
+    action_ladder("T-T-P", {third.action.value()}, 0.125, [&](double h) {
+        const double dp = p.pressure * std::abs(h);
+        return Values{(dt(T + h, P + dp)[0] - dt(T + h, P - dp)[0]) / (2 * std::abs(h))};
+    });
+    const DensityActionDirection tr{1, 0, {0, 0}, {}}, dr{0, 1, {0, 0}, {}};
+    const auto direct = model.density_derivatives(T, rho, x, {O::Pressure, O::TotalEntropy, O::LogFugacityCoefficient},
+        {tr, dr}, true);
+    const auto& J = direct.jacobian;
+    recording_support::compare("homogeneous/slope", "dP/drho", "J/mol", J[0][1].action.value(),
+        state.pressure_density_derivative, recording_support::Rule::SymmetricClose, 0, 1e-10, "pressure-slope");
+    const double acoustic = J[0][1].action.value() - J[0][0].action.value() * J[1][1].action.value() / J[1][0].action.value();
+    recording_support::compare("homogeneous/acoustic", "sound", "m/s", first.results[0].value.value(),
+        std::sqrt(acoustic / state.molar_mass.value()), recording_support::Rule::SymmetricClose, 0, 1e-10, "isentropic-slope");
+    const auto log_phi = model.pressure_actions(T, P, x, branch, {O::LogFugacityCoefficient}, {t}, rho);
+    Values slopes{-rho * read(state)[2], rho * read(state)[1] * p.pressure};
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        slopes.push_back(log_phi.results[i].action.value());
+        slopes.push_back(J[i+2][0].action.value());
+        CHECK(slopes.back() != slopes[slopes.size()-2]);
+    }
+    // Clapeyron 0.6.30 PCSAFT, same segment parameters and k12=0. Columns alternate
+    // log(fugacity_coefficient(..., phase=:vapour)) and log(VT_fugacity_coefficient(...)).
+    action_ladder("Clapeyron-log-phi", Values(slopes.begin()+2, slopes.end()), 0.1, [](double h) {
+        const std::array<Values, 6> rows{{
+            {-0.006113185230685241, -0.006104872099266164, -0.0352663824518483, -0.03521661247160809},
+            {-0.006050656120914578, -0.0060588840146081294, -0.034992465659202665, -0.03504184337891611},
+            {-0.006097495810547032, -0.0060933499381557975, -0.035197650607338475, -0.03517281483378298},
+            {-0.006066231367473184, -0.00607035593050727, -0.03506069273991334, -0.03508543044872964},
+            {-0.0060896654211387334, -0.006087595153435655, -0.03516334801219164, -0.035150942406493774},
+            {-0.0060740332135778875, -0.00607609815394648, -0.03509486914459097, -0.03510725023412869}}};
+        return rows[(std::abs(h) == 0.4 ? 0 : std::abs(h) == 0.2 ? 2 : 4) + (h > 0)];
+    });
+    action_ladder("fixed-P-and-rho", slopes, 0.1, [&](double h) {
+        const auto tp = neighbor(model, T + h, P, x, false);
+        const auto tv = model.state(T + h, rho, x);
+        Values values{tp.molar_density, neighbor(model, T, P + h * p.pressure, x, false).molar_density};
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            values.push_back(tp.log_fugacity_coefficient->at(i).value());
+            values.push_back(tv.log_fugacity_coefficient->at(i).value());
+        }
+        return values;
+    });
+}
+
+void phase_amount_actions() {
+    const HelmholtzModel model(properties_support::neutral_binary());
+    auto split = equilibrium_support::flash(2);
+    split.temperature.value = 250;
+    split.pressure.value = 3.75e6;
+    split.feed.values = {0.3, 0.7};
+    split.phases.push_back(equilibrium_support::phase("V", equilibrium::PhaseKind::Vapor));
+    const auto solved = equilibrium::solve_equilibrium(model, split);
+    CHECK(solved.success);
+    const auto N = solved.amounts.at(0), rho = solved.molar_densities.at(0);
+    CHECK(N > 0 && N < 1);
+    const Values x{solved.mole_fractions.at(0), solved.mole_fractions.at(1)};
+    const auto matrix = [&](double n) {
+        return model.log_fugacity_amount_jacobian(250, 3.75e6, x, DensityBranch::Liquid, n, rho).jacobian;
+    };
+    const auto M = matrix(N), doubled = matrix(2 * N);
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto a = M[i][0].action.value(), b = M[i][1].action.value();
+        CHECK(close(x[0] * a + x[1] * b, 0.0, 1e-10));
+        CHECK(close(x[0] * M[0][i].action.value() + x[1] * M[1][i].action.value(), 0.0, 1e-10));
+        CHECK(doubled[i][0].action.value() == 0.5 * a);
+    }
+    CHECK(close(M[0][1].action.value(), M[1][0].action.value(), 1e-10));
+    action_ladder("split-liquid-moles", {M[0][0].action.value(), M[1][0].action.value()}, 1e-4 * N, [&](double h) {
+        const Values y{(N * x[0] + h) / (N + h), N * x[1] / (N + h)};
+        const auto s = model.state_at_pressure(250, 3.75e6, y, DensityBranch::Liquid, rho);
+        CHECK(s.pressure_density_derivative > 0 && s.density_branch == DensityBranch::Liquid);
+        return Values{s.log_fugacity_coefficient->at(0).value(), s.log_fugacity_coefficient->at(1).value()};
+    });
+    auto salt = properties_support::aqueous_electrolyte();
+    salt.molar_mass_kg_per_mol[1] = 0;
+    auto record = p3_binary_record();
+    record.component_intervals.push_back(record.component_intervals.back());
+    const HelmholtzModel brine(salt, {}, record);
+    const Values z{0.8, 0.1, 0.1};
+    const auto liquid = DensityBranch::Liquid;
+    const auto brine_state = brine.state_at_pressure(298.15, 1e5, z, liquid, {}, true, false, PartialHeatCapacities::Include);
+    const auto brine_rho = brine_state.molar_density;
+    const auto ion = brine.log_fugacity_amount_jacobian(298.15, 1e5, z, liquid, 2.0, brine_rho);
+    CHECK(ion.formal_ionic);
+    const auto salt_row = [&](int i) { return ion.jacobian[i][1].action.value() + ion.jacobian[i][2].action.value(); };
+    const double a = salt_row(1), b = salt_row(2);
+    action_ladder("brine-gauge", {a, b, a - 0.8, b + 0.8, a + b}, 1e-4, [&](double h) {
+        const Values y{1.6 / (2 + 2*h), (0.2 + h) / (2 + 2*h), (0.2 + h) / (2 + 2*h)};
+        const auto s = brine.state_at_pressure(298.15, 1e5, y, liquid, brine_rho);
+        CHECK(s.pressure_density_derivative > 0 && s.density_branch == liquid);
+        const auto c = s.log_fugacity_coefficient->at(1).value(), d = s.log_fugacity_coefficient->at(2).value();
+        return Values{c, d, c + y[0], d - y[0], (c + y[0]) + (d - y[0])};
+    });
+    const auto pair = [](const auto& q) { return q->at(1).value() + q->at(2).value(); };
+    action_ladder("brine-partial-U-Cp-Cv", {pair(brine_state.partial_molar_internal_energy),
+        pair(brine_state.partial_molar_isobaric_heat_capacity), pair(brine_state.partial_molar_isochoric_heat_capacity)},
+        1e-4, [&](double h) {
+            const double n = 2 + 2*h;
+            const Values y{1.6 / n, (0.2 + h) / n, (0.2 + h) / n};
+            const auto s = brine.state_at_pressure(298.15, 1e5, y, liquid, brine_rho);
+            CHECK(s.pressure_density_derivative > 0 && s.density_branch == liquid);
+            return Values{n * s.caloric(O::TotalInternalEnergy).value(), n * s.caloric(O::TotalIsobaricHeatCapacity).value(),
+                n * s.caloric(O::TotalIsochoricHeatCapacity).value()};
+        });
+    const auto response = brine.pressure_actions(298.15, 1e5, z, liquid,
+        {O::SpeedOfSound, O::IsothermalCompressibility, O::IsobaricExpansivity, O::JouleThomsonCoefficient},
+        {{1, 0, {0, 0, 0}, {}}});
+    CHECK(response.results[0].status == PropertyActionStatus::MissingMolarMass && !response.results[0].value);
+    for (std::size_t i = 1; i < 4; ++i) CHECK(response.results[i].action && response.results[i].value);
+}
+
+void caloric_partials() {
+    const auto thermal = p3_binary_record();
+    const HelmholtzModel model(properties_support::associating_binary(), {}, thermal);
+    const auto liquid = DensityBranch::Liquid;
+    const Values x{0.25, 0.75};
+    const auto center = model.state_at_pressure(313.15, 1e5, x, liquid, {}, true, false, PartialHeatCapacities::Include);
+    const std::array fields{&State::partial_molar_internal_energy, &State::partial_molar_isobaric_heat_capacity,
+                            &State::partial_molar_isochoric_heat_capacity};
+    const std::array totals{O::TotalInternalEnergy, O::TotalIsobaricHeatCapacity, O::TotalIsochoricHeatCapacity};
+    Values exact;
+    for (std::size_t k = 0; k < fields.size(); ++k) {
+        const auto& q = (center.*fields[k]).value();
+        const double sum = x[0] * q[0].value() + x[1] * q[1].value();
+        CHECK(close(sum, center.caloric(totals[k]).value(), 1e-10));
+        exact.push_back(q[0].value());
+    }
+    action_ladder("partial-U-Cp-Cv", exact, 1e-4, [&](double h) {
+        const Values y{(x[0] + h) / (1 + h), x[1] / (1 + h)};
+        const auto s = model.state_at_pressure(313.15, 1e5, y, liquid, center.molar_density);
+        CHECK(s.pressure_density_derivative > 0 && s.density_branch == liquid);
+        Values values;
+        for (auto o : totals) values.push_back((1 + h) * s.caloric(o).value());
+        return values;
+    });
+    action_ladder("partial-Cp", {exact[1]}, 0.1, [&](double h) {
+        const auto s = model.state_at_pressure(313.15 + h, 1e5, x, liquid, center.molar_density, true);
+        return Values{s.partial_molar_enthalpy->at(0).value()};
+    });
+    const Values trace{1e-4, 1 - 1e-4};
+    const auto dilute = model.state_at_pressure(313.15, 1e5, trace, liquid, {}, true, false, PartialHeatCapacities::Include);
+    Values partials;
+    for (auto field : fields) partials.push_back((dilute.*field)->at(0).value());
+    action_ladder("trace-partial-U-Cp-Cv", partials, 2e-5, [&](double h) {
+        const Values y{(trace[0] + h) / (1 + h), trace[1] / (1 + h)};
+        const auto s = model.state_at_pressure(313.15, 1e5, y, liquid, dilute.molar_density);
+        CHECK(s.pressure_density_derivative > 0 && s.density_branch == liquid);
+        Values values;
+        for (auto o : totals) values.push_back((1 + h) * s.caloric(o).value());
+        return values;
+    });
+    Parameters ideal;
+    ideal.ideal_gas = true;
+    ideal.charge_number = {0, 0};
+    ideal.molar_mass_kg_per_mol = {0.02, 0.03};
+    auto incomplete = thermal;
+    incomplete.component_intervals[1].clear();
+    const auto gas = HelmholtzModel(ideal, {}, incomplete).state(300, 100, x, true, PartialHeatCapacities::Include);
+    const auto q = evaluate_ideal_correlation(thermal.component_intervals[0][0].correlation, 300., 1e5);
+    const double r = GAS_CONSTANT_J_PER_MOL_K;
+    const Values expected{q.h - 300*r, q.cp, q.cp - r};
+    for (const std::string key : {"partial_molar_internal_energy[1]", "partial_molar_isobaric_heat_capacity[1]",
+                                  "partial_molar_isochoric_heat_capacity[1]"}) {
+        const auto missing = std::pair{key, PropertyActionStatus::MissingThermochemistry};
+        CHECK(std::find(gas.unavailable_properties.begin(), gas.unavailable_properties.end(), missing) != gas.unavailable_properties.end());
+    }
+    for (std::size_t k = 0; k < fields.size(); ++k) {
+        const auto& partial = (gas.*fields[k]).value();
+        CHECK(close(partial[0].value(), expected[k], 1e-10) && !partial[1]);
+    }
+}
+}  // namespace
+
 void properties_p4() {
+    homogeneous_responses();
+    phase_amount_actions();
+    caloric_partials();
     const std::vector<epcsaft::ActiveParameter> active = {
         {epcsaft::ParameterFamily::AssociationEnergyOverK, {1, 4}},
         {epcsaft::ParameterFamily::AssociationVolume, {1, 4}},

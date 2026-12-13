@@ -538,7 +538,10 @@ void register_equilibrium(nb::module_& module) {
        "feed_matrix"_a, "anchor_controls"_a, "identity_component"_a, "minimum_gap"_a,
        nb::kw_only(), "warm_start"_a = false);
     module.def("linear_solver", [] { return linear_solver(); });  // the process-level record
-    module.def("feed_composition", &feed_composition, "model"_a, "feed"_a);
+    module.def("feed_inventory", &feed_inventory, "model"_a, "feed"_a);
+    module.def("feed_composition", [](const HelmholtzModel& model, const FeedSpec& feed) {
+        return feed_inventory(model, feed).first;
+    }, "model"_a, "feed"_a);
     module.def("compile_problem", nb::overload_cast<const HelmholtzModel&, const EquilibriumProblem&, const std::vector<std::string>&>(&compile_problem),
         "model"_a, "problem"_a, "component_ids"_a = std::vector<std::string>{}, nb::keep_alive<0, 1>());
     module.def("compile_problem", nb::overload_cast<const IdealMoleFraction&, const EquilibriumProblem&>(&compile_problem), "model"_a,

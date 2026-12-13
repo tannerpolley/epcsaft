@@ -716,7 +716,7 @@ EPC_API CompiledSystem compile_problem(
     const HelmholtzModel& model, const EquilibriumProblem& problem
 );
 EPC_API CompiledSystem compile_problem(const IdealMoleFraction&, const EquilibriumProblem&);
-EPC_API std::vector<double> feed_composition(const HelmholtzModel&, const FeedSpec&);
+EPC_API std::pair<std::vector<double>, double> feed_inventory(const HelmholtzModel&, const FeedSpec&);
 EPC_API CompiledSystem compile_problem(const HelmholtzModel&, const EquilibriumProblem&, const std::vector<std::string>&);
 EPC_API CompiledSystem refresh_problem(const HelmholtzModel&, const EquilibriumProblem&, const std::vector<std::string>&, const CompiledSystem&);
 
@@ -1474,6 +1474,8 @@ inline SolvedStateActionStatus solved_state_status(PropertyActionStatus status) 
     case PropertyActionStatus::AssociationResidual: return SolvedStateActionStatus::AssociationResidual;
     case PropertyActionStatus::DensityUnavailable: return SolvedStateActionStatus::DensityUnavailable;
     case PropertyActionStatus::PressureSingular: return SolvedStateActionStatus::PressureSingular;
+    case PropertyActionStatus::EnergyOrderUnavailable: return SolvedStateActionStatus::EnergyOrderUnavailable;
+    case PropertyActionStatus::MissingMolarMass:
     case PropertyActionStatus::CentralPropertyUnavailable: return SolvedStateActionStatus::CentralPropertyUnavailable;
     case PropertyActionStatus::Nonfinite: return SolvedStateActionStatus::Nonfinite;
     }
