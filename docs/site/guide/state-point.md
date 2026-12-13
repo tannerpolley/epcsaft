@@ -269,6 +269,30 @@ unavailable endpoint before using the coefficient.
 True
 ```
 
+The same activity result gives `mean_ionic_mole_fraction_scale`,
+`mean_ionic_molality_scale` and `mean_ionic_molarity_scale`. The molarity
+conversion uses the density of the salt-free blend at the same temperature
+and pressure. `ionic_strength_mol_per_kg` counts every ion per kilogram of
+the declared solvents. `ionic_strength_mol_per_m3` uses solution volume.
+
+To add salt to a liquid, pass the actual background amounts in component order.
+For example, `point.reference(**options).apparent_properties(background_moles=(55, 1, 1), increment_mol=0.5, final_increment_mol=0.1)`
+compares two additions to 55 mol of water already containing 1 mol of each
+ion. Each result is per mole of added NaCl. Chemistry stays frozen.
+`dilution_enthalpy` is the final minus initial apparent enthalpy in J/mol.
+`relative_enthalpy` uses the zero-addition limit in that brine. Both cancel
+the ideal enthalpy. Absolute enthalpy and heat capacity require caloric records
+for the formula ions. Check each quantity's `status`, `cause` and
+`subtraction_error` before using its `value`. An unresolved small difference
+retains its estimate.
+
+For a hydrogen-ion reference with water as its sole solvent, call
+`reference.aqueous_ph(x=x, hydrogen_ion="hydronium-cation", aqueous_solvent="water", standard_molality=1.0, gauge="eos")`
+with the matching component names. The dimensionless `activity` and `ph`
+use the declared standard in mol/kg and the EOS single-ion gauge. The caller
+identifies the chemical species. The Engine does not infer pH from a salt
+loading or solve for speciation.
+
 ## Derivatives by CAPE-OPEN name
 
 Read `point["enthalpy.Dtemperature"]` on a single liquid or vapor, or

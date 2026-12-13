@@ -1570,6 +1570,61 @@ $$
 \sum_p N_p\,\mathbf{B}\,\mathbf{x}_p=\mathbf{B}\,\mathbf{n}_{\mathrm{feed}}.
 $$
 
+## `apparent_formula_properties`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: Extensive property differences and the fixed-pressure Gibbs–Helmholtz identity applied to `infinite_dilution_reference`
+- Description: A positive amount of one neutral formula is added to the actual inventory at fixed T, P and frozen chemistry on a regular liquid branch. Volume, heat capacity and enthalpy are extensive before subtraction.
+- Change note: The enthalpy limit uses the composition action only on unchanged support. At ion-free insertion use the analytic ionic fugacity limit. The ideal enthalpy cancels from both relative and dilution enthalpies.
+
+$$
+\begin{aligned}
+n &= n^0+\xi\nu,\quad z^\mathsf{T}\nu=0,\quad
+s=\mathbf{1}^{\mathsf T}\nu,\quad x^0=n^0/N^0,\quad \xi>0,\\
+Q_\phi(\xi)&=\frac{Q(n)-Q(n^0)}{\xi},\qquad Q\in\{V,C_p,H\},\\
+H_\phi^\infty&=D_\nu H(n^0)=
+\begin{cases}
+s h(x^0)+D_xh(x^0)[\nu-sx^0] & \text{unchanged support},\\
+\sum_i\nu_i\bigl(h_i^{\rm ig}-RT^2\partial_T\ln\phi_i^\infty\bigr)
+ & \text{ion-free background},
+\end{cases}\\
+L_\phi(\xi)&=H_\phi(\xi)-H_\phi^\infty,\qquad
+\Delta_{\rm dil}H_{a\to b}=L_\phi(\xi_b)-L_\phi(\xi_a).
+\end{aligned}
+$$
+
+## `asymmetric_ionic_scales`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: `mean_ionic_activity_coefficient` and `molality_activity_conversion` at fixed solvent mole ratios, with the IUPAC ionic strength definition in `molality_ionic_strength`
+- Description: The solvent set S contributes W kilograms. Use molar densities of the solution and the salt-free solvent blend at the same T and P. Count all ions in the strength, in mol/kg solvent or mol/m³ solution.
+- Change note: Asymmetric coefficients approach unity on each scale. Scaling the concentration also changes its standard state.
+
+$$
+\begin{aligned}
+n_S &= \sum_{s\in S}n_s,\quad W=\sum_{s\in S} n_sM_s,\quad
+m_i=n_i/W,\quad c_i=\rho x_i,\\
+\gamma_\pm^{(m)}&=\gamma_\pm^{(x)}n_S/N,\qquad
+\gamma_\pm^{(c)}=\gamma_\pm^{(x)}\rho^\infty/\rho,\\
+I_m&=\tfrac12\sum_i m_i z_i^2,\qquad I_c=\tfrac12\sum_i c_i z_i^2 .
+\end{aligned}
+$$
+
+## `aqueous_molality_ph`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Source equation
+- Source: [IUPAC Gold Book, pH](https://goldbook.iupac.org/terms/view/P04524) and `molality_activity_conversion`
+- Description: Model pH for the declared hydrogen cation in the EOS single-ion gauge with a pure water infinite-dilution reference and standard molality in mol/kg.
+- Change note: A positive activity is required. The result depends on the single-ion convention.
+
+$$
+a_{\rm H^+}=\gamma_{\rm H^+}^{(m)}m_{\rm H^+}/m^\circ,\qquad
+\mathrm{pH}=-\ln(a_{\rm H^+})/\ln(10).
+$$
+
 ## `mean_ionic_activity_coefficient`
 
 - Section: Electrolyte reference states and reported activities
@@ -1957,6 +2012,27 @@ $$
 
 $$
 n=\sum_i n_i.
+$$
+
+## `osmotic_pressure`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: [IUPAC Gold Book O04344](https://goldbook.iupac.org/terms/view/O04344), solvent chemical potential equality and the isothermal identity $d\mu^*=v^*dp$.
+- Description: Signed solution minus pure solvent pressure in Pa. The solution at $T,P,x$ and connected pure liquid at $T,p^*$ share a neutral solvent $s$ with $x_s>0$ and density standard $\rho_0=1$ mol/m³.
+- Change note: The ideal standard cancels. The constant-volume estimate uses the pure molar volume at the solution pressure. It is exact only in the incompressible limit or at zero displacement. Both liquids require positive pressure and mechanical regularity.
+
+$$
+\begin{aligned}
+L_{\mathrm{sol}} &= \ln(x_s\rho_{\mathrm{sol}}/\rho_0)+\mu_s^{r,\mathrm{sol}}/(RT),&
+L^*(p)&=\ln(\rho^*(p)/\rho_0)+\mu_s^{r,*}(p)/(RT),\\
+F(p^*)&=L^*(p^*)-L_{\mathrm{sol}}=0,&
+\Pi&=P-p^*,\qquad F'(p)=v^*(p)/(RT)>0,\\
+-RT\ln a_s &= RT F(P)=\int_{p^*}^{P}v^*(p)\,dp,&
+\Pi_{\mathrm{cv}}&=-RT\ln a_s/v^*(P),\\
+|\Pi-\Pi_{\mathrm{cv}}|&\le
+\frac{\Pi^2}{2v^*(P)}\sup_{p\text{ between }p^*\text{ and }P}|\partial_p v^*(p)|.
+\end{aligned}
 $$
 
 ## `practical_osmotic_coefficient`
