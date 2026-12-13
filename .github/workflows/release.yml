@@ -28,6 +28,12 @@ jobs:
         with:
           version: '0.11.28'
           python-version: '3.13'
+      - name: Rehearse assembly and rejection of incomplete or conflicting artifacts
+        if: inputs.dry_run
+        run: |
+          uv export --script tools/release_assembly.py --no-hashes > "$RUNNER_TEMP/inspectors.txt"
+          uv run --no-project --python 3.13 --with-requirements "$RUNNER_TEMP/inspectors.txt" \
+            --with pytest --with pyyaml==6.0.3 python -m pytest -q tools/tests/test_release_assembly.py
       - id: source
         env:
           DRY_RUN: ${{ inputs.dry_run }}
@@ -73,12 +79,15 @@ jobs:
       commit: ${{ github.sha }}
       candidate_artifact: candidate-source
       release_tag: ${{ needs.candidate.outputs.tag }}
+      archive_sha256: ${{ needs.candidate.outputs.digest }}
+      platform: all
+      python: all
 
   conda:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux-64, win-64]
+        platform: [linux-64, win-64, osx-arm64, osx-64]
     needs: candidate
     uses: ./.github/workflows/conda-packages.yml
     with:
@@ -89,15 +98,12 @@ jobs:
       archive_sha256: ${{ needs.candidate.outputs.digest }}
 
   pypi-build:
-    # GitHub validates permissions even for the skipped standalone publication job.
-    permissions:
-      contents: read
-      id-token: write
     needs: candidate
-    uses: ./.github/workflows/publish-pypi.yml
+    uses: ./.github/workflows/python-distributions.yml
     with:
       commit: ${{ github.sha }}
       version: ${{ needs.candidate.outputs.version }}
+      archive_sha256: ${{ needs.candidate.outputs.digest }}
 
   docs-build:
     # GitHub validates permissions even for the skipped standalone publication job.
@@ -111,34 +117,44 @@ jobs:
       commit: ${{ github.sha }}
       deploy: false
 
-  source-set:
-    needs: [candidate, pypi-build]
+  stage:
+    needs: [candidate, qualify, conda, pypi-build, docs-build]
     runs-on: ubuntu-24.04
+    outputs:
+      conda_digest: ${{ steps.check.outputs.conda_digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.28"
+          python-version: "3.13"
+          enable-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: candidate-source
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: dist-wheel-*
-          path: wheels
-          merge-multiple: true
-      - name: Build and verify corresponding source
+          pattern: '{python-dist,release-source-set,linux-release-wheel,conda-packages-*}'
+          path: inputs
+      - name: Check tested Python and Conda uploads before draft review
+        id: check
+        env:
+          TAG: ${{ needs.candidate.outputs.tag }}
+          ARCHIVE_SHA: ${{ needs.candidate.outputs.digest }}
+          DIST_DIGEST: ${{ needs.pypi-build.outputs.dist_digest }}
         run: |
-          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-          sudo apt-get update -qq
-          python3 tools/build-source-set.py --archive epcsaft-*.tar.gz --revision "$GITHUB_SHA" --wheels wheels/*.whl --output-dir bundle
+          set -euo pipefail
+          test "$(cd inputs/python-dist && sha256sum * | sha256sum | cut -d' ' -f1)" = "$DIST_DIGEST"
+          uv run --no-project --python 3.13 tools/release_assembly.py stage --commit "$GITHUB_SHA" --digest "$ARCHIVE_SHA" --tag "$TAG"
+          (cd assets && sha256sum --check --strict SHA256SUMS)
+          echo "conda_digest=$(sha256sum inputs/conda-packages-*/* | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-source-set
-          path: bundle/
+          name: release-assets
+          path: assets/
           if-no-files-found: error
 
   draft-release:
-    needs: [candidate, qualify, conda, pypi-build, docs-build, source-set]
+    needs: [candidate, stage]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -146,58 +162,19 @@ jobs:
       release_id: ${{ steps.draft.outputs.id }}
       assets_digest: ${{ steps.draft.outputs.digest }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-source-set
+          name: release-assets
           path: assets
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: dist-wheel-*
-          merge-multiple: true
-          path: assets
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: linux-release-wheel
-          path: qualification
       - id: draft
         working-directory: assets
         env:
           VERSION: ${{ needs.candidate.outputs.version }}
           TAG: ${{ needs.candidate.outputs.tag }}
-          ARCHIVE_SHA: ${{ needs.candidate.outputs.digest }}
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rm rendered-recipe.yaml
-          sha256sum --check --strict SHA256SUMS
-          python3 ../tools/check_wheel_sources.py *-source-set.tar.gz *.whl
-          python3 - <<'PY'
-          import hashlib, json, os, zipfile
-          from pathlib import Path
-          version = os.environ["VERSION"]
-          def digest(p):
-              with p.open("rb") as stream:
-                  return hashlib.file_digest(stream, "sha256").hexdigest()
-          record = json.loads(Path("../qualification/release.json").read_text())
-          assert (record["commit"], record["tag"]) == (os.environ["GITHUB_SHA"], os.environ["TAG"])
-          wheels = []
-          for abi in ("cp312", "cp313", "cp314"):
-              p, = Path().glob(f"epcsaft-{version}-{abi}-{abi}-*.whl")
-              with zipfile.ZipFile(p) as z:
-                  member, = (n for n in z.namelist() if n.endswith(".dist-info/WHEEL"))
-                  tags = [line[5:] for line in z.read(member).decode().splitlines() if line.startswith("Tag: ")]
-              sha = digest(p)
-              wheels.append(dict(wheel=p.name, tags=tags, sha256=sha))
-              Path(p.name + ".sha256").write_text(f"{sha}  {p.name}\n")
-          archive_sha = digest(Path(f"epcsaft-{version}.tar.gz"))
-          assert archive_sha == os.environ["ARCHIVE_SHA"]
-          record.update(**wheels[1], wheels=wheels, archive_sha256=archive_sha,
-                        source_set_sha256=digest(Path(f"epcsaft-{version}-source-set.tar.gz")))
-          Path("release.json").write_text(json.dumps(record, indent=2) + "\n")
-          PY
           tag=$TAG
           api="repos/$GITHUB_REPOSITORY/releases"
           gh api --paginate "$api" | jq -r --arg tag "$tag" '.[] | select(.draft and .tag_name==$tag) | .id' > ../drafts
@@ -209,10 +186,8 @@ jobs:
           gh release view "$tag" --json databaseId,url,isDraft --jq 'select(.isDraft)' > ../draft.json
           id=$(jq -er .databaseId ../draft.json)
           echo "id=$id" >> "$GITHUB_OUTPUT"
-          # Match the remote asset names and digests against all ten verified local files.
           sha256sum * | sort > ../expected
-          test "$(wc -l < ../expected)" -eq 10
-          gh api "$api/$id/assets" | jq -r '.[] | (.digest|ltrimstr("sha256:"))+"  "+.name' | sort | diff ../expected -
+          gh api --paginate "$api/$id/assets" | jq -r '.[] | (.digest|ltrimstr("sha256:"))+"  "+.name' | sort | diff ../expected -
           echo "digest=$(sha256sum ../expected | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "Review the [draft release]($(jq -r .url ../draft.json)) for commit $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
 
@@ -249,56 +224,47 @@ jobs:
           echo "Zenodo DOI pending for $VERSION." >> "$GITHUB_STEP_SUMMARY"
 
   publish-conda:
-    needs: publish-release
-    if: inputs.publish_conda
+    needs: [publish-release, stage]
+    if: ${{ !inputs.dry_run && inputs.publish_conda }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: conda-packages-*
+          path: inputs
       - name: Upload tested packages
         env:
           OWNER: ${{ inputs.anaconda_owner }}
+          DIGEST: ${{ needs.stage.outputs.conda_digest }}
           ANACONDA_API_TOKEN: ${{ secrets.ANACONDA_API_TOKEN }}
         run: |
           set -euo pipefail
           curl -fsSL -o rattler-build https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-unknown-linux-musl
           chmod +x rattler-build
-          packages=()
-          for platform in linux-64 win-64; do
-            dir="conda-packages-$platform"
-            (cd "$dir" && sha256sum --check --strict SHA256SUMS && test "$(wc -l < SHA256SUMS)" -eq 3 && test "$(find . -name '*.conda' | wc -l)" -eq 3)
-            packages+=("$dir"/*.conda)
-          done
-          ./rattler-build upload anaconda --owner "$OWNER" --api-key "$ANACONDA_API_TOKEN" "${packages[@]}"
+          test "$(sha256sum inputs/conda-packages-*/* | sha256sum | cut -d' ' -f1)" = "$DIGEST"
+          ./rattler-build upload anaconda --owner "$OWNER" --api-key "$ANACONDA_API_TOKEN" inputs/conda-packages-*/*.conda
 
   publish-pypi:
-    needs: publish-release
-    if: inputs.publish_pypi
+    needs: [publish-release, pypi-build]
+    if: ${{ !inputs.dry_run && inputs.publish_pypi }}
     runs-on: ubuntu-24.04
     environment: pypi
     permissions:
-      contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: dist*
-          merge-multiple: true
+          name: python-dist
           path: dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: release-source-set
-          path: sources
-      - run: python3 tools/check_wheel_sources.py sources/*-source-set.tar.gz dist/*.whl
+      - name: Verify the exact tested upload
+        env:
+          DIGEST: ${{ needs.pypi-build.outputs.dist_digest }}
+        run: test "$(cd dist && sha256sum * | sha256sum | cut -d' ' -f1)" = "$DIGEST"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   deploy-docs:
     needs: publish-release
-    if: inputs.deploy_docs
+    if: ${{ !inputs.dry_run && inputs.deploy_docs }}
     runs-on: ubuntu-24.04
     environment:
       name: github-pages

@@ -13,12 +13,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_wheel_sources import verify
 
 
-def wheel(path: Path, gcc_version: str) -> Path:
+def wheel(directory: Path, abi: str, gcc_version: str) -> Path:
+    version = (Path(__file__).resolve().parents[2] / "engine/VERSION.txt").read_text().strip()
+    tag = f"{abi}-{abi}-manylinux_2_39_x86_64"
+    path = directory / f"epcsaft-{version}-{tag}.whl"
+    path.parent.mkdir(exist_ok=True)
+    info = f"epcsaft-{version}.dist-info"
     components = [{"name": name, "version": version} for name, version in [
-        ("epcsaft", "1.0"), ("libblas3", "3.12-1"), ("liblapack3", "3.12-1"), ("libgfortran5", gcc_version),
+        ("epcsaft", version), ("libblas3", "3.12-1"), ("liblapack3", "3.12-1"), ("libgfortran5", gcc_version),
     ]]
     with ZipFile(path, "w") as archive:
-        archive.writestr("epcsaft-1.0.dist-info/sboms/auditwheel.cdx.json", json.dumps({"components": components}))
+        archive.writestr(f"{info}/WHEEL", f"Tag: {tag}\n")
+        archive.writestr(f"{info}/METADATA", f"Name: epcsaft\nVersion: {version}\n")
+        archive.writestr(f"{info}/sboms/auditwheel.cdx.json", json.dumps({"components": components}))
     return path
 
 
@@ -42,10 +49,10 @@ def test_release_sources(tmp_path: Path) -> None:
                 archive.addfile(entry, BytesIO(data))
 
     pack()
-    original = wheel(tmp_path / "cp312.whl", "14.2-1")
+    original = wheel(tmp_path, "cp312", "14.2-1")
     verify(source_set, [original])
     with pytest.raises(ValueError, match=r"gcc-14_14\.2-2\.dsc"):
-        verify(source_set, [original, wheel(tmp_path / "cp314.whl", "14.2-2")])
+        verify(source_set, [original, wheel(tmp_path, "cp314", "14.2-2")])
     members["gcc-14_14.2.orig.tar.gz"] = b"tampered"
     pack()
     with pytest.raises(ValueError, match="incorrect SHA-256"):

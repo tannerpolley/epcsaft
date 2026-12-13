@@ -19,8 +19,8 @@ builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 
 
-def tarball(path: Path, members: dict[str, bytes]) -> None:
-    with tarfile.open(path, "w:gz") as tar:
+def tarball(path: Path, members: dict[str, bytes], *, commit: str | None = None) -> None:
+    with tarfile.open(path, "w:gz", pax_headers={"comment": commit} if commit else None) as tar:
         for name, data in members.items():
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -96,7 +96,7 @@ def test_offline_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             + "\n".join(rows)
             + "\n"
         )
-    wheels = [wheel(tmp_path / f"cp{abi}.whl", "14.2-1") for abi in (312, 313, 314)]
+    wheels = [wheel(tmp_path, f"cp{abi}", "14.2-1") for abi in (312, 313, 314)]
     bundles = []
     for n in range(2):
         output = tmp_path / str(n)
@@ -105,7 +105,7 @@ def test_offline_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         bundles.append(bundle.read_bytes())
         verify(bundle, wheels)
         with pytest.raises(ValueError, match="14.2-2"):
-            verify(bundle, [*wheels, wheel(tmp_path / "bad.whl", "14.2-2")])
+            verify(bundle, [*wheels[:-1], wheel(tmp_path / "bad", "cp314", "14.2-2")])
         with tarfile.open(bundle) as tar:
             tar.extractall(output, filter="data")
         inner = output / "source-set"

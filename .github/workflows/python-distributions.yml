@@ -1,0 +1,211 @@
+name: Build Python distributions
+on:
+  workflow_call:
+    inputs:
+      commit: {type: string, required: true}
+      version: {type: string, required: true}
+      archive_sha256: {type: string, required: true}
+      release_tag: {type: string, default: ''}
+    outputs:
+      dist_digest:
+        value: ${{ jobs.assemble.outputs.digest }}
+
+permissions:
+  contents: read
+
+jobs:
+  sdist:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.28"
+          python-version: "3.13"
+          enable-cache: false
+      - name: Bind source distribution to the selected commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          test "$(cat engine/VERSION.txt)" = "$VERSION"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Install native configure prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential cmake gfortran libceres-dev libeigen3-dev libblas-dev liblapack-dev ninja-build pkg-config
+          ipopt_pkg_path=$(bash tools/build-ipopt.sh 2)
+          echo "PKG_CONFIG_PATH=$ipopt_pkg_path" >> "$GITHUB_ENV"
+      - name: Build and check source distribution
+        run: |
+          uv build --sdist --out-dir dist engine
+          uvx twine check --strict "dist/epcsaft-$(cat engine/VERSION.txt).tar.gz"
+          python3 - <<'PY'
+          import tarfile
+          import tomllib
+          from email.parser import BytesParser
+          from pathlib import Path
+
+          version = Path("engine/VERSION.txt").read_text(encoding="utf-8").strip()
+          archive = Path("dist") / f"epcsaft-{version}.tar.gz"
+          found = {p for p in archive.parent.iterdir() if p.name != ".gitignore"}
+          if found != {archive}:
+              raise SystemExit(f"Expected only {archive}, found {sorted(map(str, found))}")
+          with tarfile.open(archive) as sdist:
+              files = {member.name.partition("/")[2] for member in sdist if member.isfile()}
+              prefix = f"epcsaft-{version}/"
+              metadata = BytesParser().parsebytes(sdist.extractfile(prefix + "PKG-INFO").read())
+              project = tomllib.loads(Path("engine/pyproject.toml").read_text())["project"]
+              if metadata.get_all("License-Expression") != [project["license"]]:
+                  raise SystemExit("sdist license expression differs from engine/pyproject.toml")
+              for name in ("LICENSE", "NOTICE"):
+                  if sdist.extractfile(prefix + name).read() != Path(name).read_bytes():
+                      raise SystemExit(f"sdist {name} differs from repository copy")
+          required = {
+              "LICENSE",
+              "NOTICE",
+              "data/superancillary/LICENSE-NIST.md",
+              "build/subprojects/packagefiles/asl/funcadd.h",
+              "build/subprojects/packagefiles/asl/stdio1.h",
+              "bindings/meson.build",
+              "meson.options",
+              "VERSION.txt",
+              "PYPI_README.md",
+          }
+          if missing := required - files:
+              raise SystemExit(f"Missing sdist files: {', '.join(sorted(missing))}")
+          PY
+          scratch=$(mktemp -d "$RUNNER_TEMP/sdist.XXXXXX")
+          tar -xzf dist/*.tar.gz --strip-components=1 -C "$scratch"
+          python3 -B engine/tools/stage_bundled_packets.py verify "$scratch/data/bundled" --archive-root "$scratch"
+          uv build --wheel --out-dir "$scratch/wheels" -C compile-args=-j2 "$scratch"
+          uv venv --python 3.13 "$scratch/venv"
+          uv pip install --offline --no-deps --python "$scratch/venv/bin/python" "$scratch"/wheels/*.whl
+          smoke="$PWD/tools/check-installed-packets.py"
+          (cd "$scratch" && "$scratch/venv/bin/python" "$smoke")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
+        platform: [manylinux_2_28_x86_64, manylinux_2_28_aarch64, win_amd64, macosx_arm64, macosx_x86_64]
+    runs-on: ${{ fromJSON('{"manylinux_2_28_x86_64":"ubuntu-24.04","manylinux_2_28_aarch64":"ubuntu-24.04-arm","win_amd64":"windows-2022","macosx_arm64":"macos-15","macosx_x86_64":"macos-15-intel"}')[matrix.platform] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate-source
+      - name: Verify checkout and archive before invoking the platform builder
+        shell: bash
+        env:
+          COMMIT: ${{ inputs.commit }}
+          ARCHIVE: epcsaft-${{ inputs.version }}.tar.gz
+          DIGEST: ${{ inputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "$DIGEST  $ARCHIVE" | shasum -a 256 -c -
+          else
+            echo "$DIGEST  $ARCHIVE" | sha256sum -c -
+          fi
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/wheel-linux
+        if: runner.os == 'Linux'
+        with:
+          python: ${{ matrix.python }}
+          platform: ${{ matrix.platform }}
+          commit: ${{ inputs.commit }}
+          archive: epcsaft-${{ inputs.version }}.tar.gz
+      - uses: ./.github/actions/wheel-windows
+        if: runner.os == 'Windows'
+        with:
+          python: ${{ matrix.python }}
+          platform: ${{ matrix.platform }}
+          commit: ${{ inputs.commit }}
+          archive: epcsaft-${{ inputs.version }}.tar.gz
+      - uses: ./.github/actions/wheel-macos
+        if: runner.os == 'macOS'
+        with:
+          python: ${{ matrix.python }}
+          platform: ${{ matrix.platform }}
+          commit: ${{ inputs.commit }}
+          archive: epcsaft-${{ inputs.version }}.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wheel-evidence-${{ matrix.python }}-${{ matrix.platform }}
+          path: wheel-evidence/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dist-wheel-${{ matrix.python }}-${{ matrix.platform }}
+          path: |
+            dist/*.whl
+            wheel-sources/
+          if-no-files-found: error
+
+  assemble:
+    needs: [sdist, wheels]
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.28"
+          python-version: "3.13"
+          enable-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: dist-*
+          path: inputs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate-source
+          path: inputs/candidate-source
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.release_tag != ''
+        with:
+          name: reviewed-source-set
+          path: bundle
+      - name: Verify all targets, native inventories and corresponding sources
+        id: check
+        env:
+          COMMIT: ${{ inputs.commit }}
+          DIGEST: ${{ inputs.archive_sha256 }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          uv run --no-project --python 3.13 tools/release_assembly.py assemble --commit "$COMMIT" --digest "$DIGEST" --tag "$TAG"
+          uvx twine check --strict dist/*
+          echo "digest=$(cd dist && sha256sum * | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: python-dist
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.release_tag == ''
+        with:
+          name: release-source-set
+          path: bundle/
+          if-no-files-found: error

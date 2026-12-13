@@ -222,8 +222,9 @@ def main():
     args = parser.parse_args()
     if args.mode == "dist":
         dist = Path(os.environ["MESON_PROJECT_DIST_ROOT"])
-        stage(dist / "data" / "bundled")
-        shutil.copyfile(VALIDATOR, dist / "tools" / VALIDATOR.name)
+        bundled = dist / "data" / "bundled"
+        stage(bundled)
+        validator_path = shutil.copyfile(VALIDATOR, dist / "tools" / VALIDATOR.name)
         tests_root = dist / "tests"
         if tests_root.is_dir():
             for manifest in sorted(tests_root.rglob("packet.toml")):
@@ -232,7 +233,12 @@ def main():
                 while parent != tests_root and parent.is_dir() and not any(parent.iterdir()):
                     parent.rmdir()
                     parent = parent.parent
-        verify_staged(dist / "data" / "bundled", archive_root=dist)
+        verify_staged(bundled, archive_root=dist)
+        # meson-python preserves file mtimes, including additions made after git archive.
+        if "SOURCE_DATE_EPOCH" in os.environ:
+            epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+            for path in (validator_path, bundled, *bundled.rglob("*")):
+                os.utime(path, (epoch, epoch), follow_symlinks=False)
     elif args.mode == "stage":
         source = stage(args.destination)
         if args.depfile:

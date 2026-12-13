@@ -10,13 +10,23 @@ an installation with a native pressure closure.
 
 ## Conda package
 
-Conda is the recommended installation route and provides prebuilt packages.
-On x86-64 Linux with glibc 2.39 or newer (including Ubuntu 24.04+),
-`python -m pip install epcsaft` selects a public release wheel for CPython
-3.12, 3.13 or 3.14 when available. PyPI also carries the source distribution.
-Install release 0.2.2 from the `tannerwpolley` channel. Linux (linux-64) and
-Windows (win-64) support Python 3.12, 3.13 and 3.14. There is no published macOS
-package.
+Install release 0.2.2 from the `tannerwpolley` channel. Conda is the
+recommended route. On x86-64 Linux with glibc 2.39 or newer (including
+Ubuntu 24.04+), `python -m pip install epcsaft` can select a prebuilt wheel.
+PyPI also carries the source distribution.
+
+The table separates release 0.2.2 from the targets under qualification.
+Each target covers CPython 3.12, 3.13 and 3.14. A candidate entry is a
+build target only. Check the matching release assets for availability
+and the wheel tags for the minimum macOS version.
+
+| System | Published binaries in 0.2.2 | Candidate wheel target | Candidate Conda target |
+|---|---|---|---|
+| Linux x86-64 | Wheel (glibc ≥ 2.39), Conda | `manylinux_2_28_x86_64` | `linux-64` |
+| Linux ARM64 | None | `manylinux_2_28_aarch64` | — |
+| Windows x86-64 | Conda | `win_amd64` | `win-64` |
+| macOS Apple silicon | None | `macosx_arm64` | `osx-arm64` |
+| macOS Intel | None | `macosx_x86_64` | `osx-64` |
 
 Replace `python=3.13` below with `python=3.12` or `python=3.14` to choose
 another supported version:

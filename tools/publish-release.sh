@@ -3,7 +3,7 @@ set -euo pipefail
 tag="v$VERSION"
 api="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
 gh api "$api" | jq -e --arg t "$tag" --arg sha "$GITHUB_SHA" '.draft and .tag_name==$t and .target_commitish==$sha'
-gh api "$api/assets" | jq -r '.[] | (.digest|ltrimstr("sha256:"))+"  "+.name' | sort > assets.txt
+gh api --paginate "$api/assets" | jq -r '.[] | (.digest|ltrimstr("sha256:"))+"  "+.name' | sort > assets.txt
 echo "$DIGEST  assets.txt" | sha256sum -c -
 ref="refs/tags/$tag"
 remote=$(git ls-remote --refs origin "$ref")

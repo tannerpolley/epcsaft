@@ -4,18 +4,59 @@
 
 1. Open a version-bump PR with `python3 tools/check-release-versions.py --set <version>`.
    Run the checker again without arguments, then merge the PR into main.
-2. Dispatch the [release workflow](../../.github/workflows/release.yml) on main.
-   It qualifies the candidate on Linux and Windows, builds the conda packages,
-   sdist and three Python wheels, matches their SBOMs to the corresponding
-   source, and checks the documentation. A successful run creates a draft
-   GitHub release. For a rehearsal, select `dry_run` and inspect the separate
-   draft named `dry-run-v<version>-<commit>`.
-3. Review the draft assets and edit the notes as needed. Approve the release
-   environment to tag the candidate commit and publish the draft. The selected
-   publication jobs upload the tested packages and deploy the checked site.
-   Verify the Zenodo version DOI and record it in the release notes. Keep the
-   concept DOI in CITATION.cff. Use the source set's rendered recipe for
+2. Rehearse the [release workflow](../../.github/workflows/release.yml)
+   with `dry_run` on the candidate branch. Inspect the private draft
+   `dry-run-v<version>-<commit>` and the retained test evidence. This run
+   cannot tag, publish to GitHub, PyPI or Anaconda.org, or deploy the site.
+   Check the companion against these exact artifacts under
+   [#476 D7](https://github.com/tannerpolley/epcsaft/issues/476#issuecomment-7666881468)
+   before claiming joint support. Record actual installations separately
+   from the [target matrix](../site/installation.md#conda-package).
+3. Dispatch the production workflow on main. Review the new draft assets,
+   their digests and the documentation build. Edit the notes as needed.
+   Approve the release environment to tag the reviewed commit and publish
+   the draft. Selected upload jobs recheck the staged file digests, then
+   send the tested packages to their registries and deploy the checked site.
+   Verify the Zenodo version DOI and record it in the release notes. Keep
+   the concept DOI in CITATION.cff. Use the source set's rendered recipe for
    conda-forge submission.
+
+## Archive and upload contract
+
+The candidate is one Git archive, `epcsaft-<version>.tar.gz`, identified by
+its embedded commit and SHA-256. Pass that archive to qualification once
+with all platforms and Python versions, to each of the four Conda package
+builds in archive mode, and to every platform wheel builder. Preserve the
+Linux full suite and frozen consumer replay. Keep the separately tested
+PyPI source distribution in `python-dist`. It shares the Git archive's
+filename but has its own digest and contents.
+
+- The [Python build](../../.github/workflows/python-distributions.yml)
+  crosses CPython 3.12–3.14 with the five wheel targets. Each runner
+  checks a clean install and retains its evidence separately. Keep the
+  fifteen wheel artifacts separate until their target keys match. Supply
+  extra corresponding sources under `wheel-sources/` by archive basename.
+  Identical copies can share a cache entry. Conflicting bytes fail assembly.
+- Inspect ELF, PE and Mach-O dependencies, licenses, packet bytes and
+  corresponding sources on the assembly host. Require a complete
+  `wheels.json` keyed by `version/ABI/platform` both inside the source set
+  and beside it. The draft also includes every wheel and its SHA-256
+  sidecar, both source archives, their `SHA256SUMS` and `release.json`.
+  The latter retains the top-level cp313 Linux x86-64 pointer, lists
+  every wheel and Conda package, and records the distinct sdist digest.
+  The qualification wheel remains a separate test witness.
+- Each `conda-packages-<platform>` artifact holds three packages,
+  `packages.json` and `SHA256SUMS`. Check platform, Python variant,
+  version, commit, archive and package hashes before review. Upload only
+  the twelve checked packages. PyPI receives only the fifteen checked
+  wheels and one sdist after strict Twine checks.
+- For a standalone [tag upload](../../.github/workflows/publish-pypi.yml),
+  select a published version tag. Its peeled commit and reviewed archive
+  must agree with the release record. The same build matrix runs again.
+  A rebuilt wheel that differs from the published source-set inventory,
+  or a changed sdist digest, blocks upload. Investigate differences
+  before retrying. Historical releases without this inventory cannot
+  use this path.
 
 ## One-time publication setup
 
@@ -26,11 +67,6 @@ environment pypi as the PyPI Trusted Publisher. Register publish-pypi.yml with
 the same environment to enable standalone tag-bound uploads. Configure the
 ANACONDA_API_TOKEN repository secret for the selected Anaconda.org owner and
 enable GitHub Actions as the Pages source. Enable the repository in Zenodo.
-
-Release 0.2 targets Linux and Windows ([#446](https://github.com/tannerpolley/epcsaft/issues/446)).
-macOS qualification remains available by manual dispatch. Intel macOS work is
-tracked under [#3](https://github.com/tannerpolley/epcsaft/issues/3), which
-absorbed [#365](https://github.com/tannerpolley/epcsaft/issues/365).
 
 The ASL record wire formats `epcsaft.asl.equilibrium.v9` and
 `epcsaft.asl.property.v5` are frozen. Preserve the meaning and evaluation of

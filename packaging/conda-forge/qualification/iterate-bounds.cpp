@@ -1,4 +1,4 @@
-#include "equilibrium/gibbs_minimizer.hpp"
+#include "equilibrium/gibbs_minimizer_nlp.hpp"
 #include "equilibrium_support.hpp"
 #include "properties_support.hpp"
 #include <iostream>

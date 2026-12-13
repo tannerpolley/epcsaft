@@ -53,9 +53,6 @@ source = r/'comparison-source'
 source.mkdir()
 for directory in ['tools','data','engine']:
  shutil.copytree(directory,source/directory,ignore=shutil.ignore_patterns('results','__pycache__','build','build-bindings','conda-native','qualification-939','*.png','*.pdf','*.svg','*.ipynb'))
-p=source/'engine/tests/regression/test_worker_processes.py'
-s=p.read_text().replace('    assert a == b', '    print("serial", json.dumps(a), "parallel", json.dumps(b), flush=True)\n    assert a == b')
-p.write_text(s)
 
 import runpy
 

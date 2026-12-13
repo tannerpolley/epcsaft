@@ -44,6 +44,8 @@ if 'dependency' not in EXCLUDED:run('dependency',[sys.executable,r/'dependency-t
 run('conda',[sys.executable,r/'conda-test.py'])
 run('native-caller',[r/('surface_example'+EXE)])
 source=r/'comparison-source'
+run('frozen-asl',[sys.executable,'-m','pytest','-vv','tests/test_release_compatibility.py::test_frozen_property_v5',
+                  'tests/test_release_compatibility.py::test_frozen_equilibrium_v9'],cwd=source/'engine')
 run('workers',[sys.executable,'-m','pytest','-s','-vv','tests/regression/test_worker_processes.py'],cwd=source/'engine')
 run('e2-solve',[r/('equilibrium_private_checks'+EXE),'E2-6'])
 run('source-reference',[sys.executable,'-m','pytest','-s','-vv','tests/equilibrium/test_neutral_reference.py::test_source_reference_numerical_error'],cwd=source/'engine')

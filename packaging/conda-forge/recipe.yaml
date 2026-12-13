@@ -144,6 +144,12 @@ outputs:
       - script:
           file: run_test.py
       - script:
+          - python qualification/asl-load.py
+        files:
+          recipe:
+            - qualification/asl-load.py
+            - qualification/platform_names.py
+      - script:
           - python tools/check-installed-packets.py
         files:
           source:

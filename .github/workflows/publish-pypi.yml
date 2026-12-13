@@ -1,16 +1,12 @@
 name: Publish to PyPI
 
 on:
-  workflow_call:
-    inputs:
-      commit: {type: string, required: true}
-      version: {type: string, required: true}
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to publish (for example v0.2.2)
+        description: Published release tag (for example v0.2.2)
         type: string
         required: true
 
@@ -18,189 +14,71 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    permissions:
-      contents: read
+  tag:
+    runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.metadata.outputs.version }}
       commit: ${{ steps.metadata.outputs.commit }}
-    runs-on: ubuntu-24.04
+      digest: ${{ steps.metadata.outputs.digest }}
     steps:
       - name: Validate release tag
         id: release
         env:
-          INPUT_VERSION: ${{ inputs.version }}
-          EVENT: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
-          if [[ -n "$INPUT_VERSION" ]]; then
-            tag="v$INPUT_VERSION"
-          elif [[ "$EVENT" == workflow_dispatch ]]; then
-            tag="$INPUT_TAG"
-          elif [[ "$EVENT" == release && "$REF_TYPE" == tag ]]; then
-            tag="$RELEASE_TAG"
-          else
-            echo "Expected a versioned release tag" >&2
-            exit 1
-          fi
-          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Expected a release tag of the form vX.Y.Z" >&2
-            exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.commit || format('refs/tags/{0}', steps.release.outputs.tag) }}
+          ref: ${{ format('refs/tags/{0}', steps.release.outputs.tag) }}
           persist-credentials: false
-      - name: Verify release metadata
+      - name: Verify published release and retrieve the reviewed source
         id: metadata
         env:
-          INPUT_COMMIT: ${{ inputs.commit }}
           TAG: ${{ steps.release.outputs.tag }}
-        run: |
-          version=$(cat engine/VERSION.txt)
-          if [[ "$TAG" != "v$version" ]]; then
-            echo "Release tag $TAG does not match engine/VERSION.txt ($version)" >&2
-            exit 1
-          fi
-          tag_commit=$INPUT_COMMIT
-          if [[ -z "$tag_commit" ]]; then tag_commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}"); fi
-          if [[ "$(git rev-parse HEAD)" != "$tag_commit" ]]; then
-            echo "HEAD does not match release tag $TAG" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "commit=$tag_commit" >> "$GITHUB_OUTPUT"
-          python3 tools/check-release-versions.py
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.11.28"
-          python-version: "3.13"
-          enable-cache: false
-      - name: Install native configure prerequisites
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential cmake gfortran libceres-dev libeigen3-dev libblas-dev liblapack-dev ninja-build pkg-config
-          ipopt_pkg_path=$(bash tools/build-ipopt.sh 2)
-          echo "PKG_CONFIG_PATH=$ipopt_pkg_path" >> "$GITHUB_ENV"
-      - name: Build and check source distribution
-        run: |
-          uv build --sdist --out-dir dist engine
-          uvx twine check --strict "dist/epcsaft-$(cat engine/VERSION.txt).tar.gz"
-          python3 - <<'PY'
-          import tarfile
-          import tomllib
-          from email.parser import BytesParser
-          from pathlib import Path
-
-          version = Path("engine/VERSION.txt").read_text(encoding="utf-8").strip()
-          archive = Path("dist") / f"epcsaft-{version}.tar.gz"
-          found = {p for p in archive.parent.iterdir() if p.name != ".gitignore"}
-          if found != {archive}:
-              raise SystemExit(f"Expected only {archive}, found {sorted(map(str, found))}")
-          with tarfile.open(archive) as sdist:
-              files = {member.name.partition("/")[2] for member in sdist if member.isfile()}
-              prefix = f"epcsaft-{version}/"
-              metadata = BytesParser().parsebytes(sdist.extractfile(prefix + "PKG-INFO").read())
-              project = tomllib.loads(Path("engine/pyproject.toml").read_text())["project"]
-              if metadata.get_all("License-Expression") != [project["license"]]:
-                  raise SystemExit("sdist license expression differs from engine/pyproject.toml")
-              for name in ("LICENSE", "NOTICE"):
-                  if sdist.extractfile(prefix + name).read() != Path(name).read_bytes():
-                      raise SystemExit(f"sdist {name} differs from repository copy")
-          required = {
-              "LICENSE",
-              "NOTICE",
-              "data/superancillary/LICENSE-NIST.md",
-              "build/subprojects/packagefiles/asl/funcadd.h",
-              "build/subprojects/packagefiles/asl/stdio1.h",
-              "bindings/meson.build",
-              "meson.options",
-              "VERSION.txt",
-              "PYPI_README.md",
-          }
-          if missing := required - files:
-              raise SystemExit(f"Missing sdist files: {', '.join(sorted(missing))}")
-          PY
-          scratch=$(mktemp -d "$RUNNER_TEMP/sdist.XXXXXX")
-          tar -xzf dist/*.tar.gz --strip-components=1 -C "$scratch"
-          python3 -B engine/tools/stage_bundled_packets.py verify "$scratch/data/bundled" --archive-root "$scratch"
-          uv build --wheel --out-dir "$scratch/wheels" -C compile-args=-j2 "$scratch"
-          uv venv --python 3.13 "$scratch/venv"
-          uv pip install --offline --no-deps --python "$scratch/venv/bin/python" "$scratch"/wheels/*.whl
-          smoke="$PWD/tools/check-installed-packets.py"
-          (cd "$scratch" && "$scratch/venv/bin/python" "$smoke")
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dist
-          path: dist/*.tar.gz
-          if-no-files-found: error
-
-  wheels:
-    permissions:
-      contents: read
-    needs: build
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        python: ['3.12', '3.13', '3.14']
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.build.outputs.commit }}
-          persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        with:
-          cache: publish-pypi
-      - name: Build wheel for the selected ABI
-        env:
-          PYTHON_VERSION: ${{ matrix.python }}
-        run: |
-          uv venv --python "$PYTHON_VERSION" .venv
-          uv pip install --python .venv/bin/python meson==1.12.0 meson-python==0.20.0 nanobind==2.12.0 auditwheel==6.8.2 patchelf
-          tools/build-engine.sh --wheel dist
-          abi="cp${PYTHON_VERSION//./}"
-          wheel="dist/epcsaft-$(cat engine/VERSION.txt)-$abi-$abi-manylinux_2_39_x86_64.whl"
-          tools/check-wheel-container.sh "$wheel"
-          uvx twine check --strict "$wheel"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dist-wheel-${{ matrix.python }}
-          path: dist/*.whl
-          if-no-files-found: error
-
-  corresponding-source:
-    permissions:
-      contents: read
-    if: inputs.commit == ''
-    needs: [build, wheels]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.build.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: dist-wheel-*
-          merge-multiple: true
-          path: dist/
-      - name: Match wheel SBOMs to the release source set
-        env:
-          TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          archive="epcsaft-$VERSION-source-set.tar.gz"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
-          python3 tools/check_wheel_sources.py "$archive" dist/*.whl
+          set -euo pipefail
+          version=$(cat engine/VERSION.txt)
+          test "$TAG" = "v$version"
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          test "$(git rev-parse HEAD)" = "$commit"
+          python3 tools/check-release-versions.py
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq -e '.draft == false'
+          archive="epcsaft-$version.tar.gz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive" \
+            --pattern "epcsaft-$version-source-set.tar.gz" --pattern release.json
+          digest=$(jq -er --arg tag "$TAG" --arg sha "$commit" \
+            'select(.tag == $tag and .commit == $sha) | .archive_sha256' release.json)
+          echo "$digest  $archive" | sha256sum -c -
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-source
+          path: epcsaft-${{ steps.metadata.outputs.version }}.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reviewed-source-set
+          path: |
+            epcsaft-*-source-set.tar.gz
+            release.json
+          if-no-files-found: error
+
+  build:
+    needs: tag
+    uses: ./.github/workflows/python-distributions.yml
+    with:
+      commit: ${{ needs.tag.outputs.commit }}
+      version: ${{ needs.tag.outputs.version }}
+      archive_sha256: ${{ needs.tag.outputs.digest }}
+      release_tag: ${{ needs.tag.outputs.tag }}
 
   publish:
-    if: inputs.commit == ''
-    needs: corresponding-source
+    needs: build
     runs-on: ubuntu-24.04
     environment:
       name: pypi
@@ -208,9 +86,12 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: dist*
-          merge-multiple: true
-          path: dist/
+          name: python-dist
+          path: dist
+      - name: Verify the exact tested upload
+        env:
+          DIGEST: ${{ needs.build.outputs.dist_digest }}
+        run: test "$(cd dist && sha256sum * | sha256sum | cut -d' ' -f1)" = "$DIGEST"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
