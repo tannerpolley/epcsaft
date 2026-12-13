@@ -93,6 +93,23 @@ for target platforms and dispatch options.
 The [contributing guide](../docs/site/contributing.md#automatic-and-on-demand-checks)
 describes automatic and on-demand workflows.
 
+From the root of an unpacked public source archive, run
+
+```bash
+bash tools/setup.sh
+env -C engine ../.venv/bin/python -m pytest --collect-only -q
+env -C engine ../.venv/bin/python -m pytest -q -rs tests/equilibrium/test_neutral_coexistence.py tests/eos/test_neutral_properties.py tests/eos/test_nacl_cross_check.py
+tools/native-run properties_checks TemperatureLaws
+```
+
+The archive retains all 99 cross-check requests and the four public models.
+The 52 C3 requests require the private NaCl model. Pytest reports skips for
+tests that require the excluded inputs. The native check runs the public
+linear controls and published laws. Release qualification restores the private
+inputs from the matching checkout after building the wheel and runs the full
+tests, including the Held temperature laws. A checkout or partial restoration
+must supply every locked Held packet and derivative.
+
 Develop and debug on native programs alone: `tools/native-run` rebuilds one program
 in the checkout's Meson build directory and runs it, whole or for one case, without
 Python. New studies can be small C++ drivers that write

@@ -30,7 +30,8 @@ PRIVATE_INPUTS = (
 )
 
 # Git substitutes the revision only on export. Even a partial restore requires full qualification.
-PUBLIC_ARCHIVE = not "$Format:%H$".startswith("$") and not any((ROOT / p).exists() for p in PRIVATE_INPUTS)
+PUBLIC_ARCHIVE = (not "$Format:%H$".startswith("$") and not (ROOT / ".git").exists()
+                  and not any((ROOT / p).exists() for p in PRIVATE_INPUTS))
 
 
 def private_packet(ref: str) -> bool:
@@ -39,20 +40,26 @@ def private_packet(ref: str) -> bool:
 
 def check_transcriptions(root: Path, contents: dict[str, bytes]) -> None:
     # Compare with committed private sources so the guard itself never publishes the values.
-    model = json.loads(contents[f"{CROSS}/inputs/held-2014.json"])
+    packet = json.loads(contents["data/packets/held-2014-strategy2/1/parameters/parameters.json"])
+    coefficients = {c["identity"]: c["value"]["magnitude"]
+                    for row in (*packet["components"], *packet["pairs"]) for c in row["coefficients"]}
+    halite = {name: str(coefficients[name]).encode() for name in (
+        "component/sodium-cation/dispersion_energy_over_k",
+        "component/chloride-anion/segment_diameter",
+        "pair/chloride-anion/water/k_ij",
+    )}
     cases = json.loads((root / CROSS / "inputs/cases.json").read_bytes())
-    if "C3" in cases["models"] or any(q.get("kcl") == model["pairs"][1][2] for q in cases["requests"]):
+    if "C3" in cases["models"] or any(q.get("kcl") == coefficients["pair/chloride-anion/water/k_ij"]
+                                     for q in cases["requests"]):
         raise SystemExit("Private Held coefficients in cases.json")
-    values = (model["components"][1]["epsilon"], model["components"][2]["sigma"], model["pairs"][1][2])
-    triplet = rb"\s*,\s*".join(re.escape(str(v).encode()) + rb"(?:\.0)?" for v in values)
+    triplet = rb"\s*,\s*".join(re.escape(v) + rb"(?:\.0)?" for v in halite.values())
+    named = [re.escape(name.encode()) + rb"[^\n]*" + re.escape(v) + rb"\b" for name, v in halite.items()]
     laws = set(re.findall(rb"\b\d+\.\d{5,}\b", contents[LAWS]))
+    embedded = re.compile(b"|".join([triplet, *named, *map(re.escape, laws)]))
     for path in (root / "engine/tests").rglob("*"):
         if path.suffix not in {".py", ".cpp", ".hpp", ".inc"}:
             continue
-        source = path.read_bytes()
-        if (any(value in source for value in laws) or re.search(triplet, source)
-                or (b"chloride-anion" in source and b"segment_diameter" in source
-                    and re.search(rb"chloride-anion[^\n]*\b" + re.escape(str(values[1]).encode()) + rb"\b", source))):
+        if embedded.search(path.read_bytes()):
             raise SystemExit(f"Private Held transcription in {path}")
 
 

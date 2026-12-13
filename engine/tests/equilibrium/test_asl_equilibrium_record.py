@@ -548,7 +548,8 @@ def test_record_without_thermochemistry_refuses_only_enthalpy() -> None:
 # H: Held 2014 strategy 2 water/Na+/Cl- beside declared-present halite (tests/equilibrium/test_pure_solid.py declarations)
 # at 298.15 K and 101325 Pa with 1 kg of water and 10 mol NaCl; q = (T, P, u_water, u_NaCl, eps/k[Na+], sigma[Cl-],
 # k_ij[Cl-, water]). Rows 0-2 are the liquid amounts, row 3 the halite amount in mol of NaCl.
-H_Q0, H_MATRIX = (298.15, 101325.0, 55.508435061791985, 10.0, *(v for _, _, v in HALITE_PARAMETERS)), [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
+H_Q0 = (298.15, 101325.0, 55.508435061791985, 10.0, *(v for _, _, v in HALITE_PARAMETERS))
+H_MATRIX = [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
 
 
 def halite_problem(q: Any, amount: Any = None) -> eq.Problem:
@@ -761,24 +762,32 @@ def raw(function: str, arguments: list[Any], order: int) -> Any:
     return PropertyExternalFunction(library=str(asl_library()), function=function)._evaluate(arguments, [False] * len(arguments), order)
 
 
-def test_first_order_names_compute_no_hessian() -> None:
+@pytest.mark.parametrize("function", [FUNCTION, ENTHALPY, SOLID])
+def test_first_order_names_compute_no_hessian(function: str) -> None:
     """Q1: each `_first_order` name, at a state it enters first, agrees with the direct Engine's value and gradient and returns
     NaN in every Hessian entry; the exact amount name called next at that state returns the direct Engine's Hessian."""
-    (model, (h_model, h_text)), (r_model, target) = (water_isobutanol(), halite()), reference_mea()
-    cases = [(FUNCTION, record(model), [*TP0, *G0, *THETA0], [*TP0, *G1, *THETA0], ["0", "1"], native(model, G0)[1]),
-             (ENTHALPY, reference_record(), [*R_Q0], [353.65, 45500.0, *R_Q0[2:]], [], native(r_model, R_Q0[2:], target(R_Q0), enthalpy=True)[0]),
-             (SOLID, h_text, [*H_Q0], [*H_Q0[:6], H_Q0[6] + 0.01], ["0"], native(h_model, H_Q0[2:4], halite_problem(H_Q0), matrix=H_MATRIX)[3])]
-    for function, text, q, away, strings, want in cases:
-        n = len(q)
-        raw(function, [*away, text, *strings], 0)  # the record now holds another state
-        value, _, _ = raw(function + "_value", [*q, text, *strings], 0)
-        assert value == pytest.approx(want[0], rel=1e-10, abs=0.0)
-        v, g, h = raw(function + "_first_order", [*q, text, *strings], 2)
-        check_equilibrium_row([v, *g[:n]], want[:1 + n], function)
-        assert np.isnan(h[:n * (n + 1) // 2]).all(), function
-        if function == FUNCTION:
-            v, g, h = raw(function, [*q, text, *strings], 2)
-            check_equilibrium_row([v, *g[:n], *h[:n * (n + 1) // 2]], want, function)
+    if function == FUNCTION:
+        model = water_isobutanol()
+        text, q, away, strings = record(model), [*TP0, *G0, *THETA0], [*TP0, *G1, *THETA0], ["0", "1"]
+        want = native(model, G0)[1]
+    elif function == ENTHALPY:
+        model, target = reference_mea()
+        text, q, away, strings = reference_record(), [*R_Q0], [353.65, 45500.0, *R_Q0[2:]], []
+        want = native(model, R_Q0[2:], target(R_Q0), enthalpy=True)[0]
+    else:
+        model, text = halite()
+        q, away, strings = [*H_Q0], [*H_Q0[:6], H_Q0[6] + 0.01], ["0"]
+        want = native(model, H_Q0[2:4], halite_problem(H_Q0), matrix=H_MATRIX)[3]
+    n = len(q)
+    raw(function, [*away, text, *strings], 0)  # the record now holds another state
+    value, _, _ = raw(function + "_value", [*q, text, *strings], 0)
+    assert value == pytest.approx(want[0], rel=1e-10, abs=0.0)
+    v, g, h = raw(function + "_first_order", [*q, text, *strings], 2)
+    check_equilibrium_row([v, *g[:n]], want[:1 + n], function)
+    assert np.isnan(h[:n * (n + 1) // 2]).all(), function
+    if function == FUNCTION:
+        v, g, h = raw(function, [*q, text, *strings], 2)
+        check_equilibrium_row([v, *g[:n], *h[:n * (n + 1) // 2]], want, function)
 
 
 def test_pynumero_equilibrium_derivative_orders() -> None:
