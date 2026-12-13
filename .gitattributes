@@ -38,6 +38,10 @@ CLAUDE.md export-ignore
 /docs/scientific/latex export-ignore
 /data/packets/feos-esper-2023 export-ignore
 /data/packets/feos-rehner-2023 export-ignore
+/data/packets/feos-sauer2014-homo export-ignore
+/data/packets/feos-sauer2014-hetero export-ignore
+/data/packets/feos-rehner2023-homo export-ignore
+/data/packets/feos-rehner2023-hetero export-ignore
 /analyses/reproduction/2025-figiel export-ignore
 /analyses/2026-neutral-solvent-densities/inputs/esper-parameters.json export-ignore
 

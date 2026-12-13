@@ -17,6 +17,10 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `feos-gross-sadowski-2001` | 1 | 1 | Gross and Sadowski 2001 Table 2 nonassociating pure fluids as distributed by FeOs; values equal gross-sadowski-2001. |
 | `feos-gross-sadowski-2002` | 1 | 1 | Gross and Sadowski 2002 Table 1 associating pure fluids (FeOs) with explicit Wolbach-Sandler rules; supply k_ij for a mixture. |
 | `feos-gross-sadowski-2002-binary` | 1 | 1 | Nine FeOs Gross–Sadowski 2002 constant binary dispersion interactions paired with the exact FeOs 2001/1 and 2002/1 pure records. |
+| `feos-rehner2023-hetero` | 1 | 1 | Rehner 2023 heterosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions. |
+| `feos-rehner2023-homo` | 1 | 1 | Rehner 2023 homosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions. |
+| `feos-sauer2014-hetero` | 1 | 1 | Sauer 2014 heterosegmented GC-PC-SAFT groups for explicit materialization without a binary table. |
+| `feos-sauer2014-homo` | 1 | 1 | Sauer 2014 homosegmented GC-PC-SAFT groups for explicit materialization without a binary table. |
 | `figiel-2025-aqueous-iodides` | 3 | 2, 3 | Figiel 2025 aqueous NaI and KI at 298.15 K and 1 bar. |
 | `figiel-2025-chloride-activity-refit` | 2 | 2 | Provisional (relaxed target): aqueous MgCl2 and CaCl2 refit on the Figiel 2025 set; the packet description states its measured errors. |
 | `figiel-2025-chloride-mixture-refit` | 4 | 1, 2, 3, 4 | Aqueous chloride brines at 298.15 K: /2 adds the issue-658 Li calibration and opt-in Li-Mg term under owner-amended limits; Yao is calibration, covariance is withheld at the Born bound. The unchanged /1 Na/Mg/Ca basis retains its r1408 exception. See each packet's domain and claim limits. |
@@ -47,6 +51,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `nasa-glenn-2002-hda-species` | 1 | 1 | NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar. Superseded by `nasa-glenn-2002-ideal-gas/1`. |
 | `nasa-glenn-2002-ideal-gas` | 2 | 1, 2 | NASA9 product gas records at 1 bar from the pinned 2021 CEA catalog. Version 1 uses Appendix D bounds for 17 gases. |
 | `nasrifar-2010-mdea` | 1 | 1 | Nasrifar and Tafazzol 2010 molecular PC-SAFT: MDEA 3B and water 2B with neutral gases; no reactive or electrolyte calculation. |
+| `nguyen-thi2005` | 1 | 1 | PC-SAFT CH3 and CH2 group estimates for C2–C10 n-alkanes. No ester groups. |
 | `nist-janaf-1998-halite` | 2 | 1, 2 | Crystalline halite calorics at 1 bar, Clarke–Glew dissolution properties and the PHREEQC molar volume for NaCl precipitation energy balances. |
 | `pahlavanzadeh-2013-mdea` | 1 | 1 | Pahlavanzadeh 2013 raw molecular MDEA/water association alternatives; Engine sigma-cubed differs from printed d-cubed; Figure 4 k_ij=0; no ideal chemistry. |
 | `phreeqc-bischofite` | 1 | 1 | Bischofite MgCl₂·6H₂O dissolution on the common molality standard, with six solvent waters; pair with separately selected liquid parameters. |
@@ -58,6 +63,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `saad-padova-marcus-1980-nacl-kcl-cacl2-observations` | 1 | 1 | Observations, not parameters: isopiestic NaCl-KCl-CaCl2 osmotic coefficients at 298.15 K (Saad, Padova and Marcus 1980). |
 | `schick-2023-co2-thf` | 1 | 1 | Schick 2023 dry CO2-THF binary: published pure records and k_ij for full binary VLE replay of Table S10 (no water, salts or reactions). |
 | `sodium-acetate-butanol-reacting-lle` | 1 | 1 | Seven-species reacting liquid-liquid equilibrium of sodium acetate, water and 1-butanol at 298.15 K and 1 bar, with acetic acid dissociation and water autoprotolysis. |
+| `tihic2008` | 1 | 1 | Pure-component sPC-SAFT estimates from first- and second-order group counts. No mixture claims. |
 | `yao-1992-licl-mgcl2-observations` | 1 | 1 | Yao 1992 Table 1 LiCl-MgCl2 isopiestic observations; printed typos and the illegible row remain flagged. |
 | `zhang-2011-mea-ideal-gas-cp` | 1 | 1 | Zhang 2011 Table 3 ideal-gas MEA heat capacity with a declared sensible-property zero. |
 | `zuber-2014-electrolyte-permittivity` | 1 | 1 | Zuber 2014 ion-specific dielectric suppression coefficients in water, methanol and ethanol. |
