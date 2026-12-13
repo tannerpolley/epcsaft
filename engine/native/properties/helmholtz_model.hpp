@@ -815,6 +815,7 @@ public:
     EPC_API std::vector<double> active_parameter_values() const;
     const std::optional<ThermochemistryRecord>& thermochemistry() const { return *thermal_record_; }
 
+    void validate_virial_inputs(double temperature, const std::vector<double>& composition) const;
     void validate_composition(const std::vector<double>& composition) const;
 
 private:

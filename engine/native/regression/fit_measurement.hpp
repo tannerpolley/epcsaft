@@ -11,7 +11,7 @@ struct InputColumn {
 
 template<class Row> auto& intensive(Row& row, InputKind k) {
     if (k == InputKind::Molality) return row.molality;
-    const bool direct = pressure_closed(row.kind) || electrolyte_observation(row.kind);
+    const bool direct = direct_observation(row.kind);
     return k == InputKind::Temperature ? (direct ? row.temperature : row.problem.temperature.value)
         : (direct ? row.pressure : row.problem.pressure.value);
 }
@@ -47,6 +47,8 @@ struct MeasurementChart final {
             const auto& anchor = request.observations.at(group.rows.front());
             const bool ionic = electrolyte_observation(anchor.kind), pressure = pressure_closed(anchor.kind);
             const bool law = anchor.kind == ObservationKind::LogEquilibriumConstant;
+            require(group.inputs.empty() || !direct_observation(anchor.kind) || ionic || pressure,
+                "virial observations require fixed temperature and composition");
             bool objective = false;
             for (const auto row : group.rows) {
                 require(row < membership.size() && membership[row] == membership.size(), "overlapping measurement groups");
