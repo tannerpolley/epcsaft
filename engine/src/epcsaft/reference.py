@@ -199,7 +199,8 @@ class Reference:
         if solvent not in self.component_ids:
             raise _core.ParameterError(f"unknown solvent component {solvent}")
         return _core.osmotic_pressure(
-            self._model, self.T, self.P, x, self.component_ids.index(solvent), self._native, constant_volume_only,
+            self._model, self.T, self.P, values(x, "", "x"), self.component_ids.index(solvent), self._native,
+            constant_volume_only,
         )
 
     def osmotic_pressure(self, *, x: Sequence[float], solvent: str) -> _core.OsmoticPressure:
@@ -319,8 +320,9 @@ class Reference:
             The formula, inventory or increment is invalid.
         """
         return _core.apparent_properties(
-            self._model, self.T, self.P, background_moles, self.ion_indices,
-            self.stoichiometry, increment_mol, final_increment_mol,
+            self._model, self.T, self.P, values(background_moles, "mol", "background_moles"), self.ion_indices,
+            self.stoichiometry, si(increment_mol, "mol", "increment_mol"),
+            si(final_increment_mol, "mol", "final_increment_mol"),
         )
 
     def aqueous_ph(
@@ -354,5 +356,6 @@ class Reference:
         """
         hydrogen, water = self._solute_indices([hydrogen_ion, aqueous_solvent])
         return _core.aqueous_ph(
-            self._model, self.T, self.P, x, self._native, hydrogen, water, standard_molality, gauge,
+            self._model, self.T, self.P, values(x, "", "x"), self._native, hydrogen, water,
+            si(standard_molality, "mol/kg", "standard_molality"), gauge,
         )
