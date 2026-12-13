@@ -279,6 +279,17 @@ struct PropertyActionDiagnostics final {
     std::optional<std::size_t> stable_root_count;
     std::optional<core::Convergence> first_numerical_failure;
     std::shared_ptr<core::NumericalRank> site_conditioning;
+    std::string site_adjoint_error(const char* source) const;
+    void add_work(const PropertyActionDiagnostics& part) {
+        site_factorizations += part.site_factorizations;
+        site_solves += part.site_solves;
+        pressure_factorizations += part.pressure_factorizations;
+        pressure_solves += part.pressure_solves;
+        thermal_evaluations += part.thermal_evaluations;
+        recordings += part.recordings;
+        directional_paths += part.directional_paths;
+        forward_sweeps += part.forward_sweeps;
+    }
 };
 struct PropertyActionBatch final {
     policy::SolverOptions solver_options;
@@ -314,11 +325,14 @@ struct ReferenceTaylorKeyLess final {
 class ReferenceTaylorBatch final {
     friend class HelmholtzModel;
 public:
-    explicit ReferenceTaylorBatch(core::ModelToken owner) : model(std::move(owner)) {}
+    enum class Errors { FixedPath, ReactionColumns };
+    explicit ReferenceTaylorBatch(core::ModelToken owner, Errors errors = Errors::FixedPath)
+        : model(std::move(owner)), errors(errors) {}
     ReferenceTaylorBatch(const HelmholtzModel&, const std::vector<double>& neutral_probe_background);
 private:
     const std::vector<double> probe_background;
     const core::ModelToken model;
+    const Errors errors = Errors::FixedPath;
     std::mutex mutex;
     std::map<std::vector<double>, std::shared_ptr<const ReferenceTaylorPreparation>, ReferenceTaylorKeyLess> paths;
 };
@@ -329,11 +343,13 @@ struct ReferenceTaylor final {
     PropertyActionDiagnostics diagnostics;
 };
 struct ReferenceTaylorError final {
+    // Same physical path as ReferenceTaylor. Pressure and its floor are in Pa per path unit.
     std::array<double, 2> fixed{}, pressure{}, pressure_floor{};
     double temperature_coefficient = 0.0;
     // Fixed-path evidence before site propagation and upward conversion.
     std::array<WiderScalar, 2> fixed_arithmetic{}, pressure_arithmetic{};
     std::vector<double> sites, site_defects;
+    std::string cause;  // When nonempty the error estimates are unavailable.
 };
 inline double require_component_property(const std::optional<double>& value) {
     if (!value) throw std::invalid_argument("ionic_insertion: absent charged component property");
@@ -660,6 +676,8 @@ struct ReferenceColumn final {
     ReferenceColumnState state;
     double value = 0.0;
     const std::string* cause = nullptr;
+    std::optional<double> error{};
+    const std::string* error_cause = nullptr;
 };
 
 struct NeutralReferenceTrace;
@@ -680,13 +698,16 @@ struct NeutralReferenceReactionDiagnostic final {
         std::optional<double> value;
         std::string message;
         std::optional<PropertyActionStatus> action_status;
+        std::optional<double> error{};
+        std::string error_cause{};
     };
     std::vector<Derivative> derivatives;  // raw SI partials; system-P zeros for fixed sources
     ReferenceColumn column(std::size_t a, std::size_t b, std::optional<std::size_t> p,
                            std::optional<std::size_t> q = std::nullopt) const {
         for (const auto& d : derivatives)
             if (d.temperature_order == a && d.pressure_order == b && d.parameter == p && d.second_parameter == q)
-                return d.value ? ReferenceColumn{ReferenceColumnState::Available, *d.value}
+                return d.value ? ReferenceColumn{ReferenceColumnState::Available, *d.value, nullptr, d.error,
+                                                 d.error_cause.empty() ? nullptr : &d.error_cause}
                                : ReferenceColumn{ReferenceColumnState::Refused, 0.0, &d.message};
         const bool reached = status == NeutralReferenceStatus::Available;
         return {reached ? ReferenceColumnState::NotRequested : ReferenceColumnState::Refused, 0.0, &message};
@@ -725,8 +746,9 @@ public:
         DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false
     ) const;
     // Errors of E's ordinary Taylor coefficients on a requested path, including the site recurrence.
+    // When requested, accumulate work and the adjoint residual of the final coefficient consumed on each path.
     EPC_API std::vector<double> residual_coefficient_errors(const std::vector<std::vector<double>>& regular,
-        const std::vector<double>& sites) const;
+        const std::vector<double>& sites, PropertyActionDiagnostics* adjoints = nullptr) const;
     // Mixed contraction of the extensive residual Helmholtz scalar with three to five
     // directions of width 2 + C + A in [T, V, n, active parameters]: E3, E4 or E5.
     EPC_API std::pair<PropertyActionStatus, std::vector<double>> contracted_energy_hessian(double, double, const std::vector<double>&,
@@ -1005,7 +1027,8 @@ EPC_API std::vector<NeutralReferenceReactionDiagnostic> reaction_references(
     std::size_t reference_order = 0,  // consumed C3/C4 and one-theta columns; 0 preserves lower work
     std::vector<std::vector<NeutralReferenceReactionDiagnostic::Derivative>>* species_values = nullptr,
     const std::vector<std::size_t>& pair_coordinates = {},  // ascending; d2C/dtheta_a dtheta_b for a <= b among them
-    bool temperature_parameter_jets = true  // include d2C/dT dtheta when T and parameter jets are requested
+    bool temperature_parameter_jets = true,  // include d2C/dT dtheta when T and parameter jets are requested
+    bool errors = false  // absolute errors for the center and first partials in their own SI units
 );
 
 // Fixed T, P and background, in active parameter order. Log derivatives use natural logs.

@@ -110,7 +110,7 @@ compositions. Thermal records are required when the phase compositions differ.
 
 ## Derivatives and support boundaries
 
-Derivative actions describe a smooth fixed branch and declared coordinate
+Ordinary derivative actions describe a smooth fixed branch and declared coordinate
 chart. A singular Jacobian, critical/coalesced phases, a singular pressure
 root or association problem can make an action unavailable. A central state
 may remain useful even when an action does not exist or cannot be resolved.
@@ -124,6 +124,16 @@ The [solved-state notebook](examples/water-isobutanol-solved-state-actions.ipynb
 verifies its stated smooth binary branch, not a derivative through a phase
 change. Actions retain observable units; normalize by the physical increments
 before reporting partial-derivative units.
+
+[One-sided actions](guide/solved-state-derivatives.md#one-sided-actions-at-a-phase-boundary)
+require an existing simple boundary. A fluid needs a distinct incipient
+phase pinned at zero and one free intensive. A pure solid needs fixed T
+and P, zero amount and saturation, and locator information. The calculation
+does not search for switches or trace a path. Inspect `event.status`,
+`event.cause` and each side's indicator. Grazing, simultaneous switches,
+coalescence and rank loss can prevent a transverse crossing. The pinned
+state remains in `event.boundary`. Use only available side actions and
+check the optional location result independently.
 
 ## Finite stability searches
 

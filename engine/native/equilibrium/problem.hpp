@@ -470,6 +470,24 @@ struct PhaseSeriesValues final {
 };
 using PhaseSeries = PhaseSeriesValues<double>;
 
+// Optional center or first-coefficient error, before cancellation in each defining row.
+struct RowError {
+    double magnitude = 0, inner = 0;
+    std::size_t operations = 0;
+    static double gamma(std::size_t count) {
+        const double m = count * std::numeric_limits<double>::epsilon();
+        return m / (1 - m);
+    }
+    double arithmetic() const { return gamma(operations) * magnitude; }
+    double radius() const { return inner + arithmetic(); }
+};
+
+struct RowSeriesErrors final {
+    std::optional<std::size_t> projected_solid;
+    std::vector<RowError> rows, solid_affinity;
+    std::string reference_cause;
+};
+
 // Defining rows and physical state along y(t) = sum_k y_k t^k with controls
 // q(t) = q0 + t dq, dq = [T, P, n_feed (C), active parameters (A)]; a free T or P entry of
 // dq is unused. `energy` is the worst status of the model's residual contractions.
@@ -643,7 +661,8 @@ struct CompiledSystem final {
 
     RowSeries row_series(RowSeriesWorkspace& workspace, const std::vector<std::vector<double>>& state,
         const std::vector<double>& control, std::size_t order, bool plane = false, bool parameter_pairs = false,
-        const std::vector<std::size_t>& parameter_union = {}, bool declared_targets = false) const;
+        const std::vector<std::size_t>& parameter_union = {}, bool declared_targets = false,
+        RowSeriesErrors* errors = nullptr) const;
 
     std::size_t loading_column() const noexcept { return primal_size - free_intensive_count - 1; }
     template<class Scalar> std::vector<Scalar> feed_at(const std::vector<Scalar>& point) const {
@@ -1477,6 +1496,62 @@ struct SolvedStateActionDiagnostics final {
 struct SolvedStateActionBatch final {
     std::vector<SolvedStateActionResult> results;
     SolvedStateActionDiagnostics diagnostics;
+};
+
+enum class BoundaryKind { PhaseAppears, PhaseDisappears, SolidOnset, SolidExhausted };
+enum class BoundarySide { Before, After, Both };
+enum class BoundaryQuantity { FluidAmountFraction, SolidAmountFraction, StationaryTPD, NegativeSaturationIndex };
+enum class BoundaryStatus {
+    Supplied, Located, Unlocated, Transverse, GrazingEvent, InconsistentEventSide,
+    SimultaneousEvents, CoalescedPhases, SingularJacobian, Unavailable
+};
+
+struct BoundaryIndicator final {
+    BoundaryQuantity quantity = BoundaryQuantity::FluidAmountFraction;
+    std::optional<double> value, slope, error;
+    double correction = 0, floor = 0, defect = 0, center = 0, arithmetic = 0;
+    SolvedStateActionStatus status = SolvedStateActionStatus::CentralSolveUnavailable;
+    double inner = 0;  // propagated error in the direct indicator, in slope units
+    std::string cause;
+    bool resolved() const { return slope && error && std::abs(*slope) > *error; }
+};
+
+struct BoundaryBranch final {
+    // Omit to project this side from the pinned boundary.
+    std::optional<EquilibriumProblem> declaration;
+    BoundaryIndicator indicator;
+    std::optional<SolvedStateActionBatch> actions;
+    // Conversion from one unit of oriented arclength to the external path coordinate.
+    std::optional<double> path_rate;
+};
+
+struct BoundaryPath final {
+    SolvedStateActionDirection direction;
+    std::optional<SolvedStateActionDirection> uncertainty;
+    std::optional<double> lever, arclength;
+};
+
+struct BoundaryControls final {
+    double temperature_k = 0, pressure_pa = 0;
+    std::vector<double> feed_amounts_mol;
+};
+
+// Shared by supplied local actions and the continuation driver's located events.
+struct BoundaryEvent final {
+    BoundaryKind kind;
+    std::string name;
+    EquilibriumResult boundary;
+    BoundaryBranch before, after;
+    BoundaryPath path;
+    BoundarySide side = BoundarySide::Both;
+    std::optional<std::pair<double, double>> bracket;
+    BoundaryStatus status = BoundaryStatus::Supplied;
+    std::string cause;
+    // Import absolute control errors, or supply the signed locating column
+    // for the numerical solid root. A fluid's released intensive is in F.
+    std::optional<BoundaryControls> locator_radii, locator;
+    // Effective center errors after the pinned solve, independent of path rates.
+    std::optional<BoundaryControls> center_radii;
 };
 
 inline const char* solved_state_status_name(SolvedStateActionStatus status) noexcept {

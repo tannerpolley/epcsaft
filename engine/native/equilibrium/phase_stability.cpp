@@ -719,6 +719,7 @@ GibbsDifference integrate_split(const CompiledSystem& c, const ParentPlane& pare
         const double v = V / N;
         ReferenceTaylorError error;
         const auto action = c.model->reference_taylor(a.temperature, v, x, direction, {}, 0, false, &error);
+        if (!error.cause.empty()) throw std::domain_error(error.cause);
         if (action.contraction.empty() || action.status != PropertyActionStatus::Available
             || !(error.fixed.at(0) >= 0 && error.pressure_floor.at(0) >= 0))
             throw std::domain_error("directional Gibbs error unavailable");

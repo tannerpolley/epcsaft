@@ -2076,10 +2076,15 @@ void reference_limits() {
         }
         direction.temperature = -560;
         ReferenceTaylorError reverse;
+        const auto second = ethane.reference_taylor(280, volume, {1}, {1}, direction, 2, false, &reverse);
+        CHECK(second.status == PropertyActionStatus::Available && !reverse.cause.empty());
         const auto reversed = ethane.reference_taylor(280, volume, {1}, {1}, direction, 1, false, &reverse);
-        CHECK(reversed.status == PropertyActionStatus::Available && reverse.temperature_coefficient == -280);
-        CHECK(reverse.pressure[1] == -e.pressure[1] && reversed.contraction[1] == -2 * value.contraction[1]);
-        CHECK(reverse.fixed[1] == 2 * e.fixed[1] && reverse.pressure_floor[1] == e.pressure_floor[1]);
+        CHECK(reversed.status == PropertyActionStatus::Available && reverse.cause.empty() && reverse.temperature_coefficient == -560);
+        CHECK(reverse.pressure[1] == -2 * e.pressure[1] && reversed.contraction[1] == -2 * value.contraction[1]);
+        CHECK(reverse.fixed[1] == 2 * e.fixed[1] && reverse.pressure_floor[1] == 2 * e.pressure_floor[1]);
+        const auto overflow = ethane.reference_taylor(280, volume, {1}, {std::numeric_limits<double>::max()},
+                                                      {}, 0, false, &reverse);
+        CHECK(overflow.status == PropertyActionStatus::Nonfinite && !reverse.cause.empty());
         const auto methanol = pure_saturation_checks::methanol();
         HelmholtzModel model(methanol);
         const auto endpoint = solve_saturation(compile_problem(model, pure_saturation_checks::saturation(300)));

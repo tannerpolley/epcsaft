@@ -132,14 +132,14 @@ inline bool check_sites(const Parameters& p, double t, double volume, std::ostre
         throw std::runtime_error("methanol reference unavailable");
     const bool identical = core::bitwise_equal(control.contraction, captured.contraction)
         && core::bitwise_equal(control.volume, captured.volume) && work(control) == work(captured)
-        && error.temperature_coefficient == t;
+        && error.cause.empty() && error.temperature_coefficient == direction.temperature;
     const auto site = methanol({t, t, volume, captured.volume[1] / norm}, error, p);
     const std::array arithmetic{error.fixed_arithmetic[0], error.fixed_arithmetic[1],
         error.pressure_arithmetic[0], error.pressure_arithmetic[1]};
     const std::array reported{error.fixed[0], error.fixed[1], error.pressure_floor[0], error.pressure_floor[1]};
     bool passed = identical;
     for (int i = 0; i < 4; ++i) {
-        const auto increment = site[i] * (i == 1 ? norm : 1);
+        const auto increment = site[i] * (i % 2 ? norm : 1);
         const double base = std::nextafter(double(arithmetic[i]), INFINITY);
         const double expected = std::nextafter(double(arithmetic[i] + increment), INFINITY);
         const bool match = std::isfinite(reported[i]) && std::isfinite(expected) && reported[i] > base

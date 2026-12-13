@@ -106,7 +106,8 @@ struct ReferenceReplay final {
 struct ReferenceTaylorPreparation final {
     std::unique_ptr<ReferenceReplay> replay;
     std::vector<std::vector<double>> path;
-    std::vector<double> gradient, pressure;
+    std::vector<double> gradient, pressure, gradient_error;
+    std::string error_cause;
     PropertyActionDiagnostics diagnostics;
     double norm = 1.0;
 };
@@ -1571,8 +1572,39 @@ static std::vector<double> coefficient_adjoint(detail::HelmholtzTape& tape, std:
     return gradient;
 }
 
+// Use the caller's tape: an ion-free insertion retains the dilute Born term.
+static double coefficient_error(detail::HelmholtzTape& tape, const std::vector<std::vector<double>>& path,
+    std::size_t k, const AssociationJacobian& factor, const Parameters& p, PropertyActionDiagnostics& work,
+    std::size_t& reverse) {
+    const auto& sites = tape.site_values;
+    const bool stationary = p.site_pathway.empty() && p.site_correction.empty();
+    std::vector<std::vector<double>> outputs;
+    std::vector<double> site_series;
+    tape.implicit_taylor(path, k, &factor, &work.site_solves, &work.forward_sweeps, nullptr, &outputs,
+        k == 1 && stationary ? &site_series : nullptr);
+    double error = std::abs(outputs[k][0]) * std::numeric_limits<double>::epsilon();
+    coefficient_adjoint(tape, k, &factor, work, reverse, &outputs, &error);
+    if (!site_series.empty()) {
+        // The same achieved-residual allowance used by the stationary gradient projection.
+        double residual = std::numeric_limits<double>::epsilon() * sites.size(), sensitivity = 0.0;
+        for (std::size_t a = 0; a < sites.size(); ++a) {
+            residual = std::max(residual, std::abs(outputs[0][1 + a]));
+            sensitivity += std::abs(path[0][2 + p.site_component[a]] * p.site_multiplicity[a]
+                * site_series[sites.size() + a] / sites[a]);
+        }
+        error += residual * sensitivity;
+    }
+    return error;
+}
+
+std::string PropertyActionDiagnostics::site_adjoint_error(const char* source) const {
+    if (association_residual <= policy::ASSOCIATION_ACTION_RESIDUAL.value) return {};
+    return std::string(source) + " site adjoint residual " + core::optional_number(association_residual)
+        + " exceeds " + core::optional_number(policy::ASSOCIATION_ACTION_RESIDUAL.value);
+}
+
 std::vector<double> HelmholtzModel::residual_coefficient_errors(
-    const std::vector<std::vector<double>>& path, const std::vector<double>& sites
+    const std::vector<std::vector<double>>& path, const std::vector<double>& sites, PropertyActionDiagnostics* adjoints
 ) const {
     require(!path.empty() && path.size() <= 4, "coefficient error order");
     const auto width = path.front().size(), physical = 2 + parameters_.component_count();
@@ -1597,24 +1629,14 @@ std::vector<double> HelmholtzModel::residual_coefficient_errors(
     std::vector<double> error(path.size());
     PropertyActionDiagnostics work;
     const SweepDiagnostics count_sweeps{workspace.counters, work};
-    const bool stationary = p.site_pathway.empty() && p.site_correction.empty();
     for (std::size_t k = 0; k < path.size(); ++k) {
-        std::vector<std::vector<double>> outputs;
-        std::vector<double> site_series;
-        workspace.tape->implicit_taylor(path, k, &factor, &work.site_solves, &workspace.counters.forward, nullptr, &outputs,
-            k == 1 && stationary ? &site_series : nullptr);
-        error[k] = std::abs(outputs[k][0]) * std::numeric_limits<double>::epsilon();
-        coefficient_adjoint(*workspace.tape, k, &factor, work, workspace.counters.reverse, &outputs, &error[k]);
-        if (!site_series.empty()) {
-            // The same achieved-residual allowance used by the stationary gradient projection.
-            double residual = std::numeric_limits<double>::epsilon() * sites.size(), sensitivity = 0.0;
-            for (std::size_t a = 0; a < sites.size(); ++a) {
-                residual = std::max(residual, std::abs(outputs[0][1 + a]));
-                sensitivity += std::abs(q[2 + p.site_component[a]] * p.site_multiplicity[a]
-                    * site_series[sites.size() + a] / sites[a]);
-            }
-            error[k] += residual * sensitivity;
-        }
+        work.association_residual = 0;
+        error[k] = coefficient_error(*workspace.tape, path, k, factor, p, work, workspace.counters.reverse);
+    }
+    if (adjoints) {
+        adjoints->add_work(work);
+        ++adjoints->site_factorizations;
+        adjoints->association_residual = std::max(adjoints->association_residual, work.association_residual);
     }
     return error;
 }
@@ -1971,7 +1993,6 @@ static ReferenceTaylorError reference_error(const HelmholtzModel& model, const R
     ReferenceTaylorError error;
     error.sites = capture.sites;
     error.site_defects = capture.defects;
-    error.temperature_coefficient = static_cast<double>(t1);
     std::vector<std::array<W, 2>> bounds(ns);
     struct Extraction { W value = 0, scale = 0, site = 0; };
     const auto extract = [&](bool pressure, std::size_t degree) {
@@ -2068,9 +2089,9 @@ static ReferenceTaylorError reference_error(const HelmholtzModel& model, const R
             scale += wide_math::abs(rt) * (wide_math::abs(inverse.c[k - j]) + pressure[k - j].scale / v);
             site += wide_math::abs(rt / v) * pressure[k - j].site;
         }
-        error.pressure[k] = series.pressure[k];
-        error.pressure_arithmetic[k] = arithmetic(series.pressure[k], wide, scale);
-        error.pressure_floor[k] = upward(error.pressure_arithmetic[k] + site);
+        error.pressure[k] = series.pressure[k] * static_cast<double>(norm);
+        error.pressure_arithmetic[k] = arithmetic(error.pressure[k], wide * norm, scale * norm);
+        error.pressure_floor[k] = upward(error.pressure_arithmetic[k] + site * norm);
     }
     return error;
 }
@@ -2084,7 +2105,16 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     if (!probe) validate_composition(x);
     require(order <= 4 && nu.size() == x.size() && all_finite(nu) && std::isfinite(d.temperature)
         && std::isfinite(d.pressure) && d.composition.empty(), "reference path");
-    require(!error || order <= 1, "reference error order");
+    if (error) {
+        *error = {};
+        if (order > 1) {
+            error->cause = "reference error unavailable above first order";
+            error = nullptr;
+        } else if constexpr (std::numeric_limits<WiderScalar>::digits <= std::numeric_limits<double>::digits) {
+            error->cause = "source-reference estimate unavailable: WiderScalar is not wider than double";
+            error = nullptr;
+        }
+    }
     ReferenceTaylor out;
     const auto support = composition_motion(*this, x, {{0, 0, nu, {}}}).support_status();
     if (dilute) require(!detail::charged_support(x, parameters_), "ion-free reference solvent required");
@@ -2119,7 +2149,11 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     }
     auto key = point;
     key.insert(key.end(), tangent.begin(), tangent.end());
-    key.insert(key.end(), {d.pressure, static_cast<double>(order), static_cast<double>(dilute), double(error != nullptr)});
+    key.insert(key.end(), {d.pressure, static_cast<double>(order), static_cast<double>(dilute)});
+    // Error preparations carry adjoints only for the consumed insertion components.
+    const bool columns = error && batch && batch->errors == ReferenceTaylorBatch::Errors::ReactionColumns;
+    if (columns) for (double coefficient : nu) key.push_back(coefficient != 0);
+    key.push_back(error != nullptr);
     const detail::HelmholtzWorkspaceLease lease(*this);
     auto& workspace = lease.get();
     std::shared_ptr<const ReferenceTaylorPreparation> cached;
@@ -2227,6 +2261,38 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
         for (std::size_t k = 1; k <= order; ++k)
             work.pressure_residual = std::max(work.pressure_residual, std::abs(closed.c[k] - (k == 1 ? dp : 0.0))
                 / std::max(std::abs(p), std::abs(pv * series.path[k][1])));
+        if (columns && factorization) {
+            series.gradient_error.resize(series.gradient.size());
+            std::vector<std::vector<double>> path{point, std::vector<double>(point.size()),
+                std::vector<double>(point.size())};
+            PropertyActionDiagnostics adjoints;
+            try {
+                const auto radius = [&](std::size_t k) {
+                    ++adjoints.directional_paths;
+                    return coefficient_error(*tape, path, k, *factorization, parameters_, adjoints, workspace.counters.reverse);
+                };
+                for (std::size_t i = 1; i < physical; ++i) {
+                    if (i != 1 && !nu[i - 2]) continue;
+                    const double h = i == 1 ? v : 1.0;
+                    path[1].assign(point.size(), 0.0);
+                    path[1][i] = h;
+                    const auto index = i * (order + 1) + order;
+                    series.gradient_error[index] = radius(1) / h;
+                    if (order) {
+                        // [t²]F(q' + h e_i) - [t²]F(q' - h e_i) = 2h (H q')_i.
+                        path[1] = series.path[1];
+                        path[1][i] += h;
+                        const double plus = radius(2);
+                        path[1][i] = series.path[1][i] - h;
+                        series.gradient_error[index - 1] = (plus + radius(2)) / (2 * h);
+                    }
+                }
+                series.error_cause = adjoints.site_adjoint_error("reference");
+            } catch (const std::exception& failure) {
+                series.error_cause = detail::reference_failure(failure);
+            }
+            work.add_work(adjoints);
+        }
         workspace.counters.maximum_energy_order = std::max(workspace.counters.maximum_energy_order, order + 1);
     }
     const auto& series = cached ? *cached : evaluated;
@@ -2240,15 +2306,55 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     for (std::size_t k = 0; k <= order; ++k) volume.c[k] = series.path[k][1];
     const auto log_volume = scalar_log(volume);
     const double net = std::accumulate(nu.begin(), nu.end(), 0.0);
+    ReferenceTaylorError column_floor;
     for (std::size_t k = 0; k <= order; ++k) {
-        double mu = 0.0;
-        for (std::size_t i = 0; i < nu.size(); ++i) if (nu[i] != 0.0)
-            mu += nu[i] * series.gradient[(i + 2) * (order + 1) + order - k];
+        const auto index = [&](std::size_t i) { return i * (order + 1) + order - k; };
+        double mu = 0.0, magnitude = 0.0, inner = 0.0;
+        std::size_t products = 0;
+        for (std::size_t i = 0; i < nu.size(); ++i) if (nu[i] != 0.0) {
+            const double product = nu[i] * series.gradient[index(i + 2)];
+            mu += product;
+            if (columns) {
+                ++products;
+                magnitude += std::abs(product) + std::abs(nu[i] * log_volume.c[k]);
+                if (!series.gradient_error.empty()) inner += std::abs(nu[i]) * series.gradient_error[index(i + 2)];
+            }
+        }
         const double gauge = net * log_volume.c[k], scale = std::pow(series.norm, k);
         out.contraction.push_back((mu - gauge) * scale);
         out.volume.push_back(volume.c[k] * scale);
+        if (columns) {
+            // Dot product, net stoichiometry, log(v) or v'/v, gauge product, subtraction and rescaling.
+            const double m = (2 * products + nu.size() + 4) * std::numeric_limits<double>::epsilon();
+            column_floor.fixed[k] = (inner + m / (1 - m) * magnitude) * scale;
+            const auto pressure_floor = [&](std::size_t j, double rt, double density) {
+                const auto ix = 2 * order + 1 - j;
+                const double site = series.gradient_error.empty() ? 0.0 : series.gradient_error[ix];
+                return properties::pressure_roundoff(rt, density, series.gradient[ix]) + rt * site;
+            };
+            const double rho = 1 / v, rt = GAS_CONSTANT_J_PER_MOL_K * t;
+            column_floor.pressure_floor[k] = !k ? pressure_floor(0, rt, rho)
+                : (pressure_floor(1, rt, -volume.c[1] * rho * rho) +
+                   pressure_floor(0, GAS_CONSTANT_J_PER_MOL_K * std::abs(series.path[1][0]), rho)) * scale;
+        }
     }
-    if (error) *error = reference_error(*this, series, x, nu, dilute, checked_roots, out.contraction);
+    if (error) {
+        error->cause = series.error_cause;
+        if (error->cause.empty()) error->cause = out.diagnostics.site_adjoint_error("reference");
+        if (error->cause.empty()) try {
+            *error = reference_error(*this, series, x, nu, dilute, checked_roots, out.contraction);
+            error->temperature_coefficient = order ? d.temperature : 0.0;
+            // Reaction columns also cover cancellation between distinct insertion components.
+            if (columns) for (std::size_t k = 0; k <= order; ++k) {
+                if (!std::isfinite(column_floor.fixed[k]) || !std::isfinite(column_floor.pressure_floor[k]))
+                    throw std::runtime_error("nonfinite reference column estimate");
+                error->fixed[k] = std::max(error->fixed[k], column_floor.fixed[k]);
+                error->pressure_floor[k] = std::max(error->pressure_floor[k], column_floor.pressure_floor[k]);
+            }
+        } catch (const std::exception& failure) {
+            error->cause = detail::reference_failure(failure);
+        }
+    }
     if (out.diagnostics.association_residual > policy::ASSOCIATION_ACTION_RESIDUAL.value)
         out.status = PropertyActionStatus::AssociationResidual;
     else if (!all_finite(out.contraction) || !all_finite(out.volume)) out.status = PropertyActionStatus::Nonfinite;
