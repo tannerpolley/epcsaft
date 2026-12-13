@@ -19,6 +19,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <map>
 #include <optional>
 #include <utility>
 
@@ -155,12 +156,18 @@ void register_equilibrium(nb::module_& module) {
         &equilibrium_numerical_estimates), "model"_a, "result"_a);
     module.def("equilibrium_numerical_estimates", nb::overload_cast<const IdealMoleFraction&, const EquilibriumResult&>(
         &equilibrium_numerical_estimates), "model"_a, "result"_a);
-    module.def("property_asl_record", [](const ParameterDocument& document, const HelmholtzModel& model, bool require_phase_identity,
-            const std::vector<SolidSpec>& solids, const std::optional<NeutralReferenceDeclaration>& neutral_reference) {
-        return asl_property_record(document, model.active_parameters(), model.thermochemistry(), model.solver_options(),
-            require_phase_identity, solids, neutral_reference);
-    }, "document"_a, "model"_a, "require_phase_identity"_a, "solids"_a,
-       "neutral_reference"_a.none());
+    module.def("property_asl_record", &asl_property_record, "document"_a, "model"_a, "require_phase_identity"_a,
+        "solids"_a, "neutral_reference"_a.none(), "solvent"_a.none() = nb::none());
+    module.def("property_asl_rows", [](const HelmholtzModel& model, std::size_t solid_count) {
+        const AslPropertyRows rows(model.parameters().component_count(), solid_count);
+        return std::map<std::string, std::size_t>{
+            {"density", rows.density}, {"molar_enthalpy", rows.molar_enthalpy},
+            {"first_ln_fugacity_coefficient", rows.first_ln_fugacity_coefficient}, {"first_solid", rows.first_solid},
+            {"osmotic_pressure", rows.osmotic_pressure}, {"osmotic_pressure_constant_volume", rows.osmotic_pressure_constant_volume},
+            {"ln_solvent_activity", rows.ln_solvent_activity}, {"compressibility_factor", rows.compressibility_factor},
+            {"speed_of_sound", rows.speed_of_sound}, {"isothermal_compressibility", rows.isothermal_compressibility},
+            {"isobaric_expansivity", rows.isobaric_expansivity}, {"joule_thomson_coefficient", rows.joule_thomson_coefficient}};
+    }, "model"_a, "solid_count"_a);
     module.def("ionic_reference_asl_record", [](const ParameterDocument& document, const HelmholtzModel& model,
             const std::vector<double>& solvent, const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry) {
         validate_ionic_reference(model.parameters(), solvent, ions, stoichiometry);
@@ -282,6 +289,11 @@ void register_equilibrium(nb::module_& module) {
         .def_prop_ro("eqid", [](const Row& row) { return row_kind_name(row.kind); });
     EPCSAFT_RESULT(module, PointEvaluation, values, objective, floor);
     EPCSAFT_CLASS(module, CompiledSystem)
+        .def("_phase_names", [](const CompiledSystem& system) {
+            std::vector<std::string> names;
+            for (const auto& phase : system.problem.phases) names.push_back(phase.name);
+            return names;
+        })
         .def_prop_ro("rows", [](const CompiledSystem& system) { return system.rows; })
         .def_prop_ro("flash_pair", [](const CompiledSystem& system) { return system.flash_pair; })
         EPCSAFT_READONLY(CompiledSystem, rank_records, last_rank, pinned_count, free_intensive_count, rank, charge_row_count, primal_size,
@@ -513,11 +525,28 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_ENUM(module, SolvedStateObservableKind, Temperature, Pressure, PhaseAmount, PhaseComponentAmount,
             PhaseMoleFraction, PhaseVolume, PhaseMolarDensity, PhasePackingFraction, PhasePressure,
             PhaseResidualChemicalPotentialOverRt, PhaseProperty, PhaseLogActivity, PhaseGibbsMolarVolume, SystemEnthalpy, SystemEntropy, SystemInternalEnergy, SystemVolume,
-            EquilibriumIsobaricHeatCapacity, SolidAmount, SolidSaturationIndex);
+            EquilibriumIsobaricHeatCapacity, SolidAmount, SolidSaturationIndex, PhaseCompressibilityFactor,
+            PhaseIsothermalCompressibility, PhaseIsobaricExpansivity, PhaseSpeedOfSound, PhaseJouleThomsonCoefficient,
+            PhaseLogFugacityCoefficient, PhaseFraction);
+    const auto selector = [](std::size_t SolvedStateObservable::*member) {
+        return [member](const SolvedStateObservable& o) -> std::optional<std::size_t> {
+            if (o.*member == SolvedStateObservable::omitted) return std::nullopt;
+            return o.*member;
+        };
+    };
     EPCSAFT_CLASS(module, SolvedStateObservable)
-        .def(nb::init<SolvedStateObservableKind, std::size_t, std::size_t, PropertyObservable>(), "kind"_a, "phase"_a = 0, "component"_a = 0,
-            "property"_a = PropertyObservable::IdealEnthalpy)
-        EPCSAFT_READONLY(SolvedStateObservable, kind, phase, component, property)
+        .def("__init__", [](SolvedStateObservable* self, SolvedStateObservableKind kind, std::optional<std::size_t> phase,
+                std::optional<std::size_t> component, std::optional<PropertyObservable> property) {
+            const auto index = SolvedStateObservable::default_index(kind);
+            if (phase == SolvedStateObservable::omitted || component == SolvedStateObservable::omitted ||
+                (property && index == SolvedStateObservable::omitted))
+                throw std::invalid_argument("unexpected solved-state observable selector");
+            new (self) SolvedStateObservable{kind, phase.value_or(index), component.value_or(index), property};
+        }, "kind"_a, "phase"_a = nb::none(), "component"_a = nb::none(), "property"_a = nb::none())
+        .def_prop_ro("phase", selector(&SolvedStateObservable::phase))
+        .def_prop_ro("component", selector(&SolvedStateObservable::component))
+        .def_prop_ro("property", &SolvedStateObservable::resolved_property)
+        EPCSAFT_READONLY(SolvedStateObservable, kind)
         EPCSAFT_REPR(SolvedStateObservable, "kind", "phase", "component", "property");
     EPCSAFT_CLASS(module, SolvedStateActionDirection)
         .def("__init__", [](SolvedStateActionDirection* self, double t, double p, std::vector<double> feed,

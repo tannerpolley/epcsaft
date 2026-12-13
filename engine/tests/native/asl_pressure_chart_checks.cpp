@@ -51,6 +51,191 @@ void check_zero_salt_masks(epcsaft::ElectrolyteForm form) {
     records.erase(strings[0]);
 }
 
+struct PropertyCall {
+    const char* strings[3]{"pressure-row-test", nullptr, "0"};
+    std::vector<double> q, gradient, hessian;
+    std::vector<int> map;
+    std::vector<char> fixed;
+    arglist args{};
+
+    PropertyCall(std::unique_ptr<HelmholtzModel> model, std::vector<double> point, std::optional<std::size_t> solvent)
+        : q(std::move(point)), gradient(q.size()), hessian(packed_index(0, q.size())), fixed(q.size()) {
+        auto context = std::make_unique<PropertyContext>();
+        context->model = std::move(model);
+        context->solvent_index = solvent;
+        prepared_records.property.contexts.emplace(strings[0], std::move(context));
+        for (int i = 0; i < static_cast<int>(q.size()); ++i) map.push_back(i);
+        map.insert(map.end(), {-1, -2, -3});
+        args.nr = q.size(); args.n = map.size(); args.at = map.data(); args.sa = strings;
+    }
+    ~PropertyCall() { prepared_records.property.contexts.erase(strings[0]); }
+    PropertyContext& context() { return *prepared_records.property.contexts.at(strings[0]); }
+
+    double read(std::size_t row, int order, EquilibriumOrder mode = EquilibriumOrder::Exact) {
+        const auto name = std::to_string(row);
+        strings[1] = name.c_str();
+        args.ra = q.data(); args.dig = fixed.data();
+        args.derivs = order ? gradient.data() : nullptr;
+        args.hes = order == 2 ? hessian.data() : nullptr;
+        return dispatch(&args, property_kind, mode);
+    }
+    void refused(std::size_t row, int order, const std::string& cause) {
+        CHECK(std::isnan(read(row, order)) && args.Errmsg && std::string_view(args.Errmsg).find(cause) != std::string_view::npos);
+    }
+};
+
+void check_osmotic_work() {
+    using namespace epcsaft;
+    using recording_support::field;
+    using recording_support::fields;
+    const auto parameters = properties_support::aqueous_electrolyte();
+    const std::vector<ActiveParameter> active{{ParameterFamily::DispersionEnergyOverK, {0}}};
+    const double epsilon = parameters.dispersion_energy_over_k[0];
+    PropertyCall call(std::make_unique<HelmholtzModel>(parameters, active), {298.15, 5e7, 1.84, .08, .08, epsilon}, 0);
+    auto& context = call.context();
+    context.reference = NeutralReferenceDeclaration{0, {0, 1, 1}, 1., {}};
+    context.solids.push_back({"salt", {0, 1, 1}, {},
+        ReactionLogPolynomial{0, 0, 0, 0, 298.15, 250., 350., "analytic-source"},
+        ReactionReference{1e5, ReferenceSourceBasis::CommonMolalityInfiniteDilution}, 2.7e-5, {}});
+    const eq::AslPropertyRows rows(3, 1);
+    const auto solid = call.read(rows.first_solid, 0);
+    CHECK(std::isfinite(solid));
+    core::CalculationWork work;
+    const double activity = call.read(rows.ln_solvent_activity, 0);
+    const auto common = work.counts().root_calls;
+    CHECK(activity < 0. && common == 2);  // solution and pure reference only
+    const auto cv = call.read(rows.osmotic_pressure_constant_volume, 2);
+    CHECK(cv > 0. && work.counts().root_calls == common);
+    const auto cv_hessian = call.hessian;
+    const auto pi = call.read(rows.osmotic_pressure, 0);
+    const auto exact = work.counts().root_calls;
+    CHECK(pi > 0. && pi != cv && exact > common);
+    CHECK(call.read(rows.osmotic_pressure_constant_volume, 2) == cv && call.hessian == cv_hessian);
+    CHECK(work.counts().root_calls == exact);
+
+    call.q.back() += 1.;
+    const auto changed = call.read(rows.osmotic_pressure, 0);
+    CHECK(std::isfinite(changed) && changed != pi && work.counts().root_calls > exact);
+    auto modified = parameters;
+    modified.dispersion_energy_over_k[0] += 1.;
+    const auto fresh = osmotic_pressure(HelmholtzModel(modified, active), 298.15, 5e7, {.92, .04, .04}, 0);
+    CHECK(properties_checks::close(changed, fresh.value().value(), 1e-10));
+
+    call.q.back() = epsilon;
+    core::CalculationWork promotion;
+    CHECK(call.read(rows.osmotic_pressure, 2) == pi);
+    const auto gradient = call.gradient;
+    CHECK(std::isfinite(gradient.back()) && gradient.back() != 0.);
+    CHECK(call.read(rows.osmotic_pressure, 1) == pi && call.gradient == gradient);
+    const auto hessian = call.hessian;
+    CHECK(std::all_of(hessian.begin(), hessian.end(), [](double d) { return std::isfinite(d); }));
+    CHECK(call.read(rows.osmotic_pressure, 2, EquilibriumOrder::First) == pi && call.gradient == gradient);
+    CHECK(std::all_of(call.hessian.begin(), call.hessian.end(), [](double d) { return std::isnan(d); }));
+    const auto promotion_calls = promotion.counts().root_calls;
+    call.q.back() += 1.;
+    CHECK(properties_checks::close(call.read(rows.compressibility_factor, 0), fresh.solution.value().compressibility_factor, 1e-10));
+    const double changed_solid = call.read(rows.first_solid, 0);
+    CHECK(std::isfinite(changed_solid) && changed_solid != solid);
+    call.q.back() = epsilon;
+    core::CalculationWork masks;
+    call.fixed[0] = call.fixed[3] = 1;
+    std::fill(call.hessian.begin(), call.hessian.end(), 9.);
+    CHECK(call.read(rows.osmotic_pressure, 2) == pi);
+    for (std::size_t j = 0; j < call.q.size(); ++j)
+        for (std::size_t i = 0; i <= j; ++i) {
+            const auto k = packed_index(i, j);
+            CHECK(call.hessian[k] == (call.fixed[i] || call.fixed[j] ? 9. : hessian[k]));
+        }
+    CHECK(call.read(rows.ln_solvent_activity, 2) == activity);
+    call.fixed[0] = call.fixed[3] = 0;
+    CHECK(call.read(rows.osmotic_pressure, 2) == pi && call.hessian == hessian);
+    const auto extra = promotion_calls + masks.counts().root_calls;
+    recording_support::compare("asl/osmotic/work", "density_calls", "1", exact + extra, exact,
+        recording_support::Rule::Absolute, 0., 0., "reuse across orders and masks", fields({
+        field("common_density_calls", common), field("exact_density_calls", exact),
+        field("promotion_calls", promotion_calls), field("mask_calls", masks.counts().root_calls),
+        field("promotion_and_mask_calls", extra), field("Pi", pi), field("Pi_cv", cv)}));
+    CHECK(call.read(rows.first_solid, 0) == solid);
+
+    call.fixed[0] = call.fixed[3] = 1;
+    call.q[2] = 1.; call.q[3] = call.q[4] = 0.;
+    call.refused(rows.osmotic_pressure, 2, "support_insertion:5:");
+    CHECK(call.read(rows.osmotic_pressure, 1) == 0. && std::isfinite(call.gradient[4]));
+    call.fixed[4] = 1;
+    CHECK(call.read(rows.osmotic_pressure, 2) == 0. && std::isfinite(call.hessian.back()));
+    call.q[0] = 650.; call.q[1] = 100.;
+    call.refused(rows.osmotic_pressure, 0, "PressureLimit:");
+}
+
+void check_osmotic_availability() {
+    using namespace epcsaft;
+    const eq::AslPropertyRows rows(2, 0);
+    PropertyCall call(std::make_unique<HelmholtzModel>(properties_support::identical_ethane_pair()), {200., 1e5, 1., 1.}, 1);
+    const auto missing = osmotic_pressure(*call.context().model, 200., 1e5, {.5, .5}, 1);
+    call.refused(rows.osmotic_pressure, 2, "NoCrossing:4: " + missing.cause);
+    core::CalculationWork work;
+    CHECK(properties_checks::close(call.read(rows.ln_solvent_activity, 2), std::log(.5), 1e-10));
+    CHECK(call.read(rows.osmotic_pressure_constant_volume, 2) > 0.);
+    call.refused(rows.osmotic_pressure, 0, "NoCrossing:");
+    CHECK(work.counts().root_calls == 0);
+    call.strings[2] = "1";
+    call.refused(rows.ln_solvent_activity, 0, "liquid phase");
+    call.strings[2] = "0";
+    call.q[2] = 0.;
+    for (const double pressure : {1.5, 2., 1e5}) {
+        call.q[1] = pressure;
+        CHECK(call.read(rows.osmotic_pressure, 2) == 0.);
+        const auto& h = call.hessian;
+        const auto curvature = h[packed_index(2, 2)] - 2 * h[packed_index(2, 3)] + h[packed_index(3, 3)];
+        const auto pure = call.context().model->state_at_pressure(200., pressure, {0., 1.}, DensityBranch::Liquid);
+        const double rt = GAS_CONSTANT_J_PER_MOL_K * 200.;
+        CHECK(properties_checks::close(curvature, rt * pure.molar_density * (1. - rt / pure.pressure_density_derivative), 1e-10));
+    }
+}
+
+void check_unresolved_osmotic() {
+    using namespace epcsaft;
+    const eq::AslPropertyRows rows(3, 0);
+    policy::SolverOptions options;
+    options.set(policy::row, std::pow(std::numeric_limits<double>::epsilon(), 2));  // M8 below-resolution equality
+    PropertyCall call(std::make_unique<HelmholtzModel>(properties_support::aqueous_electrolyte(),
+        std::vector<ActiveParameter>{}, std::nullopt, options), {298.15, 5e7, .9, .05, .05}, 0);
+    call.refused(rows.osmotic_pressure, 0, "Unresolved:");
+    CHECK(call.read(rows.osmotic_pressure_constant_volume, 1) > 0.);
+    CHECK(call.read(rows.ln_solvent_activity, 1) < 0.);
+}
+
+void check_response_availability() {
+    using namespace epcsaft;
+    for (bool thermal : {false, true}) {
+        auto parameters = thermal ? properties_support::aqueous_electrolyte() : properties_support::identical_ethane_pair();
+        const eq::AslPropertyRows rows(parameters.component_count(), 0);
+        std::optional<ThermochemistryRecord> record;
+        if (thermal) {
+            parameters.molar_mass_kg_per_mol[1] = 0.;  // a missing ionic mass is admissible
+            record = properties_support::p3_binary_record();
+            record->component_intervals.push_back(record->component_intervals.back());
+        }
+        PropertyCall call(std::make_unique<HelmholtzModel>(parameters, std::vector<ActiveParameter>{}, record),
+            thermal ? std::vector{300., 1e5, 8., 1., 1.} : std::vector{300., 1e5, 2., 3.}, {});
+        if (!thermal) call.strings[2] = "1";
+        call.refused(rows.osmotic_pressure, 0, "neutral solvent");
+        core::CalculationWork work;
+        const auto rho = call.read(rows.density, 0);
+        CHECK(rho > 0. && work.counts().root_calls == 1);
+        const auto z = call.read(rows.compressibility_factor, 0);
+        CHECK(properties_checks::close(z, 1e5 / (rho * GAS_CONSTANT_J_PER_MOL_K * 300.), 1e-10));
+        CHECK(work.counts().root_calls == 1);
+        call.refused(rows.speed_of_sound, 2, thermal ? "MissingMolarMass" : "MissingThermochemistry");
+        if (thermal) CHECK(std::isfinite(call.read(rows.joule_thomson_coefficient, 2)));
+        else call.refused(rows.joule_thomson_coefficient, 2, "MissingThermochemistry");
+        for (auto row : {rows.compressibility_factor, rows.isothermal_compressibility, rows.isobaric_expansivity}) {
+            CHECK(std::isfinite(call.read(row, 2)));
+            CHECK(std::all_of(call.hessian.begin(), call.hessian.end(), [](double d) { return std::isfinite(d); }));
+        }
+    }
+}
+
 void check_ionic_reference_masks() {
     auto& records = prepared_records.ionic_reference.contexts;
     auto model = std::make_unique<HelmholtzModel>(properties_support::aqueous_electrolyte());
@@ -112,6 +297,10 @@ int main(int argc, char** argv) {
                 });
             CHECK((factorizations == std::vector<std::size_t>{1, 0}));  // one shared association setup, charged once
         }},
+        {{"native.regression.asl-osmotic-work", "ASLOsmoticWork"}, check_osmotic_work},
+        {{"native.regression.asl-osmotic-availability", "ASLOsmoticAvailability"}, check_osmotic_availability},
+        {{"native.regression.asl-osmotic-unresolved", "ASLOsmoticUnresolved"}, check_unresolved_osmotic},
+        {{"native.regression.asl-response-availability", "ASLResponseAvailability"}, check_response_availability},
         {{"native.regression.asl-ionic-reference-masks", "ASLIonicReferenceMasks"}, check_ionic_reference_masks},
     });
 }

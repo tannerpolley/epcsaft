@@ -539,12 +539,11 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
 // (identity for a neutral record; IEEE summation roundoff at electroneutral points is removed on active ions so exact zeros stay zero),
 // s = sum(u), x = u/s. Native pressure actions along the O(1), sum- and charge-free
 // directions b_j = Pe_j - x sigma_j, sigma_j = 1'Pe_j, supply the value and actions; only dx/dw_j = b_j/s and the exact
-// chain d2x/dw_j dw_k = -(sigma_k dx/dw_j + sigma_j dx/dw_k)/s are applied here. Rows: 0 density, 1 total enthalpy,
-// 2 + i ln(phi_i), 2 + C + s the solid row l_s. A theta column is one native parameter direction at fixed (T, P, x); x does
-// not depend on theta.
+// chain d2x/dw_j dw_k = -(sigma_k dx/dw_j + sigma_j dx/dw_k)/s are applied here. A theta column is one native
+// parameter direction at fixed (T, P, x), independently of the output rows in AslPropertyRows.
 struct PropertyContext final {
     bool require_phase_identity = false;
-    std::unique_ptr<HelmholtzModel> model;
+    std::shared_ptr<const HelmholtzModel> model;
     struct Branch final {
         std::vector<double> q, values;
         std::vector<std::vector<double>> gradients, hessians;
@@ -563,14 +562,33 @@ struct PropertyContext final {
                 hessians.assign(values.size(), std::vector<double>(n * (n + 1) / 2));
         }
     } solid_rows;  // solid rows need no density root
-    struct State final {
-        std::size_t phase;
-        Branch rows;
+    // Masks and row groups own separate derivative results but share the same physical point.
+    struct Point final {
+        std::shared_ptr<const HelmholtzModel> model;  // the root and chart require the producing model's identity
         epcsaft::PressureRootSlot cold_root;
+        std::optional<double> density;
+        std::unique_ptr<epcsaft::OsmoticPressureChart> chart;
+    };
+    struct State final {
+        std::size_t phase, first;
+        Branch rows;
+        std::shared_ptr<Point> point;
+        int exact_order = -1;  // the common-pressure rows may already be at higher order
     };
     std::list<State> states;
     std::vector<eq::SolidSpec> solids;
     std::optional<epcsaft::NeutralReferenceDeclaration> reference;
+    std::optional<std::size_t> solvent_index;
+
+    std::shared_ptr<const HelmholtzModel> model_for(const std::vector<double>& q, std::size_t first) {
+        const std::vector<double> theta(q.begin() + first, q.end());
+        if (bitwise_equal(theta, model->active_parameter_values())) return model;
+        for (const auto& state : states)
+            if (bitwise_equal(theta.data(), theta.size(), state.rows.q.data() + first, state.rows.q.size() - first))
+                return state.point->model;
+        model = model_at(*model, theta);
+        return model;
+    }
 };
 
 std::unique_ptr<PropertyContext> prepare_property(std::string_view record) {
@@ -578,36 +596,50 @@ std::unique_ptr<PropertyContext> prepare_property(std::string_view record) {
     eq::AslModelRecord model;
     epcsaft::policy::SolverOptions solver_options;
     auto context = std::make_unique<PropertyContext>();
-    eq::visit(reader, model, context->require_phase_identity, solver_options, context->solids, context->reference);
+    std::optional<std::string> solvent;
+    eq::visit(reader, model, context->require_phase_identity, solver_options, context->solids, context->reference, solvent);
     reader.finish();
     context->model = model.make_model(solver_options);
+    context->solvent_index = eq::asl_solvent_index(model.document, context->model->parameters(), solvent);
     eq::admit_solid_declarations(*context->model, context->reference, context->solids);
     return context;
 }
 
-const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::size_t phase, const std::vector<double>& q, const std::vector<bool>& live, int order) {
+const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::size_t phase, const std::vector<double>& q,
+    const std::vector<bool>& live, int order, std::size_t first = eq::AslPropertyRows::density, bool exact = false) {
+    using Status = epcsaft::PropertyActionStatus;
+    using Observable = epcsaft::PropertyObservable;
+    const std::size_t c = context.model->parameters().component_count(), first_parameter = 2 + c, n = q.size();
+    const eq::AslPropertyRows layout(c, context.solids.size());
+    const bool osmotic = first == layout.osmotic_pressure;
+    const bool responses = first == layout.compressibility_factor;
+    const auto rows = osmotic ? layout.compressibility_factor - first
+        : responses ? layout.joule_thomson_coefficient + 1 - first : layout.first_solid;
     auto& states = context.states;
+    std::shared_ptr<PropertyContext::Point> point;
     const auto found = std::find_if(states.begin(), states.end(), [&](const auto& state) {
-        return state.phase == phase && state.rows.live == live && bitwise_equal(state.rows.q, q);
+        if (state.phase != phase || !bitwise_equal(state.rows.q, q)) return false;
+        point = state.point;
+        return state.first == first && state.rows.live == live;
     });
-    if (found != states.end() && found->rows.order >= order) {
+    if (found != states.end() && (exact ? found->exact_order : found->rows.order) >= order) {
         states.splice(states.begin(), states, found);
         return states.front().rows;
     }
-    auto state = found == states.end() ? PropertyContext::State{phase, {}, {}} : *found;
+    if (!point) {
+        point = std::make_shared<PropertyContext::Point>();
+        point->model = context.model_for(q, first_parameter);
+    }
+    const auto& model = *point->model;
+    auto state = found == states.end() ? PropertyContext::State{phase, first, {q, rows, live}, point} : *found;
     auto& branch = state.rows;
-    using Status = epcsaft::PropertyActionStatus;
-    const std::size_t c = context.model->parameters().component_count(), rows = 2 + c, n = q.size();
-    const auto active = context.model->active_parameters();
-    const std::vector<double> theta(q.begin() + rows, q.end());
-    if (!bitwise_equal(theta, context.model->active_parameter_values())) context.model = model_at(*context.model, theta);
-    const auto& z = context.model->parameters().charge_number;
+    const auto& z = model.parameters().charge_number;
     const double zz = std::inner_product(z.begin(), z.end(), z.begin(), 0.0);
     std::vector<double> u(q.begin() + 2, q.begin() + 2 + c), x(c), sigma(c, 1.0);
     if (zz > 0.0) {  // admit within the native tolerance, then apply P = I - zz'/z'z (removing pure IEEE roundoff on active ions)
         const double total = std::accumulate(u.begin(), u.end(), 0.0);
         for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / total;
-        context.model->validate_electroneutrality(x);
+        model.validate_electroneutrality(x);
         const double zw = std::inner_product(z.begin(), z.end(), u.begin(), 0.0), z1 = std::accumulate(z.begin(), z.end(), 0.0);
         double z_abs = 0.0, weighted_charge = 0.0;
         for (std::size_t i = 0; i < c; ++i) {
@@ -622,31 +654,107 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
     }
     const double sum = std::accumulate(u.begin(), u.end(), 0.0);
     for (std::size_t i = 0; i < c; ++i) x[i] = u[i] / sum;
-    std::vector<epcsaft::PressureActionDirection> basis(rows, {0.0, 0.0, std::vector<double>(c, 0.0), {}});
+    std::vector<epcsaft::PressureActionDirection> basis(first_parameter, {0.0, 0.0, std::vector<double>(c, 0.0), {}});
     basis[0].temperature = 1.0;
     basis[1].pressure = 1.0;
     for (std::size_t j = 0; j < c; ++j)
         for (std::size_t i = 0; i < c; ++i)
             basis[2 + j].composition[i] = (i == j ? 1.0 : 0.0) - (zz > 0.0 ? z[i] * z[j] / zz : 0.0) - x[i] * sigma[j];
-    for (const auto& a : active) basis.push_back({0.0, 0.0, std::vector<double>(c, 0.0), {{a.family, a.indices, 1.0}}});
-    const std::vector<epcsaft::PropertyObservable> observables = {
-        epcsaft::PropertyObservable::TotalEnthalpy, epcsaft::PropertyObservable::LogFugacityCoefficient};
+    for (const auto& a : model.active_parameters()) basis.push_back({0.0, 0.0, std::vector<double>(c, 0.0), {{a.family, a.indices, 1.0}}});
     const auto cause = [](Status status, std::string fallback) {
         if (status == Status::PressureSingular) return std::string("nonmechanical_root");
         return status == Status::SupportChange || status == Status::IonicInsertion ? "support_insertion" : fallback;
     };
-    // The first, exhaustive root search at this q owns branch identity and every value; later directions start from its root.
-    std::optional<double> anchor;
-    if (branch.order < 0) {
-        branch = {q, rows, live};
-    } else if (branch.order != 0 || !live[0]) anchor = branch.values[0];
-    // Derivative rows are allocated at the first request of their order; a cached value-only state holds none.
+    const auto fail = [&](std::size_t row, int k, Status status, const epcsaft::PropertyActionDiagnostics* diagnostics = nullptr) {
+        if (k >= branch.failures[row].first) return;
+        const auto reason = status == Status::MissingThermochemistry ? "MissingThermochemistry"
+            : status == Status::OutsideInterval ? "OutsideInterval" : status == Status::MissingMolarMass ? "MissingMolarMass"
+            : status == Status::EnergyOrderUnavailable ? "EnergyOrderUnavailable" : "unavailable_derivative";
+        auto message = "epcsaft_property:" + cause(status, reason) + ":" + std::to_string(static_cast<int>(status))
+            + ":" + (first + row == layout.density ? "density" : std::to_string(first + row));
+        if (status == Status::ThermalBoundary || status == Status::OutsideInterval)
+            message += ": thermochemistry interval at T=" + epcsaft::core::optional_number(q[0]) + " K";
+        if (diagnostics && status != Status::OutsideInterval && status != Status::MissingThermochemistry)
+            message += "; site rank " + std::to_string(diagnostics->site_rank)
+                + "; pivot ratio " + epcsaft::core::optional_number(diagnostics->site_pivot_ratio)
+                + "; association residual " + epcsaft::core::optional_number(diagnostics->association_residual);
+        if (diagnostics && diagnostics->first_numerical_failure)
+            message += "; " + epcsaft::core::describe(*diagnostics->first_numerical_failure);
+        branch.failures[row] = {k, std::move(message)};
+    };
     branch.allocate(order);
+    const auto weight = [&](std::size_t i) { return i >= 2 && i < first_parameter; };
+    const auto project = [&](bool gradient, const auto& compute) {
+        visit_partials(n, gradient, order == 2, [&](int i) { return live[i]; },
+            [&](int degree, std::size_t i, std::size_t j, std::size_t packed) {
+                const auto denominator = std::pow(sum, weight(i) + (degree == 2 && weight(j)));
+                auto& derivatives = degree == 1 ? branch.gradients : branch.hessians;
+                compute(degree, i, j, [&](std::size_t row, double action) {
+                    derivatives[row][packed] = action / denominator
+                        - (degree == 2 && weight(i) && weight(j)
+                            ? (sigma[j - 2] * branch.gradients[row][i] + sigma[i - 2] * branch.gradients[row][j]) / sum
+                            : 0.0);
+                });
+            });
+    };
     const auto requested = phase == 0 ? epcsaft::DensityBranch::Liquid : epcsaft::DensityBranch::Vapor;
-    // With live T, its first action uses the cold root, even after a value-only request.
-    context.model->pressure_actions(q[0], q[1], x, requested, observables, anchor,
-        !anchor && live[0] && (order == 0 || state.cold_root) ? &state.cold_root : nullptr,
-        [&](const HelmholtzModel::PressureAction& evaluate) {
+    const auto check_branch = [&](auto returned, auto count, bool cold) {
+        if ((cold && context.require_phase_identity && returned == epcsaft::DensityBranch::Unspecified)
+            || (returned != epcsaft::DensityBranch::Unspecified && returned != requested))
+            throw std::runtime_error("epcsaft_property:branch_mismatch:requested=" + std::to_string(static_cast<int>(requested))
+                + ":returned=" + std::to_string(static_cast<int>(returned)) + ":T=" + epcsaft::core::optional_number(q[0])
+                + ":P=" + epcsaft::core::optional_number(q[1]) + ":stable_root_count="
+                + (count ? std::to_string(*count) : "absent"));
+    };
+    if (osmotic) {
+        using Request = epcsaft::OsmoticRequest;
+        using Outcome = epcsaft::OsmoticPressureStatus;
+        if (!point->chart) point->chart = std::make_unique<epcsaft::OsmoticPressureChart>();
+        const auto& closure = point->chart->prepare(model, q[0], q[1], x, *context.solvent_index,
+            exact ? Request::Exact : Request::ConstantVolume);
+        if (closure.ln_solvent_activity)
+            check_branch(closure.solution->returned_density_branch(), closure.solution->stable_root_count, true);
+        const std::array values{closure.value(), closure.osmotic_pressure_constant_volume, closure.ln_solvent_activity};
+        for (std::size_t row = exact ? 0 : 1; row < rows; ++row) {
+            if (values[row]) branch.values[row] = *values[row];
+            else {
+                const auto status = closure.status == Outcome::PressureLimit ? "PressureLimit"
+                    : closure.status == Outcome::NoCrossing ? "NoCrossing" : "Unresolved";
+                branch.failures[row] = {0, std::string("epcsaft_property:") + status + ":" + std::to_string(first + row)
+                    + ": " + closure.cause};
+            }
+        }
+        if (exact) state.exact_order = order;
+        // A refused shifted equality still supplies common-pressure values. Defer their actions to their own request.
+        if (exact && !closure.value()) order = 0;
+        if (order && closure.ln_solvent_activity) {
+            std::vector<epcsaft::PressureActionDirection> axes;
+            std::vector<std::size_t> index(n);
+            for (std::size_t i = 0; i < n; ++i) if (live[i]) {
+                index[i] = axes.size();
+                axes.push_back(std::move(basis[i]));
+            }
+            if (!axes.empty()) {
+                const auto derivatives = point->chart->derivatives(model, axes, order == 2);
+                project(true, [&](int degree, std::size_t i, std::size_t j, const auto& store) {
+                    const auto& actions = degree == 1 ? derivatives.first[index[i]] : derivatives.second[index[i]][index[j]];
+                    for (std::size_t row = exact ? 0 : 1; row < rows; ++row) {
+                        const auto& item = actions[row];
+                        if (item.action && item.status == Status::Available) store(row, *item.action);
+                        else fail(row, degree, item.status);
+                    }
+                });
+            }
+        }
+    } else {
+        const auto observables = responses
+            ? std::vector{Observable::CompressibilityFactor, Observable::SpeedOfSound, Observable::IsothermalCompressibility,
+                          Observable::IsobaricExpansivity, Observable::JouleThomsonCoefficient}
+            : std::vector{Observable::TotalEnthalpy, Observable::LogFugacityCoefficient};
+        // With live T its first action uses the cold root, even after a value-only request.
+        std::optional<double> anchor;
+        if (branch.order > 0 || (branch.order == 0 && !live[0])) anchor = point->density;
+        const auto evaluate_rows = [&](const HelmholtzModel::PressureAction& evaluate) {
             const auto run = [&](const std::vector<epcsaft::PressureActionDirection>& directions) {
                 const auto batch = evaluate(directions);
                 if (batch.density_status == Status::DensityUnavailable || !batch.molar_density) {
@@ -660,57 +768,38 @@ const PropertyContext::Branch& evaluate_property(PropertyContext& context, std::
                         + (batch.diagnostics.first_numerical_failure ? epcsaft::core::describe(*batch.diagnostics.first_numerical_failure)
                             : batch.density_convergence ? epcsaft::core::describe(*batch.density_convergence) : "") + "; " + m);
                 }
-                const auto returned = batch.diagnostics.returned_branch;
-                if ((!anchor && context.require_phase_identity && returned == epcsaft::DensityBranch::Unspecified)
-                    || (returned != epcsaft::DensityBranch::Unspecified && returned != requested))
-                    throw std::runtime_error("epcsaft_property:branch_mismatch:requested=" + std::to_string(static_cast<int>(requested))
-                        + ":returned=" + std::to_string(static_cast<int>(returned)) + ":T=" + epcsaft::core::optional_number(q[0])
-                        + ":P=" + epcsaft::core::optional_number(q[1]) + ":stable_root_count="
-                        + (batch.diagnostics.stable_root_count ? std::to_string(*batch.diagnostics.stable_root_count) : "absent"));
-                const auto fail = [&](std::size_t row, int k, Status status) {
-                    if (k < branch.failures[row].first)
-                        branch.failures[row] = {k, "epcsaft_property:" + cause(status, status == Status::MissingThermochemistry ? "MissingThermochemistry" : status == Status::OutsideInterval ? "OutsideInterval" : "unavailable_derivative") + ":"
-                            + std::to_string(static_cast<int>(status)) + ":" + (row == 0 ? "density" : std::to_string(row))
-                            + ((status == Status::ThermalBoundary || status == Status::OutsideInterval) ? ": thermochemistry interval at T=" + epcsaft::core::optional_number(q[0]) + " K" : "")
-                            + ((status == Status::OutsideInterval || status == Status::MissingThermochemistry) ? "" : "; site rank " + std::to_string(batch.diagnostics.site_rank)
-                            + "; pivot ratio " + epcsaft::core::optional_number(batch.diagnostics.site_pivot_ratio)
-                            + "; association residual " + epcsaft::core::optional_number(batch.diagnostics.association_residual))
-                            + (batch.diagnostics.first_numerical_failure ? "; " + epcsaft::core::describe(*batch.diagnostics.first_numerical_failure) : "")};
-                };
+                check_branch(batch.diagnostics.returned_branch, batch.diagnostics.stable_root_count, !anchor);
                 std::vector<double> actions(rows);
-                const bool first = !anchor && branch.order < 0;
-                if (!anchor) anchor = *batch.molar_density;
-                if (first) branch.values[0] = *anchor;
-                if (!directions.empty()) {
-                    const auto density = directions.size() == 1 && !batch.density_action.empty()
+                const bool initial = !anchor && branch.order < 0;
+                if (!anchor) point->density = anchor = *batch.molar_density;
+                if (initial && !responses) branch.values[layout.density] = *anchor;
+                const int degree = static_cast<int>(directions.size());
+                if (degree && !responses) {
+                    const auto density = degree == 1 && !batch.density_action.empty()
                         ? std::optional{batch.density_action.front()} : batch.density_mixed_action;
-                    if (batch.density_status == Status::Available && density) actions[0] = *density;
-                    else fail(0, static_cast<int>(directions.size()), batch.density_status);
+                    if (batch.density_status == Status::Available && density) actions[layout.density] = *density;
+                    else fail(layout.density, degree, batch.density_status, &batch.diagnostics);
                 }
-                for (std::size_t row = 1; row < rows; ++row) {
-                    const auto& item = batch.results[row - 1];
-                    if (first && item.value) branch.values[row] = *item.value;  // an owned thermochemistry endpoint keeps its value
-                    if (first && !item.value) fail(row, 0, item.status);
+                const auto start = responses ? 0 : layout.molar_enthalpy;
+                for (std::size_t row = start; row < rows; ++row) {
+                    const auto& item = batch.results[row - start];
+                    if (initial && item.value) branch.values[row] = *item.value;
+                    if (initial && !item.value) fail(row, 0, item.status, &batch.diagnostics);
                     actions[row] = item.action.value_or(0.0);
-                    if (!directions.empty() && (item.status != Status::Available || !item.action)) fail(row, static_cast<int>(directions.size()), item.status);
+                    if (degree && (item.status != Status::Available || !item.action))
+                        fail(row, degree, item.status, &batch.diagnostics);
                 }
                 return actions;
             };
             if (!anchor && (order == 0 || !live[0])) run({});
-            const auto weight = [&](std::size_t i) { return i >= 2 && i < rows; };
-            visit_partials(n, branch.order < 1 && order >= 1, order == 2, [&](int i) { return live[i]; },
-                [&](int degree, std::size_t i, std::size_t j, std::size_t packed) {
-                    const auto actions = degree == 1 ? run({basis[i]}) : run({basis[i], basis[j]});
-                    const auto denominator = std::pow(sum, weight(i) + (degree == 2 && weight(j)));
-                    auto& derivatives = degree == 1 ? branch.gradients : branch.hessians;
-                    for (std::size_t row = 0; row < rows; ++row)
-                        derivatives[row][packed] = actions[row] / denominator
-                            - (degree == 2 && weight(i) && weight(j)
-                                ? (sigma[j - 2] * branch.gradients[row][i] + sigma[i - 2] * branch.gradients[row][j]) / sum
-                                : 0.0);
-                });
-        });
-    branch.order = order;
+            project(branch.order < 1 && order >= 1, [&](int degree, std::size_t i, std::size_t j, const auto& store) {
+                const auto actions = degree == 1 ? run({basis[i]}) : run({basis[i], basis[j]});
+                for (std::size_t row = 0; row < rows; ++row) store(row, actions[row]);
+            });
+        };
+        model.pressure_actions(q[0], q[1], x, requested, observables, anchor, anchor ? nullptr : &point->cold_root, evaluate_rows);
+    }
+    branch.order = std::max(branch.order, order);
     if (found != states.end()) states.erase(found);
     remember_state(states, std::move(state), 128);
     return states.front().rows;
@@ -722,8 +811,7 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
     auto& rows = context.solid_rows;
     if (bitwise_equal(rows.q, q) && rows.live == live && rows.order >= order) return;
     const std::size_t S = context.solids.size(), n = q.size(), first = n - context.model->active_parameters().size();
-    const std::vector<double> theta(q.begin() + first, q.end());
-    if (!bitwise_equal(theta, context.model->active_parameter_values())) context.model = model_at(*context.model, theta);
+    const auto model = context.model_for(q, first);
     std::vector<std::size_t> parameters;  // the live parameters: their first-order jets, and pairs at order 2
     for (std::size_t k = first; order >= 1 && k < n; ++k) if (live[k]) parameters.push_back(k - first);
     rows = {q, S, live};
@@ -745,7 +833,7 @@ void evaluate_solids(PropertyContext& context, const std::vector<double>& q, con
         try {
             // Bounded laws check the system pressure. Their reference is still evaluated at P0.
             const double pressure = solid.pressure_min_pa || solid.pressure_max_pa ? P : P0;
-            law = eq::solid_log_k(*context.model, T, pressure, context.reference, {solid}, jets)[0];
+            law = eq::solid_log_k(*model, T, pressure, context.reference, {solid}, jets)[0];
         } catch (const std::exception& error) {
             const bool outside = solid.outside_pressure_interval(P)
                 || T < solid.correlation->temperature_min || T > solid.correlation->temperature_max;
@@ -785,7 +873,8 @@ double property_value(arglist* arguments, EquilibriumOrder maximum, Prepared<Pro
     auto& context = prepared.find(record, "property", [&] { return prepare_property(record); });
     const std::size_t c = context.model->parameters().component_count();
     if (std::size_t(n) != 2 + c + context.model->active_parameters().size()) reject("argument count differs");
-    const auto row = selector(arguments, n + 1, 2 + c + context.solids.size());
+    const eq::AslPropertyRows layout(c, context.solids.size());
+    const auto row = selector(arguments, n + 1, layout.joule_thomson_coefficient + 1);
     const auto phase = selector(arguments, n + 2, 2);
     const std::vector<double> q(arguments->ra, arguments->ra + n);
     // Zero weights enter at their exact infinite-dilution limit.
@@ -797,10 +886,15 @@ double property_value(arglist* arguments, EquilibriumOrder maximum, Prepared<Pro
     const int order = derivatives.order(maximum);
     std::vector<bool> used(n);
     for (int i = 0; i < n; ++i) used[i] = derivatives.live(i);
-    const bool solid = row >= 2 + c;
+    const auto first = row >= layout.compressibility_factor ? layout.compressibility_factor
+        : row >= layout.osmotic_pressure ? layout.osmotic_pressure : row >= layout.first_solid ? layout.first_solid : layout.density;
+    const bool solid = row >= layout.first_solid && row < layout.osmotic_pressure;
     if (solid) evaluate_solids(context, q, used, order);
-    const auto& branch = solid ? context.solid_rows : evaluate_property(context, phase, q, used, order);
-    const auto r = solid ? row - 2 - c : row;
+    else if (first == layout.osmotic_pressure && (!context.solvent_index || phase != 0))
+        reject("osmotic properties require an explicit neutral solvent and liquid phase");
+    const auto& branch = solid ? context.solid_rows
+        : evaluate_property(context, phase, q, used, order, first, row == layout.osmotic_pressure);
+    const auto r = row - first;
     if (branch.failures[r].first <= order) throw std::runtime_error(branch.failures[r].second);
     derivatives.write(order, [&](int degree, int, int, std::size_t entry) {
         return (degree == 1 ? branch.gradients : branch.hessians)[r][entry];

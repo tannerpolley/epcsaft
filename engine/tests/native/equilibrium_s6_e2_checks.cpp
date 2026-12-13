@@ -818,6 +818,19 @@ void check_c3_availability() {
         }
     CHECK(driving_row);
     CHECK(failure.topology_event == epcsaft::equilibrium::TopologyEvent::PhaseDisappeared && failure.topology_phase == 1);
+    using K = epcsaft::equilibrium::SolvedStateObservableKind;
+    epcsaft::equilibrium::SolvedStateActionDirection d;
+    d.feed_amounts_mol.resize(compiled.component_count());
+    d.temperature_k = 1;
+    const auto first = [&](epcsaft::equilibrium::SolvedStateObservable o) {
+        return solved_state_first_actions(compiled, failure, {o}, {d}).at(0).results.at(0);
+    };
+    const auto valid = first({K::PhaseLogFugacityCoefficient, 0, 0});
+    CHECK(valid.status == epcsaft::equilibrium::SolvedStateActionStatus::CentralSolveUnavailable && !valid.value && !valid.action);
+    CHECK(recording_support::refusal([&] { first({K::PhaseFraction}); }) == "solved-state observable phase ordinal");
+    CHECK(recording_support::refusal([&] { first({K::PhaseLogFugacityCoefficient, 0}); }) == "solved-state observable component ordinal");
+    CHECK(recording_support::refusal([&] { first({K::PhaseFraction, 0, 0}); }) == "unexpected solved-state observable selector");
+    CHECK(recording_support::refusal([&] { first({K::PhaseLogFugacityCoefficient, 1, 1}); }) == "log fugacity coefficient outside the phase support");
     // Frozen pre-refactor deficit for this NaCl feed, reconstructed from the returned chemical rows.
     constexpr double frozen_deficit = 0.95880548729505777;
     recording_support::compare("deficit", "michelsen_deficit", "1", row_deficit, frozen_deficit,

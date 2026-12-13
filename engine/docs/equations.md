@@ -1962,6 +1962,21 @@ $$
 x_i=\frac{n_i}{n}.
 $$
 
+## `fluid_phase_fraction`
+
+- Section: Equilibrium
+- Status: Exact derivation
+- Source: Fluid phase inventory and the quotient rule on the smooth branch of `implicit_sensitivity`
+- Description: The dimensionless share of fluid phase $p$ uses the positive total moles of all fluid phases $\mathcal F$. Solid formula amounts are excluded. The component composition within a phase is given by `phase_mole_fraction`.
+- Change note: All coefficients follow the solved phase amounts. A feed-relative pin $N_p=qN_{\rm feed}$ gives $\beta_p=q$ only when fluid moles equal feed moles or the pinned amount is zero.
+
+$$
+N_{\rm fluid}=\sum_{r\in\mathcal F}N_r,\qquad
+\beta_p=\frac{N_p}{N_{\rm fluid}},\qquad
+D\beta_p=\frac{DN_p-\beta_p\,DN_{\rm fluid}}{N_{\rm fluid}},\qquad
+\sum_{p\in\mathcal F}\beta_p=1.
+$$
+
 ## `phase_normalization`
 
 - Section: Equilibrium
@@ -2042,7 +2057,7 @@ $$
 - Status: Exact derivation
 - Source: [IUPAC Gold Book O04344](https://goldbook.iupac.org/terms/view/O04344), solvent chemical potential equality and the isothermal identity $d\mu^*=v^*dp$.
 - Description: Signed solution minus pure solvent pressure in Pa. The solution at $T,P,x$ and connected pure liquid at $T,p^*$ share a neutral solvent $s$ with $x_s>0$ and density standard $\rho_0=1$ mol/m³.
-- Change note: The ideal standard cancels. The constant-volume estimate uses the pure molar volume at the solution pressure. It is exact only in the incompressible limit or at zero displacement. Both liquids require positive pressure and mechanical regularity.
+- Change note: The ideal standard cancels. The constant-volume estimate uses the pure molar volume at the solution pressure. It is exact only in the incompressible limit or at zero displacement. Both liquids require positive pressure and mechanical regularity. For linear directions $i,j$ in $(T,P,x,\theta)$ with active parameters $\theta$, partial subscripts on $G$ hold the displacement $d$ fixed unless marked $d$. Evaluate at $d=\Pi$.
 
 $$
 \begin{aligned}
@@ -2051,7 +2066,10 @@ L^*(p)&=\ln(\rho^*(p)/\rho_0)+\mu_s^{r,*}(p)/(RT),\\
 F(p^*)&=L^*(p^*)-L_{\mathrm{sol}}=0,&
 \Pi&=P-p^*,\qquad F'(p)=v^*(p)/(RT)>0,\\
 -RT\ln a_s &= RT F(P)=\int_{p^*}^{P}v^*(p)\,dp,&
-\Pi_{\mathrm{cv}}&=-RT\ln a_s/v^*(P),\\
+\Pi_{\mathrm{cv}}&=-RT\rho^*(P)\ln a_s,\\
+G(d)&=F(P-d), & G_d&=-v^*(P-d)/(RT),\\
+\Pi_i&=-G_i/G_d,&
+\Pi_{ij}&=-\frac{G_{ij}+G_{id}\Pi_j+G_{jd}\Pi_i+G_{dd}\Pi_i\Pi_j}{G_d},\\
 |\Pi-\Pi_{\mathrm{cv}}|&\le
 \frac{\Pi^2}{2v^*(P)}\sup_{p\text{ between }p^*\text{ and }P}|\partial_p v^*(p)|.
 \end{aligned}

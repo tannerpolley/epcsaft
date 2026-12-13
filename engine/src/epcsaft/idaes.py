@@ -118,7 +118,11 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
     def _at(b: Any, p: str, row: int, T: Any, P: Any, x: Any, strict: bool) -> Any:
         phase = b.params.get_phase(p)
         options = phase.config.equation_of_state_options
-        function = b._density_property if row == 0 else b._enthalpy_property if row == 1 else b._pressure_property
+        rows = options["rows"]
+        function = (
+            b._density_property if row == rows["density"] else
+            b._enthalpy_property if row == rows["molar_enthalpy"] else b._pressure_property
+        )
         return function(
             T,
             P,
@@ -130,20 +134,22 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
         )
 
     @staticmethod
-    def _bulk_row(b: Any, p: str, row: int) -> Any:
+    def _bulk_row(b: Any, p: str, name: str) -> Any:
+        row = _phase_options(b, p)["rows"][name]
         return PressureProperties._at(b, p, row, b.temperature, b.pressure, _phase_composition(b, p), False)
 
     @staticmethod
     def dens_mol_phase(b: Any, p: str) -> Any:
-        return PressureProperties._bulk_row(b, p, 0)
+        return PressureProperties._bulk_row(b, p, "density")
 
     @staticmethod
     def enth_mol_phase(b: Any, p: str) -> Any:
-        return PressureProperties._bulk_row(b, p, 1)
+        return PressureProperties._bulk_row(b, p, "molar_enthalpy")
 
     @staticmethod
     def _log_fugacity(b: Any, p: str, j: str, T: Any, P: Any, x: Any) -> Any:
-        row = 2 + _phase_options(b, p)["model"].component_ids.index(j)
+        options = _phase_options(b, p)
+        row = options["rows"]["first_ln_fugacity_coefficient"] + options["model"].component_ids.index(j)
         return log(x[j]) + log(P / b.params.pressure_ref) + PressureProperties._at(b, p, row, T, P, x, True)
 
     @staticmethod
@@ -181,12 +187,16 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
 
 def property_configuration(
     model: Any, *, phases: tuple[str, ...], state_bounds: dict[str, Any], temperature_ref: float, pressure_ref: float,
-    solids: tuple[Any, ...] | None = None, neutral_reference: Any = None,
+    solids: tuple[Any, ...] | None = None, neutral_reference: Any = None, solvent: str | None = None,
 ) -> dict[str, Any]:
     """Declare a GenericParameterBlock; starts and state bounds are caller inputs.
 
     Each declared ``Solid`` (with its ln K(T) law; a scalar K is refused) adds the record row read by
     ``solid_saturation``; solids require the ``NeutralReference`` of their source basis.
+
+    ``solvent`` optionally names a neutral liquid solvent by Engine component ID.
+    Each phase's ``equation_of_state_options["rows"]`` maps names to native selectors.
+    The map includes reserved rows and does not establish availability at a state.
 
     A record with charged components admits only phases=("liquid",), declared as an AqueousPhase with
     Cation/Anion/Solvent components; the adapter refuses non-electroneutral weights.
@@ -204,15 +214,18 @@ def property_configuration(
     charged = any(charge.values())
     if charged and phases != ("liquid",):
         raise ValueError("a charged record admits only phases=('liquid',); an ion-free vapor record is out of scope")
+    if solvent is not None and "liquid" not in phases:
+        raise ValueError("an ASL solvent requires a liquid phase")
     solids = tuple(solids or ())
     native = [s._native(model) for s in solids]
     reference = neutral_reference._native(model) if neutral_reference else None
-    record = property_asl_record(model, solids=native, neutral_reference=reference)
-    equilibrium_record = property_asl_record(model, True, native, reference) if len(phases) == 2 else record
+    record = property_asl_record(model, solids=native, neutral_reference=reference, solvent=solvent)
+    equilibrium_record = property_asl_record(model, True, native, reference, solvent) if len(phases) == 2 else record
     options = {
         "library": str(asl_library()),
         "record": record,
         "equilibrium_record": equilibrium_record,
+        "rows": _core.property_asl_rows(model._model, len(solids)),
         "model": model,
         "solids": solids,
     }
@@ -259,7 +272,9 @@ def solid_saturation(state: Any, phase: str, s: int) -> Any:
         return PressureProperties._at(state, phase, r, state.temperature, state.pressure, x, True)
 
     nu = options["solids"][s].formula
-    return sum(v * (log(x[j]) + row(2 + ids.index(j))) for j, v in nu.items() if v) - row(2 + len(ids) + s)
+    rows = options["rows"]
+    first = rows["first_ln_fugacity_coefficient"]
+    return sum(v * (log(x[j]) + row(first + ids.index(j))) for j, v in nu.items() if v) - row(rows["first_solid"] + s)
 
 
 def check_state(state: Any, phase: str) -> Any:

@@ -3565,8 +3565,8 @@ the third-order `(T,P,P)` sum in the dense liquid: 5.2e-10 against its 1e-9
 criterion; Gibbs-Duhem holds within 1.4e-12 of its term scale. At an ion-free
 solvent the ordinary pressure chart supplies the ion fugacity limit and its
 tangent actions. With two or three directions the batch carries an admitted
-mixed density action `d^k rho`. Equilibrium solved-state requests do not admit
-this observable.
+mixed density action `d^k rho`. Solved equilibrium projections use the
+density chart at each phase's own EOS pressure.
 
 `Model.log_fugacity_terms(T, rho, x)` splits the same `d(A_res/RT)/dn_i` by residual
 Helmholtz term (EqID: `log_fugacity_coefficient_terms`). It records one tape of
@@ -3715,8 +3715,25 @@ and no ionic gauge, is rejected outside the phase support, and for an ion is
 the model's unconstrained single-species value, physical only in
 charge-neutral combinations. Fugacity is f_i = a_i R T (1 mol/m^3) and the full
 chemical potential g_i(T)/RT + ln a_i needs the caller's thermochemical datum;
-neither is a solved-state observable. Phase calorics compose the P4 density-chart actions of
-each order with the lower-order curvature terms, [t^2] g = Dg[z_2]
+neither is a solved-state observable.
+
+For an explicitly selected fluid phase, Z and the log fugacity coefficient of a
+supported component use the phase EOS pressure. System pressure remains an
+independent observable. Isothermal compressibility, isobaric expansivity,
+sound speed and the Joule–Thomson coefficient are frozen-composition response
+properties evaluated at each moving phase state. An order-k action consumes
+energy through order k+1 for Z and ln φ and k+2 for these four responses.
+The density chart checks mechanical and thermal dependencies per observable.
+Missing molar mass disables sound speed with `CentralPropertyUnavailable`
+and diagnostic `MissingMolarMass`. Missing calorics disable sound speed and
+the Joule–Thomson coefficient. Independently available rows and lower orders
+retain their values.
+
+Fluid phase shares use the series quotient in EqID: `fluid_phase_fraction`
+through the requested order. The shares sum to one and their actions sum to
+zero even under changing fluid inventory. Phase calorics and homogeneous
+responses compose the P4 density-chart actions along T, density, composition
+and active parameters with the lower-order curvature terms, [t^2] g = Dg[z_2]
 + D2g[z_1, z_1]/2 and [t^3] g = Dg[z_3] + D2g[z_1, z_2] + D3g[z_1, z_1, z_1]/6.
 Precedence is input validation; central solve and classified rows; support,
 chart and topology; finite, rank and linear residual; the selected P4
@@ -4079,8 +4096,9 @@ retained aqueous chloride packets at 298.15 K and 1 bar; neither the floor nor
 the observed trace error is a universal accuracy guarantee.
 
 For EqID: `osmotic_pressure`, close the solution and the named pure solvent
-as regular liquids at the solution pressure $P$. The constant-volume request
-stops here. For the exact request, start at $P$ and follow the sign of
+as regular liquids at the solution pressure $P$. Share these states across
+rows and derivative orders. Log activity and the constant-volume estimate
+stop here. For the exact request, start at $P$ and follow the sign of
 $-F$ toward the unique possible crossing. Limit the pressure step by the
 local pressure slope times a half-window density displacement from ALG-DENSITY.
 Use the tangent intercept initially and twice the remaining Newton correction
@@ -4122,6 +4140,29 @@ Keep the closest evaluated endpoint and any common-pressure estimate.
 The quadratic estimate in the
 equation assumes exact closure, so include closure and arithmetic error
 when checking it numerically.
+
+Reuse the accepted shifted endpoint for both derivative orders. In the
+pressure projector form $\mu_s^r/(RT)+\ln(\rho/\rho_0)$ before extracting
+actions and add $\ln x_s$ on the solution side. The common thermal term
+cancels at equal temperature. Extracting $\ln p$ and $\ln\phi_s$ separately
+would lose curvature at low pressure. Ordinary fugacity rows keep their
+original projection.
+
+Carry temperature and active parameter directions through both liquids,
+holding pure composition fixed. At common pressure differentiate $-F(P)$
+and its product with $-RT\rho^*(P)$, including both mixed cross terms.
+For the exact first action hold the displacement fixed in $G_i$. For the
+mixed numerator lift each pure pressure direction to $P_i-\Pi_i$ before
+projecting the pair. Divide both numerators by $-G_d$ at the shifted state.
+
+For ASL validate electroneutrality before normalizing the weights $w$.
+With charge vector $z$, use $Q=I-zz^\top/(z^\top z)$ ($I$ for neutral
+models), $S=\mathbf1^\top Qw$, $x=Qw/S$ and $\sigma_i=\mathbf1^\top Qe_i$.
+Apply $x_i'=(Qe_i-x\sigma_i)/S$ and
+$x_{ij}''=-(\sigma_j x_i'+\sigma_i x_j')/S$ once to every composition
+dependence, including the gradient term in the Hessian. Parameter axes
+leave $x$ fixed. The five homogeneous responses use the ordinary pressure
+projector in ALG-ACTIONS and retain their individual availability.
 
 For an explicitly referenced neutral reaction, use
 `neutral_reaction_reference_transfer`: one pure neutral solvent, charge-neutral

@@ -72,7 +72,7 @@ DensityStructureError = _core.DensityStructureError
 
 
 def property_asl_record(model: Mixture, require_phase_identity: bool | None = None, solids: Sequence[_core.SolidSpec] | None = None,
-                        neutral_reference: _core.NeutralReferenceDeclaration | None = None) -> str:
+                        neutral_reference: _core.NeutralReferenceDeclaration | None = None, solvent: str | None = None) -> str:
     """Serialize a declared model for native ASL property callbacks.
 
     Parameters
@@ -86,6 +86,8 @@ def property_asl_record(model: Mixture, require_phase_identity: bool | None = No
         Pure solids, each with a ln K(T) correlation (a scalar K is refused); each adds one solid row.
     neutral_reference : NeutralReferenceDeclaration or None
         Source-basis neutral reference, required when solids are given.
+    solvent : str or None
+        Engine component ID of the neutral liquid solvent, independent of the solid reference.
 
     Returns
     -------
@@ -95,14 +97,14 @@ def property_asl_record(model: Mixture, require_phase_identity: bool | None = No
     Raises
     ------
     ValueError
-        The parameters retain no document, or carry the stored cause a fit could not be written into it.
+        The parameters lack a usable document or the solvent does not identify a neutral component.
 
     Notes
     -----
     Serialization supplies no state prediction. The native ASL adapter owns subsequent values and exact derivatives.
     """
     return _core.property_asl_record(_record_document(model.parameters), model._model, bool(require_phase_identity), solids or (),
-                                     neutral_reference)
+                                     neutral_reference, solvent)
 
 
 

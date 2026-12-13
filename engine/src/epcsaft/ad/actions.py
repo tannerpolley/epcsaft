@@ -271,7 +271,7 @@ def solved(model: Mixture, result: eq.EquilibriumResult, *,
     point = (*(v for _, v in controls), *(chart.center[i] for i in chart.free))
     if not inputs:
         raise ValueError("no independent temperature, pressure or feed coordinates")
-    obs = tuple(eq.SolvedStateObservable(o.kind, o.phase, o.component, o.property) for o in observables)
+    obs = tuple(observables)  # Native selectors are read-only.
     active = (0.0,) * len(model.active_parameter_values)
     compiled = eq.compile_problem(model, declaration)
     requested = tuple(_branch(_name(p.kind).lower()) for p in declaration.phases)
@@ -340,7 +340,10 @@ def solved(model: Mixture, result: eq.EquilibriumResult, *,
 
         return [contract(ds) for ds in requests]
 
-    outputs = tuple(Axis(f"{_name(o.kind)}[{o.phase},{o.component}]" + (
-        f"/{_name(o.property)}" if o.kind == eq.SolvedStateObservableKind.PhaseProperty else ""
-    ), row.unit) for o, row in zip(obs, initial.results, strict=True))
+    def axis(o: eq.SolvedStateObservable, unit: str) -> Axis:
+        indices = str(o.phase) if o.component is None else f"{o.phase},{o.component}"
+        prop = f"/{_name(o.property)}" if o.kind == eq.SolvedStateObservableKind.PhaseProperty else ""
+        return Axis(f"{_name(o.kind)}[{indices}]{prop}", unit)
+
+    outputs = tuple(axis(o, row.unit) for o, row in zip(obs, initial.results, strict=True))
     return ActionMap(point, inputs, outputs, branches, evaluate)
