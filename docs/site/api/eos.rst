@@ -46,6 +46,8 @@ Re-exported names
 * ``epcsaft.eos.GAS_CONSTANT_J_PER_MOL_K`` → :py:obj:`epcsaft._core.GAS_CONSTANT_J_PER_MOL_K`
 * ``epcsaft.eos.PropertyObservable`` → :py:obj:`epcsaft._core.PropertyObservable`
 * ``epcsaft.eos.PropertyActionStatus`` → :py:obj:`epcsaft._core.PropertyActionStatus`
+* ``epcsaft.eos.DenseDensityActions`` → :py:obj:`epcsaft._core.DenseDensityActions`
+* ``epcsaft.eos.DensePressureActions`` → :py:obj:`epcsaft._core.DensePressureActions`
 * ``epcsaft.eos.DensityActionDirection`` → :py:obj:`epcsaft._core.DensityActionDirection`
 * ``epcsaft.eos.PressureActionDirection`` → :py:obj:`epcsaft._core.PressureActionDirection`
 * ``epcsaft.eos.ParameterActionDirection`` → :py:obj:`epcsaft._core.ParameterActionDirection`

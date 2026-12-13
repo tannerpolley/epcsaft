@@ -6,7 +6,8 @@ import pytest
 
 from epcsaft import (
     ActiveParameter, DensityActionDirection, Mixture, ParameterActionDirection, ParameterError, ParameterFamily,
-    Parameters, PressureActionDirection, PropertyActionStatus, Pure, equilibrium as eq, regression as reg,
+    Parameters, PressureActionDirection, PropertyActionStatus, PropertyObservable as O, Pure, StatePoint, ad,
+    equilibrium as eq, regression as reg,
 )
 from tests.equilibrium.test_molar_targets import benzene as benzene
 from tests.equilibrium.test_solved_state_derivative import methane_ethane, propane
@@ -51,6 +52,48 @@ def test_action_increments_and_pressure_scale() -> None:
         model.state(Q(20, "delta_degC"), rho=10.)
     with pytest.raises(ParameterError, match="angstrom"):
         ParameterActionDirection(ParameterFamily.SigmaConstant, [0], Q(1, "K"))
+
+
+def test_dense_chart_units_and_amounts() -> None:
+    model = methane_ethane("methane", "ethane")
+    t, rho, p, x = Q(26.85, "degC"), Q(.2, "mol/L"), Q(1, "bar"), Q([40, 60], "percent")
+    obs = [O.Pressure, O.CompressibilityFactor, O.LogFugacityCoefficient, O.IsothermalCompressibility,
+           O.IsobaricExpansivity, O.SpeedOfSound, O.JouleThomsonCoefficient]
+    dense = model.density_derivatives(t, rho, x=x, observables=obs,
+                                      axes=[DensityActionDirection(molar_density=Q(1, "mmol/L"), composition=[0, 0])])
+    mapping = ad.density(model, t, rho, x=x, observables=obs)
+    assert mapping.point == (300., 200., .4)
+    assert [axis.unit for axis in mapping.outputs] == dense.units
+    regular = ad.density(model, t, rho, x=x, observables=obs[:3])
+    assert regular.jvp(regular.point, (0., 1., 0.)) == pytest.approx(
+        tuple(row[0].action for row in dense.jacobian[:4]), rel=1e-10, abs=0,
+    )
+    assert dense.jacobian[0][0].action == pytest.approx(
+        model.state(300., rho=200., x=(.4, .6)).pressure_density_derivative, abs=0, rel=1e-10,
+    )
+    pressure = model.pressure_derivatives(t, p, phase="vapor", x=x, observables=[O.Pressure],
+                                          axes=[PressureActionDirection(pressure=Q(1, "bar"), composition=[0, 0])])
+    assert pressure.jacobian[0][0].action == 1e5
+    point = StatePoint(model, temperature=180., pressure=3e6, phase="Liquid",
+                       feed=eq.Amounts({"methane": .6, "ethane": 1.4}))
+    matrix = model.log_fugacity_amount_jacobian(Q(180, "K"), Q(30, "bar"), phase="liquid",
+                                               x=point.fraction, anchor=point.state, amount_mol=Q(2000, "mmol"))
+    assert point.quantity("logFugacityCoefficient.Dmoles").m_as("1/mol").tolist() == [
+        [entry.action for entry in row] for row in matrix.jacobian
+    ]
+    with pytest.raises(ParameterError, match="amount_mol"):
+        model.log_fugacity_amount_jacobian(t, p, phase="vapor", x=x, amount_mol=Q(1, "kg"))
+
+
+def test_partial_caloric_exports(benzene: Pure) -> None:
+    batch = benzene.states(Q([176.85], "degC"), P=Q(30, "bar"), phase="liquid", partial_heat_capacities=True)
+    state = benzene.state(450., P=3e6, phase="liquid", partial_heat_capacities=True)
+    arrays = batch.to_numpy()
+    for name, unit in (("internal_energy", "J/mol"), ("isobaric_heat_capacity", "J/(mol*K)"),
+                       ("isochoric_heat_capacity", "J/(mol*K)")):
+        field = f"partial_molar_{name}"
+        assert arrays["attrs"]["units"][field] == unit
+        assert arrays[field].tolist() == [getattr(state, field)]
 
 
 def test_solved_action_converts_only_labelled_parameter_increments() -> None:

@@ -171,7 +171,8 @@ started from the original result. Discovery and other feed bases are excluded.
 | Observable | Admitted local orders and conditions |
 |---|---|
 | Ideal, residual and total h, u, s, Cp, Cv and molar-volume partials | Values and orders 1–3 on the regular density or pressure chart. Ideal and total calorics require valid thermal records. |
-| Component ln φ | Values and orders 1–3 on the pressure chart, expanded in model order. At zero ionic strength, a charged insertion can be singular. |
+| Component ln φ | Values and orders 1–3 in model order. The density chart uses EOS pressure and the pressure chart uses prescribed pressure. At zero ionic strength, a charged insertion can be singular. |
+| Pressure, compressibility factor, isothermal compressibility, isobaric expansivity, sound speed and Joule–Thomson coefficient | Values and orders 1–3 on either regular chart. Sound speed requires molar mass. Sound speed and the Joule–Thomson coefficient require thermal records. |
 | Pressure-closed molar density | Pass `observables=[]` to `ad.pressure`. Orders 1–3 require the corresponding native density action. |
 | Declared solved-state observables | Values and orders 1–3 where the native equations and the selected observable admit them. Equilibrium Cp admits first actions only. Critical and spinodal actions stop at order 2. Solids limit T and P motion to order 2. Referenced third actions require feed-only motion at fixed T and P. |
 

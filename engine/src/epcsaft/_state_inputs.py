@@ -7,7 +7,7 @@ from typing import cast
 
 from . import _core
 from ._core import (
-    DensityBranch, DensityDiagnostics, DerivativeOrder,
+    DenseDensityActions, DensePressureActions, DensityBranch, DensityDiagnostics, DerivativeOrder,
     LogFugacityTerms, ParameterError, PropertyActionBatch,
     PropertyObservable, State, StateBatch, VirialCoefficientActions, VirialCoefficients,
 )
@@ -56,7 +56,7 @@ class _StateInputs:
         P: float | Sequence[float] | None = None,
         x: Sequence[float] | Mapping[str, float] | Sequence[Sequence[float]] | None = None,
         phase: str | None = None, derived_properties: bool | None = None,
-        workers: int | None = None,
+        partial_heat_capacities: bool | None = None, workers: int | None = None,
     ) -> StateBatch:
         """Evaluate independent homogeneous states in one native call.
 
@@ -75,6 +75,8 @@ class _StateInputs:
             Shared pressure-density branch, with no preceding-row anchor.
         derived_properties : bool, optional
             Request the scalar derived properties on every row.
+        partial_heat_capacities : bool, optional
+            Include derived properties and partial molar Cp and Cv on every row.
         workers : int, optional
             Number of native workers. Use zero for hardware concurrency or omit for one worker.
 
@@ -114,7 +116,8 @@ class _StateInputs:
             composition = cast(Sequence[Sequence[float]], x)
         else:
             composition = (cast(Sequence[float], x),)
-        batch = self._model.states(T, values, composition, P is not None, branch, bool(derived_properties), workers)
+        batch = self._model.states(T, values, composition, P is not None, branch, bool(derived_properties),
+                                   workers, bool(partial_heat_capacities))
         # Failed rows have no vectors from which to recover the native column widths.
         parameters = self.parameters._native
         components = parameters.component_count
@@ -169,6 +172,7 @@ class _StateInputs:
         phase: str | None = None,
         anchor: State | None = None,
         derived_properties: bool | None = None,
+        partial_heat_capacities: bool | None = None,
     ) -> State:
         """Evaluate a state at fixed molar density or solve density at fixed pressure.
 
@@ -188,7 +192,10 @@ class _StateInputs:
         anchor : State, optional
             Previous density (mol/m³) used as a pressure-solve anchor.
         derived_properties : bool, optional
-            Request derived properties; ``None`` is passed as false.
+            Request response functions and partial molar volume, enthalpy, entropy and internal energy.
+        partial_heat_capacities : bool, optional
+            Include derived properties and partial molar Cp and Cv in J/(mol K).
+            Only this request needs third-order mixture derivatives.
 
         Returns
         -------
@@ -222,9 +229,10 @@ class _StateInputs:
         value, branch = _state_coordinate(rho, P), _branch(phase)
         T = si(T, "K", "T")
         composition, derived = self._composition(x), bool(derived_properties)
+        capacities = bool(partial_heat_capacities)
         if P is None:
-            return self._model.state(T, si(value, "mol/m**3", "rho"), composition, derived)
-        return self._model.state_at_pressure(T, si(value, "Pa", "P"), composition, branch, _anchor_density(anchor), derived)
+            return self._model.state(T, si(value, "mol/m**3", "rho"), composition, derived, capacities)
+        return self._model.state_at_pressure(T, si(value, "Pa", "P"), composition, branch, _anchor_density(anchor), derived, capacities)
 
     def mixing_properties(
         self, T: float, P: float, *, phase: str, pure_phases: Sequence[str | None],
@@ -339,7 +347,7 @@ class _StateInputs:
         batch : PropertyActionBatch
             Values and directional contractions in each observable's unit:
             molar energy in J/mol and entropy/heat capacity in J/(mol K).
-            LogFugacityCoefficient requires pressure_actions. Unavailable entries
+            LogFugacityCoefficient uses EOS pressure. Unavailable entries
             retain their native causes.
 
         Raises
@@ -458,6 +466,47 @@ class _StateInputs:
             self._model.pressure_first_actions, T, P, x, phase, observables, directions, anchor, workers=workers,
         )
 
+
+    def density_derivatives(
+        self, T: float, rho: float, *, x: Sequence[float] | None = None, observables: Sequence[PropertyObservable],
+        axes: Sequence[_core.DensityActionDirection], hessian: bool | None = None,
+    ) -> DenseDensityActions:
+        """Extract the Jacobian and optional Hessian in ordered density-chart directions.
+
+        Read jacobian[row][axis] and hessian[row][axis][axis] as tagged action results.
+        Rows and SI units follow density_actions. Composition axes preserve normalization and charge.
+        """
+        return self._model.density_derivatives(
+            si(T, "K", "T"), si(rho, "mol/m**3", "rho"), self._composition(x), observables,
+            self._directions(axes, "molar_density", _core.DensityActionDirection), bool(hessian),
+        )
+
+    def pressure_derivatives(
+        self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str, observables: Sequence[PropertyObservable],
+        axes: Sequence[_core.PressureActionDirection], hessian: bool | None = None, anchor: State | None = None,
+    ) -> DensePressureActions:
+        """Extract ordered Jacobian and optional Hessian entries on one pressure branch.
+
+        The tagged entries follow density_derivatives with pressure_actions directions and units.
+        """
+        return self._model.pressure_derivatives(
+            si(T, "K", "T"), si(P, "Pa", "P"), self._composition(x), _branch(phase), observables,
+            self._directions(axes, "pressure", _core.PressureActionDirection), bool(hessian), _anchor_density(anchor),
+        )
+
+    def log_fugacity_amount_jacobian(
+        self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str, amount_mol: float,
+        anchor: State | None = None,
+    ) -> DensePressureActions:
+        """Return fixed-T,P derivatives of log phi by phase amounts in 1/mol, in component order.
+
+        The EOS single-ion gauge applies when formal_ionic is true. Physical contractions
+        require charge-neutral directions on both sides of the matrix.
+        """
+        return self._model.log_fugacity_amount_jacobian(
+            si(T, "K", "T"), si(P, "Pa", "P"), self._composition(x), _branch(phase),
+            si(amount_mol, "mol", "amount_mol"), _anchor_density(anchor),
+        )
 
     def pressure_action_difference(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,

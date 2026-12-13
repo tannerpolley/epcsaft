@@ -28,6 +28,8 @@ from . import _core  # noqa: E402 -- Windows DLL directories must be registered 
 from . import association_schemes  # noqa: E402
 from .eos import (  # noqa: E402
     ActiveParameter,
+    DenseDensityActions,
+    DensePressureActions,
     DensityActionDirection,
     DensityBranch,
     DensityDiagnosticRequest,
@@ -187,6 +189,8 @@ __all__ = (
     "Convergence",
     "ConvergenceError",
     "DeclarationError",
+    "DenseDensityActions",
+    "DensePressureActions",
     "DensityActionDirection",
     "DensityBranch",
     "DensityDiagnosticRequest",

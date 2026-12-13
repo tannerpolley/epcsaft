@@ -9,14 +9,17 @@ from math import isfinite, prod, sumprod
 from typing import NamedTuple, cast
 
 from .. import _core, equilibrium as eq
+from .._units import si
 from ..eos import (
     DensityActionDirection, DensityBranch, Mixture, PressureActionDirection,
     PropertyActionBatch, PropertyActionStatus, PropertyObservable, _branch,
 )
+from ..state_point import _CHART_PROPERTIES, _RESPONSE_PROPERTIES, _UNITS
 
 type Vector = tuple[float, ...]
 type Directions = tuple[Vector, ...]
 type Batch = PropertyActionBatch | eq.SolvedStateActionBatch
+_RESPONSE_UNITS = {_CHART_PROPERTIES[key]: _UNITS[key] or "1" for key in ("pressure", *_RESPONSE_PROPERTIES)}
 
 
 class Axis(NamedTuple):
@@ -161,6 +164,8 @@ def _property_axes(model: Mixture, observables: Sequence[PropertyObservable]) ->
         name = _name(obs)
         if obs == PropertyObservable.LogFugacityCoefficient:
             axes.extend(Axis(f"{name}[{c}]", "1") for c in model.component_ids)
+        elif obs in _RESPONSE_UNITS:
+            axes.append(Axis(name, _RESPONSE_UNITS[obs]))
         elif obs == PropertyObservable.MolarVolumeTemperatureDerivative:
             axes.append(Axis(name, "m^3/(mol K)"))
         elif obs == PropertyObservable.MolarVolumePressureDerivative:
@@ -202,8 +207,9 @@ def _properties(model: Mixture, T: float, coordinate: float, x: Sequence[float] 
     if phase is None and not obs:
         raise ValueError("select at least one property observable")
     chart = _Composition.chart(model, model._composition(x), True)
-    point = (float(T), float(coordinate), *(chart.center[i] for i in chart.free))
     second = Axis("rho", "mol/m^3") if phase is None else Axis("P", "Pa")
+    T, coordinate = float(si(T, "K", "T")), float(si(coordinate, second.unit, second.name))
+    point = (T, coordinate, *(chart.center[i] for i in chart.free))
     inputs = (Axis("T", "K"), second, *(Axis(f"x[{model.component_ids[i]}]", "1") for i in chart.free))
     branches: tuple[tuple[DensityBranch, DensityBranch], ...] = ()
     if phase is not None:

@@ -509,8 +509,14 @@ def test_held_ion_free_mixed_observables(evidence: Any) -> None:
         assert len(rows) == len(observables) + 2  # ln(phi) supplies three component rows.
         for row in rows:
             expected = status.Available
-            if row.component in (1, 2) or (directions == (salt, salt) and row.observable not in regular_ideal):
+            if row.observable == PropertyObservable.Pressure:
+                # Every direction tuple contains salt, so the pressure control contributes zero.
+                assert row.value == 1e5 and row.action == 0.0
+            elif row.component in (1, 2) or (directions == (salt, salt) and row.observable not in regular_ideal):
                 expected = status.IonicInsertion
+            elif row.observable == PropertyObservable.SpeedOfSound:
+                # The water center has a mass, but the inserted ions have none.
+                expected = status.MissingMolarMass
             elif directions == (salt,) and row.observable in entropy:
                 expected = status.SupportChange
             assert row.status == expected and np.isfinite(row.value), (directions, row.observable, row.component)

@@ -122,6 +122,8 @@ CoolProp and FeOs columns give the corresponding names in those interfaces.
 | speedOfSound | m/s | speed_of_sound | speed_of_sound | speed_of_sound() |
 | jouleThomsonCoefficient | K/Pa | joule_thomson_coefficient | first_partial_deriv(iT, iP, iHmolar) | joule_thomson() |
 | enthalpy.Dmoles, entropy.Dmoles, volume.Dmoles | Mole, J/mol, J/(mol K), m³/mol | Partial molar fields on the native state | — | partial_molar_enthalpy(), partial_molar_entropy(), partial_molar_volume() |
+| internalEnergy.Dmoles, heatCapacityCp.Dmoles, heatCapacityCv.Dmoles | Mole, J/mol and J/(mol K) | Partial molar fields at fixed T and P, one thermal record per species | — | — |
+| logFugacityCoefficient.Dmoles | mol⁻¹ | Log coefficient rows by amount columns on one pressure branch | — | — |
 | X.Dtemperature, X.Dpressure | [X]/K, [X]/Pa | Native pressure actions at constant composition and the other intensive | first_partial_deriv | Per-property methods such as dln_phi_dt and dln_phi_dp |
 | Ideal and residual contributions, site fractions, branch diagnostics | Engine units | point.state or point.phase(label).state | Hmolar_residual, Smolar_residual | contribution methods |
 
@@ -265,14 +267,33 @@ Read `point["enthalpy.Dtemperature"]` on a single liquid or vapor, or
 `point.phase("L")["volume.Dpressure"]` on a specified phase of a split.
 `.Dtemperature` holds pressure and the phase mole fractions fixed.
 `.Dpressure` holds temperature and the phase mole fractions fixed.
-`.Dmoles` gives partial molar values in model component order.
+`.Dmoles` uses model component order and holds the other amounts fixed.
 
 | Property | `.Dtemperature` and `.Dpressure` | `.Dmoles` |
 |---|---|---|
 | `enthalpy`, `entropy`, `volume` | Scalar | Component list |
-| `internalEnergy`, `heatCapacityCp`, `heatCapacityCv` | Scalar | No native partial molar field |
-| `logFugacityCoefficient` | Component list | Native composition directions preserve total amount and charge |
-| `compressibilityFactor`, `compressibility`, `speedOfSound`, `jouleThomsonCoefficient` | No native derivative observable | No native derivative observable |
+| `internalEnergy`, `heatCapacityCp`, `heatCapacityCv` | Scalar | Partial molar component list, with thermal availability by species |
+| `logFugacityCoefficient` | Component list | Matrix of log coefficient rows by amount columns, mol⁻¹ |
+| `pressure`, `compressibilityFactor`, `compressibility`, `isobaricExpansivity`, `speedOfSound`, `jouleThomsonCoefficient` | Scalar | Unavailable |
+
+The log coefficient matrix uses the phase amount. A homogeneous feed uses
+its declared inventory (one mole for mole fractions). A solved phase uses
+its own returned moles, including after splitting or reaction. The derivative
+keeps that phase homogeneous at the returned composition with frozen
+chemistry. Ionic rows and columns use the formal EOS single-ion convention.
+For a gauge-independent scalar, contract both sides with charge-neutral vectors.
+Individual ionic partial molar values also use this EOS convention.
+Sum them in charge-neutral formula proportions for a physical quantity.
+For partial Cv, compute the frozen-composition Cv at each state's volume
+and differentiate the extensive heat capacity at fixed T and P.
+
+The first `heatCapacityCp.Dmoles` or `heatCapacityCv.Dmoles` read evaluates
+both lists at the retained phase density. The phase keeps the native state
+with per-species availability in `property_results` under both names.
+For direct `state` or `states` calls, set `partial_heat_capacities=True`
+to include both lists and the other derived properties. With only
+`derived_properties=True`, partial internal energy remains available
+and the two partial heat capacity fields are `None`.
 
 `StatePointError` gives the reason for an unsupported identifier or phase.
 An `Unknown` phase has no pressure chart for these reads. A liquid or vapor
@@ -295,17 +316,26 @@ dp_dt = bubble.derivative("pressure", wrt="temperature")
 
 | Point | Observable `of` | Direction `wrt` |
 |---|---|---|
-| Homogeneous T–ρ | `enthalpy`, `entropy`, `internalEnergy`, `heatCapacityCp`, `heatCapacityCv` | `temperature`, `density`, composition or active parameter |
-| Direct T–P | The same five caloric properties plus `logFugacityCoefficient`. `volume` supports T and P directions. | `temperature`, `pressure`, composition or active parameter |
+| Homogeneous T–ρ | All properties in the table above except `volume` | `temperature`, `density`, composition or active parameter |
+| Direct T–P | The same properties. `volume` supports T and P directions. | `temperature`, `pressure`, composition or active parameter |
 | Equilibrium | `temperature`, `pressure`, per-phase `fraction`, `density` and the five caloric properties | Fixed `temperature` or `pressure`, a declared caloric or `volume` input, feed amount, active parameter or reaction-law coefficient |
 
 For a homogeneous point, `wrt=("composition", (1.0, -1.0))` supplies a
 mole-fraction direction in component order for a neutral binary.
 `wrt=("active_parameters", parameter)` selects a native `ActiveParameter`
-in its own units. For T–ρ points, `density_actions` has no pressure
-observable. The single-phase `State.pressure_density_derivative` is
-available through `point.state`. The T–P chart exposes the two molar-volume
-partials at fixed composition.
+in its own units. The selected temperature direction holds density fixed
+on T–ρ points and pressure fixed on T–P points. Both return tagged log
+coefficient results in component order. Pressure on the T–P chart is
+the exact control. The compressibility factor always uses achieved EOS
+pressure and the T–P log coefficient uses the target reference pressure.
+
+Use `model.density_derivatives` or `model.pressure_derivatives` with
+`observables=` and `axes=` in the desired order. Each axis is a native
+action direction with physical increments. Read `jacobian[row][axis]`
+or request `hessian=True` for `hessian[row][axis][axis]`. Each entry
+retains its observable, component, value, action and availability cause.
+The returned `units` follow the expanded rows. The separate
+`model.log_fugacity_amount_jacobian` requires a positive `amount_mol`.
 
 On an equilibrium point, select a phase or component using a tuple such as
 `("density", "L")` or `("fraction", "V", "methane")`. Native observables

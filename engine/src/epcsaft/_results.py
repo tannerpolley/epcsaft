@@ -9,7 +9,7 @@ from importlib import import_module
 from typing import Any
 
 from . import _core, __version__
-from .state_point import _STATE_FIELDS
+from .state_point import _PARTIAL_MOLAR, _STATE_FIELDS
 
 type _Result = _core.StateBatch | _core.EquilibriumResult | _core.ContinuationResult | _core.FitResult
 type _Record = dict[str, Any]
@@ -19,7 +19,8 @@ type _Record = dict[str, Any]
 _STATE_UNITS = {name: unit or "1" for name, unit, _ in _STATE_FIELDS.values()} | {
     "pressure": "Pa", "requested_pressure": "Pa", "pressure_density_derivative": "Pa*m**3/mol",
     "mass_density": "kg/m**3", "mass_volume": "m**3/kg", "isentropic_compressibility": "1/Pa",
-    "partial_molar_volume": "m**3/mol", "partial_molar_enthalpy": "J/mol", "partial_molar_entropy": "J/(mol*K)",
+    "partial_molar_volume": "m**3/mol",
+    **{field: _STATE_FIELDS[name][1] for name, field in _PARTIAL_MOLAR.items()},
     "log_fugacity_parameter_derivative": "1/(parameter unit)",
     **dict.fromkeys(("site_fractions", "hard_chain", "dispersion", "association", "debye_huckel", "msa",
                      "born", "dipolar", "cation_mixing", "bulk_relative_permittivity", "residual_helmholtz",
