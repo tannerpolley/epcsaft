@@ -1,11 +1,13 @@
 """Checks for installed packet admission and fail-closed package staging."""
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -35,24 +37,73 @@ def test_staged_packet_notices(tmp_path: Path) -> None:
         ("feos-gross-sadowski-2001/1", ("packet.toml",)),
         ("feos-gross-sadowski-2002/1", ("packet.toml",)),
         ("feos-gross-sadowski-2002-binary/1", ("sources/LICENSE",)),
+        ("iapws-2009-ice-ih/1", ("packet.toml",)),
         ("nasa-cea-condensed-thermochemistry/1", ("sources/LICENSE.txt", "sources/NOTICE.txt")),
         ("nasa-glenn-2002-ideal-gas/1", ("sources/LICENSE.txt", "sources/NOTICE.txt")),
         ("nasa-glenn-2002-ideal-gas/2", ("sources/LICENSE.txt", "sources/NOTICE.txt")),
+        ("phreeqc-bischofite/1", ("packet.toml", "sources/NOTICE.txt")),
+        ("phreeqc-calcite/1", ("packet.toml", "sources/NOTICE.txt")),
+        ("phreeqc-calcium-sulfates/1", ("packet.toml", "sources/NOTICE.txt")),
+        ("phreeqc-sodium-sulfates/1", ("packet.toml", "sources/NOTICE.txt")),
+        ("phreeqc-sylvite/1", ("packet.toml", "sources/NOTICE.txt")),
     ):
         for notice in notices:
             relative = Path(ref) / notice
             assert (licenses / relative).read_bytes() == (stage / "packets" / relative).read_bytes()
 
 
-def test_staged_inventory_rejects_bad_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    stage = tmp_path / "data"
-    subprocess.run([sys.executable, "-B", STAGER, "stage", stage], check=True)
+@pytest.fixture
+def stager(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     spec = spec_from_file_location("stage_bundled_packets", STAGER)
     assert spec is not None and spec.loader is not None
     stager = module_from_spec(spec)
     with monkeypatch.context() as patch:
         patch.setattr(sys, "path", sys.path.copy())
         spec.loader.exec_module(stager)
+    return stager
+
+
+def test_staging_refuses_uncleared_packets(stager: ModuleType) -> None:
+    packets = stager.selection()
+    for ref in ("held-2014-strategy2/1", "held-2014-strategy2/2", "feos-esper-2023/1", "feos-rehner-2023/1"):
+        assert ref not in packets
+        if (stager.DATA / "packets" / ref).is_dir():  # Public archives omit Esper and Rehner.
+            with pytest.raises(ValueError, match="inconsistent redistribution terms"):
+                stager.validate_selected(stager.DATA, {ref: packets["phreeqc-sylvite/1"]})
+    # The word "permits" in the IAPWS basis must not qualify as MIT.
+    with pytest.raises(ValueError, match="inconsistent redistribution terms"):
+        stager.validate_selected(stager.DATA, {"iapws-2009-ice-ih/1": packets["feos-gross-sadowski-2001/1"]})
+
+
+def test_source_restriction_overrides_packet_license(stager: ModuleType, tmp_path: Path) -> None:
+    ref = "phreeqc-sylvite/1"
+    packet = tmp_path / "packets" / ref
+    shutil.copytree(stager.DATA / "packets" / ref, packet)
+    manifest = packet / "packet.toml"
+    text = manifest.read_text(encoding="utf-8").replace('use_basis = "Citation', 'use_basis = "CC BY-NC 4.0. Citation')
+    manifest.write_text(text, encoding="utf-8")
+    entry = dict(stager.selection()[ref], packet_fingerprint=stager.validator.packet_fingerprint(packet))
+    with pytest.raises(ValueError, match="inconsistent redistribution terms"):
+        stager.validate_selected(tmp_path, {ref: entry})
+
+
+def test_staging_requires_source_notices(stager: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    document = stager.read_json(stager.ALLOWLIST)
+    monkeypatch.setattr(stager, "ALLOWLIST", tmp_path / "allowlist.json")
+    entry = document["packets"]["phreeqc-sylvite/1"]
+    entry["notices"].remove("sources/NOTICE.txt")
+    stager.ALLOWLIST.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="missing notices"):
+        stager.selection()
+    entry["license"] = "LicenseRef-Public-Domain"
+    stager.ALLOWLIST.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="No redistribution clearance"):
+        stager.selection()
+
+
+def test_staged_inventory_rejects_bad_bytes(tmp_path: Path, stager: ModuleType) -> None:
+    stage = tmp_path / "data"
+    subprocess.run([sys.executable, "-B", STAGER, "stage", stage], check=True)
     stager.verify_staged(stage)
     packet = stage / ETHANOL
     manifest = packet / "packet.toml"

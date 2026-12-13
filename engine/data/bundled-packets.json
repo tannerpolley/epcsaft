@@ -1,7 +1,7 @@
 {
   "metadata_sha256": {
-    "packet-index.json": "dda7f11bdb841e7074b786bbbac5d604a76e839ded11ed9a1d003201345b63bd",
-    "packet-locks.json": "f8e8d8306f7de32dcee6e7822ebba21be16c8a28f11aab2029278411f40aa366"
+    "packet-index.json": "aeb0f76f910fd255a030257d5fc45b5883daf19f3c6e28f2896ee793d055f708",
+    "packet-locks.json": "2d16f06ca74d867f1da04f06d2c0d27ea2ec940ce40d583c18da8399dc6265c7"
   },
   "packets": {
     "feos-gross-sadowski-2001/1": {
@@ -24,6 +24,14 @@
       "packet_fingerprint": "2cf03c941d839b4d2cbdd501351233efc7ae73ef6e8d73deec0f55f561ba7934",
       "license": "MIT",
       "rights_basis": "Pinned FeOs numerical distribution under MIT. Gross and Sadowski are cited for the numerical values without reproducing article content. See the feos-distribution source in packet.toml.",
+      "notices": [
+        "packet.toml"
+      ]
+    },
+    "iapws-2009-ice-ih/1": {
+      "packet_fingerprint": "92233edce15e1767a2d3d593dc034a711fc040f0f1750f1120450620d1daf088",
+      "license": "LicenseRef-IAPWS-2009 AND Apache-2.0",
+      "rights_basis": "The cover of IAPWS R10-06(2009) permits republication of the Table 6 values with attribution to the International Association for the Properties of Water and Steam. Only the numerical heat of fusion from Harvey (2019) and water molar mass from NASA CEA are reused. See nasa-cea-condensed-thermochemistry/1 for the Apache-2.0 license and notice.",
       "notices": [
         "packet.toml"
       ]
@@ -52,6 +60,51 @@
       "rights_basis": "Pinned NASA CEA machine-readable distribution under Apache-2.0. The full upstream license and attribution notice are retained. NASA/TP-2002-211556 is cited separately for the NASA9 formulation.",
       "notices": [
         "sources/LICENSE.txt",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-bischofite/1": {
+      "packet_fingerprint": "a8cfefbdeb485a94a79a407fdd0b23e2c609a0173feb561d418e775348221f9d",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified extract of the public-domain USGS PHREEQC Version 3 pitzer.dat. The User Rights Notice and the dated modification and source details in packet.toml accompany the extract. Appelo (2015) is cited only.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-calcite/1": {
+      "packet_fingerprint": "d042307bff16e712c69cfe549d36fd8b181fd056ae6244cfd0cbc117b93f54bc",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified extract of the public-domain USGS PHREEQC Version 3 pitzer.dat. The User Rights Notice and the dated modification and source details in packet.toml accompany the extract. Appelo (2015) is cited only.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-calcium-sulfates/1": {
+      "packet_fingerprint": "8c79499e3faae297a73d7cfeced373f5ee3efd8214c45527c95f27a14ef9e374",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified extract of the public-domain USGS PHREEQC Version 3 pitzer.dat. The User Rights Notice and the dated modification and source details in packet.toml accompany the extract. Appelo (2015) is cited only.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-sodium-sulfates/1": {
+      "packet_fingerprint": "9aa80dfae3c3224d7267e4a9de328caf8aad4ecf3b504ff7e8cf0cc499338987",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified extract of the public-domain USGS PHREEQC Version 3 pitzer.dat. The User Rights Notice and the dated modification and source details in packet.toml accompany the extract. Appelo (2015) is cited only.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-sylvite/1": {
+      "packet_fingerprint": "525252d31b238056b8f0e556c1ea9a5c80893ffac6fe2abd1e037671262c4bfd",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified extract of the public-domain USGS PHREEQC Version 3 pitzer.dat. The User Rights Notice and the dated modification and source details in packet.toml accompany the extract. Appelo (2015) is cited only.",
+      "notices": [
+        "packet.toml",
         "sources/NOTICE.txt"
       ]
     }
