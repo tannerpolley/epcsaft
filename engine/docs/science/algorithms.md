@@ -102,6 +102,8 @@ use ALG-VIRIAL with a temperature seed through first order for Zeno and
 Boyle and second order for Amagat and Charles,
 $B_{TT}=2[\rho\,\Delta T^2]a$. The vacuum coefficients are exact derivatives,
 so no truncated series is evaluated at positive density.
+Check the evaluated temperature laws at the vacuum center before seeding
+the series, using the same domains as at positive density.
 
 Equilibrium starts at a verified regular seed or a bounded transverse sign
 bracket. At each point set $n=g/\|g\|$ for $g=\nabla_q F$ and orient the
@@ -111,9 +113,21 @@ Use the ALG-DENSITY interior Newton proposal with midpoint fallback.
 Require a consistent resolved transverse derivative, forward progress
 and either a sign bracket or a verified root. On a caller face, including
 vacuum, solve the same row along the face inside the predictor rectangle.
+When the section is clipped or a tangent component reverses, check forward
+faces even if the section has an interior root. Keep the earliest resolved
+outward crossing and halve on ambiguous ordering or transversality.
 Rotate the section through folds. Halve the step after a failed or ambiguous
 correction, subject to caller step and retry limits. Each scalar or event
 refinement has at most DENSITY_MAX_ITERATIONS iterations.
+
+Check the temperature interval of each bracket and accepted step for gaps
+in `pair_parameter_temperature_law`. For a law $q$, $Tq(T)$ is at most
+quartic. In the degree-four Bernstein basis its coefficients divided by
+the corresponding positive coefficients of $T$ bound $q$ by convexity.
+Obtain the three interior ratios from the endpoint Taylor coefficients.
+If the enclosure leaves the law domain, sample the midpoint and subdivide
+within the refinement limit. Only an invalid evaluation establishes a
+domain failure. An unresolved enclosure requires a smaller step.
 
 For section unit direction $d$, require $\|g\|>\|e_g\|$,
 $|F|+e_F\le\tau$ and

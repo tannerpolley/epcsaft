@@ -70,8 +70,23 @@ void analytic() {
                                                           : 2 / t - t;
                 CHECK(std::abs(p.molar_density - r) <= tol * std::max(1., std::abs(r)));
             }
-            if (trace.mechanical_bracket) {
+            if (high && curve == Curve::Boyle) {
+                CHECK(trace.mechanical_bracket);
                 const auto &[a, b] = *trace.mechanical_bracket;
+                CHECK(a.temperature == trace.points.back().temperature && a.molar_density == trace.points.back().molar_density);
+                for (const auto &side : *trace.mechanical_bracket) {
+                    const double t = side.temperature, r = side.molar_density;
+                    const double coefficient = 2 - (t - 2) * (t - 2);
+                    const double m = 1 + r * (coefficient + t * r) + r * (coefficient + 2 * t * r);
+                    CHECK(std::abs(side.level.mechanical_slope - m) <= tol);
+                    CHECK(std::abs(coefficient + 2 * t * r) <= tol);
+                    CHECK(std::abs(side.level.residual) + side.level.residual_error <= tol && side.projected_error <= tol);
+                }
+                CHECK(a.level.mechanical_slope > a.level.mechanical_error);
+                CHECK(std::abs(b.level.mechanical_slope) + b.level.mechanical_error <= tol ||
+                      (b.level.mechanical_slope < -b.level.mechanical_error &&
+                       std::hypot(b.temperature - a.temperature, b.molar_density - a.molar_density) +
+                           a.projected_error + b.projected_error <= tol));
                 const auto slope = [](double t) { return 1 - std::pow(2 - (t - 2) * (t - 2), 2) / (4 * t); };
                 CHECK(a.temperature > 4 && b.temperature < 5 && slope(a.temperature) > 0);
                 CHECK(std::abs(slope(b.temperature)) <= tol ||
@@ -219,16 +234,109 @@ void gradients(const HelmholtzModel &model, const std::vector<double> &x) {
     }
 }
 
+void compare_section(const CharacteristicRequest &r, const CharacteristicPoint &a, const CharacteristicPoint &b) {
+    const auto error = a.projected_error + b.projected_error +
+                       std::numeric_limits<double>::epsilon() * ((a.temperature + b.temperature) / r.scales[0] +
+                                                                 (a.molar_density + b.molar_density) / r.scales[1]);
+    std::printf("refinement %d %.17g %.17g %.17g\n", int(r.curve), a.temperature - b.temperature,
+                a.molar_density - b.molar_density, error);
+    CHECK(std::abs(a.temperature - b.temperature) / r.scales[0] <= error);
+    CHECK(std::abs(a.molar_density - b.molar_density) / r.scales[1] <= error);
+}
+
+Parameters binary_law(TemperatureLaw target, std::vector<double> coefficients) {
+    auto p = properties_support::neutral_binary();
+    p.temperature_law_reference_k = {300};
+    p.temperature_law_slot = {{static_cast<int>(target), 1, 0}};
+    p.temperature_law_term_law = {0, 0, 0};
+    p.temperature_law_term_power = {0, 1, 2};
+    p.temperature_law_coefficient = std::move(coefficients);
+    return p;
+}
+
+void record_methane(const CharacteristicTrace &trace) {
+    const auto &r = trace.request;
+    for (const auto &p : trace.points) {
+        const auto &l = p.level;
+        if (p.molar_density > 0)
+            std::printf("peer %d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", int(r.curve),
+                        p.temperature, p.molar_density, r.scales[1], l.residual, l.residual_error, l.gradient[0],
+                        l.gradient[1], r.scales[0], r.tolerance);
+    }
+}
+
+void first_face(const HelmholtzModel &model, CharacteristicRequest request, CurvePair start, CurvePair end) {
+    const auto coarse = trace_characteristic(model, request);
+    request.options.initial_step /= 2;
+    const auto fine = trace_characteristic(model, request);
+    // Solve on the first face independently of both paths, with an outward orientation.
+    request.start = start;
+    request.end = end;
+    request.direction = start[0] == end[0] ? CurvePair{-1, 0} : CurvePair{0, 1};
+    const auto reference = trace_characteristic(model, request);
+    if (request.composition.size() == 1) {
+        record_methane(coarse);
+        record_methane(fine);
+        record_methane(reference);
+    }
+    verify(reference, Cause::Bound);
+    CHECK(reference.points.size() == 1);
+    for (const auto *trace : {&coarse, &fine}) {
+        verify(*trace, Cause::Bound);
+        const auto &last = trace->points.back();
+        CHECK(start[0] == end[0] ? last.temperature == start[0] : last.molar_density == start[1]);
+        compare_section(request, last, reference.points.front());
+        std::printf("first face %.17g %.17g %.17g\n", trace->request.options.initial_step, last.temperature,
+                    last.molar_density);
+    }
+    compare_section(request, coarse.points.back(), fine.points.back());
+}
+
+void exclusions_and_folds(const HelmholtzModel &methane) {
+    CharacteristicRequest r{Curve::Amagat, {1}, {300, 10000}, {100, 0}, {300, 44000},
+                            {300, 25000}, {300, 32000}, {-1, 0}, {0.5, 1.e-6, 100, 12}};
+    first_face(methane, r, {100, 36000}, {100, 37500});
+    // neutral_binary is methane first. The upper density face has two Zeno roots.
+    first_face(HelmholtzModel(binary_law(TemperatureLaw::Kij, {0, 0.01, 0.001})),
+               {Curve::Zeno, {0.9, 0.1}, {100, 10000}, {288, 0}, {291, 15852},
+                {291, 15000}, {291, 15852}, {-1, 0}, {0.027, 1.e-6, 100, 12}},
+               {290.45, 15852}, {290.55, 15852});
+
+    r.composition = {0.999, 0.001};
+    r.upper = {300, 33000};
+    const HelmholtzModel gap(binary_law(TemperatureLaw::Lij, {0.983, -0.018, -0.003}));
+    // l_ij = 1.01 - 0.003 (T-297)^2. Both caller faces are valid, separated by l_ij >= 1.
+    const double limit = 297 + std::sqrt(0.01 / 0.003);
+    // The coarse step lands on a face at 290 K, or in the interior with a 270 K lower bound.
+    for (auto [lower, step] : {CurvePair{270, 0.05}, CurvePair{290, 0.05}, CurvePair{290, 0.025}}) {
+        r.lower = {lower, 0};
+        r.options.initial_step = step;
+        const auto trace = trace_characteristic(gap, r);
+        verify(trace, Cause::Domain);
+        CHECK(trace.first_failure == Cause::Domain && !trace.invalid_trials.empty());
+        CHECK(trace.first_message.find("invalid evaluated l_ij") != std::string::npos);
+        CHECK(std::abs(trace.invalid_trials.front()[0] - 297) <= limit - 297);
+        for (const auto &point : trace.points) CHECK(point.temperature > limit);
+        CHECK(trace.accepted_steps > 0 && trace.retries > 0);
+        if (step == 0.05) CHECK(!trace.rejected.empty() && trace.rejected.front().temperature < 297);
+        std::printf("law exclusion %.17g %.17g %.17g %.17g\n", lower, step, trace.points.back().temperature,
+                    trace.invalid_trials.front()[0]);
+    }
+    // Shift the maximum down to 0.999. A loose initial enclosure alone cannot reject the step.
+    r.options.initial_step = 0.05;
+    const auto valid = trace_characteristic(HelmholtzModel(binary_law(TemperatureLaw::Lij, {0.972, -0.018, -0.003})), r);
+    verify(valid, Cause::Bound);
+    CHECK(valid.points.back().temperature == 290 && valid.attempts == 1 && valid.invalid_trials.empty());
+    const auto vacuum = trace_characteristic(HelmholtzModel(binary_law(TemperatureLaw::Lij, {0.5, 0.01, 0})),
+        {Curve::Zeno, r.composition, r.scales, {300, 0}, {600, 1000}, {500, 0}, {550, 0}, {0, 1}, r.options});
+    CHECK(vacuum.cause == Cause::Domain && vacuum.points.empty() && !vacuum.invalid_trials.empty());
+    CHECK(vacuum.invalid_trials.front()[1] == 0 && vacuum.message.find("invalid evaluated l_ij") != std::string::npos);
+}
+
 void methane(const HelmholtzModel &model) {
     auto run = [&](CharacteristicRequest r) {
         auto trace = trace_characteristic(model, r);
-        for (const auto &p : trace.points) {
-            const auto &l = p.level;
-            if (p.molar_density > 0)
-                std::printf("peer %d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", int(r.curve),
-                            p.temperature, p.molar_density, r.scales[1], l.residual, l.residual_error, l.gradient[0],
-                            l.gradient[1], r.scales[0], r.tolerance);
-        }
+        record_methane(trace);
         verify(trace, Cause::Bound);
         return trace;
     };
@@ -263,15 +371,9 @@ void methane(const HelmholtzModel &model) {
         const auto fine = run(r);
         const auto &a = trace.points.back();
         const auto &b = fine.points.back();
-        const auto error = a.projected_error + b.projected_error +
-                           std::numeric_limits<double>::epsilon() * ((a.temperature + b.temperature) / r.scales[0] +
-                                                                     (a.molar_density + b.molar_density) / r.scales[1]);
-        std::printf("refinement %d %.17g %.17g %.17g\n", int(curve), a.temperature - b.temperature,
-                    a.molar_density - b.molar_density, error);
         CHECK(amagat ? a.temperature == 290 && b.temperature == 290
                      : a.molar_density == 1000 && b.molar_density == 1000);
-        CHECK(std::abs(a.temperature - b.temperature) / r.scales[0] <= error);
-        CHECK(std::abs(a.molar_density - b.molar_density) / r.scales[1] <= error);
+        compare_section(r, a, b);
     }
     const auto crossing = run({Curve::Charles,
                                {1},
@@ -325,6 +427,7 @@ void check_characteristics() {
     p.molar_mass_kg_per_mol = {0.016043};
     const HelmholtzModel model(p);
     methane(model);
+    exclusions_and_folds(model);
     gradients(model, {1});
     gradients(HelmholtzModel(properties_support::associating_binary()), {0.25, 0.75});
 }

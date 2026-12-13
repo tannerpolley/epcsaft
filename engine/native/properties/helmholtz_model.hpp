@@ -458,6 +458,7 @@ struct PressurePoint final {
     std::optional<core::Convergence> association_refinement, first_numerical_failure;
 };
 
+bool law_interval_admitted(const Parameters&, double from, double to);
 double bracket_proposal(double low, double high, double best, double residual, double derivative,
                         std::optional<double> enclosure_step = {});
 double pressure_limit(double density, double rt, double target, double reduced_tolerance);

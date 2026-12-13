@@ -53,6 +53,6 @@ EPC_API CharacteristicTrace trace_characteristic(const HelmholtzModel &, const C
 
 namespace continuation_detail {
 CharacteristicTrace trace_level(const CharacteristicRequest &,
-                                const std::function<CharacteristicLevel(double, double)> &);
+                                const std::function<CharacteristicLevel(double, double)> &, const Parameters * = nullptr);
 }
 } // namespace epcsaft::equilibrium

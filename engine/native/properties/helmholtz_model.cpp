@@ -1567,6 +1567,25 @@ std::vector<double> HelmholtzModel::residual_coefficient_errors(
     return error;
 }
 
+// T q(T) is quartic at most. Its Bernstein ordinates divided by the positive
+// ordinates of T enclose q. Endpoints have already passed point admission.
+bool properties::law_interval_admitted(const Parameters& p, double from, double to) {
+    if (from == to || p.temperature_law_slot.empty()) return true;
+    Taylor<2> a(from), b(to);
+    a.c[1] = to - from;
+    b.c[1] = from - to;
+    const auto left = temperature_law_values(a, p), right = temperature_law_values(b, p);
+    for (const auto& [kind, slot, law] : p.temperature_law_slot) {
+        const auto& l = left[law].c;
+        const auto& r = right[law].c;
+        const auto admitted = [target = TemperatureLaw(kind)](double value) { return admitted_law_value(target, value); };
+        if (!admitted(l[0] + from * l[1] / (3 * from + to))
+            || !admitted(l[0] + ((2 * from + to) * l[1] + from * l[2]) / (3 * (from + to)))
+            || !admitted(r[0] + to * r[1] / (3 * to + from))) return false;
+    }
+    return true;
+}
+
 // EqID: characteristic_levels
 CharacteristicLevel HelmholtzModel::characteristic_level(CharacteristicCurve curve, double temperature, double rho,
     const std::vector<double>& x, double temperature_scale, double density_scale) const {
@@ -1593,6 +1612,7 @@ CharacteristicLevel HelmholtzModel::characteristic_level(CharacteristicCurve cur
     // Scaled density derivatives of a, and their physical T derivatives multiplied by T.
     Term ar, arr, arrr, art, arrt, artt;
     if (rho == 0) {
+        require_law_domain(temperature, parameters_);
         const auto vacuum = [&](auto T) {
             using Fixed = decltype(T);
             T.c[1] = temperature;

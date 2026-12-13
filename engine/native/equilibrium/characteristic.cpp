@@ -55,6 +55,7 @@ struct Section {
 struct Tracer {
     const CharacteristicRequest &request;
     const std::function<CharacteristicLevel(double, double)> &evaluate;
+    const Parameters *parameters;
     CharacteristicTrace out{};
     Pair lower{}, upper{};
     Pair scaled(Pair p) const { return {p[0] / request.scales[0], p[1] / request.scales[1]}; }
@@ -112,6 +113,21 @@ struct Tracer {
     bool root(const Point &p) const {
         return residual(p) <= request.tolerance && p.projected_error <= request.tolerance;
     }
+    // A failed enclosure calls for subdivision. Only an actual sample proves exclusion.
+    bool connected(const Point &a, const Point &b) {
+        if (!parameters || parameters->temperature_law_slot.empty()) return true;
+        std::size_t remaining = refinement_limit;
+        const auto check = [&](auto &self, const Point &left, const Point &right) -> bool {
+            if (properties::law_interval_admitted(*parameters, left.temperature, right.temperature)) return true;
+            if (!remaining) return fail(Cause::Resolution, "unresolved temperature-law interval");
+            --remaining;
+            Point mid{};
+            const auto q = scaled(left);
+            if (!sample(move_by(q, difference(scaled(right), q), 0.5), {}, mid)) return false;
+            return self(self, left, mid) && self(self, mid, right);
+        };
+        return check(check, a, b);
+    }
     // ALG-CHARACTERISTIC: correct on a single connected transverse section.
     bool correct(Section line, Point &result, bool normal = false) {
         const auto before = out.evaluations;
@@ -128,6 +144,7 @@ struct Tracer {
         }
         if (!at(b, high)) return false;
         out.brackets.push_back({low, high});
+        if (!connected(low, high)) return false;
         const auto sign = [](const Point &p) {
             return (p.level.residual > p.level.residual_error) - (p.level.residual < -p.level.residual_error);
         };
@@ -194,14 +211,16 @@ struct Tracer {
             inside = inside && line.clip(line.origin[j], n[j], lower[j], upper[j]);
             clipped = clipped || !inside || line.lo > -h || line.hi < h;
         }
-        if (inside && correct(line, result, true)) {
+        const bool corrected = inside && correct(line, result, true);
+        if (corrected) {
+            bool reversal = false;
             for (int j : {0, 1}) {
                 const double y = scaled(result)[j];
                 if ((y == lower[j] && v[j] < 0) || (y == upper[j] && v[j] > 0)) face = true;
+                if (n[j] * result.level.gradient[j] < 0) reversal = true;
             }
-            return true;
-        }
-        if (!clipped || (inside && out.cause != Cause::NoBracket)) return false;
+            if (!clipped && !reversal) return true;
+        } else if (!clipped || (inside && out.cause != Cause::NoBracket)) return false;
         // Intersect each forward face with the local predictor rectangle.
         double first = INFINITY;
         for (int j : {0, 1}) {
@@ -216,19 +235,25 @@ struct Tracer {
             if (!edge.clip(dot(offset, v), v[k], 0, h) || !edge.clip(dot(offset, n), n[k], -h, h)) continue;
             Point hit{};
             if (!correct(edge, hit)) {
-                if (out.cause != Cause::NoBracket) return false;
+                if (out.cause != Cause::NoBracket) {
+                    if (corrected || face) out.rejected.push_back(result);
+                    return false;
+                }
                 continue;
             }
-            if (dot(hit.level.gradient, n) <= derivative_error(hit.level, n))
+            if (dot(hit.level.gradient, n) <= derivative_error(hit.level, n) || n[k] * hit.level.gradient[k] <= 0) {
+                if (corrected || face) out.rejected.push_back(result);
                 return fail(Cause::Transversality, "face root lost branch orientation");
+            }
             const auto d = dot(difference(scaled(hit), q), v);
             if (d > 0 && d < first) {
+                if ((corrected || face) && scaled(result) != scaled(hit)) out.rejected.push_back(result);
                 result = hit;
                 first = d;
                 face = true;
             }
         }
-        return face || fail(Cause::NoBracket, "no corrected forward section or face");
+        return corrected || face || fail(Cause::NoBracket, "no corrected forward section or face");
     }
     bool mechanical(Pair q, Pair v, Pair n, Point &right) {
         Point left = out.points.back();
@@ -254,7 +279,7 @@ struct Tracer {
                 if (!line.clip(line.origin[j], n[j], lower[j], upper[j]))
                     return fail(Cause::Resolution, "mechanical section outside bounds");
             Point trial{};
-            if (!correct(line, trial, true)) return false;
+            if (!correct(line, trial, true) || !connected(left, trial)) return false;
             if (positive(trial)) {
                 left = trial;
                 a = mid;
@@ -308,6 +333,10 @@ struct Tracer {
                 Point next{};
                 const auto before = out.evaluations;
                 bool ok = advance(q, v, n, h, next, face);
+                if (ok && !connected(out.points.back(), next)) {
+                    out.rejected.push_back(next);
+                    ok = false;
+                }
                 if (ok && !(dot(difference(scaled(next), q), v) > next.projected_error))
                     ok = fail(Cause::Resolution, "no resolved forward progress");
                 if (ok && !positive(next)) {
@@ -352,7 +381,8 @@ struct Tracer {
 
 CharacteristicTrace
 continuation_detail::trace_level(const CharacteristicRequest &r,
-                                 const std::function<CharacteristicLevel(double, double)> &evaluate) {
+                                 const std::function<CharacteristicLevel(double, double)> &evaluate,
+                                 const Parameters *parameters) {
     const auto &o = r.options;
     if (!(all_finite(r.scales) && all_finite(r.lower) && all_finite(r.upper) && all_finite(r.start) &&
           all_finite(r.end) && all_finite(r.direction) && norm(r.direction) > 0 && std::isfinite(norm(r.direction)) &&
@@ -363,7 +393,7 @@ continuation_detail::trace_level(const CharacteristicRequest &r,
         if (!(r.scales[j] > 0 && r.lower[j] < r.upper[j] && r.lower[j] <= std::min(r.start[j], r.end[j]) &&
               r.upper[j] >= std::max(r.start[j], r.end[j]) && std::isfinite(r.upper[j] / r.scales[j])))
             throw std::invalid_argument("invalid characteristic scale, bound or seed");
-    Tracer tracer{r, evaluate};
+    Tracer tracer{r, evaluate, parameters};
     tracer.run();
     return std::move(tracer.out);
 }
@@ -373,7 +403,7 @@ CharacteristicTrace trace_characteristic(const HelmholtzModel &model, const Char
     auto trace = continuation_detail::trace_level(request, [&](double t, double rho) {
         return model.characteristic_level(request.curve, t, rho, request.composition, request.scales[0],
                                           request.scales[1]);
-    });
+    }, &model.parameters());
     if (model.parameters().ideal_gas && trace.cause == Cause::Singular) {
         trace.cause = Cause::NonIsolated;
         trace.message = "ideal-gas level vanishes identically";
