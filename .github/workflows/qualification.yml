@@ -5,8 +5,9 @@ on:
       commit: {type: string}
       candidate_artifact: {type: string}
       release_tag: {type: string}
-      platform: {type: string, default: both}
-      python: {type: string, default: '3.13'}
+      archive_sha256: {type: string}
+      platform: {type: string, default: all}
+      python: {type: string, default: all}
   push:
     tags: ['v[0-9]*']
   workflow_dispatch:
@@ -14,23 +15,24 @@ on:
       platform:
         description: Platform to qualify
         type: choice
-        options: [both, win-64, osx-64, osx-arm64, linux-64]
-        default: both
+        options: [all, both, win-64, osx-64, osx-arm64, linux-64]
+        default: all
       python:
         type: choice
-        options: ['3.12', '3.13', '3.14']
-        default: '3.13'
+        options: [all, '3.12', '3.13', '3.14']
+        default: all
 permissions:
   contents: read
 
 concurrency:
-  group: conda-qualification-${{ inputs.candidate_artifact != '' && github.run_id || github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'both' }}
+  group: conda-qualification-${{ inputs.candidate_artifact != '' && github.run_id || github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.python || 'all' }}
   cancel-in-progress: ${{ inputs.candidate_artifact == '' }}
 
 jobs:
   source:
-    if: inputs.candidate_artifact == ''
     name: Candidate source archive
+    outputs:
+      digest: ${{ steps.archive.outputs.digest }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -41,15 +43,31 @@ jobs:
         with:
           version: '0.11.28'
           python-version: '3.13'
-      - name: Export and validate the candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.candidate_artifact != ''
+        with:
+          name: ${{ inputs.candidate_artifact }}
+      - name: Validate the candidate
+        id: archive
+        env:
+          ARTIFACT: ${{ inputs.candidate_artifact }}
+          EXPECTED: ${{ inputs.archive_sha256 }}
         run: |
           python3 tools/check-release-versions.py
           version="$(cat engine/VERSION.txt)"
-          git archive --format=tar --prefix="epcsaft-$version/" HEAD | gzip -n > "epcsaft-$version.tar.gz"
+          archive="epcsaft-$version.tar.gz"
+          if [[ -z "$ARTIFACT" ]]; then
+            git archive --format=tar --prefix="epcsaft-$version/" HEAD | gzip -n > "$archive"
+          fi
+          digest=$(sha256sum "$archive" | cut -d' ' -f1)
+          [[ -z "$EXPECTED" || "$digest" == "$EXPECTED" ]]
+          [[ "$(gzip -dc "$archive" | git get-tar-commit-id)" == "$(git rev-parse HEAD)" ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           mkdir source
-          tar -xzf "epcsaft-$version.tar.gz" --strip-components=1 -C source
+          tar -xzf "$archive" --strip-components=1 -C source
           uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.candidate_artifact == ''
         with:
           name: candidate-source
           path: epcsaft-*.tar.gz
@@ -57,9 +75,7 @@ jobs:
   linux-release:
     name: Linux release tests
     needs: source
-    if: >-
-      !cancelled() && (needs.source.result == 'success' || needs.source.result == 'skipped') &&
-      (inputs.platform == '' || inputs.platform == 'both' || inputs.platform == 'linux-64')
+    if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'both' || inputs.platform == 'linux-64'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -83,7 +99,9 @@ jobs:
       - name: Extract candidate
         run: |
           mkdir source
-          tar -xzf epcsaft-*.tar.gz --strip-components=1 -C source
+          archive="epcsaft-$(cat engine/VERSION.txt).tar.gz"
+          echo "${{ needs.source.outputs.digest }}  $archive" | sha256sum -c -
+          tar -xzf "$archive" --strip-components=1 -C source
           echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Build and install candidate wheel
         id: build
@@ -108,7 +126,9 @@ jobs:
         run: |
           uv venv --python 3.13 build/pse-smoke
           uv pip install --no-sources --python build/pse-smoke/bin/python build/environment-wheel/epcsaft-*.whl \
-            pytest 'epcsaft-pse @ git+https://github.com/tannerpolley/epcsaft-pse.git@8878443a80b9b82305a53d84e5e2308730c836e2'
+            pytest 'epcsaft-pse @ https://files.pythonhosted.org/packages/d6/f8/1b5dd910f637152198114bfba4989f4ff23caf70816de16a6eab3828ccd3/epcsaft_pse-0.3.0-py3-none-any.whl#sha256=4a71cc4868ad40de49810f12f53edcbb560e5be7bf8d409baa64b65892a39b7c'
+          uv pip check --python build/pse-smoke/bin/python
+          build/pse-smoke/bin/python -c 'import epcsaft_pse'
           env -C engine ../build/pse-smoke/bin/python -m pytest -q \
             tests/test_release_compatibility.py::test_pse_wrapper_with_candidate_wheel \
             --junitxml=../build/test-results/pytest-pse-compatibility.xml
@@ -157,20 +177,18 @@ jobs:
 
   qualification:
     needs: source
-    if: >-
-      !cancelled() && (needs.source.result == 'success' || needs.source.result == 'skipped') &&
-      (inputs.platform != 'linux-64')
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'both' && format('["{0}"]', inputs.platform) || '["win-64"]') }}
-    runs-on: ${{ fromJSON('{"win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
+        platform: ${{ fromJSON((!inputs.platform || inputs.platform == 'all') && '["linux-64","win-64","osx-arm64","osx-64"]' || inputs.platform == 'both' && '["linux-64","win-64"]' || format('["{0}"]', inputs.platform)) }}
+        python: ${{ fromJSON((!inputs.python || inputs.python == 'all') && '["3.12","3.13","3.14"]' || format('["{0}"]', inputs.python)) }}
+    runs-on: ${{ fromJSON('{"linux-64":"ubuntu-24.04","win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
     timeout-minutes: 150
     env:
       EPCSAFT_QUALIFICATION_TIMING: '0'
-      PYTHON_VERSION: ${{ inputs.python || '3.13' }}
+      PYTHON_VERSION: ${{ matrix.python }}
       IPOPT_PROBE_EVIDENCE: ${{ github.workspace }}${{ matrix.platform == 'win-64' && '\' || '/' }}evidence
-      PYTHON_VARIANT: ${{ fromJSON('{"3.12":"3.12.* *_cpython","3.13":"3.13.* *_cp313","3.14":"3.14.* *_cp314"}')[inputs.python || '3.13'] }}
+      PYTHON_VARIANT: ${{ fromJSON('{"3.12":"3.12.* *_cpython","3.13":"3.13.* *_cp313","3.14":"3.14.* *_cp314"}')[matrix.python] }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -179,12 +197,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ${{ inputs.candidate_artifact || 'candidate-source' }}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.11.28'
+          python-version: '3.13'
       - name: Prepare qualification recipe
         shell: bash
         run: |
-          python=python3
-          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
-          "$python" packaging/conda-forge/qualification/recipe.py epcsaft-*.tar.gz "$(git rev-parse HEAD)"
+          uv run --no-project --python 3.13 python packaging/conda-forge/qualification/recipe.py epcsaft-*.tar.gz "$(git rev-parse HEAD)" "${{ needs.source.outputs.digest }}"
           echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
       - name: Restore rattler downloads
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -201,18 +221,27 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-pc-windows-msvc.exe -OutFile rattler-build.exe
-          ./rattler-build.exe build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants-win-64.yaml --variant "python=$env:PYTHON_VARIANT" -c conda-forge --output-dir out
+          New-Item -ItemType Directory -Force evidence
+          ./rattler-build.exe build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants-win-64.yaml --variant "python=$env:PYTHON_VARIANT" -c conda-forge --output-dir out 2>&1 | Tee-Object -FilePath evidence/build.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build and qualify
         if: matrix.platform != 'win-64'
         shell: bash
         run: |
-          set -o pipefail
-          curl -fsSL -o rattler-build "https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-$(uname -m | sed s/arm64/aarch64/)-apple-darwin"
+          set -euo pipefail
+          target=x86_64-unknown-linux-musl
+          if [[ "$RUNNER_OS" == macOS ]]; then target="$(uname -m | sed s/arm64/aarch64/)-apple-darwin"; fi
+          curl -fsSL -o rattler-build "https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-$target"
           chmod +x rattler-build
           mkdir -p evidence
           ./rattler-build build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform ${{ matrix.platform }} \
             --variant-config packaging/conda-forge/variants-${{ matrix.platform }}.yaml --variant "python=$PYTHON_VARIANT" -c conda-forge --output-dir out 2>&1 | tee evidence/build.log
+      - name: Verify qualification package and record checksums
+        if: success() || (failure() && hashFiles('out/*/*.conda') != '')
+        shell: bash
+        run: |
+          uv run --no-project --python 3.13 --with pyyaml==6.0.3 python packaging/conda-forge/package_evidence.py \
+            "out/${{ matrix.platform }}" packaging/conda-forge/qualification-recipe.yaml --python "${{ matrix.python }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -220,4 +249,6 @@ jobs:
           path: |
             evidence
             out/${{ matrix.platform }}/*.conda
+            out/${{ matrix.platform }}/SHA256SUMS
+            out/${{ matrix.platform }}/packages.json
           retention-days: 14

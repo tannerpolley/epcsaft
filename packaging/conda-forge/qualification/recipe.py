@@ -2,7 +2,7 @@
 
 The shipped recipe owns sources, build and mandatory tests; this adds only the qualification build
 script, its development-record host packages and the installed qualification test.
-Usage: recipe.py [ARCHIVE REVISION]. A candidate archive replaces the release source; its SHA-256 and revision
+Usage: recipe.py [ARCHIVE REVISION [SHA256]]. A candidate archive replaces the release source; its SHA-256 and revision
 become the recorded source identity, and rattler-build refuses an archive that does not match that SHA-256.
 """
 import os
@@ -15,12 +15,13 @@ from render_recipe import PLACEHOLDER, render
 recipe = Path(__file__).resolve().parents[1] / 'recipe.yaml'
 text = recipe.read_text()
 
-if len(sys.argv) == 3:
-    text = render(text, local_archive=Path(sys.argv[1]), revision=sys.argv[2])
+if len(sys.argv) in (3, 4):
+    text = render(text, local_archive=Path(sys.argv[1]), revision=sys.argv[2],
+                  expected_sha256=sys.argv[3] if len(sys.argv) == 4 else None)
 elif len(sys.argv) == 1 and PLACEHOLDER in text:
     raise SystemExit("unrendered recipe: supply the candidate ARCHIVE and REVISION")
 elif len(sys.argv) != 1:
-    raise SystemExit('usage: recipe.py [ARCHIVE REVISION]')
+    raise SystemExit('usage: recipe.py [ARCHIVE REVISION [SHA256]]')
 timing = os.environ.get('EPCSAFT_QUALIFICATION_TIMING', '1')
 if timing not in {'0', '1'}:
     raise SystemExit('EPCSAFT_QUALIFICATION_TIMING must be 0 or 1')
