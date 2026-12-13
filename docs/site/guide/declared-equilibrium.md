@@ -149,6 +149,41 @@ independent-start timing remains a separate operation.
 Parameter-fitting trials must not inherit a start that silently selects a
 different branch. Check the intended branch for each trial.
 
+## Homogeneous characteristic curves
+
+Use `trace_characteristic` on a neutral model to follow one Zeno, Boyle,
+Amagat or Charles level at fixed composition. A seed or transverse bracket
+selects the branch. The two coordinates are temperature in K and molar
+density in mol/m³. Scales define distances and tangent directions. For
+example, with the Gross methane model, this declaration starts at the
+finite-density Amagat root at 300 K and moves toward 290 K.
+
+```python
+from epcsaft.equilibrium import CharacteristicCurve, Continuation, trace_characteristic
+
+path = trace_characteristic(
+    methane, CharacteristicCurve.Amagat, scales=(300, 10000),
+    lower=(290, 0), upper=(300, 33000), direction=(-1, 0),
+    start=(300, 25000), end=(300, 32000),
+    options=Continuation(initial_step=0.025, minimum_step=1e-6, max_steps=100, max_retries_per_step=12),
+)
+```
+
+Inspect `path.cause` and `path.points`. A partial path retains the accepted
+prefix and evidence for its stop. The reduced mechanical slope is positive
+on accepted points, even where the liquid crosses coexistence. This does
+not establish global stability. Tensile pressures do not admit logarithmic
+pressure reads. The Charles level identifies Joule–Thomson inversion only
+for a regular thermal response. Vacuum anchors use virial coefficients.
+For Gross methane, the Zeno, Boyle and Charles anchors extrapolate beyond
+the 97–300 K fit range. There is no finite positive Amagat vacuum anchor.
+In the methane declaration $m=1$. With $u=\epsilon/(kT)$ and
+$d=1-0.12\exp(-3u)$, the second virial coefficient divided by
+$\pi N_A\sigma^3$ is
+$2d^3/3-2(0.9105631445)u-0.7240946941u^2$.
+Its derivative with respect to $u$ is at most $0.72-1.821126289<0$,
+so $B_T>0$ throughout the positive temperature domain.
+
 ## Continuation and caloric specifications
 
 `continue_equilibrium` traces from a starting declaration toward a target,

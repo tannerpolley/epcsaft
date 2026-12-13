@@ -1141,6 +1141,63 @@ def jacobian_table(compiled: _core.CompiledSystem, point: Sequence[float]) -> di
 Continuation = _core.ContinuationOptions
 
 
+def trace_characteristic(
+    model: Mixture,
+    curve: _core.CharacteristicCurve,
+    *,
+    scales: Sequence[float],
+    lower: Sequence[float],
+    upper: Sequence[float],
+    start: Sequence[float],
+    direction: Sequence[float],
+    options: Continuation,
+    end: Sequence[float] | None = None,
+    x: Sequence[float] | Mapping[str, float] | None = None,
+    tolerance: float | None = None,
+) -> _core.CharacteristicTrace:
+    """Trace one connected homogeneous level at fixed neutral composition.
+
+    Parameters
+    ----------
+    model : Mixture or Pure
+        Fluid with a neutral declaration.
+    curve : CharacteristicCurve
+        Zeno, Boyle, Amagat or Charles. Charles denotes Joule–Thomson
+        inversion only where the thermal response exists and is regular.
+    scales, lower, upper : sequence of float
+        Positive axis scales and physical box corners in K and mol/m³.
+        Density may reach zero. Temperature must remain positive.
+    start, end : sequence of float
+        Physical endpoints of a transverse sign bracket in K and mol/m³.
+        Omit end for a verified seed.
+    direction : sequence of float
+        Initial orientation vector in scaled temperature and density.
+    options : Continuation
+        Scaled initial and minimum steps, accepted step and retry limits.
+    x : sequence or mapping, optional
+        Fixed mole fractions in model order or by component name. Required
+        for mixtures.
+    tolerance : float, optional
+        Reduced level and projected section tolerance. Defaults to the
+        native equilibrium row tolerance.
+
+    Returns
+    -------
+    CharacteristicTrace
+        Accepted points, stopping cause, rejected points, corrected event
+        bracket and work. Inspect cause before interpreting a partial path.
+        Positive mechanical slope admits metastable and tensile segments.
+        Coexistence may be crossed. No global phase selection is performed.
+    """
+    request = _set_fields(
+        _core.CharacteristicRequest(), curve=curve, composition=model._composition(x), scales=scales,
+        lower=lower, upper=upper, start=start, end=start if end is None else end, direction=direction, options=options,
+    )
+    if tolerance is not None:
+        request.tolerance = tolerance
+    return _core.trace_characteristic(model._model, request)
+
+
 def continue_equilibrium(
     model: _Model,
     start: Problem,

@@ -4154,6 +4154,83 @@ class ContinuationOptions:
         """
         ...
 
+class CharacteristicCurve:
+    """Homogeneous characteristic level, in the native enum convention."""
+    Zeno: CharacteristicCurve
+    Boyle: CharacteristicCurve
+    Amagat: CharacteristicCurve
+    Charles: CharacteristicCurve
+
+class CharacteristicCause:
+    """Physical or numerical reason for stopping one connected branch."""
+    Bound: CharacteristicCause
+    MechanicalLimit: CharacteristicCause
+    Unstable: CharacteristicCause
+    Singular: CharacteristicCause
+    NonIsolated: CharacteristicCause
+    NoBracket: CharacteristicCause
+    Transversality: CharacteristicCause
+    Domain: CharacteristicCause
+    Evaluation: CharacteristicCause
+    Resolution: CharacteristicCause
+    StepBudget: CharacteristicCause
+
+class CharacteristicRequest:
+    """Physical (K, mol/m³) bounds and seed section with dimensionless direction and controls."""
+    def __init__(self) -> None: ...
+    curve: CharacteristicCurve
+    composition: Sequence[float]
+    scales: Sequence[float]
+    lower: Sequence[float]
+    upper: Sequence[float]
+    start: Sequence[float]
+    end: Sequence[float]
+    direction: Sequence[float]
+    options: ContinuationOptions
+    tolerance: float
+
+class CharacteristicLevel:
+    """Pressure in Pa, scaled row and gradient, reduced mechanical slope and absolute error estimates."""
+    pressure: float
+    residual: float
+    residual_error: float
+    gradient: list[float]
+    gradient_error: list[float]
+    mechanical_slope: float
+    mechanical_error: float
+
+class CharacteristicPoint:
+    """Homogeneous point in K and mol/m³ with projected error in scaled coordinates."""
+    temperature: float
+    molar_density: float
+    level: CharacteristicLevel
+    projected_error: float
+
+class CharacteristicTrace:
+    """One bounded branch, retained trials and stop evidence. Bracket pairs are ordered by section coordinate."""
+    request: CharacteristicRequest
+    stop: ContinuationStop
+    cause: CharacteristicCause
+    message: str
+    points: list[CharacteristicPoint]
+    rejected: list[CharacteristicPoint]
+    last_finite: CharacteristicPoint | None
+    invalid_trials: list[list[float]]
+    first_numerical_failure: Convergence | None
+    brackets: list[list[CharacteristicPoint]]
+    mechanical_bracket: list[CharacteristicPoint] | None
+    first_failure: CharacteristicCause | None
+    first_message: str
+    attempts: int
+    accepted_steps: int
+    retries: int
+    evaluations: int
+    domain_violations: list[OutsideDomain] | None
+
+def trace_characteristic(model: HelmholtzModel, request: CharacteristicRequest) -> CharacteristicTrace:
+    """Trace a bounded homogeneous characteristic level using ALG-CHARACTERISTIC."""
+    ...
+
 class ContinuationRequest:
     """Start, target and physical parameter endpoints of a native trace."""
     start_problem: EquilibriumProblem

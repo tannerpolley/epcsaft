@@ -88,6 +88,49 @@ energy at zero. A zero loading denominator excludes the pathway loading
 coefficient even if its fixed value is zero. Report the affected column's
 cause and withhold its derivatives.
 
+## ALG-CHARACTERISTIC
+
+Trace one bounded homogeneous branch of `characteristic_levels` at fixed
+neutral composition. Properties evaluates the selected row and gradient
+with the residual Helmholtz tape at positive density. Polarize the relative
+temperature and volume directions to recover the mixed derivatives, then
+apply $\partial_r=-(V/r)\partial_V$. Zeno needs order two and the other
+gradients need order three. Include implicit site responses. Carry the
+density assembly roundoff estimate on the absolute contributions and
+propagate site equation defects with the coefficient adjoint. At vacuum
+use ALG-VIRIAL with a temperature seed through first order for Zeno and
+Boyle and second order for Amagat and Charles,
+$B_{TT}=2[\rho\,\Delta T^2]a$. The vacuum coefficients are exact derivatives,
+so no truncated series is evaluated at positive density.
+
+Equilibrium starts at a verified regular seed or a bounded transverse sign
+bracket. At each point set $n=g/\|g\|$ for $g=\nabla_q F$ and orient the
+unit perpendicular $v$ with the caller direction, then with the previous
+tangent. Correct $q+hv+sn$, $|s|\le h$, on the interval inside the box.
+Use the ALG-DENSITY interior Newton proposal with midpoint fallback.
+Require a consistent resolved transverse derivative, forward progress
+and either a sign bracket or a verified root. On a caller face, including
+vacuum, solve the same row along the face inside the predictor rectangle.
+Rotate the section through folds. Halve the step after a failed or ambiguous
+correction, subject to caller step and retry limits. Each scalar or event
+refinement has at most DENSITY_MAX_ITERATIONS iterations.
+
+For section unit direction $d$, require $\|g\|>\|e_g\|$,
+$|F|+e_F\le\tau$ and
+$(|F|+e_F)/(|g\cdot d|-e_{g\cdot d})\le\tau$ with positive denominator.
+The caller tolerance defaults to EQUILIBRIUM_ROW_RESIDUAL. Accept only
+$M>e_M$, including metastable or tensile points. Coexistence does not
+terminate a homogeneous branch. At a mechanical crossing bisect forward
+distance, correcting the level at each new section. Retain both corrected
+sides and only accept the positive side. Resolve the stop by
+$|M|+e_M\le\tau$ within the crossing or a corrected sign bracket of scaled
+width at most $\tau$ including section errors. A failed correction supplies
+no mechanical event. Preserve the accepted prefix, work, last finite
+point, brackets and first rejection cause. A singular or non-isolated
+level, an EOS boundary, unresolved numerical uncertainty and exhaustion
+of caller limits have distinct causes. No global search or phase selection
+is implied.
+
 ## ALG-CALORICS
 
 Evaluate one explicitly selected source correlation on its declared domain.

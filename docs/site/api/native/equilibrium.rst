@@ -207,6 +207,32 @@ Native equilibrium
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.CharacteristicCurve
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicCause
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicLevel
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicPoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicTrace
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicRequest
+   :members:
+   :undoc-members:
+
+.. autoapifunction:: epcsaft._core.trace_characteristic
+
 .. autoapiclass:: epcsaft._core.ContinuationRequest
    :members:
    :undoc-members:

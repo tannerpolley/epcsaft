@@ -91,6 +91,8 @@ epcsaft.equilibrium.problem
 
 .. autoapifunction:: epcsaft.equilibrium.problem.compile_problem
 
+.. autoapifunction:: epcsaft.equilibrium.problem.trace_characteristic
+
 .. autoapifunction:: epcsaft.equilibrium.problem.continue_equilibrium
 
 .. autoapifunction:: epcsaft.equilibrium.problem.asl_record
