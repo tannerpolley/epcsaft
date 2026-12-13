@@ -30,7 +30,8 @@ from ._core import (
     BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
 )
 from .eos import Mixture, Pure, ThermochemistryRecord, _branch
-from .equilibrium import ReactionLogPolynomial, StabilityOptions, Amounts, Discover, Free, Phase, Pinned, Problem
+from .equilibrium.problem import ReactionLogPolynomial
+from .equilibrium import StabilityOptions, Amounts, Discover, Free, Phase, Pinned, Problem
 from .parameters import ParameterError, Parameters
 
 _FAMILIES = _enum_members(

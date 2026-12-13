@@ -8,7 +8,7 @@ from enum import Enum
 from importlib import import_module
 from typing import Any
 
-from . import _core, __version__
+from . import _core
 from .state_point import _PARTIAL_MOLAR, _STATE_FIELDS
 
 type _Result = _core.StateBatch | _core.EquilibriumResult | _core.ContinuationResult | _core.FitResult
@@ -89,7 +89,7 @@ def to_dict(self: _Result) -> _Record:
     Component, observation and parameter indices follow native declaration
     order. The native results do not retain all input labels or row units.
     """
-    from . import provenance
+    from . import __version__, provenance
 
     nonfinite: dict[str, str] = {}
     data: _Record = _plain(self, nonfinite, "")
