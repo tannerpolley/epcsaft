@@ -127,7 +127,9 @@ std::pair<Fixed, Fixed> weighted_permittivity_terms(const std::vector<Fixed>& re
     return {numerator / denominator, suppressed ? Fixed(1.0) + suppression / denominator : Fixed(1.0)};
 }
 
-template <typename Scalar, class ParameterSet, typename Fixed>
+enum class PermittivityUse { State, DensityBoundary };
+
+template <PermittivityUse Use = PermittivityUse::State, typename Scalar, class ParameterSet, typename Fixed>
 Scalar bulk_relative_permittivity(
     const Fixed& temperature,
     const Scalar& molar_density,
@@ -222,7 +224,9 @@ Scalar bulk_relative_permittivity(
         const bool quotient = parameters.permittivity_form.is(PermittivityForm::DensityTemperatureIonSuppression);
         const Scalar bulk = quotient ? (Scalar(1.0) + susceptibility) / denominator
                                      : Scalar(1.0) + susceptibility / denominator;
-        require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
+        // The interval search needs the sign at a trial endpoint to locate the admissible side.
+        if constexpr (Use == PermittivityUse::State)
+            require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
         return bulk;
     }
 

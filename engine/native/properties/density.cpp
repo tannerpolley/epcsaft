@@ -1549,7 +1549,7 @@ properties::IonPairDensityDomain properties::ion_pair_density_domain(double t, c
     const Parameters& p, double lower, double upper, double amount) {
     IonPairDensityDomain domain;
     const auto coupling = [&](double rho) {
-        const double epsilon = bulk_relative_permittivity(t, rho, x, p);
+        const double epsilon = bulk_relative_permittivity<PermittivityUse::DensityBoundary>(t, rho, x, p);
         return positive(epsilon) ? maximum_ion_pair_coupling(bjerrum_length_angstrom(t, epsilon), p)
                                  : std::numeric_limits<double>::infinity();
     };
