@@ -8,8 +8,10 @@ recovers shifted parameters through Ipopt."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import warnings
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, cast
@@ -19,14 +21,15 @@ import pytest
 from pyomo.environ import ConcreteModel, Constraint, ExternalFunction, value  # type: ignore[import-untyped]
 
 from epcsaft import ActiveParameter, IdealDIPPR107, IdealNASA7, IdealNASA9, IdealPolynomial, IdealShomate, Mixture, Parameters, Pure
-from epcsaft import _core, regression
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R
+from epcsaft import OsmoticPressureStatus, State, _core, regression
 from epcsaft.parameters import document_mapping
 from epcsaft.eos import (
     DensityBranch, ParameterActionDirection, ParameterError, ParameterFamily, PressureActionDirection, PropertyObservable,
     ionic_reference_asl_record, property_asl_record,
 )
 from epcsaft.equilibrium import solve_equilibrium
-from epcsaft.idaes import PropertyExternalFunction, asl_library
+from epcsaft.idaes import PropertyExternalFunction, asl_library, property_configuration
 from tests.equilibrium import test_cross_association_declarations as cross_association
 from tests.native_inputs import (
     HALITE_PARAMETERS, WATER_MOLAR_MASS, halite_in_water, held, held_parameters, p3_forms, record, same,
@@ -1202,3 +1205,341 @@ def test_pressure_property_derivatives_with_greybox() -> None:
     assert np.isfinite(hessian).all() and np.count_nonzero(hessian) == 4
     np.testing.assert_array_equal(mixed_jacobian[[row]][:, columns], jacobian)
     np.testing.assert_array_equal(mixed.evaluate_hessian_lag().toarray()[np.ix_(columns, columns)], hessian)
+
+
+OSMOTIC_ROWS = ("osmotic_pressure", "osmotic_pressure_constant_volume", "ln_solvent_activity")
+RESPONSE_ROWS = {
+    "compressibility_factor": (PropertyObservable.CompressibilityFactor, 1.0),
+    "speed_of_sound": (PropertyObservable.SpeedOfSound, 1.0),  # m/s
+    "isothermal_compressibility": (PropertyObservable.IsothermalCompressibility, 1e-9),  # 1/GPa
+    "isobaric_expansivity": (PropertyObservable.IsobaricExpansivity, 1e-3),  # 1/kK
+    "joule_thomson_coefficient": (PropertyObservable.JouleThomsonCoefficient, 1e-6),  # K/MPa
+}
+MECHANICAL_ROWS = ("compressibility_factor", "isothermal_compressibility", "isobaric_expansivity")
+
+
+def slice8_options(model: Mixture, phases: tuple[str, ...] = ("liquid",), **declared: Any) -> Any:
+    config = property_configuration(model, phases=phases, temperature_ref=298.15, pressure_ref=1e5,
+                                    state_bounds={}, **declared)
+    return config["phases"][phases[0]]["equation_of_state_options"]
+
+
+def liquid_pressure_error(state: State) -> float:
+    closure = state.density_pressure_closure
+    assert closure and closure.requested_tolerance_met
+    assert state.returned_density_branch == DensityBranch.Liquid
+    assert state.pressure_density_derivative > 0
+    return abs(closure.signed_residual_pa)
+
+
+def osmotic_value_errors(model: Mixture, t: float, p: float, x: list[float], solvent: str) -> tuple[np.ndarray, np.ndarray]:
+    s = model.component_ids.index(solvent)
+    pure = [float(i == s) for i in range(len(x))]
+    reference = model.reference(t, p, solvent_fractions=pure)
+    result = reference.osmotic_pressure(x=x, solvent=solvent)
+    assert result.status == OsmoticPressureStatus.Available, (t, p, x, result.cause)
+    assert result.solution and result.pure_at_solution_pressure and result.candidate and result.value is not None
+    assert 0 < result.value < p
+    assert abs(result.candidate.residual_j_per_mol) <= result.chemical_tolerance_j_per_mol
+    assert result.candidate.projected_error_pa <= result.candidate.pressure_tolerance_pa
+    rt = R * t
+
+    def fugacity(pressure: float, fractions: list[float], returned: State) -> tuple[State, float, float]:
+        state = model.state(t, P=pressure, x=fractions, phase="liquid", derived_properties=True)
+        dp = liquid_pressure_error(state) + liquid_pressure_error(returned)
+        assert state.fugacity and state.partial_molar_volume and state.log_fugacity_coefficient
+        f = state.fugacity[s]
+        volume, ln_phi = state.partial_molar_volume[s], state.log_fugacity_coefficient[s]
+        assert f is not None and f > 0. and volume is not None and ln_phi is not None
+        # d ln(f_s)/dP = partial molar V_s/(RT) on each closed branch.
+        return state, math.log(f), abs(volume) * dp / rt + 1e-12 * max(1., abs(ln_phi))
+
+    _, ln_solution, e_solution = fugacity(p, x, result.solution)
+    common, ln_common, e_common = fugacity(p, pure, result.pure_at_solution_pressure)
+    shifted, ln_shifted, e_shifted = fugacity(p - result.value, pure, result.candidate.pure)
+    e_pi = result.candidate.projected_error_pa + rt * shifted.molar_density * (e_solution + e_shifted)
+    assert abs(ln_solution - ln_shifted) * rt * shifted.molar_density <= e_pi
+
+    estimate = reference.osmotic_pressure_constant_volume(x=x, solvent=solvent)
+    activity = reference.solvent_activity(x=x).solvent_activity
+    assert estimate is not None and activity is not None and 0.0 < activity < 1.0
+    ln_activity = math.log(activity)
+    e_activity = e_solution + e_common
+    assert abs(ln_activity - (ln_solution - ln_common)) <= e_activity
+    e_cv = rt * (common.molar_density * e_activity + abs(ln_activity) * liquid_pressure_error(common)
+                 / common.pressure_density_derivative)
+    return np.array([result.value, estimate, ln_activity]), np.array([e_pi, e_cv, e_activity])
+
+
+@cache
+def slice8_response_sample(q: tuple[float, ...]) -> np.ndarray:
+    t, p, w0, w1, kij, epsilon = q
+    model = methane_ethane((kij, epsilon))
+    x = [w0 / (w0 + w1), w1 / (w0 + w1)]
+    state = model.state(t, P=p, x=x, phase="liquid", derived_properties=True)
+    dp = liquid_pressure_error(state)
+    actions = model.pressure_actions(t, p, x=x, phase="liquid", anchor=state,
+                                     observables=[item[0] for item in RESPONSE_ROWS.values()],
+                                     directions=[PressureActionDirection(0., 1., [0., 0.])])
+    values, errors = [], []
+    for (name, (_, scale)), response in zip(RESPONSE_ROWS.items(), actions.results, strict=True):
+        v = getattr(state, name)
+        assert v is not None and response.status == _core.PropertyActionStatus.Available and response.action is not None
+        values.append(v)
+        errors.append(abs(response.action) * dp + 1e-12 * max(scale, abs(v)))
+    return np.array([values, errors])
+
+
+@cache
+def slice8_osmotic_sample(q: tuple[float, ...]) -> np.ndarray:
+    t, p, *weights, epsilon = q
+    # Shift the document's physical coefficient and rebuild a tape without active coordinates.
+    # The compressed brine is a derivative witness using the EOS coefficients outside the fit's pressure range.
+    source = charged("Born").parameters
+    assert source._document is not None
+    document = changed(_core.ParameterDocument(source._document), {"component/water/dispersion_energy_over_k": epsilon})
+    model = Mixture(Parameters(_core.build_parameters(document), source.component_ids, source.site_ids))
+    return np.array(osmotic_value_errors(model, t, p, [w / sum(weights) for w in weights], "water"))
+
+
+def slice8_stencils(sample: Callable[[tuple[float, ...]], np.ndarray], q: np.ndarray, axes: dict[str, np.ndarray],
+                    row: int, evidence: Any, name: str) -> list[tuple[tuple[str, ...], np.ndarray, float]]:
+    steps = (1., 0.5, 0.25)
+
+    def centered(at: np.ndarray, direction: np.ndarray, h: float,
+                 read: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+        plus, minus = read(at + h * direction), read(at - h * direction)
+        return np.array([plus[0] - minus[0], plus[1] + minus[1]]) / (2 * h)
+
+    def read(at: np.ndarray) -> np.ndarray:
+        return sample(tuple(at))[:, row]
+
+    checks = []
+    patterns = [*((a,) for a in axes), ("T", "P"), ("T", "weight"), ("weight", "weight"),
+                ("weight", "epsilon"), ("P", "epsilon")]
+    for directions in patterns:
+        d = axes[directions[0]]
+        if len(directions) == 1:
+            ladder = np.array([centered(q, d, h, read) for h in steps])
+        else:
+            e = axes[directions[1]]
+            ladder = np.array([centered(q, d, h, lambda at: centered(at, e, h, read)) for h in steps])
+        (coarse, middle, fine), floors = ladder.T
+        refinement = abs(fine - middle)
+        # The fine O(h²) truncation is one third of the last change. As in the native osmotic
+        # check, allow twice that estimate and propagate the operand error through both differences.
+        allowance = 2 * refinement / 3 + floors[-1]
+        evidence.observe(f"asl-slice8/{name}/native-stencil/{'/'.join(directions)}", steps=steps,
+                         differences=ladder[:, 0].tolist(), floors=floors.tolist(), allowance=allowance)
+        assert refinement <= abs(middle - coarse) + floors[-1] + floors[-2], (name, directions, ladder)
+        assert 0 < allowance < abs(fine), (name, directions, ladder)
+        checks.append((directions, ladder, allowance))
+    return checks
+
+
+@pytest.mark.parametrize("name", (*OSMOTIC_ROWS, *RESPONSE_ROWS))
+def test_slice8_installed_actions(name: str, evidence: Any) -> None:
+    """All eight selectors use exact installed actions in the raw weight and active parameter coordinates."""
+    if name in OSMOTIC_ROWS:
+        source = charged("Born").parameters
+        model = Mixture(source, active_parameters=[ActiveParameter(ParameterFamily.DispersionEnergyOverK, (0,))])
+        q = np.array([298.15, 5e7, 1.84, 0.08, 0.08, *model.active_parameter_values])
+        weight_direction = np.array([0., 0., 0., 0.012, 0.012, 0.])
+        sample, index = slice8_osmotic_sample, OSMOTIC_ROWS.index(name)
+        options = slice8_options(model, solvent="water")
+        scale = q[1] if index < 2 else 1.
+    else:
+        model = methane_ethane()
+        q = np.array([200., 5e7, 0.30, 1.70, *model.active_parameter_values])
+        weight_direction = np.array([0., 0., 0.025, 0., 0., 0.])
+        sample, index = slice8_response_sample, tuple(RESPONSE_ROWS).index(name)
+        options = slice8_options(model)
+        _, scale = RESPONSE_ROWS[name]
+
+    unit = np.eye(len(q))
+    axes = {"T": 4 * unit[0], "P": 4e6 * unit[1], "weight": weight_direction, "epsilon": 4 * unit[-1]}
+    expected, floor = sample(tuple(q))[:, index]
+    evidence.observe(f"asl-slice8/{name}/native-value", coordinates=q.tolist(), value=float(expected), floor=float(floor))
+    checks = slice8_stencils(sample, q, axes, index, evidence, name)
+    row, text = options["rows"][name], options["record"]
+    first = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_pressure_property_first_order")
+    args = [*q, text, str(row), "0"]
+    fixed = [False] * len(args)
+    initial = property_fgh(text, q, row, 0)[0]
+    first_before = first._evaluate(args, fixed, 2)
+    returned, gradient, hessian = property_fgh(text, q, row, 2)
+    first_after = first._evaluate(args, fixed, 2)
+    n = len(q)
+    for v, g, h in (first_before, first_after):
+        assert v == initial == returned
+        np.testing.assert_array_equal(g[:n], gradient)
+        assert np.isnan(h[:n * (n + 1) // 2]).all()
+    assert np.isfinite(gradient).all() and np.isfinite(hessian).all()
+    same(evidence, f"asl-slice8/{name}/value", returned, expected, atol=floor + 1e-12 * scale, rtol=1e-10)
+
+    if name in OSMOTIC_ROWS:
+        # A neutral salt increment cannot detect spurious motion along the charge vector.
+        z = np.array([0., 0., 0., 1., -1., 0.])
+        assert abs(gradient @ z) <= 1e-10 * (abs(gradient) @ abs(z))
+        assert np.all(abs(hessian @ z) <= 1e-10 * (abs(hessian) @ abs(z)))
+
+    # Reuse the serialized record but change its live parameter, then return to the original point.
+    shifted = q + axes["epsilon"]
+    shifted_value, shifted_floor = sample(tuple(shifted))[:, index]
+    same(evidence, f"asl-slice8/{name}/shifted-epsilon", property_fgh(text, shifted, row, 0)[0],
+         shifted_value, atol=shifted_floor + 1e-12 * scale, rtol=1e-10)
+    assert property_fgh(text, q, row, 0)[0] == initial
+
+    for directions, ladder, allowance in checks:
+        a = axes[directions[0]]
+        exact = float(gradient @ a) if len(directions) == 1 else float(a @ hessian @ axes[directions[1]])
+        same(evidence, f"asl-slice8/{name}/{'/'.join(directions)}", exact, ladder[-1, 0], atol=allowance, rtol=0.)
+
+
+@pytest.mark.parametrize("pure", [False, True], ids=["finite-mixture", "pure-solvent"])
+def test_slice8_documented_ethane_solvent(pure: bool, evidence: Any) -> None:
+    model = methane_ethane()
+    t, p = 200., 5e7
+    x = [0., 1.] if pure else [0.15, 0.85]
+    options = slice8_options(model, solvent="ethane")
+    q = [t, p, *(2 * fraction for fraction in x), *model.active_parameter_values]
+    if pure:
+        reference = model.reference(t, p, solvent_fractions=x)
+        result = reference.osmotic_pressure(x=x, solvent="ethane")
+        assert result.status == OsmoticPressureStatus.Available
+        assert result.value == result.osmotic_pressure_constant_volume == 0.
+        assert result.candidate
+        liquid_pressure_error(result.candidate.pure)
+        expected, floors = np.zeros((2, len(OSMOTIC_ROWS)))
+    else:
+        expected, floors = osmotic_value_errors(model, t, p, x, "ethane")
+    for name, native, floor in zip(OSMOTIC_ROWS, expected, floors, strict=True):
+        actual = property_fgh(options["record"], q, options["rows"][name], 0)[0]
+        if pure:
+            assert actual == 0., name
+        else:
+            same(evidence, f"asl-slice8/ethane/{name}", actual, native, atol=floor, rtol=1e-10)
+
+
+@pytest.mark.parametrize("name", OSMOTIC_ROWS)
+def test_slice8_osmotic_requires_liquid_solvent(name: str) -> None:
+    model = methane_ethane()
+    vapor = [*STATES["vapor"], 0.6, 1.4, *model.active_parameter_values]
+    phases = ("liquid", "vapor")
+    with_solvent = slice8_options(model, phases, solvent="ethane")
+    no_solvent = slice8_options(model, phases)
+    with pytest.raises(RuntimeError, match=r"(?i)liquid"):
+        property_fgh(with_solvent["equilibrium_record"], vapor, with_solvent["rows"][name], 0, phase="vapor")
+    liquid = [200., 5e7, 0.3, 1.7, *model.active_parameter_values]
+    with pytest.raises(RuntimeError, match=r"(?i)solvent"):
+        property_fgh(no_solvent["equilibrium_record"], liquid, no_solvent["rows"][name], 0)
+
+
+def test_slice8_mechanical_rows_without_calorics(evidence: Any) -> None:
+    model = Mixture(methane_ethane().parameters)
+    options = slice8_options(model, ("vapor",))
+    text, rows = options["record"], options["rows"]
+    t, p = STATES["vapor"]
+    x = [0.3, 0.7]
+    q = [t, p, *x]
+    state = model.state(t, P=p, x=x, phase="vapor", derived_properties=True)
+    assert state.returned_density_branch == DensityBranch.Vapor
+    assert state.speed_of_sound is None and state.joule_thomson_coefficient is None
+    for name in ("speed_of_sound", "joule_thomson_coefficient"):
+        with pytest.raises(RuntimeError, match=r"(?i)missing_?thermochemistry"):
+            property_fgh(text, q, rows[name], 0, phase="vapor")
+    for name in MECHANICAL_ROWS:
+        v, g, h = property_fgh(text, q, rows[name], 2, phase="vapor")
+        assert np.isfinite(g).all() and np.isfinite(h).all()
+        same(evidence, f"asl-slice8/no-calorics/{name}", v, getattr(state, name),
+             atol=1e-12 * RESPONSE_ROWS[name][1], rtol=1e-10)
+
+
+def test_slice8_one_bar_refusal_retains_common_pressure_rows(evidence: Any) -> None:
+    model = charged("Born")
+    options = slice8_options(model, solvent="water")
+    text, rows = options["record"], options["rows"]
+    t, p, x = 298.15, 1e5, [0.92, 0.04, 0.04]
+    reference = model.reference(t, p, solvent_fractions=[1., 0., 0.])
+    result = reference.osmotic_pressure(x=x, solvent="water")
+    assert result.value is None and result.candidate and result.candidate.residual_j_per_mol > 0.
+    assert result.candidate.projected_error_pa > result.candidate.pressure_tolerance_pa
+    if result.status == OsmoticPressureStatus.NoCrossing:
+        assert result.lower and result.upper and result.lower.pure.requested_pressure == 1.
+        assert 0 < result.lower.residual_j_per_mol < result.upper.residual_j_per_mol
+        cause = r"(?i)no[_ ]?crossing"
+    else:
+        # On platforms where the 1 Pa trial falls between representable densities,
+        # require the measured closure miss and adjacent-density witness.
+        trial = result.trial_closure
+        assert result.status == OsmoticPressureStatus.Unresolved and result.trial_pressure_pa == 1.
+        assert trial and trial.witness and trial.relative_residual > trial.relative_tolerance
+        assert trial.witness.lower_residual_pa * trial.witness.upper_residual_pa < 0.
+        cause = r"(?i)unresolved"
+    cv = reference.osmotic_pressure_constant_volume(x=x, solvent="water")
+    activity = reference.solvent_activity(x=x).solvent_activity
+    assert cv is not None and cv > p and activity is not None and 0 < activity < 1
+    q = [t, p, *(2 * fraction for fraction in x)]
+    evidence.observe("asl-slice8/one-bar/native", status=str(result.status),
+                     projected_error_pa=result.candidate.projected_error_pa,
+                     pressure_tolerance_pa=result.candidate.pressure_tolerance_pa,
+                     osmotic_pressure_constant_volume=cv, ln_solvent_activity=math.log(activity))
+    before = [property_fgh(text, q, rows[name], 2) for name in OSMOTIC_ROWS[1:]]
+    with pytest.raises(RuntimeError, match=cause):
+        property_fgh(text, q, rows[OSMOTIC_ROWS[0]], 2)
+    for name, native, initial in zip(OSMOTIC_ROWS[1:], (cv, math.log(activity)), before, strict=True):
+        value_after, g, h = property_fgh(text, q, rows[name], 2)
+        same(evidence, f"asl-slice8/one-bar/{name}", value_after, native, atol=1e-12, rtol=1e-10)
+        for got, want in zip((value_after, g, h), initial, strict=True):
+            assert np.isfinite(got).all()
+            np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("tight", [False, True], ids=["vapor-only", "chemical-closure"])
+def test_slice8_distinguishes_exact_pressure_refusals(tight: bool) -> None:
+    # Exercise the two other native refusals independently of one-bar density resolution.
+    model = Mixture(charged("Born").parameters,
+                    solver_options={"EQUILIBRIUM_ROW_RESIDUAL": math.ulp(1.)**2} if tight else None)
+    t, p, x = (298.15, 5e7, [0.92, 0.04, 0.04]) if tight else (650., 100., [1., 0., 0.])
+    result = model.reference(t, p, solvent_fractions=[1., 0., 0.]).osmotic_pressure(x=x, solvent="water")
+    assert result.value is None
+    if tight:
+        assert result.status == OsmoticPressureStatus.Unresolved and result.candidate
+        assert abs(result.candidate.residual_j_per_mol) > result.chemical_tolerance_j_per_mol
+        assert result.osmotic_pressure_constant_volume is not None
+        status = r"(?i)unresolved"
+    else:
+        assert result.status == OsmoticPressureStatus.PressureLimit
+        assert result.pure_at_solution_pressure and result.pure_at_solution_pressure.density_branch_mismatch
+        assert result.osmotic_pressure_constant_volume is None
+        status = r"(?i)pressure_?limit"
+    options = slice8_options(model, solvent="water")
+    with pytest.raises(RuntimeError, match=status):
+        property_fgh(options["record"], [t, p, *x], options["rows"]["osmotic_pressure"], 0)
+
+
+def test_slice8_rows_coexist_with_halite_and_v5_reads(evidence: Any) -> None:
+    model, legacy, solid, neutral_reference = halite()
+    t, p = 298.15, 1e5
+    result = solve_equilibrium(model, halite_in_water(10., temperature=t, pressure=p))
+    assert result.success and result.solid_amounts[0] > 0., result.message
+    x = result.mole_fractions[:3]
+    q = [t, p, *(2 * fraction for fraction in x), *model.active_parameter_values]
+    options = slice8_options(model, solids=(solid,), neutral_reference=neutral_reference, solvent="water")
+    text, rows = options["record"], options["rows"]
+    solid_row, ln_phi = rows["first_solid"], rows["first_ln_fugacity_coefficient"]
+    for row in (rows["density"], ln_phi, ln_phi + 1, ln_phi + 2, solid_row):
+        for actual, old in zip(property_fgh(text, q, row, 2), property_fgh(legacy, q, row, 2), strict=True):
+            np.testing.assert_array_equal(actual, old)
+    saturation = sum(math.log(x[i]) + property_fgh(text, q, ln_phi + i, 0)[0] for i in (1, 2))
+    same(evidence, "asl-slice8/halite/saturation", property_fgh(text, q, solid_row, 0)[0], saturation,
+         atol=1e-10, rtol=0.)
+    reference = model.reference(t, p, solvent_fractions=[1., 0., 0.])
+    cv = reference.osmotic_pressure_constant_volume(x=x, solvent="water")
+    activity = reference.solvent_activity(x=x).solvent_activity
+    state = model.state(t, P=p, x=x, phase="liquid", derived_properties=True)
+    assert activity is not None and cv is not None
+    for name, native in zip((*OSMOTIC_ROWS[1:], "compressibility_factor"),
+                            (cv, math.log(activity), state.compressibility_factor), strict=True):
+        actual = property_fgh(text, q, rows[name], 0)[0]
+        same(evidence, f"asl-slice8/halite/{name}", actual, native, atol=1e-12, rtol=1e-10)
