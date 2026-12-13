@@ -138,7 +138,9 @@ enum class PropertyObservable {
     TotalIsochoricHeatCapacity,
     MolarVolumeTemperatureDerivative,
     MolarVolumePressureDerivative,
-    LogFugacityCoefficient  // pressure chart only; one result per component, tagged by `component`
+    LogFugacityCoefficient,  // one result per component, tagged by `component`
+    Pressure, CompressibilityFactor, IsothermalCompressibility, IsobaricExpansivity,
+    SpeedOfSound, JouleThomsonCoefficient
 };
 // The first CALORIC_PROPERTY_COUNT members are three families (ideal 0, residual 1, total 2) of
 // five kinds (enthalpy 0, internal energy 1, entropy 2, Cp 3, Cv 4), in that order.
@@ -158,7 +160,7 @@ enum class PropertyActionStatus {
     Available, MissingThermochemistry, OutsideInterval, ThermalBoundary,
     SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
     AssociationResidual, DensityUnavailable, PressureSingular,
-    CentralPropertyUnavailable, Nonfinite
+    CentralPropertyUnavailable, Nonfinite, MissingMolarMass, EnergyOrderUnavailable
 };
 struct EPC_EXCEPTION AssociationJacobianFailure final : std::runtime_error {
     AssociationJacobianFailure(PropertyActionStatus status, const std::string& message)
@@ -182,6 +184,17 @@ struct PropertyActionResult final {
     PropertyActionStatus status = PropertyActionStatus::Nonfinite;
     std::size_t energy_order = 0;
 };
+
+template<class Direction>
+struct DensePropertyActions final {
+    std::vector<Direction> axes;
+    std::vector<std::vector<PropertyActionResult>> jacobian;  // row, axis
+    std::vector<std::vector<std::vector<PropertyActionResult>>> hessian;  // row, axis, axis
+    std::vector<std::string> units;  // per row, for physical increments
+    bool formal_ionic = false;
+};
+using DensePressureActions = DensePropertyActions<PressureActionDirection>;
+using DenseDensityActions = DensePropertyActions<DensityActionDirection>;
 
 enum class DensityBranch { Unspecified, Vapor, Liquid };
 
@@ -380,7 +393,8 @@ struct State final {
     std::optional<double> isothermal_compressibility, isobaric_expansivity, heat_capacity_ratio,
         isentropic_compressibility, speed_of_sound, joule_thomson_coefficient;
     std::optional<std::vector<std::optional<double>>> partial_molar_volume, partial_molar_enthalpy,
-        partial_molar_entropy;  // component order
+        partial_molar_entropy, partial_molar_internal_energy, partial_molar_isobaric_heat_capacity,
+        partial_molar_isochoric_heat_capacity;  // component order
     std::optional<core::Convergence> first_numerical_failure;
     std::vector<core::NumericalRank> rank_records;
 
@@ -732,6 +746,13 @@ public:
         const std::vector<PressureActionDirection>&,
         std::optional<double> = std::nullopt
     ) const;
+    EPC_API DenseDensityActions density_derivatives(double, double, const std::vector<double>&,
+        const std::vector<PropertyObservable>&, const std::vector<DensityActionDirection>&, bool hessian) const;
+    EPC_API DensePressureActions pressure_derivatives(double, double, const std::vector<double>&, DensityBranch,
+        const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&, bool hessian,
+        std::optional<double> anchor = std::nullopt) const;
+    EPC_API DensePressureActions log_fugacity_amount_jacobian(double, double, const std::vector<double>&, DensityBranch,
+        double amount_mol, std::optional<double> anchor = std::nullopt) const;
     // Independent first actions on one pressure-closed center, in input direction order.
     EPC_API std::vector<PropertyActionBatch> pressure_first_actions(
         double, double, const std::vector<double>&, DensityBranch,

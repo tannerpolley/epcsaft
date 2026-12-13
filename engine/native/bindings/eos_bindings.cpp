@@ -174,6 +174,9 @@ void register_eos(nb::module_& module) {
     using namespace epcsaft;
     using bindings::domain_point;
     using bindings::domain_point_if;
+    static constexpr auto dense_available = [](const auto& result) {
+        return std::any_of(result.jacobian.begin(), result.jacobian.end(), bindings::any_available<&PropertyActionResult::value>);
+    };
     using bindings::domain_result;
     register_thermal_inputs(module);
     EPCSAFT_ENUM(module, DomainQuantity, SoluteMolality, IonicStrength, IonMoleFraction, Temperature, Pressure);
@@ -215,10 +218,12 @@ void register_eos(nb::module_& module) {
             IdealIsobaricHeatCapacity, IdealIsochoricHeatCapacity, ResidualEnthalpy, ResidualInternalEnergy,
             ResidualEntropy, ResidualIsobaricHeatCapacity, ResidualIsochoricHeatCapacity, TotalEnthalpy,
             TotalInternalEnergy, TotalEntropy, TotalIsobaricHeatCapacity, TotalIsochoricHeatCapacity,
-            LogFugacityCoefficient, MolarVolumeTemperatureDerivative, MolarVolumePressureDerivative);
+            LogFugacityCoefficient, MolarVolumeTemperatureDerivative, MolarVolumePressureDerivative,
+            Pressure, CompressibilityFactor, IsothermalCompressibility, IsobaricExpansivity, SpeedOfSound, JouleThomsonCoefficient);
     EPCSAFT_ENUM(module, PropertyActionStatus, Available, MissingThermochemistry, OutsideInterval,
             ThermalBoundary, SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
-            AssociationResidual, DensityUnavailable, PressureSingular, CentralPropertyUnavailable, Nonfinite);
+            AssociationResidual, DensityUnavailable, PressureSingular, CentralPropertyUnavailable, Nonfinite,
+            MissingMolarMass, EnergyOrderUnavailable);
     // A native family/slot coordinate increment in its ALG-PARAMETERS unit.
     EPCSAFT_CLASS(module, ParameterActionDirection)
         .def(nb::init<ParameterFamily, std::vector<std::size_t>, double>(), "family"_a, "indices"_a, "value"_a)
@@ -234,6 +239,10 @@ void register_eos(nb::module_& module) {
             "parameter"_a = std::vector<ParameterActionDirection>{})
         EPCSAFT_READONLY(PressureActionDirection, temperature, pressure, composition, parameter);
     EPCSAFT_RESULT(module, PropertyActionResult, observable, component, value, action, status, energy_order);
+    EPCSAFT_DOMAIN_CLASS(module, DenseDensityActions)
+        EPCSAFT_READONLY(DenseDensityActions, axes, jacobian, hessian, units, formal_ionic);
+    EPCSAFT_DOMAIN_CLASS(module, DensePressureActions)
+        EPCSAFT_READONLY(DensePressureActions, axes, jacobian, hessian, units, formal_ionic);
     EPCSAFT_ENUM(module, DensityBranch, Unspecified, Vapor, Liquid)
         .def("__int__", [](DensityBranch value) { return static_cast<int>(value); });
     using Diagnostics = PropertyActionDiagnostics;
@@ -325,7 +334,8 @@ void register_eos(nb::module_& module) {
             density_branch, stable_root_count)
         EPCSAFT_EACH(STATE_FIELD, State, unavailable_properties, rank_records, isothermal_compressibility, isobaric_expansivity, heat_capacity_ratio,
             isentropic_compressibility, speed_of_sound, joule_thomson_coefficient, partial_molar_volume,
-            partial_molar_enthalpy, partial_molar_entropy)
+            partial_molar_enthalpy, partial_molar_entropy, partial_molar_internal_energy,
+            partial_molar_isobaric_heat_capacity, partial_molar_isochoric_heat_capacity)
         EPCSAFT_EACH(STATE_FIELD, State, total_helmholtz, total_gibbs, residual_gibbs, fugacity, fugacity_coefficient, molar_mass)
     for (std::size_t i = 0; i < CALORIC_PROPERTY_COUNT; ++i) {
         const auto observable = static_cast<PropertyObservable>(i);
@@ -455,6 +465,23 @@ void register_eos(nb::module_& module) {
                 bindings::any_available<&PropertyActionBatch::molar_density>);
         }, "temperature"_a, "pressure"_a, "mole_fractions"_a, "branch"_a,
              "observables"_a, "directions"_a, "anchor_density"_a = std::nullopt, "workers"_a = 1)
+        .def("density_derivatives", [](const HelmholtzModel& model, double t, double rho, const std::vector<double>& x,
+                                       const std::vector<PropertyObservable>& rows,
+                                       const std::vector<DensityActionDirection>& axes, bool hessian) {
+            return domain_point_if(model.density_derivatives(t, rho, x, rows, axes, hessian), model, x, t,
+                std::nullopt, rho, dense_available);
+        }, "temperature"_a, "molar_density"_a, "mole_fractions"_a, "observables"_a, "axes"_a, "hessian"_a)
+        .def("pressure_derivatives", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
+                                        DensityBranch branch, const std::vector<PropertyObservable>& rows,
+                                        const std::vector<PressureActionDirection>& axes, bool hessian, std::optional<double> anchor) {
+            return domain_point_if(model.pressure_derivatives(t, p, x, branch, rows, axes, hessian, anchor),
+                model, x, t, p, std::nullopt, dense_available);
+        }, "temperature"_a, "pressure"_a, "mole_fractions"_a, "branch"_a, "observables"_a, "axes"_a, "hessian"_a, "anchor_density"_a)
+        .def("log_fugacity_amount_jacobian", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
+                                                 DensityBranch branch, double n, std::optional<double> anchor) {
+            return domain_point_if(model.log_fugacity_amount_jacobian(t, p, x, branch, n, anchor),
+                model, x, t, p, std::nullopt, dense_available);
+        }, "temperature"_a, "pressure"_a, "mole_fractions"_a, "branch"_a, "amount_mol"_a, "anchor_density"_a)
         .def("pressure_action_difference", &HelmholtzModel::pressure_action_difference, "temperature"_a,
              "pressure"_a, "mole_fractions"_a, "branch"_a, "observables"_a, "direction"_a,
              "step"_a, "tau"_a, "kappa"_a)

@@ -15,7 +15,7 @@ from .packet_lookup import _selected_packet_identifiers
 from .parameters import Parameters
 from .state_point import (
     STATE_INPUT_PAIRS, STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _DERIVATIVE_NAMES, _FIELDS,
-    _MOLAR_CALORIC_TOTALS, _MOLAR_TARGETS, _NAMES, _PHASE_INPUTS, _REASONS, _aggregation, _as_vector,
+    _CALORICS, _MOLAR_CALORIC_TOTALS, _MOLAR_TARGETS, _NAMES, _NO_OBSERVABLE, _PHASE_INPUTS, _REASONS, _aggregation, _as_vector,
     _chemistry_fields, _identifier, _property_derivative_spec, _property_refusal, admit_state_input_pair,
 )
 
@@ -137,7 +137,9 @@ _SCALAR_PROPS = (
 )
 _SINGLE_PHASE_PROPS = {
     name.casefold(): (name, _FIELDS.get(name.split(".")[0], (None, None, "Mole"))[2])
-    for name in (*_FIELDS, *(key for key, (_, reason) in STATE_PROPERTY_DERIVATIVES.items() if reason is None))
+    # The material-object protocol carries the established scalar and vector derivatives only.
+    for name in (*_FIELDS, *(f"{prop}.D{axis}" for prop in (*_CALORICS, "volume", "logFugacityCoefficient")
+                              for axis in ("temperature", "pressure")), "volume.Dmoles", "enthalpy.Dmoles", "entropy.Dmoles")
 }
 type _Owner = str | tuple[str, str] | None
 type _Values = tuple[float, ...]
@@ -521,6 +523,7 @@ class PropertyPackage:
                 vector = _as_vector(value)
                 if any(item is None or not isfinite(item) for item in vector):
                     action = view.property_results.get(name)
+                    assert not isinstance(action, _core.DensePressureActions)
                     status = (
                         tuple(item.status for item in action) if isinstance(action, list) else
                         action.status if action is not None else (state.thermochemistry_status, state.unavailable_properties)
@@ -558,7 +561,7 @@ class PropertyPackage:
                 continue
             if "." in prop:
                 _, _, reason = _property_derivative_spec(prop)
-                raise ECapeLimitedImpl(f"{method}: {prop}: {reason}")
+                raise ECapeLimitedImpl(f"{method}: {prop}: {reason or _NO_OBSERVABLE}")
             try:
                 name = _identifier(prop)
             except StatePointError as error:

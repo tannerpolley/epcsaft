@@ -1048,9 +1048,21 @@ class PropertyObservable:
     MolarVolumePressureDerivative: PropertyObservable
     """Molar volume derivative at fixed temperature and composition, m³/(mol Pa)."""
     LogFugacityCoefficient: PropertyObservable
-    """Natural logarithm of the component fugacity coefficient, dimensionless; pressure-chart only,
+    """Natural logarithm of the component fugacity coefficient, dimensionless,
     one returned result per component.
     """
+    Pressure: PropertyObservable
+    """EOS pressure on the density chart or prescribed pressure on the pressure chart, Pa."""
+    CompressibilityFactor: PropertyObservable
+    """Achieved EOS compressibility factor, dimensionless."""
+    IsothermalCompressibility: PropertyObservable
+    """Isothermal compressibility, 1/Pa."""
+    IsobaricExpansivity: PropertyObservable
+    """Isobaric expansivity, 1/K."""
+    SpeedOfSound: PropertyObservable
+    """Frozen sound speed, m/s."""
+    JouleThomsonCoefficient: PropertyObservable
+    """Isenthalpic temperature slope, K/Pa."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -1085,6 +1097,10 @@ class PropertyActionStatus:
     """The central observable is unavailable."""
     Nonfinite: PropertyActionStatus
     """A required value or derivative is nonfinite."""
+    MissingMolarMass: PropertyActionStatus
+    """A consumed species mass is missing."""
+    EnergyOrderUnavailable: PropertyActionStatus
+    """The required energy coefficient is unsupported."""
 
 class ParameterActionDirection:
     """Physical increment of one native parameter direction."""
@@ -1344,6 +1360,24 @@ class PropertyActionDiagnostics:
 
     first_numerical_failure: Optional[Convergence]
     """Earliest observed numerical refusal, separate from final convergence."""
+
+class DenseDensityActions:
+    """Derivative entries in observable/component order, then axis order."""
+    axes: list[DensityActionDirection]
+    jacobian: list[list[PropertyActionResult]]
+    hessian: list[list[list[PropertyActionResult]]]
+    units: list[str]
+    formal_ionic: bool
+    domain_violations: list[OutsideDomain] | None
+
+class DensePressureActions:
+    """Derivative entries in observable/component order, then axis order."""
+    axes: list[PressureActionDirection]
+    jacobian: list[list[PropertyActionResult]]
+    hessian: list[list[list[PropertyActionResult]]]
+    units: list[str]
+    formal_ionic: bool
+    domain_violations: list[OutsideDomain] | None
 
 class PropertyActionBatch:
     """Property actions sharing one central state and implicit work."""
@@ -1648,6 +1682,14 @@ class State:
     properties were not requested; otherwise a length-n list. Entries are None
     without a positive finite pressure slope or admitted thermochemistry, for unavailable
     insertions, or for nonfinite results."""
+    partial_molar_internal_energy: Optional[list[Optional[float]]]
+    """Derived partial internal energies in J/mol. Each species needs its own thermal record.
+    Individual ion entries use the formal EOS convention.
+    """
+    partial_molar_isobaric_heat_capacity: Optional[list[Optional[float]]]
+    """Derived partial isobaric heat capacities in J/(mol K), in component order."""
+    partial_molar_isochoric_heat_capacity: Optional[list[Optional[float]]]
+    """Derived partial frozen Cv in J/(mol K), differentiated in amounts at fixed T and P."""
     partial_molar_entropy: Optional[list[Optional[float]]]
     """Partial molar entropies in J/(mol K), in component_ids order. None when derived
     properties were not requested; otherwise a length-n list. Entries are None
@@ -1925,6 +1967,9 @@ class StateBatch:
     joule_thomson_coefficient: list[Optional[Optional[float]]]
     partial_molar_volume: list[Optional[Optional[list[Optional[float]]]]]
     partial_molar_enthalpy: list[Optional[Optional[list[Optional[float]]]]]
+    partial_molar_internal_energy: list[Optional[Optional[list[Optional[float]]]]]
+    partial_molar_isobaric_heat_capacity: list[Optional[Optional[list[Optional[float]]]]]
+    partial_molar_isochoric_heat_capacity: list[Optional[Optional[list[Optional[float]]]]]
     partial_molar_entropy: list[Optional[Optional[list[Optional[float]]]]]
     first_numerical_failure: list[Optional[Optional[Convergence]]]
 
@@ -2041,9 +2086,17 @@ class HelmholtzModel:
 
         Notes
         -----
-        One through three directions form the mixed contraction; none returns values only. All action units equal the observable unit. LogFugacityCoefficient is refused on this chart; see ALG-ACTIONS.
+        One through three directions form the mixed contraction; none returns values only. All action units equal the observable unit.
         """
         ...
+    def density_derivatives(self, temperature: float, molar_density: float, mole_fractions: Sequence[float],
+                            observables: Sequence[PropertyObservable], axes: Sequence[DensityActionDirection],
+                            hessian: bool) -> DenseDensityActions: ...
+    def pressure_derivatives(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
+                             branch: DensityBranch, observables: Sequence[PropertyObservable], axes: Sequence[PressureActionDirection],
+                             hessian: bool, anchor_density: float | None) -> DensePressureActions: ...
+    def log_fugacity_amount_jacobian(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
+                                     branch: DensityBranch, amount_mol: float, anchor_density: float | None) -> DensePressureActions: ...
     def pressure_first_actions(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
                                branch: DensityBranch, observables: Sequence[PropertyObservable],
                                directions: Sequence[PressureActionDirection],
@@ -4548,6 +4601,7 @@ def salt_solute_molalities(model: HelmholtzModel, solvent: int, salts: Mapping[s
     """Expand named neutral ion formulas to species molalities in component order."""
     ...
 
+def feed_inventory(model: HelmholtzModel, feed: FeedSpec) -> tuple[list[float], float]: ...
 def feed_composition(model: HelmholtzModel, feed: FeedSpec) -> list[float]: ...
 
 @overload

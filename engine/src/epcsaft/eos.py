@@ -62,6 +62,8 @@ ParameterActionDirection = _core.ParameterActionDirection
 PropertyActionDiagnostics = _core.PropertyActionDiagnostics
 PropertyActionResult = _core.PropertyActionResult
 PropertyActionBatch = _core.PropertyActionBatch
+DenseDensityActions = _core.DenseDensityActions
+DensePressureActions = _core.DensePressureActions
 ParameterError = _core.ParameterError
 EosError = _core.EosError
 DensityStructureError = _core.DensityStructureError
@@ -627,7 +629,7 @@ class Mixture:
         batch : PropertyActionBatch
             Values and directional contractions in each observable's unit:
             molar energy in J/mol and entropy/heat capacity in J/(mol K).
-            LogFugacityCoefficient requires pressure_actions. Unavailable entries
+            LogFugacityCoefficient uses EOS pressure. Unavailable entries
             retain their native causes.
 
         Raises
@@ -745,6 +747,40 @@ class Mixture:
             self._model.pressure_first_actions, T, P, x, phase, observables, directions, anchor, workers=workers,
         )
 
+    def density_derivatives(
+        self, T: float, rho: float, *, x: Sequence[float] | None = None, observables: Sequence[PropertyObservable],
+        axes: Sequence[DensityActionDirection], hessian: bool | None = None,
+    ) -> DenseDensityActions:
+        """Extract the Jacobian and optional Hessian in ordered density-chart directions.
+
+        Read jacobian[row][axis] and hessian[row][axis][axis] as tagged action results.
+        Rows and SI units follow density_actions. Composition axes preserve normalization and charge.
+        """
+        return self._model.density_derivatives(T, rho, self._composition(x), observables,
+                                              self._directions(axes, "molar_density", DensityActionDirection), bool(hessian))
+
+    def pressure_derivatives(
+        self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str, observables: Sequence[PropertyObservable],
+        axes: Sequence[PressureActionDirection], hessian: bool | None = None, anchor: State | None = None,
+    ) -> DensePressureActions:
+        """Extract ordered Jacobian and optional Hessian entries on one pressure branch.
+
+        The tagged entries follow density_derivatives with pressure_actions directions and units.
+        """
+        return self._model.pressure_derivatives(T, P, self._composition(x), _branch(phase), observables,
+            self._directions(axes, "pressure", PressureActionDirection), bool(hessian), _anchor_density(anchor))
+
+    def log_fugacity_amount_jacobian(
+        self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str, amount_mol: float,
+        anchor: State | None = None,
+    ) -> DensePressureActions:
+        """Return fixed-T,P derivatives of log phi by phase amounts in 1/mol, in component order.
+
+        The EOS single-ion gauge applies when formal_ionic is true. Physical contractions
+        require charge-neutral directions on both sides of the matrix.
+        """
+        return self._model.log_fugacity_amount_jacobian(T, P, self._composition(x), _branch(phase),
+                                                        amount_mol, _anchor_density(anchor))
 
     def pressure_action_difference(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,

@@ -923,7 +923,7 @@ def test_unoffered_properties(benzene: Pure) -> None:
         ),
         ("Dmass Hmass Smass Umass Qmass mass_density specific_enthalpy", "Mole basis"),
         ("enthalpyF enthalpyNF entropyF entropyNF", "missing formation reference"),
-        ("enthalpy.DmolFraction logFugacityCoefficient.Dmoles", "charge"),
+        ("enthalpy.DmolFraction", "charge"),
         ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", r"point\.reference"),
         ("viscosity thermalConductivity diffusionCoefficient surfaceTension", "transport"),
         ("excessEnthalpy pH pOH dissociationConstant flow totalFlow", "no native"),
@@ -1002,7 +1002,16 @@ def test_homogeneous_derivatives(aromatics: Mixture) -> None:
     point = StatePoint(model, fraction=x, temperature=450.0, pressure=3e6, phase="Liquid")
     for name in ("enthalpy", "entropy", "volume"):
         assert point[f"{name}.Dmoles".upper()] == getattr(point.state, f"partial_molar_{name}")
+    assert point["internalEnergy.Dmoles"] == point.state.partial_molar_internal_energy
+    assert point["heatCapacityCp.Dmoles"] == point.state.partial_molar_isobaric_heat_capacity
+    assert point["heatCapacityCv.Dmoles"] == point.state.partial_molar_isochoric_heat_capacity
     props = {
+        "pressure": PropertyObservable.Pressure,
+        "compressibilityFactor": PropertyObservable.CompressibilityFactor,
+        "compressibility": PropertyObservable.IsothermalCompressibility,
+        "isobaricExpansivity": PropertyObservable.IsobaricExpansivity,
+        "speedOfSound": PropertyObservable.SpeedOfSound,
+        "jouleThomsonCoefficient": PropertyObservable.JouleThomsonCoefficient,
         "enthalpy": PropertyObservable.TotalEnthalpy,
         "entropy": PropertyObservable.TotalEntropy,
         "internalEnergy": PropertyObservable.TotalInternalEnergy,
@@ -1034,15 +1043,23 @@ def test_homogeneous_derivatives(aromatics: Mixture) -> None:
         action = point.derivative("volume", wrt=wrt)
         assert isinstance(action, PropertyActionResult)
         assert action.value == point[f"volume.D{wrt}"] == partial.value
+    dot = point["logFugacityCoefficient.Dtemperature"]
     density = point.density
     point.update(temperature=450.0, density=density)
+    fixed_rho = point.derivative("logFugacityCoefficient", wrt="temperature")
+    assert isinstance(fixed_rho, list) and [row.component for row in fixed_rho] == [0, 1]
+    assert all(row.action != value for row, value in zip(fixed_rho, dot, strict=True))
+    assert [row.action for row in fixed_rho] == [row.action for row in model.density_actions(
+        450.0, density, x=x, observables=[PropertyObservable.LogFugacityCoefficient],
+        directions=[DensityActionDirection(temperature=1.0, composition=zero_x)],
+    ).results]
     for wrt, density_direction in (
         ("temperature", DensityActionDirection(temperature=1.0, composition=zero_x)),
         ("density", DensityActionDirection(molar_density=1.0, composition=zero_x)),
         (("composition", (1.0, -1.0)), DensityActionDirection(composition=(1.0, -1.0))),
         (("active_parameters", parameter), DensityActionDirection(composition=zero_x, parameter=unit_parameter)),
     ):
-        for name in ("enthalpy", "entropy", "internalEnergy", "heatCapacityCp", "heatCapacityCv"):
+        for name in props.keys() - {"logFugacityCoefficient"}:
             partial = model.density_actions(450.0, density, x=x, observables=[props[name]], directions=[density_direction]).results[0]
             action = point.derivative(name, wrt=wrt)
             assert isinstance(action, PropertyActionResult)
@@ -1278,6 +1295,37 @@ assert point.success and "pint" not in sys.modules
     )
 
 
+def test_fixed_phase_amount_jacobian(evidence: Any) -> None:
+    model = methane_ethane("methane", "ethane")
+    feed = eq.Amounts({"methane": 0.3, "ethane": 0.7})
+    split = StatePoint(model, feed=feed, temperature=250.0, pressure=3.75e6, phase=("Liquid", "Vapor"))
+    assert split.success and split.result is not None
+    liquid = split.phase("L")
+    amount = split.result.amounts[0]
+    assert 0 < amount < 1
+    key = "logFugacityCoefficient.Dmoles"
+    matrix = liquid[key]
+    expected = model.log_fugacity_amount_jacobian(
+        liquid.temperature, liquid.pressure, x=liquid.fraction, phase="liquid", anchor=liquid.state, amount_mol=amount,
+    )
+    assert matrix == [[row.action for row in column] for column in expected.jacobian]
+    assert matrix[0][0] != 0.0
+    evidence.observe("fixed-phase/liquid", amount_mol=amount, x=liquid.fraction, jacobian=matrix)
+    point = StatePoint(model, feed=eq.Amounts({"methane": 0.6, "ethane": 1.4}),
+                       temperature=180.0, pressure=3e6, phase="Liquid")
+    twice = point[key][0][0]
+    point.update(temperature=180.0, pressure=3e6, phase="Liquid")
+    assert point.quantity(key).m_as("1/mol")[0, 0] == twice
+    doubled = StatePoint(model, feed=eq.Amounts({"methane": 1.2, "ethane": 2.8}),
+                         temperature=180.0, pressure=3e6, phase="Liquid")
+    assert doubled[key][0][0] == pytest.approx(twice / 2, rel=1e-10, abs=0)
+    evidence.observe("fixed-phase/doubled", two_mol=twice, four_mol=doubled[key][0][0])
+    fraction = StatePoint(model, fraction=(0.3, 0.7), temperature=180.0, pressure=3e6, phase="Liquid")
+    assert twice != 0.0 and twice == pytest.approx(fraction[key][0][0] / 2, rel=1e-10, abs=0)
+    with pytest.raises(ParameterError, match="phase amount"):
+        model.log_fugacity_amount_jacobian(180.0, 3e6, x=(0.3, 0.7), phase="liquid", amount_mol=0)
+
+
 def test_propane_and_methane_ethane_derivatives(evidence: Any) -> None:
     base = propane()
     active = regression.active_parameter(base.parameters, "dispersion_energy_over_k", "propane")
@@ -1328,9 +1376,8 @@ def test_derivative_refusals_before_actions(benzene: Pure, monkeypatch: pytest.M
     monkeypatch.setattr(Mixture, "density_actions", unexpected)
     monkeypatch.setattr(eq, "derivative", unexpected)
     for names, reason in (
-        ("heatCapacityCp.Dmoles internalEnergy.Dmoles heatCapacityCv.Dmoles", "no native partial molar field"),
         (
-            "logFugacityCoefficient.Dmoles density.DmolFraction temperature.DmolFraction pressure.DmolFraction "
+            "density.DmolFraction temperature.DmolFraction pressure.DmolFraction "
             "fraction.DmolFraction phaseFraction.DmolFraction volume.DmolFraction enthalpy.DmolFraction "
             "entropy.DmolFraction internalEnergy.DmolFraction heatCapacityCp.DmolFraction heatCapacityCv.DmolFraction "
             "logFugacityCoefficient.DmolFraction compressibilityFactor.DmolFraction compressibility.DmolFraction "
@@ -1338,10 +1385,8 @@ def test_derivative_refusals_before_actions(benzene: Pure, monkeypatch: pytest.M
             "native composition directions keep total and charge fixed",
         ),
         (
-            "compressibilityFactor.Dtemperature compressibilityFactor.Dpressure compressibilityFactor.Dmoles "
-            "compressibility.Dtemperature compressibility.Dpressure compressibility.Dmoles "
-            "speedOfSound.Dtemperature speedOfSound.Dpressure speedOfSound.Dmoles "
-            "jouleThomsonCoefficient.Dtemperature jouleThomsonCoefficient.Dpressure jouleThomsonCoefficient.Dmoles",
+            "compressibilityFactor.Dmoles compressibility.Dmoles isobaricExpansivity.Dmoles "
+            "speedOfSound.Dmoles jouleThomsonCoefficient.Dmoles",
             "no native derivative observable",
         ),
     ):
@@ -1368,7 +1413,7 @@ def test_derivative_refusals_before_actions(benzene: Pure, monkeypatch: pytest.M
         with pytest.raises(StatePointError, match=reason):
             equilibrium.derivative(of, wrt=wrt)
     with pytest.raises(StatePointError, match="no native derivative observable on this state pair"):
-        density_point.derivative("pressure", wrt="temperature")
+        density_point.derivative("volume", wrt="temperature")
     with pytest.raises(StatePointError, match="no native molar-volume action for this direction"):
         point.derivative("volume", wrt=("composition", (0.0,)))
 

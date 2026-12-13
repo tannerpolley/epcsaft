@@ -6,6 +6,7 @@ import pytest
 
 from epcsaft import (
     DensityActionDirection,
+    DomainWarning,
     Mixture,
     ParameterError,
     Parameters,
@@ -174,3 +175,29 @@ def test_public_action_rejects_invalid_directions() -> None:
             298.15, 55000.0, x=(0.98, 0.01, 0.01), observables=(observable,),
             directions=(DensityActionDirection(0.0, 0.0, (0.0, 0.001, -0.001)),),
         )
+
+
+def test_dense_axes_and_independent_response_availability() -> None:
+    model = Mixture(Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane", "ethane")))
+    o = PropertyObservable
+    x = (0.4, 0.6)
+    axes = [DensityActionDirection(molar_density=1, composition=(0, 0)), DensityActionDirection(composition=(1, -1))]
+    rows = [o.Pressure, o.LogFugacityCoefficient, o.IsothermalCompressibility, o.IsobaricExpansivity,
+            o.JouleThomsonCoefficient, o.SpeedOfSound]
+    dense = model.density_derivatives(300, 200, x=x, observables=rows, axes=axes, hessian=True)
+    assert dense.units == ["Pa", "1", "1", "1/Pa", "1/K", "K/Pa", "m/s"]
+    assert [a.molar_density for a in dense.axes] == [1, 0]
+    assert dense.jacobian[0][0].action == pytest.approx(model.state(300, rho=200, x=x).pressure_density_derivative,
+                                                       rel=1e-10, abs=0)
+    assert [dense.jacobian[i][0].component for i in (1, 2)] == [0, 1]
+    assert all(entry.action is not None for row in dense.jacobian[:5] for entry in row)
+    assert all(entry.status == PropertyActionStatus.MissingThermochemistry and entry.action is None
+               for row in dense.jacobian[5:] for entry in row)
+    assert dense.hessian[2][0][1].action == dense.hessian[2][1][0].action
+    assert dense.hessian[4][0][1].energy_order == 4 and dense.hessian[4][0][1].action is not None
+    assert dense.hessian[6][1][1].status == PropertyActionStatus.MissingThermochemistry
+    with pytest.warns(DomainWarning, match="methane-fit-range"):
+        outside = model.density_derivatives(301, 200, x=x, observables=[o.Pressure], axes=axes)
+    assert outside.domain_violations and outside.jacobian[0][0].action is not None
+    with pytest.raises(ParameterError, match="composition balance"):
+        model.density_derivatives(300, 200, x=x, observables=rows, axes=[DensityActionDirection(composition=(1, 0))])

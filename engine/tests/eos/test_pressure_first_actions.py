@@ -258,3 +258,44 @@ def test_pressure_first_actions_validate_every_direction_before_density() -> Non
     ):
         model.pressure_first_actions(T, P, **state, directions=[*directions, invalid])
     assert not any(span.name == "solve_density" for span in trace.spans)
+
+
+def test_pressure_control_and_achieved_compressibility(evidence: Any) -> None:
+    from tests.packets import parameters_json
+
+    params = epcsaft.Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane",))
+    model = epcsaft.Pure(params, solver_options={"DENSITY_ROOT_RESIDUAL": 1e-7})
+    state = model.state(200, P=1e6, phase="vapor")
+    assert abs(state.pressure - 1e6) / (state.molar_density * epcsaft.GAS_CONSTANT_J_PER_MOL_K * 200) > 1e-10
+    assert state.log_fugacity_coefficient is not None
+    evidence.observe("methane/control", target_pa=1e6, achieved_pa=state.pressure, rho=state.molar_density,
+                     z=state.compressibility_factor, log_phi=state.log_fugacity_coefficient)
+    o = epcsaft.PropertyObservable
+    rows = [o.Pressure, o.CompressibilityFactor, o.LogFugacityCoefficient]
+    d = PressureActionDirection(temperature=1, pressure=1234)
+    for order, expected in enumerate((None, 1234, 0, 0)):
+        control, z, phi = model.pressure_actions(200, 1e6, phase="vapor", observables=rows, directions=[d] * order).results
+        assert control.value == 1e6 and control.action == expected and control.energy_order == 0
+        assert z.value == pytest.approx(state.compressibility_factor, rel=1e-10, abs=0)
+        assert phi.value == pytest.approx(state.log_fugacity_coefficient[0], rel=1e-10, abs=0)
+        assert z.energy_order == phi.energy_order == order + 1
+
+
+def test_response_actions_match_clapeyron(evidence: Any) -> None:
+    from tests.eos.test_state import _CLAPEYRON, _basic_model
+
+    model = _basic_model("methane-ethane")
+    x = (0.4, 0.6)
+    ref, _ = _CLAPEYRON["methane-ethane", 200.0, x]
+    o = epcsaft.PropertyObservable
+    rows = [o.SpeedOfSound, o.IsothermalCompressibility, o.IsobaricExpansivity, o.JouleThomsonCoefficient]
+    axes = [PressureActionDirection(temperature=1, composition=(0, 0)), PressureActionDirection(pressure=1, composition=(0, 0))]
+    batch = model.pressure_first_actions(300, ref[0], x=x, phase="vapor", observables=rows, directions=axes)
+    dense = model.pressure_derivatives(300, ref[0], x=x, phase="vapor", observables=rows, axes=axes)
+    assert dense.hessian == []
+    for i, expected in enumerate((ref[7], ref[3], ref[4], ref[8])):
+        row = batch[0].results[i]
+        assert row.value == pytest.approx(expected, rel=1e-10, abs=0)
+        assert row.action is not None and row.action == dense.jacobian[i][0].action
+        assert dense.jacobian[i][1].action == batch[1].results[i].action
+        evidence.observe(f"Clapeyron-0.6.29/{enum_name(row.observable)}", model=row.value, reference=expected)
