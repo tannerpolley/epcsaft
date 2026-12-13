@@ -9,6 +9,7 @@ struct BoundaryLocation final {
     BoundaryPath lambda, theta;
     BoundaryIndicator denominator, numerator;
     std::optional<double> action;
+    std::string cause;
 };
 
 // Selectors use boundary ordinals, including the vanishing phase. Path actions

@@ -653,6 +653,67 @@ void halite() {
     verify_refinements({&before,&after,&left,&right,&before_rate,&after_rate,&position});
 }
 
+void solid_bounds() {
+    const auto model = brine();
+    const auto ms = saturation(model);
+    const std::vector<SolvedStateObservable> reads{{O::SolidAmount},{O::SolidSaturationIndex}};
+    for (bool thermal : {false,true}) {
+        auto p = salt(ms.value);
+        auto& solid = p.solids[0];
+        solid.amount = AmountSpec::pinned(0);
+        if (thermal) solid.correlation->temperature_min = p.temperature.value;
+        else solid.pressure_max_pa = p.pressure.value;
+        const std::string cause = thermal ? "solid halite: temperature_min" : "solid halite: pressure_max_pa";
+        const auto c = compile_problem(model,p);
+        BoundaryEvent e{};
+        e.kind = BoundaryKind::SolidExhausted;
+        e.name = "halite";
+        e.boundary = solve(model,p);
+        e.locator_radii = BoundaryControls{0,0,{0,ms.error,ms.error}};
+        const auto water = p.feed.values[0];
+        e.path.direction = direction(thermal ? -1 : 0, thermal ? 0 : 1, {water,0,0},0);
+        const auto check = [&](bool before) {
+            const auto result = boundary_actions(c,e,reads);
+            const auto& event = result.event;
+            const auto& valid = before ? event.before : event.after;
+            const auto& invalid = before ? event.after : event.before;
+            std::printf("%s valid %s slope %.17g rejected %s\n", e.name.c_str(), before ? "before" : "after",
+                        valid.indicator.slope.value_or(NAN), invalid.indicator.cause.c_str());
+            CHECK(event.status == BoundaryStatus::InconsistentEventSide && event.cause == cause);
+            CHECK(valid.actions && valid.indicator.resolved() && !invalid.actions);
+            CHECK(invalid.indicator.status == SolvedStateActionStatus::OutsideInterval && invalid.indicator.cause == cause);
+            CHECK(invalid.indicator.value && event.boundary.solid_amounts[0] == 0);
+        };
+        check(true);
+        e.kind = BoundaryKind::SolidOnset;
+        e.path.direction = direction(thermal ? 1 : 0, thermal ? 0 : -1, {-water,0,0},0);
+        check(false);
+        if (thermal) continue;
+        e.kind = BoundaryKind::SolidExhausted;
+        e.path.direction = direction(0,0,{water,0,0},0);
+        BoundaryLocation location{};
+        location.coordinate = "pressure_pa";
+        location.lambda.direction = direction(0,1,{0,0,0},0);
+        location.theta.direction = direction(0,0,{0,0,0},1);
+        const auto partial = [&](bool lambda) {
+            const auto result = boundary_actions(c,e,reads,location);
+            const auto& l = *result.location;
+            CHECK(result.event.status == BoundaryStatus::Transverse && result.event.before.actions && result.event.after.actions);
+            CHECK(!l.action && l.cause == cause);
+            CHECK((lambda ? l.denominator : l.numerator).status == SolvedStateActionStatus::OutsideInterval);
+            CHECK((lambda ? l.numerator : l.denominator).status == SolvedStateActionStatus::Available);
+        };
+        partial(true);
+        location.coordinate = "water_kg";
+        location.lambda = e.path;
+        location.theta.uncertainty = direction(0,1,{0,0,0},0);
+        partial(false);
+        e.path.uncertainty = location.theta.uncertainty;
+        const auto uncertain = boundary_actions(c,e,reads);
+        CHECK(uncertain.event.cause == cause && !uncertain.event.before.actions && !uncertain.event.after.actions);
+    }
+}
+
 void pure_saturation() {
     const HelmholtzModel model(properties_support::ethane());
     auto p = equilibrium_support::bubble_at(250);
@@ -699,6 +760,7 @@ int main(int argc, char** argv) {
     return recording_support::run(argc, argv, {
         {{"native.boundary-event.bubble", "bubble"}, bubble},
         {{"native.boundary-event.halite", "halite"}, halite},
+        {{"native.boundary-event.solid-bounds", "solid-bounds"}, solid_bounds},
         {{"native.boundary-event.reference-errors", "reference-errors"}, reference_errors},
         {{"native.boundary-event.row-errors", "row-errors"}, row_errors},
         {{"native.boundary-event.pure-saturation", "pure-saturation"}, pure_saturation},

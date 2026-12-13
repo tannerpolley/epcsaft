@@ -14,6 +14,14 @@ struct Switch {
     std::size_t ordinal, column;
 };
 
+struct Motion {
+    double t, p, ut, up;
+    explicit Motion(const BoundaryPath& path)
+        : t(path.direction.temperature_k), p(path.direction.pressure_pa),
+          ut(path.uncertainty ? path.uncertainty->temperature_k : 0),
+          up(path.uncertainty ? path.uncertainty->pressure_pa : 0) {}
+};
+
 // The pinned chart and the TP chart differ by one amount slot and the
 // released intensive (fluids). The basis and the order of duals are unchanged.
 struct Limit {
@@ -63,19 +71,13 @@ struct Limit {
 
     // The border fixes the external path speed at one. Eliminate that scalar,
     // then differentiate the normalization t / sqrt(t' W t) in the projection.
-    Status estimate(const BoundaryPath& path, const Series& tangent, BoundaryIndicator& result, bool normalize) {
+    Status estimate(const BoundaryPath& path, const Series& tangent, const Series& du, BoundaryIndicator& result, bool normalize) {
         const auto& c = system;
         const auto& at = center.at;
         const auto n = tangent.size(), m = controls.size();
         const auto& j = center.jacobian;
         const auto& f = *center.factor;
         const auto d = Direction(c, at, path.direction).control;
-        Series du(m);
-        if (path.uncertainty) {
-            validate_request(c, {{{Kind::Temperature}}, {*path.uncertainty}});
-            du = Direction(c, at, *path.uncertainty).control;
-            if (vector(du).minCoeff() < 0) throw std::invalid_argument("negative path uncertainty");
-        }
         const Vector t = vector(tangent);
         const bool si = quantity == Quantity::NegativeSaturationIndex;
         RowSeriesErrors budget;
@@ -192,14 +194,54 @@ struct Limit {
         return Status::Available;
     }
 
+    // Before moves against the path. Both signs must be admissible for a
+    // location partial, including when a center interval touches an endpoint.
+    std::string source_bound(Motion d, BoundarySide side, const std::vector<SolvedStateObservable>& reads) const {
+        const auto outward = [side](double rate, double error) {
+            return (side == BoundarySide::Both ? std::abs(rate) : side == BoundarySide::Before ? -rate : rate) + error > 0;
+        };
+        const auto& at = center.at;
+        for (std::size_t i = 0; i < system.solids.size(); ++i) {
+            if (!system.solids[i].present && !(change.solid && change.ordinal == i) &&
+                std::none_of(reads.begin(), reads.end(), [i](const auto& o) {
+                    return o.kind == Kind::SolidSaturationIndex && o.phase == i;
+                })) continue;
+            const auto& solid = system.problem.solids[i];
+            if (solid.correlation) {
+                const auto& law = *solid.correlation;
+                if (at.temperature - controls[0] <= law.temperature_min && outward(-d.t, d.ut))
+                    return "solid " + solid.name + ": temperature_min";
+                if (at.temperature + controls[0] >= law.temperature_max && outward(d.t, d.ut))
+                    return "solid " + solid.name + ": temperature_max";
+            }
+            if (solid.pressure_min_pa && at.pressure - controls[1] <= *solid.pressure_min_pa && outward(-d.p, d.up))
+                return "solid " + solid.name + ": pressure_min_pa";
+            if (solid.pressure_max_pa && at.pressure + controls[1] >= *solid.pressure_max_pa && outward(d.p, d.up))
+                return "solid " + solid.name + ": pressure_max_pa";
+        }
+        return {};
+    }
+
     void evaluate(const BoundaryPath& path, BoundaryIndicator& result,
-                  const std::vector<SolvedStateObservable>& reads, bool normalize) {
+                  const std::vector<SolvedStateObservable>& reads, BoundarySide side) {
         result.quantity = quantity;
         result.value = branch.indicator.value;
+        const bool normalize = side != BoundarySide::Both;
+        Series du(controls.size());
+        if (path.uncertainty) {
+            validate_request(system, {{{Kind::Temperature}}, {*path.uncertainty}});
+            du = Direction(system, center.at, *path.uncertainty).control;
+            if (vector(du).minCoeff() < 0) throw std::invalid_argument("negative path uncertainty");
+        }
+        result.cause = source_bound(Motion(path), side, reads);
+        if (!result.cause.empty()) {
+            result.status = Status::OutsideInterval;
+            return;
+        }
         try {
             auto action = limit_action(system, center, {reads, {path.direction}});
             result.status = action.status;
-            if (result.status == Status::Available) result.status = estimate(path, action.tangent, result, normalize);
+            if (result.status == Status::Available) result.status = estimate(path, action.tangent, du, result, normalize);
             if (result.status != Status::Available) {
                 if (result.cause.empty()) result.cause = solved_state_status_name(result.status);
                 return;
@@ -242,6 +284,7 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
         if (l.coordinate.empty()) throw std::invalid_argument("event location needs a named coordinate");
         l.denominator = l.numerator = {};
         l.action.reset();
+        l.cause.clear();
     }
     if (e.status == Event::Unlocated) return output;
     const auto refuse = [&](Event status, std::string cause) {
@@ -445,7 +488,8 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     Limit off(std::move(tp), sw, false, point, vector(u), external, inactive, sites);
     for (auto* side : {&on, &off}) {
         side->center.plane = plane;
-        side->evaluate(e.path, side->branch.indicator, reads, true);
+        side->evaluate(e.path, side->branch.indicator, reads,
+                       &side->branch == &e.before ? BoundarySide::Before : BoundarySide::After);
     }
     const auto& left = e.before.indicator;
     const auto& right = e.after.indicator;
@@ -455,10 +499,14 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     if (!after || e.side == BoundarySide::Before || observables.empty()) e.after.actions.reset();
     if (output.location) {
         auto& l = *output.location;
-        off.evaluate(l.lambda, l.denominator, {{Kind::Temperature}}, false);
-        off.evaluate(l.theta, l.numerator, {{Kind::Temperature}}, false);
+        off.evaluate(l.lambda, l.denominator, {{Kind::Temperature}}, BoundarySide::Both);
+        off.evaluate(l.theta, l.numerator, {{Kind::Temperature}}, BoundarySide::Both);
+        if (l.denominator.status != Status::Available) l.cause = l.denominator.cause;
+        else if (l.numerator.status != Status::Available) l.cause = l.numerator.cause;
+        else if (!l.denominator.resolved()) l.cause = "grazing_location";
     }
     for (const auto& side : {left, right}) {
+        if (side.status == Status::OutsideInterval) return refuse(Event::InconsistentEventSide, side.cause);
         if (side.status == Status::RankDeficient) return refuse(Event::SingularJacobian, "singular_jacobian");
         if (side.status != Status::Available) return refuse(Event::Unavailable, side.cause.empty() ? solved_state_status_name(side.status) : side.cause);
     }
@@ -470,7 +518,21 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
         auto& l = *output.location;
         if (l.denominator.resolved() && l.numerator.status == Status::Available) {
             const double value = -*l.numerator.slope / *l.denominator.slope;
-            if (std::isfinite(value)) l.action = value;
+            if (!std::isfinite(value)) l.cause = "nonfinite_location";
+            else {
+                const double error = (*l.numerator.error + std::abs(value) * *l.denominator.error) /
+                                     (std::abs(*l.denominator.slope) - *l.denominator.error);
+                Motion combined(l.theta);
+                const Motion lever(l.lambda);
+                combined.t += value * lever.t;
+                combined.p += value * lever.p;
+                combined.ut += std::abs(value)*lever.ut + error*(std::abs(lever.t)+lever.ut);
+                combined.up += std::abs(value)*lever.up + error*(std::abs(lever.p)+lever.up);
+                if (!std::isfinite(combined.t) || !std::isfinite(combined.p) ||
+                    !std::isfinite(combined.ut) || !std::isfinite(combined.up)) l.cause = "nonfinite_location";
+                else l.cause = off.source_bound(combined, BoundarySide::Both, {});
+                if (l.cause.empty()) l.action = value;
+            }
         }
     }
     return output;
