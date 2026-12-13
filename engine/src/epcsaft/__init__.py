@@ -80,6 +80,9 @@ from .reference import MixingProperties, MixingQuantity, MixingStatus, SechenovS
 from .reference import Activity, Reference, SolventActivity  # noqa: E402
 from .state_point import StatePoint, StatePointError  # noqa: E402
 from ._log import log as _log  # noqa: E402
+from ._results import bind_results as _bind_results  # noqa: E402
+
+_bind_results()
 
 ReactionThermochemistry = _core.ReactionThermochemistry
 reaction_thermochemistry_density = _core.reaction_thermochemistry_density
@@ -153,7 +156,8 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
     import json
     import subprocess
     from importlib import metadata
-    from urllib.parse import unquote, urlparse
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
     dist = metadata.distribution("epcsaft")
     direct = json.loads(dist.read_text("direct_url.json") or "{}")
     if direct.get("dir_info", {}).get("editable"):
@@ -163,7 +167,7 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
         return commit.strip(), not changes
     url = direct.get("url", "")
     if url.startswith("file:"):
-        path = Path(unquote(urlparse(url).path)).resolve()
+        path = Path(url2pathname(urlparse(url).path)).resolve()
         if path.suffix == ".whl" and path.is_file():
             return path, hashlib.sha256(path.read_bytes()).hexdigest()
     elif url:
