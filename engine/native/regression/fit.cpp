@@ -40,6 +40,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -72,6 +73,11 @@ void chain(const FitRequest& request, const std::vector<double>& map, double slo
 
 using RowIndices = std::vector<std::size_t>;
 using RowLists = std::vector<RowIndices>;
+
+// A refused row can retain the shared state or references needed by another projection.
+bool has_projection_center(const Observation& row, const Prediction& center) {
+    return center.reference_center || (center.state && pressure_closed(row.kind) && batchable(row.kind));
+}
 
 // A declaration fixes which rows may share a solved state. Parameter changes leave
 // this partition intact; reconciled inputs get their own partition or measurement group.
@@ -313,13 +319,15 @@ struct RowLayout {
     }
 };
 
+struct CandidateContext {
+    CandidateProbe probe;
+    FitBatch batch;
+    std::size_t index;
+};
+thread_local const CandidateContext* current_candidate = nullptr;
+
 thread_local FitInterruptPoll fit_interrupt_poll = nullptr;
 thread_local const std::atomic<bool>* fit_cancellation = nullptr;
-
-bool interrupted() {
-    return fit_cancellation ? fit_cancellation->load(std::memory_order_relaxed)
-        : fit_interrupt_poll && fit_interrupt_poll();
-}
 
 std::size_t fit_workers(int requested) {
     if (core::current_trace() || core::CalculationWork::current() || core::AssociationObservations::current()) return 1;
@@ -337,7 +345,7 @@ void run_fit_partitions(std::size_t count, std::size_t workers, const Body& body
         const auto first = chunk * (count / threads) + std::min(chunk, count % threads);
         const auto last = first + count / threads + (chunk < count % threads);
         for (auto i = first; i < last; ++i) {
-            if (interrupted()) throw FitInterrupted{};
+            check_fit_interrupt();
             body(i);
         }
     };
@@ -359,11 +367,11 @@ void run_fit_partitions(std::size_t count, std::size_t workers, const Body& body
         for (std::size_t i = 0; i < helpers.size(); ++i) {
             auto& helper = helpers[i];
             while (helper.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
-                if (interrupted()) throw FitInterrupted{};
-            if (interrupted()) throw FitInterrupted{};
+                check_fit_interrupt();
+            check_fit_interrupt();
             if (!helper.get()) run(i + 1);
         }
-        if (interrupted()) throw FitInterrupted{};
+        check_fit_interrupt();
     } catch (...) {
         cancelled.store(true, std::memory_order_relaxed);
         throw;  // Async futures join before the cancellation flag leaves scope.
@@ -379,6 +387,43 @@ unsigned long process_id() {
 }
 
 }  // namespace
+
+std::chrono::steady_clock::time_point fit_deadline_after(double seconds) {
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto duration = std::chrono::duration<double>(seconds);
+    return duration >= Clock::time_point::max() - start ? Clock::time_point::max()
+        : start + std::chrono::duration_cast<Clock::duration>(duration);
+}
+
+thread_local CandidateProbe candidate_probe = nullptr;
+
+std::size_t run_fit_candidates(FitBatch batch, std::size_t count, int requested,
+    std::chrono::steady_clock::time_point deadline, const std::function<void(std::size_t)>& body) {
+    const auto workers = std::min(count, fit_workers(requested));
+    const auto probe = candidate_probe;
+    std::mutex admission;
+    std::size_t next = 0;
+    run_fit_partitions(workers, workers, [&](std::size_t) {
+        for (;;) {
+            check_fit_interrupt();
+            std::size_t index;
+            {
+                // Check and reserve together so a deadline cannot leave holes in objective order.
+                std::lock_guard lock(admission);
+                if (next == count || std::chrono::steady_clock::now() >= deadline) return;
+                index = next++;
+            }
+            const CandidateContext candidate{probe, batch, index};
+            struct Restore {
+                const CandidateContext* previous;
+                ~Restore() { current_candidate = previous; }
+            } restore{std::exchange(current_candidate, &candidate)};
+            body(index);
+        }
+    });
+    return next;
+}
 
 StabilityTransition stability_transition(std::size_t row, const std::vector<double>& previous_point, const Prediction& previous,
     const std::vector<double>& point, const Prediction& current) {
@@ -425,6 +470,11 @@ StabilityTransition stability_transition(std::size_t row, const std::vector<doub
         if (!b.event.empty()) add("current point: " + b.event);
     }
     return out;
+}
+
+void check_fit_interrupt() {
+    if (fit_cancellation ? fit_cancellation->load(std::memory_order_relaxed)
+        : fit_interrupt_poll && fit_interrupt_poll()) throw FitInterrupted{};
 }
 
 FitInterruptPoll set_fit_interrupt_poll(FitInterruptPoll poll) { return std::exchange(fit_interrupt_poll, poll); }
@@ -483,6 +533,7 @@ struct ObservationEvaluator::Impl final {
     std::vector<std::pair<std::vector<double>, Prediction>> stability_history;
     std::size_t trials = 0;
     bool terminal = false, poll_cancel = false, design_row = false;
+    std::function<void(std::size_t, ObservationStatus, const std::string&, std::optional<double>)> report_refusal;
     using Clock = std::chrono::steady_clock;
     Clock::time_point deadline;
 
@@ -510,6 +561,8 @@ struct ObservationEvaluator::Impl final {
     }
 
     void start_workers(int requested) {
+        if (current_candidate && current_candidate->probe)
+            current_candidate->probe(current_candidate->batch, current_candidate->index, requested);
         poll_cancel = true;
         const auto count = std::min(n, fit_workers(requested));
         if (count < 2) return;
@@ -609,7 +662,8 @@ struct ObservationEvaluator::Impl final {
             || (pressure_closed(row.kind) ? core::bitwise_equal(std::array{row.temperature, row.pressure}, std::array{prior.temperature, prior.pressure})
                 && core::bitwise_equal(row.composition, prior.composition) && row.branch == prior.branch : same_state(row, prior));
         if (!unchanged) seed = nullptr;
-        const auto admission = compiled_admission ? graph.select(g, rows) : std::vector<const Observation*>{};
+        const auto admission = insertion_observation(row.kind) ? graph.select(g, rows, &weights)
+            : compiled_admission ? graph.select(g, rows) : std::vector<const Observation*>{};
         static const std::optional<equilibrium::EquilibriumResult> cold;
         const auto& start = previous ? previous->solved : cold;
         set_previous_initial(cache.references, previous);
@@ -654,7 +708,7 @@ struct ObservationEvaluator::Impl final {
             direction.molality = column.kind == InputKind::Molality;
             directions.push_back(std::move(direction));
         }
-        if (pressure_closed(row.kind) && directions.empty()) return {differentiate(*trial.model, row, value)};
+        if (pressure_closed(row.kind) && !batchable(row.kind) && directions.empty()) return {differentiate(*trial.model, row, value)};
         return differentiate_group(*trial.model, graph.select(graph.anchor[i], rows, &weights), value, request.coordinates, directions,
             [&](const double* gradient, double* mapped) { chain(request, trial.rows.chart.map, 1, gradient, mapped); }, &cache.references, calibration_laws(trial));
     }
@@ -695,7 +749,7 @@ struct ObservationEvaluator::Impl final {
                 i = owned[k];
                 j = partition ? k : i;
                 if (weights[i] == 0) continue;
-                if (poll_cancel && interrupted()) throw FitInterrupted{};
+                if (poll_cancel) check_fit_interrupt();
                 if (request.expired())
                     return Failure{i, i, ObservationStatus::NotEvaluated, trial.columns, "fit evaluation time limit reached"};
                 const auto g = graph.anchor[i];
@@ -703,13 +757,21 @@ struct ObservationEvaluator::Impl final {
                 Trial::Center scratch;
                 auto& center = terminal && single ? scratch : cache.centers[g];
                 auto& value = center.prediction;
-                if (!value.value) value = solve_row(trial, cache, partition, rows, i, seed);
+                if (!value.value && !has_projection_center(rows[i], value)) value = solve_row(trial, cache, partition, rows, i, seed);
                 else if (center.row != i) project_prediction(*trial.model, rows[i], value, calibration_laws(trial));
                 center.row = i;
                 retain(value.first_numerical_failure);
                 record_row(out, j, i, value);
-                if (value.status != ObservationStatus::Available)
+                const auto reported = [&](const auto& refusal) {
+                    if (!report_refusal || !has_projection_center(rows[i], value)) return false;
+                    out.statuses[j] = refusal.status;
+                    report_refusal(i, refusal.status, refusal.message, value.value);
+                    return true;
+                };
+                if (value.status != ObservationStatus::Available) {
+                    if (reported(value)) continue;
                     return Failure{i, i, value.status, trial.columns, value.message, {}, value.refusal_convergence};
+                }
                 out.residuals[j] = *value.residual;
                 if (!trial.columns) continue;
 
@@ -718,8 +780,10 @@ struct ObservationEvaluator::Impl final {
                 if (columns.empty()) columns = differentiate_rows(trial, cache, rows, i, value);
                 const auto& gradient = columns.at(graph.action_index[i]);
                 retain(gradient.first_numerical_failure);
-                if (gradient.status != ObservationStatus::Available)
+                if (gradient.status != ObservationStatus::Available) {
+                    if (reported(gradient)) continue;
                     return Failure{i, i, gradient.status, true, gradient.message, gradient.parameter_actions, gradient.refusal_convergence, gradient.virial_columns};
+                }
                 if (value.stability && !gradient.raw_minimum.empty()) {
                     auto& mapped = out.stability_predictions[j]->stability_raw_gradient;
                     mapped.resize(width());
@@ -1166,7 +1230,7 @@ std::optional<FitTermination> refine_stationarity(ObservationEvaluator::Impl& ev
         bool improved = false;
         for (double damping = 1.0; remaining > 0; damping *= 0.5) {
             if (elapsed() >= budget) return T::TimeLimit;
-            if (interrupted()) throw FitInterrupted{};
+            check_fit_interrupt();
             const Eigen::VectorXd delta = damping * step;
             box.Plus(point.data(), delta.data(), trial.data());
             if (trial == point) break;
@@ -1522,11 +1586,17 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
             if (request.expired()) break;
             const auto g = graph.anchor[i];
             auto& center = centers[g];
-            validate(observations[i], owner, center.compiled ? &*center.compiled : nullptr, request.calibration_laws);
+            std::vector<const Observation*> probes;
+            if (insertion_observation(observations[i].kind)) {
+                if (i == g) {
+                    probes = graph.select(g, observations);
+                    for (const auto* probe : probes) validate(*probe, owner, nullptr, request.calibration_laws);
+                }
+            } else validate(observations[i], owner, center.compiled ? &*center.compiled : nullptr, request.calibration_laws);
             if (request.expired()) break;
-            if (center.status != ObservationStatus::Available)
+            if (center.status != ObservationStatus::Available && !has_projection_center(observations[i], center))
                 center = predict(owner, observations[i], {}, {}, &references, nullptr, nullptr, false,
-                    request.evaluation_deadline.value_or(std::chrono::steady_clock::time_point::max()), {}, false,
+                    request.evaluation_deadline.value_or(std::chrono::steady_clock::time_point::max()), probes, false,
                     nullptr, nullptr, request.calibration_laws);
             else project_prediction(owner, observations[i], center, request.calibration_laws);
             if (candidate && !request.required_predictions.empty() && request.required_predictions.at(i) && refreshed(i)) {
@@ -1721,7 +1791,7 @@ static void validate_request(const FitRequest& request, bool optimizing, const s
     const HelmholtzModel model(request.parameters, set.active_parameters(), request.thermochemistry, request.controls.solver_options);
     require(point_sources || n > 0, "needs observations");
     for (const auto& observation : request.observations) try {
-        if (interrupted()) throw FitInterrupted{};
+        check_fit_interrupt();
         if (point_sources) validate_declaration(observation, model, request.calibration_laws);
         else validate(observation, model, nullptr, request.calibration_laws);
         if (observation.kind == ObservationKind::Stability) require(!request.minimax, "stability penalty rows require least squares");
@@ -2110,7 +2180,14 @@ static FitResult fit_parameters(const FitRequest& request,
         const HelmholtzModel model(result.parameters, {}, request.thermochemistry, request.controls.solver_options);
         ReferenceCache references;
         for (std::size_t i = 0; i < observations.size(); ++i) if (observations[i].kind == ObservationKind::Stability) {
-            auto fresh = predict(model, observations[i], {}, {}, &references);
+            check_fit_interrupt();
+            if (request.expired()) {
+                // The committed penalty is still a value, but cannot certify the fresh search.
+                reduce_stability_acceptance(outcome, {});
+                break;
+            }
+            auto fresh = predict(model, observations[i], {}, {}, &references, nullptr, nullptr, false,
+                request.evaluation_deadline.value_or(std::chrono::steady_clock::time_point::max()));
             auto event = stability_transition(i, optimizer, *result.stability_predictions[i], optimizer, fresh);
             if (!event.kind.empty()) result.stability_transitions.push_back(std::move(event));
             result.stability_predictions[i] = fresh;
@@ -2185,8 +2262,7 @@ static void predict_fit(const FitRequest& request, const std::vector<RefitPredic
         } else selected.push_back(i);
     }
     const bool columns = outcome == C::Available || sandwich;
-    // Evaluate a common fitted point. Split a refused batch so each individual refusal
-    // retains its own diagnostic and every unaffected row still gets a prediction.
+    // Keep projection refusals local to their rows. Split only when the evaluator cannot finish the batch.
     const auto evaluate = [&](const auto& self, std::size_t begin, std::size_t end) -> void {
         const auto count = end - begin;
         if (!count) return;
@@ -2199,6 +2275,9 @@ static void predict_fit(const FitRequest& request, const std::vector<RefitPredic
         ObservationEvaluation evaluation;
         ObservationEvaluator::Impl evaluator(std::move(point), failures, std::vector<double>(count, 1.0), {}, true);
         evaluator.terminal = true;
+        evaluator.report_refusal = [&](std::size_t j, ObservationStatus status, const std::string& message, std::optional<double> value) {
+            predictions[selected[begin + j]] = {refused, message, value, {}, status};
+        };
         if (!evaluator.evaluate(result.optimizer, columns, evaluation)) {
             if (count == 1) {
                 const auto& f = failures.failures.back();
@@ -2211,6 +2290,7 @@ static void predict_fit(const FitRequest& request, const std::vector<RefitPredic
         }
         const auto width = result.optimizer.size();
         for (std::size_t j = 0; j < count; ++j) {
+            if (evaluation.statuses[j] != ObservationStatus::Available) continue;
             auto& out = predictions[selected[begin + j]];
             out = {outcome, {}, evaluation.predictions[j], {}, ObservationStatus::Available};
             if (!columns) continue;

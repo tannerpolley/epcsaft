@@ -24,12 +24,15 @@ enum class ObservationKind {
     Density, IsobaricHeatCapacity, EquilibriumIsobaricHeatCapacity, PhaseDensity, EquilibriumPressure, EquilibriumTemperature, PhaseMoleFraction,
     PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, LogEquilibriumConstant, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, SystemEnthalpy, FeedEnthalpy, Stability,
     PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration,
-    IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial
+    IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial,
+    SpeedOfSound, IsothermalCompressibility, ThermalExpansivity, JouleThomson,
+    ExcessEnthalpy, ExcessVolume, InfiniteDilutionActivityCoefficient, HenryConstant
 };
 EPC_API bool addition(ObservationKind kind);
 EPC_API bool pressure_closed(ObservationKind kind);
 EPC_API bool electrolyte_observation(ObservationKind kind);
 bool direct_observation(ObservationKind kind);
+bool insertion_observation(ObservationKind kind);
 bool batchable(ObservationKind kind);
 enum class ResidualForm { Difference, LogRatio };
 enum class ObservationStatus {
@@ -86,6 +89,7 @@ struct Observation final {
     bool negative_log10 = false;
     std::vector<std::pair<double, Observation>> log_terms{};  // selectors on this row's problem
     std::optional<Countercurrent> countercurrent;
+    std::vector<DensityBranch> pure_branches;  // Excess rows, in component order.
     double electron_count = 0.0;  // CellPotential only
 };
 
@@ -136,6 +140,14 @@ struct ObservationInputDirection final {
 class ReferenceCache;
 
 struct Prediction final {
+    struct ReferenceCenter final {
+        std::shared_ptr<const char> model;
+        Observation declaration;
+        std::optional<MixingProperties> mixing;
+        std::vector<HenryConstant> insertions;
+    };
+    std::shared_ptr<const ReferenceCenter> reference_center;
+    std::shared_ptr<const HenryConstant> insertion;  // Selected probe in the shared reference center.
     class VirialCenter;
     std::shared_ptr<const VirialCenter> virial_center;
     class ElectrolyteCenter;

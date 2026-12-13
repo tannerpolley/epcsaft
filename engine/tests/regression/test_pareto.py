@@ -1,10 +1,10 @@
 """Public Pareto sweeps on measured source-law intercepts."""
-from struct import pack
 from typing import Any
 
 import pytest
 
 from epcsaft import ParameterError, regression as reg
+from tests.regression.candidate_records import signature
 from tests.regression.test_loss_prior import constant_rows, controls
 
 
@@ -20,7 +20,7 @@ def sweep(values: list[float], **overrides: Any) -> reg.ParetoResult:
 def test_payoff_and_worker_identity(method: reg.EpsilonConstraint | reg.AugmentedChebyshev, evidence: Any) -> None:
     # The first group has mean 1 and irreducible cost 2. The second has mean 3.
     signatures = []
-    for workers in (1, 2):
+    for workers in (1, 2, 4):
         result = sweep([0.0, 2.0, 3.0, 42.0], objectives=[[0, 1], [2]], weights=[2.0, 2.0, 1.0, 0.0],
                        method=method, controls=controls(workers=workers))
         assert result.stop == "none"
@@ -34,23 +34,18 @@ def test_payoff_and_worker_identity(method: reg.EpsilonConstraint | reg.Augmente
         assert result.ideal_estimate == pytest.approx([2.0, 0.0], abs=1e-12)
         assert result.nadir_estimate == pytest.approx([10.0, -second.log_target], rel=1e-10)
         assert result.scales == pytest.approx([8.0, -second.log_target], rel=1e-10)
-        signature: list[tuple[Any, ...]] = []
-        for anchor, row in zip(result.anchors, result.payoff, strict=True):
+        for anchor in result.anchors:
             assert anchor.usable and anchor.status == "converged"
-            signature.append((anchor.termination, pack("4d", *anchor.optimizer, *anchor.physical, *row)))
         for point, a, f, normalized in zip(result.points, [2.0, 2.5], [[4.0, 0.5], [6.5, 0.125]],
                                            [[0.25, 0.25], [0.5625, 0.0625]], strict=True):
             assert point.status == "solved" and point.usable and point.nondominated
             assert point.physical == pytest.approx([a], abs=1e-7)
             assert point.f == pytest.approx(f, abs=8e-7)
             assert point.normalized == pytest.approx(normalized, abs=1e-7)
-            signature.append((point.status, point.solver_status, point.application_status, point.duplicate_of,
-                              pack("10d", *point.optimizer, *point.physical, *point.f, *point.normalized,
-                                   point.primal, point.stationarity, point.dual_sign, point.complementarity)))
-        signatures.append(signature)
+        signatures.append(signature(result))
         evidence.observe("pareto-weighted", workers=workers, payoff=result.payoff,
                          physical=[p.physical for p in result.points], costs=[p.f for p in result.points])
-    assert signatures[0] == signatures[1]
+    assert signatures[0] == signatures[1] == signatures[2]
 
 
 def test_refusals_and_stops() -> None:
@@ -64,8 +59,10 @@ def test_refusals_and_stops() -> None:
     assert first.f and first.normalized and first.physical and first.solver_status
     assert not first.usable and not first.nondominated and second.status == "not_run"
     assert sweep([0.0, 1.0], shared_seconds=1e-15).stop == "time"
-    low = reg.FitControls(maximum_iterations=1, maximum_elapsed_time_seconds=30.0)
-    failed = sweep([0.0, 1.0], controls=low)
+    failures = [sweep([0.0, 1.0], controls=reg.FitControls(
+        maximum_iterations=1, maximum_elapsed_time_seconds=30.0, workers=n)) for n in (1, 2, 4)]
+    failed = failures[0]
+    assert signature(failed) == signature(failures[1]) == signature(failures[2])
     assert failed.stop == "anchor_failure" and len(failed.anchors) == 2
     assert failed.anchors[1].status == "limit_reached" and failed.payoff[0]
     assert not failed.scales
