@@ -1,3 +1,4 @@
+#include "core/bitwise_equal.hpp"
 #include "equilibrium/dense_kkt_solver.hpp"
 #include "equilibrium/ipopt.hpp"
 #include "equilibrium_checks_shared.hpp"
@@ -222,14 +223,69 @@ void check_selected_endpoint() {
     CHECK(work.evaluations == 1 && retained.evaluations == original.evaluations + work.evaluations);
     CHECK(retained.iterations == original.iterations + work.consumed);
 
+    const auto check_rows = [&](const EquilibriumResult& refined, const std::vector<double>& duals) {
+        CHECK(refined.has_state() && refined.numerical_estimates && refined.numerical_estimates->cause.empty());
+        CHECK(refined.numerical_estimates->physical_radius <= policy::MIXTURE_FORWARD_ERROR.value);
+        CHECK(refined.numerical_estimates->precision_bits == std::numeric_limits<WiderScalar>::digits);
+        CHECK(refined.residuals.size() == c.rows.size() && refined.constraint_multipliers.size() == c.rows.size());
+        CHECK(core::bitwise_equal(refined.constraint_multipliers, duals));
+        CHECK(c.classified_residual_norm(refined.coordinates) <= problem.solver_options.value(policy::row));
+    };
+    // The optimizer's equality multipliers survive both direct and recovered selection.
+    check_rows(solve_equilibrium(model, problem), original.constraint_multipliers);
+    auto low = problem;
+    low.pressure = FreeValue::variable(1e5);
+    const auto recovered = solve_compiled(compile_problem(model, low), {}, nullptr, nullptr, {}, true);
+    CHECK(recovered.has_state() && recovered.ipopt_diagnostics);
+    check_rows(solve_equilibrium(model, low), recovered.constraint_multipliers);
+
     core::Capture capture(true);
     const auto selected = solve_equilibrium(model, problem, original);
-    CHECK(selected.has_state() && selected.numerical_estimates && selected.numerical_estimates->cause.empty());
-    CHECK(selected.numerical_estimates->physical_radius <= policy::MIXTURE_FORWARD_ERROR.value);
-    CHECK(selected.numerical_estimates->precision_bits == std::numeric_limits<WiderScalar>::digits);
+    CHECK(selected.attempt == Attempt::Newton);
+    check_rows(selected, std::vector<double>(c.rows.size()));
     CHECK(std::count_if(capture.trace().events.begin(), capture.trace().events.end(), [](const auto& event) {
         return std::string_view(event.name) == "mixture_precision_activate";
     }) == 1);
+}
+
+void check_full_correction() {
+    const HelmholtzModel model(properties_support::neutral_binary());
+    for (double temperature : {264.0, 265.5}) {
+        auto problem = equilibrium_support::bubble_at(temperature);
+        problem.pressure = FreeValue::variable(3e6);
+        const auto c = compile_problem(model, problem);
+        const auto start = solve_equilibrium(model, problem);
+        CHECK(start.has_state());
+        const auto allowance = [] {
+            return DriverLimits{static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value),
+                std::chrono::steady_clock::time_point::max()};
+        };
+        auto work = allowance();
+        std::vector<double> seed, full;
+        work.admit = [&](const PhasePoint& at) -> std::optional<std::string> {
+            if (seed.empty()) seed = at.point;
+            else if (full.empty()) full = at.point;
+            return {};
+        };
+        const auto corrected = solve_compiled(c, start, nullptr, &work);
+        const auto tolerance = problem.solver_options.value(policy::row);
+        CHECK(c.classified_residual_norm(seed) <= tolerance);
+        CHECK(corrected.has_state() && corrected.attempt == Attempt::Newton);
+        CHECK(corrected.coordinates == full && c.classified_residual_norm(full) <= tolerance);
+        std::printf("%.10g K restart: %zu iterations, %zu evaluations, residual %.17g\n",
+            temperature, corrected.iterations, corrected.evaluations, corrected.convergence.residual);
+
+        // Deny just the full Newton proposal. No damped or previous point may replace it.
+        work = allowance();
+        work.admit = [&](const PhasePoint& at) -> std::optional<std::string> {
+            if (work.attempts == 1 && work.consumed && at.point == full) return "full correction refused";
+            return {};
+        };
+        const auto fallback = solve_compiled(c, start, nullptr, &work);
+        CHECK(fallback.has_state() && fallback.ipopt_diagnostics && fallback.first_numerical_failure);
+        CHECK(fallback.first_numerical_failure->cause.find("full correction refused") != std::string::npos);
+        CHECK(c.classified_residual_norm(fallback.coordinates) <= tolerance);
+    }
 }
 
 void source_recovery() {
@@ -290,6 +346,7 @@ int main(int argc, char** argv) {
         if (selected.empty() || selected == "dispatch") bubble_dispatch(argc > 2 ? argv[2] : "build");
         if (selected.empty() || selected == "source-recovery") {
             check_selected_endpoint();
+            check_full_correction();
             source_recovery();
         }
         return 0;

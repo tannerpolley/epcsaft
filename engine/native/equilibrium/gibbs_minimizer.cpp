@@ -271,7 +271,6 @@ static void clear_state(EquilibriumResult& result) {
     result.molar_densities.clear();
     result.packing_fractions.clear();
     result.multipliers.clear();
-    result.constraint_multipliers.clear();
     result.coordinates.clear();
     result.solid_amounts.clear();
     result.solid_affinity_decades.clear();
@@ -281,6 +280,8 @@ void refuse(EquilibriumResult& result, Candidate as) {
     result.candidate = as;
     result.success = false;
     result.failure = nullptr;
+    // Refinement republishes the same feasibility rows with their original duals.
+    result.constraint_multipliers.clear();
     clear_state(result);
 }
 
@@ -1418,6 +1419,7 @@ Correction<Base> polish(const CompiledSystem& c, std::vector<Base> point, Equili
         Base classified_norm = norm;
         if constexpr (!wide) classified_norm = classified(current);
         const bool ready = norm <= tolerance && classified_norm <= tolerance;
+        const bool final_correction = newton && norm <= tolerance;
         const bool extension = !trial_recovery && step >= policy::EQUILIBRIUM_POLISH_STEPS.value;
         if (extension && norm <= tolerance && !newton) break;
         if constexpr (!wide) if (trial_recovery && std::isfinite(norm) && std::isfinite(classified_norm)) {
@@ -1432,7 +1434,7 @@ Correction<Base> polish(const CompiledSystem& c, std::vector<Base> point, Equili
         const auto entries = numerical(current.phase, c.jacobian_at(current.phase), n);
         const Eigen::Map<const Matrix> jacobian(entries.data(), n, n);
         if (!wide_math::isfinite(norm) || !jacobian.allFinite()) {
-            if constexpr (wide) throw std::domain_error("nonfinite defining rows or Jacobian");
+            if (wide || final_correction) throw std::domain_error("nonfinite defining rows or Jacobian");
             break;
         }
         PhysicalProjection<Base> projection;
@@ -1448,16 +1450,15 @@ Correction<Base> polish(const CompiledSystem& c, std::vector<Base> point, Equili
             failure.stop = core::Stop::singular;
             failure.residual = double(norm);
             core::retain_first(result.first_numerical_failure, failure);
-            if constexpr (wide) throw std::domain_error(failure.cause);
+            if (wide || final_correction) throw std::domain_error(failure.cause);
             break;
         }
         const Eigen::Map<const Vector> f(rows.data(), n);
         Vector delta = lu.solve(-f);
         if (!delta.allFinite()) {
-            if constexpr (wide) throw std::domain_error("nonfinite Newton direction");
+            if (wide || final_correction) throw std::domain_error("nonfinite Newton direction");
             break;
         }
-        const bool final_correction = newton && ready && (wide || !c.feasibility_cell());
         if constexpr (wide) {
             const auto u = c.row_uncertainty_at(current.phase, {});
             if (!u.cause.empty()) throw std::domain_error(u.cause);
@@ -1475,11 +1476,10 @@ Correction<Base> polish(const CompiledSystem& c, std::vector<Base> point, Equili
                 && (delta.cwiseAbs().maxCoeff() <= policy::EQUILIBRIUM_POLISH_CORRECTION.value || at_floor))
                 return current;
             delta.array() *= projection.scale.array();
-        } else {
+        } else if (!newton && ready) {
             const double relative = delta.cwiseQuotient(coordinate_scale(c, current.phase, n)).template lpNorm<Eigen::Infinity>();
-            if (ready && (relative == 0.0 || (!final_correction && relative <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
-                && (!newton || step)))) {
-                if (!newton && !best && !trial && !c.problem.solver_options.nested_solve) {
+            if (relative <= policy::EQUILIBRIUM_POLISH_CORRECTION.value) {
+                if (!best && !trial && !c.problem.solver_options.nested_solve) {
                     result.last_rank = core::conditioning(lu, "numerical", step, "endpoint", {current.phase.temperature, current.phase.pressure});
                     auto observation = result.last_rank->observation;
                     if (observation.available) observation.cause = "inner_floor_unavailable";
@@ -1510,6 +1510,12 @@ Correction<Base> polish(const CompiledSystem& c, std::vector<Base> point, Equili
         for (int backtrack = 0; backtrack < (final_correction ? 1 : trial ? 3 : 4); ++backtrack, proposal *= 0.5) {
             const double alpha = std::min(proposal, trial_limit);
             auto next = shifted_coordinates(current.phase.point, delta, Base(alpha));
+            // Classify the full step itself, even if it rounds back to the seed.
+            // A refusal must reach the driver for Ipopt fallback, never best-point selection.
+            if constexpr (!wide) if (final_correction) {
+                if (!bounded(next)) throw std::domain_error("Newton correction outside bounds");
+                return evaluate_point(c, next, result, limits, false);
+            }
             if (!bounded(next) || next == current.phase.point) continue;
             try {
                 auto at = evaluate_point(c, next, result, limits, false);
@@ -1548,7 +1554,9 @@ Correction<Base> polish(const CompiledSystem& c, std::vector<Base> point, Equili
             } else break;
             continue;
         }
-        if (!moved || final_correction || (newton && ready && !best)) break;
+        if (!moved) break;
+        if (newton && step + 1 == policy::EQUILIBRIUM_MAX_ITERATIONS.value)
+            throw BudgetExhausted("Newton iteration limit before final correction");
     }
     if constexpr (wide) throw BudgetExhausted("wide correction iteration limit");
     return best ? std::move(*best) : std::move(current);
