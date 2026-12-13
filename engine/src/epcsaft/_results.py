@@ -54,7 +54,8 @@ def _plain(value: Any, nonfinite: dict[str, str], path: str = "") -> Any:
     # solver method or stringify an opaque handle. Batch columns cover rows.
     if type(value).__module__ == _core.__name__:
         return {key: _plain(getattr(value, key), nonfinite, f"{path}/{key}")
-                for key, prop in vars(type(value)).items() if isinstance(prop, property) and not key.startswith("_")
+                for cls in reversed(type(value).__mro__) if cls.__module__ == _core.__name__
+                for key, prop in vars(cls).items() if isinstance(prop, property) and not key.startswith("_")
                 and not (key == "rows" and isinstance(value, _core.StateBatch))}
     raise TypeError(f"unsupported result field {path} ({type(value).__name__})")
 
