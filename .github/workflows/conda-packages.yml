@@ -45,6 +45,10 @@ jobs:
         if: inputs.source_mode == 'archive' && inputs.candidate_artifact != ''
         with:
           name: ${{ inputs.candidate_artifact }}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.11.28'
+          python-version: '3.13'
       - name: Render build recipe
         shell: bash
         env:
@@ -54,8 +58,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python=python3
-          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           version=$(cat engine/VERSION.txt)
           archive="epcsaft-$version.tar.gz"
           if [[ "$MODE" == archive ]]; then
@@ -74,7 +76,7 @@ jobs:
           else
             exit 1
           fi
-          "$python" packaging/conda-forge/render_recipe.py "${args[@]}" --output packaging/conda-forge/build-recipe.yaml
+          uv run --no-project --python 3.13 python packaging/conda-forge/render_recipe.py "${args[@]}" --output packaging/conda-forge/build-recipe.yaml
       - name: Configure rattler cache
         shell: bash
         run: echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
@@ -90,12 +92,8 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-pc-windows-msvc.exe -OutFile rattler-build.exe
-          ./rattler-build.exe build --recipe packaging/conda-forge/build-recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-win-64.yaml -c conda-forge --output-dir out
+          ./rattler-build.exe build --recipe packaging/conda-forge/build-recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-win-64.yaml -c conda-forge --output-dir out 2>&1 | Tee-Object -FilePath build.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $packages = @(Get-ChildItem out/win-64/*.conda | Sort-Object Name)
-          if ($packages.Count -eq 0) { throw 'No conda packages built' }
-          $checksums = $packages | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)" }
-          [System.IO.File]::WriteAllLines("$PWD/out/win-64/SHA256SUMS", [string[]]$checksums, [System.Text.UTF8Encoding]::new($false))
       - name: Build and test Linux packages
         if: inputs.platform == 'linux-64'
         shell: bash
@@ -103,8 +101,7 @@ jobs:
           set -euo pipefail
           curl -fsSL -o rattler-build https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-unknown-linux-musl
           chmod +x rattler-build
-          ./rattler-build build --recipe packaging/conda-forge/build-recipe.yaml --target-platform linux-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-linux-64.yaml -c conda-forge --output-dir out
-          (cd out/linux-64 && sha256sum ./*.conda | sed 's|  \./|  |' > SHA256SUMS)
+          ./rattler-build build --recipe packaging/conda-forge/build-recipe.yaml --target-platform linux-64 --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-linux-64.yaml -c conda-forge --output-dir out 2>&1 | tee build.log
       - name: Build and test macOS packages
         if: inputs.platform == 'osx-64' || inputs.platform == 'osx-arm64'
         shell: bash
@@ -112,13 +109,30 @@ jobs:
           set -euo pipefail
           curl -fsSL -o rattler-build "https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-$(uname -m | sed s/arm64/aarch64/)-apple-darwin"
           chmod +x rattler-build
-          ./rattler-build build --recipe packaging/conda-forge/build-recipe.yaml --target-platform ${{ inputs.platform }} --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-${{ inputs.platform }}.yaml -c conda-forge --output-dir out
-          (cd out/${{ inputs.platform }} && shasum -a 256 ./*.conda | sed 's|  \./|  |' > SHA256SUMS)
+          ./rattler-build build --recipe packaging/conda-forge/build-recipe.yaml --target-platform ${{ inputs.platform }} --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-${{ inputs.platform }}.yaml -c conda-forge --output-dir out 2>&1 | tee build.log
+      - name: Verify tested packages and record checksums
+        if: success() || (failure() && hashFiles('out/*/*.conda') != '')
+        shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform || 'win-64' }}
+        run: |
+          uv run --no-project --python 3.13 --with pyyaml==6.0.3 python packaging/conda-forge/package_evidence.py \
+            "out/$PLATFORM" packaging/conda-forge/build-recipe.yaml --python 3.12 3.13 3.14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: conda-packages-${{ inputs.platform || 'win-64' }}
           path: |
             out/${{ inputs.platform || 'win-64' }}/*.conda
+            out/${{ inputs.platform || 'win-64' }}/SHA256SUMS
+            out/${{ inputs.platform || 'win-64' }}/packages.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: conda-probes-${{ inputs.platform || 'win-64' }}
+          path: |
+            build.log
             out/${{ inputs.platform || 'win-64' }}/SHA256SUMS
           retention-days: 14
       - name: Upload packages to Anaconda.org
