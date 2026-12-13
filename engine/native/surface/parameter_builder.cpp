@@ -348,8 +348,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"cation_triple_mixing", cation, "kilogram ** 2 / mole ** 2", F::CationTripleMixing},
         {"sigma_term_amplitude", sigma, length, F::SigmaTermAmplitude},
         {"sigma_term_exponent", sigma, "1 / kelvin", &P::sigma_term_exponent},
-        {"permittivity_term_coefficient", polynomial, nullptr, &P::permittivity_term_coefficient, dielectric},
-        {"permittivity_reciprocal_temperature_coefficient", reciprocal, K, &P::permittivity_term_coefficient,
+        {"permittivity_term_coefficient", polynomial, nullptr, F::PermittivityTermCoefficient, dielectric},
+        {"permittivity_reciprocal_temperature_coefficient", reciprocal, K, F::PermittivityTermCoefficient,
          dielectric},
         {"temperature_law_coefficient", term, nullptr, F::TemperatureLawCoefficient},
         {"temperature_law_reciprocal_slope", slope, K, F::TemperatureLawCoefficient},
@@ -504,6 +504,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                 p.sigma_term_amplitude_identity.resize(components.size());
                 p.sigma_term_amplitude_identity[slot] = e.identity;
             } else if (shape != &sigma) {
+                p.permittivity_term_coefficient_identity.resize(components.size());
+                p.permittivity_term_coefficient_identity[slot] = e.identity;
                 p.permittivity_term_power.resize(components.size());
                 p.permittivity_term_power[slot] = power;
             }
