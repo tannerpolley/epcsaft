@@ -1,0 +1,363 @@
+#include "equilibrium/boundary_event.hpp"
+#include "equilibrium_support.hpp"
+
+#include <array>
+#include <cstdio>
+
+namespace {
+using namespace epcsaft;
+using namespace epcsaft::equilibrium;
+using O = SolvedStateObservableKind;
+using D = SolvedStateActionDirection;
+
+D direction(double temperature, double pressure, std::vector<double> feed, double parameter) {
+    D d;
+    d.temperature_k = temperature;
+    d.pressure_pa = pressure;
+    d.feed_amounts_mol = std::move(feed);
+    d.active_parameters = {parameter};
+    return d;
+}
+
+EquilibriumResult solve(const HelmholtzModel& model, const EquilibriumProblem& p) {
+    auto r = solve_equilibrium(model, p);
+    if (!r.success) std::printf("solve: %s, residual %.17g\n", r.message.c_str(), r.residual_norm());
+    CHECK(r.success && r.residual_norm() <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    return r;
+}
+
+struct Operand { double value, error; };
+
+struct Refinement {
+    std::string label;
+    double exact;
+    std::array<double,3> slopes{}, floors{};
+
+    void sample(int i, Operand a, Operand b, double step) {
+        if (step < 0) std::swap(a,b);
+        step = std::abs(step);
+        slopes[i] = (a.value - b.value) / step;
+        floors[i] = (a.error + b.error + std::numeric_limits<double>::epsilon() *
+            (std::abs(a.value) + std::abs(b.value))) / step;
+        std::printf("%s: step %.17g operands %.17g %.17g estimate %.17g exact %.17g floor %.17g\n",
+                    label.c_str(), step, a.value, b.value, slopes[i], exact, floors[i]);
+    }
+
+    void verify(bool centered = false) const {
+        // Richardson: one-sided O(h), centered O(h^2). Compare the extrapolate
+        // within the observed fine-step truncation plus propagated solve error.
+        const double ratio = centered ? 4 : 2;
+        const double correction = (slopes[2] - slopes[1]) / (ratio - 1);
+        const double refined = slopes[2] + correction;
+        const double arithmetic = (ratio * floors[2] + floors[1]) / (ratio - 1);
+        CHECK(std::abs(slopes[2]-slopes[1]) <= std::abs(slopes[1]-slopes[0]) + floors[0] + 2*floors[1] + floors[2]);
+        const auto check = core::difference_check(label, exact, refined, 0, arithmetic, 0, .5,
+                                                 std::abs(correction / exact), 1);
+        recording_support::compare_custom(label, "derivative", "per path unit", refined, exact, "refinement + closure",
+            check.status == "passed" && std::abs(exact) > arithmetic, "Richardson", recording_support::fields({
+                recording_support::field("correction", correction), recording_support::field("roundoff", arithmetic)}));
+    }
+};
+
+void evidence(const BoundaryActions& a) {
+    const auto& e = a.event;
+    std::printf("event %s: %s\n", e.name.c_str(), e.cause.c_str());
+    const auto show = [](const BoundaryIndicator& q) {
+        std::printf("%s value %.17g slope %.17g error %.17g (correction %.17g floor %.17g defect %.17g center %.17g arithmetic %.17g)\n",
+            solved_state_status_name(q.status), q.value.value_or(NAN), q.slope.value_or(NAN), q.error.value_or(NAN),
+            q.correction, q.floor, q.defect, q.center, q.arithmetic);
+        CHECK(q.error && *q.error == q.correction + q.floor + q.defect + q.center + q.arithmetic);
+        CHECK(q.value && std::abs(*q.value) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    };
+    show(e.before.indicator);
+    show(e.after.indicator);
+    if (a.location) {
+        show(a.location->denominator);
+        show(a.location->numerator);
+    }
+}
+
+// Gross (2005) Table A1, gross-2005/1 parameters.json
+// b443666c4e8f29e56a863be8b183819d23a0675df78aebb2553f548c0c70a5ab
+HelmholtzModel gas(double delta = 0) {
+    auto p = properties_support::parameters(2);
+    p.segment_count = {1.5131, 1.1504};
+    p.molar_mass_kg_per_mol = {.04401,.02801};
+    p.sigma_constant = {3.1869, 3.3848};
+    p.dispersion_energy_over_k = {163.33 + delta, 91.4};
+    p.quadrupole_count = {1,1};
+    p.quadrupole_moment_debye_angstrom = {4.4, 1.43};
+    return HelmholtzModel(p, {{ParameterFamily::DispersionEnergyOverK, {0}}});
+}
+
+Operand gap(const CompiledSystem& c, const EquilibriumResult& r, PhaseSpec vapor, const EquilibriumResult& bubble) {
+    StabilityOptions options;
+    options.trials = std::vector{vapor};
+    const auto report = stability_test(c, r, options);
+    Operand minimum{INFINITY, NAN};
+    for (const auto& t : report.trials) {
+        const auto& q = t.quantities;
+        std::printf("stationary trial %s success %d rho %.17g x_CO2 %.17g D %.17g %s\n", t.seed.c_str(),
+                    t.optimizer.success, q.count("molar_density_mol_m3") ? q.at("molar_density_mol_m3") : NAN,
+                    t.composition.empty() ? NAN : t.composition[0], q.count("tpd_over_rt") ? q.at("tpd_over_rt") : NAN,
+                    t.message.c_str());
+        if (!t.optimizer.success || t.disposition != StabilityTrial::Disposition::Distinct || !q.count("tpd_over_rt")) continue;
+        // A neutral vapor search can also converge to the parent minimum.
+        // Track the incipient vapor's root and composition across the step.
+        if (std::abs(std::log(q.at("molar_density_mol_m3")/bubble.molar_densities[1])) > policy::DENSITY_ANCHOR_LOG_WINDOW.value ||
+            std::abs(t.composition[0]-bubble.mole_fractions[2]) >= std::abs(t.composition[0]-r.mole_fractions[0])) continue;
+        if (q.at("tpd_over_rt") < minimum.value) minimum = {q.at("tpd_over_rt"), q.at("tpd_error_estimate_over_rt")};
+    }
+    CHECK(std::isfinite(minimum.value) && minimum.value > minimum.error);
+    return minimum;
+}
+
+void bubble() {
+    auto model = gas();
+    auto p = equilibrium_support::bubble_at(240);
+    p.feed.values = {.95,.05};
+    p.pressure.value = 5154111.945793322;
+    p.solver_options.values[policy::row] = 1e-12;
+    auto c = compile_problem(model,p);
+    BoundaryEvent event{};
+    event.kind = BoundaryKind::PhaseAppears;
+    event.name = "V";
+    auto& b = event.boundary;
+    b = solve(model,p);
+    CHECK(b.amounts[1] == 0 && b.molar_densities[0] > b.molar_densities[1]);
+    const auto temp = direction(1,0,{0,0},0), pressure = direction(0,1,{0,0},0), parameter = direction(0,0,{0,0},1);
+    const auto derivative = solved_state_actions(c,b,{{{O::Pressure}},{temp}}).results.front();
+    CHECK(derivative.action);
+    std::printf("bubble P %.17g dP/dT %.17g y %.17g\n", *b.pressure, *derivative.action, b.mole_fractions[2]);
+    auto& path = event.path.direction;
+    path = temp;
+    path.pressure_pa = *derivative.action;
+    const std::vector<SolvedStateObservable> reads{{O::PhaseMolarDensity,0},{O::PhaseAmount,1},{O::PhaseMoleFraction,1,0}};
+    const auto grazing = boundary_actions(c,event,reads);
+    evidence(grazing);
+    CHECK(grazing.event.status == BoundaryStatus::GrazingEvent);
+    CHECK(!grazing.event.before.actions && !grazing.event.after.actions);
+    BoundaryLocation location{};
+    location.coordinate = "temperature along bubble tangent";
+    location.lambda = event.path;
+    location.theta.direction = parameter;
+    path.pressure_pa -= std::abs(*derivative.action) / 10;
+    const auto trap = boundary_actions(c,event,reads,location);
+    evidence(trap);
+    CHECK(trap.event.status == BoundaryStatus::Transverse && !trap.location->action);
+    CHECK(!trap.location->denominator.resolved() && trap.event.before.actions && trap.event.after.actions);
+    location.coordinate = "pressure_pa";
+    location.lambda.direction = pressure;
+    const auto crossed = boundary_actions(c,event,reads,location);
+    evidence(crossed);
+    CHECK(crossed.event.status == BoundaryStatus::Transverse && crossed.location->action);
+    const auto& a = crossed.event.before;
+    const auto& z = crossed.event.after;
+    CHECK(*a.indicator.slope < 0 && *z.indicator.slope > 0);
+    CHECK(!a.actions->results[2].value && !a.actions->results[2].action && z.actions->results[2].action);
+    CHECK(a.actions->results[1].action == 0 && z.actions->results[1].action > 0);
+    CHECK(*a.indicator.slope == *trap.event.before.indicator.slope && *a.indicator.error == *trap.event.before.indicator.error);
+    auto uncertain = crossed.event;
+    uncertain.path.uncertainty = direction(0,std::abs(*derivative.action),{0,0},0);
+    const auto band = boundary_actions(c,uncertain,reads);
+    CHECK(band.event.status == BoundaryStatus::GrazingEvent);
+    CHECK(band.event.before.indicator.slope == a.indicator.slope && !band.event.before.indicator.resolved());
+    CHECK(band.event.after.indicator.slope == z.indicator.slope && !band.event.after.indicator.resolved());
+    CHECK(!band.event.before.actions && !band.event.after.actions);
+    auto wrong = crossed.event;
+    wrong.after.declaration.phases[1].name = "untracked";
+    CHECK(boundary_actions(c,wrong,reads).event.status == BoundaryStatus::InconsistentEventSide);
+    wrong = event;
+    wrong.path.direction.pressure_pa = *derivative.action + std::abs(*derivative.action) / 10;
+    CHECK(boundary_actions(c,wrong,reads).event.status == BoundaryStatus::InconsistentEventSide);
+    const auto base = equilibrium_numerical_estimates(c,b);
+    Refinement before{"bubble/tpd",*a.indicator.slope}, after{"bubble/vapor",*z.indicator.slope},
+        left{"bubble/liquid-density-before",*a.actions->results[0].action},
+        right{"bubble/liquid-density-after",*z.actions->results[0].action}, position{"bubble/pressure",*crossed.location->action};
+    for (int i = 0; i < 3; ++i) {
+        const double h = std::ldexp(.02,-i);
+        for (bool on : {false,true}) {
+            auto q = on ? z.declaration : a.declaration;
+            const double step = on ? h : -h, sigma = step / *(on ? z : a).path_rate;
+            q.temperature.value += step;
+            q.pressure.value += step * path.pressure_pa;
+            if (on) q.phases[1].composition_guess = {b.mole_fractions[2], b.mole_fractions[3]};
+            const auto r = solve(model,q);
+            const auto compiled = compile_problem(model,q);
+            const auto err = equilibrium_numerical_estimates(compiled,r);
+            if (on) {
+                CHECK(r.amounts[1] > 0 && r.molar_densities[0] > r.molar_densities[1]);
+                after.sample(i,{r.amounts[1],err.amounts[1].absolute},{0,0},sigma);
+            } else before.sample(i,gap(compiled,r,p.phases[1],b),{*a.indicator.value, b.residual_norm()},sigma);
+            (on ? right : left).sample(i,{r.molar_densities[0],err.densities[0].absolute},
+                                       {b.molar_densities[0],base.densities[0].absolute},sigma);
+        }
+        const auto relocated = [&](double step) {
+            auto m = gas(step);
+            const auto r = solve(m,p);
+            CHECK(r.amounts[1] == 0 && r.molar_densities[0] > r.molar_densities[1]);
+            return Operand{*r.pressure,equilibrium_numerical_estimates(m,r).pressure.absolute};
+        };
+        position.sample(i,relocated(h),relocated(-h),2*h);
+    }
+    before.verify(); after.verify(); left.verify(); right.verify(); position.verify(true);
+}
+
+// Held 2014, strategy 2, held-2014-strategy2/1 parameters.json
+// 49e5dce5503979d157ec0a8251cf89f233d2bc8f190ac9102a4dfd1519f0ab71
+HelmholtzModel brine(double delta = 0) {
+    auto p = properties_support::aqueous_electrolyte();
+    p.molar_mass_kg_per_mol[0] = .01801528;
+    p.electrolyte_form = ElectrolyteForm::DebyeHuckel;
+    p.debye_huckel_diameter_angstrom = {0,2.8232,2.756};
+    p.ion_suppression_coefficient = {0,0,0};
+    p.k_ij[1] = p.k_ij[3] = .00045485000000011766;
+    p.k_ij[2] = p.k_ij[6] = -.25;
+    p.k_ij[5] = p.k_ij[7] = .317;
+    p.association_volume[1] = p.association_volume[2] = .0451;
+    p.dispersion_energy_over_k[1] += delta;
+    return HelmholtzModel(p, {{ParameterFamily::DispersionEnergyOverK,{1}}});
+}
+
+// Clarke & Glew 1985, Table 34, nist-janaf-1998-halite/1 parameters.json
+// a0ba3d01eac9d50b1ea33b70af783196582e8b3170a835b1b1ef75305d502255
+EquilibriumProblem salt(double molality) {
+    auto p = equilibrium_support::flash(3);
+    p.temperature.value = 298.15;
+    p.pressure.value = 101325.;
+    p.feed.values = {1/.01801528,molality,molality};
+    p.source_reference = NeutralReferenceDeclaration{0,{0.,1.,1.},1.,{}};
+    SolidSpec s;
+    s.name = "halite";
+    s.stoichiometry = {0,1,1};
+    const double T = p.temperature.value, R = GAS_CONSTANT_J_PER_MOL_K, B = -(3858.4 + 134.03*T)/R;
+    s.correlation = ReactionLogPolynomial{9038.7/(R*T)-B/T,B,-134.03/R,0,T,288.15,308.15,"molality-infinite-dilution"};
+    s.reference = ReactionReference{p.pressure.value};
+    s.molar_volume_m3_per_mol = 27.1e-6;
+    p.solids = {s};
+    return p;
+}
+
+Operand saturation(const HelmholtzModel& model) {
+    const auto r = solve(model,salt(6.5));
+    CHECK(r.solid_amounts[0] > 0 && std::abs(r.solid_affinity_decades[0]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    const auto u = equilibrium_numerical_estimates(model,r);
+    const double dissolved = r.amounts[0]*r.mole_fractions[1];
+    return {dissolved, r.amounts[0]*u.composition[1].absolute + r.mole_fractions[1]*u.amounts[0].absolute
+        + std::numeric_limits<double>::epsilon()*dissolved};
+}
+
+void halite() {
+    auto model = brine();
+    const auto ms = saturation(model);
+    std::printf("halite saturation %.17g +/- %.17g mol/kg\n", ms.value, ms.error);
+    auto p = salt(ms.value);
+    p.solids[0].amount = AmountSpec::pinned(0);
+    const auto c = compile_problem(model,p);
+    BoundaryEvent event{};
+    event.kind = BoundaryKind::SolidExhausted;
+    event.name = "halite";
+    auto& b = event.boundary;
+    b = solve(model,p);
+    CHECK(b.solid_amounts[0] == 0 && std::abs(b.solid_affinity_decades[0]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    const auto water = p.feed.values[0];
+    event.path.direction = direction(0,0,{water,0,0},0);
+    BoundaryLocation location{};
+    location.coordinate = "water_kg";
+    location.lambda = event.path;
+    location.theta.direction = direction(0,0,{0,0,0},1);
+    const std::vector<SolvedStateObservable> reads{{O::PhaseAmount},{O::SolidAmount},{O::SolidSaturationIndex}};
+    auto crossed = boundary_actions(c,event,reads,location);
+    evidence(crossed);
+    CHECK(crossed.event.status == BoundaryStatus::Transverse && crossed.location->action);
+    const auto& l = crossed.event.before;
+    const auto& r = crossed.event.after;
+    CHECK(l.actions && r.actions && *l.indicator.slope < 0 && *r.indicator.slope > 0);
+    CHECK(r.actions->results[1].action == 0 && *l.actions->results[1].action < 0);
+    CHECK(*r.actions->results[2].action < 0);
+    auto onset = crossed.event;
+    onset.kind = BoundaryKind::SolidOnset;
+    onset.side = BoundarySide::After;
+    onset.path.direction.feed_amounts_mol[0] = -water;
+    std::swap(onset.before, onset.after);
+    const auto reversed = boundary_actions(c,onset,reads);
+    CHECK(reversed.event.status == BoundaryStatus::Transverse);
+    CHECK(!reversed.event.before.actions && reversed.event.after.actions);
+    CHECK(*reversed.event.before.indicator.slope == -*r.indicator.slope);
+    CHECK(*reversed.event.after.indicator.slope == -*l.indicator.slope);
+    const auto base = equilibrium_numerical_estimates(c,b);
+    Refinement before{"halite/amount",*l.indicator.slope}, after{"halite/negative-si",*r.indicator.slope},
+        left{"halite/liquid-amount-before",*l.actions->results[0].action},
+        right{"halite/liquid-amount-after",*r.actions->results[0].action}, position{"halite/water",*crossed.location->action};
+    for (int i = 0; i < 3; ++i) {
+        const double h = std::ldexp(.01,-i);
+        for (bool on : {true,false}) {
+            auto q = on ? l.declaration : r.declaration;
+            const double step = on ? -h : h, sigma = step / *(on ? l : r).path_rate;
+            q.feed.values[0] += water * step;
+            const auto state = solve(model,q);
+            const auto u = equilibrium_numerical_estimates(model,state);
+            if (on) {
+                CHECK(state.solid_amounts[0] > 0 && std::abs(state.solid_affinity_decades[0]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+                const double total = c.feed_total + water * step;
+                const double error = u.amounts[0].absolute * state.mole_fractions[1] + u.composition[1].absolute * state.amounts[0];
+                before.sample(i,{state.solid_amounts[0]/total,error/total},{0,0},sigma);
+            } else {
+                CHECK(state.solid_amounts[0] == 0 && state.solid_affinity_decades[0] < 0);
+                const auto compiled = compile_problem(model,q);
+                SolvedStateObservable na{O::SpeciesStandardMinusPlane,0,1}, cl{O::SpeciesStandardMinusPlane,0,2};
+                na.plane_uncertainty = cl.plane_uncertainty = true;
+                const auto plane = solved_state_actions(compiled,state,{{na,cl},{event.path.direction}});
+                CHECK(plane.results[0].numerical_error && plane.results[1].numerical_error);
+                const auto error = (*plane.results[0].numerical_error + *plane.results[1].numerical_error)/std::log(10.);
+                after.sample(i,{-state.solid_affinity_decades[0],error},{-b.solid_affinity_decades[0],b.residual_norm()},sigma);
+            }
+            (on ? left : right).sample(i,{state.amounts[0],u.amounts[0].absolute},{b.amounts[0],base.amounts[0].absolute},sigma);
+        }
+        const auto relocated = [&](double step) {
+            auto m = brine(step);
+            const auto shifted = saturation(m);
+            const double kg = ms.value/shifted.value;
+            auto q = p;
+            q.feed.values[0] = water*kg;
+            const auto state = solve(m,q);
+            CHECK(state.solid_amounts[0] == 0 && std::abs(state.solid_affinity_decades[0]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+            return Operand{kg,(ms.error + kg*shifted.error)/shifted.value};
+        };
+        position.sample(i,relocated(h),relocated(-h),2*h);
+    }
+    before.verify(); after.verify(); left.verify(); right.verify(); position.verify(true);
+}
+
+void coalescence() {
+    const HelmholtzModel model(properties_support::aqueous_electrolyte());
+    EquilibriumProblem p;
+    p.temperature = FreeValue::fixed(298.15);
+    p.pressure = FreeValue::variable(1e5);
+    p.prescribed_liquid_composition = std::vector<double>{.98,.01,.01};
+    for (const auto* name : {"a", "b"}) {
+        PhaseSpec liquid;
+        liquid.name = name;
+        liquid.kind = PhaseKind::Liquid;
+        liquid.composition_guess = *p.prescribed_liquid_composition;
+        p.phases.push_back(liquid);
+    }
+    const auto c = compile_problem(model,p);
+    BoundaryEvent e{};
+    e.kind = BoundaryKind::PhaseAppears;
+    e.name = "b";
+    e.boundary = solve_compiled(c);
+    CHECK(e.boundary.topology_event == TopologyEvent::PhasesCoalesced);
+    const auto r = boundary_actions(c,e,{{O::PhaseAmount,1}});
+    CHECK(r.event.status == BoundaryStatus::CoalescedPhases && r.event.cause == "phases_coalesced");
+    CHECK(!r.event.before.actions && !r.event.after.actions);
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    return recording_support::run(argc, argv, {
+        {{"native.boundary-event.bubble", "bubble"}, bubble},
+        {{"native.boundary-event.halite", "halite"}, halite},
+        {{"native.boundary-event.coalescence", "coalescence"}, coalescence},
+    });
+}

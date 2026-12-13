@@ -196,6 +196,7 @@ else
     'native/equilibrium/continuation.cpp',
     'native/equilibrium/superancillary.cpp',
     'native/equilibrium/implicit_sensitivity.cpp',
+    'native/equilibrium/boundary_event.cpp',
     'native/equilibrium/singular_value_decompositions.cpp',
   )
   regression_sources = files(
@@ -508,6 +509,14 @@ boundary_checks = executable(
   kwargs: private_check_kwargs,
 )
 test('boundary', boundary_checks, timeout: 600)
+
+boundary_event_checks = executable(
+  'boundary_event_checks',
+  'tests/native/boundary_event_checks.cpp',
+  dependencies: private_check_deps,
+  kwargs: private_check_kwargs,
+)
+test('equilibrium/Automatic_fast/boundary-event', boundary_event_checks)
 
 regression_checks = executable(
   'regression_checks',
