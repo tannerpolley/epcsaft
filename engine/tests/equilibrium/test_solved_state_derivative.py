@@ -115,6 +115,19 @@ def test_phase_identification_and_system_properties() -> None:
     assert state.identified_phase_states(compiled) == [branch.Liquid, branch.Vapor]
     assert state.fluid_amount_mol == pytest.approx(2.0, rel=1e-10, abs=0.0)
     phases = [model.state(450.0, rho=rho, x=state.phase_mole_fractions(i)) for i, rho in enumerate(state.molar_densities)]
+    prop = _core.PropertyObservable
+    default = Observable(Kind.PhaseProperty)
+    assert default.property == prop.IdealEnthalpy
+    implicit = eq.derivative(model, state, default, "temperature_k", compiled=compiled)
+    for selector, reference, unit in ((prop.IdealEnthalpy, phases[0].ideal_enthalpy, "J/mol"),
+                                      (prop.TotalEntropy, phases[0].total_entropy, "J/(mol K)")):
+        of = Observable(Kind.PhaseProperty, property=selector)
+        row = eq.derivative(model, state, of, "temperature_k", compiled=compiled)
+        assert row.observable.property == selector and row.unit == unit
+        assert reference is not None and row.value == pytest.approx(reference, rel=1e-10, abs=0.0)
+        assert row.action is not None
+        if selector == prop.IdealEnthalpy:
+            assert (implicit.value, implicit.action, implicit.unit) == (row.value, row.action, row.unit)
     properties = [Kind.SystemEnthalpy, Kind.SystemEntropy, Kind.SystemInternalEnergy, Kind.SystemVolume]
     phase_values: list[list[float | None]] = [
         [p.total_enthalpy for p in phases], [p.total_entropy for p in phases],
@@ -218,6 +231,12 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     model, wrong_model = methane_ethane("methane", "ethane"), propane()
     refused = eq.solve_equilibrium(model, flash_problem(1e5))
     assert refused.convergence.cause == "phases_coalesced" and refused.declaration is not None
+    for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", 0), ("PhaseFraction", 0, 0)):
+        with pytest.raises(ValueError, match="observable"):
+            eq.derivative(model, refused, invalid, "temperature_k")
+    for valid in (("PhaseFraction", 0), ("PhaseLogFugacityCoefficient", 0, 0)):
+        row = eq.derivative(model, refused, valid, "temperature_k")
+        assert row.status == Status.CentralSolveUnavailable and row.observable.property is None
     foreign = eq.compile_problem(wrong_model, wrong_model.saturation(300.0))
     for system in (None, foreign):
         result = eq.derivative(model, refused, ("PhaseAmount", "V"), "temperature_k", compiled=system)
@@ -231,15 +250,24 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     print(refusal.value)
 
 
-@pytest.mark.parametrize("of", ["Pressure", ("PhaseAmount", "V")], ids=["pressure", "named-vapor-phase"])
-def test_missing_discovery_declaration(of: str | tuple[str, str]) -> None:
+@pytest.mark.parametrize("of", ["Pressure", ("PhaseAmount", "V"), ("PhaseFraction", "V"),
+                                ("PhaseLogFugacityCoefficient", "V", "ethane")])
+def test_missing_discovery_declaration(of: str | tuple[str, str] | tuple[str, str, str]) -> None:
     model = methane_ethane("methane", "ethane")
     discovered = eq.solve_equilibrium(model, eq.Problem(T=190.0, P=1e6, feed=eq.Amounts({"methane": 0.5, "ethane": 0.5}),
         phases=eq.Discover(mode="fast", declaration_budget=0)))
     assert discovered.declaration is None and "declaration budget exhausted" in discovered.message
     with pytest.raises(ValueError, match="no recorded declaration.*declaration budget exhausted") as refusal:
         eq.derivative(model, discovered, of, "temperature_k")
-    supplied = eq.derivative(model, discovered, of, "temperature_k", compiled=eq.compile_problem(model, flash_problem()))
+    compiled = eq.compile_problem(model, flash_problem())
+    supplied = eq.derivative(model, discovered, of, "temperature_k", compiled=compiled)
+    if isinstance(of, tuple):
+        assert supplied.observable.phase == 1
+        if len(of) == 3:
+            assert supplied.observable.component == 1
+    else:
+        with pytest.raises(ValueError, match="unknown phase"):
+            eq.derivative(model, discovered, ("PhaseFraction", "unknown"), "temperature_k", compiled=compiled)
     print(f"{refusal.value}; supplied={supplied.status} value={supplied.value} action={supplied.action}")
     assert (supplied.status, supplied.value, supplied.action) == (Status.CentralSolveUnavailable, None, None)
 
@@ -262,3 +290,90 @@ def test_detached_declaration_and_propane_refusals() -> None:
         with pytest.raises((AttributeError, KeyError, TypeError, ValueError), match="bad_") as unknown:
             eq.derivative(model, state, of, wrt)
         print(unknown.value)
+
+
+def test_solved_phase_selectors_and_missing_calorics() -> None:
+    model, problem = methane_ethane("methane", "ethane"), flash_problem()
+    state, compiled = eq.solve_equilibrium(model, problem), eq.compile_problem(model, problem)
+    assert state.success, state.message
+    fields: list[eq.SolvedStateObservableKind] = [
+        Kind.PhaseCompressibilityFactor, Kind.PhaseIsothermalCompressibility, Kind.PhaseIsobaricExpansivity,
+        Kind.PhaseSpeedOfSound, Kind.PhaseJouleThomsonCoefficient, Kind.PhaseLogFugacityCoefficient, Kind.PhaseFraction,
+    ]
+    selected = [Observable(k, 0, 0) if k == Kind.PhaseLogFugacityCoefficient else Observable(k, 0) for k in fields]
+    selected.append(Observable(Kind.PhaseLogFugacityCoefficient, 0, 1))
+    assert Observable(Kind.PhaseMoleFraction).component == 0
+    assert Observable(Kind.PhaseLogFugacityCoefficient, component=0).phase is None
+    assert selected[0].phase == 0 and selected[0].component is None
+    for observable in selected:
+        assert observable.property is None
+        with pytest.raises(ValueError, match="selector"):
+            Observable(observable.kind, observable.phase, observable.component, property=_core.PropertyObservable.IdealEnthalpy)
+    warm = Direction(1, 0, [0, 0], [])
+    batch = eq.solved_state_first_actions(compiled, state, selected, [warm])[0]
+    assert [r.unit for r in batch.results] == ["1", "1/Pa", "1/K", "m/s", "K/Pa", "1", "1", "1"]
+    for r in batch.results:
+        assert r.observable.property is None
+        if r.observable.kind in (Kind.PhaseSpeedOfSound, Kind.PhaseJouleThomsonCoefficient):
+            assert r.status == Status.MissingThermochemistry and r.value is None and r.action is None
+        else:
+            assert r.status == Status.Available and r.value is not None and r.action
+    assert batch.results[5].value != batch.results[7].value
+    for ordinal, kind in enumerate(fields, 24):
+        assert isinstance(kind, Enum) and kind.value == ordinal
+        with pytest.raises(ValueError):
+            eq.derivative(model, state, kind.name, "temperature_k")
+        with pytest.raises(ValueError):
+            eq.derivative(model, state, (kind.name, 0) if kind == Kind.PhaseLogFugacityCoefficient else (kind.name, 0, 0),
+                          "temperature_k")
+        with pytest.raises(ValueError):
+            eq.solved_state_first_actions(compiled, state, [Observable(kind)], [warm])
+        with pytest.raises(ValueError):
+            wrong = Observable(kind, 0) if kind == Kind.PhaseLogFugacityCoefficient else Observable(kind, 0, 0)
+            eq.solved_state_first_actions(compiled, state, [wrong], [warm])
+    for of in (("PhaseFraction", 2), ("PhaseLogFugacityCoefficient", "V", 2),
+               ("PhaseLogFugacityCoefficient", "V", "unknown")):
+        with pytest.raises(ValueError):
+            eq.derivative(model, state, of, "temperature_k")
+
+
+def test_solved_liquid_split_missing_ion_mass() -> None:
+    import json
+
+    from tests.native_inputs import A_RECORD, records
+    from tests.packets import parameters_json
+
+    names = ("water", "ethanol", "isobutanol", "sodium-cation", "chloride-anion")
+    mapping = json.loads(parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7).read_text())
+    for component in mapping["components"]:
+        if component["component_id"] == "sodium-cation":
+            del component["fixed"]["molar_mass"]
+    model = Mixture(Parameters.from_mapping(mapping, components=names), thermochemistry=records(*(A_RECORD for _ in names)))
+    feed = eq.Amounts(dict(zip(names, (0.646925133827633, 0.07045345803743744, 0.22564721508764596,
+                                      0.028487096523641797, 0.028487096523641797), strict=True)))
+    problem = eq.Problem(T=293.15, P=1e5, feed=feed, row_tolerance=1e-10, phases=[
+        eq.Phase("Lw", kind="liquid", composition_guess=(0.80, 0.05, 0.05, 0.05, 0.05)),
+        eq.Phase("Lo", kind="liquid", composition_guess=(0.20, 0.10, 0.6998, 0.0001, 0.0001))])
+    state, compiled = eq.solve_equilibrium(model, problem), eq.compile_problem(model, problem)
+    assert state.success, state.message
+    fields = [Observable(k, 0) for k in (Kind.PhaseSpeedOfSound, Kind.PhaseJouleThomsonCoefficient,
+              Kind.PhaseIsothermalCompressibility, Kind.PhaseIsobaricExpansivity, Kind.PhaseFraction)]
+    sound, *others = eq.solved_state_first_actions(compiled, state, fields, [Direction(1, 0, [0] * len(names), [])])[0].results
+    assert sound.status == Status.CentralPropertyUnavailable and "MissingMolarMass" in (sound.diagnostic_message or "")
+    assert sound.action is None and sound.value is None
+    assert all(r.status == Status.Available and r.value is not None and r.action is not None for r in others)
+
+
+def test_solved_energy_order_is_local_to_the_requested_row() -> None:
+    from tests.equilibrium.test_reference_calorics import CP, _action, _dimer, _EPS, _KIJ, _TEMP
+
+    case = _dimer()
+    fields = [Observable(Kind.PhaseIsothermalCompressibility, 0), Observable(Kind.PhaseLogFugacityCoefficient, 0, 1),
+              Observable(Kind.PhaseFraction, 0)]
+    lower = _action(case, [*fields, CP], _TEMP, _KIJ).results
+    assert all(r.status == Status.Available and r.action is not None for r in lower)
+    *others, refused = _action(case, [*fields, CP], _TEMP, _KIJ, _EPS).results
+    assert refused.status == Status.EnergyOrderUnavailable and refused.action is None and refused.value == lower[-1].value
+    assert [r.value for r in others] == [r.value for r in lower[:-1]]
+    assert all(r.status == Status.Available and r.action is not None for r in others)
+    assert others[-1].value == 1.0 and others[-1].action == pytest.approx(0.0, abs=1e-12)
