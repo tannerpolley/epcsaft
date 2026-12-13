@@ -421,6 +421,14 @@ PreparedPoint prepare(const HelmholtzModel& model, double t, double rho, const s
     return point;
 }
 
+double site_gradient_sensitivity(const Parameters& p, const std::vector<double>& amounts,
+    const std::vector<double>& sites, const double* tangent) {
+    double sensitivity = 0.0;
+    for (std::size_t a = 0; a < sites.size(); ++a)
+        sensitivity += std::abs(tangent[a]) * amounts[p.site_component[a]] * p.site_multiplicity[a] / sites[a];
+    return sensitivity;
+}
+
 struct ActionDirection {
     double temperature = 0.0, molar_density = 0.0;
     std::vector<double> composition, parameter;
@@ -561,6 +569,7 @@ struct TaylorProjection {
     std::map<TaylorKey, TaylorPath> paths;
     std::map<TaylorKey, TaylorPath>& central;
     bool planning = false;
+    std::vector<double>* volume_sites = nullptr;
 
     template<class Project>
     auto project(Project evaluate) {
@@ -595,7 +604,7 @@ struct TaylorProjection {
             }
             ++work.directional_paths;
             tape.implicit_taylor(coefficients, path.order, factor, &work.site_solves, &work.forward_sweeps,
-                &path.residual, &path.values, nullptr, nullptr, association);
+                &path.residual, &path.values, !mask && !t && v == 1 ? volume_sites : nullptr, nullptr, association);
             work.association_residual = std::max(work.association_residual, path.residual);
         }
         return evaluate();
@@ -1352,10 +1361,8 @@ HelmholtzDerivatives HelmholtzModel::evaluate_point(detail::HelmholtzWorkspace& 
             const double defect = std::max(prepared.convergence.residual, prepared.convergence.floor.value_or(0.0));
             for (std::size_t j = 0; j < lanes; ++j) {
                 out.gradient[columns[j]] = partial[columns[j]] + dsite.dot(tangent.col(j));
-                double sensitivity = 0.0;
-                for (std::size_t a = 0; stationary && a < count; ++a)
-                    sensitivity += std::abs(tangent(a, j)) * amounts[parameters_.site_component[a]] * parameters_.site_multiplicity[a] / sites[a];
-                out.gradient_floor = std::max(out.gradient_floor, sensitivity * defect);
+                if (stationary) out.gradient_floor = std::max(out.gradient_floor,
+                    site_gradient_sensitivity(parameters_, amounts, sites, tangent.col(j).data()) * defect);
             }
         } else for (auto i : columns) out.gradient[i] = partial[i];
     }
@@ -1890,7 +1897,22 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
     return out;
 }
 
+static std::optional<properties::PressurePoint> direct_pressure_replay(const HelmholtzModel& model, double t,
+    const std::vector<double>& x, const properties::PressurePoint& sample, std::optional<core::Convergence>& failure) {
+    if (!properties::pressure_publication_replay(sample, GAS_CONSTANT_J_PER_MOL_K * t, model.solver_options().value(policy::density)))
+        return {};
+    try {
+        auto endpoint = properties::wider_pressure(model, t, sample.density, x);
+        core::retain_first(failure, endpoint.first_numerical_failure);
+        return endpoint;
+    } catch (const std::runtime_error& error) {
+        core::retain_failure(failure, error, "wider direct-density pressure");
+        return {};
+    }
+}
+
 struct HelmholtzModel::PressureActionCenter {
+    std::optional<double> replayed_pressure;
     double density = 0.0;
     PreparedPoint point;
     std::optional<core::Convergence> refusal;
@@ -1961,6 +1983,9 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     PressureActionCenter local;
     auto& center = shared ? *shared : local;
     const bool fresh = !core::bitwise_equal(center.density, rho);
+    const bool direct_pressure = fresh && !root && !parameters_.ideal_gas && (need_pressure || fugacity);
+    const bool stationary = parameters_.site_pathway.empty() && parameters_.site_correction.empty();
+    double gradient_floor = 0.0;
     if (fresh) {
         center = {};
         center.density = rho;
@@ -1969,6 +1994,9 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             observations.drain(center.point.diagnostics.site_conditioning);
             center.factorization = association_factorization(parameters_, rho, center.point.sites,
                 workspace.evaluation.association.delta, x, center.point.status, center.point.diagnostics, solver_options_);
+            // Nonstationary sites need the mixed site derivatives in the State error estimate.
+            if (direct_pressure && !stationary && center.point.status == Status::Available)
+                gradient_floor = evaluate_point(workspace, t, 1.0 / rho, x, DerivativeOrder::StateHessian).gradient_floor;
         } catch (const core::ConvergenceFailure& failure) {
             center.refusal = failure.record;
             retain_density_failure(center.point.diagnostics.first_numerical_failure, failure, "density action association");
@@ -2053,6 +2081,8 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         const auto* factor = available ? center.factorization.get() : nullptr;
         TaylorProjection series{*workspace.tape, point, motion, rho, factor,
             center.point.association ? &*center.point.association : nullptr, work, {}, center.paths};
+        std::vector<double> volume_sites;
+        if (direct_pressure && factor && stationary) series.volume_sites = &volume_sites;
         const auto eos = [&](const auto& labels) {
             const auto [temperature, density] = series.coordinates(labels);
             return pressure_value(temperature, density, series.partial(labels, 0, 1));
@@ -2120,7 +2150,28 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
                 ideal_values[k] = series.partial(labels, 0, 0, workspace.tape->ideal_offset + k);
             auto z = temperature.constant(0.0);
             if (tape_residual && (need_pressure || (fugacity && !root))) {
-                z = (volume * phi(0, 1) - 1.0) * -1.0;
+                const auto fv = phi(0, 1);
+                z = (volume * fv - 1.0) * -1.0;
+                if (direct_pressure && available) {
+                    // The central relative-volume path already carries Phi_VV / (2 rho²) for any action.
+                    const double vv = series.coefficient({0, 0, 1}, 2, 0);
+                    if (!series.planning) {
+                        const double rt = GAS_CONSTANT_J_PER_MOL_K * t;
+                        if (series.volume_sites) {
+                            const auto& c = center.point.convergence;
+                            const auto& sites = center.point.sites;
+                            gradient_floor = rho * site_gradient_sensitivity(parameters_, x, sites, volume_sites.data() + sites.size())
+                                * std::max(c.residual, c.floor.value_or(0.0));
+                        }
+                        const double site = rt * gradient_floor;
+                        const properties::PressurePoint sample{rho, pressure_value(t, 1.0 / volume.front(), fv.front()),
+                            rt * (1 + 2 * vv), 0, properties::pressure_roundoff(rt, rho, fv.front()) + site, site, {}, {}};
+                        if (const auto endpoint = direct_pressure_replay(*this, t, x, sample, work.first_numerical_failure))
+                            center.replayed_pressure = endpoint->pressure;
+                        center.point.diagnostics.first_numerical_failure = work.first_numerical_failure;
+                    }
+                }
+                if (center.replayed_pressure) z.c[0] = *center.replayed_pressure / (rho * (GAS_CONSTANT_J_PER_MOL_K * t));
                 if (root && root->pressure_replayed)
                     z.c[0] = root->pressure_closure.achieved_pressure_pa / (rho * GAS_CONSTANT_J_PER_MOL_K * t);
             }
@@ -2142,7 +2193,10 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
                         }
                     }
                 } else if (o == O::Pressure || o == O::CompressibilityFactor) {
-                    if (tape_residual) value = o == O::Pressure ? GAS_CONSTANT_J_PER_MOL_K * temperature * density * z : z;
+                    if (tape_residual) {
+                        value = o == O::Pressure ? GAS_CONSTANT_J_PER_MOL_K * temperature * density * z : z;
+                        if (o == O::Pressure && center.replayed_pressure) value->c[0] = *center.replayed_pressure;
+                    }
                 } else if (thermal_response(o)) {
                     if (stable && !intervals.empty()) {
                         const auto cp = thermal[3] + ideal_values[3];
@@ -2859,21 +2913,17 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
     const double uncertainty = parameters_.ideal_gas ? 0.0 : properties::pressure_roundoff(rt, rho, fv) + site_error;
     const properties::PressurePoint sample{rho, p, slope, 0, uncertainty, site_error, {}, {}};
     if (pressure_sample) *pressure_sample = sample;
-    if (!parameters_.ideal_gas && properties::pressure_publication_replay(sample, rt, solver_options_.value(policy::density))) {
-        if (root && root->pressure_replayed) {
+    if (!parameters_.ideal_gas) {
+        if (!root) {
+            if (const auto endpoint = direct_pressure_replay(*this, t, x, sample, d.first_numerical_failure)) {
+                p = endpoint->pressure;
+                slope = endpoint->slope;
+                z = p / (rho * rt);
+            }
+        } else if (root->pressure_replayed && properties::pressure_publication_replay(sample, rt, solver_options_.value(policy::density))) {
             p = root->pressure_closure.achieved_pressure_pa;
             slope = root->pressure_density_derivative;
             z = p / (rho * rt);
-        } else if (!root) {
-            try {
-                const auto endpoint = properties::wider_pressure(*this, t, rho, x);
-                p = endpoint.pressure;
-                slope = endpoint.slope;
-                z = p / (rho * rt);
-                core::retain_first(d.first_numerical_failure, endpoint.first_numerical_failure);
-            } catch (const std::runtime_error& error) {
-                core::retain_failure(d.first_numerical_failure, error, "wider direct-density pressure");
-            }
         }
     }
     const double pt = pressure_temperature(t, 1.0 / v, fv, h(0, 1)), pv = pressure_volume(t, rho, fvv);
