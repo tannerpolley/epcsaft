@@ -168,6 +168,28 @@ def test_fitted_pathway_weight_document_round_trip(evidence: Any) -> None:
     assert reloaded_weight == fitted_weight
 
 
+def test_divalent_ion_pair_liquid_prediction(evidence: Any) -> None:
+    doc = ion_pair_document(4.25)
+    for component in doc["components"]:
+        if component["component_id"] in AQUEOUS[1:]:
+            component["fixed"]["charge_number"]["value"]["magnitude"] *= 2
+    params = Parameters.from_mapping(doc, components=AQUEOUS)
+    model = Mixture(params)
+    x = dict(zip(AQUEOUS, (0.98, 0.01, 0.01), strict=True))
+    state = model.state(298.15, P=100000, x=x, phase="liquid")
+    problem = Problem(T=298.15, P=100000, feed=Amounts(x), phases=[Phase("L", kind="liquid")])
+    result = solve_equilibrium(model, problem)
+    assert result.success and result.molar_densities[0] == pytest.approx(state.molar_density, rel=1e-10)
+    row = regression.observation(params, "association_site_fraction", problem, phase="L", site=("sodium-cation", "pair"),
+                                 observed=1.0, form="log_ratio")
+    prediction = regression.predict(model, row)
+    assert prediction.value == pytest.approx(state.site_fractions[2], rel=1e-10, abs=1e-12)
+    evidence.observe("contact-distance/divalent-liquid", density=result.molar_densities[0], site_fraction=prediction.value)
+    rich = dict(zip(AQUEOUS, (0.2, 0.4, 0.4), strict=True))
+    with pytest.raises(ParameterError, match="Ebeling b"):
+        solve_equilibrium(model, Problem(T=298.15, P=100000, feed=Amounts(rich), phases=[Phase("L", kind="liquid")]))
+
+
 def test_fitted_ion_pair_document_round_trip(evidence: Any) -> None:
     truth = Parameters.from_mapping(ion_pair_document(4.25), components=AQUEOUS)
     start = Parameters.from_mapping(ion_pair_document(3.5), components=AQUEOUS)

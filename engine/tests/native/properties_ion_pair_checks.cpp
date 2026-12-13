@@ -307,6 +307,41 @@ double numerical_error(const HelmholtzModel& model, const State& state) {
     return error/2;
 }
 
+void pressure_domain() {
+    auto p = salt(true);
+    p.permittivity_form = PermittivityForm::DensityTemperature;
+    p.dielectric_temperature_k[0] = 1100;
+    p.dielectric_volume_m3_per_mol[0] = .00012;
+    const Vector solvent{1,0,0};
+    auto plain = salt(false);
+    plain.permittivity_form = p.permittivity_form;
+    plain.dielectric_temperature_k = p.dielectric_temperature_k;
+    plain.dielectric_volume_m3_per_mol = p.dielectric_volume_m3_per_mol;
+    const auto off = HelmholtzModel(plain).state_at_pressure(T,P,solvent,DensityBranch::Liquid);
+    const HelmholtzModel model(p);
+    const auto root = model.state(T,off.molar_density,solvent);
+    std::printf("solvent rho=%.15g P=%.15g b=%.12g\n",root.molar_density,root.pressure,
+                4*vacuum/(T*a*root.bulk_relative_permittivity));
+    CHECK(recording_support::refusal([&] { (void)model.state(T,40000,solvent); }).find("Ebeling b") != std::string::npos);
+    const auto ref = infinite_dilution_reference(model,T,P,solvent,{1,2},{1,1});
+    relative(ref.solvent_state.value().molar_density,off.molar_density);
+
+    p.dielectric_volume_m3_per_mol[0] = .0005;
+    const Vector x{.98,.01,.01};
+    for (auto form : {ElectrolyteForm::DebyeHuckelBorn, ElectrolyteForm::MsaBorn}) {
+        p.electrolyte_form = form;
+        if (msa_screening(form)) p.msa_diameter_angstrom = {0,3.25,5.75};
+        const HelmholtzModel fluid(p);
+        const auto state = fluid.state_at_pressure(T,P,x,DensityBranch::Liquid);
+        const auto replay = fluid.state(T,state.molar_density,x);
+        std::printf("liquid msa=%d rho=%.15g P=%.15g epsilon=%.12g b=%.12g\n",msa_screening(form),
+                    state.molar_density,replay.pressure,replay.bulk_relative_permittivity,
+                    4*vacuum/(T*a*replay.bulk_relative_permittivity));
+        CHECK(state.density_pressure_closure->requested_tolerance_met && replay.pressure_density_derivative > 0);
+        CHECK(state.returned_density_branch() == DensityBranch::Liquid);
+    }
+}
+
 void dilute() {
     const auto p = salt(true);
     const HelmholtzModel paired(p), plain(salt(false));
@@ -382,5 +417,6 @@ void ion_pair() {
     insertion();
     dilute();
     bubble();
+    pressure_domain();
 }
 }  // namespace properties_checks

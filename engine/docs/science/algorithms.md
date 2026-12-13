@@ -647,6 +647,17 @@ passes packing-fraction admission. General differentiation charts evaluate the
 same expressions in their original recording order, retaining their temperature,
 composition and parameter dependencies.
 
+For ion-pair edges, intersect the search interval with
+$\max_{ij}(\ell_B |z_i z_j|/a_{ij})\leq 30$ at the declared temperature and
+composition. Use the model's bulk permittivity, including at zero salt.
+The density-temperature correlations are affine in density. For the dipolar
+correlation, when both ends are excluded, look for an admitted interior
+point on the existing logarithmic mesh. Bisect each bracketed domain
+boundary to adjacent representable densities and keep its admitted end.
+Use this interval for the structured search, scan, anchor window and pressure
+polish. The edge evaluation still checks the actual state, and the existing
+slope and branch tests apply within the admitted interval.
+
 Detailed capture emits `density_scan_input` (T/K, P/Pa, lower/upper density in
 mol/m3, interval count), `density_scan_point` (density, reduced residual,
 pressure slope, linked), and `density_scan_skip` (density, attempted node, zero
@@ -2042,8 +2053,14 @@ residual ≤ requested tolerance whenever a finite residual exists; an available
 floor-limited state may miss the request and keeps its state with a warning.
 At a generic rank point with neutral species present and suppression denominator
 $D$ below `RANK_PROBE_PERMITTIVITY_DENOMINATOR`, compilation scales the charged
-weights by a common factor to bring $D$ to that margin. The solve starts come
-from the existing initialization rules.
+weights by a common factor to bring $D$ to that margin. For ion-pair edges
+use the admissible density interval from ALG-DENSITY. If the generic
+composition has no such interval but its neutral limit does, bisect the
+common charged-weight factor between zero and one to the domain boundary.
+Use half the admitted boundary factor to keep all supported species present
+and the probe in the interior. If the probe packing lies outside the resulting
+interval, transfer its fraction of the close-packing range into that interval.
+The declared feed, solve initialization rules and final state checks are unchanged.
 A declaration's generic-point Jacobian is tested with Eigen full-pivot LU after
 dividing each nonzero column by its infinity norm; zero columns remain zero.
 The default relative pivot threshold is unchanged. This removes dependence on

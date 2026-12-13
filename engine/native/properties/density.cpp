@@ -455,6 +455,15 @@ struct Isotherm {
         : series(preparation), target(p), rt(GAS_CONSTANT_J_PER_MOL_K * series.temperature), cap(series.cap()),
           scope(trace), scan_cache(cache) {}
 
+    std::array<double, 2> density_search_domain() const {
+        auto [lower, upper] = properties::density_search_domain(series.temperature, target, this->cap);
+        const auto& p = series.model.parameters();
+        if (!p.contact_distance_angstrom.empty() && lower < upper)
+            if (auto b = properties::restrict_ion_pair_density(series.temperature, series.x, p, lower, upper))
+                require_ebeling_domain(*b);
+        return {lower, upper};
+    }
+
     double difference(const Sample &point) const { return point.fold_gap.value_or(point.pressure - target); }
     double reduced(const Sample &point) const { return difference(point) / (point.rho * rt); }
     double residual_slope(const Sample &point) const {
@@ -1032,7 +1041,7 @@ struct Isotherm {
             std::abs(difference(point)) + uncertainty >= properties::pressure_limit(point.rho, rt, target, tolerance()))) {
             // The sampled binary64 signs can straddle a shifted crossing. Re-establish
             // the local cell in wider arithmetic without crossing an observed unstable sample.
-            const auto [domain_lower, domain_upper] = properties::density_search_domain(series.temperature, target, cap);
+            const auto [domain_lower, domain_upper] = density_search_domain();
             double lo = domain_lower, hi = domain_upper;
             if (const auto first = loop.outer(DensityBranch::Vapor); first && *first > point.rho) hi = *first;
             if (const auto last = loop.outer(DensityBranch::Liquid); last && *last < point.rho) lo = *last;
@@ -1076,6 +1085,10 @@ struct Isotherm {
         const double window = policy::DENSITY_ANCHOR_LOG_WINDOW.value, center = std::log(start);
         lower = std::exp(std::max(std::log(lower), center - window));
         upper = std::exp(std::min(std::log(upper), center + window));
+        if (!series.model.parameters().contact_distance_angstrom.empty()) {
+            lower = std::max(lower, domain_lower);
+            upper = std::min(upper, domain_upper);
+        }
         const auto window_bounds = std::pair{lower, upper};
         const auto anchor = at(start);
         bool inspected = false;
@@ -1130,6 +1143,10 @@ struct Isotherm {
         }
         auto nodes = properties::log_nodes(std::log(lower), std::log(upper),
             static_cast<std::size_t>(policy::DENSITY_ANCHOR_SCAN_INTERVALS.value));
+        if (!series.model.parameters().contact_distance_angstrom.empty()) {
+            nodes.front() = lower;
+            nodes.back() = upper;
+        }
         const auto at_start = std::lower_bound(nodes.begin(), nodes.end(), start);
         if (at_start == nodes.end() || *at_start != start) nodes.insert(at_start, start);
         const auto roots = scan(nodes, false);
@@ -1190,10 +1207,7 @@ struct Isotherm {
             if (!admitted(hi)) break;
             lo = hi;
         }
-        while (std::nextafter(lo, hi) < hi) {
-            const double mid = lo + (hi - lo) / 2;
-            (admitted(mid) ? lo : hi) = mid;
-        }
+        properties::finite_boundary(lo, hi, admitted);
         domain.molar_density = domain.lower = lo;
         domain.upper = hi;
         domain.stop = domain.cause.empty() ? "declared_interval_finite" : "finite_to_unavailable";
@@ -1437,6 +1451,54 @@ std::array<double, 2> properties::density_search_domain(double t, double p, doub
             cap * policy::DENSITY_UPPER_FRACTION.value};
 }
 
+std::optional<double> properties::restrict_ion_pair_density(double t, const std::vector<double>& x,
+    const Parameters& p, double& lower, double& upper) {
+    const auto coupling = [&](double rho) {
+        const double epsilon = bulk_relative_permittivity(t, rho, x, p);
+        if (!positive(epsilon)) return std::numeric_limits<double>::infinity();
+        const double ell = bjerrum_length_angstrom(t, epsilon);
+        double largest = 0;
+        for (std::size_t k = 0; k < p.contact_distance_angstrom.size(); ++k) {
+            if (p.association_active[k] != ASSOCIATION_ION_PAIR_EDGE) continue;
+            const auto i = p.site_component[k / p.site_count()], j = p.site_component[k % p.site_count()];
+            largest = std::max(largest, -double(p.charge_number[i]) * p.charge_number[j] * ell / p.contact_distance_angstrom[k]);
+        }
+        return largest;
+    };
+    // The pressure series forms density from molar volume.
+    const auto b = [&](double rho) {
+        const double round_trip = 1 / (1 / rho), value = coupling(rho);
+        return round_trip == rho ? value : std::max(value, coupling(round_trip));
+    };
+    const auto admitted = [&](double rho) { return b(rho) <= policy::EBELING_MAX_B.value; };
+    if (!density_temperature_permittivity(p.permittivity_form) && !p.permittivity_form.is(PermittivityForm::DipolarPerturbation)) {
+        const double fixed = coupling(lower);
+        if (fixed > policy::EBELING_MAX_B.value) return fixed;
+        return {};
+    }
+    const bool left = admitted(lower), right = admitted(upper);
+    if (left && right) return {};
+    double inside = left ? lower : upper;
+    if (!left && !right) {
+        // Only the dipolar form can have an interior permittivity maximum.
+        if (p.permittivity_form.is(PermittivityForm::DipolarPerturbation)) {
+            const auto nodes = log_nodes(std::log(lower), std::log(upper),
+                static_cast<std::size_t>(policy::DENSITY_BRACKET_INTERVALS.value));
+            const auto found = std::find_if(nodes.begin(), nodes.end(), admitted);
+            if (found != nodes.end()) inside = *found;
+        }
+        if (!admitted(inside)) return std::min(b(lower), b(upper));
+    }
+    const auto boundary = [&](double outside) {
+        double valid = inside;
+        finite_boundary(valid, outside, admitted);
+        return valid;
+    };
+    if (!left) lower = boundary(lower);
+    if (!right) upper = boundary(upper);
+    return {};
+}
+
 std::vector<double> properties::log_nodes(double lower, double upper, std::size_t intervals) {
     std::vector<double> nodes;
     for (std::size_t i = 0; i <= intervals; ++i)
@@ -1600,7 +1662,7 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
         scope.finish(root.convergence);
         return root;
     }
-    const auto [lower, upper] = properties::density_search_domain(t, p, iso.cap);
+    const auto [lower, upper] = iso.density_search_domain();
     if (!positive(lower) || !(lower < upper)) throw std::runtime_error("density domain is empty");
     iso.request.max_seconds.reset();
     if (!TrialStart && start) {

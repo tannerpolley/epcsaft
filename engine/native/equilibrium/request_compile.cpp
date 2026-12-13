@@ -1111,13 +1111,34 @@ std::vector<double> CompiledSystem::generic_point() const {
         if (shape[phase].amount.has_value()) point[*shape[phase].amount] = 1.0;
         double eta = 0.25 + 0.05 * static_cast<double>(phase);
         if (!parameters.contact_distance_angstrom.empty()) {
-            // The synthetic rank probe can be far richer in ions than the feed.
-            // Keep its fraction of the packing interval if it exceeds the density bound.
-            for (std::size_t i = 0; i < support.size(); ++i)
-                fractions[support[i]] = std::exp(point[shape[phase].x[i]]);
-            const double cap = model->packing_fraction_coefficient(seed_temperature(), fractions)
-                * model->molar_density_upper_bound(seed_temperature(), fractions);
-            if (eta >= cap) eta *= cap / policy::CLOSE_PACKING_FRACTION.value;
+            // Intersect the synthetic packing interval with the same edge domains as a pressure solve.
+            const double t = seed_temperature(), initial_eta = eta;
+            const auto probe = [&](double scale) -> std::optional<double> {
+                double weight = 0;
+                for (std::size_t i = 0; i < support.size(); ++i) {
+                    const auto j = support[i];
+                    fractions[j] = std::exp(point[shape[phase].x[i]]) * (parameters.charge_number[j] ? scale : 1.);
+                    weight += fractions[j];
+                }
+                for (auto& x : fractions) x /= weight;
+                const double coefficient = model->packing_fraction_coefficient(t, fractions);
+                auto [lower, upper] = properties::density_search_domain(t, seed_pressure(),
+                    model->molar_density_upper_bound(t, fractions));
+                if (auto b = properties::restrict_ion_pair_density(t, fractions, parameters, lower, upper)) return b;
+                eta = initial_eta;
+                if (eta <= coefficient * lower || eta >= coefficient * upper)
+                    eta = coefficient * (lower + (upper - lower) * eta / policy::CLOSE_PACKING_FRACTION.value);
+                return {};
+            };
+            if (auto b = probe(1.)) {
+                // Preserve relative ion and solvent weights, and keep every supported species positive.
+                if (solute == 0 || total == solute || probe(0.)) require_ebeling_domain(*b);
+                double inside = 0., outside = 1.;
+                properties::finite_boundary(inside, outside, [&](double scale) { return !probe(scale); });
+                if (auto error = probe(inside / 2)) require_ebeling_domain(*error);
+                for (std::size_t i = 0; i < support.size(); ++i)
+                    point[shape[phase].x[i]] = std::log(fractions[support[i]]);
+            }
         }
         point[shape[phase].volume] = parameters.ideal_gas
             ? std::log(seed_pressure() / (GAS_CONSTANT_J_PER_MOL_K * seed_temperature()))

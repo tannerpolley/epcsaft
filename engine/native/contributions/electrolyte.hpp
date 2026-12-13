@@ -266,6 +266,13 @@ Fixed msa_contact_diameter(const std::vector<Fixed>& sigma, const ParameterSet& 
     return declared.empty() ? sigma[i] : Fixed(declared[i]);
 }
 
+template <typename Scalar, typename Fixed>
+Scalar bjerrum_length_angstrom(const Fixed& temperature, const Scalar& bulk_permittivity) {
+    return Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
+        / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
+        / (bulk_permittivity * temperature);
+}
+
 template <typename Scalar, class ParameterSet, typename Fixed>
 ElectrolyteResult<Scalar> electrolyte_contribution(
     const Fixed& temperature,
@@ -305,11 +312,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
             throw core::FluidDomainError("bulk relative permittivity is nonpositive");
     }
     const bool pairing = !parameters.contact_distance_angstrom.empty();
-    const auto bjerrum = [&] {
-        return Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
-            / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
-            / (bulk_permittivity * temperature);
-    };
+    const auto bjerrum = [&] { return bjerrum_length_angstrom(temperature, bulk_permittivity); };
     if (!ion_free_regular_part && (reference_charge == 0.0 ||
         (std::is_same_v<Scalar, double> && permittivity_primal(scalar_lead(charge_square_sum)) == 0.0)))
         return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0)};
@@ -380,13 +383,17 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     return {bulk_permittivity, debye_huckel, bjerrum(), kappa * ANGSTROM_M};
 }
 
+template<class Base>
+void require_ebeling_domain(const Base& b) {
+    if (!(b >= 0.0 && b <= policy::EBELING_MAX_B.value))
+        throw core::FluidDomainError("ion-pair Ebeling b outside [0,30]: " + std::to_string(double(b)));
+}
+
 // EqID: ion_pair_association_strength
 // Silva et al. (2026), Eq. 24, per particle. Factor b^4/4! out of the positive series.
 template <class Scalar>
 Scalar ebeling_volume(const Scalar& b, const Scalar& a) {
-    const auto lead = permittivity_primal(scalar_lead(b));
-    if (!(lead >= 0.0 && lead <= policy::EBELING_MAX_B.value))
-        throw core::FluidDomainError("ion-pair Ebeling b outside [0,30]: " + std::to_string(double(lead)));
+    require_ebeling_domain(permittivity_primal(scalar_lead(b)));
     const Scalar square = b * b;
     Scalar sum{};
     for (int m = int(policy::EBELING_LAST_M.value); m >= 2; --m)
