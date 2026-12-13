@@ -187,6 +187,22 @@ def test_henry_background_and_sechenov_formula_units() -> None:
         ref.sechenov(solutes=probe, molality=Q(.8, "mol/L"))
 
 
+def test_osmotic_pressure_composition_units() -> None:
+    from tests.native_inputs import associating_binary
+
+    ref = Mixture(associating_binary()).reference(298.15, 5e7, solvent_fractions=(0., 1.))
+    plain = ref.osmotic_pressure(x=(.95, .05), solvent="s0")
+    x = Q([95, 5], "%")
+    assert plain.value is not None
+    assert ref.osmotic_pressure(x=x, solvent="s0").value == pytest.approx(plain.value, rel=1e-10)
+    assert plain.osmotic_pressure_constant_volume is not None
+    assert ref.osmotic_pressure_constant_volume(x=x, solvent="s0") == pytest.approx(
+        plain.osmotic_pressure_constant_volume, rel=1e-10)
+    for read in (ref.osmotic_pressure, ref.osmotic_pressure_constant_volume):
+        with pytest.raises(ParameterError, match="x"):
+            read(x=Q([.95, .05], "s"), solvent="s0")
+
+
 def test_reference_and_mass_conversion() -> None:
     model = held()
     ions = ("sodium-cation", "chloride-anion")
