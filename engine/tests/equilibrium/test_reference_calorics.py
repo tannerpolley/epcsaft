@@ -353,3 +353,264 @@ def test_species_derived_reaction_uses_species_calorics_on_both_bases(evidence: 
     same(evidence, "formation/species-derived/composition", phase.fraction[0], 0.5, 1e-12, 1e-12)
     for name in ("enthalpyNF", "gibbsEnergyNF", "enthalpyF", "gibbsEnergyF"):
         same(evidence, f"formation/species-derived/{name}", phase.read(name), fixed.read(name), 1e-12, 1e-10)
+    problem = Problem(T=T0, P=P0, feed=Amounts({"s0": 0.8, "s1": 0.2}),
+                      phases=[Phase("L", kind="liquid")], reactions=[Reaction({"s0": -1.0, "s1": 1.0})])
+    state = solve_equilibrium(model, problem)
+    assert state.success, state.message
+    law = Direction(0, 0, [0, 0], [], [[1, 0, 0, 0]])
+    invalid, thermal = solved_state_first_actions(compile_problem(model, problem), state, [_XB],
+                                                  [law, Direction(1, 0, [0, 0], [])])
+    result = invalid.results[0]
+    assert result.value is not None and result.status == Status.ReferenceUnavailable
+    assert "no independent coefficients" in (result.diagnostic_message or "")
+    assert thermal.results[0].status == Status.Available
+
+
+def _checked(batch: Any, values: bool = False) -> tuple[list[float], float]:
+    """Propagate the measured central and linear backward errors on the equilibrated chart."""
+    assert all(x.status == Status.Available for x in batch.results), [
+        (x.status, x.diagnostic_message) for x in batch.results]
+    d = batch.diagnostics
+    assert d.central_residual <= 1e-10 and d.maximum_linear_residual <= 1e-10
+    # One central solve and up to k lower-order solves, each with the same scaled Jacobian.
+    k = 0 if values else batch.results[0].order
+    print(f"anchored order={k} central={d.central_residual:.9g} backward={d.maximum_linear_residual:.9g}")
+    error = d.condition_estimate * (max(d.central_residual, d.central_floor or 0.0, math.ulp(1.0))
+                                    + k * max(d.maximum_linear_residual, math.ulp(1.0)))
+    return [float(x.value if values else x.action) for x in batch.results], error
+
+
+def _refine(evidence: Any, name: str, exact: float, steps: list[float],
+            samples: list[tuple[tuple[float, float], tuple[float, float]]], scale: float) -> None:
+    """Difference on the same liquid branch. Account for error in each of the two subtractions."""
+    slopes, noise = [], []
+    for h, ((plus, ep), (minus, em)) in zip(steps, samples, strict=True):
+        slopes.append((plus - minus) / (2 * h))
+        noise.append((math.ulp(plus) + math.ulp(minus) + max(scale, abs(plus)) * ep
+                      + max(scale, abs(minus)) * em) / (2 * h))
+    coarse, middle, fine = slopes
+    # For a centered O(h²) difference, each change estimates three times the finer truncation.
+    truncation = abs(fine - middle) / 3
+    propagated = noise[2] + (noise[1] + noise[2]) / 3
+    # Retain the observed departure from quadratic scaling in the truncation estimate.
+    remainder = abs((middle - coarse) / 4 - (fine - middle)) / 3
+    band = truncation + remainder + propagated
+    evidence.compare(name, model=exact, reference=fine, steps=steps, slopes=slopes, noise=noise,
+                     truncation=truncation, remainder=remainder, allowance=band)
+    assert abs(fine - middle) <= abs(middle - coarse) / 2 + sum(noise)
+    assert math.isfinite(exact) and math.isfinite(band) and abs(exact - fine) <= band < abs(fine)
+
+
+def _dimer(temperature: float = T0, pressure: float = P0, fixed: float | None = None,
+           delta_c: float = 0.0, epsilon: float = 0.0, target: tuple[str, float] | None = None) -> Any:
+    from epcsaft.equilibrium import Free, ReactionLogPolynomial
+
+    a = (*ETHANE[:3], ETHANE[3] + epsilon)
+    model = Mixture(parameters((a, ETHANE), [("k_ij", (0, 1), 0.0)]), thermochemistry=records(A_RECORD, []),
+                    active_parameters=[ActiveParameter(ParameterFamily.Kij, [1, 2]),
+                                       ActiveParameter(ParameterFamily.DispersionEnergyOverK, [0])])
+    problem = dimer_problem(temperature, fixed, pressure=pressure)
+    law = DIMER_LAW
+    problem.reactions[0].correlation = ReactionLogPolynomial(
+        law.a + law.c * math.log(T0 / law.reference_temperature), law.b, law.c + delta_c, law.d,
+        T0, law.temperature_min, law.temperature_max, law.standard_state_id)
+    if target:
+        problem.T = Free(T0 + 1)
+        setattr(problem, target[0], target[1])
+    state = solve_equilibrium(model, problem)
+    assert state.success and state.phase_count == 1 and min(state.mole_fractions) > 0, state.message
+    assert state.temperature is not None
+    liquid = model.state(state.temperature, P=pressure, x=state.mole_fractions, phase="liquid")
+    assert liquid.pressure_density_derivative > 0
+    assert math.isclose(state.molar_densities[0], liquid.molar_density, rel_tol=1e-10)
+    return model, compile_problem(model, problem), state
+
+
+def _action(case: Any, observables: list[SolvedStateObservable], *directions: Direction) -> Any:
+    _, system, state = case
+    return solved_state_actions(system, state, SolvedStateActionRequest(observables, list(directions)))
+
+
+_KIJ = Direction(0, 0, [0, 0], [1, 0])
+_EPS = Direction(0, 0, [0, 0], [0, 1])
+_LAW = Direction(0, 0, [0, 0], [0, 0], [[0, 0, 1, 0]])
+_TEMP = Direction(1, 0, [0, 0], [0, 0])
+_PRESS = Direction(0, 1e5, [0, 0], [0, 0])
+_HSYS, _SSYS, _TSYS = (SolvedStateObservable(k) for k in (Kind.SystemEnthalpy, Kind.SystemEntropy, Kind.Temperature))
+_XB = SolvedStateObservable(Kind.PhaseMoleFraction, 0, 1)
+
+
+def _anchored_isomers(spec: str) -> Any:
+    from epcsaft.equilibrium import Free, ReactionLogPolynomial
+
+    model = Mixture(twin_ethane(A_RECORD, A_RECORD).parameters, thermochemistry=records(A_RECORD, A_RECORD),
+                    active_parameters=[ActiveParameter(ParameterFamily.Kij, [1, 2])])
+    problem = dimer_problem(T0, None, feed={"s0": 0.8, "s1": 0.2})
+    problem.reactions[0].stoichiometry = {"s0": -1.0, "s1": 1.0}
+    problem.reactions[0].correlation = ReactionLogPolynomial(0, 0, 0, 0, T0, 250, 350, DIMER_LAW.standard_state_id)
+    # One mole of identical isomers with K = 1 has x_A = x_B = 1/2.
+    liquid = model.state(T0, P=P0, x=[0.5, 0.5], phase="liquid")
+    if spec != "TP":
+        problem.T = Free(T0 + 1)
+        if spec == "PH":
+            problem.enthalpy_j = liquid.total_enthalpy
+        else:
+            problem.entropy_j_per_k = liquid.total_entropy
+    state = solve_equilibrium(model, problem)
+    assert state.success and state.temperature is not None, state.message
+    assert math.isclose(state.temperature, T0, rel_tol=1e-10)
+    assert math.isclose(state.mole_fractions[1], 0.5, rel_tol=1e-10)
+    return (model, compile_problem(model, problem), state), liquid
+
+
+@pytest.mark.parametrize("spec", ["TP", "PH", "PS"])
+def test_all_anchors_constrain_combined_source_and_eos_actions(spec: str, evidence: Any) -> None:
+    from epcsaft import ParameterActionDirection, PressureActionDirection
+
+    case, liquid = _anchored_isomers(spec)
+    kij = PressureActionDirection(composition=[0, 0], parameter=[ParameterActionDirection(ParameterFamily.Kij, [1, 2], 1)])
+    thermal = PressureActionDirection(temperature=1, composition=[0, 0])
+
+    def transfer(*directions: PressureActionDirection) -> float:
+        a, b = case[0].pressure_actions(T0, P0, x=[1, 0], phase="liquid",
+                                        observables=[Property.LogFugacityCoefficient], directions=directions).results
+        return float(b.action - a.action)
+
+    ck, ctk = transfer(kij), transfer(thermal, kij)
+    obs = [_HSYS, _SSYS] if spec == "TP" else [_TSYS]
+    good, bad = solved_state_first_actions(case[1], case[2], obs, [
+        Direction(0, 0, [0, 0], [1], [[sign * ck, 0, sign * T0 * ctk, 0]]) for sign in (-1, 1)])
+    evidence.observe(f"isomers/{spec}/transfer", C_k=ck, C_Tk=ctk,
+                     compatible=[i.action for i in good.results], incompatible=[i.action for i in bad.results])
+    for item in bad.results:
+        assert item.value is not None and item.action is None and item.status == Status.ReferenceUnavailable
+    # Symmetry fixes x at first order, so the homogeneous pressure actions give both TP slopes.
+    h, s = case[0].pressure_actions(T0, P0, x=[0.5, 0.5], phase="liquid",
+                                    observables=[Property.TotalEnthalpy, Property.TotalEntropy], directions=[kij]).results
+    cp = liquid.total_isobaric_heat_capacity
+    expected = {"TP": [h.action, s.action], "PH": [-h.action / cp], "PS": [-T0 * s.action / cp]}
+    for i, (value, ref) in enumerate(zip(_checked(good)[0], expected[spec], strict=True)):
+        same(evidence, f"isomers/{spec}/action-{i}", value, ref, 1e-12, 1e-10)
+
+
+def test_anchored_law_endpoint() -> None:
+    case = _dimer(DIMER_LAW.temperature_min)
+    _, compiled, state = case
+    thermal, pressure = solved_state_first_actions(compiled, state, [_HSYS], [_TEMP, _PRESS])
+    result = thermal.results[0]
+    assert result.value is not None and result.status == Status.ThermalBoundary and result.action is None
+    assert "reaction law" in (result.diagnostic_message or "")
+    assert pressure.results[0].status == Status.Available
+    # Apparent Cp itself needs the unavailable two-sided H_T.
+    cp = _action(case, [SolvedStateObservable(Kind.EquilibriumIsobaricHeatCapacity)], _TEMP).results[0]
+    assert cp.status == Status.ThermalBoundary and cp.value is None and cp.action is None
+
+
+def test_anchored_law_increment(evidence: Any) -> None:
+    center = _dimer()
+    obs = [_HSYS, _SSYS, _XB]
+    law, _ = _checked(_action(center, obs, _LAW))
+    thermal = _action(center, obs, _TEMP)
+    slopes, _ = _checked(thermal)
+    n_b = center[2].amounts[0] * center[2].mole_fractions[1]
+    same(evidence, "dimer/dc/xB", law[2], 0.0, 1e-12, 1e-10)
+    mixed, _ = _checked(_action(center, obs, _LAW, _TEMP))
+    steps = [0.5, 0.25, 0.125]
+    tp = [_checked(_action(_dimer(T0 + sign * h), obs, _LAW)) for h in steps for sign in (1, -1)]
+    for i, (name, scale) in enumerate((("enthalpy_j", R * T0), ("entropy_j_per_k", R))):
+        same(evidence, f"dimer/dc/{name}", law[i], n_b * scale, 1e-12 * n_b * scale, 1e-10)
+        _refine(evidence, f"dimer/dTdc/{name}", mixed[i], steps,
+                [((u[i], a), (v[i], b)) for (u, a), (v, b) in zip(tp[::2], tp[1::2])], n_b * scale)
+        target = name, thermal.results[i].value
+        cell = _dimer(target=target)
+        (dt, closed), _ = _checked(_action(cell, [_TSYS, obs[i]], _LAW))
+        same(evidence, f"dimer/{name}/dTdc", dt, -law[i] / slopes[i], 1e-12, 1e-10)
+        same(evidence, f"dimer/{name}/closure", closed, 0.0, 1e-12 * scale * center[1].feed_total, 1e-10)
+        (pair,), _ = _checked(_action(cell, [_TSYS], _LAW, _EPS))
+
+        def shifted(delta: float) -> tuple[float, float]:
+            (v,), err = _checked(_action(_dimer(epsilon=delta, target=target), [_TSYS], _LAW))
+            return v, err
+
+        _refine(evidence, f"dimer/{name}/dc-epsilon", pair, steps,
+                [(shifted(h), shifted(-h)) for h in steps], abs(dt))
+
+
+@pytest.mark.parametrize("fixed", [None, P0])
+def test_mixed_transfer_and_third_caloric_actions(fixed: float | None, evidence: Any) -> None:
+    from itertools import permutations
+    from epcsaft import ParameterActionDirection, PressureActionDirection
+
+    center = _dimer(fixed=fixed)
+    label = "system" if fixed is None else "fixed"
+    obs = [_HSYS, LN_A, SolvedStateObservable(Kind.PhaseLogActivity, 0, 1),
+           *(SolvedStateObservable(Kind.PhaseComponentAmount, 0, j) for j in range(2)),
+           SolvedStateObservable(Kind.PhasePressure)]
+    pressure, _ = _checked(_action(center, obs, _PRESS))
+    v = 1 / center[0].state(T0, P=P0, x=[1, 0], phase="liquid").molar_density
+    expected = -v * 1e5 / (R * T0) if fixed is None else 0.0
+    same(evidence, f"dimer/{label}/C-P", pressure[2] - 2 * pressure[1], expected, 1e-12, 1e-10)
+    same(evidence, f"dimer/{label}/phase-P", pressure[5], 1e5, 1e-7, 1e-10)
+    for axis, name in ((_TEMP, "T"), (_PRESS, "P")):
+        direction = [axis, _KIJ, _EPS]
+        third = _action(center, obs + [CP], *direction)
+        cp = third.results[-1]
+        assert cp.value is not None
+        fixed_pressure_motion = axis is _PRESS and fixed is not None
+        if fixed_pressure_motion:
+            assert cp.status == Status.Available and cp.action is not None
+        else:
+            assert cp.status == Status.EnergyOrderUnavailable and cp.action is None
+            assert "fifth-order" in cp.diagnostic_message
+        exact, _ = _checked(_action(center, obs, *direction))
+        assert third.results[0].action == exact[0]
+        for j, perm in enumerate(list(permutations(direction))[1:]):
+            (other,), _ = _checked(_action(center, [_HSYS], *perm))
+            same(evidence, f"dimer/{label}/{name}/permutation-{j}", other, exact[0], 1e-12, 1e-10)
+        # At x*=(1,0) the mixed EOS partial of ln(P/RT) vanishes. Rebuild C from
+        # pressure-closed component log fugacities independently of the reaction rows.
+        force = 0.0
+        if axis is _TEMP or fixed is None:
+            chart = [PressureActionDirection(axis.temperature_k, axis.pressure_pa, [0, 0])]
+            for family, slots in ((ParameterFamily.Kij, [1, 2]), (ParameterFamily.DispersionEnergyOverK, [0])):
+                chart.append(PressureActionDirection(composition=[0, 0], parameter=[ParameterActionDirection(family, slots, 1)]))
+            phi = center[0].pressure_actions(T0, P0, x=[1, 0], phase="liquid",
+                                             observables=[Property.LogFugacityCoefficient], directions=chart)
+            force = phi.results[1].action - 2 * phi.results[0].action
+        for row, value, scale in (("chemical", exact[2] - 2 * exact[1] - force, 1.0),
+                                  ("balance", exact[3] + 2 * exact[4], center[1].feed_total),
+                                  ("pressure", exact[5], P0)):
+            same(evidence, f"dimer/{label}/{name}/{row}", value, 0.0, 1e-12 * scale, 1e-10)
+
+        def pair_at(h: float, observable: SolvedStateObservable) -> tuple[float, float]:
+            case = _dimer(T0 + h * axis.temperature_k, P0 + h * axis.pressure_pa, fixed)
+            (pair,), error = _checked(_action(case, [observable], _KIJ, _EPS))
+            return pair, error
+
+        steps = [0.5, 0.25, 0.125]
+        _refine(evidence, f"dimer/{label}/{name}/D12H", exact[0], steps,
+                [(pair_at(h, _HSYS), pair_at(-h, _HSYS)) for h in steps], R * T0 * center[1].feed_total)
+        if fixed_pressure_motion:
+            assert cp.action is not None
+            _refine(evidence, f"dimer/{label}/{name}/D12Cp", cp.action, steps,
+                    [(pair_at(h, CP), pair_at(-h, CP)) for h in steps], R)
+    unsupported = _action(center, [_HSYS, _TSYS], _KIJ, _EPS, _EPS)
+    h, t = unsupported.results
+    assert h.value is not None and h.status == Status.ReferenceUnavailable and "third" in h.diagnostic_message
+    assert t.action == 0.0 and t.status == Status.Available
+
+
+@pytest.mark.parametrize("target,quantity", [("enthalpy_j", _HSYS), ("entropy_j_per_k", _SSYS)])
+def test_anchored_free_temperature_third_actions(evidence: Any, target: str, quantity: SolvedStateObservable) -> None:
+    # A free T consumes g_TTij even when the driven third axis is pressure.
+    goal = target, _action(_dimer(), [quantity], _TEMP).results[0].value
+    center = _dimer(target=goal)
+    steps = [0.5, 0.25, 0.125]
+    near = [_dimer(pressure=P0 + sign * h * _PRESS.pressure_pa, target=goal) for h in steps for sign in (1, -1)]
+    for label, lower in (("ij", [_KIJ, _EPS]), ("Pi", [_PRESS, _EPS]), ("PP", [_PRESS, _PRESS])):
+        batch = _action(center, [_TSYS, quantity], *lower, _PRESS)
+        (exact, closure), _ = _checked(batch)
+        scale = center[1].feed_total * R * (T0 if target == "enthalpy_j" else 1.0)
+        same(evidence, f"dimer/{target}/P-{label}/closure", closure, 0.0, 1e-12 * scale, 1e-10)
+        points = [(u[0], error) for u, error in (_checked(_action(case, [_TSYS], *lower)) for case in near)]
+        _refine(evidence, f"dimer/{target}/P-{label}/T", exact, steps, list(zip(points[::2], points[1::2])), abs(exact))

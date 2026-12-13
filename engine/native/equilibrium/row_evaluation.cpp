@@ -74,10 +74,10 @@ StandardTerm standard_term(const CompiledSystem& c, double T, double P, std::siz
     const auto& problem = c.problem;
     const auto& model = *c.model;
     const auto& thermo = model.thermochemistry();
-    const auto m = c.component_count(), ntheta = model.active_parameters().size();
+    const auto m = c.component_count();
     const auto thermal_order = thermal ? order : 0;
     ReferenceJets jets{thermal_order, pressure ? order : 0, parameter_union.empty() ? parameters : parameter_union,
-        !parameters.empty() && order > 1 && (thermal || pressure) ? 2u : 0u, pairs};
+        (thermal || pressure) && (order > 2 || (order > 1 && !parameters.empty())) ? order : 0u, pairs};
     StandardTerm result;
     result.derivative.assign(order + 1, std::vector<double>(m));
     result.pressure_derivative.resize(m);
@@ -132,22 +132,16 @@ StandardTerm standard_term(const CompiledSystem& c, double T, double P, std::siz
         for (std::size_t a = 1; a <= thermal_order; ++a) result.derivative[a] = column(a);
         if (jets.pressure_order) result.pressure_derivative = column(0, 1);
         if (jets.pressure_order > 1) result.pressure_second_derivative = column(0, 2);
-        if (jets.pressure_order && thermal_order > 1) result.temperature_pressure_derivative = column(1, 1);
-        if (!parameters.empty()) {
-            result.parameter_derivative.assign(ntheta, std::vector<double>(m));
-            if (order > 1 && thermal) result.temperature_parameter_derivative = result.parameter_derivative;
-            if (order > 1 && pressure) result.pressure_parameter_derivative = result.parameter_derivative;
-            for (const auto p : parameters) {
-                result.parameter_derivative[p] = column(0, 0, p);
-                if (order > 1 && thermal) result.temperature_parameter_derivative[p] = column(1, 0, p);
-                if (order > 1 && pressure) result.pressure_parameter_derivative[p] = column(0, 1, p);
+        const auto add = [&](std::size_t a, std::size_t b, std::optional<std::size_t> p = {}, std::optional<std::size_t> q = {}) {
+            result.mixed.push_back({a, b, p, q, column(a, b, p, q)});
+        };
+        for (std::size_t a = 0; a <= thermal_order; ++a)
+            for (std::size_t b = 0; b <= jets.pressure_order && a + b <= order; ++b) {
+                if (b && (a || b > 2)) add(a, b);
+                if (a + b < order) for (const auto p : parameters) add(a, b, p);
+                if (a + b + 2 <= order)
+                    for (const auto p : pairs) for (const auto q : pairs) if (p <= q) add(a, b, p, q);
             }
-        }
-        result.pair_coordinates = pairs;
-        result.parameter_pair_derivative.assign(pairs.size(), std::vector<std::vector<double>>(pairs.size()));
-        for (std::size_t i = 0; i < pairs.size(); ++i)
-            for (std::size_t j = i; j < pairs.size(); ++j)
-                result.parameter_pair_derivative[i][j] = result.parameter_pair_derivative[j][i] = column(0, 0, pairs[i], pairs[j]);
     }
     if (!c.solids.empty() && (!parameters.empty() || thermal_order > 1)) {
         jets.temperature_order = thermal_order > 1 ? 2 : 0;
@@ -180,7 +174,7 @@ std::vector<ReactionSpec> central_reference_reactions(const HelmholtzModel& mode
     const ReferenceCenter center{model, problem.source_reference, T, P};
     const auto anchor = fixed ? solvent_anchor(*fixed) : std::nullopt;
     std::vector<NeutralReferenceReactionDiagnostic> resolved;
-    if (fixed && !jets.temperature_order && jets.parameters.empty())
+    if (fixed && !jets.temperature_order && jets.parameters.empty() && jets.pressure_order <= 2)
         for (const auto& ref : *fixed)
             if (consumed || laws[ref.reaction_index].reference->reference_pressure_pa) resolved.push_back(ref);
     diagnostics.clear();
@@ -529,12 +523,14 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
             right[r] -= term;
             scale[r] += std::abs(term);
         }
-        const Eigen::VectorXd values = derived.empty() ? Eigen::VectorXd() : Eigen::VectorXd(factor.solve(right));
-        const Eigen::VectorXd residual = derived.empty() ? right : Eigen::VectorXd(missing * values - right);
+        const Eigen::VectorXd values = derived.empty() ? Eigen::VectorXd() : Eigen::VectorXd(factor.solve(right(distinct)));
+        const Eigen::VectorXd residual = missing * values - right;
         const double bound = row_weight.lpNorm<Eigen::Infinity>() * values.lpNorm<Eigen::Infinity>();
         for (std::size_t r = 0; r < rows; ++r) {
             const double tolerance = epsilon * std::max(1.0, scale[r] + (row_weight[r] > 0.0 ? bound : 0.0));
             if (!(std::abs(residual[r]) <= tolerance)) {
+                column.defect.assign(residual.data(), residual.data() + rows);
+                column.scale.assign(scale.data(), scale.data() + rows);
                 column.status = SolvedStateActionStatus::ReferenceUnavailable;
                 column.message = "supplied records inconsistent with " + labels[r] + "; residual "
                     + core::optional_number(std::abs(residual[r])) + "; criterion " + core::optional_number(tolerance);
@@ -553,11 +549,54 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
         for (std::size_t b = 0; a + b <= order && (!b || jets.pressure_order); ++b) project(a, b);
     if (!jets.parameters.empty()) for (std::size_t a = 0; a < order; ++a)
         for (std::size_t b = 0; a + b < order && (!b || jets.pressure_order); ++b)
-            for (std::size_t p = 0; p < model.active_parameters().size(); ++p) project(a, b, p);
+            for (const auto p : jets.parameters) project(a, b, p);
     for (std::size_t a = 0; a + 2 <= order; ++a)
         for (std::size_t b = 0; a + b + 2 <= order && (!b || jets.pressure_order); ++b)
             for (auto p : jets.pairs) for (auto q : jets.pairs) if (p <= q) project(a, b, p, q);
     return result;
+}
+
+Taylor<3> ReferenceCalorics::source(const RowSeries& path, std::size_t a, std::size_t b,
+    const std::vector<Taylor<3>>& x, const Taylor<3>& dt, const Taylor<3>& dp, const std::vector<Taylor<3>>& theta) const {
+    const auto order = path.rows.size() - 1;
+    const auto& shift = path.reaction_shift[a];
+    const auto count = b ? 0 : shift.size();
+    const auto rows = reaction_defect.size();
+    std::vector<Taylor<3>> defect, scale;
+    Taylor<3> value;
+    if (count) {
+        defect.resize(rows);
+        scale.resize(rows);
+        for (std::size_t r = 0; r < count; ++r) {
+            for (std::size_t i = 0; i < x.size(); ++i) value += reaction_map[r][i] * x[i] * shift[r];
+            for (std::size_t j = 0; j < rows; ++j) {
+                defect[j] -= reaction_defect[j][r] * shift[r];
+                for (std::size_t k = 1; k <= order; ++k) scale[j].c[k] += std::abs(shift[r].c[k]);
+            }
+        }
+    }
+    // Check the projected RHS after contraction. A dependent row may constrain a combination
+    // of law and EOS motions even though the individual coordinate columns violate it.
+    std::string cause;
+    for (const auto& e : gibbs) {
+        if (e.column.status == SolvedStateActionStatus::Available || e.temperature_order < a || e.pressure_order < b) continue;
+        const auto weight = e.term(Taylor<3>(1.0), a, b, dt, dp, theta);
+        for (std::size_t k = 0; k <= order; ++k) if (weight.c[k] != 0.0) {
+            if (e.column.defect.empty() || !k) throw ReferenceUnavailable(e.column.message);
+            cause = e.column.message;
+            defect.resize(rows);
+            scale.resize(rows);
+            for (std::size_t r = 0; r < rows; ++r) {
+                defect[r].c[k] += weight.c[k] * e.column.defect[r];
+                scale[r].c[k] += std::abs(weight.c[k]) * e.column.scale[r];
+            }
+        }
+    }
+    for (std::size_t r = 0; r < defect.size(); ++r)
+        for (std::size_t k = 1; k <= order; ++k)
+            if (!(std::abs(defect[r].c[k]) <= std::sqrt(std::numeric_limits<double>::epsilon()) * std::max(1.0, scale[r].c[k])))
+                throw ReferenceUnavailable(cause.empty() ? "source direction inconsistent with fixed record anchors: reaction " + std::to_string(r) : cause);
+    return value;
 }
 
 namespace {
@@ -681,15 +720,17 @@ S equation(const CompiledSystem& c, const Row& row, const std::vector<S>& y, con
 }
 
 std::shared_ptr<const ReferenceCalorics> caloric_reference(const CompiledSystem& c, double T, double P,
-    bool pressure = false, bool parameters = false) {
+    bool pressure = false, std::size_t depth = 0, const std::vector<std::size_t>& parameters = {},
+    const std::vector<std::size_t>& pairs = {}) {
     ReferenceJets jets;
-    jets.temperature_order = c.reference_diagnostics.empty() ? 4 : 3;
+    jets.temperature_order = std::max<std::size_t>(depth, c.reference_diagnostics.empty() ? 4 : 3);
     jets.pressure_order = pressure ? jets.temperature_order : 0;
-    if (parameters) jets.request_every_parameter(*c.model);
+    jets.parameters = parameters;
+    jets.pairs = pairs;
     auto result = std::make_shared<ReferenceCalorics>(reference_calorics(c, T, P, jets));
     if (result->status != SolvedStateActionStatus::Available) throw ReferenceUnavailable(result->message);
     for (const auto& entry : result->gibbs)
-        if (!entry.pressure_order && !entry.parameter && entry.column.status != SolvedStateActionStatus::Available)
+        if (entry.temperature_order <= 2 && !entry.pressure_order && !entry.parameter && entry.column.status != SolvedStateActionStatus::Available)
             throw ReferenceUnavailable(entry.column.message);
     return result;
 }
@@ -732,17 +773,8 @@ AD standard_series(const StandardTerm& standard, std::size_t i, const AD& t, con
         power *= t / double(k + 1);
     }
     value += p * (standard.pressure_derivative[i] + 0.5 * p * standard.pressure_second_derivative[i]);
-    if (!standard.temperature_pressure_derivative.empty()) value += standard.temperature_pressure_derivative[i] * t * p;
-    for (std::size_t a = 0; a < standard.parameter_derivative.size(); ++a) {
-        AD slope = standard.parameter_derivative[a][i];
-        if (!standard.temperature_parameter_derivative.empty()) slope += standard.temperature_parameter_derivative[a][i] * t;
-        if (!standard.pressure_parameter_derivative.empty()) slope += standard.pressure_parameter_derivative[a][i] * p;
-        value += slope * theta[a];
-    }
-    const auto& pair = standard.pair_coordinates;
-    for (std::size_t a = 0; a < pair.size(); ++a)
-        for (std::size_t b = 0; b < pair.size(); ++b)
-            value += 0.5 * standard.parameter_pair_derivative[a][b][i] * theta[pair[a]] * theta[pair[b]];
+    for (const auto& e : standard.mixed)
+        value += e.term(AD(e.column[i]), 0, 0, t, p, theta);
     return value;
 }
 
@@ -1837,9 +1869,10 @@ void add_source_directions(const CompiledSystem& c, RowSeries& result, const std
     if (!order || control.size() == width) return;
     const auto& reactions = c.problem.reactions;
     const auto m = c.component_count();
-    for (auto& family : result.reaction_shift) family.assign(reactions.size(), std::vector<double>(order + 1));
+
     const auto reaction_end = width + 4 * reactions.size();
     if (std::any_of(control.begin() + width, control.begin() + reaction_end, [](double v) { return v != 0.0; })) {
+        for (auto& family : result.reaction_shift) family.resize(reactions.size());
         Series T, shift;
         std::copy(result.temperature.begin(), result.temperature.end(), T.c.begin());
         shift.c[1] = 1.0;
@@ -1849,11 +1882,13 @@ void add_source_directions(const CompiledSystem& c, RowSeries& result, const std
             const auto& correlation = reactions[r].correlation;
             if (!correlation && (base[1] || base[2] || base[3])) throw std::invalid_argument("b/c/d action needs a reaction law");
             const ReactionLogPolynomial law{base[0], base[1], base[2], base[3], correlation ? correlation->reference_temperature : 1.0, 0, 0, {}};
+            Series previous;
             for (std::size_t j = 0; j < 3; ++j) {
-                const auto value = shift * reaction_log_value(law, T, j);
-                std::copy_n(value.c.begin(), order + 1, result.reaction_shift[j][r].begin());
+                const auto delta = shift * reaction_log_value(law, T, j);
+                result.reaction_shift[j][r] = -gas_constant * (T * delta + double(j) * previous);
+                if (!j) for (std::size_t k = 0; k <= order; ++k) targets[k][r] = -delta.c[k];
+                previous = delta;
             }
-            for (std::size_t k = 0; k <= order; ++k) targets[k][r] = -result.reaction_shift[0][r][k];
         }
         SpeciesSlopeMap slopes(result.temperature[0], m, reactions);
         for (std::size_t k = 0; k <= order; ++k) {
@@ -1935,6 +1970,28 @@ void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSerie
             add_series(result.rows, r, coefficients(tape, weight) * energy
                 + coefficients(tape, weight + 1) * coefficients(series.gradient, 0)
                 + coefficients(tape, weight + 2) * coefficients(series.gradient, 1));
+            weight += 3;
+        }
+    }
+    if (at.calorics && order && (!result.reaction_shift[0].empty() ||
+        std::any_of(at.calorics->gibbs.begin(), at.calorics->gibbs.end(), [](const auto& e) {
+            return e.column.status != SolvedStateActionStatus::Available;
+        }))) {
+        const auto T = coefficients(p, 0);
+        Series dt = T, dp;
+        dt.c[0] = 0.0;
+        std::copy(result.pressure.begin() + 1, result.pressure.end(), dp.c.begin() + 1);
+        std::vector<Series> fractions(m), theta(width - m - 2);
+        for (std::size_t i = 0; i < m; ++i) fractions[i] = coefficients(p, 2 + i);
+        for (std::size_t i = 0; i < theta.size(); ++i) theta[i].c[1] = p[1][2 + m + i];
+        const auto g = at.calorics->source(result, 0, 0, fractions, dt, dp, theta);
+        const auto gt = at.calorics->source(result, 1, 0, fractions, dt, dp, theta);
+        auto weight = extra;
+        for (std::size_t r = 0; r < c.rows.size(); ++r) if (caloric_row(c.rows[r].kind)) {
+            // The residual Helmholtz multipliers already carry phase amount and the moving row scale.
+            const bool entropy = c.rows[r].kind == RowKind::Entropy;
+            const auto factor = -coefficients(tape, entropy ? weight : weight + 1) / gas_constant;
+            add_series(result.rows, r, entropy ? -factor * gt : factor * (g - T * gt) / (T * T));
             weight += 3;
         }
     }
@@ -2035,10 +2092,9 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
     for (std::size_t s = 0; control[0] != 0.0 && s < solids.size(); ++s)
         if (!solids[s].log_k_slope)
             throw ReferenceUnavailable("solid " + problem.solids[s].name + " has no admitted ln K temperature slope");
-    if (!reference_diagnostics.empty() && order > 2 && (!parameters.empty() || pressure_jets || temperature_jets))
-        throw ReferenceUnavailable("row series pressure/T/parameter order is unsupported");
     // A batch shares requested columns. Only fixed-intensive reaction directions also share mapped slopes.
-    const bool reuse = !reference_diagnostics.empty() && control[0] == 0.0 && control[1] == 0.0;
+    const bool reuse = !reference_diagnostics.empty() && control[0] == 0.0 && control[1] == 0.0
+        && (order <= 2 || (!temperature_jets && !pressure_jets));
     const bool shared = !parameters.empty() && order == 1 && !parameter_pairs
         && !parameter_union.empty() && parameter_union.back() < width - 2 - components
         && std::is_sorted(parameter_union.begin(), parameter_union.end())
@@ -2054,18 +2110,20 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
     }
     const auto* mapped = reuse && shared ? std::get_if<StandardTerm>(&cached->outcome) : nullptr;
     if (prepared.calorics) {
-        // Pressure and parameter columns join the anchored g at this centre on first need; a motion that reads an
-        // unavailable column is refused with its cause.
+        // A free T differentiates g_T even when all driven intensive coordinates are fixed.
         const auto& gibbs = prepared.calorics->gibbs;
-        const bool has_pressure = std::any_of(gibbs.begin(), gibbs.end(), [](const auto& e) { return e.pressure_order > 0; });
-        const bool has_parameters = std::any_of(gibbs.begin(), gibbs.end(), [](const auto& e) { return e.parameter.has_value(); });
-        if ((control[1] != 0.0 && !has_pressure) || (!parameters.empty() && !has_parameters))
-            prepared.calorics = caloric_reference(*this, prepared.temperature, prepared.pressure,
-                                                  has_pressure || control[1] != 0.0, has_parameters || !parameters.empty());
-        for (const auto& e : prepared.calorics->gibbs)
-            if (e.column.status != SolvedStateActionStatus::Available
-                && ((e.pressure_order && control[1] != 0.0) || (e.parameter && active_control[*e.parameter] != 0.0)))
-                throw ReferenceUnavailable("caloric " + e.column.message);
+        const auto has = [&](std::size_t a, std::size_t b, std::optional<std::size_t> p = {}, std::optional<std::size_t> q = {}) {
+            return std::any_of(gibbs.begin(), gibbs.end(), [&](const auto& e) {
+                return e.temperature_order == a && e.pressure_order == b && e.parameter == p && e.second_parameter == q;
+            });
+        };
+        const auto depth = order + 1;
+        bool extend = !has(depth, 0) || (pressure_jets && !has(1, order));
+        for (const auto p : parameters) extend |= !has(order, 0, p) || (pressure_jets && !has(0, order, p));
+        if (order >= 2) for (const auto p : pairs) for (const auto q : pairs) if (p <= q)
+            extend |= !has(order - 1, 0, p, q) || (pressure_jets && !has(0, order - 1, p, q));
+        if (extend) prepared.calorics = caloric_reference(*this, prepared.temperature, prepared.pressure,
+            pressure_jets || has(0, 1), depth, shared ? parameter_union : parameters, pairs);
     }
     const bool ordinary = reference_diagnostics.empty() && solids.empty();
     const bool centered = (ordinary && (prepared.standard.derivative.size() > order || !temperature_jets))
