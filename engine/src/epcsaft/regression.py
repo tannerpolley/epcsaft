@@ -78,7 +78,9 @@ _KINDS = {
 }
 __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitLoss", "FitResult", "GaussianPrior", "LossKind", "PredictionUncertainty", "Observation", "ObservationKind",
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
-           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity", "second_virial", "third_virial",
+           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity",
+           "speed_of_sound", "isothermal_compressibility", "thermal_expansivity", "joule_thomson", "second_virial", "third_virial",
+           "excess_enthalpy", "excess_volume", "infinite_dilution_activity_coefficient", "henry_constant",
            "differentiate", "fit", "fitted_parameters", "observation",
            "predict", "log_linear", "cell_potential", "ReactionLogPolynomial", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
@@ -615,6 +617,109 @@ def isochoric_heat_capacity(parameters: Parameters, T: float, P: float, x: Mappi
     The residual form and scale follow :func:`isobaric_heat_capacity`.
     """
     return _pressure_closed(parameters, ObservationKind.IsochoricHeatCapacity, T, P, x, phase, observed, form, scale, False)
+
+
+def speed_of_sound(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                   observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare speed of sound in m/s at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Supply molar masses and thermochemistry covering T.
+    """
+    return _pressure_closed(parameters, ObservationKind.SpeedOfSound, T, P, x, phase, observed, form, scale, False)
+
+
+def isothermal_compressibility(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                               observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare isothermal compressibility in 1/Pa at fixed T, P and composition.
+
+    Select the liquid or vapor branch. No thermochemistry record is required.
+    """
+    return _pressure_closed(parameters, ObservationKind.IsothermalCompressibility, T, P, x, phase, observed, form, scale, False)
+
+
+def thermal_expansivity(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                        observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare isobaric thermal expansivity in 1/K at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Use a scaled difference for signed data. No caloric record is required.
+    """
+    return _pressure_closed(parameters, ObservationKind.ThermalExpansivity, T, P, x, phase, observed, form, scale, False)
+
+
+def joule_thomson(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                  observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare the Joule–Thomson coefficient in K/Pa at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Supply thermochemistry covering T. Use a scaled difference for signed data.
+    """
+    return _pressure_closed(parameters, ObservationKind.JouleThomson, T, P, x, phase, observed, form, scale, False)
+
+
+def _pure_branches(parameters: Parameters, pure_phases: Mapping[str, str]) -> list[_core.DensityBranch]:
+    branches = [_branch(None)] * len(parameters.component_ids)
+    for component, side in pure_phases.items():
+        branches[_index(parameters.component_ids, component, "pure component")] = _branch(side)
+    return branches
+
+
+def excess_enthalpy(
+    parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+    pure_phases: Mapping[str, str], observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare molar excess enthalpy in J/mol.
+
+    Supply the mixture phase and a pure phase by name for every occupied component
+    at the same T and P. Both liquid and vapor branches are explicit. No ideal
+    thermal records are needed. Use a scaled difference for signed data.
+    """
+    row = _pressure_closed(parameters, ObservationKind.ExcessEnthalpy, T, P, x, phase, observed, form, scale, False)
+    row.pure_branches = _pure_branches(parameters, pure_phases)
+    return row
+
+
+def excess_volume(
+    parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+    pure_phases: Mapping[str, str], observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare molar excess volume in m³/mol.
+
+    Supply the mixture phase and a pure phase by name for every occupied component
+    at the same T and P. Both liquid and vapor branches are explicit. No ideal
+    thermal records are needed. Use a scaled difference for signed data.
+    """
+    row = _pressure_closed(parameters, ObservationKind.ExcessVolume, T, P, x, phase, observed, form, scale, False)
+    row.pure_branches = _pure_branches(parameters, pure_phases)
+    return row
+
+
+def infinite_dilution_activity_coefficient(
+    parameters: Parameters, T: float, P: float, background: Mapping[str, float], *, phase: str,
+    solute: str, observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare the natural logarithm of the dimensionless infinite-dilution activity coefficient.
+
+    Supply a liquid phase, normalized electroneutral background mole fractions
+    and one absent neutral solute by name. The denominator requires a qualified
+    pure liquid at the same T and P.
+    """
+    row = _pressure_closed(parameters, ObservationKind.InfiniteDilutionActivityCoefficient, T, P, background, phase, observed, form, scale, False)
+    row.species = _species(parameters, [solute])
+    return row
+
+
+def henry_constant(
+    parameters: Parameters, T: float, P: float, background: Mapping[str, float], *, phase: str,
+    solute: str, observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare the mole-fraction Henry constant in Pa.
+
+    Supply a liquid phase, normalized electroneutral background mole fractions
+    and one absent neutral solute by name. The pure liquid need not exist.
+    Supply H itself even for a log-ratio residual.
+    """
+    row = _pressure_closed(parameters, ObservationKind.HenryConstant, T, P, background, phase, observed, form, scale, False)
+    row.species = _species(parameters, [solute])
+    return row
 
 
 def second_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, observed: float,
@@ -1229,8 +1334,9 @@ def global_fit(
     including any active measured inputs. Every coordinate needs finite
     bounds, and minimax is refused.
 
-    ``fit_controls`` supplies the solver options, workers and loss. The
-    search controls supply the fixed iteration maximum per polish and the
+    ``fit_controls`` supplies the solver options, workers and loss. Workers
+    evaluate independent samples, trials and selected polishes, each on
+    one thread. The search controls supply the fixed iteration maximum per polish and the
     wall-time limit for the whole run. The declared start is polished in
     addition to up to ``polish_count`` selections. Exact copies of the
     declared start do not consume a selection. Failed samples retain their
@@ -1272,7 +1378,8 @@ def pareto(
     Use EpsilonConstraint(primary, levels) with a zero-based primary group
     and levels strictly between zero and one, or AugmentedChebyshev(weights,
     augmentation) with positive weight vectors and nonnegative augmentation.
-    Each anchor and sweep solve uses the fit controls. The sweep shares an
+    Workers may fit anchors concurrently. Sweep points run in order from
+    the last evaluated endpoint. Each solve uses the fit controls. The sweep shares an
     iteration budget and the whole run shares the wall time in seconds.
 
     Inspect stop, the anchor fits and the payoff table before using the local
@@ -1314,7 +1421,8 @@ def profile_likelihood(
     profile commonly uses 1.0, 2.705543, 3.841459 or 6.634897. A positive base
     variance factor also yields ``delta_scaled``.
 
-    ``seconds`` bounds the run, including both branch chains. The optional
+    Workers may scan the two sides concurrently. Within each side, points
+    run in outward order. ``seconds`` bounds the whole run. The optional
     ``point_iterations`` supplies one positive maximum per grid entry.
     Otherwise each point gets the iteration maximum in ``controls``.
     Points retain their termination and candidate cost. Unfinished points

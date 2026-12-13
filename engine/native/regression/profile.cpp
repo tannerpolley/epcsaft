@@ -68,7 +68,9 @@ ProfileResult profile_likelihood(const FitRequest& request, const FitResult& bas
     std::vector<std::size_t> lower, upper;
     std::optional<std::size_t> center;
     for (const auto index : order) {
-        result.points[index].q_k = grid[index];
+        auto& point = result.points[index];
+        point.q_k = grid[index];
+        point.status = "not_run";
         if (grid[index] == result.base_q) center = index;
         else (grid[index] < result.base_q ? lower : upper).push_back(index);
     }
@@ -79,26 +81,21 @@ ProfileResult profile_likelihood(const FitRequest& request, const FitResult& bas
         const auto& corrections = base.reconciliation->corrections;
         base_start.insert(base_start.end(), corrections.begin(), corrections.end());
     }
-    const auto begin = std::chrono::steady_clock::now();
+    const auto deadline = fit_deadline_after(seconds);
     bool active_stability = base.stability_cost != 0.0;
     const double function_tolerance = request.controls.solver_options.value(policy::function);
     const auto run_point = [&](std::size_t index, std::vector<double>& start) {
         auto& point = result.points[index];
-        const double remaining = seconds - std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-        if (remaining <= 0.0) {
-            result.time_limit_reached = true;
-            point.status = "not_run";
-            point.termination = "time_limit";
-            point.message = "profile run time exhausted before the point started";
-            return;
-        }
+        if (std::chrono::steady_clock::now() >= deadline) return;
         auto trial = request;
+        trial.controls.workers = 1;
         auto& held = trial.coordinates.coordinates[coordinate];
         held.lower = held.upper = point.q_k;
         start[coordinate] = held.affine().encode(point.q_k);
         if (!point_iterations.empty()) trial.controls.maximum_iterations = point_iterations[index];
-        trial.controls.maximum_elapsed_time_seconds = std::min(remaining, trial.controls.maximum_elapsed_time_seconds);
-        auto fit = fit_from_start(std::move(trial), start);
+        const auto cutoff = std::min(deadline, fit_deadline_after(trial.controls.maximum_elapsed_time_seconds));
+        trial.evaluation_deadline = cutoff;
+        auto fit = fit_from_start(std::move(trial), &start, cutoff);
         point.status = std::move(fit.status);
         point.termination = std::move(fit.termination);
         point.message = std::move(fit.message);
@@ -113,33 +110,43 @@ ProfileResult profile_likelihood(const FitRequest& request, const FitResult& bas
         point.physical = std::move(fit.physical);
         point.stability_cost = fit.stability_cost;
         point.stability_penalty_active = point.stability_cost != 0.0;
-        active_stability = active_stability || point.stability_penalty_active;
         if (!fit.predictions.empty()) point.cost = fit.final_cost;
-        if (!(point.usable && point.status == "converged")) {
-            if (std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() >= seconds)
-                result.time_limit_reached = true;
-            return;
-        }
+        if (!(point.usable && point.status == "converged")) return;
         start = point.optimizer;
-        if (base.final_cost - fit.final_cost > function_tolerance * std::abs(base.final_cost)
-            && (!result.lower_minimum_point || fit.final_cost < *result.points[*result.lower_minimum_point].cost)) {
-            result.lower_minimum_point = index;
-        }
         if (point.stability_penalty_active || base.stability_cost != 0.0) return;
         point.delta = 2.0 * (fit.final_cost - base.final_cost);
         if (base.covariance.variance_factor && *base.covariance.variance_factor > 0.0)
             point.delta_scaled = *point.delta / *base.covariance.variance_factor;
-        if (!result.largest_delta || *point.delta > *result.largest_delta) result.largest_delta = point.delta;
     };
 
     if (center) {
         auto start = base_start;
         run_point(*center, start);
     }
-    for (const auto* side : {&lower, &upper}) {
+    const std::array sides{&lower, &upper};
+    run_fit_candidates(FitBatch::Profile, sides.size(), request.controls.workers, deadline, [&](std::size_t side) {
         auto start = base_start;
-        for (const auto index : *side) run_point(index, start);
-    }
+        for (const auto index : *sides[side]) run_point(index, start);
+    });
+
+    result.time_limit_reached = std::chrono::steady_clock::now() >= deadline;
+    const auto summarize = [&](std::size_t index) {
+        auto& point = result.points[index];
+        if (point.status == "not_run") {
+            point.termination = "time_limit";
+            point.message = "profile run time exhausted before the point started";
+            return;
+        }
+        active_stability = active_stability || point.stability_penalty_active;
+        if (point.usable && point.status == "converged" && point.cost
+            && base.final_cost - *point.cost > function_tolerance * std::abs(base.final_cost)
+            && (!result.lower_minimum_point || *point.cost < *result.points[*result.lower_minimum_point].cost))
+            result.lower_minimum_point = index;
+        if (point.delta && (!result.largest_delta || *point.delta > *result.largest_delta)) result.largest_delta = point.delta;
+    };
+    if (center) summarize(*center);
+    for (const auto* side : sides)
+        for (const auto index : *side) summarize(index);
     const bool anchor_available = base.stability_cost == 0.0 && (!center || result.points[*center].delta);
     for (const double threshold : thresholds) {
         auto& interval = result.intervals.emplace_back(ProfileInterval{threshold, {}, {}});

@@ -812,7 +812,7 @@ double reference_pressure_error(const State &s, double rt) {
 // EqID: henry_constant_px. One closed liquid and one pressure lift per direction for the whole probe set.
 std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, double p,
                                          const std::vector<double> &x, std::vector<std::size_t> solutes,
-                                         HenryRequest request) {
+                                         HenryRequest request, const std::vector<std::size_t> *activity_solutes = nullptr) {
     ReferenceTaylorBatch batch(model, x);
     const auto &z = model.parameters().charge_number;
     std::sort(solutes.begin(), solutes.end());
@@ -866,7 +866,8 @@ std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, 
             continue;
         }
         auto &pure = item.pure_liquid;
-        pure = model.pure_reference(t, p, i, Branch::Liquid);
+        if (!activity_solutes || std::find(activity_solutes->begin(), activity_solutes->end(), i) != activity_solutes->end())
+            pure = model.pure_reference(t, p, i, Branch::Liquid);
         if (pure.status == Status::Available) {
             const auto denominator = log_phi(*pure.state, i);
             if (denominator) {
@@ -900,9 +901,10 @@ std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, 
 } // namespace
 
 std::vector<HenryConstant> henry_constants(const HelmholtzModel &model, double t, double p,
-                                           const std::vector<double> &x, const std::vector<std::size_t> &indices) {
+                                           const std::vector<double> &x, const std::vector<std::size_t> &indices,
+                                           const std::vector<std::size_t> *activity_solutes) {
     core::Scope scope("henry_constants");
-    return insert_probes(model, t, p, x, indices, HenryRequest::Full);
+    return insert_probes(model, t, p, x, indices, HenryRequest::Full, activity_solutes);
 }
 
 std::vector<SechenovSecant> sechenov(const HelmholtzModel &model, double t, double p,

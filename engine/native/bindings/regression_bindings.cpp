@@ -94,7 +94,9 @@ void register_regression(nb::module_& module) {
             TransferGibbsEnergy, BulkRelativePermittivity, IsobaricHeatCapacity, EquilibriumIsobaricHeatCapacity,
             LogEquilibriumConstant, Density, PhaseDensity, EquilibriumPressure, EquilibriumTemperature,
             PhaseMoleFraction, PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, Stability, PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration,
-            IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial);
+            IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial,
+        SpeedOfSound, IsothermalCompressibility, ThermalExpansivity, JouleThomson)
+        EPCSAFT_VALUES(ObservationKind, ExcessEnthalpy, ExcessVolume, InfiniteDilutionActivityCoefficient, HenryConstant);
     EPCSAFT_ENUM(module, ResidualForm, Difference, LogRatio);
     EPCSAFT_ENUM(module, ObservationStatus, NotEvaluated, ReferenceUnavailable, Available, ThermochemistryUnavailable,
             DensityUnavailable, CentralSolveUnavailable, TopologyEvent, MissingMolarMass, NonpositiveLogArgument,
@@ -102,7 +104,7 @@ void register_regression(nb::module_& module) {
     EPCSAFT_RECORD_AS(module, Countercurrent, "_Countercurrent", stages, fixed_feeds, aqueous_transfer, organic_transfer, volume_m3, link_tolerance, max_sweeps);
     EPCSAFT_RECORD(module, Observation, kind, temperature, pressure, composition, ion_indices, stoichiometry, molality, analytical_solute_molality, finite_solute_molalities,
             reference_composition, branch, problem, final_problem, feed_amount, basis_amount, loading_cap, loading_bounds, loading_grid, reaction, phase, species,
-            denominator_phase, denominator_species, mass_basis, observed, form, scale, stability_options, pressure_reference, pressure_ratio, site, solvent, negative_log10, electron_count)
+            denominator_phase, denominator_species, mass_basis, observed, form, scale, stability_options, pressure_reference, pressure_ratio, site, solvent, negative_log10, electron_count, pure_branches)
         EPCSAFT_COPIED(Observation, log_terms, countercurrent);
     EPCSAFT_ENUM(module, CheckMetric, AbsoluteDifference, AbsoluteLog10Ratio);
     EPCSAFT_RECORD(module, HydrationHold, reference, lower, upper, energy_tolerance, diameter_tolerance,
@@ -128,6 +130,12 @@ void register_regression(nb::module_& module) {
         EPCSAFT_SOLVER_OPTIONS(Prediction, PROPERTY_SCOPE)
         EPCSAFT_READONLY(Prediction, analytical_osmotic_coefficient, analytical_osmotic_cause, value, unit, status, message, residual, convergence, branch, stable_root_count,
             requested_tolerance_met, first_numerical_failure, stability, supplied_stability, supplied_available, pressure_reference, stability_raw_gradient, saturation, saturation_loading, endpoint_loading, added_amount, cap_branch, solved, final_solved, component_ids, refusal_convergence, refused_operation)
+        .def_prop_ro("mixing", [](const Prediction& p) {
+            return p.reference_center ? p.reference_center->mixing : std::nullopt;
+        })
+        .def_prop_ro("insertion", [](const Prediction& p) {
+            return p.insertion ? std::optional{*p.insertion} : std::nullopt;
+        })
         .def_prop_ro("countercurrent_stages", [](const Prediction& p) {
             return p.countercurrent ? p.countercurrent->solved : std::vector<std::optional<equilibrium::EquilibriumResult>>{};
         });
