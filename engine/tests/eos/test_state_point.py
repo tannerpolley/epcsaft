@@ -1225,6 +1225,10 @@ def test_pint_property_quantities(benzene: Pure) -> None:
             wrapped = point.quantity(key)
             assert wrapped.units == registry.Unit(expected_unit)
             assert wrapped.magnitude == point[key]
+
+
+def test_pint_brine_quantities() -> None:
+    registry = pytest.importorskip("pint").get_application_registry()
     brine = StatePoint(held(), fraction=(1.0, 0.0, 0.0), temperature=298.15, pressure=1e5, phase="Liquid")
     for view in (brine, brine.phase("L")):
         value = view.quantity("logFugacityCoefficient")

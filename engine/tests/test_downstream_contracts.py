@@ -20,6 +20,7 @@ from epcsaft import (
 )
 from epcsaft.eos import property_asl_record, solid_calorics
 from epcsaft.parameters import parameter_document
+from tests.packets import parameters_json
 
 PACKETS = Path(__file__).resolve().parents[2] / "data" / "packets"
 BINARY = "gross-2001-methane-ethane/4"
@@ -66,7 +67,7 @@ def test_native_parameter_document_rebuilds_a_pure_model(ethane: Parameters) -> 
 
 
 def test_amine_active_dielectric_parameters() -> None:
-    path = PACKETS / "figiel-2025-chloride-mixture-refit/4/parameters/parameters.json"
+    path = parameters_json("figiel-2025-chloride-mixture-refit", 4)
     parameters = Parameters.from_json(path, components=["water", "sodium-cation", "chloride-anion"])
     model = Mixture(parameters, active_parameters=[
         ActiveParameter(ParameterFamily.BornCDielectric, [0]),

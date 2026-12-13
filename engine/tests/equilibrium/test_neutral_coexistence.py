@@ -12,11 +12,13 @@ import pytest
 from epcsaft import Mixture, Parameters, Pure
 from epcsaft import equilibrium as eq
 from tests.native_inputs import same
-from tests.packets import parameters_json
+from tests.packets import PUBLIC_ARCHIVE, parameters_json
 
 CASES = Path(__file__).resolve().parents[1] / "cases"
 CROSS = CASES / "competitor-cross-check"
 INPUTS = json.loads((CROSS / "inputs/cases.json").read_text())
+if not PUBLIC_ARCHIVE:
+    INPUTS["models"]["C3"] = json.loads((CROSS / "inputs/held-2014.json").read_text())
 REQUESTS = {request["id"]: request for request in INPUTS["requests"]}
 SCRIPTS = run_path(str(CROSS / "scripts/gross_sadowski.py"))
 SOLVED = 1e-8

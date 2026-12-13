@@ -25,7 +25,6 @@ WATER, CALCIUM, BICARBONATE, CARBONATE, HYDRONIUM, HYDROXIDE = SPECIES = (
     "water", "calcium-cation", "bicarbonate-anion", "carbonate-anion", "hydronium-cation", "hydroxide-anion",
 )
 SODIUM, CHLORIDE = "sodium-cation", "chloride-anion"
-HELD = parameters_json("held-2014-strategy2", 2)
 MEA = parameters_json("mea-co2-h2o-nine-species-estimation", 5)
 
 # pitzer.dat PHASES, Calcite, Vm = 36.9 cm³/mol. Appelo (2015), Ellis (1959)
@@ -42,7 +41,7 @@ UNDERSATURATED_FEED = 1e-4
 
 @cache
 def calcite_parameters(salt: int, diameter_offset: float = 0.0) -> tuple[Parameters, float]:
-    held = json.loads(HELD.read_text())
+    held = json.loads(parameters_json("held-2014-strategy2", 2).read_text())
     mea = json.loads(MEA.read_text())
     species = (*SPECIES, SODIUM, CHLORIDE) if salt else SPECIES
     borrowed = {BICARBONATE, CARBONATE, HYDRONIUM, HYDROXIDE}
