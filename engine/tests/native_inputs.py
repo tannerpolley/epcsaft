@@ -32,7 +32,7 @@ from epcsaft.equilibrium import (
     Amounts, Free, Molalities, NeutralReference, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial, ReactionReference,
     ReferenceSourceBasis, Solid,
 )
-from tests.packets import parameters_json
+from tests.packets import PUBLIC_ARCHIVE, parameters_json
 
 ROWS = {
     line.split("\t")[1]: float(line.split("\t")[3])
@@ -393,10 +393,19 @@ def solid_from_packet(packet_id: str, version: int, solid_id: str) -> Solid:
                  molar_volume_m3_per_mol=solid["molar_volume_m3_per_mol"])
 
 
-HALITE_PARAMETERS = (
-    ("component/sodium-cation/dispersion_energy_over_k", ActiveParameter(ParameterFamily.DispersionEnergyOverK, (1,)), 230.0),
-    ("component/chloride-anion/segment_diameter", ActiveParameter(ParameterFamily.SigmaConstant, (2,)), 2.756),
-    ("pair/chloride-anion/water/k_ij", ActiveParameter(ParameterFamily.Kij, (2, 6)), -0.25))
+def halite_parameters() -> tuple[tuple[str, ActiveParameter, float], ...]:
+    document = json.loads(parameters_json("held-2014-strategy2", 1).read_text())
+    values = {item["identity"]: float(item["value"]["magnitude"])
+              for record in (*document["components"], *document["pairs"]) for item in record["coefficients"]}
+    targets = (
+        ("component/sodium-cation/dispersion_energy_over_k", ActiveParameter(ParameterFamily.DispersionEnergyOverK, (1,))),
+        ("component/chloride-anion/segment_diameter", ActiveParameter(ParameterFamily.SigmaConstant, (2,))),
+        ("pair/chloride-anion/water/k_ij", ActiveParameter(ParameterFamily.Kij, (2, 6))),
+    )
+    return tuple((name, active, values[name]) for name, active in targets)
+
+
+HALITE_PARAMETERS = () if PUBLIC_ARCHIVE else halite_parameters()
 WATER_MOLAR_MASS = 18.01528e-3  # kg/mol
 
 
