@@ -13,5 +13,4 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.23634228
     description: Concept DOI for all versions
-license: GPL-3.0-only
-# Additional permission under section 7 for EPL-licensed Ipopt: see LICENSE.
+license: BSD-3-Clause

@@ -8,9 +8,9 @@
       "affiliation": "Department of Chemical Engineering, Brigham Young University"
     }
   ],
-  "license": "GPL-3.0",
+  "license": "BSD-3-Clause",
   "version": "0.2.2",
-  "description": "GPL version 3 with the additional permission under section 7 for linking with EPL-licensed Ipopt; see LICENSE. Retained third-party data have separate terms in NOTICE.",
+  "description": "Project code is licensed under BSD-3-Clause. Third-party components and data have separate terms in NOTICE.",
   "doi": "10.5281/zenodo.23634228",
   "related_identifiers": [
     {

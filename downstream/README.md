@@ -12,7 +12,7 @@ application source in independent clones under this directory. The owner's
 | Amine-Thermodynamics | [repository](https://github.com/tannerpolley/Amine-Thermodynamics) | `docs/coordination/greenfield-migration.md` |
 | MEA-Absorption-Column | [repository](https://github.com/tannerpolley/MEA-Absorption-Column) | `docs/coordination/greenfield-migration.md` |
 | Lithium_Extraction | [repository](https://github.com/tannerpolley/Lithium_Extraction) | `docs/coordination/greenfield-migration.md` |
-| epcsaft-pse | [repository](https://github.com/tannerpolley/epcsaft-pse) | Public GPLv3 Pyomo/IDAES/WaterTAP/PrOMMiS interface package that consumes the Engine wheel. |
+| epcsaft-pse | [repository](https://github.com/tannerpolley/epcsaft-pse) | Public Pyomo/IDAES/WaterTAP/PrOMMiS interface package that consumes the Engine wheel. |
 
 The Engine tracks only this guide, not application source, Git repositories,
 environments or build caches. There are no submodules or runtime sibling-source
