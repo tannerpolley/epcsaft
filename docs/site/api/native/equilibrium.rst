@@ -318,6 +318,63 @@ Native equilibrium
 
 .. autoapifunction:: epcsaft._core.solved_state_first_actions
 
+.. autoapiclass:: epcsaft._core.BoundaryKind
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundarySide
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryQuantity
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryStatus
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryIndicator
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryBranch
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryPath
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryControls
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryEvent
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryLocation
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryActions
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapifunction:: epcsaft._core.boundary_actions
+
 .. autoapifunction:: epcsaft._core.linear_solver
 
 .. autoapifunction:: epcsaft._core.compile_problem

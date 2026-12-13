@@ -712,6 +712,23 @@ class StatePoint(_Reads):
             raise StatePointError("reference: the point requires finite temperature and pressure")
         return self._model.reference(temperature, pressure, **kwargs)
 
+    def boundary_actions(
+        self, kind: eq.BoundaryKind, name: str, path: eq.BoundaryPath, observables: Sequence[_ObservableName] | None = None,
+        *, location: eq.BoundaryLocation | None = None, **event_options: Any,
+    ) -> eq.BoundaryActions:
+        """Evaluate one-sided first actions at this point's pinned equilibrium.
+
+        Use the observable names and phase labels of derivative. Pass side,
+        adjacent branches or locator data as BoundaryEvent keyword arguments.
+        The path describes external motion on the adjacent branches, which
+        can include the intensive solved for at the pinned point.
+        """
+        if self.result is None or (declaration := self.result.declaration) is None:
+            raise StatePointError("boundary_actions: a declared equilibrium result is required")
+        event = eq.BoundaryEvent(kind, name, self.result, path, **event_options)
+        reads = [self._equilibrium_observable(of, declaration) for of in (() if observables is None else observables)]
+        return eq.boundary_actions(self._model, event, reads, location, compiled=self._compiled)
+
     def derivative(
         self, of: _ObservableName, wrt: _DirectionName
     ) -> eq.SolvedStateActionResult | _PropertyAction:
@@ -724,15 +741,15 @@ class StatePoint(_Reads):
         coefficient_index). Observable tuples select a phase and, for fraction and
         logFugacityCoefficient, a component. Molar-volume partials are returned in the native value field.
         """
-        name, *indices = (of,) if isinstance(of, str) else of
-        key = _NAMES.get(name.lower(), name)
         result = self.result
         if result is not None and (declaration := result.declaration) is not None:
-            observable = self._equilibrium_observable(key, indices, declaration)
+            observable = self._equilibrium_observable(of, declaration)
             return eq.derivative(
                 self._model, result, observable, self._equilibrium_direction(wrt, declaration), compiled=self._compiled
             )
         self._require_state()
+        name, *indices = (of,) if isinstance(of, str) else of
+        key = _NAMES.get(name.lower(), name)
         if indices:
             raise StatePointError(f"{of}: homogeneous derivatives have no phase or component selector")
         phase = next(iter(self._phases.values()))
@@ -749,8 +766,10 @@ class StatePoint(_Reads):
         return phase._chart_action(prop, wrt, pressure_chart=pressure_chart)
 
     def _equilibrium_observable(
-        self, name: str, indices: Sequence[str | int], declaration: _core.EquilibriumProblem
+        self, of: _ObservableName, declaration: _core.EquilibriumProblem
     ) -> _ObservableName | eq.SolvedStateObservable:
+        key, *indices = (of,) if isinstance(of, str) else of
+        name = _NAMES.get(key.lower(), key)
         kind = _EQUILIBRIUM_OUTPUTS.get(name, name)
         if name in _CALORICS:
             kind = "PhaseProperty"

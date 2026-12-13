@@ -100,6 +100,12 @@ epcsaft.equilibrium.problem
 
 .. autoapifunction:: epcsaft.equilibrium.derivative
 
+.. autoapifunction:: epcsaft.equilibrium.boundary_actions
+
+.. autoapiclass:: epcsaft.equilibrium.problem.BoundaryControls
+   :members:
+   :special-members: __init__
+
 .. autoapifunction:: epcsaft.equilibrium.problem.compile_problem
 
 .. autoapifunction:: epcsaft.equilibrium.problem.trace_characteristic

@@ -15,6 +15,7 @@ Examples
 0.0
 """
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NewType, cast
 
 from .. import _core
@@ -62,11 +63,11 @@ from .problem import (
 )
 from .reaction_basis import generate_reaction_basis
 
-# Native records also return base instances of both input types.
+# Native records also return base instances of these input types.
 if TYPE_CHECKING:
-    from .._core import ReactionLogPolynomial, ReactionReference
+    from .._core import BoundaryControls, ReactionLogPolynomial, ReactionReference
 else:
-    from .problem import ReactionLogPolynomial, ReactionReference
+    from .problem import BoundaryControls, ReactionLogPolynomial, ReactionReference
 
 EquilibriumStart = _core.EquilibriumStart
 EquilibriumWorkLimits = _core.EquilibriumWorkLimits
@@ -76,6 +77,16 @@ InventoryBound = _core.InventoryBound
 
 EquilibriumResult = _core.EquilibriumResult
 CoexistenceEnthalpyGap = _core.CoexistenceEnthalpyGap
+BoundaryActions = _core.BoundaryActions
+BoundaryBranch = _core.BoundaryBranch
+BoundaryEvent = _core.BoundaryEvent
+BoundaryIndicator = _core.BoundaryIndicator
+BoundaryKind = _core.BoundaryKind
+BoundaryLocation = _core.BoundaryLocation
+BoundaryPath = _core.BoundaryPath
+BoundaryQuantity = _core.BoundaryQuantity
+BoundarySide = _core.BoundarySide
+BoundaryStatus = _core.BoundaryStatus
 TopologyEvent = _core.TopologyEvent
 BranchEndCondition = _core.BranchEndCondition
 CharacteristicCurve = _core.CharacteristicCurve
@@ -132,40 +143,77 @@ def equilibrium_numerical_estimates(model: _Model | IdealMoleFraction, result: E
     return _call(model, _core.equilibrium_numerical_estimates, result)
 
 
-def derivative(
-    model: _Model, result: EquilibriumResult,
-    of: str | tuple[str, str | int] | tuple[str, str | int, str | int] | SolvedStateObservable,
-    wrt: str | tuple[str, str | int] | _core.SolvedStateActionDirection, *, compiled: _core.CompiledSystem | None = None,
-) -> SolvedStateActionResult:
-    """Read one exact first action using native observable and direction names.
+type _Observable = str | tuple[str, str | int] | tuple[str, str | int, str | int] | SolvedStateObservable
 
-    Observable tuples add a phase name or ordinal and optionally a component
-    id or index. Solid observables take a solid ordinal. Direction tuples
-    select a feed component or active parameter index. A native observable
-    or direction can be passed directly. Named directions use unit increments.
-    By default, compile the declaration recorded by the solve.
-    """
-    if not result._belongs_to(native := model._model):
+
+def _action_system(
+    model: _Model, result: EquilibriumResult, compiled: _core.CompiledSystem | None,
+) -> tuple[_core.CompiledSystem, _core.EquilibriumProblem | None]:
+    if not result._belongs_to(model._model):
         raise ValueError("equilibrium result belongs to a different model")
     declaration = result.declaration
     if compiled is None:
         if declaration is None:
             raise ValueError(f"equilibrium result has no recorded declaration: {result.message}")
         compiled = compile_problem(model, declaration)
-    if not isinstance(of, SolvedStateObservable):
-        kind_name, *indices = (of,) if isinstance(of, str) else of
-        kind = getattr(_core.SolvedStateObservableKind, kind_name)
-        phase, component = indices + [None] * (2 - len(indices))
-        if isinstance(phase, str) and not kind_name.startswith("Solid"):
+    return compiled, declaration
+
+
+def _observable(model: _Model, declaration: _core.EquilibriumProblem | None,
+                compiled: _core.CompiledSystem, of: _Observable) -> SolvedStateObservable:
+    if isinstance(of, SolvedStateObservable):
+        return of
+    kind_name, *indices = (of,) if isinstance(of, str) else of
+    kind = getattr(SolvedStateObservableKind, kind_name)
+    phase, component = indices + [None] * (2 - len(indices))
+    if isinstance(phase, str):
+        solid = kind_name.startswith("Solid")
+        if solid:
+            names = [spec.name for spec in declaration.solids] if declaration is not None else []
+        else:
             names = [spec.name for spec in declaration.phases] if declaration is not None else compiled._phase_names()
-            try:
-                phase = names.index(phase)
-            except ValueError as error:
-                raise ValueError(f"unknown phase {phase!r}") from error
-        component = _index(model.component_ids, component) if isinstance(component, str) else component
-        of = SolvedStateObservable(kind, cast(int | None, phase), component)
+        try:
+            phase = names.index(phase)
+        except ValueError as error:
+            raise ValueError(f"unknown {'solid' if solid else 'phase'} {phase!r}") from error
+    component = _index(model.component_ids, component) if isinstance(component, str) else component
+    return SolvedStateObservable(kind, phase, component)
+
+
+def boundary_actions(
+    model: _Model, event: BoundaryEvent, observables: Sequence[_Observable] | None = None,
+    location: BoundaryLocation | None = None, *, compiled: _core.CompiledSystem | None = None,
+) -> BoundaryActions:
+    """Evaluate the requested sides of a supplied or located zero-amount boundary.
+
+    Select observables as in derivative, using the pinned declaration on both
+    sides. An empty sequence requests crossing evidence only. Side actions are
+    per oriented unit arclength. A location request gives the change of its
+    named coordinate per perturbation unit. Inspect event.status, each side's
+    indicator and the separate location cause before using an action.
+    """
+    system, declaration = _action_system(model, event.boundary, compiled)
+    reads = [_observable(model, declaration, system, of) for of in (() if observables is None else observables)]
+    return _core.boundary_actions(system, event, reads, location)
+
+
+def derivative(
+    model: _Model, result: EquilibriumResult,
+    of: _Observable,
+    wrt: str | tuple[str, str | int] | _core.SolvedStateActionDirection, *, compiled: _core.CompiledSystem | None = None,
+) -> SolvedStateActionResult:
+    """Read one exact first action using native observable and direction names.
+
+    Observable tuples add a phase name or ordinal and optionally a component
+    id or index. Solid observables take a solid name or ordinal. Direction tuples
+    select a feed component or active parameter index. A native observable
+    or direction can be passed directly. Named directions use unit increments.
+    By default, compile the declaration recorded by the solve.
+    """
+    compiled, declaration = _action_system(model, result, compiled)
+    of = _observable(model, declaration, compiled, of)
     if not isinstance(wrt, _core.SolvedStateActionDirection):
-        feed, active = [0.0] * len(model.component_ids), [0.0] * len(native.active_parameter_values)
+        feed, active = [0.0] * len(model.component_ids), [0.0] * len(model._model.active_parameter_values)
         fields = dict(temperature_k=0.0, pressure_pa=0.0, feed_amounts_mol=feed, active_parameters=active)
         if isinstance(wrt, str):
             fields[wrt] = 1.0
@@ -249,6 +297,17 @@ __all__ = (
     "SolvedStateActionStatus",
     "SolvedStateObservable",
     "SolvedStateObservableKind",
+    "BoundaryActions",
+    "BoundaryBranch",
+    "BoundaryControls",
+    "BoundaryEvent",
+    "BoundaryIndicator",
+    "BoundaryKind",
+    "BoundaryLocation",
+    "BoundaryPath",
+    "BoundaryQuantity",
+    "BoundarySide",
+    "BoundaryStatus",
     "TopologyEvent",
     "BranchEndCondition",
     "tp_flash",
@@ -265,5 +324,6 @@ __all__ = (
     "solved_state_actions",
     "solved_state_difference",
     "solved_state_first_actions",
+    "boundary_actions",
     "derivative",
 )
