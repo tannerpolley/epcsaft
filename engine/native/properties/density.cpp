@@ -1979,16 +1979,16 @@ std::optional<std::string> properties::DensityLoopWitnesses::density_reference_r
 }
 
 State properties::close_density(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
-                                DensityBranch branch, std::optional<double> anchor, bool fixed) {
+                                DensityBranch branch, std::optional<double> anchor, bool fixed, bool derived) {
     if (anchor) try {
-            auto state = model.state_at_pressure(t, p, x, branch, anchor, false, fixed);
+            auto state = model.state_at_pressure(t, p, x, branch, anchor, derived, fixed);
             if (regular_density(state.molar_density, state.pressure_density_derivative, state.density_convergence))
                 return state;
         } catch (const DensityStructureError &) {
             throw;
         } catch (const std::runtime_error &) {
         }
-    return model.state_at_pressure(t, p, x, branch, {}, false, fixed);
+    return model.state_at_pressure(t, p, x, branch, {}, derived, fixed);
 }
 
 namespace {

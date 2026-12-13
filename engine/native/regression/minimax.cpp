@@ -493,33 +493,30 @@ ParetoResult pareto(FitRequest request, const ObjectiveGroups& objectives, const
     result.points.resize(eps ? eps->levels.size() : cheb->weights.size());
     result.payoff.resize(count);
     using Clock = std::chrono::steady_clock;
-    const auto until = [](Clock::time_point start, double seconds) {
-        const auto duration = std::chrono::duration<double>(seconds);
-        return duration >= Clock::time_point::max() - start ? Clock::time_point::max()
-            : start + std::chrono::duration_cast<Clock::duration>(duration);
-    };
-    const auto deadline = until(Clock::now(), shared_seconds);
+    const auto deadline = fit_deadline_after(shared_seconds);
     const auto controls = request.controls;
     const auto fit_deadline = [&] {
-        return std::min(deadline, until(Clock::now(), controls.maximum_elapsed_time_seconds));
+        return std::min(deadline, fit_deadline_after(controls.maximum_elapsed_time_seconds));
     };
-    for (std::size_t k = 0; k < count; ++k) {
+    result.anchors.resize(count);
+    const auto attempted = run_fit_candidates(FitBatch::Anchor, count, controls.workers, deadline, [&](std::size_t k) {
         const auto cutoff = fit_deadline();
-        if (Clock::now() >= deadline) {
-            result.stop = ParetoStop::Time;
-            return result;
-        }
         auto anchor = request;
+        anchor.controls.workers = 1;
         anchor.required_predictions = used;
         anchor.weights.assign(n, 0.0);
         for (const auto i : objectives[k]) anchor.weights[i] = request.weights[i];
         anchor.evaluation_deadline = cutoff;
-        const auto& fitted = result.anchors.emplace_back(fit_from_start(std::move(anchor), nullptr, cutoff));
+        auto& fitted = result.anchors[k];
+        fitted = fit_from_start(std::move(anchor), nullptr, cutoff);
         if (fitted.usable && std::all_of(selected.begin(), selected.end(), [&](auto i) {
                 return fitted.statuses[i] == ObservationStatus::Available && std::isfinite(fitted.residuals[i]);
             }))
             result.payoff[k] = group_costs(request, objectives, fitted.residuals);
-        if (!fitted.settled() || result.payoff[k].empty() || !all_finite(result.payoff[k]))
+    });
+    result.anchors.resize(attempted);
+    for (std::size_t k = 0; k < attempted; ++k) {
+        if (!result.anchors[k].settled() || result.payoff[k].empty() || !all_finite(result.payoff[k]))
             result.stop = ParetoStop::AnchorFailure;
     }
     if (Clock::now() >= deadline) result.stop = ParetoStop::Time;

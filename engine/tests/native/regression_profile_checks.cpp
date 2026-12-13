@@ -1,6 +1,8 @@
 #include "regression_checks_shared.hpp"
+#include "regression_clock.hpp"
 #include "caloric_specification_inputs.hpp"
 #include "regression/profile.hpp"
+#include "regression/global_search.hpp"
 #include "water_isobutanol.hpp"
 
 namespace regression_checks {
@@ -172,7 +174,13 @@ void check_stability_profile() {
     density.scale = 1000.0;
     request.observations = {density, stability};
     request.weights = {1.0, 1e-4};
-    const auto at = evaluated_columns(request, {0.0});
+    static thread_local std::size_t objective_roots;
+    const auto at = [&] {
+        core::CalculationWork initial;
+        auto value = evaluated_columns(request, {0.0});
+        objective_roots = initial.counts().root_calls;
+        return value;
+    }();
     // Choose the density target so its cost slope cancels the active stability slope at the start.
     request.observations[0].observed = at.predictions[0]
         + density.scale * request.weights[1] * at.weighted[1]
@@ -190,6 +198,45 @@ void check_stability_profile() {
     const auto& point = scan.points.front();
     CHECK(point.usable && point.status == "converged" && point.stability_penalty_active && point.cost && !point.delta);
     CHECK(scan.intervals.front().lower.kind == L::Unresolved && scan.intervals.front().upper.kind == L::Unresolved);
+    // A held point needs just its objective and columns before the fresh Full search.
+    request.coordinates.coordinates.front().lower = request.coordinates.coordinates.front().upper = k;
+    CHECK(objective_roots > 0);
+    {
+        core::CalculationWork work;
+        const auto previous = set_fit_interrupt_poll([] {
+            const auto* active = core::CalculationWork::current();
+            return active && active->counts().root_calls >= objective_roots;
+        });
+        bool interrupted = false;
+        try {
+            (void)global_fit(request, {GlobalSampler::Sobol, 0, 42, {}, 0, 0.0, 0, 1, budget});
+        } catch (const FitInterrupted&) {
+            interrupted = true;
+        }
+        set_fit_interrupt_poll(previous);
+        recording_support::observe("profile/stability-interrupt", "density searches", "1",
+            work.counts().root_calls, objective_roots, "regression", fields({field("interrupted", interrupted)}));
+        CHECK(interrupted && work.counts().root_calls == objective_roots);
+    }
+#if defined(__linux__) && defined(__GLIBCXX__)
+    core::CalculationWork work;
+    test_clock = [&] {
+        return Clock::time_point{} + std::chrono::seconds(work.counts().root_calls >= objective_roots ? 1 : 0);
+    };
+    const auto partial = global_fit(request, {GlobalSampler::Sobol, 0, 42, {}, 0, 0.0, 0, 1, 1});
+    test_clock = nullptr;
+    CHECK(partial.budget_stop == GlobalBudgetStop::Time && partial.polished.size() == 1);
+    const auto& stopped = partial.polished.front().fit;
+    recording_support::observe("profile/stability-deadline", "density searches", "1",
+        work.counts().root_calls, objective_roots, "regression",
+        fields({field("acceptance", stopped.acceptance), field("cost", stopped.final_cost),
+            field("energy_evaluations", work.counts().energy_evaluations)}));
+    CHECK(work.counts().root_calls == objective_roots);
+    CHECK(!stopped.usable && stopped.acceptance == "unavailable" && stopped.final_cost == *point.cost);
+    CHECK(!partial.best && !partial.declared_start_guarantee_established);
+    CHECK(stopped.optimizer == point.optimizer && stopped.stability_cost == point.stability_cost);
+    CHECK(stopped.stability_predictions.at(1) && stopped.stability_predictions[1]->value == at.predictions[1]);
+#endif
     recording_support::observe("profile/stability-cost", "cost", "1", point.stability_cost, {}, "regression");
 }
 
