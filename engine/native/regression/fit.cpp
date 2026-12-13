@@ -443,11 +443,15 @@ struct ObservationEvaluator::Impl final {
     }
 
     Impl(FitRequest input, FitResult& result, std::vector<double> weights,
-         std::optional<MeasurementChart> measured = {}, bool admitted = false)
+         std::optional<MeasurementChart> measured = {}, bool admitted = false,
+         std::optional<std::chrono::steady_clock::time_point> run_deadline = {})
         : request(prepare(std::move(input), !measured && !admitted)), result(result),
           measurement(measured ? std::move(*measured) : MeasurementChart(request)),
           graph(request.observations, request.uncertainty ? &measurement.membership : nullptr, &weights),
-          weights(std::move(weights)), compiled_admission(!measured) {
+          weights(std::move(weights)), compiled_admission(!measured),
+          deadline(run_deadline ? *run_deadline : request.controls.maximum_elapsed_time_seconds > 0
+              ? Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(request.controls.maximum_elapsed_time_seconds))
+              : Clock::time_point::max()) {
         if (request.uncertainty)
             for (std::size_t i = 0; i < request.observations.size(); ++i)
                 if (this->weights[i] > 0 && request.observations[i].kind != ObservationKind::Stability)
@@ -472,9 +476,7 @@ struct ObservationEvaluator::Impl final {
     std::size_t trials = 0;
     bool terminal = false, poll_cancel = false, design_row = false;
     using Clock = std::chrono::steady_clock;
-    Clock::time_point deadline = request.controls.maximum_elapsed_time_seconds > 0
-        ? Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(request.controls.maximum_elapsed_time_seconds))
-        : Clock::time_point::max();
+    Clock::time_point deadline;
 
     bool contains(ObservationKind kind) const {
         return std::any_of(request.observations.begin(), request.observations.end(), [&](const auto& row) { return row.kind == kind; });
@@ -912,7 +914,7 @@ struct ObservationEvaluator::Impl final {
             auto& field = rows.*member;
             std::fill(field.begin() + (failure->row + 1) * stride, field.end(), typename std::decay_t<decltype(field)>::value_type{});
         });
-        if (!same_point) transitions(trial);
+        if (!same_point && !terminal) transitions(trial);
         if (!failure && design_row) {
             rows.optimizer_gradient.resize(width());
             map_gradient(rows, rows.chart, 0, weights.front() * residual_slope(request.observations.front(), rows.predictions.front()),
@@ -1115,7 +1117,8 @@ Eigen::VectorXd stationarity_step(const ObservationEvaluator::Impl& evaluator, c
 std::optional<FitTermination> refine_stationarity(ObservationEvaluator::Impl& evaluator,
     std::vector<double>& point, std::vector<double>& gradient, const std::vector<double>& lower,
     const std::vector<double>& upper, const ceres::Solver::Options& options, const std::string& message,
-    int remaining, std::chrono::steady_clock::time_point started) {
+    int remaining, std::chrono::steady_clock::time_point started,
+    std::optional<std::chrono::steady_clock::time_point> run_deadline) {
     using T = FitTermination;
     using Clock = std::chrono::steady_clock;
     const auto& initial = evaluator.accepted->rows;
@@ -1126,7 +1129,8 @@ std::optional<FitTermination> refine_stationarity(ObservationEvaluator::Impl& ev
     double norm = projected_gradient_norm(point, gradient, lower, upper);
     if (!(norm > tolerance)) return {};
     const auto elapsed = [started] { return std::chrono::duration<double>(Clock::now() - started).count(); };
-    const double budget = evaluator.request.controls.maximum_elapsed_time_seconds;
+    const double budget = run_deadline ? std::chrono::duration<double>(*run_deadline - started).count()
+                                       : evaluator.request.controls.maximum_elapsed_time_seconds;
     double best_cost = initial.cost;
     bool refining = false;
     while (norm > tolerance) {
@@ -1646,8 +1650,8 @@ void reduce_stability_acceptance(FitOutcome& outcome, const Prediction& predicti
 }
 void label(FitResult& result, const FitOutcome& outcome) {
     using T = FitTermination;
-    const T t = outcome.termination;
-    const bool ipopt = t == T::IpoptSuccess || t == T::IpoptStop, converged = t == T::Settled || t == T::AllHeld;
+    const T t = result.termination_kind = outcome.termination;
+    const bool ipopt = t == T::IpoptSuccess || t == T::IpoptStop, converged = result.settled();
     const bool ceres = !ipopt && t != T::NotRun && t != T::StartRejected && t != T::PointOnly;
     const bool absent = outcome.candidate == FitCandidate::Absent;
     result.status = t == T::NotRun ? "invalid_setup" : t == T::StartRejected ? "initial_evaluation_failed"
@@ -1725,19 +1729,28 @@ static std::vector<double> objective_weights(const FitRequest& request) {
     return weights;
 }
 
-FitPointEvaluator::FitPointEvaluator(FitRequest request, bool design, const std::vector<Observation>* coordinate_sources) {
+FitPointEvaluator::FitPointEvaluator(FitRequest request, bool design, const std::vector<Observation>* coordinate_sources)
+    : FitPointEvaluator(std::move(request), design, coordinate_sources, std::nullopt) {}
+
+FitPointEvaluator::FitPointEvaluator(FitRequest request, std::chrono::steady_clock::time_point screen_deadline)
+    : FitPointEvaluator(std::move(request), false, nullptr, screen_deadline) {}
+
+FitPointEvaluator::FitPointEvaluator(FitRequest request, bool design, const std::vector<Observation>* coordinate_sources,
+    std::optional<std::chrono::steady_clock::time_point> screen_deadline) {
     require(!request.minimax, "point objective refuses minimax");
-    require(design || std::none_of(request.observations.begin(), request.observations.end(),
+    require(screen_deadline || design || std::none_of(request.observations.begin(), request.observations.end(),
         [](const auto& row) { return row.kind == ObservationKind::Stability; }), "point objective refuses stability rows");
     if (empty_uncertainty(request)) request.uncertainty.reset();
-    validate_request(request, false, coordinate_sources ? coordinate_sources : &request.observations);
+    validate_request(request, bool(screen_deadline), screen_deadline ? nullptr
+        : coordinate_sources ? coordinate_sources : &request.observations);
     auto weights = objective_weights(request);
     if (design)
         for (std::size_t i = 0; i < weights.size(); ++i)
             if (request.observations[i].kind == ObservationKind::Stability) weights[i] = 0.0;
     MeasurementChart measurement(request);
-    evaluator_ = std::make_unique<ObservationEvaluator::Impl>(std::move(request), diagnostics_, std::move(weights), std::move(measurement));
-    evaluator_->deadline = ObservationEvaluator::Impl::Clock::time_point::max();
+    evaluator_ = std::make_unique<ObservationEvaluator::Impl>(std::move(request), diagnostics_, std::move(weights),
+        std::move(measurement), false, screen_deadline.value_or(ObservationEvaluator::Impl::Clock::time_point::max()));
+    evaluator_->terminal = screen_deadline.has_value();
     evaluator_->start_workers(evaluator_->request.controls.workers);
     bounds_ = evaluator_->bounds();
 }
@@ -1746,6 +1759,7 @@ FitPointEvaluator::~FitPointEvaluator() = default;
 
 FitPoint FitPointEvaluator::evaluate(const std::vector<double>& point, bool gradient) {
     require(point.size() == evaluator_->width(), "complete optimizer width");
+    require(!gradient || !evaluator_->terminal, "screen evaluates objective values only");
     FitPoint result;
     for (std::size_t i = 0; i < point.size(); ++i) {
         if (!std::isfinite(point[i]) || point[i] < bounds_.first[i] || point[i] > bounds_.second[i]) {
@@ -1754,10 +1768,13 @@ FitPoint FitPointEvaluator::evaluate(const std::vector<double>& point, bool grad
         }
     }
     diagnostics_.failures.clear();
-    const auto* rows = evaluator_->evaluated_point(point, true);
+    ObservationEvaluation screened;
+    const auto* rows = evaluator_->terminal
+        ? (evaluator_->evaluate(point, false, screened) ? &screened : nullptr)
+        : evaluator_->evaluated_point(point, true);  // Design consumes the Jacobian even without an objective gradient.
     if (rows && (!gradient || evaluator_->gradient_at(point, result.gradient))) {
         result.cost = rows->cost;
-        result.data_cost = evaluator_->accepted->data_and_input_cost;
+        result.data_cost = evaluator_->terminal ? rows->cost - rows->prior_cost : evaluator_->accepted->data_and_input_cost;
         result.prior_cost = rows->prior_cost;
     } else {
         result.gradient.clear();
@@ -1849,7 +1866,27 @@ std::vector<double> fit_start(const FitRequest& request) {
     return point;
 }
 
-static FitResult fit_parameters(const FitRequest& request) {
+static std::vector<double> fit_optimizer_start(const FitRequest& request, const ObservationEvaluator::Impl& evaluator) {
+    auto optimizer = fit_start(request);
+    const auto width = evaluator.width();
+    if (request.start && request.start->size() > optimizer.size()) {
+        const auto [lower, upper] = evaluator.bounds();
+        require(request.start->size() == width, "fit start width");
+        for (std::size_t i = optimizer.size(); i < width; ++i) {
+            const double value = (*request.start)[i];
+            require(std::isfinite(value) && value >= lower[i] && value <= upper[i], "measured-input start outside bounds");
+            optimizer.push_back(value);
+        }
+    } else optimizer.resize(width, 0.0);
+    return optimizer;
+}
+
+std::vector<double> FitPointEvaluator::declared_start() const {
+    return fit_optimizer_start(evaluator_->request, *evaluator_);
+}
+
+static FitResult fit_parameters(const FitRequest& request,
+    std::optional<std::chrono::steady_clock::time_point> deadline = {}) {
     FitResult result(request);
     try {
         validate_objective(request);
@@ -1864,7 +1901,7 @@ static FitResult fit_parameters(const FitRequest& request) {
     if (empty_uncertainty(request)) {
         auto canonical = request;
         canonical.uncertainty.reset();
-        return fit_parameters(canonical);
+        return fit_parameters(canonical, deadline);
     }
     if (request.minimax && !request.uncertainty) return fit_minimax(request);
     if (request.minimax) {
@@ -1877,7 +1914,8 @@ static FitResult fit_parameters(const FitRequest& request) {
     std::unique_ptr<ObservationEvaluator::Impl> owned;
     try {
         validate_fit_request(request);
-        owned = std::make_unique<ObservationEvaluator::Impl>(request, result, objective_weights(request), MeasurementChart(request));
+        owned = std::make_unique<ObservationEvaluator::Impl>(request, result, objective_weights(request),
+            MeasurementChart(request), false, deadline);
     } catch (const std::invalid_argument& error) {
         core::retain_failure(result.first_numerical_failure, error, "fit setup");
         result.message = error.what();
@@ -1886,16 +1924,7 @@ static FitResult fit_parameters(const FitRequest& request) {
     auto& evaluator = *owned;
     const std::size_t width = evaluator.width();
     evaluator.start_workers(request.controls.workers);
-    std::vector<double> optimizer = fit_start(request);
-    if (request.start && request.start->size() > optimizer.size()) {
-        const auto [lower, upper] = evaluator.bounds();
-        require(request.start->size() == width, "fit start width");
-        for (std::size_t i = optimizer.size(); i < width; ++i) {
-            const double value = (*request.start)[i];
-            require(std::isfinite(value) && value >= lower[i] && value <= upper[i], "measured-input start outside bounds");
-            optimizer.push_back(value);
-        }
-    } else optimizer.resize(width, 0.0);
+    auto optimizer = fit_optimizer_start(request, evaluator);
     FitOutcome outcome;
     ObservationEvaluation rejected;
     if (!evaluator.evaluate(optimizer, true, rejected, false)) {
@@ -1960,6 +1989,8 @@ static FitResult fit_parameters(const FitRequest& request) {
     using T = FitTermination;
     const auto started = std::chrono::steady_clock::now();
     for (bool first = true;; first = false) {
+        if (deadline) seconds = std::min(seconds,
+            std::chrono::duration<double>(*deadline - std::chrono::steady_clock::now()).count());
         if (!evaluator.gradient_at(optimizer, gradient)) {
             outcome.termination = T::Failure;
             summary.message = result.failures.back().message;
@@ -1999,7 +2030,7 @@ static FitResult fit_parameters(const FitRequest& request) {
     bool refined = false;
     if (outcome.termination == T::Settled && (evaluator.loss || !request.priors.empty())) {
         if (const auto termination = refine_stationarity(evaluator, optimizer, gradient, lower, upper, options,
-                                                         summary.message, remaining, started)) {
+                                                         summary.message, remaining, started, deadline)) {
             refined = true;
             outcome.termination = *termination;
             if (*termination == T::Settled) result.message = "Projected gradient tolerance reached after cost-roundoff refinement.";
@@ -2185,17 +2216,23 @@ FitResult fit(const FitRequest& request, const std::vector<Observation>& predict
 }
 
 FitResult fit_from_start(FitRequest request, const std::vector<double>& start) {
+    return fit_from_start(std::move(request), &start, std::nullopt);
+}
+
+FitResult fit_from_start(FitRequest request, const std::vector<double>* start,
+    std::optional<std::chrono::steady_clock::time_point> deadline) {
+    if (!start) return fit_parameters(request, deadline);
     try {
         const auto width = request.coordinates.coordinates.size();
-        require(start.size() >= width && (start.size() == width || request.uncertainty), "fit start width");
-        const std::vector<double> parameters_start(start.begin(), start.begin() + width);
+        require(start->size() >= width && (start->size() == width || request.uncertainty), "fit start width");
+        const std::vector<double> parameters_start(start->begin(), start->begin() + width);
         request.parameters = evaluate_coordinates(request.parameters, request.coordinates, parameters_start, request.holds,
             request.thermochemistry, request.controls.solver_options).parameters;
         request.coordinates.apply(request.observations, parameters_start, false, &request.calibration_laws);
-        request.start = start;
-        return fit_parameters(request);
+        request.start = *start;
+        return fit_parameters(request, deadline);
     } catch (const std::invalid_argument& error) {
-        FitResult failed(request); failed.optimizer = start; failed.message = error.what(); return failed;
+        FitResult failed(request); failed.optimizer = *start; failed.message = error.what(); return failed;
     }
 }
 
