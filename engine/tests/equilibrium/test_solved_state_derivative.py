@@ -68,6 +68,21 @@ def test_propane_saturation_pressure_temperature_derivative() -> None:
            difference(compiled, state, observable, direction, 1e-3))
 
 
+def test_propane_saturation_boundary_refusal_with_heat_capacity() -> None:
+    model = propane()
+    state = eq.solve_equilibrium(model, model.saturation(300.0))
+    assert state.success and state.amounts == [1., 0.]
+    event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", state, eq.BoundaryPath(Direction(1, 0, [0], [])))
+    fraction = ("PhaseFraction", "V")
+    failed = eq.boundary_actions(model, event, [fraction]).event
+    expected = (eq.BoundaryStatus.SingularJacobian, "singular_jacobian")
+    assert (failed.status, failed.cause) == expected
+    for source in (failed, event):
+        refused = eq.boundary_actions(model, source, [fraction, "EquilibriumIsobaricHeatCapacity"]).event
+        assert (refused.status, refused.cause) == expected
+        assert refused.before.actions is refused.after.actions is None
+
+
 def test_methane_ethane_flash_and_discovery_derivatives() -> None:
     model = methane_ethane("methane", "ethane")
     problem = flash_problem()
@@ -211,6 +226,14 @@ def test_native_observable_and_active_parameter_index() -> None:
     assert named.action == native.action and named.action is not None and named.action < 0.0
 
 
+def test_boundary_locator_dimensions() -> None:
+    quantity = pytest.importorskip("pint").get_application_registry().Quantity
+    radii = eq.BoundaryControls(quantity(2., "delta_degC"), quantity(.5, "bar"), [quantity(50., "mmol")])
+    assert (radii.temperature_k, radii.pressure_pa, radii.feed_amounts_mol) == (2., 50000., [.05])
+    with pytest.raises(ValueError, match="temperature increment"):
+        eq.BoundaryControls(quantity(2., "degC"), 0., [])
+
+
 def test_result_model_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     model, reversed_model = methane_ethane("methane", "ethane"), methane_ethane("ethane", "methane")
     problem = flash_problem()
@@ -223,6 +246,9 @@ def test_result_model_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValueError, match="different model") as refusal:
         eq.derivative(reversed_model, state, ("PhaseAmount", "V"), ("feed_amounts_mol", "methane"), compiled=compiled)
     print(refusal.value)
+    event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", state, eq.BoundaryPath(Direction(1, 0, [0, 0], [])))
+    with pytest.raises(ValueError, match="different model"):
+        eq.boundary_actions(reversed_model, event, [("PhaseFraction", "V")], compiled=compiled)
     with pytest.raises(ValueError, match="different model"):
         eq.derivative(reversed_model, state, "unknown_kind", "unknown_direction")
 
@@ -231,9 +257,11 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     model, wrong_model = methane_ethane("methane", "ethane"), propane()
     refused = eq.solve_equilibrium(model, flash_problem(1e5))
     assert refused.convergence.cause == "phases_coalesced" and refused.declaration is not None
-    for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", 0), ("PhaseFraction", 0, 0)):
-        with pytest.raises(ValueError, match="observable"):
-            eq.derivative(model, refused, invalid, "temperature_k")
+    event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", refused, eq.BoundaryPath(Direction(1, 0, [0, 0], [])))
+    for reads in ([], [("PhaseFraction", "V")]):
+        failed = eq.boundary_actions(model, event, reads).event
+        assert failed.status == eq.BoundaryStatus.CoalescedPhases and failed.cause == "phases_coalesced"
+        assert failed.before.actions is failed.after.actions is None
     for valid in (("PhaseFraction", 0), ("PhaseLogFugacityCoefficient", 0, 0)):
         row = eq.derivative(model, refused, valid, "temperature_k")
         assert row.status == Status.CentralSolveUnavailable and row.observable.property is None
@@ -248,6 +276,12 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     with pytest.raises(ValueError, match="central result does not match the compiled system") as refusal:
         eq.derivative(model, solved, ("PhaseAmount", "V"), "temperature_k", compiled=foreign)
     print(refusal.value)
+    for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", 0), ("PhaseFraction", 0, 0)):
+        with pytest.raises(ValueError, match="observable"):
+            eq.derivative(model, refused, invalid, "temperature_k")
+        for source in (event, failed):
+            with pytest.raises(ValueError, match="observable"):
+                eq.boundary_actions(model, source, [invalid])
 
 
 @pytest.mark.parametrize("of", ["Pressure", ("PhaseAmount", "V"), ("PhaseFraction", "V"),

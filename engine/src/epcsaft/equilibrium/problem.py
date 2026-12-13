@@ -1123,6 +1123,14 @@ class SolvedStateActionDirection(_core.SolvedStateActionDirection):
                          _values(feed_amounts_mol, "mol", "feed_amounts_mol"), active_parameters, **options)
 
 
+class BoundaryControls(_core.BoundaryControls):
+    """Absolute locator radii or a signed locating column in K, Pa and feed mol."""
+
+    def __init__(self, temperature_k: float, pressure_pa: float, feed_amounts_mol: Sequence[float]) -> None:
+        super().__init__(si(temperature_k, "K", "temperature_k", increment=True), si(pressure_pa, "Pa", "pressure_pa"),
+                         _values(feed_amounts_mol, "mol", "feed_amounts_mol"))
+
+
 solved_state_actions = _core.solved_state_actions
 solved_state_difference = _core.solved_state_difference
 
