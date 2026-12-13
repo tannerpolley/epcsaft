@@ -669,11 +669,15 @@ S chemical(const CompiledSystem& c, const std::vector<S>& y, std::size_t p, std:
     return activity - species_plane(c, y, i) - electric;
 }
 template<class S, class Standard>
-S solid_standard(const SolidSpec& spec, const S& log_k, const S& T, const S& P, Standard standard) {
-    S result = log_k + spec.molar_volume_m3_per_mol * (P - *spec.reference->reference_pressure_pa) / (gas_constant * T);
+S add_species_standards(const SolidSpec& spec, S result, Standard standard) {
     for (std::size_t i = 0; i < spec.stoichiometry.size(); ++i)
         if (spec.stoichiometry[i]) result += spec.stoichiometry[i] * standard(i);
     return result;
+}
+template<class S, class Standard>
+S solid_standard(const SolidSpec& spec, const S& log_k, const S& T, const S& P, Standard standard) {
+    const S result = log_k + spec.molar_volume_m3_per_mol * (P - *spec.reference->reference_pressure_pa) / (gas_constant * T);
+    return add_species_standards(spec, result, standard);
 }
 
 double composition_weight(const CompiledSystem& c, const Row& row, std::size_t i) {
@@ -1871,6 +1875,11 @@ void add_source_directions(const CompiledSystem& c, RowSeries& result, const std
     const auto m = c.component_count();
 
     const auto reaction_end = width + 4 * reactions.size();
+    const auto add_solid_shift = [&](std::size_t s, std::size_t k, double shift) {
+        result.solid_affinity[s][k] -= shift;
+        for (std::size_t r = 0; c.solids[s].present && r < c.rows.size(); ++r)
+            if (c.rows[r].kind == RowKind::SolidAffinity && c.rows[r].index == s) result.rows[k][r] += shift;
+    };
     if (std::any_of(control.begin() + width, control.begin() + reaction_end, [](double v) { return v != 0.0; })) {
         for (auto& family : result.reaction_shift) family.resize(reactions.size());
         Series T, shift;
@@ -1896,14 +1905,11 @@ void add_source_directions(const CompiledSystem& c, RowSeries& result, const std
             if (plane) for (std::size_t i = 0; i < m; ++i) result.standard_minus_plane[i][k] += species[i];
             for (std::size_t r = 0; r < c.rows.size(); ++r)
                 if (c.rows[r].kind == RowKind::Chemical && !c.rows[r].held_column) result.rows[k][r] += species[c.rows[r].index];
+            for (std::size_t s = 0; s < c.solids.size(); ++s)
+                add_solid_shift(s, k, add_species_standards(c.problem.solids[s], 0.0, [&](auto i) { return species[i]; }));
         }
     }
-    for (std::size_t s = 0; s < c.solids.size(); ++s) {
-        const auto shift = control[reaction_end + s];
-        result.solid_affinity[s][1] -= shift;
-        for (std::size_t r = 0; c.solids[s].present && r < c.rows.size(); ++r)
-            if (c.rows[r].kind == RowKind::SolidAffinity && c.rows[r].index == s) result.rows[1][r] += shift;
-    }
+    for (std::size_t s = 0; s < c.solids.size(); ++s) add_solid_shift(s, 1, control[reaction_end + s]);
 }
 
 void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSeries& result,
