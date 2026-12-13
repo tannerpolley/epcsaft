@@ -114,8 +114,11 @@ def test_staged_inventory_rejects_bad_bytes(tmp_path: Path, stager: ModuleType) 
     manifest.write_bytes(original)
     payload = packet / "parameters/parameters.json"
     saved = payload.rename(tmp_path / payload.name)
-    with pytest.raises(ValueError, match="listed file is missing"):
-        stager.verify_staged(stage)
+    # Both the pure packet and its binary consumer must reject the missing staged input.
+    for ref, error in (("feos-gross-sadowski-2002/1", "listed file is missing"),
+                       ("feos-gross-sadowski-2002-binary/1", "derived source hash mismatch for feos-gross-sadowski-2002")):
+        with pytest.raises(ValueError, match=error):
+            stager.validate_selected(stage, {ref: stager.selection()[ref]})
     saved.rename(payload)
     (packet / "parameters/extra.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="unlisted files"):
