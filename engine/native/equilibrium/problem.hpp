@@ -388,20 +388,35 @@ struct ReferenceJets final {
     }
 };
 
+template<class Column>
+struct ReferencePartial final {
+    std::size_t temperature_order = 0, pressure_order = 0;
+    std::optional<std::size_t> parameter, second_parameter;
+    Column column;
+
+    // Taylor contribution to the (a,b) partial of g(T,P,theta), using raw source derivatives.
+    template<class Scalar>
+    Scalar term(Scalar value, std::size_t a, std::size_t b, const Scalar& dT, const Scalar& dP,
+                const std::vector<Scalar>& theta) const {
+        for (std::size_t k = 1; k <= pressure_order - b; ++k) value *= dP / double(k);
+        if (parameter) value *= theta[*parameter];
+        if (second_parameter) {
+            value *= theta[*second_parameter];
+            if (second_parameter == parameter) value *= Scalar(0.5);
+        }
+        for (std::size_t k = 1; k <= temperature_order - a; ++k) value *= dT / double(k);
+        return value;
+    }
+};
+
 // derivative[k][i] is d^k (g_i / RT) / dT^k at the prepared temperature.  The
 // pressure fields are the matching first and second derivatives at fixed T.
 struct StandardTerm final {
     std::vector<std::vector<double>> derivative;
     std::vector<double> pressure_derivative;
     std::vector<double> pressure_second_derivative;
-    std::vector<double> temperature_pressure_derivative;  // d2(g_i/RT)/dTdP; empty unless requested
-    // parameter_derivative[a][i] is d(g_i/RT)/dtheta_a at fixed T and P; empty unless requested.
-    std::vector<std::vector<double>> parameter_derivative, temperature_parameter_derivative,
-        pressure_parameter_derivative;
-    std::vector<SolidLogK> solid;  // per solid: the curvature and reference columns the actions move; empty unless requested
-    // parameter_pair_derivative[i][j][k] is d2(g_k/RT)/dtheta_a dtheta_b, a and b from pair_coordinates[i], [j].
-    std::vector<std::size_t> pair_coordinates;
-    std::vector<std::vector<std::vector<double>>> parameter_pair_derivative;
+    std::vector<ReferencePartial<std::vector<double>>> mixed; // remaining nonthermal and mixed partials through cubic
+    std::vector<SolidLogK> solid;
     std::vector<NeutralReferenceReactionDiagnostic> reference_diagnostics;
 };
 
@@ -463,7 +478,7 @@ struct RowSeries final {
     std::vector<double> temperature, pressure, loading;
     std::vector<PhaseSeries> phase;
     std::vector<std::vector<double>> standard_minus_plane; // species, Taylor coefficient; requested projections only
-    std::array<std::vector<std::vector<double>>, 3> reaction_shift; // L, L_T, L_TT Taylor coefficients
+    std::array<std::vector<Taylor<3>>, 3> reaction_shift; // source increments in g, g_T, g_TT before completion
     std::vector<std::vector<double>> solid_amount, solid_affinity;  // [solid][k]: n_s and A_s/RT
     PropertyActionStatus energy = PropertyActionStatus::Available;
     std::size_t maximum_energy_order = 0;
@@ -1343,33 +1358,19 @@ struct ReferenceCalorics final {
     std::string numerical_error_cause;
     struct Column final {
         std::vector<double> values, numerical_error;
+        std::vector<double> defect, scale; // incompatible raw columns may cancel in the requested direction
         SolvedStateActionStatus status = SolvedStateActionStatus::Available;
         std::string message;
     };
-    struct Derivative final {
-        std::size_t temperature_order = 0, pressure_order = 0;
-        std::optional<std::size_t> parameter, second_parameter;
-        Column column; // raw derivatives of the record-anchored density-standard g, J/mol
-
-        // Taylor contribution to the (a,b) partial of g(T,P,theta), using raw source derivatives.
-        template<class Scalar>
-        Scalar term(Scalar value, std::size_t a, std::size_t b, const Scalar& dT, const Scalar& dP,
-                    const std::vector<Scalar>& theta) const {
-            for (std::size_t k = 1; k <= pressure_order - b; ++k) value *= dP / double(k);
-            if (parameter) value *= theta[*parameter];
-            if (second_parameter) {
-                value *= theta[*second_parameter];
-                if (second_parameter == parameter) value *= Scalar(0.5);
-            }
-            for (std::size_t k = 1; k <= temperature_order - a; ++k) value *= dT / double(k);
-            return value;
-        }
-    };
+    using Derivative = ReferencePartial<Column>; // raw anchored density-standard g, J/mol
     std::vector<Derivative> gibbs;
     struct SolidCalorics { std::array<double, 3> enthalpy{}, entropy{}; }; // value at P° and first two T derivatives
     std::vector<SolidCalorics> solid_calorics;
     std::vector<std::vector<double>> reaction_map; // anchored inverse of nu_D by reaction
     std::vector<std::vector<double>> reaction_defect; // I - nu_D nu_D^+, admits combined source motions
+    // Extra dimensional source forcing on the solved path. Check the combined RHS against the fixed anchors.
+    Taylor<3> source(const RowSeries&, std::size_t a, std::size_t b, const std::vector<Taylor<3>>& x,
+                     const Taylor<3>& dt, const Taylor<3>& dp, const std::vector<Taylor<3>>& theta) const;
     bool thermal_boundary = false;
     SolvedStateActionStatus status = SolvedStateActionStatus::Available;
     std::string message;
@@ -1390,7 +1391,8 @@ IdealMixtureValue<Scalar> anchored_ideal(const ReferenceCalorics& c, const std::
     for (const auto i : support) {
         std::array<Scalar, 3> g{Scalar(0.0), Scalar(0.0), Scalar(0.0)};  // g, g_T, g_TT
         for (const auto& e : c.gibbs) {
-            if (e.column.status != SolvedStateActionStatus::Available || e.second_parameter || (e.parameter && *e.parameter >= dtheta.size())) continue;
+            if (e.column.status != SolvedStateActionStatus::Available && e.column.defect.empty()) continue;
+            if ((e.parameter && *e.parameter >= dtheta.size()) || (e.second_parameter && *e.second_parameter >= dtheta.size())) continue;
             for (std::size_t m = 0; m < g.size() && m <= e.temperature_order; ++m)
                 g[m] += e.term(Scalar(e.column.values[i]), m, 0, dT, dP, dtheta);
         }
