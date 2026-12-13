@@ -3716,6 +3716,36 @@ cancels all differences. The result retains these states for pressure actions.
 This comparison covers the finite search's outer roots and makes no global
 stability claim for the mixture.
 
+For EqID `henry_constant_px`, close one regular liquid on the declared
+electroneutral background. Share its pressure and association Taylor paths
+across unit insertions of absent neutral solutes. Use the regular residual
+tape on the actual support, including occupied electrolyte terms. Qualify the absent
+solute's pure liquid by the same sibling test as for mixing. Failure of this
+denominator leaves the entire Henry calculation independent. For each active
+parameter lift pressure and association at the actual background and pure
+states before subtracting their log columns. When a dispersion energy is
+zero, check the unlike roots on the union of the background and probe
+support before using the shared path. Report `UnlikeEnergyRoot` only for
+a direction that moves a live singular root. On this restricted tape a
+fixed zero unlike energy is constant, the like energy is linear and the
+effective diameter retains its energy dependence.
+
+For a Sechenov secant add the specified formula at positive molality to
+the stored ion-free blend using EqID `formula_unit_composition`. Let r be
+the added ion amount per mole of solvent. Keep both natural logs of H^pm.
+In their difference cancel the common RT and solvent mass analytically,
+then subtract `log1p(r)` from the difference of the raw insertion logs.
+Divide by ln(10) and formula molality to obtain the candidate in kg/mol.
+
+For each endpoint use the #469 normalized log-fugacity evaluation floor
+`REFERENCE_LOG_FLOOR` times max(1, |ln φᵢ|), plus |V̄ᵢ|/(RT) times the
+absolute pressure residual, pressure roundoff and site uncertainty from
+ALG-DENSITY. Sum these endpoint estimates and divide by the same positive
+denominator. If this numerical interval includes zero, retain the candidate
+and absolute uncertainty with status `Unresolved`. Only a resolved sign
+yields a coefficient. The estimate addresses numerical resolution and
+does not include parameter or model uncertainty.
+
 Referenced solved-state third actions admit feed directions only at fixed T/P.
 Thermal and mixed thermal/feed third actions retain the Engine refusal;
 the solvent mole-weighting relation does not extend this derivative order.
