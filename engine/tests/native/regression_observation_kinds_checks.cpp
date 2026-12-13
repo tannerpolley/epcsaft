@@ -1,5 +1,5 @@
 #include "regression_checks_shared.hpp"
-#include "caloric_specification_inputs.hpp"
+#include "one_component_two_density_inputs.hpp"
 #include "core/bitwise_equal.hpp"
 #include "core/physical_constants.hpp"
 
@@ -18,8 +18,19 @@ FitRequest propane_request() {
     return request;
 }
 
-void verify_columns(const std::string& id, const FitRequest& request, const ObservationEvaluation& at) {
+template<class Value>
+void verify_derivative(const std::string& id, const Value& value, double exact, double center) {
     constexpr double step = 5e-3;
+    const auto [coarse, fine] = ladder(value, step);
+    const double richardson = (4.0 * fine - coarse) / 3.0;
+    // Propagate unit rounding at the central value scale through both stencils.
+    const double roundoff = 3.0 * EPS * std::abs(center) / step;
+    CHECK(agree(id, "dy/du", "native", exact, richardson,
+        16.0 * roundoff + 1e-7 * std::abs(exact), 0.0,
+        fields({field("coarse", coarse), field("fine", fine), field("step", step), field("roundoff", roundoff)})));
+}
+
+void verify_columns(const std::string& id, const FitRequest& request, const ObservationEvaluation& at) {
     const std::size_t columns = request.coordinates.coordinates.size();
     for (std::size_t r = 0; r < request.observations.size(); ++r) {
         for (std::size_t k = 0; k < columns; ++k) {
@@ -38,29 +49,33 @@ void verify_columns(const std::string& id, const FitRequest& request, const Obse
                 CHECK(prediction.status == ObservationStatus::Available && prediction.value);
                 return *prediction.value;
             };
-            const auto [coarse, fine] = ladder(value, step);
-            const double richardson = (4.0 * fine - coarse) / 3.0;
-            // Propagate unit rounding at the central value scale through both stencils.
-            const double roundoff = 3.0 * EPS * std::abs(at.predictions[r]) / step;
-            const double exact = at.optimizer_gradient[r * columns + k];
-            CHECK(agree(id + "/" + std::to_string(r) + "/" + std::to_string(k), "dy/du", "native", exact, richardson,
-                16.0 * roundoff + 1e-7 * std::abs(exact), 0.0,
-                fields({field("coarse", coarse), field("fine", fine), field("step", step), field("roundoff", roundoff)})));
+            verify_derivative(id + "/" + std::to_string(r) + "/" + std::to_string(k), value,
+                at.optimizer_gradient[r * columns + k], at.predictions[r]);
         }
     }
+}
+
+void check_workers(const FitResult& one, const FitResult& two) {
+    CHECK(core::bitwise_equal(one.optimizer, two.optimizer) && core::bitwise_equal(one.physical, two.physical) && core::bitwise_equal(one.predictions, two.predictions)
+        && core::bitwise_equal(one.residuals, two.residuals) && core::bitwise_equal(one.optimizer_jacobian, two.optimizer_jacobian)
+        && one.status == two.status && one.termination == two.termination && one.statuses == two.statuses);
 }
 
 void recover(const std::string& id, FitRequest request, const std::vector<double>& start) {
     const std::vector<double> truth(start.size(), 0.0);
     request.observations = observations_at(request, truth, std::vector<double>(request.observations.size(), 0.0));
+    request.controls.workers = 1;
     const auto result = fit_from_start(request, start);
-    CHECK(result.status == "converged" && result.usable);
-    CHECK(result.rank_records.front().rank == start.size());
+    CHECK(result.status == "converged" && result.settled() && result.usable);
+    request.controls.workers = 2;
+    check_workers(result, fit_from_start(request, start));
+    CHECK(!result.rank_records.empty() && result.rank_records.front().rank == start.size());
     for (std::size_t k = 0; k < start.size(); ++k) {
         const auto& coordinate = request.coordinates.coordinates[k];
         CHECK(agree(id + "/recovery/" + std::to_string(k), "coordinate", "native",
             coordinate.origin + coordinate.scale * result.optimizer[k], coordinate.origin, 0.0, 1e-6,
-            fields({field("optimizer", result.optimizer[k]), field("cost", result.final_cost)})));
+            fields({field("optimizer", result.optimizer[k]), field("cost", result.final_cost),
+                    field("rank", result.rank_records.front().rank), field("termination", result.termination)})));
     }
 }
 }
@@ -166,13 +181,18 @@ void check_virial_observations() {
         && refused.message.find("zero polar pair coefficient") != std::string::npos);
 }
 
-void check_critical_observations() {
-    auto request = propane_request();
+static EquilibriumProblem critical_problem() {
     auto problem = equilibrium_support::flash(1);
     problem.temperature = FreeValue::variable(375.0);
     problem.pressure = FreeValue::variable(1e6);
     problem.critical = equilibrium::CriticalDeclaration{5000.0, {}};
     problem.solver_options.values[policy::row] = 1e-11;
+    return problem;
+}
+
+void check_critical_observations() {
+    auto request = propane_request();
+    auto problem = critical_problem();
     request.observations = {solved(O::EquilibriumTemperature, problem), solved(O::EquilibriumPressure, problem), solved(O::PhaseDensity, problem)};
 
     const HelmholtzModel model(request.parameters);
@@ -190,6 +210,115 @@ void check_critical_observations() {
     }
     verify_columns("critical/jacobian", request, at);
     recover("critical", request, {0.2, -0.3});
+}
+
+// Manufactured polar records, with the critical chart and derivative ladder used above.
+void check_polar_coordinates() {
+    using F = ParameterFamily;
+    for (bool quad : {false, true}) {
+        const auto family = quad ? F::QuadrupoleMoment : F::DipoleMoment;
+        const double moment = quad ? 4.0 : 1.5, power = quad ? 5 : 3;
+        const std::string id = quad ? "quadrupole" : "dipole";
+        const auto declare = [&](Parameters& p) {
+            auto& moments = quad ? p.quadrupole_moment_debye_angstrom : p.dipole_moment_debye;
+            auto& counts = quad ? p.quadrupole_count : p.dipole_count;
+            moments.assign(p.component_count(), 0.0);
+            counts.assign(p.component_count(), 0.0);
+            moments[0] = moment;
+            counts[0] = 1.0;
+        };
+        auto request = propane_request();
+        declare(request.parameters);
+        request.coordinates.coordinates[0] = {{{family, {0}}}, moment, 0.5, 0.5, 6.0, {}};
+        auto problem = critical_problem();
+        request.observations = {solved(O::EquilibriumTemperature, problem), solved(O::EquilibriumPressure, problem)};
+        const auto critical = evaluated_columns(request, {0, 0});
+        const auto& g = critical.gradient;
+        // q = n M^2/(4 pi eps0 k T m sigma^p) stays fixed under this joint dilation.
+        for (std::size_t r : {0U, 1U}) {
+            const auto value = critical.predictions[r];
+            const double action = request.parameters.sigma_constant[0] * g[2*r + 1] + power/2 * moment * g[2*r];
+            CHECK(agree(id + (r ? "/Pc" : "/Tc"), "d/dlog(sigma)", r ? "Pa" : "K", action,
+                r ? -3 * value : 0.0, r ? 0.0 : 1e-10 * value, 1e-10, fields({field("critical", value)})));
+        }
+        verify_columns(id + "/critical", request, critical);
+
+        for (const std::string system : {"pure", "associated", "electrolyte"}) {
+            const auto tag = id + "/" + system;
+            auto test = request;
+            auto& p = test.parameters;
+            const bool ions = system == "electrolyte";
+            if (ions) {
+                p = properties_support::aqueous_electrolyte();
+                p.permittivity_form = PermittivityForm::DensityTemperature;
+                p.dielectric_volume_m3_per_mol[0] = 3.777e-4;
+                p.dielectric_temperature_k[0] = 1403;
+            } else {
+                if (system == "associated") p = pure_saturation_checks::methanol();
+                p.sigma_term_component = {0, 0};
+                p.sigma_term_amplitude = {0.15, -0.1};
+                p.sigma_term_exponent = {-0.003, -0.005};
+            }
+            declare(p);
+            test.thermochemistry = caloric_specification_checks::records(true);
+            auto& intervals = test.thermochemistry->component_intervals;
+            intervals.resize(p.component_count(), intervals[0]);
+            test.coordinates.coordinates[1].origin = p.sigma_constant[0];
+            test.coordinates.coordinates[1].lower = 2.0;
+            test.coordinates.coordinates.push_back({{{F::SigmaTermAmplitude, {1}}}, p.sigma_term_amplitude[1], 0.2, -2.0, 1.0, {}});
+            const std::vector<double> x = ions ? std::vector{0.98, 0.01, 0.01} : std::vector{1.0};
+            auto rho = density(300.0, 2e6, x, DensityBranch::Liquid);
+            auto cp = rho;
+            cp.kind = O::IsobaricHeatCapacity;
+            // The manufactured electrolyte can have negative Cp. Verify the signed action.
+            cp.form = ResidualForm::Difference;
+            test.observations = {rho, cp};
+            if (ions) {
+                auto epsilon = rho;
+                epsilon.kind = O::BulkRelativePermittivity;
+                epsilon.ion_indices = {1, 2};
+                epsilon.stoichiometry = {1, 1};
+                epsilon.form = ResidualForm::Difference;
+                auto reference = epsilon;
+                reference.kind = O::SolvationGibbsEnergy;
+                reference.species = {1};
+                reference.composition = {1, 0, 0};
+                test.observations.insert(test.observations.end(), {epsilon, reference});
+            }
+            const auto at = evaluated_columns(test, {0, 0, 0});
+            CHECK(agree(tag + "/amplitude", "drho/dA", "mol/m3/A", at.gradient[2],
+                std::exp(p.sigma_term_exponent[1] * rho.temperature) * at.gradient[1], 0, 1e-10, ""));
+            verify_columns(tag, test, at);
+            if (ions) continue;
+            // B and C use the neutral vacuum series, independent of the finite-pressure chart.
+            const auto virial = HelmholtzModel(p, test.coordinates.active_parameters()).virial_coefficients(300, x, false, true);
+            for (auto k : {0U, 2U}) {
+                const auto& column = virial.parameter_columns.at(k);
+                for (bool third : {false, true}) {
+                    const auto value = [&](double h) {
+                        std::vector<double> u(3);
+                        u[k] = h;
+                        const auto v = HelmholtzModel(test.coordinates.apply(p, u)).virial_coefficients(300, x);
+                        return third ? v.third : v.second;
+                    };
+                    const double exact = (third ? column.third : column.second).value() * test.coordinates.coordinates[k].scale;
+                    verify_derivative(tag + (third ? "/C/" : "/B/") + std::to_string(k), value, exact,
+                        third ? virial.third : virial.second);
+                }
+            }
+            if (system == "pure") {
+                // Fit each family on distinct state groups so both worker counts exercise the same rows.
+                rho.temperature = 320;
+                test.observations.push_back(rho);
+                for (auto k : {0U, 2U}) {
+                    if (quad && k == 2) continue;
+                    auto single = test;
+                    single.coordinates.coordinates = {test.coordinates.coordinates[k]};
+                    recover(k ? "amplitude" : id, single, {0.2});
+                }
+            }
+        }
+    }
 }
 
 void check_caloric_observation_kinds() {
@@ -317,9 +446,7 @@ void check_cell_potential() {
     for (std::size_t i = 0; i < one.physical.size(); ++i)
         CHECK(agree("cell/recovery/" + std::to_string(i), "coefficient", "native", one.physical[i],
             coefficients[i], 0, 1e-6, fields({field("cost", one.final_cost)})));
-    CHECK(core::bitwise_equal(one.physical, two.physical) && core::bitwise_equal(one.predictions, two.predictions)
-        && core::bitwise_equal(one.residuals, two.residuals) && core::bitwise_equal(one.optimizer_jacobian, two.optimizer_jacobian)
-        && one.status == two.status && one.termination == two.termination && one.statuses == two.statuses);
+    check_workers(one, two);
 
     auto invalid = request.observations.front();
     invalid.log_terms.pop_back();
@@ -350,6 +477,7 @@ int main(int argc, char** argv) {
         {{"native.regression.virial-observations", "virial"}, check_virial_observations},
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},
         {{"native.regression.caloric-observation-kinds", "caloric"}, check_caloric_observation_kinds},
+        {{"native.regression.polar-coordinates", "polar"}, check_polar_coordinates},
         {{"native.regression.cell-potential", "cell"}, check_cell_potential},
     });
 }

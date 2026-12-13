@@ -255,7 +255,7 @@ absent from the active list is fixed. EqID: `affine_parameter_coordinate_map`
 owns the optimizer mapping. A `CoordinateTarget` declares a family, indices
 and a finite nonzero coefficient. Global dimensionless Born scalars own index
 `[0]`; their Python targets use `(family, None, coefficient)` with no component
-name. Other targets own component or reciprocal-pair indices. One coordinate
+name. Exponential diameter amplitudes own term indices. One coordinate
 may drive targets across families; its positive scale and inclusive bounds
 apply to the base value q. A reciprocal pair is one physical row. Independent
 EOS rows follow coordinate and target declaration order, followed by held Born
@@ -266,6 +266,23 @@ The public point reader's `optimizer_gradient` is dy/dv;
 Difference scale 1; otherwise Difference divides by its declared scale and
 natural-log LogRatio divides by the native prediction. Ceres applies its row
 weights to residual columns; minimax applies native check slopes to prediction columns.
+
+The optional `dipole_moment` (debye) and `quadrupole_moment` (debye Å)
+coordinates refer to a component of the corresponding declared polar family.
+A fitted moment is an effective parameter of a documented refit under ADRs
+0011 and 0014. Require positive initial moment and count. For each moment
+target $M=cq$, require $c q_{\min}>0$ for $c>0$ or $c q_{\max}>0$ for $c<0$.
+The count stays fixed. For a pure nonassociating fluid with constant diameter,
+the reduced moments in `dipolar_second_order` and `quadrupolar_second_order`
+are invariant at fixed temperature under $D=\sigma\partial_\sigma+
+(p/2)M\partial_M$ with $p=3$ and $5$, respectively. At fixed reduced
+density $\rho\sigma^3$ the residual Helmholtz energy is also invariant,
+so $D T_c=0$ and $D P_c=-3P_c$.
+
+For `sigma_term_amplitude` (Å), supply the identity of the amplitude in
+the selected component's exponential diameter correlation. Terms may have
+signed amplitudes. Exponents and term membership remain fixed. The
+`segment_diameter` coordinate selects the constant part alone.
 
 Native `CoordinateSet.start()` divides the first target value by its coefficient
 and inverts the base origin/scale. Every stored target and mirrored entry must
