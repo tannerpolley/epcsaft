@@ -6,6 +6,9 @@
 #include "contributions/association.hpp"
 #include "core/x87_precision.hpp"
 #include <cppad/cppad.hpp>
+#if !defined(__linux__)
+#include <boost/multiprecision/cpp_bin_float.hpp>
+#endif
 #include <iomanip>
 #include <ostream>
 
@@ -18,10 +21,9 @@ struct Point {
 
 #if defined(__linux__)
 using Quad = CppAD::Quad;
-#elif defined(EPCSAFT_SOFTWARE_WIDER)
-using Quad = boost::multiprecision::cpp_bin_float_quad;
 #else
-using Quad = WiderScalar;
+using Quad = boost::multiprecision::cpp_bin_float_quad;
+static_assert(std::numeric_limits<Quad>::radix == 2 && std::numeric_limits<Quad>::digits == 113);
 #endif
 
 // Extensive residual energy at independent T, V, N. No pressure closure or site solve.

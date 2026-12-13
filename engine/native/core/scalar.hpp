@@ -15,7 +15,8 @@ namespace epcsaft {
 
 template <typename Range>
 bool all_finite(const Range& values) {
-    return std::all_of(std::begin(values), std::end(values), [](const auto& value) { return wide_math::isfinite(value); });
+    using wide_math::isfinite;
+    return std::all_of(std::begin(values), std::end(values), [](const auto& value) { return isfinite(value); });
 }
 
 template <typename Scalar>
