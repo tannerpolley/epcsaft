@@ -200,6 +200,29 @@ def test_fit_observations_and_uncertainty() -> None:
     assert (coord.origin, coord.scale, coord.lower, coord.upper) == pytest.approx((3.7, .1, 3., 4.), abs=0, rel=1e-10)
 
 
+@pytest.mark.parametrize(("declare", "unit", "factor"), [
+    (reg.second_virial, "L/mol", 1e-3),
+    (reg.third_virial, "L**2/mol**2", 1e-6),
+])
+def test_virial_units(declare: Any, unit: str, factor: float) -> None:
+    model = propane()
+    params = model.parameters
+    plain = declare(params, 300., {"propane": 1.}, observed=2 * factor, scale=factor, form="difference")
+    row = declare(params, Q(26.85, "degC"), {"propane": Q(100, "percent")},
+                  observed=Q(2, unit), scale=Q(1, unit), form="difference")
+    assert row.temperature == plain.temperature and row.composition == plain.composition
+    assert (row.observed, row.scale) == pytest.approx((plain.observed, plain.scale), abs=0, rel=1e-10)
+    assert reg.predict(model, row).residual == pytest.approx(reg.predict(model, plain).residual, abs=0, rel=1e-10)
+    sigma = Q(3, unit)
+    errors = reg.measurement_uncertainty([row], output_sigma=[sigma], covariance=[sigma**2])
+    assert errors.output_sigma == pytest.approx([3 * factor], abs=0, rel=1e-10)
+    assert errors.covariance == pytest.approx([9 * factor**2], abs=0, rel=1e-10)
+    with pytest.raises(ParameterError, match="observed"):
+        declare(params, 300., {"propane": 1.}, observed=Q(1, "Pa"), scale=1., form="difference")
+    with pytest.raises(ParameterError, match="covariance"):
+        reg.measurement_uncertainty([row], output_sigma=[sigma], covariance=[sigma])
+
+
 def test_parameter_unit_depends_on_temperature_law_power() -> None:
     from tests.regression.test_temperature_laws import _document
 
