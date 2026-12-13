@@ -255,8 +255,11 @@ void register_eos(nb::module_& module) {
             k_pressure, k_density, gibbs_derivatives, status, cause);
     module.def("reaction_thermochemistry_density", &reaction_thermochemistry_density,
         "record"_a, "stoichiometry"_a, "temperature"_a);
+    EPCSAFT_ENUM(module, VirialParameterStatus, Available, DipolarChainCap, UnlikeEnergyRoot, UndefinedLoading, Nonfinite);
+    EPCSAFT_CLASS(module, VirialParameterColumn)
+        EPCSAFT_READONLY(VirialParameterColumn, status, second, third);
     EPCSAFT_DOMAIN_CLASS(module, VirialCoefficients)
-        EPCSAFT_READONLY(VirialCoefficients, second, third);
+        EPCSAFT_READONLY(VirialCoefficients, second, third, fourth, parameter_columns);
     EPCSAFT_DOMAIN_CLASS(module, LogFugacityTerms)
         EPCSAFT_READONLY(LogFugacityTerms, hard_chain, dispersion, association, debye_huckel, msa, born, dipolar,
             cation_mixing, log_compressibility_factor);
@@ -368,9 +371,10 @@ void register_eos(nb::module_& module) {
              "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none(), "domains"_a = nb::none())
         .def_prop_ro("solver_options", [](const HelmholtzModel& v) { return bindings::solver_options_view(v.solver_options(), PROPERTY_SCOPE); })
         .def_prop_ro("active_parameter_values", &HelmholtzModel::active_parameter_values)
-        .def("virial_coefficients", [](const HelmholtzModel& model, double t, const std::vector<double>& x) {
-            return domain_point(model.virial_coefficients(t, x), model, x, t);
-        }, "temperature"_a, "composition"_a)
+        .def("virial_coefficients", [](const HelmholtzModel& model, double t, const std::vector<double>& x,
+            bool fourth, bool parameter_columns) {
+            return domain_point(model.virial_coefficients(t, x, fourth, parameter_columns), model, x, t);
+        }, "temperature"_a, "composition"_a, "fourth"_a = false, "parameter_columns"_a = false)
         .def("virial_coefficient_actions", [](const HelmholtzModel& model, double t, const std::vector<double>& x,
             double dt, const std::vector<double>& dx) {
             return domain_point(model.virial_coefficient_actions(t, x, dt, dx), model, x, t);
@@ -474,6 +478,19 @@ void register_eos(nb::module_& module) {
              "pressure"_a, "composition"_a, "request"_a)
         .def("counters", &HelmholtzModel::counters)
         .def("reset_counters", &HelmholtzModel::reset_counters);
+    EPCSAFT_ENUM(module, MixingQuantity, ExcessGibbs, ExcessEnthalpy, ExcessEntropy, ExcessVolume,
+        ExcessIsobaricHeatCapacity, MixingGibbs, MixingEnthalpy, MixingEntropy, MixingVolume);
+    EPCSAFT_ENUM(module, MixingStatus, Absent, Available, MissingBranch, ChargedSpecies, DensityUnavailable,
+        BranchUnavailable, UnstableReference, MissingReference, PropertyUnavailable);
+    EPCSAFT_RESULT(module, MixingReference, requested, status, cause, state, sibling, log_phi_gap);
+    EPCSAFT_RESULT(module, MixingValue, quantity, status, value);
+    EPCSAFT_DOMAIN_CLASS(module, MixingProperties)
+        EPCSAFT_READONLY(MixingProperties, mixture, pure, results);
+    module.def("mixing_properties", [](const HelmholtzModel& model, double t, double p,
+        const std::vector<double>& x, DensityBranch branch, const std::vector<DensityBranch>& pure,
+        const std::vector<MixingQuantity>& quantities) {
+        return bindings::domain_point(model.mixing_properties(t, p, x, branch, pure, quantities), model, x, t, p);
+    }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "branch"_a, "pure_branches"_a, "quantities"_a);
     EPCSAFT_DOMAIN_CLASS(module, InfiniteDilutionReference)
         EPCSAFT_SOLVER_OPTIONS(InfiniteDilutionReference, PROPERTY_SCOPE)
         EPCSAFT_READONLY(InfiniteDilutionReference, log_fugacity, molality, convergence_error,

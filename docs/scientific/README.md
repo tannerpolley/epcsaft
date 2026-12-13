@@ -27,12 +27,28 @@ the counting rules and `ARCHITECTURE.yaml` owns the ceilings.
 Follow the [coding standards](../../CODING_STANDARDS.md#budgets) by preferring
 clean in-place rewrites and consolidation and avoiding layered band-aid fixes.
 
-[ADR 0011](decisions/0011-optional-dipole-dipole-term.md) owns the optional
-Gross–Vrabec dipole–dipole term, and
-[ADR 0014](decisions/0014-optional-quadrupole-quadrupole-term.md) owns the optional
-Gross quadrupole–quadrupole term. The two terms cannot be combined in one model;
-the dipole–quadrupole cross term remains retired under
-[ADR 0006](decisions/0006-retire-residual-polar.md).
+## Scientific scope
+
+The owner adopted these scope changes on 2026-12-12 under
+[#465](https://github.com/tannerpolley/epcsaft/issues/465). Admission
+defines which models and specifications the Engine may implement. Check
+the leaf issue for delivery and the retained comparisons for qualification.
+
+- [ADR 0003](decisions/0003-explicit-parameter-inputs.md) governs explicit
+  inputs and which cleared packets may ship.
+- [ADR 0011](decisions/0011-optional-dipole-dipole-term.md) and
+  [ADR 0014](decisions/0014-optional-quadrupole-quadrupole-term.md)
+  admit optional dipole and quadrupole terms together with their cross term.
+- [ADR 0015](decisions/0015-wertheim-ion-pair-edges.md) covers ion pairing
+  on a dissociated reference. [ADR 0016](decisions/0016-segment-indexed-chain-kernel.md)
+  covers the shared segment kernel and the two hydrate comparisons.
+- [ADR 0012](decisions/0012-native-tangent-plane-phase-discovery.md) governs
+  discovery and stability evidence. [ADR 0013](decisions/0013-pure-solids-one-driver.md)
+  covers pure solids and cage hydrates. [ADR 0017](decisions/0017-equilibrium-specifications-and-paths.md)
+  covers flash, open-system and membrane specifications and phase-boundary paths.
+- [Engine responsibilities](CONTEXT.md#engine-responsibilities) distinguish
+  EOS-coupled transport and planar interfacial tension from application
+  models and [companion packages](CONTEXT.md#the-project-map).
 
 ## Sources
 

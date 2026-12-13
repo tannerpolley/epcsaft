@@ -514,13 +514,16 @@ $$
 - Section: Thermodynamic properties
 - Status: Exact derivation
 - Source: [Gross2001], Eq.~(A.22), expanded at fixed temperature and composition; [Chapman1990], Eqs.~(15), (21) for association
-- Description: Neutral homogeneous-fluid expansion in molar density rho_m (mol/m³). B has units m³/mol and C m⁶/mol². Charged declarations are excluded because screening is nonanalytic at vacuum.
-- Change note: Ordinary Taylor coefficients contain the factorial; C is twice the quadratic coefficient of dimensionless molar residual Helmholtz energy.
+- Description: Neutral homogeneous-fluid expansion in molar density rho_m (mol/m³). B, C and D have units m³/mol, m⁶/mol² and m⁹/mol³. Charged declarations are excluded because screening is nonanalytic at vacuum.
+- Change note: Ordinary Taylor coefficients include the factorial. Differentiate at fixed temperature, composition and record topology per native parameter unit where the two-sided derivative exists.
 
 $$
-Z=1+B\rho_m+C\rho_m^2+O(\rho_m^3),\qquad
- a^r=B\rho_m+\tfrac12 C\rho_m^2+O(\rho_m^3),\qquad
- B=a^r_{\rho_m}(0),\quad C=a^r_{\rho_m\rho_m}(0).
+\begin{aligned}
+ Z &= 1+B\rho_m+C\rho_m^2+D\rho_m^3+O(\rho_m^4),\\
+ a^r &= B\rho_m+\tfrac12 C\rho_m^2+\tfrac13 D\rho_m^3+O(\rho_m^4),\\
+ (B,C,D) &= \left([\rho_m]a^r,2[\rho_m^2]a^r,3[\rho_m^3]a^r\right),\\
+ (B_\theta,C_\theta) &= \left([\rho_m]\partial_\theta a^r,2[\rho_m^2]\partial_\theta a^r\right)_{T,x}.
+\end{aligned}
 $$
 
 ## `compressibility_factor`
@@ -1441,6 +1444,25 @@ $$
 
 $$
 a=u-Ts,\qquad g=h-Ts=a+Pv,\qquad g^r=RT\left[a_r+Z-1-\ln Z_{\mathrm{ref}}\right]=RT\sum_i x_i\ln\phi_i,\qquad a_r=A^r/(NRT).
+$$
+
+## `excess_and_mixing_properties`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Euler homogeneity in `homogeneous_free_energies`, `residual_enthalpy` and the ideal entropy of mixing
+- Description: SI molar differences from explicitly selected pure states at common T and P, with frozen composition and the same model.
+- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches.
+
+$$
+\begin{aligned}
+I&=\sum_i x_i\ln x_i, & \Delta_{\rm mix} q&=q-\sum_i x_iq_i^*,\\
+g^E&=RT\sum_i x_i(\ln\phi_i-\ln\phi_i^*), & \Delta_{\rm mix}g&=g^E+RTI,\\
+h^E&=h^r-\sum_i x_i h_i^{r,*}, & \Delta_{\rm mix}h&=h^E,\\
+s^E&=(h^E-g^E)/T, & \Delta_{\rm mix}s&=s^E-RI,\\
+v^E&=1/\rho-\sum_i x_i/\rho_i^*, & \Delta_{\rm mix}v&=v^E,\\
+c_p^E&=c_p^r-\sum_i x_i c_{p,i}^{r,*}.
+\end{aligned}
 $$
 
 ## `component_fugacity`

@@ -296,8 +296,15 @@ inline double require_component_property(const std::optional<double>& value) {
     if (!value) throw std::invalid_argument("ionic_insertion: absent charged component property");
     return *value;
 }
+enum class VirialParameterStatus { Available, DipolarChainCap, UnlikeEnergyRoot, UndefinedLoading, Nonfinite };
+struct VirialParameterColumn final {
+    VirialParameterStatus status;
+    std::optional<double> second, third;
+};
 struct VirialCoefficients final {
     double second = 0.0, third = 0.0;
+    std::optional<double> fourth;
+    std::vector<VirialParameterColumn> parameter_columns;
 };
 // B and C with their derivatives along (temperature, composition) direction; zero-sum composition direction.
 struct VirialCoefficientActions final {
@@ -527,6 +534,32 @@ struct DensityDiagnosticRequest final {
     DerivativeOrder evaluation_order = DerivativeOrder::PressureSlope;
 };
 
+enum class MixingQuantity {
+    ExcessGibbs, ExcessEnthalpy, ExcessEntropy, ExcessVolume, ExcessIsobaricHeatCapacity,
+    MixingGibbs, MixingEnthalpy, MixingEntropy, MixingVolume
+};
+enum class MixingStatus {
+    Absent, Available, MissingBranch, ChargedSpecies, DensityUnavailable, BranchUnavailable,
+    UnstableReference, MissingReference, PropertyUnavailable
+};
+struct MixingReference final {
+    DensityBranch requested = DensityBranch::Unspecified;
+    MixingStatus status = MixingStatus::Absent;
+    std::string cause;
+    std::optional<State> state, sibling;
+    std::optional<double> log_phi_gap; // selected minus sibling for the occupied species
+};
+struct MixingValue final {
+    MixingQuantity quantity;
+    MixingStatus status;
+    std::optional<double> value;
+};
+struct MixingProperties final {
+    MixingReference mixture;
+    std::vector<MixingReference> pure; // model order, including absent slots
+    std::vector<MixingValue> results;
+};
+
 enum class SpeciesReference { InfiniteDilution, PureLiquid, PureGas };
 
 struct NeutralReferenceDeclaration final {
@@ -674,6 +707,9 @@ public:
     static double pressure_density_slope(double temperature, double molar_density, double phi_vv);
     // state() evaluates this pure fluid by volume series instead of the tape.
     bool pure_volume_series(bool fixed_parameters) const;
+    EPC_API MixingProperties mixing_properties(double temperature, double pressure,
+        const std::vector<double>& composition, DensityBranch branch, const std::vector<DensityBranch>& pure_branches,
+        const std::vector<MixingQuantity>& quantities) const;
     EPC_API State state_at_pressure(
         double temperature,
         double pressure,
@@ -741,7 +777,8 @@ public:
         const std::vector<Base>& amounts, const std::vector<double>* sites = nullptr,
         const AssociationJacobian* prepared = nullptr, Eigen::MatrixXd* site_sensitivity = nullptr,
         const AssociationAction* association = nullptr) const;
-    EPC_API VirialCoefficients virial_coefficients(double temperature, const std::vector<double>& composition) const;
+    EPC_API VirialCoefficients virial_coefficients(double temperature, const std::vector<double>& composition,
+        bool fourth = false, bool parameter_columns = false) const;
     EPC_API VirialCoefficientActions virial_coefficient_actions(double temperature, const std::vector<double>& composition,
         double temperature_direction, const std::vector<double>& composition_direction) const;
     bool has_association() const { return association_plan_.has_edges; }

@@ -6,7 +6,7 @@
 
 [![release](https://img.shields.io/github/v/release/tannerpolley/epcsaft)](https://github.com/tannerpolley/epcsaft/releases)
 [![documentation](https://img.shields.io/badge/docs-github--pages-blue)](https://tannerpolley.github.io/epcsaft/)
-[![licence](https://img.shields.io/badge/licence-GPLv3-blue)](LICENSE)
+[![licence](https://img.shields.io/badge/licence-BSD--3--Clause-blue)](LICENSE)
 
 Calculate fluid properties, phase and reaction equilibrium, exact derivatives
 and fitted parameters with PC-SAFT and electrolyte PC-SAFT. Python declares
@@ -69,5 +69,5 @@ These coefficients are model predictions.
 - The [equation registry](https://tannerpolley.github.io/epcsaft/theory/equations.html) records the source equations. The [limits page](https://tannerpolley.github.io/epcsaft/limits.html) describes the scope of supported calculations.
 
 Cite the software using [CITATION.cff](CITATION.cff) and cite the model and
-parameter sources you use. See [LICENSE](LICENSE) and [NOTICE](NOTICE)
-for software and third-party data terms.
+parameter sources you use. The project code uses the [BSD 3-Clause License](LICENSE).
+See [NOTICE](NOTICE) for third-party software and data terms.

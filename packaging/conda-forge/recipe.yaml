@@ -163,7 +163,7 @@ about:
     download alongside the matching version at
     https://github.com/tannerpolley/epcsaft/releases. It contains the exact
     Engine and Ipopt sources, embedded dependency sources, and recipe.
-  license: LicenseRef-GPL-3.0-with-Ipopt-permission AND EPL-2.0 AND (EPL-2.0 OR GPL-2.0-or-later) AND MPL-2.0 AND BSD-3-Clause AND MIT AND Apache-2.0 AND Zlib AND LicenseRef-NIST AND LicenseRef-ASL-headers
+  license: BSD-3-Clause AND EPL-2.0 AND MPL-2.0 AND MIT AND Apache-2.0 AND Zlib AND LicenseRef-NIST AND LicenseRef-ASL-headers
   license_file:
     - LICENSE
     - NOTICE
