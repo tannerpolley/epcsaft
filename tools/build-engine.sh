@@ -5,6 +5,7 @@
 #                    changed native sources, and Python edits need no rebuild
 #   --wheel DIR      build one wheel into DIR (new or empty) and print its path: application
 #                    pins (tools/refresh-main-wheel); comparisons use prepared environments
+#   --manylinux-wheel DIR ARCHIVE COMMIT IMAGE   internal to tools/manylinux-build.sh
 #   --install-wheel  build a wheel into build/environment-wheel/, install it non-editably and
 #                    record wheel.sha256 and preparation.json, for an analysis that records a
 #                    wheel; rerunning setup restores the editable install
@@ -13,6 +14,13 @@
 set -euo pipefail
 shopt -s inherit_errexit
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+platform=manylinux_2_39_x86_64
+if [[ ${1:-} == --manylinux-wheel ]]; then
+    [[ $# == 5 && ${AUDITWHEEL_PLAT:-} == "manylinux_2_28_$(uname -m)" &&
+       $(getconf GNU_LIBC_VERSION) == 'glibc 2.28' && -n ${SOURCE_DATE_EPOCH:-} ]] ||
+        { echo "Run the public Linux build in its pinned image" >&2; exit 2; }
+    platform=$AUDITWHEEL_PLAT
+fi
 python="$PWD/.venv/bin/python"
 [[ -x "$python" ]] || { echo "missing root environment: run bash tools/setup.sh" >&2; exit 1; }
 # Replace the shim atomically so a concurrent build never reads a partial script.
@@ -89,14 +97,20 @@ build_wheel() {
     # Commit-time member timestamps: the same commit and bytes give the same wheel SHA-256,
     # which tools/refresh-main-wheel reads as "unchanged" (while the bundled apt packages are unchanged).
     # auditwheel copies the remaining shared dependencies into epcsaft.libs/, so the wheel runs on
-    # glibc 2.39 or newer without them (#576); HSL loads at run time and never enters the wheel.
+    # the requested glibc baseline without them. HSL never enters the wheel.
     local epoch="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
     rm -rf -- "$1/unrepaired"
     SOURCE_DATE_EPOCH="$epoch" uv build --python "$python" --wheel --no-build-isolation --out-dir "$1/unrepaired" "${config[@]}" engine >&2
     local repaired="$1/unrepaired/repaired"
-    SOURCE_DATE_EPOCH="$epoch" auditwheel repair --plat manylinux_2_39_x86_64 -w "$repaired" "$1"/unrepaired/epcsaft-*.whl >&2
-    SOURCE_DATE_EPOCH="$epoch" "$python" tools/collect-wheel-licenses.py "$repaired"/epcsaft-*.whl \
-        "$ceres" "$(bash tools/build-mumps.sh "$build_jobs")" "${pkg_path%%/lib/pkgconfig*}" "$highs_prefix/src"
+    SOURCE_DATE_EPOCH="$epoch" auditwheel repair --plat "$platform" -w "$repaired" "$1"/unrepaired/epcsaft-*.whl >&2
+    local prefixes
+    prefixes=("$ceres" "$(bash tools/build-mumps.sh "$build_jobs")" "${pkg_path%%/lib/pkgconfig*}" "$highs_prefix/src")
+    if [[ $platform == manylinux_2_28_* ]]; then
+        "$python" tools/wheel_linux.py "$repaired"/epcsaft-*.whl "${@:2}" "$build_dir" "${prefixes[@]}"
+        auditwheel show "$repaired"/epcsaft-*.whl | tee /wheel-evidence/auditwheel.txt
+    else
+        SOURCE_DATE_EPOCH="$epoch" "$python" tools/collect-wheel-licenses.py "$repaired"/epcsaft-*.whl "${prefixes[@]}"
+    fi
     mv "$repaired"/epcsaft-*.whl "$1/"
     rm -rf -- "$1/unrepaired"
     find "$1" -maxdepth 1 -name 'epcsaft-*.whl'
@@ -125,8 +139,14 @@ PY
         meson setup "-Dcmake_prefix_path=$ceres" -Db_ndebug=if-release "-Dpkg_config_path=$pkg_dirs" "$build_dir" engine >&2
     ;;
 --wheel)
-    (($# == 2)) && [[ ! -d "$2" || -z "$(ls -A "$2")" ]] || { echo "usage: $0 --wheel <new or empty dir>" >&2; exit 2; }
+    if (($# != 2)) || [[ -d "$2" && -n "$(ls -A "$2")" ]]; then
+        echo "usage: $0 --wheel <new or empty dir>" >&2
+        exit 2
+    fi
     build_wheel "$2"
+    ;;
+--manylinux-wheel)
+    build_wheel "${@:2}"
     ;;
 --install-wheel)
     rm -f "$records"/*.whl "$records/wheel.sha256" "$records/preparation.json"

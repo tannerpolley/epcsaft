@@ -4,6 +4,42 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 wheel="$(realpath "$1")"
+if [[ $# == 3 ]]; then
+    baseline=$2 archive=$(realpath "$3")
+    case "${wheel##*/}" in
+        *-cp312-cp312-*) abi=cp312 digest=5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 ;;
+        *-cp313-cp313-*) abi=cp313 digest=168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 ;;
+        *-cp314-cp314-*) abi=cp314 digest=03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e ;;
+        *) echo "Unsupported wheel ABI: $wheel" >&2; exit 1 ;;
+    esac
+    # Neither runtime inherits the build prefix, venv or loader search path.
+    for runtime in baseline trixie; do
+        image=$baseline
+        if [[ $runtime == trixie ]]; then image="python:3.${abi#cp3}-slim-trixie@sha256:$digest"; fi
+        docker run --rm -v "$wheel:/wheel/${wheel##*/}:ro" -v "$archive:/candidate.tar.gz:ro" \
+            "$image" bash -euo pipefail -c '
+                unset LD_LIBRARY_PATH PYTHONPATH
+                if [[ $1 == baseline ]]; then
+                    [[ $(getconf GNU_LIBC_VERSION) == "glibc 2.28" ]]
+                    export PATH="/opt/python/$2-$2/bin:$PATH"
+                fi
+                getconf GNU_LIBC_VERSION
+                uname -m
+                python -m venv /test
+                export PATH="/test/bin:$PATH"
+                python --version
+                mkdir /src && tar -xzf /candidate.tar.gz -C /src --strip-components=1
+                cd /src/engine
+                python -m pip install --only-binary=:all: pyelftools==0.33 /wheel/*.whl
+                python ../tools/verify-installed-wheel.py --wheel /wheel/*.whl
+                python -m pip install --only-binary=:all: pytest==9.1.1 idaes-pse==2.12.0 pyomo==6.10.1
+                python -m pip check
+                python -m pytest -q -p no:cacheprovider tests/test_release_compatibility.py::test_frozen_property_v5 \
+                    tests/test_release_compatibility.py::test_frozen_equilibrium_v9
+            ' bash "$runtime" "$abi" 2>&1 | tee "wheel-evidence/$runtime.log"
+    done
+    exit 0
+fi
 # The suite's locked test environment (pytest, pyomo, ...), installed by the host's uv.
 requirements="$(mktemp)"
 trap 'rm -f "$requirements"' EXIT
