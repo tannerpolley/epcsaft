@@ -140,8 +140,10 @@ class Reference:
         Returns
         -------
         activity : Activity
-            Dimensionless molality-scale mean ionic coefficient and osmotic
-            coefficient, single-ion quantities and native availability diagnostics.
+            Dimensionless mean ionic coefficients on mole-fraction, molality
+            and molarity scales, ionic strengths in mol/kg solvent and mol/m³
+            solution, species concentrations, osmotic coefficient, single-ion
+            quantities and native availability diagnostics.
 
         Raises
         ------
@@ -257,4 +259,73 @@ class Reference:
         return _core.sechenov(
             self._model, self.T, self.P, self.solvent_fractions, self._solute_indices(solutes),
             self.ion_indices, self.stoichiometry, si(molality, "mol/kg", "molality"),
+        )
+
+    def apparent_properties(
+        self, *, background_moles: Sequence[float], increment_mol: float,
+        final_increment_mol: float | None = None,
+    ) -> _core.ApparentProperties:
+        """Add a neutral salt formula at fixed temperature, pressure and chemistry.
+
+        Parameters
+        ----------
+        background_moles : sequence of float
+            Actual initial amounts in mol in component order, including any ions.
+        increment_mol : float
+            Positive amount of the declared formula added to the background, in mol.
+        final_increment_mol : float or None
+            Optional second positive amount added to the same initial inventory,
+            for the signed enthalpy of dilution from the first point to the second.
+
+        Returns
+        -------
+        properties : ApparentProperties
+            Volume in m³/mol, isobaric heat capacity in J/(mol K) and enthalpies
+            in J/mol of formula. Each quantity carries its own status and cause.
+            Read the subtraction error before using a small increment.
+
+        Raises
+        ------
+        ParameterError
+            The formula, inventory or increment is invalid.
+        """
+        return _core.apparent_properties(
+            self._model, self.T, self.P, values(background_moles, "mol", "background_moles"), self.ion_indices,
+            self.stoichiometry, si(increment_mol, "mol", "increment_mol"),
+            si(final_increment_mol, "mol", "final_increment_mol"),
+        )
+
+    def aqueous_ph(
+        self, *, x: Sequence[float], hydrogen_ion: str, aqueous_solvent: str,
+        standard_molality: float, gauge: str,
+    ) -> _core.AqueousPH:
+        """Read model pH in the declared aqueous single-ion convention.
+
+        Parameters
+        ----------
+        x : sequence of float
+            Electroneutral liquid mole fractions in component order.
+        hydrogen_ion : str
+            Identifier of the hydrogen cation in the reference formula.
+        aqueous_solvent : str
+            Identifier of the water component used as the sole reference solvent.
+        standard_molality : float
+            Positive standard molality in mol/kg of water.
+        gauge : str
+            Explicit single-ion gauge, currently "eos".
+
+        Returns
+        -------
+        result : AqueousPH
+            Dimensionless activity and pH or the cause of unavailability.
+
+        Raises
+        ------
+        ParameterError
+            Unknown component, invalid composition, charge, standard or gauge.
+        """
+        hydrogen, water = self._solute_indices([hydrogen_ion, aqueous_solvent])
+        return _core.aqueous_ph(
+            self._model, self.T, self.P, values(x, "", "x"), self._native, hydrogen, water,
+            si(standard_molality, "mol/kg", "standard_molality"), gauge,
         )
