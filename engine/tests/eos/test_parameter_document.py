@@ -1299,7 +1299,9 @@ def test_ion_mixing_legacy_and_declared_slope() -> None:
     original = state(packet("figiel-2025-chloride-mixture-refit/2"))
     plain = state(doc)
     assert original.cation_mixing == plain.cation_mixing != 0
-    assert original.log_fugacity_coefficient == plain.log_fugacity_coefficient
+    potentials = original.residual_chemical_potential_over_rt
+    assert len(potentials) == len(selected) and all(mu is not None and math.isfinite(mu) for mu in potentials)
+    assert potentials == plain.residual_chemical_potential_over_rt
     unit = "kilogram ** 0.5 / mole ** 0.5"
     record["electrostatic_mixing"] = "unsymmetrical"
     slope = record["a_phi"] = dict(identity="water/slope", reference_solvent="water",
