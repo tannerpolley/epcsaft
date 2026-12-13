@@ -1,4 +1,4 @@
-"""Match every release wheel's bundled Debian packages to the attached source set."""
+"""Match repaired wheel identities and corresponding sources to a release source set."""
 import argparse
 import hashlib
 import json
@@ -8,24 +8,94 @@ from email.parser import Parser
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
+from wheel_compliance import ABIS, HISTORICAL, PLATFORMS, historical_components, identity, verify_licenses
+
 SOURCE_PACKAGE = {"libblas3": "lapack", "liblapack3": "lapack", "libgfortran5": "gcc-14"}
 
 
-def wheel_sources(wheel: Path) -> set[tuple[str, str]]:
-    with ZipFile(wheel) as archive:
-        (sbom,) = (n for n in archive.namelist() if n.endswith(".dist-info/sboms/auditwheel.cdx.json"))
-        components = json.loads(archive.read(sbom))["components"]
-    if sorted(c["name"] for c in components) != sorted(["epcsaft", *SOURCE_PACKAGE]):
-        raise ValueError(f"{wheel.name}: unexpected auditwheel components")
-    return {(SOURCE_PACKAGE[c["name"]], c["version"]) for c in components if c["name"] != "epcsaft"}
-
-
-def verify(source_set: Path, wheels: list[Path]) -> None:
+def inventory(wheels: list[Path], *, complete: bool = False) -> dict:
+    """Key released artifacts independently of input order and macOS deployment floor."""
     if not wheels:
         raise ValueError("expected at least one release wheel")
-    sources = {source for wheel in wheels for source in wheel_sources(wheel)}
+    records = {}
+    for wheel in wheels:
+        with ZipFile(wheel) as archive:
+            target = identity(archive)
+            if target["platform"] == HISTORICAL:
+                components = historical_components(archive)
+                target["ubuntu"] = sorted({(SOURCE_PACKAGE[c["name"]], c["version"])
+                                           for c in components if c["name"] != "epcsaft"})
+            else:
+                target, _ = verify_licenses(archive)
+        key = "{version}/{abi}/{platform}".format(**target)
+        if key in records:
+            raise ValueError(f"duplicate wheel target: {key}")
+        with wheel.open("rb") as stream:
+            target["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        records[key] = target
+    if len({(r["version"], r.get("commit")) for r in records.values()}) != 1:
+        raise ValueError("mixed wheel versions or source commits")
+    if complete:
+        required = {f"{target['version']}/{abi}/{platform}" for abi in ABIS for platform in PLATFORMS}
+        if records.keys() != required:
+            raise ValueError(f"incomplete wheel matrix, missing {sorted(required - records.keys())}")
+    return records
+
+
+def ubuntu_sources(records: dict) -> set[tuple[str, str]]:
+    return {pair for target in records.values() for pair in target.get("ubuntu", [])}
+
+
+def source_hashes(records: dict) -> dict[str, str]:
+    hashes = {}
+    for target in records.values():
+        for row in target.get("members", {}).values():
+            name, digest = row["source"], row["source_sha256"]
+            if hashes.setdefault(name, digest) != digest:
+                raise ValueError(f"conflicting SHA-256 for {name}")
+    return hashes
+
+
+def verify(source_set: Path, wheels: list[Path], *, complete: bool = False) -> dict:
+    records = inventory(wheels, complete=complete)
+    sources = ubuntu_sources(records)
     with tarfile.open(source_set, "r:gz") as archive:
-        files = {PurePosixPath(m.name): m for m in archive.getmembers() if m.isfile()}
+        files = {}
+        hashes = {}
+        stored = None
+        for member in archive:
+            path = PurePosixPath(member.name)
+            if path in files or ".." in path.parts or path.is_absolute() or not (member.isfile() or member.isdir()):
+                raise ValueError(f"invalid source member: {path}")
+            if not member.isfile():
+                continue
+            if not sources and path.parts[0] != "source-set":
+                raise ValueError(f"invalid source member: {path}")
+            files[path] = member
+            stream = archive.extractfile(member)
+            assert stream is not None
+            name = member.name.removeprefix("source-set/")
+            if name == "SHA256SUMS":
+                stored = stream.read()
+            else:
+                hashes[path] = hashlib.file_digest(stream, "sha256").hexdigest()
+        if not sources:
+            for name, digest in source_hashes(records).items():
+                path = PurePosixPath("source-set") / name
+                if path not in hashes:
+                    raise ValueError(f"missing corresponding source: {name}")
+                if hashes[path] != digest:
+                    raise ValueError(f"incorrect SHA-256 for {name}")
+            revision = archive.extractfile("source-set/candidate-revision.txt")
+            if revision.read().decode().strip() != next(iter(records.values()))["commit"]:
+                raise ValueError("wheel commit differs from candidate revision")
+            if json.load(archive.extractfile("source-set/wheels.json")) != records:
+                raise ValueError("wheel inventory differs from source set")
+        if stored is not None or not sources:
+            actual = "".join(f"{digest}  {path.as_posix().removeprefix('source-set/')}\n"
+                             for path, digest in hashes.items())
+            if stored != actual.encode():
+                raise ValueError("inner SHA256SUMS differs from packed files")
         for source, version in sorted(sources):
             filename = f"{source}_{version.split(':')[-1]}.dsc"
             matches = [p for p in files if p.name == filename]
@@ -53,19 +123,20 @@ def verify(source_set: Path, wheels: list[Path]) -> None:
                 member = files.get(path.parent / name)
                 if name != PurePosixPath(name).name or member is None or member.size != int(size):
                     raise ValueError(f"{filename}: missing or incorrect size for {name}")
-                stream = archive.extractfile(member)
-                assert stream is not None
-                actual = hashlib.sha256()
-                while chunk := stream.read(1024 * 1024):
-                    actual.update(chunk)
-                if actual.hexdigest() != digest:
+                if hashes[path.parent / name] != digest:
                     raise ValueError(f"{filename}: incorrect SHA-256 for {name}")
             print(f"Verified {filename} and {len(checksums)} source files")
+
+    return records
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source_set", type=Path)
     parser.add_argument("wheels", type=Path, nargs="+")
+    parser.add_argument("--complete", action="store_true", help="require all 15 public targets")
+    parser.add_argument("--manifest", type=Path, help="write verified records keyed by version/ABI/platform")
     args = parser.parse_args()
-    verify(args.source_set, args.wheels)
+    records = verify(args.source_set, args.wheels, complete=args.complete)
+    if args.manifest:
+        args.manifest.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n")

@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import urlopen
 
-from check_wheel_sources import verify, wheel_sources
+from check_wheel_sources import inventory, source_hashes, ubuntu_sources, verify
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/conda-forge"))
 from render_recipe import render
@@ -203,23 +203,6 @@ def pack(tree: Path, output: Path, epoch: int) -> None:
             else:
                 with p.open("rb") as stream:
                     tar.addfile(info, stream)
-    with tarfile.open(output, "r|gz") as tar:
-        actual = []
-        stored = b""
-        for entry in tar:
-            if entry.isfile():
-                packed = tar.extractfile(entry)
-                assert packed is not None
-                name = entry.name.removeprefix("source-set/")
-                if name == "SHA256SUMS":
-                    stored = packed.read()
-                else:
-                    digest = hashlib.sha256()
-                    while chunk := packed.read(1024 * 1024):
-                        digest.update(chunk)
-                    actual.append(f"{digest.hexdigest()}  {name}\n")
-        if "".join(actual).encode() != stored:
-            raise ValueError("inner SHA256SUMS differs from packed files")
 
 
 def build(
@@ -238,11 +221,18 @@ def build(
         raise ValueError("unexpected candidate filename or revision")
     with tarfile.open(archive) as tar:
         if (
-            any(m.name.split("/")[0] != prefix for m in tar)
+            tar.pax_headers.get("comment", revision) != revision
+            or any(m.name.split("/")[0] != prefix for m in tar)
             or member_bytes(tar, prefix + "/engine/VERSION.txt").decode().strip() != version
         ):
-            raise ValueError("candidate archive differs from checkout version")
-    required = sorted({pair for wheel in wheels for pair in wheel_sources(wheel)})
+            raise ValueError("candidate archive differs from checkout version or revision")
+    records = inventory(wheels)
+    required = sorted(ubuntu_sources(records))
+    if any(row["version"] != version or row.get("commit", revision) != revision for row in records.values()):
+        raise ValueError("wheel version or revision differs from candidate")
+    corresponding = source_hashes(records)
+    if corresponding and corresponding.pop(archive.name) != sha(archive):
+        raise ValueError("wheel source SHA-256 differs from candidate archive")
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output_dir) as temp:
         tree = Path(temp) / "source-set"
@@ -257,6 +247,17 @@ def build(
             if sha(cached) != digest:
                 raise ValueError(f"incorrect SHA-256 for {name}")
             shutil.copyfile(cached, tree / name)
+        for name, digest in corresponding.items():
+            if name in sources:
+                if sources[name][1] != digest:
+                    raise ValueError(f"source pin differs for {name}")
+                continue
+            cached = cache / name
+            if not cached.is_file() or sha(cached) != digest:
+                raise ValueError(f"missing or incorrect corresponding source in --download-cache: {name}")
+            shutil.copyfile(cached, tree / name)
+        if not required:
+            (tree / "wheels.json").write_text(json.dumps(records, indent=2, sort_keys=True) + "\n")
         (tree / "ubuntu-sources").mkdir()
         for source, v in required:
             ubuntu(source, v, tree / "ubuntu-sources", ubuntu_sources_dir)
@@ -301,19 +302,21 @@ def build(
         (tree / "candidate-revision.txt").write_text(revision + "\n")
         (tree / "README.md").write_text(
             f"# ePC-SAFT {version}\n\nRevision {revision}\n\n"
-            + "\n".join(sorted(sources) + [f"{s} {v}" for s, v in required])
+            + "\n".join(sorted(sources.keys() | corresponding.keys()) + [f"{s} {v}" for s, v in required])
             + "\n\nBuild on the matching platform using rattler-build 0.79.0.\n\n"
             + "\n".join(
                 f"- {platform}: `rattler-build build --recipe recipe/recipe.yaml --target-platform {platform} "
                 f"--variant-config recipe/variants.yaml --variant-config recipe/variants-{platform}.yaml "
                 "-c conda-forge`"
-                for platform in ("linux-64", "win-64")
+                for platform in ("linux-64", "win-64", "osx-arm64", "osx-64")
             )
             + "\n"
         )
         bundle = Path(temp) / f"{prefix}-source-set.tar.gz"
         pack(tree, bundle, source_date_epoch)
         verify(bundle, wheels)
+        if not required:
+            shutil.copyfile(tree / "wheels.json", output_dir / "wheels.json")
         if archive.resolve() != (output_dir / archive.name).resolve():
             shutil.copyfile(archive, output_dir / archive.name)
         shutil.copyfile(recipe, output_dir / "rendered-recipe.yaml")
