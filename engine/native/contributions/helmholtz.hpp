@@ -597,12 +597,17 @@ Fixed pair_correction(const Fixed& temperature, const ParameterSet& parameters, 
     return k_ij;
 }
 
+template <typename Scalar, typename = void>
+inline constexpr bool has_ad_variable = false;
+template <typename Scalar>
+inline constexpr bool has_ad_variable<Scalar, std::void_t<decltype(Variable(std::declval<const Scalar&>()))>> = true;
+
 // True when a parameter value is nonzero or carries a derivative (an active tape coordinate, a series direction).
 template <typename Scalar>
 bool scalar_live(const Scalar& value) {
     if constexpr (is_taylor<Scalar>) return std::any_of(value.c.begin(), value.c.end(), [](const auto& c) { return scalar_live(c); });
-    else if constexpr (std::is_floating_point_v<Scalar> || std::is_same_v<Scalar, WiderScalar>) return value != 0.0;
-    else return Variable(value) || Value(value) != 0.0;
+    else if constexpr (has_ad_variable<Scalar>) return Variable(value) || Value(value) != 0.0;
+    else return value != 0.0;
 }
 
 // EqID: pathway_weight
