@@ -80,6 +80,7 @@ __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "Observ
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
            "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity",
            "speed_of_sound", "isothermal_compressibility", "thermal_expansivity", "joule_thomson", "second_virial", "third_virial",
+           "excess_enthalpy", "excess_volume", "infinite_dilution_activity_coefficient", "henry_constant",
            "differentiate", "fit", "fitted_parameters", "observation",
            "predict", "log_linear", "cell_potential", "ReactionLogPolynomial", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
@@ -652,6 +653,73 @@ def joule_thomson(parameters: Parameters, T: float, P: float, x: Mapping[str, fl
     Select the liquid or vapor branch. Supply thermochemistry covering T. Use a scaled difference for signed data.
     """
     return _pressure_closed(parameters, ObservationKind.JouleThomson, T, P, x, phase, observed, form, scale, False)
+
+
+def _pure_branches(parameters: Parameters, pure_phases: Mapping[str, str]) -> list[_core.DensityBranch]:
+    branches = [_branch(None)] * len(parameters.component_ids)
+    for component, side in pure_phases.items():
+        branches[_index(parameters.component_ids, component, "pure component")] = _branch(side)
+    return branches
+
+
+def excess_enthalpy(
+    parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+    pure_phases: Mapping[str, str], observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare molar excess enthalpy in J/mol.
+
+    Supply the mixture phase and a pure phase by name for every occupied component
+    at the same T and P. Both liquid and vapor branches are explicit. No ideal
+    thermal records are needed. Use a scaled difference for signed data.
+    """
+    row = _pressure_closed(parameters, ObservationKind.ExcessEnthalpy, T, P, x, phase, observed, form, scale, False)
+    row.pure_branches = _pure_branches(parameters, pure_phases)
+    return row
+
+
+def excess_volume(
+    parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+    pure_phases: Mapping[str, str], observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare molar excess volume in m³/mol.
+
+    Supply the mixture phase and a pure phase by name for every occupied component
+    at the same T and P. Both liquid and vapor branches are explicit. No ideal
+    thermal records are needed. Use a scaled difference for signed data.
+    """
+    row = _pressure_closed(parameters, ObservationKind.ExcessVolume, T, P, x, phase, observed, form, scale, False)
+    row.pure_branches = _pure_branches(parameters, pure_phases)
+    return row
+
+
+def infinite_dilution_activity_coefficient(
+    parameters: Parameters, T: float, P: float, background: Mapping[str, float], *, phase: str,
+    solute: str, observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare the natural logarithm of the dimensionless infinite-dilution activity coefficient.
+
+    Supply a liquid phase, normalized electroneutral background mole fractions
+    and one absent neutral solute by name. The denominator requires a qualified
+    pure liquid at the same T and P.
+    """
+    row = _pressure_closed(parameters, ObservationKind.InfiniteDilutionActivityCoefficient, T, P, background, phase, observed, form, scale, False)
+    row.species = _species(parameters, [solute])
+    return row
+
+
+def henry_constant(
+    parameters: Parameters, T: float, P: float, background: Mapping[str, float], *, phase: str,
+    solute: str, observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare the mole-fraction Henry constant in Pa.
+
+    Supply a liquid phase, normalized electroneutral background mole fractions
+    and one absent neutral solute by name. The pure liquid need not exist.
+    Supply H itself even for a log-ratio residual.
+    """
+    row = _pressure_closed(parameters, ObservationKind.HenryConstant, T, P, background, phase, observed, form, scale, False)
+    row.species = _species(parameters, [solute])
+    return row
 
 
 def second_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, observed: float,

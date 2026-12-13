@@ -38,7 +38,7 @@ static Dual dual(double value, double action = 0.0) {
     return result;
 }
 
-enum class Owner { Virial, Electrolyte, Pressure, Response, Equilibrium, Law, Addition, Stability, Countercurrent };
+enum class Owner { Excess, Insertion, Virial, Electrolyte, Pressure, Response, Equilibrium, Law, Addition, Stability, Countercurrent };
 enum Selection { None = 0, Species = 1, CanHaveSolids = 2, Caloric = 4 };
 enum class Formula { Primitive, Sum, PressureTimesSum, DensityTimesSum, Ratio, Fraction, Density, Activity, LogLinear, Vaporization };
 struct Spec {
@@ -95,11 +95,15 @@ constexpr Spec inventory[] = {
     response(O::IsothermalCompressibility, "1/Pa", PropertyObservable::IsothermalCompressibility, &State::isothermal_compressibility),
     response(O::ThermalExpansivity, "1/K", PropertyObservable::IsobaricExpansivity, &State::isobaric_expansivity),
     response(O::JouleThomson, "K/Pa", PropertyObservable::JouleThomsonCoefficient, &State::joule_thomson_coefficient),
+    {O::ExcessEnthalpy, Owner::Excess, "J/mol"},
+    {O::ExcessVolume, Owner::Excess, "m^3/mol"},
+    {O::InfiniteDilutionActivityCoefficient, Owner::Insertion, "1"},
+    {O::HenryConstant, Owner::Insertion, "Pa"},
 };
 static_assert([] {
     for (std::size_t i = 0; i < std::size(inventory); ++i)
         if (static_cast<std::size_t>(inventory[i].kind) != i) return false;
-    return std::size(inventory) == static_cast<std::size_t>(O::JouleThomson) + 1;
+    return std::size(inventory) == static_cast<std::size_t>(O::HenryConstant) + 1;
 }());
 static const Spec& spec(O kind) {
     const auto i = static_cast<std::size_t>(kind);
@@ -150,12 +154,14 @@ static bool same_pressure_point(const Observation& a, const Observation& b) {
 bool addition(O k) { return spec(k).owner == Owner::Addition; }
 bool pressure_closed(O k) { return spec(k).owner == Owner::Pressure || spec(k).owner == Owner::Response; }
 bool electrolyte_observation(O k) { return spec(k).owner == Owner::Electrolyte; }
+bool insertion_observation(O k) { return spec(k).owner == Owner::Insertion; }
+static bool reference_property(Owner owner) { return owner == Owner::Excess || owner == Owner::Insertion; }
 bool direct_observation(O k) {
-    return pressure_closed(k) || electrolyte_observation(k) || spec(k).owner == Owner::Virial;
+    return reference_property(spec(k).owner) || pressure_closed(k) || electrolyte_observation(k) || spec(k).owner == Owner::Virial;
 }
 bool batchable(O k) {
     const auto owner = spec(k).owner;
-    return owner == Owner::Response || owner == Owner::Equilibrium || owner == Owner::Electrolyte || owner == Owner::Virial;
+    return reference_property(owner) || owner == Owner::Response || owner == Owner::Equilibrium || owner == Owner::Electrolyte || owner == Owner::Virial;
 }
 
 const char* observation_status_name(ObservationStatus status) noexcept {
@@ -233,7 +239,8 @@ static bool same_electrolyte_inputs(const Observation& left, const Observation& 
 bool same_state(const Observation& left, const Observation& right) {
     const auto owner = spec(left.kind).owner;
     if (left.countercurrent || right.countercurrent || !batchable(left.kind) || owner != spec(right.kind).owner) return false;
-    if (owner == Owner::Response) return same_pressure_point(left, right);
+    if (owner == Owner::Excess) return same_pressure_point(left, right) && left.pure_branches == right.pure_branches;
+    if (owner == Owner::Insertion || owner == Owner::Response) return same_pressure_point(left, right);
     if (owner == Owner::Virial)
         return core::bitwise_equal(left.temperature, right.temperature) && core::bitwise_equal(left.composition, right.composition);
     if (owner == Owner::Electrolyte)
@@ -355,6 +362,23 @@ bool validate_declaration(const Observation& row, const HelmholtzModel& model, c
     if (row.finite_solute_molalities)
         (void)formula_composition(row.composition, model.parameters(), row.ion_indices,
             row.stoichiometry, row.molality, row.finite_solute_molalities);
+    if (reference_property(spec(k).owner)) {
+        require(positive(row.temperature) && positive(row.pressure), "positive finite T/P");
+        if (spec(k).owner == Owner::Excess) {
+            model.validate_composition(row.composition);
+            require(row.branch != DensityBranch::Unspecified, "excess requires a mixture branch");
+            require(row.pure_branches.size() == components, "excess requires component-order pure branches");
+            for (std::size_t i = 0; i < components; ++i)
+                require(!row.composition[i] || row.pure_branches[i] != DensityBranch::Unspecified,
+                    "excess requires a pure branch for each occupied component");
+        } else {
+            model.validate_electroneutrality(row.composition);
+            require(row.branch == DensityBranch::Liquid, "insertion requires a liquid background");
+            require(row.species.size() == 1 && row.species.front() < components && !row.composition[row.species.front()],
+                "insertion requires one absent solute");
+        }
+        return false;
+    }
     if (spec(k).owner == Owner::Virial) {
         model.validate_virial_inputs(row.temperature, row.composition);
         return false;
@@ -1199,6 +1223,39 @@ static void refuse_thermal(Prediction& result, ThermochemistryStatus thermal) {
 
 void project_prediction(const HelmholtzModel& model, const Observation& row, Prediction& result, const CalibrationLaws& calibration_laws) {
     const auto owner = spec(row.kind).owner;
+    if (reference_property(owner)) {
+        result.unit = spec(row.kind).unit;
+        result.value.reset();
+        result.residual.reset();
+        result.message.clear();
+        result.insertion.reset();
+        const auto& center = result.reference_center;
+        if (!center || center->model != model.identity() || !same_state(center->declaration, row))
+            return refuse(result, Status::CentralSolveUnavailable, "reference prediction model or state mismatch");
+        if (owner == Owner::Insertion) {
+            const auto& probes = center->insertions;
+            const auto found = std::find_if(probes.begin(), probes.end(), [&](const auto& item) {
+                return row.species.size() == 1 && item.component_index == row.species.front();
+            });
+            if (found == probes.end())
+                return refuse(result, Status::CentralSolveUnavailable, "insertion probe missing from reference prediction");
+            result.insertion = {center, &*found};
+            const auto& probe = *found;
+            const bool gamma = row.kind == O::InfiniteDilutionActivityCoefficient;
+            if (auto value = gamma ? probe.log_gamma_infinity : probe.henry_constant_px) return finish(result, row, *value);
+            if (gamma && !probe.pure_liquid.cause.empty())
+                return refuse(result, Status::ReferenceUnavailable, "pure liquid: " + probe.pure_liquid.cause);
+            return refuse(result, probe.status == NeutralReferenceStatus::Nonfinite ? Status::Nonfinite : Status::ReferenceUnavailable,
+                probe.message.empty() ? "nonfinite insertion result" : probe.message);
+        }
+        const auto& mix = *center->mixing;
+        if (auto value = mix.results[row.kind == O::ExcessVolume].value) return finish(result, row, *value);
+        if (!mix.mixture.cause.empty()) return refuse(result, Status::DensityUnavailable, "mixture: " + mix.mixture.cause);
+        for (std::size_t i = 0; i < mix.pure.size(); ++i)
+            if (!mix.pure[i].cause.empty())
+                return refuse(result, Status::ReferenceUnavailable, "pure component " + std::to_string(i) + ": " + mix.pure[i].cause);
+        return refuse(result, Status::Nonfinite, "excess property unavailable");
+    }
     if (owner == Owner::Response) {
         result.unit = spec(row.kind).unit;
         result.message.clear();
@@ -1794,6 +1851,31 @@ Prediction predict(const HelmholtzModel& model, const Observation& row, const st
     const ObservationPredictor predictor{model, references, deadline, limits, calibration_laws};
     predictor.bind();
     switch (spec(row.kind).owner) {
+    case Owner::Excess:
+    case Owner::Insertion: {
+        Prediction result;
+        result.solver_options = model.solver_options();
+        auto center = std::make_shared<Prediction::ReferenceCenter>();
+        center->model = model.identity();
+        center->declaration = row;
+        if (spec(row.kind).owner == Owner::Excess)
+            center->mixing = model.mixing_properties(row.temperature, row.pressure, row.composition, row.branch,
+                row.pure_branches, {MixingQuantity::ExcessEnthalpy, MixingQuantity::ExcessVolume});
+        else {
+            auto probes = row.species;
+            std::vector<std::size_t> activities;
+            for (const auto* item : admission) {
+                const auto i = item->species.at(0);
+                if (std::find(probes.begin(), probes.end(), i) == probes.end()) probes.push_back(i);
+                if (item->kind == O::InfiniteDilutionActivityCoefficient) activities.push_back(i);
+            }
+            center->insertions = henry_constants(model, row.temperature, row.pressure, row.composition, probes,
+                admission.empty() ? nullptr : &activities);
+        }
+        result.reference_center = std::move(center);
+        project_prediction(model, row, result);
+        return result;
+    }
     case Owner::Virial: {
         Prediction result;
         result.unit = spec(row.kind).unit;
@@ -2295,6 +2377,103 @@ static std::vector<PredictionGradient> solved_gradients(const HelmholtzModel& mo
     return results;
 }
 
+static std::vector<PredictionGradient> reference_gradients(const HelmholtzModel& model,
+    const std::vector<const Observation*>& rows, const Prediction& center, std::size_t reactions) {
+    using A = PropertyActionStatus;
+    std::vector<PredictionGradient> results(rows.size());
+    auto projected = center;
+    const auto active = model.active_parameters().size();
+    bool enthalpy = false, excess = false;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        auto& result = results[i];
+        const auto& row = *rows[i];
+        project_prediction(model, row, projected);
+        if (projected.status != Status::Available) {
+            result = unavailable_gradient(projected);
+            continue;
+        }
+        result.central_value = projected.value;
+        result.status = Status::Available;
+        result.value.resize(active + reactions, 0.0);
+        result.parameter_actions.resize(active);
+        if (spec(row.kind).owner == Owner::Excess) {
+            excess = true;
+            enthalpy |= row.kind == O::ExcessEnthalpy;
+            for (auto& action : result.parameter_actions) action.status = A::Available;
+        } else {
+            const bool gamma = row.kind == O::InfiniteDilutionActivityCoefficient;
+            const auto& columns = projected.insertion->parameter_columns;
+            for (std::size_t k = 0; k < active; ++k) {
+                const auto& c = columns[k];
+                const auto& value = gamma ? c.log_gamma_infinity : c.henry_constant_px;
+                auto& action = result.parameter_actions[k];
+                action.status = gamma && c.insertion_status == A::Available ? c.pure_status : c.insertion_status;
+                if (!value && action.status == A::Available) action.status = A::Nonfinite;
+                result.value[k] = value.value_or(NAN);
+            }
+        }
+    }
+    if (excess && active) {
+        const auto& point = center.reference_center->declaration;
+        const auto& mix = *center.reference_center->mixing;
+        std::vector<PressureActionDirection> directions;
+        for (const auto& parameter : model.active_parameters())
+            directions.push_back({0., 0., std::vector<double>(point.composition.size()),
+                {{parameter.family, parameter.indices, 1.}}});
+        std::vector<PropertyObservable> properties;
+        if (enthalpy) properties.push_back(PropertyObservable::ResidualEnthalpy);
+        const auto accumulate = [&](const MixingReference& ref, double weight) {
+            const auto& state = *ref.state;
+            const auto columns = model.pressure_first_actions(point.temperature, point.pressure,
+                state.composition, ref.requested, properties, directions, state.molar_density);
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                auto& result = results[i];
+                if (result.status != Status::Available) continue;
+                for (std::size_t k = 0; k < active; ++k) {
+                    const auto& column = columns[k];
+                    auto& action = result.parameter_actions[k];
+                    core::retain_first(result.first_numerical_failure, column.diagnostics.first_numerical_failure);
+                    if (action.status != A::Available) continue;
+                    action.status = column.density_status;
+                    if (column.density_structure_refused || action.status != A::Available) {
+                        if (action.status == A::Available) action.status = A::DensityUnavailable;
+                        result.refusal_convergence = column.density_convergence;
+                        result.message += column.density_message;
+                    } else if (rows[i]->kind == O::ExcessEnthalpy) {
+                        const auto& h = column.results.front();
+                        action.status = h.status;
+                        if (h.action) result.value[k] += weight * *h.action;
+                        else if (action.status == A::Available) action.status = A::Nonfinite;
+                    } else {
+                        result.value[k] -= weight * column.density_action.front() * state.molar_volume() * state.molar_volume();
+                    }
+                    if (action.status != A::Available) action.diagnostics = column.diagnostics;
+                }
+            }
+        };
+        accumulate(mix.mixture, 1.);
+        for (std::size_t i = 0; i < mix.pure.size(); ++i)
+            if (point.composition[i]) accumulate(mix.pure[i], -point.composition[i]);
+    }
+    for (auto& result : results) {
+        for (std::size_t k = 0; k < result.parameter_actions.size(); ++k) {
+            auto& action = result.parameter_actions[k];
+            if (action.status == A::Available && std::isfinite(result.value[k])) {
+                action.action = result.value[k];
+                continue;
+            }
+            if (action.status == A::Available) action.status = A::Nonfinite;
+            result.status = Status::ActionUnavailable;
+            result.value[k] = NAN;
+            if (!result.message.empty()) result.message += ", ";
+            result.message += "reference column " + std::to_string(k) + ": ";
+            result.message += action.status == A::UnlikeEnergyRoot ? "unlike_energy_root" :
+                solved_state_status_name(solved_state_status(action.status));
+        }
+    }
+    return results;
+}
+
 static PredictionGradient virial_gradient(const HelmholtzModel& model, const Observation& row,
     const Prediction& center, std::size_t reaction_columns) {
     if (!center.virial_center || !center.virial_center->matches(model, row))
@@ -2336,6 +2515,12 @@ std::vector<PredictionGradient> differentiate_group(const HelmholtzModel& model,
         return std::vector(rows.size(), unavailable_gradient(Status::ActionUnavailable, "prediction model or state mismatch"));
     const auto active = model.active_parameters().size();
     auto reactions = reaction_coordinates(coordinates);
+    if (reference_property(owner)) {
+        if (!inputs.empty()) return std::vector(rows.size(), unavailable_gradient(Status::ActionUnavailable, "reference input actions are not declared"));
+        if (std::any_of(rows.begin(), rows.end(), [&](const auto* item) { return !same_state(row, *item); }))
+            return std::vector(rows.size(), unavailable_gradient(Status::ActionUnavailable, "reference group state mismatch"));
+        return reference_gradients(model, rows, center, reactions.size());
+    }
     if (owner == Owner::Virial) {
         if (!inputs.empty()) return std::vector(rows.size(), unavailable_gradient(Status::ActionUnavailable, "virial input actions are not declared"));
         std::vector<PredictionGradient> results;
@@ -2364,7 +2549,8 @@ std::vector<PredictionGradient> differentiate_group(const HelmholtzModel& model,
 }
 
 PredictionGradient differentiate(const HelmholtzModel& model, const Observation& row, const Prediction& center, const CalibrationLaws& calibration_laws) {
-    if (!electrolyte_observation(row.kind) && center.status != Status::Available) return unavailable_gradient(center);
+    if (center.status != Status::Available && !electrolyte_observation(row.kind)
+        && !(center.reference_center && reference_property(spec(row.kind).owner))) return unavailable_gradient(center);
     return differentiate_group(model, {&row}, center, {}, {}, {}, nullptr, calibration_laws).front();
 }
 
