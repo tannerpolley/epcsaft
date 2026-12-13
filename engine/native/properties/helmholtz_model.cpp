@@ -661,7 +661,7 @@ void validate_parameter_coordinate(
     const std::vector<std::size_t>& indices, bool active
 ) {
     const auto& parameters = model.parameters();
-    if (active) detail::validate_active_screening_coordinate(parameters, family);
+    if (active) detail::validate_active_support(parameters, family, indices);
     const auto& values = detail::family_values(parameters, family);
     require(!indices.empty(), "parameter indices");
     for (const auto index : indices) require(index < values.second, "parameter index");
@@ -891,6 +891,15 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
     check(pairs, {{p.k_ij, "k_ij"}, {p.k_ij_reciprocal_temperature_slope, "k_ij_temperature_slope"},
         {p.k_ij_reference_temperature_k, "k_ij_reference_temperature"}, {p.l_ij, "l_ij"}});
     check(edges, {{p.association_energy_over_k, "association_energy_over_k"}, {p.association_volume, "association_volume"}});
+    require(p.dipole_moment_debye.empty() || p.quadrupole_moment_debye_angstrom.empty(), "multiple polar families");
+    const auto polar = [&](const Values& moment, const Values& count) {
+        if (moment.empty() && count.empty()) return;
+        check(nc, {{moment, "polar moment"}, {count, "polar count"}});
+        for (std::size_t i = 0; i < nc; ++i)
+            require(moment[i] >= 0 && count[i] >= 0, "negative polar moment or count");
+    };
+    polar(p.dipole_moment_debye, p.dipole_count);
+    polar(p.quadrupole_moment_debye_angstrom, p.quadrupole_count);
     check(p.sigma_term_component.size(), {{p.sigma_term_amplitude, "sigma_amplitude"}, {p.sigma_term_exponent, "sigma_exponent"}});
     check(p.permittivity_term_component.size(), {{p.permittivity_term_coefficient, "permittivity_coefficient"}});
     check(p.temperature_law_term_law.size(), {{p.temperature_law_coefficient, "temperature_law_coefficient"}});

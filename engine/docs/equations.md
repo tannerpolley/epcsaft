@@ -121,7 +121,7 @@ $$
 - Status: Implementation convention
 - Source: Native active-coordinate convention for explicit storage slots
 - Description: Define one linear active coordinate and its derivative identity over the slots it owns.
-- Change note: A symmetric unlike pair owns both reciprocal off-diagonal slots; fixed slots have zero coordinate derivative.
+- Change note: A symmetric unlike pair owns both reciprocal off-diagonal slots. A polar moment owns one component slot with fixed positive count and positive moment. An exponential diameter amplitude owns one term slot. Fixed slots have zero coordinate derivative.
 
 $$
 p_s(\theta_a)=\theta_a\;(s\in S_a),\qquad
@@ -2726,10 +2726,12 @@ $$
 - Status: Bounded empirical relation
 - Source: Source-resulted component correlation represented by the EOS parameter fields
 - Description: Evaluate a component segment-size correlation from its constant and exponential terms.
-- Change note: Mirrors the general sparse correlation implemented by segment_sigma.
+- Change note: Each $A_q$ is in Å and its fixed $b_q$ in inverse kelvin. The mixed partials enter caloric actions through the same correlation.
 
 $$
-\sigma_i(T)=\sigma_{i,0}+\sum_{q\in\mathcal{Q}_i} A_q\exp(b_qT).
+\sigma_i(T)=\sigma_{i,0}+\sum_{q\in\mathcal{Q}_i} A_q\exp(b_qT),\qquad
+\frac{\partial}{\partial A_q}\frac{\partial^j\sigma_i}{\partial T^j}
+=b_q^j\exp(b_qT)\quad(q\in\mathcal{Q}_i,\ j=0,1,2).
 $$
 
 ## `single_ion_activity_coefficient`

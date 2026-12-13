@@ -318,9 +318,9 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"polarizability_scaling", component, "angstrom ** 3", &P::polarizability_scaling_angstrom3, perturbation},
         {"correlation_integral_parameter", component, one, &P::correlation_integral_parameter, perturbation},
         {"dipole_count", component, one, dipole ? &P::dipole_count : nullptr, dipole ? polar : forbidden},
-        {"dipole_moment", component, "debye", dipole ? &P::dipole_moment_debye : nullptr, dipole ? polar : forbidden},
+        {"dipole_moment", component, "debye", dipole ? Storage(F::DipoleMoment) : Storage{}, dipole ? polar : forbidden},
         {"quadrupole_count", component, one, quad ? &P::quadrupole_count : nullptr, quad ? polar : forbidden},
-        {"quadrupole_moment", component, "debye * angstrom", quad ? &P::quadrupole_moment_debye_angstrom : nullptr,
+        {"quadrupole_moment", component, "debye * angstrom", quad ? Storage(F::QuadrupoleMoment) : Storage{},
          quad ? polar : forbidden},
         {"born_c_shell", global, one, &P::born_c_shell, born_input},
         {"born_c_dielectric", global, one, F::BornCDielectric, born_input},
@@ -346,7 +346,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"mixing_a_phi", cation, mixing_slope_unit, F::TemperatureLawCoefficient, optional, mixing_slope_target},
         {"cation_pair_mixing", cation, "kilogram / mole", F::CationPairMixing},
         {"cation_triple_mixing", cation, "kilogram ** 2 / mole ** 2", F::CationTripleMixing},
-        {"sigma_term_amplitude", sigma, length, &P::sigma_term_amplitude},
+        {"sigma_term_amplitude", sigma, length, F::SigmaTermAmplitude},
         {"sigma_term_exponent", sigma, "1 / kelvin", &P::sigma_term_exponent},
         {"permittivity_term_coefficient", polynomial, nullptr, &P::permittivity_term_coefficient, dielectric},
         {"permittivity_reciprocal_temperature_coefficient", reciprocal, K, &P::permittivity_term_coefficient,
@@ -500,7 +500,10 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             if (components[slot] != -1 && (shape != &sigma || components[slot] != int(ix[1])))
                 reject("conflicting term index for " + id(e));
             components[slot] = ix[1];
-            if (shape != &sigma) {
+            if (t.family == F::SigmaTermAmplitude) {
+                p.sigma_term_amplitude_identity.resize(components.size());
+                p.sigma_term_amplitude_identity[slot] = e.identity;
+            } else if (shape != &sigma) {
                 p.permittivity_term_power.resize(components.size());
                 p.permittivity_term_power[slot] = power;
             }

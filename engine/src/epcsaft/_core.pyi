@@ -456,6 +456,10 @@ class Parameters:
         """
         ...
     @property
+    def sigma_term_amplitude_identities(self) -> list[str]:
+        """Amplitude identities in native diameter term order."""
+        ...
+    @property
     def temperature_law_coefficient_identities(self) -> list[str]:
         """Read identities of native temperature-law coefficient slots.
 
@@ -935,6 +939,12 @@ class ParameterFamily:
     """Pathway weight coefficient b_0, b_alpha or b_T, dimensionless; slots 0, 1, 2."""
     MsaDiameter: ParameterFamily
     """Independent MSA contact diameter in Å; one slot per ion."""
+    DipoleMoment: ParameterFamily
+    """Dipole moment in debye, component slots."""
+    QuadrupoleMoment: ParameterFamily
+    """Quadrupole moment in debye times Å, component slots."""
+    SigmaTermAmplitude: ParameterFamily
+    """Segment diameter amplitude in Å, exponential term slots."""
 
 class ActiveParameter:
     """One independent parameter value assigned to native storage slots."""

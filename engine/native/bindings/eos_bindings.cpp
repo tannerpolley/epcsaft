@@ -161,7 +161,7 @@ void register_thermal_inputs(nb::module_& module) {
             DebyeHuckelDiameter, PackingDiameter, IonSuppressionCoefficient, SegmentCount, SigmaConstant,
             DispersionEnergyOverK, Kij, Lij, AssociationEnergyOverK, AssociationVolume, KijReciprocalTemperatureSlope,
             DielectricVolume, DielectricTemperature, TemperatureLawCoefficient, CationPairMixing, CationTripleMixing, PathwayWeight,
-            MsaDiameter);
+            MsaDiameter, DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude);
     // Native slot indices of one coordinate; a reciprocal pair lists both of its slots.
     EPCSAFT_CLASS(module, ActiveParameter)
         .def(nb::init<ParameterFamily, std::vector<std::size_t>>(), "family"_a, "indices"_a)
@@ -206,6 +206,8 @@ void register_eos(nb::module_& module) {
         .def_ro("ideal_gas", &Parameters::ideal_gas)
         .def_ro("molar_masses", &Parameters::molar_mass_kg_per_mol, "kg/mol, in component_ids order")
         .def_ro("charge_number", &Parameters::charge_number, "elementary charges, in component_ids order")
+        .def_ro("sigma_term_amplitude_identities", &Parameters::sigma_term_amplitude_identity,
+            "source identity of each SigmaTermAmplitude slot")
         .def_ro("temperature_law_coefficient_identities", &Parameters::temperature_law_coefficient_identity,
             "source identity of each TemperatureLawCoefficient slot");
     EPCSAFT_ENUM(module, DerivativeOrder, Value, Gradient, PressureSlope, Hessian);
