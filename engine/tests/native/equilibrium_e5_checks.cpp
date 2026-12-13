@@ -1395,6 +1395,13 @@ void check_e5_refusals() {
     invalid("unsupported-potential", "residual chemical potential outside the phase support", unsupported, restricted_compiled, epcsaft::equilibrium::solve_equilibrium(model, restricted));
     unsupported.observables = {obs(Kind::PhaseLogActivity, 0, 2)};
     invalid("unsupported-log-activity", "log activity outside the phase support", unsupported, restricted_compiled, epcsaft::equilibrium::solve_equilibrium(model, restricted));
+    unsupported.observables = {{Kind::PhaseLogFugacityCoefficient, 0, 2}};
+    invalid("unsupported-log-phi", "log fugacity coefficient outside the phase support", unsupported,
+            restricted_compiled, epcsaft::equilibrium::solve_equilibrium(model, restricted));
+    invalid("omitted-phase", "phase ordinal", {{{Kind::PhaseFraction}}, base.directions}, compiled, central);
+    invalid("omitted-component", "component ordinal", {{{Kind::PhaseLogFugacityCoefficient, 0}}, base.directions}, compiled, central);
+    invalid("extra-component", "unexpected solved-state observable selector",
+            {{{Kind::PhaseCompressibilityFactor, 0, 0}}, base.directions}, compiled, central);
     auto free_t = base;
     const auto pinned = pinned_case(0.01);
     const auto pinned_model = pinned.model();

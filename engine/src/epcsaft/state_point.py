@@ -111,7 +111,12 @@ STATE_DERIVATIVE_PHASE_REFUSALS = {
     "Solid": "a stoichiometric solid has no CAPE-OPEN phase properties",
     "multiple": "select a phase",
 }
+_SELECTED_PHASE_OUTPUTS: dict[str, str] = {
+    **{name: f"Phase{_CHART_PROPERTIES[name].name}" for name in (*_RESPONSE_PROPERTIES, "logFugacityCoefficient")},
+    "phaseFraction": "PhaseFraction",
+}
 _EQUILIBRIUM_OUTPUTS = {
+    **_SELECTED_PHASE_OUTPUTS,
     "temperature": "Temperature", "pressure": "Pressure", "fraction": "PhaseMoleFraction", "density": "PhaseMolarDensity",
 }
 _SYSTEM_TOTALS = {"enthalpy": "SystemEnthalpy", "entropy": "SystemEntropy", "internalEnergy": "SystemInternalEnergy",
@@ -746,8 +751,8 @@ class StatePoint(_Reads):
         ('composition', increments) and ('active_parameters', ActiveParameter).
         Equilibrium directions use ('feed_amounts_mol', component),
         ('active_parameters', index), or ('reaction_coefficients', reaction_index,
-        coefficient_index). Observable tuples select a phase and, for fraction,
-        a component. Molar-volume partials are returned in the native value field.
+        coefficient_index). Observable tuples select a phase and, for fraction and
+        logFugacityCoefficient, a component. Molar-volume partials are returned in the native value field.
         """
         name, *indices = (of,) if isinstance(of, str) else of
         key = _NAMES.get(name.lower(), name)
@@ -780,15 +785,15 @@ class StatePoint(_Reads):
         if name in _CALORICS:
             kind = "PhaseProperty"
         elif name not in _EQUILIBRIUM_OUTPUTS and name not in _EQUILIBRIUM_NATIVE:
-            subject = "equilibrium phase-fraction" if name == "phaseFraction" else "equilibrium"
-            raise StatePointError(f"{name}: no native {subject} derivative observable")
+            raise StatePointError(f"{name}: no native equilibrium derivative observable")
         if not kind.startswith(("Phase", "Solid")):
             if indices:
                 raise StatePointError(f"{name}: a system quantity takes no phase selector")
             return kind
-        if name == "fraction" and len(indices) != 2:
+        component = name in ("fraction", "logFugacityCoefficient")
+        if component and len(indices) != 2:
             raise StatePointError(f"{name}: select a phase and a component")
-        if name != "fraction" and len(indices) > 1:
+        if not component and (len(indices) > 1 or (name in _SELECTED_PHASE_OUTPUTS and not indices)):
             raise StatePointError(f"{name}: select one phase")
         solid = kind.startswith("Solid")
         phases = {label: view._index for label, view in self._phases.items() if (view.stateOfAggregation == "Solid") == solid}
@@ -801,7 +806,7 @@ class StatePoint(_Reads):
             raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['multiple']} from {list(phases)}")
         if kind == "PhaseProperty":
             return eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, phase, 0, _CALORICS[name])
-        return (kind, phase, indices[1]) if name == "fraction" else (kind, phase)
+        return (kind, phase, indices[1]) if component else (kind, phase)
 
     def _equilibrium_direction(
         self, wrt: _DirectionName, declaration: _core.EquilibriumProblem
