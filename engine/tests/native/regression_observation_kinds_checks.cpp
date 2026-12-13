@@ -119,14 +119,40 @@ void check_response_observations() {
     auto ions = properties_support::aqueous_electrolyte();
     ions.molar_mass_kg_per_mol[1] = 0.0;
     thermal.component_intervals.resize(3, thermal.component_intervals.front());
-    const HelmholtzModel brine(ions, {}, thermal);
+    const HelmholtzModel brine(ions, {{ParameterFamily::DispersionEnergyOverK, {1}}}, thermal);
     row = jt;
     row.temperature = 298.15;
     row.pressure = 1e5;
     row.composition = {0.96, 0.02, 0.02};
-    CHECK(predict(brine, row).status == ObservationStatus::Available);
-    row.kind = O::SpeedOfSound;
-    CHECK(predict(brine, row).status == ObservationStatus::MissingMolarMass);
+    temperature.state.feed_amounts_mol.resize(3);
+    const auto mixed = [&](const HelmholtzModel& fluid, O refused, ObservationStatus cause, O available) {
+        auto bad = row, good = row;
+        bad.kind = refused;
+        good.kind = available;
+        const auto failure = predict(fluid, bad);
+        const auto witness = predict(fluid, good);
+        CHECK(failure.status == cause && !failure.value && witness.status == ObservationStatus::Available);
+        const auto expected = differentiate_group(fluid, {&good}, witness, {}, {temperature}).front();
+        CHECK(expected.status == ObservationStatus::Available && expected.value.size() == 2);
+        std::vector<const Observation*> rows{&bad, &good};
+        for (std::size_t rejected : {0, 1}) {
+            auto shared = rejected == 0 ? failure : witness;
+            const auto group = differentiate_group(fluid, rows, shared, {}, {temperature});
+            const auto& valid = group[1 - rejected];
+            const auto& invalid = group[rejected];
+            CHECK(valid.status == ObservationStatus::Available && valid.value == expected.value);
+            CHECK(invalid.status == cause && invalid.message == failure.message && invalid.value.empty());
+            project_prediction(fluid, good, shared);
+            CHECK(shared.status == ObservationStatus::Available && shared.value == witness.value);
+            std::swap(rows[0], rows[1]);
+        }
+    };
+    mixed(brine, O::SpeedOfSound, ObservationStatus::MissingMolarMass, O::JouleThomson);
+    const HelmholtzModel no_thermal(request.parameters, {{ParameterFamily::DispersionEnergyOverK, {0}}});
+    row = jt;
+    temperature.state.feed_amounts_mol.resize(1);
+    mixed(no_thermal, O::JouleThomson, ObservationStatus::ThermochemistryUnavailable, O::IsothermalCompressibility);
+    mixed(no_thermal, O::SpeedOfSound, ObservationStatus::ThermochemistryUnavailable, O::ThermalExpansivity);
 }
 
 void check_virial_observations() {

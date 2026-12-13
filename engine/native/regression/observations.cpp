@@ -1296,14 +1296,16 @@ static void publish_pressure(const HelmholtzModel& model, const Observation& row
 
 static std::vector<PredictionGradient> pressure_gradients(const HelmholtzModel& model, const std::vector<const Observation*>& rows, const Prediction& center,
     const std::vector<ObservationInputDirection>& inputs, std::size_t reaction_columns) {
-    if (center.status != Status::Available) return std::vector(rows.size(), unavailable_gradient(center));
     const auto& row = *rows.front();
     const auto& state = center.state;
+    const bool response = spec(row.kind).owner == Owner::Response;
+    if (center.status != Status::Available && !(response && state))
+        return std::vector(rows.size(), unavailable_gradient(center));
     std::optional<double> density;
     if (state && state->requested_density_branch == row.branch
         && state->closed_at(model.identity(), row.temperature, row.pressure, row.composition))
         density = state->molar_density;
-    if (spec(row.kind).owner == Owner::Response && (!density ||
+    if (response && (!density ||
         std::any_of(rows.begin(), rows.end(), [&](const auto* item) { return !same_state(row, *item); })))
         return std::vector(rows.size(), unavailable_gradient(Status::ActionUnavailable, "response prediction model or state mismatch"));
     const auto anchor = row.branch != DensityBranch::Unspecified && density
@@ -1311,6 +1313,16 @@ static std::vector<PredictionGradient> pressure_gradients(const HelmholtzModel& 
     const bool density_row = row.kind == O::Density;
     std::vector<PredictionGradient> results(rows.size());
     for (auto& result : results) result.status = Status::Available;
+    if (response) {
+        // A closed state is shared, but each response has its own prerequisites.
+        auto projected = center;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            project_prediction(model, *rows[i], projected);
+            if (projected.status != Status::Available) results[i] = unavailable_gradient(projected);
+        }
+        if (std::none_of(results.begin(), results.end(), [](const auto& result) { return result.status == Status::Available; }))
+            return results;
+    }
     for (bool measured : {false, true}) {
         std::vector<PressureActionDirection> directions;
         if (measured) {
@@ -1335,7 +1347,7 @@ static std::vector<PredictionGradient> pressure_gradients(const HelmholtzModel& 
         const auto evaluate = [&](const auto& columns, auto start) {
             return model.pressure_first_actions(row.temperature, row.pressure, row.composition, row.branch, properties, columns, start);
         };
-        const bool probe = !measured && anchor && directions.size() > 1 && spec(row.kind).owner != Owner::Response;
+        const bool probe = !measured && anchor && directions.size() > 1 && !response;
         auto columns = probe ? evaluate(std::vector{directions.front()}, anchor) : evaluate(directions, measured ? density : anchor);
         const auto& first = columns.front();
         for (auto& result : results) core::retain_first(result.first_numerical_failure, first.diagnostics.first_numerical_failure);
