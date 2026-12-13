@@ -16,6 +16,7 @@ from . import _core
 Activity = _core.ElectrolyteActivity
 MixingQuantity = _core.MixingQuantity
 MixingStatus = _core.MixingStatus
+SechenovStatus = _core.SechenovStatus
 MixingProperties = _core.MixingProperties
 SolventActivity = _core.SolventActivity
 
@@ -244,6 +245,10 @@ class Reference:
             in component order. Positive values indicate salting out. Both
             endpoints use fugacity per probe molality at the same T, P and
             solvent mole ratios. Only the stored solvents contribute kilograms.
+            ``coefficient`` is available when the sign is resolved. If the
+            numerical interval includes zero, ``status`` is ``SechenovStatus.Unresolved``.
+            Read ``candidate`` and its absolute ``uncertainty`` in kg/mol
+            alongside the two endpoint logs.
 
         Raises
         ------

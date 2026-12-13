@@ -223,7 +223,7 @@ void register_eos(nb::module_& module) {
     EPCSAFT_ENUM(module, PropertyActionStatus, Available, MissingThermochemistry, OutsideInterval,
             ThermalBoundary, SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
             AssociationResidual, DensityUnavailable, PressureSingular, CentralPropertyUnavailable, Nonfinite,
-            MissingMolarMass, EnergyOrderUnavailable);
+            MissingMolarMass, EnergyOrderUnavailable, UnlikeEnergyRoot);
     // A native family/slot coordinate increment in its ALG-PARAMETERS unit.
     EPCSAFT_CLASS(module, ParameterActionDirection)
         .def(nb::init<ParameterFamily, std::vector<std::size_t>, double>(), "family"_a, "indices"_a, "value"_a)
@@ -540,15 +540,17 @@ void register_eos(nb::module_& module) {
             bindings::any_available<&HenryConstant::henry_constant_px>);
     }, "model"_a, "temperature"_a, "pressure"_a, "solvent_fractions"_a, "solute_indices"_a);
     EPCSAFT_RESULT(module, SechenovEndpoint, molality, log_henry_pm, status, message);
+    EPCSAFT_ENUM(module, SechenovStatus, EndpointUnavailable, Nonfinite, Unresolved, Available);
     EPCSAFT_DOMAIN_CLASS(module, SechenovSecant)
-        EPCSAFT_READONLY(SechenovSecant, component_index, salt_free, brine, coefficient);
+        EPCSAFT_READONLY(SechenovSecant, component_index, salt_free, brine, status, candidate, uncertainty)
+        .def_prop_ro("coefficient", &SechenovSecant::coefficient);
     module.def("sechenov", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& solvent,
         const std::vector<std::size_t>& solutes, const std::array<std::size_t, 2>& ions,
         const std::array<int, 2>& stoichiometry, double molality) {
         std::vector<double> x;
         auto result = sechenov(model, t, p, solvent, solutes, ions, stoichiometry, molality, &x);
         return domain_point_if(std::move(result), model, x, t, p, std::nullopt,
-            bindings::any_available<&SechenovSecant::coefficient>);
+            bindings::any_available<&SechenovSecant::candidate>);
     }, "model"_a, "temperature"_a, "pressure"_a, "solvent_fractions"_a, "solute_indices"_a, "ion_indices"_a,
        "stoichiometry"_a, "molality"_a);
     module.def("solvent_reference", [](const HelmholtzModel& model, double T, double P, const std::vector<double>& x) {

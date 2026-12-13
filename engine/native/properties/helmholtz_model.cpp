@@ -122,7 +122,7 @@ struct detail::HelmholtzWorkspace final {
     std::size_t last_used = 0;
     HelmholtzEvaluation evaluation;
     std::unique_ptr<HelmholtzTape> tape, previous_tape;
-    std::array<std::unique_ptr<HelmholtzTape>, 2> reference_tapes;
+    std::array<std::unique_ptr<HelmholtzTape>, 3> reference_tapes;
     SweepCounters counters;
 };
 
@@ -1071,17 +1071,18 @@ VirialCoefficientActions HelmholtzModel::virial_coefficient_actions(double tempe
 // Only occupied polar pairs and triples depend on a capped chain. Compare
 // products before taking roots, so exp(log(8)/3) cannot hide the corner.
 static VirialParameterStatus virial_parameter_status(const Parameters& p, const ActiveParameter& parameter,
-    double temperature, const std::vector<double>& x) {
+    double temperature, const std::vector<double>& x, const std::vector<double>& insertion = {}) {
+    const auto present = [&](auto j) { return x[j] || (!insertion.empty() && insertion[j]); };
     using Status = VirialParameterStatus;
     const auto i = parameter.indices.front();
     if (parameter.family == ParameterFamily::PathwayWeight && i == 1 && x[p.pathway_loading[1]] == 0.0)
         return Status::UndefinedLoading;
     const auto dipole = [&](auto j) {
-        return !p.dipole_moment_debye.empty() && p.dipole_moment_debye[j] && p.dipole_count[j] && x[j];
+        return !p.dipole_moment_debye.empty() && p.dipole_moment_debye[j] && p.dipole_count[j] && present(j);
     };
     const auto quadrupole = [&](auto j) {
         return !p.quadrupole_moment_debye_angstrom.empty() && p.quadrupole_moment_debye_angstrom[j]
-            && p.quadrupole_count[j] && x[j];
+            && p.quadrupole_count[j] && present(j);
     };
     if (parameter.family == ParameterFamily::SegmentCount && dipole(i)) {
         const auto& m = p.segment_count;
@@ -1092,24 +1093,29 @@ static VirialParameterStatus virial_parameter_status(const Parameters& p, const 
                 if (dipole(k) && m[i] * m[j] * m[k] == pair_cap * DIPOLE_CHAIN_CAP) return Status::DipolarChainCap;
         }
     }
-    if (parameter.family == ParameterFamily::DispersionEnergyOverK && x[i] && p.dispersion_energy_over_k[i] == 0.0) {
+    if (parameter.family == ParameterFamily::DispersionEnergyOverK && present(i) && p.dispersion_energy_over_k[i] == 0.0) {
         const auto laws = temperature_law_values(temperature, p);
         const auto weights = p.pathway_weight.empty() ? std::array<double, 2>{} : pathway_weights(temperature, x, p);
         for (std::size_t j = 0; j < x.size(); ++j)
-            if (x[j] && p.dispersion_energy_over_k[j] > 0.0 && ((dipole(i) && dipole(j))
-                || (quadrupole(i) && quadrupole(j)) || dispersion_correction(temperature, p, laws, weights, i, j) != 1.0))
+            if (present(j) && p.dispersion_energy_over_k[j] > 0.0 && ((dipole(i) && dipole(j))
+                || (quadrupole(i) && quadrupole(j))
+                || (!dispersion_excluded(p, i, j) && dispersion_correction(temperature, p, laws, weights, i, j) != 1.0)))
                 return Status::UnlikeEnergyRoot;
     }
     return Status::Available;
 }
 
-VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const std::vector<double>& composition,
-    bool fourth, bool parameter_columns) const {
-    core::Scope scope("virial_coefficients");
+void HelmholtzModel::validate_virial_inputs(double temperature, const std::vector<double>& composition) const {
     require(std::isfinite(temperature) && temperature > 0.0, "temperature");
     validate_composition(composition);
     if (std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int z) { return z != 0; }))
         throw std::invalid_argument("virial coefficients require a neutral model: charged declaration is nonanalytic at zero density");
+}
+
+VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const std::vector<double>& composition,
+    bool fourth, bool parameter_columns) const {
+    core::Scope scope("virial_coefficients");
+    validate_virial_inputs(temperature, composition);
     VirialCoefficients result;
     const auto read = [&](const auto& energy) {
         result.second = energy.c[1];
@@ -1757,9 +1763,21 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
         require(std::isfinite(p.value) && std::any_of(active_.begin(), active_.end(), [&](const auto& active) {
             return active.family == p.family && active.indices == p.indices;
         }), "reference active parameter");
+    bool checked_roots = false;
     if (!d.parameter.empty()) {
         const auto theta = project_parameters(*this, d.parameter);
         std::copy(theta.begin(), theta.end(), tangent.begin() + 2 + x.size());
+        // Henry columns share a tape, but the insertion can make a previously absent pair live.
+        if (order == 1 && batch && !batch->probe_background.empty()) {
+            for (std::size_t j = 0; j < active_.size(); ++j) {
+                if (active_[j].family != ParameterFamily::DispersionEnergyOverK || point[2 + x.size() + j] != 0) continue;
+                checked_roots = true;
+                if (theta[j] && virial_parameter_status(parameters_, active_[j], t, x, nu) == VirialParameterStatus::UnlikeEnergyRoot) {
+                    out.status = PropertyActionStatus::UnlikeEnergyRoot;
+                    return out;
+                }
+            }
+        }
     }
     auto key = point;
     key.insert(key.end(), tangent.begin(), tangent.end());
@@ -1810,16 +1828,19 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
             if (out.status != PropertyActionStatus::Available) { out.diagnostics = work; return out; }
         }
         auto signature = predicate_signature(t, x);
-        auto& tape = dilute ? workspace.reference_tapes[point.size() != physical] : workspace.tape;
-        if (!dilute) work.recordings = ensure_tape(workspace, point, center.site_fractions, signature, {}, 0.0, true);
+        auto& tape = checked_roots ? workspace.reference_tapes[2]
+            : dilute ? workspace.reference_tapes[point.size() != physical] : workspace.tape;
+        if (!dilute && !checked_roots) work.recordings = ensure_tape(workspace, point, center.site_fractions, signature, {}, 0.0, true);
         else {
-            if (solvent_weighted_permittivity(parameters_.permittivity_form)
-                && parameters_.permittivity_solvent_normalized)
-                (void)bulk_relative_permittivity(t, rho, x, parameters_);
-            const auto eps = electrolyte_contribution(t, rho, x, x, parameters_).bulk_relative_permittivity;
-            (void)born_contribution(t, x, parameters_, eps);
+            if (dilute) {
+                if (solvent_weighted_permittivity(parameters_.permittivity_form)
+                    && parameters_.permittivity_solvent_normalized)
+                    (void)bulk_relative_permittivity(t, rho, x, parameters_);
+                const auto eps = electrolyte_contribution(t, rho, x, x, parameters_).bulk_relative_permittivity;
+                (void)born_contribution(t, x, parameters_, eps);
+            }
             if (!tape || tape->predicates != signature || tape->regular_count != point.size()) {
-                tape = detail::HelmholtzTape::record(*this, point, center.site_fractions, std::move(signature), {}, 0.0, true, true);
+                tape = detail::HelmholtzTape::record(*this, point, center.site_fractions, std::move(signature), {}, 0.0, true, dilute, false, checked_roots);
                 ++workspace.counters.recordings;
                 ++work.recordings;
             }

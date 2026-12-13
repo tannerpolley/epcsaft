@@ -1475,6 +1475,7 @@ inline SolvedStateActionStatus solved_state_status(PropertyActionStatus status) 
     case PropertyActionStatus::DensityUnavailable: return SolvedStateActionStatus::DensityUnavailable;
     case PropertyActionStatus::PressureSingular: return SolvedStateActionStatus::PressureSingular;
     case PropertyActionStatus::EnergyOrderUnavailable: return SolvedStateActionStatus::EnergyOrderUnavailable;
+    case PropertyActionStatus::UnlikeEnergyRoot:
     case PropertyActionStatus::MissingMolarMass:
     case PropertyActionStatus::CentralPropertyUnavailable: return SolvedStateActionStatus::CentralPropertyUnavailable;
     case PropertyActionStatus::Nonfinite: return SolvedStateActionStatus::Nonfinite;

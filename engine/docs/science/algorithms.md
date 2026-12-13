@@ -3710,11 +3710,28 @@ tape on the actual support, including occupied electrolyte terms. Qualify the ab
 solute's pure liquid by the same sibling test as for mixing. Failure of this
 denominator leaves the entire Henry calculation independent. For each active
 parameter lift pressure and association at the actual background and pure
-states before subtracting their log columns. For a Sechenov secant add the
-specified formula at positive molality to the stored ion-free blend using
-EqID `formula_unit_composition`. Use only the original solvent species for
-both mass sums. Subtract natural endpoint logs and divide by ln(10) and
-formula molality.
+states before subtracting their log columns. When a dispersion energy is
+zero, check the unlike roots on the union of the background and probe
+support before using the shared path. Report `UnlikeEnergyRoot` only for
+a direction that moves a live singular root. On this restricted tape a
+fixed zero unlike energy is constant, the like energy is linear and the
+effective diameter retains its energy dependence.
+
+For a Sechenov secant add the specified formula at positive molality to
+the stored ion-free blend using EqID `formula_unit_composition`. Let r be
+the added ion amount per mole of solvent. Keep both natural logs of H^pm.
+In their difference cancel the common RT and solvent mass analytically,
+then subtract `log1p(r)` from the difference of the raw insertion logs.
+Divide by ln(10) and formula molality to obtain the candidate in kg/mol.
+
+For each endpoint use the #469 normalized log-fugacity evaluation floor
+`REFERENCE_LOG_FLOOR` times max(1, |ln φᵢ|), plus |V̄ᵢ|/(RT) times the
+absolute pressure residual, pressure roundoff and site uncertainty from
+ALG-DENSITY. Sum these endpoint estimates and divide by the same positive
+denominator. If this numerical interval includes zero, retain the candidate
+and absolute uncertainty with status `Unresolved`. Only a resolved sign
+yields a coefficient. The estimate addresses numerical resolution and
+does not include parameter or model uncertainty.
 
 For EqID `apparent_formula_properties`, close the initial inventory and each
 positive increment independently with ALG-DENSITY on the liquid branch.
@@ -4222,6 +4239,18 @@ source record directly (EqID: `source_log_equilibrium_constant_observation`).
 It skips equilibrium compilation, reference transfer and solving; its exact
 columns reuse the coefficient basis above, with zero EOS/other-reaction columns.
 It admits Difference residuals only and shares named-coordinate admission.
+`SecondVirial` and `ThirdVirial` share one ALG-VIRIAL evaluation per identical
+temperature and composition. Require finite positive $T$ in K and finite,
+nonnegative normalized mole fractions in model order. Every declared species
+must be neutral, including species at zero fraction. Neither row needs a
+pressure, branch, density solve or thermochemistry. The signed coefficients
+use Difference with a scale in the coefficient's units. LogRatio requires
+positive target and prediction. The coordinate map contracts the active
+parameter columns at fixed $T,x$ and reaction columns are zero. A refused
+column preserves the central coefficient, other actions and its indexed
+Properties cause in `PredictionGradient.virial_columns`. Polar cancellation
+on occupied support instead blocks the central value with the ALG-VIRIAL cause.
+
 `CellPotential` admits one fixed-T/P liquid problem and a Difference residual in
 volts (EqID: `regression_cell_potential`). It batches the selected activities
 with the other solved-state actions. The activity quotient reuses the log-linear

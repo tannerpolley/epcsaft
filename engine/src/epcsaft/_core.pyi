@@ -1101,6 +1101,8 @@ class PropertyActionStatus:
     """A consumed species mass is missing."""
     EnergyOrderUnavailable: PropertyActionStatus
     """The required energy coefficient is unsupported."""
+    UnlikeEnergyRoot: PropertyActionStatus
+    """A live unlike dispersion energy has a singular square root at zero."""
 
 class ParameterActionDirection:
     """Physical increment of one native parameter direction."""
@@ -4905,14 +4907,31 @@ class SechenovEndpoint:
     status: NeutralReferenceStatus
     message: str
 
+class SechenovStatus:
+    """Numerical qualification of a molecular salting-out secant."""
+    EndpointUnavailable: SechenovStatus
+    """One or both endpoint logarithms are unavailable."""
+    Nonfinite: SechenovStatus
+    """A finite secant or its numerical uncertainty could not be established."""
+    Unresolved: SechenovStatus
+    """The propagated numerical interval includes zero."""
+    Available: SechenovStatus
+    """The sign is resolved."""
+
 class SechenovSecant:
     """Matched molecular Henry comparison, in component order."""
     domain_violations: list[OutsideDomain] | None
     component_index: int
     salt_free: SechenovEndpoint
     brine: SechenovEndpoint
+    status: SechenovStatus
+    """Qualification of the endpoint difference."""
+    candidate: float | None
+    """Finite decimal log ratio per formula molality, kg/mol, including unresolved results."""
+    uncertainty: float | None
+    """Absolute propagated numerical error estimate in kg/mol of formula units."""
     coefficient: float | None
-    """Decimal log of the H^pm ratio per formula molality, kg/mol of formula units."""
+    """Signed candidate in kg/mol of formula units when the interval excludes zero."""
 
 def sechenov(model: HelmholtzModel, temperature: float, pressure: float, solvent_fractions: Sequence[float],
              solute_indices: Sequence[int], ion_indices: tuple[int, int], stoichiometry: tuple[int, int],
@@ -5197,6 +5216,10 @@ class ObservationKind:
     """Solved amount in mol of the selected Free solid."""
     SolidSaturationIndex: ObservationKind
     """Saturation index in decades for the selected Pinned(0) solid at fixed T."""
+    SecondVirial: ObservationKind
+    """Second molar virial coefficient in m³/mol for a neutral model at fixed T and x."""
+    ThirdVirial: ObservationKind
+    """Third molar virial coefficient in m⁶/mol² for a neutral model at fixed T and x."""
     CellPotential: ObservationKind
     """Reference-fugacity cell potential in volts for a fixed-T/P liquid."""
     IsobaricHeatCapacity: ObservationKind
@@ -5342,7 +5365,7 @@ class Observation:
     kind: ObservationKind
     """Observation quantity, unit and native consumer; see ObservationKind."""
     temperature: float
-    """Pressure-closed or feed-state temperature in K; equilibrium observations use
+    """Virial, pressure-closed or feed-state temperature in K; equilibrium observations use
     problem.temperature instead.
     """
     pressure: float
@@ -5463,12 +5486,14 @@ class PredictionGradient:
     """Central observation value retained where available on action refusal."""
     refusal_convergence: Optional[Convergence]
     parameter_actions: list[ResidualEnergyAction]
+    virial_columns: list[VirialParameterColumn]
+    """On virial action refusal, the Properties columns in active order with individual causes."""
     raw_minimum: list[float]
 
     value: list[float]
     """Physical prediction partials in model active-parameter order, with requested
     reaction-coordinate columns where the consumer supplies them; unit divided by each native
-    coefficient unit. Empty on refusal.
+    coefficient unit. A refused virial action leaves NaN in its slot and retains valid columns.
     """
     status: ObservationStatus
     """Availability or blocking native action cause."""
@@ -5694,6 +5719,8 @@ class TrialFailure:
     """Retained refusal at one optimizer trial."""
 
     parameter_actions: list[ResidualEnergyAction]
+    virial_columns: list[VirialParameterColumn]
+    """Individual Properties columns in active order on virial action refusal."""
     central_value: Optional[float]
     """Available central value of the refused row."""
     convergence: Optional[Convergence]

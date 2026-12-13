@@ -65,6 +65,58 @@ void recover(const std::string& id, FitRequest request, const std::vector<double
 }
 }
 
+void check_virial_observations() {
+    auto request = propane_request();
+    const auto& p = request.parameters;
+    request.coordinates.coordinates.push_back({{{ParameterFamily::SegmentCount, {0}}}, p.segment_count[0], 0.1, 1.0, 4.0});
+    for (auto kind : {O::SecondVirial, O::ThirdVirial}) {
+        auto& row = request.observations.emplace_back();
+        row.kind = kind;
+        row.temperature = 300.0;
+        row.composition = {1.0};
+        row.scale = kind == O::SecondVirial ? 1e-4 : 1e-8;
+    }
+    const auto at = evaluated_columns(request, {0.0, 0.0, 0.0});
+    verify_columns("virial/pure", request, at);
+    const auto v = HelmholtzModel(p).virial_coefficients(300.0, {1.0});
+    CHECK(core::bitwise_equal(at.predictions, std::vector{v.second, v.third}));
+    for (std::size_t i : {0u, 1u}) {
+        const double expected = (i ? 6.0 : 3.0) * at.predictions[i] / p.sigma_constant[0];
+        CHECK(agree(i ? "virial/scaling/C" : "virial/scaling/B", "dy/dsigma", i ? "m6/mol2/A" : "m3/mol/A",
+            at.gradient[3 * i + 1], expected, 0.0, 1e-10, fields({field("sigma", p.sigma_constant[0])})));
+    }
+    auto polar = p;
+    polar.segment_count[0] = 2.0;
+    polar.dipole_moment_debye = {2.0};
+    polar.dipole_count = {1.0};
+    const HelmholtzModel capped(polar, request.coordinates.active_parameters());
+    const auto owner = capped.virial_coefficients(300.0, {1.0}, false, true);
+    for (const auto& row : request.observations) {
+        const auto center = predict(capped, row);
+        const auto gradient = differentiate(capped, row, center);
+        CHECK(center.status == ObservationStatus::Available && gradient.central_value == center.value);
+        CHECK(gradient.status == ObservationStatus::ActionUnavailable && gradient.virial_columns.size() == 3);
+        CHECK(gradient.virial_columns[2].status == VirialParameterStatus::DipolarChainCap && std::isnan(gradient.value[2]));
+        for (std::size_t k : {0u, 1u}) {
+            const auto& column = owner.parameter_columns[k];
+            CHECK(gradient.value[k] == (row.kind == O::SecondVirial ? column.second : column.third));
+        }
+    }
+    // An occupied polar component with a pair weight below representable range
+    // must keep the owner's unresolved limit distinct from an absent component.
+    auto binary = properties_support::neutral_binary();
+    binary.dipole_moment_debye = {2.0, 0.0};
+    binary.dipole_count = {1.0, 0.0};
+    const HelmholtzModel trace(binary);
+    auto row = request.observations.front();
+    row.composition = {0.0, 1.0};
+    CHECK(predict(trace, row).status == ObservationStatus::Available);
+    row.composition[0] = 1e-200;
+    const auto refused = predict(trace, row);
+    CHECK(!refused.value && refused.status == ObservationStatus::CentralSolveUnavailable
+        && refused.message.find("zero polar pair coefficient") != std::string::npos);
+}
+
 void check_critical_observations() {
     auto request = propane_request();
     auto problem = equilibrium_support::flash(1);
@@ -245,6 +297,7 @@ void check_cell_potential() {
 int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
+        {{"native.regression.virial-observations", "virial"}, check_virial_observations},
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},
         {{"native.regression.caloric-observation-kinds", "caloric"}, check_caloric_observation_kinds},
         {{"native.regression.cell-potential", "cell"}, check_cell_potential},
