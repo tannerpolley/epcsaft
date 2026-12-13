@@ -187,6 +187,22 @@ def test_henry_background_and_sechenov_formula_units() -> None:
         ref.sechenov(solutes=probe, molality=Q(.8, "mol/L"))
 
 
+def test_osmotic_pressure_composition_units() -> None:
+    from tests.native_inputs import associating_binary
+
+    ref = Mixture(associating_binary()).reference(298.15, 5e7, solvent_fractions=(0., 1.))
+    plain = ref.osmotic_pressure(x=(.95, .05), solvent="s0")
+    x = Q([95, 5], "%")
+    assert plain.value is not None
+    assert ref.osmotic_pressure(x=x, solvent="s0").value == pytest.approx(plain.value, rel=1e-10)
+    assert plain.osmotic_pressure_constant_volume is not None
+    assert ref.osmotic_pressure_constant_volume(x=x, solvent="s0") == pytest.approx(
+        plain.osmotic_pressure_constant_volume, rel=1e-10)
+    for read in (ref.osmotic_pressure, ref.osmotic_pressure_constant_volume):
+        with pytest.raises(ParameterError, match="x"):
+            read(x=Q([.95, .05], "s"), solvent="s0")
+
+
 def test_reference_and_mass_conversion() -> None:
     model = held()
     ions = ("sodium-cation", "chloride-anion")
@@ -283,3 +299,39 @@ def test_parameter_unit_depends_on_temperature_law_power() -> None:
     assert slope.value == pytest.approx(1.8, abs=0, rel=1e-10)
     with pytest.raises(ParameterError, match="kelvin"):
         ParameterActionDirection(family, slots, Q(1, "K"), parameters=params)
+
+
+def test_apparent_formula_amount_units() -> None:
+    ref = held().reference(298.15, 1e5, solvent_fractions=(1., 0., 0.),
+                           ions=("sodium-cation", "chloride-anion"), stoichiometry=(1, 1))
+    background = (50., 0., 0.)
+    plain = ref.apparent_properties(background_moles=background, increment_mol=.5, final_increment_mol=.25)
+    labelled = ref.apparent_properties(background_moles=Q([50000, 0, 0], "mmol"),
+                                       increment_mol=Q(500, "mmol"), final_increment_mol=Q(250, "mmol"))
+    assert plain.volume.value is not None and labelled.volume.value == plain.volume.value
+    assert plain.dilution_enthalpy is not None and labelled.dilution_enthalpy is not None
+    assert plain.dilution_enthalpy.value is not None and labelled.dilution_enthalpy.value == plain.dilution_enthalpy.value
+    with pytest.raises(ParameterError, match="background_moles"):
+        ref.apparent_properties(background_moles=Q(background, "kg"), increment_mol=.5)
+    with pytest.raises(ParameterError, match="increment_mol"):
+        ref.apparent_properties(background_moles=background, increment_mol=Q(50, "%"))
+    with pytest.raises(ParameterError, match="final_increment_mol"):
+        ref.apparent_properties(background_moles=background, increment_mol=.5, final_increment_mol=Q(25, "%"))
+
+
+def test_aqueous_ph_units() -> None:
+    from tests.native_inputs import mea_mapping
+
+    ids = ("water", "hydronium-cation", "hydroxide-anion")
+    inputs = mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 4))
+    model = Mixture(Parameters.from_mapping(inputs, components=ids))
+    ref = model.reference(313.15, 1e5, solvent_fractions=(1., 0., 0.), ions=ids[1:], stoichiometry=(1, 1))
+    spec = dict(hydrogen_ion=ids[1], aqueous_solvent=ids[0], gauge="eos")
+    x = (0.99996, 0.00002, 0.00002)
+    plain = ref.aqueous_ph(x=x, standard_molality=1., **spec)
+    labelled = ref.aqueous_ph(x=Q([99.996, .002, .002], "%"), standard_molality=Q(1000, "mmol/kg"), **spec)
+    assert plain.ph is not None and labelled.ph == pytest.approx(plain.ph, rel=1e-10)
+    with pytest.raises(ParameterError, match="standard_molality"):
+        ref.aqueous_ph(x=x, standard_molality=Q(100, "%"), **spec)
+    with pytest.raises(ParameterError, match="x"):
+        ref.aqueous_ph(x=Q(x, "s"), standard_molality=1., **spec)
