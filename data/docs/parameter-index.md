@@ -51,6 +51,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `nasa-glenn-2002-hda-species` | 1 | 1 | NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar. Superseded by `nasa-glenn-2002-ideal-gas/1`. |
 | `nasa-glenn-2002-ideal-gas` | 2 | 1, 2 | NASA9 product gas records at 1 bar from the pinned 2021 CEA catalog. Version 1 uses Appendix D bounds for 17 gases. |
 | `nasrifar-2010-mdea` | 1 | 1 | Nasrifar and Tafazzol 2010 molecular PC-SAFT: MDEA 3B and water 2B with neutral gases; no reactive or electrolyte calculation. |
+| `nguyen-thi2005` | 1 | 1 | PC-SAFT CH3 and CH2 group estimates for C2–C10 n-alkanes. No ester groups. |
 | `nist-janaf-1998-halite` | 2 | 1, 2 | Crystalline halite calorics at 1 bar, Clarke–Glew dissolution properties and the PHREEQC molar volume for NaCl precipitation energy balances. |
 | `pahlavanzadeh-2013-mdea` | 1 | 1 | Pahlavanzadeh 2013 raw molecular MDEA/water association alternatives; Engine sigma-cubed differs from printed d-cubed; Figure 4 k_ij=0; no ideal chemistry. |
 | `phreeqc-bischofite` | 1 | 1 | Bischofite MgCl₂·6H₂O dissolution on the common molality standard, with six solvent waters; pair with separately selected liquid parameters. |
@@ -62,6 +63,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `saad-padova-marcus-1980-nacl-kcl-cacl2-observations` | 1 | 1 | Observations, not parameters: isopiestic NaCl-KCl-CaCl2 osmotic coefficients at 298.15 K (Saad, Padova and Marcus 1980). |
 | `schick-2023-co2-thf` | 1 | 1 | Schick 2023 dry CO2-THF binary: published pure records and k_ij for full binary VLE replay of Table S10 (no water, salts or reactions). |
 | `sodium-acetate-butanol-reacting-lle` | 1 | 1 | Seven-species reacting liquid-liquid equilibrium of sodium acetate, water and 1-butanol at 298.15 K and 1 bar, with acetic acid dissociation and water autoprotolysis. |
+| `tihic2008` | 1 | 1 | Pure-component sPC-SAFT estimates from first- and second-order group counts. No mixture claims. |
 | `yao-1992-licl-mgcl2-observations` | 1 | 1 | Yao 1992 Table 1 LiCl-MgCl2 isopiestic observations; printed typos and the illegible row remain flagged. |
 | `zhang-2011-mea-ideal-gas-cp` | 1 | 1 | Zhang 2011 Table 3 ideal-gas MEA heat capacity with a declared sensible-property zero. |
 | `zuber-2014-electrolyte-permittivity` | 1 | 1 | Zuber 2014 ion-specific dielectric suppression coefficients in water, methanol and ethanol. |
