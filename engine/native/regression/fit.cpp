@@ -287,6 +287,13 @@ struct Failure {
     std::optional<core::Convergence> convergence{};
 };
 
+void record_failure(FitResult& result, TrialFailure failure) {
+    core::retain_failure(failure.first_numerical_failure, failure.message, "fit evaluation");
+    core::retain_first(result.first_numerical_failure, failure.first_numerical_failure);
+    result.failures.push_back(std::move(failure));
+    ++result.trial_failures;
+}
+
 // Columns of one partition's row block.
 struct RowLayout {
     std::size_t raw = 0, latent = 0;
@@ -608,7 +615,8 @@ struct ObservationEvaluator::Impl final {
         auto value = predict(*trial.model, row, start, {}, &cache.references,
             seed ? &seed->partitions[partition].centers.at(g).prediction : nullptr, seed ? seed->model.get() : nullptr,
             seed && core::bitwise_equal(trial.rows.chart.physical, seed->rows.chart.physical), deadline, admission, false, nullptr, nullptr, calibration_laws(trial));
-        if (value.status != ObservationStatus::Available && start && row.kind != K::SaturationCappedAdditionEnthalpy && row.kind != K::Stability) {
+        if (value.status != ObservationStatus::Available && start && row.kind != K::SaturationCappedAdditionEnthalpy
+            && row.kind != K::Stability && !request.expired()) {
             auto retry = predict(*trial.model, row, {}, std::move(value.compiled), &cache.references, nullptr, nullptr, false, deadline, admission, false, nullptr, nullptr, calibration_laws(trial));
             core::retain_first(retry.first_numerical_failure, value.first_numerical_failure, true);
             return retry;
@@ -687,6 +695,8 @@ struct ObservationEvaluator::Impl final {
                 j = partition ? k : i;
                 if (weights[i] == 0) continue;
                 if (poll_cancel && interrupted()) throw FitInterrupted{};
+                if (request.expired())
+                    return Failure{i, i, ObservationStatus::NotEvaluated, trial.columns, "fit evaluation time limit reached"};
                 const auto g = graph.anchor[i];
                 const bool single = graph.members[g].size() == 1;
                 Trial::Center scratch;
@@ -840,16 +850,12 @@ struct ObservationEvaluator::Impl final {
     bool at_point(const std::vector<double>& point) const { return accepted && core::bitwise_equal(accepted->point, point); }
 
     bool fail(const std::vector<double>& point, Failure failure, const ObservationEvaluation& rows) {
-        auto first = rows.first_numerical_failure;
         const auto i = failure.observation;
         std::optional<double> central;
         if (i < rows.statuses.size() && rows.statuses[i] != ObservationStatus::NotEvaluated && std::isfinite(rows.predictions[i]))
             central = rows.predictions[i];
-        core::retain_failure(first, failure.message, "fit evaluation");
-        core::retain_first(result.first_numerical_failure, first);
-        result.failures.push_back({trials, i, point, failure.status, std::move(failure.message), failure.jacobian,
-            std::move(failure.parameter_actions), std::move(first), central, std::move(failure.convergence)});
-        ++result.trial_failures;
+        record_failure(result, {trials, i, point, failure.status, std::move(failure.message), failure.jacobian,
+            std::move(failure.parameter_actions), rows.first_numerical_failure, central, std::move(failure.convergence)});
         return false;
     }
 
@@ -862,6 +868,10 @@ struct ObservationEvaluator::Impl final {
         if (hit) {
             if (copy) out = accepted->rows;
             return true;
+        }
+        if (request.expired()) {
+            out.statuses.assign(n, ObservationStatus::NotEvaluated);
+            return fail(point, {n, n, ObservationStatus::NotEvaluated, columns, "fit evaluation time limit reached"}, out);
         }
         ++trials;
         ++(columns ? result.jacobian_evaluations : result.residual_evaluations);
@@ -983,7 +993,8 @@ ObservationEvaluator::ObservationEvaluator(const FitRequest& request, FitResult&
     canonical.controls.loss = {};
     canonical.priors.clear();
     auto measurement = admitted ? std::optional{MeasurementChart(canonical)} : std::nullopt;
-    impl_ = std::make_shared<Impl>(std::move(canonical), failures, std::move(selection), std::move(measurement));
+    impl_ = std::make_shared<Impl>(std::move(canonical), failures, std::move(selection), std::move(measurement),
+        false, request.evaluation_deadline);
 }
 bool ObservationEvaluator::evaluate(const std::vector<double>& optimizer, bool columns, ObservationEvaluation& out) {
     if (!impl_->evaluate(optimizer, columns, out)) return false;
@@ -1492,21 +1503,37 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
     for (const auto& group : request.checks) for (const auto i : group.rows) selected[i] = true;
     for (std::size_t i = 0; i < selected.size(); ++i) if (refreshed(i)) selected[i] = true;
     const bool empty = std::none_of(selected.begin(), selected.end(), [](bool row) { return row; });
-    struct CheckPoint { double value; std::optional<double> residual; ObservationStatus status; std::string unit; };
+    struct CheckPoint {
+        double value = NAN;
+        std::optional<double> residual;
+        ObservationStatus status = ObservationStatus::NotEvaluated;
+        std::string unit;
+    };
     const PreparedRows graph(request.observations, nullptr, nullptr, &selected);
-    const auto predictions = [&](const HelmholtzModel& owner, const std::vector<Observation>& observations, const PreparedRows& graph) {
+    const auto predictions = [&](const HelmholtzModel& owner, const std::vector<Observation>& observations,
+                                 const PreparedRows& graph, FitResult* candidate = nullptr) {
         if (empty) return std::vector<CheckPoint>{};
         std::vector<CheckPoint> result(observations.size());
         ReferenceCache references;
         std::map<std::size_t, Prediction> centers;
         for (std::size_t i = 0; i < selected.size(); ++i) if (selected[i]) {
+            if (request.expired()) break;
             const auto g = graph.anchor[i];
             auto& center = centers[g];
             validate(observations[i], owner, center.compiled ? &*center.compiled : nullptr, request.calibration_laws);
+            if (request.expired()) break;
             if (center.status != ObservationStatus::Available)
                 center = predict(owner, observations[i], {}, {}, &references, nullptr, nullptr, false,
-                    std::chrono::steady_clock::time_point::max(), {}, false, nullptr, nullptr, request.calibration_laws);
+                    request.evaluation_deadline.value_or(std::chrono::steady_clock::time_point::max()), {}, false,
+                    nullptr, nullptr, request.calibration_laws);
             else project_prediction(owner, observations[i], center, request.calibration_laws);
+            if (candidate && !request.required_predictions.empty() && request.required_predictions.at(i) && refreshed(i)) {
+                core::retain_first(candidate->first_numerical_failure, center.first_numerical_failure);
+                if (center.status != ObservationStatus::Available)
+                    record_failure(*candidate, {candidate->jacobian_evaluations + candidate->residual_evaluations, i,
+                        candidate->optimizer, center.status, center.message, false, {}, center.first_numerical_failure,
+                        center.value, center.refusal_convergence});
+            }
             result[i] = {center.value.value_or(NAN), center.residual, center.status, center.unit};
             if (i == graph.members[g].back()) centers.erase(g);
         }
@@ -1514,7 +1541,7 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
     };
     const auto make_model = [&](const Parameters& p) { return HelmholtzModel(p, {}, request.thermochemistry, request.controls.solver_options); };
     const auto model = make_model(stored);
-    const auto candidate = predictions(model, request.observations, graph);
+    const auto candidate = predictions(model, request.observations, graph, final);
     const auto baseline = request.baseline ? predictions(make_model(*request.baseline), request.observations, graph) : std::vector<CheckPoint>{};
     const auto reconciled_values = reconciled
         ? predictions(model, *reconciled, PreparedRows(*reconciled, nullptr, nullptr, &selected)) : std::vector<CheckPoint>{};

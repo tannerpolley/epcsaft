@@ -9,13 +9,13 @@
 
 namespace epcsaft::regression {
 
-// EqID: pareto_scalarization. ObservationEvaluator supplies unit-weight residual columns.
+// EqID: pareto_scalarization. Both fits and sweep evaluations publish unweighted residuals.
 static std::vector<double> group_costs(const FitRequest& request, const ObjectiveGroups& groups,
-    const ObservationEvaluation& rows) {
+    const std::vector<double>& residuals) {
     std::vector<double> f(groups.size());
     for (std::size_t k = 0; k < groups.size(); ++k) {
         for (const auto i : groups[k]) {
-            const double z = std::sqrt(request.weights[i]) * rows.residuals[i];
+            const double z = std::sqrt(request.weights[i]) * residuals[i];
             f[k] += z * z;
         }
         f[k] *= 0.5;
@@ -28,7 +28,7 @@ bool ParetoScalarization::assemble(const FitRequest& request, const ObservationE
     const auto* eps = std::get_if<EpsilonConstraint>(&method);
     const auto* cheb = std::get_if<AugmentedChebyshev>(&method);
     const auto u = request.coordinates.coordinates.size(), n = u + (cheb != nullptr);
-    f = group_costs(request, groups, rows);
+    f = group_costs(request, groups, rows.residuals);
     normalized.resize(f.size());
     out.values.clear();
     objective = cheb ? x[u] : 0.0;
@@ -267,6 +267,7 @@ public:
         core::Scope scope("ipopt_intermediate");
         equilibrium::observe_ipopt(*out_.ipopt_diagnostics, &scope, {int(mode), iteration, trials, objective, inf_pr, inf_du, mu, step, regularization, alpha_du, alpha_pr});
         result_.iterations = iteration;
+        if (sweep_) return !request_.expired();
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - begin_).count()
             < request_.controls.maximum_elapsed_time_seconds;
     }
@@ -491,32 +492,37 @@ ParetoResult pareto(FitRequest request, const ObjectiveGroups& objectives, const
     ParetoResult result;
     result.points.resize(eps ? eps->levels.size() : cheb->weights.size());
     result.payoff.resize(count);
-    const auto begin = std::chrono::steady_clock::now();
-    const auto remaining = [&] {
-        return shared_seconds - std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    using Clock = std::chrono::steady_clock;
+    const auto until = [](Clock::time_point start, double seconds) {
+        const auto duration = std::chrono::duration<double>(seconds);
+        return duration >= Clock::time_point::max() - start ? Clock::time_point::max()
+            : start + std::chrono::duration_cast<Clock::duration>(duration);
     };
+    const auto deadline = until(Clock::now(), shared_seconds);
     const auto controls = request.controls;
+    const auto fit_deadline = [&] {
+        return std::min(deadline, until(Clock::now(), controls.maximum_elapsed_time_seconds));
+    };
     for (std::size_t k = 0; k < count; ++k) {
-        const double seconds = remaining();
-        if (seconds <= 0.0) {
+        const auto cutoff = fit_deadline();
+        if (Clock::now() >= deadline) {
             result.stop = ParetoStop::Time;
             return result;
         }
         auto anchor = request;
+        anchor.required_predictions = used;
         anchor.weights.assign(n, 0.0);
         for (const auto i : objectives[k]) anchor.weights[i] = request.weights[i];
-        anchor.controls.maximum_elapsed_time_seconds = std::min(controls.maximum_elapsed_time_seconds, seconds);
-        auto& fitted = result.anchors.emplace_back(fit(anchor));
-        if (fitted.usable) {
-            ObservationEvaluator evaluator(request, fitted, selected);
-            ObservationEvaluation rows;
-            if (evaluator.evaluate(fitted.optimizer, false, rows))
-                result.payoff[k] = group_costs(request, objectives, rows);
-        }
-        if (!fitted.usable || fitted.status != "converged" || result.payoff[k].empty() || !all_finite(result.payoff[k]))
+        anchor.evaluation_deadline = cutoff;
+        const auto& fitted = result.anchors.emplace_back(fit_from_start(std::move(anchor), nullptr, cutoff));
+        if (fitted.usable && std::all_of(selected.begin(), selected.end(), [&](auto i) {
+                return fitted.statuses[i] == ObservationStatus::Available && std::isfinite(fitted.residuals[i]);
+            }))
+            result.payoff[k] = group_costs(request, objectives, fitted.residuals);
+        if (!fitted.settled() || result.payoff[k].empty() || !all_finite(result.payoff[k]))
             result.stop = ParetoStop::AnchorFailure;
     }
-    if (remaining() <= 0.0) result.stop = ParetoStop::Time;
+    if (Clock::now() >= deadline) result.stop = ParetoStop::Time;
     if (result.stop != ParetoStop::None) return result;
     result.nadir_estimate = result.payoff.front();
     for (std::size_t j = 0; j < count; ++j) {
@@ -532,7 +538,9 @@ ParetoResult pareto(FitRequest request, const ObjectiveGroups& objectives, const
 
     auto start = fit_start(request);
     for (std::size_t i = 0; i < result.points.size(); ++i) {
-        request.controls.maximum_elapsed_time_seconds = std::min(controls.maximum_elapsed_time_seconds, remaining());
+        request.evaluation_deadline = fit_deadline();
+        request.controls.maximum_elapsed_time_seconds =
+            std::chrono::duration<double>(*request.evaluation_deadline - Clock::now()).count();
         request.controls.maximum_iterations = std::min(controls.maximum_iterations, shared_iterations);
         if (request.controls.maximum_elapsed_time_seconds <= 0.0 || shared_iterations <= 0) {
             result.stop = shared_iterations <= 0 ? ParetoStop::Iterations : ParetoStop::Time;
@@ -580,7 +588,7 @@ ParetoResult pareto(FitRequest request, const ObjectiveGroups& objectives, const
         point.status = point.usable ? ParetoStatus::Solved : ParetoStatus::Stopped;
         start = point.optimizer;
     }
-    if (remaining() <= 0.0) result.stop = ParetoStop::Time;
+    if (Clock::now() >= deadline) result.stop = ParetoStop::Time;
     classify_pareto(result.points, tolerance);
     return result;
 }

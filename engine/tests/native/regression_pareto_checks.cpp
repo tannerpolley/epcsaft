@@ -1,6 +1,17 @@
 #include "regression_checks_shared.hpp"
 #include "regression/pareto.hpp"
 
+#if defined(__linux__) && defined(__GLIBCXX__)
+// Advance the private archive's clock during the first unweighted density check.
+using Clock = std::chrono::steady_clock;
+static const epcsaft::core::CalculationWork* timed_work = nullptr;
+extern "C" Clock::time_point __real__ZNSt6chrono3_V212steady_clock3nowEv();
+extern "C" Clock::time_point __wrap__ZNSt6chrono3_V212steady_clock3nowEv() {
+    if (!timed_work) return __real__ZNSt6chrono3_V212steady_clock3nowEv();
+    return Clock::time_point{} + std::chrono::seconds(timed_work->counts().root_calls ? 1 : 0);
+}
+#endif
+
 namespace regression_checks {
 namespace {
 
@@ -35,6 +46,52 @@ void check_front() {
     // f2 <= 0.5 e and the equality of the two weighted normalized costs, respectively.
     check(EpsilonConstraint{0, {0.25, 0.5625, 0.25}}, {0.5, 0.25, 0.5}, "epsilon");
     check(AugmentedChebyshev{{{1, 4}, {9, 1}, {1, 4}}, 0.0}, {2.0 / 3.0, 0.25, 2.0 / 3.0}, "chebyshev");
+}
+
+#if defined(__linux__) && defined(__GLIBCXX__)
+void check_deadline() {
+    for (const auto& [complete, shared] : {std::pair{false, true}, {true, true}, {false, false}}) {
+        auto request = law();
+        if (!shared) request.controls.maximum_elapsed_time_seconds = 1;
+        const std::size_t cross = complete ? 1 : 2;
+        request.observations.insert(request.observations.begin() + (complete ? 2 : 1),
+            density(400, 1e5, {0.2, 0.3, 0.5}, DensityBranch::Vapor));
+        request.observations.push_back(density(410, 1e5, {0.2, 0.3, 0.5}, DensityBranch::Vapor));
+        request.weights = {4, 0, 0, 0};
+        request.weights[cross] = 9;
+        request.checks.push_back({"late density", {3}, CheckMetric::AbsoluteDifference, 1.0, {}});
+        core::CalculationWork work;
+        timed_work = &work;
+        const auto result = pareto(request, {{0}, {cross}}, EpsilonConstraint{0, {0.25}}, tolerance, 100, shared ? 1 : 30);
+        timed_work = nullptr;
+        if (shared) CHECK(result.stop == ParetoStop::Time && result.anchors.size() == 1 && result.payoff[1].empty());
+        else CHECK(result.stop == ParetoStop::AnchorFailure && result.anchors.size() == 2 && !result.payoff[1].empty());
+        const auto& anchor = result.anchors.front();
+        // The declared start already minimizes the active law. No value-only payoff trial is needed.
+        CHECK(anchor.usable && anchor.residual_evaluations == 0 && anchor.failures.empty());
+        CHECK(anchor.statuses[complete ? 2 : 1] == ObservationStatus::Available);
+        CHECK(anchor.statuses[3] == ObservationStatus::NotEvaluated && !std::isfinite(anchor.residuals[3]));
+        CHECK(anchor.acceptance == "unavailable" && anchor.checks.at(0).failed_rows == std::vector<std::size_t>{3});
+        if (complete) CHECK(result.payoff[0] == std::vector<double>({0.0, 4.5}));
+        else CHECK(anchor.statuses[cross] == ObservationStatus::NotEvaluated && result.payoff[0].empty());
+        CHECK(result.points.front().status == ParetoStatus::NotRun);
+    }
+}
+#endif
+
+void check_unavailable_payoff() {
+    auto request = law();
+    // The law value is finite, but the declared residual overflows on the other group's row.
+    request.observations[1].observed = std::numeric_limits<double>::max();
+    request.observations[1].scale = 0.5;
+    const auto result = pareto(request, groups, EpsilonConstraint{0, {0.25}}, tolerance, 100, 30);
+    CHECK(result.stop == ParetoStop::AnchorFailure && result.anchors.size() == 2);
+    const auto& anchor = result.anchors.front();
+    CHECK(anchor.usable && result.payoff[0].empty() && !result.anchors[1].usable);
+    CHECK(anchor.statuses[1] == ObservationStatus::Nonfinite && anchor.predictions[1] == 0.0);
+    const auto& failure = anchor.failures.at(0);
+    CHECK(failure.observation == 1 && failure.status == ObservationStatus::Nonfinite);
+    CHECK(failure.central_value == anchor.predictions[1] && !failure.message.empty() && anchor.first_numerical_failure);
 }
 
 void check_actions() {
@@ -98,7 +155,11 @@ int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
         {{"native.regression.pareto-front", "front"}, check_front},
+#if defined(__linux__) && defined(__GLIBCXX__)
+        {{"native.regression.pareto-deadline", "deadline"}, check_deadline},
+#endif
         {{"native.regression.pareto-gradient", "gradient"}, check_actions},
+        {{"native.regression.pareto-unavailable", "unavailable"}, check_unavailable_payoff},
         {{"native.regression.pareto-flags", "flags"}, check_flags},
     });
 }
