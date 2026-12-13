@@ -184,7 +184,7 @@ struct Tracer {
         while (k < refinement_limit) {
             const bool left = residual(low) <= residual(high);
             const auto &best = left ? low : high;
-            const double s = properties::bracket_proposal(a, b, left ? a : b, best.level.residual, slope(best));
+            const double s = properties::safeguarded_step(a, b, (left ? a : b) - best.level.residual / slope(best));
             if (!(s > a && s < b)) break;
             ++k;
             if (!at(s, result)) return false;

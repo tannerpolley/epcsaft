@@ -12,11 +12,10 @@
 #include <numeric>
 
 namespace epcsaft {
-double properties::bracket_proposal(double low, double high, double best, double residual, double derivative,
-                                    std::optional<double> enclosure_step) {
-    const double next = enclosure_step ? best + *enclosure_step : best - residual / derivative;
-    return next > low && next < high && next != best ? next : low + (high - low) / 2;
+double properties::safeguarded_step(double lower, double upper, double proposal) {
+    return proposal > lower && proposal < upper ? proposal : lower + (upper - lower) / 2;
 }
+
 namespace {
 
 constexpr auto max_steps = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
@@ -553,10 +552,10 @@ struct Isotherm {
             }
             const double slope = fold ? best.curvature : best.slope;
             const bool from_lower = best.rho == low.rho;
-            std::optional<double> enclosure_step;
-            if (checked_enclosure && side(best) == 0)
-                enclosure_step = std::copysign(0.25 * tolerance() / std::abs(residual_slope(best)), from_lower ? 1.0 : -1.0);
-            const auto trial = at(properties::bracket_proposal(low.rho, high.rho, best.rho, value(best), slope, enclosure_step));
+            const double next = checked_enclosure && side(best) == 0
+                ? best.rho + std::copysign(0.25 * tolerance() / std::abs(residual_slope(best)), from_lower ? 1.0 : -1.0)
+                : best.rho - value(best) / slope;
+            const auto trial = at(properties::safeguarded_step(low.rho, high.rho, next));
             const bool replace_upper = checked_enclosure && side(best) == 0 ? from_lower
                 : checked_enclosure && side(trial) == 0 ? !from_lower : side(trial) != side(low);
             (replace_upper ? high : low) = trial;

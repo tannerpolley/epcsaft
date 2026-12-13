@@ -452,6 +452,7 @@ struct DensityRoot final {
 };
 
 namespace properties {
+double safeguarded_step(double lower, double upper, double proposal);
 struct PressurePoint final {
     double density = 0, pressure = 0, slope = 0, curvature = 0;
     double uncertainty = 0, site_uncertainty = 0;
@@ -459,8 +460,6 @@ struct PressurePoint final {
 };
 
 bool law_interval_admitted(const Parameters&, double from, double to);
-double bracket_proposal(double low, double high, double best, double residual, double derivative,
-                        std::optional<double> enclosure_step = {});
 double pressure_limit(double density, double rt, double target, double reduced_tolerance);
 double pressure_roundoff(double rt, double density, double phi_v);
 bool pressure_cancellation(double pressure, double uncertainty);
@@ -1069,6 +1068,57 @@ EPC_API SolventActivity solvent_activity(const HelmholtzModel&, double, double, 
     const InfiniteDilutionReference&, std::optional<State> state = std::nullopt,
     std::optional<double> formula_solute_ratio = std::nullopt);
 
+enum class OsmoticPressureStatus { Available, ConstantVolumeOnly, PressureLimit, NoCrossing, Unresolved };
+struct OsmoticEndpoint final {
+    State pure;
+    double osmotic_pressure_pa, residual_j_per_mol, projected_error_pa, pressure_tolerance_pa;
+};
+struct OsmoticPressure final {
+    OsmoticPressureStatus status = OsmoticPressureStatus::Unresolved;
+    std::string cause;
+    std::optional<State> solution, pure_at_solution_pressure;
+    std::optional<OsmoticEndpoint> lower, upper;
+    std::optional<double> osmotic_pressure_constant_volume, trial_pressure_pa;
+    std::optional<DensityPressureClosure> trial_closure;
+    double chemical_tolerance_j_per_mol;
+    const OsmoticEndpoint* candidate() const {
+        if (!lower) return nullptr;
+        return std::abs(lower->residual_j_per_mol) <= std::abs(upper->residual_j_per_mol) ? &*lower : &*upper;
+    }
+    std::optional<double> value() const {
+        if (status != OsmoticPressureStatus::Available) return {};
+        return candidate()->osmotic_pressure_pa;
+    }
+};
+enum class OsmoticRequest { Exact, ConstantVolume };
+EPC_API OsmoticPressure osmotic_pressure(const HelmholtzModel&, double temperature, double pressure,
+    const std::vector<double>& composition, std::size_t solvent, OsmoticRequest request = OsmoticRequest::Exact,
+    const InfiniteDilutionReference* reference = nullptr);
+
+struct ApparentValue final {
+    PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;
+    std::string cause;
+    std::optional<double> value, subtraction_error;
+};
+struct ApparentProperties final {
+    MixingReference background, solution;
+    std::optional<MixingReference> diluted;
+    ApparentValue volume, isobaric_heat_capacity, enthalpy, enthalpy_limit, relative_enthalpy;
+    std::optional<ApparentValue> dilution_enthalpy;
+};
+EPC_API ApparentProperties apparent_properties(const HelmholtzModel&, double, double,
+    const std::vector<double>& background_moles, const std::array<std::size_t, 2>& ions,
+    const std::array<int, 2>& stoichiometry, double increment_mol, std::optional<double> final_increment_mol = {});
+
+struct AqueousPH final {
+    PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;
+    std::string cause;
+    std::optional<double> activity, ph;
+};
+EPC_API AqueousPH aqueous_ph(const HelmholtzModel&, double, double, const std::vector<double>&,
+    const InfiniteDilutionReference&, std::size_t hydrogen, std::size_t water, double standard_molality,
+    const std::string& gauge);
+
 struct ElectrolyteActivity final {
     policy::SolverOptions solver_options;
     std::vector<double> reference_solvent_fractions;
@@ -1076,6 +1126,9 @@ struct ElectrolyteActivity final {
     double mean_ionic_mole_fraction_scale = 0.0;
     double mean_ionic_log_molality_scale = 0.0;
     double mean_ionic_molality_scale = 0.0;
+    double mean_ionic_molarity_scale = 0.0;
+    double ionic_strength_mol_per_kg = 0.0, ionic_strength_mol_per_m3 = 0.0;
+    std::vector<double> solute_molalities, solute_molarities;
     std::optional<std::variant<double, core::Stop>> osmotic_coefficient;
     std::vector<double> osmotic_parameter_derivative;
     std::vector<ResidualEnergyAction> mean_ionic_parameter_derivative;
