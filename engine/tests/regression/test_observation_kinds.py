@@ -302,6 +302,17 @@ def test_cell_potential_calibration(evidence: Any) -> None:
         return reg.FitControls(maximum_iterations=50, maximum_elapsed_time_seconds=60, workers=workers,
                                function_tolerance=1e-16, gradient_tolerance=1e-14, parameter_tolerance=1e-12)
 
+    # Two readings of the same cell 30 mV apart. Each anchor changes the calibration intercept.
+    readings = _core.observations_at(parameters._native, coefficients[:1], [0.0], [], [cells[0], cells[0]],
+                                     [-0.01, 0.02], calibration_laws=laws)
+    front = reg.pareto(parameters, coefficients[:1], readings, objectives=[[0], [1]], weights=[4.0, 9.0],
+                       method=reg.EpsilonConstraint(0, [0.25]), controls=controls(1), calibration_laws=laws,
+                       tolerance=1e-7, shared_iterations=100, shared_seconds=60)
+    assert front.stop == "none"
+    assert front.payoff[0] == pytest.approx([0.0, 0.00405], rel=1e-10, abs=1e-12)
+    assert front.payoff[1] == pytest.approx([0.0018, 0.0], rel=1e-10, abs=1e-12)
+    evidence.observe("cell/weighted-payoff", payoff=front.payoff)
+
     runs = []
     for workers in (1, 2):
         result, = reg.fit(parameters, coefficients[:3], observed, starts=[[0.2, -0.2, 0.2]], calibration_laws=laws,
