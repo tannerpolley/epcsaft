@@ -353,7 +353,9 @@ one dependent gives formal normalization-only columns. Pass two dependent
 names with different charges for a neutral chart. Supply `neutral_combinations`
 as a sequence of species mappings to read `neutral_actions` in that order.
 These contract log activities before weighting. Check `row_status` and
-`neutral_status` for the availability of each entry.
+`neutral_status` for the availability of each entry. A root on the opposite
+side or between loops gives `DensityUnavailable`. Charged compositions with
+permittivity lacking a unit vacuum limit require a liquid-side witness.
 
 On an equilibrium point, select a phase or component using a tuple such as
 `("density", "L")` or `("fraction", "V", "methane")`. Native observables

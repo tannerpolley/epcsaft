@@ -191,13 +191,26 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_ENUM(module, PhaseKind, Liquid, Vapor);
     EPCSAFT_RECORD(module, PhaseSnapshot, temperature, pressure, kind, mole_fractions, support, amount_mol, standard_state_id);
     EPCSAFT_ENUM(module, DrivingForceStatus, Available, GaugeDependent, SpeciesUnavailable, StandardUnavailable, PhaseUnavailable, Nonfinite);
-    EPCSAFT_RESULT(module, DrivingForce, status, affinity_j_per_mol, affinity_over_rt, cause);
-    module.def("reaction_affinity", nb::overload_cast<const HelmholtzModel&, const PhaseSnapshot&, const ReactionSpec&,
-        const std::vector<std::vector<double>>&, const std::optional<NeutralReferenceDeclaration>&>(&reaction_affinity),
-        "model"_a, "phase"_a, "reaction"_a, "conserved_rows"_a, "source_reference"_a);
+    EPCSAFT_DOMAIN_CLASS(module, DrivingForce)
+        EPCSAFT_READONLY(DrivingForce, status, affinity_j_per_mol, affinity_over_rt, cause);
+    module.def("reaction_affinity", [](const HelmholtzModel& model, const PhaseSnapshot& phase, const ReactionSpec& reaction,
+        const std::vector<std::vector<double>>& rows, const std::optional<NeutralReferenceDeclaration>& reference) {
+        return bindings::domain_point_if(reaction_affinity(model, phase, reaction, rows, reference), model,
+            phase.mole_fractions, phase.temperature, phase.pressure, std::nullopt, bindings::available<&DrivingForce::affinity_over_rt>);
+    }, "model"_a, "phase"_a, "reaction"_a, "conserved_rows"_a, "source_reference"_a);
     module.def("reaction_affinity", nb::overload_cast<const IdealMoleFraction&, const PhaseSnapshot&, const ReactionSpec&,
         const std::vector<std::vector<double>>&>(&reaction_affinity), "model"_a, "phase"_a, "reaction"_a, "conserved_rows"_a);
-    module.def("phase_transfer_driving_force", &phase_transfer_driving_force, "model"_a, "donor"_a, "receiver"_a, "transfer"_a);
+    module.def("phase_transfer_driving_force", [](const HelmholtzModel& model, const PhaseSnapshot& donor,
+        const PhaseSnapshot& receiver, const std::vector<double>& transfer) {
+        return bindings::domain_result(phase_transfer_driving_force(model, donor, receiver, transfer), &model,
+            [&](auto& rows, const DrivingForce& result) {
+                if (!result.affinity_over_rt) return;
+                auto x = donor.mole_fractions;
+                x.insert(x.end(), receiver.mole_fractions.begin(), receiver.mole_fractions.end());
+                outside_domains(rows, model.parameters(), model.domains.get(), x, donor.temperature, donor.pressure, 0, 0);
+                outside_domains(rows, model.parameters(), model.domains.get(), x, receiver.temperature, receiver.pressure, 0, 1);
+            });
+    }, "model"_a, "donor"_a, "receiver"_a, "transfer"_a);
     EPCSAFT_ENUM(module, AmountKind, Free, Pinned);
     EPCSAFT_ENUM(module, FeedKind, MoleFractions, Amounts, MassFractions, Molalities);
     EPCSAFT_RECORD(module, AmountSpec, kind, fraction)

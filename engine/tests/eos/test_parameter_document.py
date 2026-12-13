@@ -657,6 +657,24 @@ def test_domain_warning_equilibrium_phases() -> None:
         (0, "pressure", 1e6, 1e5), (1, "pressure", 1e6, 1e5)]
 
 
+def test_driving_force_domains_follow_each_snapshot() -> None:
+    doc = packet("gross-2001-methane-ethane/3")
+    doc["domains"].append({"domain_id": "pressure-test", "kind": "fit-range", "pressure_max": 1, "pressure_unit": "bar"})
+    model = Mixture(Parameters.from_mapping(doc, components=["methane", "ethane"]))
+    donor = eq.PhaseSnapshot(T=320, P=1e5, x=(0.4, 0.6), kind="vapor")
+    receiver = eq.PhaseSnapshot(T=320, P=2e5, x=(0.5, 0.5), kind="vapor")
+    law = eq.Reaction({"methane": -1, "ethane": 1}, equilibrium_constant=1)
+    with pytest.warns(DomainWarning, match="methane-fit-range") as caught:
+        reaction = eq.reaction_affinity(model, donor, law, conserved_rows=[{"methane": 1, "ethane": 1}])
+    assert len(caught) == 1 and reaction.affinity_over_rt is not None and reaction.affinity_j_per_mol is not None
+    assert sorted((v.phase, v.value, v.bound) for v in reaction.domain_violations or ()) == [(0, 320, 300), (0, 320, 305)]
+    with pytest.warns(DomainWarning, match="pressure-test") as caught:
+        transfer = eq.phase_transfer_driving_force(model, donor, receiver, {"methane": 1})
+    assert len(caught) == 1 and transfer.affinity_over_rt is not None and transfer.affinity_j_per_mol is not None
+    assert sorted((v.phase, v.value, v.bound) for v in transfer.domain_violations or ()) == [
+        (0, 320, 300), (0, 320, 305), (1, 320, 300), (1, 320, 305), (1, 2e5, 1e5)]
+
+
 def test_unknown_domain_reports_nothing() -> None:
     document = packet("gross-2001-methane-ethane/3")
     document["domains"] = [d for d in document["domains"] if d["kind"] == "unknown"]

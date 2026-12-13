@@ -7323,6 +7323,7 @@ class DrivingForce:
     affinity_j_per_mol: float | None
     affinity_over_rt: float | None
     cause: str
+    domain_violations: list[OutsideDomain] | None
 
 @overload
 def reaction_affinity(model: HelmholtzModel, phase: PhaseSnapshot, reaction: ReactionSpec,
