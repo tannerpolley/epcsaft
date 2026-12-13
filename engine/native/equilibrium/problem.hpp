@@ -1337,13 +1337,26 @@ enum class SolvedStateObservableKind {
     Loading,
     PhaseBulkRelativePermittivity,
     AssociationSiteFraction,
-    SystemEntropy, SystemInternalEnergy, SystemVolume
+    SystemEntropy, SystemInternalEnergy, SystemVolume,
+    PhaseCompressibilityFactor,
+    PhaseIsothermalCompressibility,
+    PhaseIsobaricExpansivity,
+    PhaseSpeedOfSound,
+    PhaseJouleThomsonCoefficient,
+    PhaseLogFugacityCoefficient,
+    PhaseFraction  // fluid mole share, distinct from PhaseMoleFraction
 };
 
 struct SolvedStateObservable final {
     SolvedStateObservableKind kind = SolvedStateObservableKind::Temperature;
-    std::size_t phase = 0;
-    std::size_t component = 0;
+    // Legacy kinds default to index zero. New phase reads distinguish omission from explicit zero.
+    static constexpr std::size_t omitted = std::numeric_limits<std::size_t>::max();
+    static constexpr std::size_t default_index(SolvedStateObservableKind k) {
+        return k >= SolvedStateObservableKind::PhaseCompressibilityFactor && k <= SolvedStateObservableKind::PhaseFraction
+            ? omitted : 0;
+    }
+    std::size_t phase = default_index(kind);
+    std::size_t component = default_index(kind);
     PropertyObservable property = PropertyObservable::IdealEnthalpy;
     std::optional<std::size_t> site{};
     bool plane_uncertainty = false;
