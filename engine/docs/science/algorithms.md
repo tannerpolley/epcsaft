@@ -4236,6 +4236,23 @@ source record directly (EqID: `source_log_equilibrium_constant_observation`).
 It skips equilibrium compilation, reference transfer and solving; its exact
 columns reuse the coefficient basis above, with zero EOS/other-reaction columns.
 It admits Difference residuals only and shares named-coordinate admission.
+`ExcessEnthalpy` and `ExcessVolume` share ALG-REFERENCE mixing results at
+identical $T,P,x$ and declared mixture and pure branches (EqID: `excess_and_mixing_properties`).
+Absent species need no branch. An occupied ion or unqualified pure branch
+prevents a pure reference. The mixture and pure states in `Prediction.mixing`
+anchor the pressure actions. Subtract the mole-weighted pure actions from
+the mixture action, using residual enthalpy and $dv=-d\rho/\rho^2$.
+The ideal thermal terms cancel at common temperature.
+
+`HenryConstant` and `InfiniteDilutionActivityCoefficient` share the neutral
+insertion in `Prediction.insertion` for the same absent probe and normalized
+electroneutral liquid background at fixed $T,P$ (EqID: `henry_constant_px`).
+Read $H^{px}$ in Pa and $\ln\gamma^\infty$ directly with their respective
+parameter columns. Only the latter needs a qualified pure liquid. All four
+rows retain individual parameter action failures and use the ordinary
+coordinate map with zero reaction derivatives. They take fixed inputs.
+Use Difference for signed data. LogRatio requires positive target and prediction.
+
 `SecondVirial` and `ThirdVirial` share one ALG-VIRIAL evaluation per identical
 temperature and composition. Require finite positive $T$ in K and finite,
 nonnegative normalized mole fractions in model order. Every declared species

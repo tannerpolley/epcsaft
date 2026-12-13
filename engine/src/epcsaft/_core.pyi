@@ -5171,11 +5171,19 @@ class ObservationKind:
     SecondVirial: ObservationKind
     """Second molar virial coefficient in m³/mol for a neutral model at fixed T and x."""
     ThirdVirial: ObservationKind
+    """Third molar virial coefficient in m⁶/mol² for a neutral model at fixed T and x."""
     SpeedOfSound: ObservationKind
     IsothermalCompressibility: ObservationKind
     ThermalExpansivity: ObservationKind
     JouleThomson: ObservationKind
-    """Third molar virial coefficient in m⁶/mol² for a neutral model at fixed T and x."""
+    ExcessEnthalpy: ObservationKind
+    """Molar excess enthalpy in J/mol."""
+    ExcessVolume: ObservationKind
+    """Molar excess volume in m³/mol."""
+    InfiniteDilutionActivityCoefficient: ObservationKind
+    """Natural logarithm of the symmetric activity coefficient at infinite dilution."""
+    HenryConstant: ObservationKind
+    """Mole-fraction Henry constant in Pa."""
     CellPotential: ObservationKind
     """Reference-fugacity cell potential in volts for a fixed-T/P liquid."""
     IsobaricHeatCapacity: ObservationKind
@@ -5316,6 +5324,8 @@ class Observation:
     """
     electron_count: float
     """Positive electron number for CellPotential."""
+    pure_branches: list[DensityBranch]
+    """Pure reference branches in component order for excess observations."""
     reaction: str
     """Named reaction source for LogEquilibriumConstant or calibration law for CellPotential."""
     kind: ObservationKind
@@ -5387,6 +5397,8 @@ class Prediction:
     """One native observation prediction with physical units and failure evidence."""
     solved: Optional[EquilibriumResult]
     final_solved: Optional[EquilibriumResult]
+    mixing: MixingProperties | None
+    insertion: HenryConstant | None
     countercurrent_stages: list[EquilibriumResult | None]
     component_ids: list[str]
     refusal_convergence: Optional[Convergence]

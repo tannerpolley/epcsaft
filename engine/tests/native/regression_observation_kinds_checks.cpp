@@ -56,6 +56,17 @@ void verify_columns(const std::string& id, const FitRequest& request, const Obse
 }
 
 void check_workers(const FitResult& one, const FitResult& two) {
+    for (auto member : {&FitResult::weighted_residuals, &FitResult::objective_gradient, &FitResult::physical_jacobian,
+                        &FitResult::iteration_costs, &FitResult::robust_weights})
+        CHECK(core::bitwise_equal(one.*member, two.*member));
+    for (auto member : {&FitCovariance::optimizer, &FitCovariance::physical, &FitCovariance::sandwich_optimizer,
+                        &FitCovariance::sandwich_physical, &FitCovariance::singular_values})
+        CHECK(core::bitwise_equal(one.covariance.*member, two.covariance.*member));
+    CHECK(core::bitwise_equal(std::array{one.initial_cost, one.final_cost, one.data_cost, one.stability_cost, one.prior_cost},
+                              std::array{two.initial_cost, two.final_cost, two.data_cost, two.stability_cost, two.prior_cost}));
+    CHECK(one.iterations == two.iterations && one.residual_evaluations == two.residual_evaluations &&
+        one.jacobian_evaluations == two.jacobian_evaluations && one.trial_failures == two.trial_failures &&
+        one.covariance.outcome == two.covariance.outcome && one.covariance.rank == two.covariance.rank);
     CHECK(core::bitwise_equal(one.optimizer, two.optimizer) && core::bitwise_equal(one.physical, two.physical) && core::bitwise_equal(one.predictions, two.predictions)
         && core::bitwise_equal(one.residuals, two.residuals) && core::bitwise_equal(one.optimizer_jacobian, two.optimizer_jacobian)
         && one.status == two.status && one.termination == two.termination && one.statuses == two.statuses);
@@ -78,6 +89,138 @@ void recover(const std::string& id, FitRequest request, const std::vector<double
                     field("rank", result.rank_records.front().rank), field("termination", result.termination)})));
     }
 }
+}
+
+void check_reference_observations() {
+    constexpr auto liquid = DensityBranch::Liquid;
+    const auto gamma = O::InfiniteDilutionActivityCoefficient;
+    const auto energy = ParameterFamily::DispersionEnergyOverK;
+    for (const std::string name : {"binary", "associating", "brine"}) {
+        const bool brine = name == "brine", binary = name == "binary";
+        FitRequest request;
+        request.controls = budgeted_controls();
+        request.parameters = binary ? properties_support::neutral_binary() :
+            brine ? properties_support::nine_species() : properties_support::associating_binary();
+        for (std::size_t i : {0u, 1u}) {
+            const auto e = request.parameters.dispersion_energy_over_k[i];
+            request.coordinates.coordinates.push_back({{{energy, {i}}}, e, 10., e - 20., e + 20.});
+        }
+        const double t = binary ? 140. : brine ? 298.15 : 313.15, p = brine ? 1e5 : 2e6;
+        const HelmholtzModel model(request.parameters, request.coordinates.active_parameters());
+        const auto state = [&](const std::vector<double>& x) { return model.state_at_pressure(t, p, x, liquid, {}, true); };
+        Observation row;
+        row.temperature = t;
+        row.pressure = p;
+        row.branch = liquid;
+        if (!brine) {
+            row.pure_branches = {liquid, liquid};
+            const auto mix = state({.5, .5}), a = state({1., 0.}), b = state({0., 1.});
+            for (auto kind : {O::ExcessEnthalpy, O::ExcessVolume}) {
+                row.kind = kind;
+                row.composition = {.5, .5};
+                row.scale = kind == O::ExcessEnthalpy ? 100. : 1e-6;
+                request.observations.push_back(row);
+                const auto read = [&](const State& s) {
+                    return kind == O::ExcessEnthalpy ? s.caloric(PropertyObservable::ResidualEnthalpy).value() : s.molar_volume();
+                };
+                const auto prediction = predict(model, row);
+                CHECK(agree(name + "/" + prediction.unit, "excess", prediction.unit.c_str(), prediction.value.value(),
+                    read(mix) - .5 * (read(a) + read(b)), 0., 1e-10, fields({field("T", t), field("P", p)})));
+                row.composition = {1., 0.};
+                row.pure_branches[1] = DensityBranch::Unspecified;
+                const auto endpoint = predict(model, row);
+                CHECK(endpoint.value == 0. && differentiate(model, row, endpoint).value == std::vector<double>(2, 0.));
+                row.pure_branches[1] = liquid;
+            }
+            row.pure_branches.clear();
+        }
+        row.composition = brine ? std::vector<double>{.96, 0., 0., .02, .02, 0., 0., 0., 0.} : std::vector<double>{1., 0.};
+        row.species = {1};
+        row.kind = O::HenryConstant;
+        row.scale = p;
+        request.observations.push_back(row);
+        const auto phi = [](const State& s) { return s.log_fugacity_coefficient.value().at(1).value(); };
+        const auto h = predict(model, row);
+        CHECK(agree(name + "/H", "H", "Pa", h.value.value(), p * std::exp(phi(state(row.composition))), 0., 1e-10,
+            fields({field("T", t), field("P", p)})));
+        row.kind = gamma;
+        row.scale = 1.;
+        request.observations.push_back(row);
+        const auto limit = predict(model, row).value.value();
+        auto pure = std::vector<double>(row.composition.size());
+        pure[1] = 1.;
+        const auto denominator = phi(state(pure));
+        const auto defect = [&](double x) {
+            auto diluted = row.composition;
+            for (auto& fraction : diluted) fraction *= 1. - x;
+            diluted[1] = x;
+            return phi(state(diluted)) - denominator - limit;
+        };
+        // First-order convergence halves the defect. The quadratic correction shrinks by four.
+        const double coarse = defect(1e-3), fine = defect(5e-4), last = defect(2.5e-4);
+        CHECK(truth(name + "/dilution", 2 * std::abs(2 * last - fine) < std::abs(2 * fine - coarse)
+            && std::abs(2 * fine - coarse) < std::abs(fine) && std::abs(last) < std::abs(fine),
+            fields({field("coarse", coarse), field("fine", fine), field("last", last), field("limit", limit)})));
+        verify_columns("reference/" + name, request, evaluated_columns(request, {0., 0.}));
+        if (binary) {
+            auto tied = request;
+            auto& coordinates = tied.coordinates.coordinates;
+            const auto ratio = coordinates[1].origin / coordinates[0].origin;
+            coordinates.resize(1);
+            coordinates[0].targets.push_back({energy, {1}, ratio});
+            verify_columns("reference/tied", tied, evaluated_columns(tied, {0.}));
+            for (const auto& target : request.observations) {
+                auto individual = request;
+                individual.coordinates.coordinates.resize(1);
+                individual.observations = {target, target};
+                individual.observations.back().temperature += 2.;
+                CHECK(!same_state(individual.observations.front(), individual.observations.back()));
+                recover("reference/" + predict(model, target).unit, individual, {.25});
+            }
+        }
+        if (brine) {
+            row.kind = O::ExcessEnthalpy;
+            row.pure_branches.assign(row.composition.size(), liquid);
+            CHECK(predict(model, row).message.find("occupied ion") != std::string::npos);
+            row.kind = O::HenryConstant;
+            row.composition = pure;
+            row.species = {3};
+            CHECK(predict(model, row).message.find("neutral solute") != std::string::npos);
+        }
+    }
+    auto ternary = properties_support::neutral_ternary();
+    ternary.dispersion_energy_over_k[1] = 0.;
+    const HelmholtzModel singular(ternary, {{energy, {1}}, {ParameterFamily::SigmaConstant, {2}}});
+    Observation probe;
+    probe.temperature = 140.;
+    probe.pressure = 1e6;
+    probe.composition = {0., 0., 1.};
+    probe.branch = liquid;
+    probe.species = {1};
+    probe.kind = O::HenryConstant;
+    const auto center = predict(singular, probe);
+    const auto gradient = differentiate(singular, probe, center);
+    CHECK(center.value && gradient.central_value == center.value && gradient.status == ObservationStatus::ActionUnavailable);
+    CHECK(gradient.parameter_actions.at(0).status == PropertyActionStatus::UnlikeEnergyRoot &&
+        !gradient.parameter_actions[0].action && std::isfinite(gradient.value.at(1)));
+    const HelmholtzModel neutral(properties_support::neutral_ternary(), {{energy, {2}}});
+    probe.species = {0};
+    probe.pressure = 1e5;
+    auto refused = probe;
+    refused.kind = gamma;
+    const auto unavailable = predict(neutral, refused);
+    CHECK(unavailable.status == ObservationStatus::ReferenceUnavailable && unavailable.message.find("pure liquid") != std::string::npos);
+    auto projected = unavailable;
+    project_prediction(neutral, probe, projected);
+    CHECK(projected.status == ObservationStatus::Available && projected.value);
+    const auto actions = differentiate_group(neutral, {&refused, &probe}, unavailable);
+    CHECK(actions[0].status == unavailable.status && actions[1].status == ObservationStatus::Available &&
+        actions[1].value == differentiate(neutral, probe, projected).value);
+    probe.kind = O::ExcessVolume;
+    probe.composition = {.5, 0., .5};
+    probe.pure_branches = {liquid, DensityBranch::Unspecified, liquid};
+    const auto bad = predict(neutral, probe);
+    CHECK(bad.status == ObservationStatus::ReferenceUnavailable && bad.message.find("pure component 0") != std::string::npos);
 }
 
 void check_response_observations() {
@@ -499,6 +642,7 @@ void check_cell_potential() {
 int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
+        {{"native.regression.reference-observations", "reference"}, check_reference_observations},
         {{"native.regression.response-observations", "response"}, check_response_observations},
         {{"native.regression.virial-observations", "virial"}, check_virial_observations},
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},

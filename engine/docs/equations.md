@@ -48,7 +48,7 @@ $$
 - Status: Exact derivation
 - Source: Fugacity definition with the raw density-standard reference of `neutral_reaction_reference_transfer`
 - Description: Insert an absent neutral molecule into a normalized electroneutral liquid background b at fixed T and P along x = (1−ε)b + εe_i. The symmetric mole-fraction activity coefficient additionally requires a qualified pure liquid at T and P.
-- Change note: A salt formula amount ξ in mol on a fixed solvent blend defines the endpoint secant in kg/mol of formula units. H^px is in Pa and H^pm in Pa kg/mol. Positive k denotes salting out. Parameter derivatives hold T, P and b fixed.
+- Change note: A salt formula amount ξ in mol on a fixed solvent blend defines the endpoint secant in kg/mol of formula units. H^px is in Pa and H^pm in Pa kg/mol. Positive k denotes salting out. Parameter derivatives hold T, P and b fixed. HenryConstant observes H^px in Pa. InfiniteDilutionActivityCoefficient observes the natural logarithm of the symmetric activity coefficient.
 
 $$
 \begin{aligned}
@@ -1475,7 +1475,7 @@ $$
 - Status: Exact derivation
 - Source: Euler homogeneity in `homogeneous_free_energies`, `residual_enthalpy` and the ideal entropy of mixing
 - Description: SI molar differences from explicitly selected pure states at common T and P, with frozen composition and the same model.
-- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches.
+- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches. ExcessEnthalpy and ExcessVolume use the same qualified states for their pressure-closed parameter derivatives.
 
 $$
 \begin{aligned}
