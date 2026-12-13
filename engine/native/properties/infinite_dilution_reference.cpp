@@ -1221,7 +1221,10 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
                 // Start with the tangent intercept. Expand within a half anchor window until signs differ.
                 const double span = rho * anchor.pressure_density_derivative *
                                     std::expm1(policy::DENSITY_ANCHOR_LOG_WINDOW.value / 2);
-                next = q - std::clamp(step ? 2 * correction : correction, -span, span);
+                // Separate the two pressure closure intervals even when the tangent is already within tolerance.
+                const double distance = std::max(step ? 2 * best.projected_error_pa : best.projected_error_pa,
+                                                 2 * best.pressure_tolerance_pa);
+                next = q - std::copysign(std::min(distance, span), correction);
                 // Lower boundary of the regular pressure interval (#469, #471), in Pa.
                 constexpr double minimum_pressure = 1;
                 if (correction > 0 && q <= minimum_pressure) {
@@ -1236,11 +1239,33 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
                 out.cause = "no representable pressure step toward the equality";
                 return out;
             }
-            out.trial_pressure_pa = next;
-            // A cold retry after an anchor miss could silently select a disconnected root.
-            auto trial = model.state_at_pressure(t, next, pure, Branch::Liquid, rho, false, true);
-            out.trial_closure = trial.density_pressure_closure;
-            if (!admitted(trial)) return out;
+            State trial;
+            for (;;) {
+                out.trial_pressure_pa = next;
+                out.trial_closure.reset();
+                try {
+                    trial = model.state_at_pressure(t, next, pure, Branch::Liquid, rho, false, true);
+                    out.trial_closure = trial.density_pressure_closure;
+                    if (admitted(trial)) break;
+                    if (out.status != Outcome::PressureLimit) return out;
+                } catch (const core::ConvergenceFailure &error) {
+                    if (error.record.stop != core::Stop::left_domain) throw;
+                    out.cause = error.what();
+                } catch (const core::FluidDomainError &error) {
+                    out.cause = error.what();
+                }
+                // A local anchor miss can overshoot a crossing. Stay connected and charge each trial to the budget.
+                scope.probe("osmotic_pressure_limit", {q, next}, step, out.cause.c_str());
+                const double shorter = q + (next - q) / 2;
+                if (shorter == q || shorter == next) {
+                    out.status = Outcome::PressureLimit;
+                    return out;
+                }
+                out.status = Outcome::Unresolved;
+                if (++step == budget) return out;
+                out.cause.clear();
+                next = shorter;
+            }
             if (trial.molar_density == rho) {
                 out.cause = "pressure correction retained the same density within the density closure allowance";
                 return out;

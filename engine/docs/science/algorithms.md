@@ -3947,8 +3947,13 @@ stops here. For the exact request, start at $P$ and follow the sign of
 $-F$ toward the unique possible crossing. Limit the pressure step by the
 local pressure slope times a half-window density displacement from ALG-DENSITY.
 Use the tangent intercept initially and twice the remaining Newton correction
-while seeking opposite signs. Close each trial strictly from its preceding
-liquid density anchor. A failed anchored trial never starts a cold search.
+while seeking opposite signs. In this search, request at least twice the
+current pressure allowance so that the anchor and trial can resolve
+distinct pressures, subject to the same window and pressure bounds.
+Close each trial strictly from its preceding liquid density anchor. If
+the step leaves the local liquid domain, record the miss and halve the
+step from that anchor within the same iteration budget. Never restart
+from a cold search or accept an unclosed pressure as an interval endpoint.
 Keep the evaluated pure endpoints, signed $RTF$ in J/mol and
 $RT|F|/v^*$ in Pa. At opposite signs refine from the smaller absolute
 residual with the ALG-DENSITY interior Newton step or bracket midpoint.

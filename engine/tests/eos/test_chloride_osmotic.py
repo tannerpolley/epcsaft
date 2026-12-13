@@ -85,6 +85,40 @@ def test_osmotic_pressure_uses_the_named_liquid_and_solution_pressure() -> None:
         ref.osmotic_pressure(x=(0., 1.), solvent="s0")
 
 
+@pytest.mark.parametrize("temperature, pressure, x", [
+    pytest.param(300., 5e6, (0.04224, 0.95776), id="near-liquid-limit"),
+    pytest.param(298.15, 5e7, (1e-7, 0.9999999), id="within-density-allowance"),
+])
+def test_osmotic_crossing_on_connected_liquid(
+    temperature: float, pressure: float, x: tuple[float, float],
+) -> None:
+    from epcsaft import OsmoticPressureStatus, tolerances
+    from tests.native_inputs import ETHANE, parameters
+
+    model = Mixture(parameters((ETHANE, ETHANE), [("k_ij", (0, 1), 0.)]))
+    ref = model.reference(temperature, pressure, solvent_fractions=(0., 1.))
+    result = ref.osmotic_pressure(x=x, solvent="s1")
+    assert result.status == OsmoticPressureStatus.Available, result.cause
+    assert result.value is not None and 0 < result.value < pressure
+    assert result.lower and result.upper and result.candidate
+    assert result.lower.residual_j_per_mol <= 0 <= result.upper.residual_j_per_mol
+    assert abs(result.candidate.residual_j_per_mol) <= result.chemical_tolerance_j_per_mol
+    assert result.candidate.projected_error_pa <= result.candidate.pressure_tolerance_pa
+
+    # Cold liquid closures independently check the returned pressure via solvent fugacity.
+    pure = model.state(temperature, P=pressure - result.value, x=ref.solvent_fractions, phase="liquid")
+    solution = model.state(temperature, P=pressure, x=x, phase="liquid")
+    for state in (pure, solution):
+        assert state.density_pressure_closure and state.density_pressure_closure.requested_tolerance_met
+        assert not state.density_branch_mismatch and state.pressure_density_derivative > 0
+    assert pure.fugacity and solution.fugacity
+    assert pure.fugacity[1] is not None and 0 < pure.fugacity[1] < math.inf
+    assert solution.fugacity[1] is not None and 0 < solution.fugacity[1] < math.inf
+    # The reduced pressure tolerance bounds the log fugacity residual for both liquids here.
+    reduced = next(row.value for row in tolerances() if row.name == "DENSITY_ROOT_RESIDUAL")
+    assert pure.fugacity[1] == pytest.approx(solution.fugacity[1], rel=reduced, abs=0)
+
+
 def test_osmotic_pressure_no_crossing_keeps_the_finite_interval() -> None:
     from epcsaft import OsmoticPressureStatus
     from tests.native_inputs import ETHANE, parameters
