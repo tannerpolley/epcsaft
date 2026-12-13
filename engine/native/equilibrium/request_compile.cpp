@@ -895,6 +895,11 @@ IdealMoleFraction::IdealMoleFraction(std::vector<std::string> ids, std::vector<i
     return std::nullopt;
 }()) {}
 
+// A physical activity contraction must cancel arbitrary single-ion gauge shifts exactly.
+bool conserves_charge(const std::vector<int>& z, const std::vector<double>& nu) {
+    return exact_zero_dot(std::vector<double>(z.begin(), z.end()), nu);
+}
+
 CompiledSystem compile_problem(const IdealMoleFraction& model, const EquilibriumProblem& request) {
     if (request.prescribed_liquid_composition) throw std::invalid_argument("prescribed liquid requires a Helmholtz model");
     core::Scope scope("compile_problem");
@@ -924,7 +929,7 @@ CompiledSystem compile_problem(const IdealMoleFraction& model, const Equilibrium
     for (const auto& reaction : request.reactions) {
         if (reaction.reference || reaction.affinity_j_per_mol)
             throw std::invalid_argument("ideal mole-fraction model refuses reaction references and affinities");
-        if (!exact_zero_dot(z, reaction.stoichiometry)) throw std::invalid_argument("reaction violates z: " + reaction.name);
+        if (!conserves_charge(model.charge_number, reaction.stoichiometry)) throw std::invalid_argument("reaction violates z: " + reaction.name);
     }
     const auto targets = reaction_target_series(request.temperature.value, request.reactions, 0, nullptr,
                                                 model.standard_state_id());

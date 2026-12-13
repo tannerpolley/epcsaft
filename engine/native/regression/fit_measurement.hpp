@@ -119,17 +119,15 @@ struct MeasurementChart final {
                 if (input.kind == K::MoleFraction) {
                     require(input.species < count && x[input.species] > 0.0
                         && std::find(group.dependent_species.begin(), group.dependent_species.end(), input.species) == group.dependent_species.end(), "independent feed species is absent or dependent");
-                    value = x[input.species]; dx[input.species] = 1.0;
+                    value = x[input.species];
                     const auto d = group.dependent_species[0];
                     if (group.dependent_species.size() == 1) {
                         require(charges[d] == 0 && charges[input.species] == 0, "charged feed chart needs two distinct dependent charges");
-                        dx[d] = -1.0;
                     } else {
                         const auto e = group.dependent_species[1];
                         require(charges[d] != charges[e], "singular normalization/charge block");
-                        dx[d] = double(charges[e] - charges[input.species]) / double(charges[d] - charges[e]);
-                        dx[e] = -1.0 - dx[d];
                     }
+                    close_composition_column(dx, charges, input.species, group.dependent_species);
                 }
                 require(std::isfinite(value) && value >= input.lower && value <= input.upper
                     && (input.sigma == 0.0 || input.lower < input.upper), "measured input outside its physical box");

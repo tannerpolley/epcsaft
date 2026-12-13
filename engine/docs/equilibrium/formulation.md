@@ -79,6 +79,27 @@ objective is zero; it is not physical Gibbs energy. Density and packing arrays
 are empty. Endpoint Jacobian rank is checked. EOS-only solved-state actions,
 stability searches and caloric conditions are unavailable for this model.
 
+Use `PhaseSnapshot(T=..., P=..., kind=..., x=...)` for an independently
+specified liquid or vapor. Supply positive K and Pa, normalized neutral mole
+fractions and optional species support. Ideal molarity requires `amount_mol`.
+`reaction_affinity(model, phase, reaction, conserved_rows=..., neutral_reference=...)`
+checks the products-positive direction against independently supplied conserved
+species mappings and charge. The optional source declaration has the same
+meaning as in Problem. EqID: `reaction_driving_force` gives the sign of the result.
+
+`phase_transfer_driving_force(model, donor, receiver, transfer)` uses a neutral
+species mapping and the same EOS density standard at both endpoints.
+EqID: `phase_transfer_driving_force` gives the orientation. Both calls expose
+`status`, `cause`, `affinity_j_per_mol` and `affinity_over_rt`. A missing
+standard, gauge dependence, unavailable species or unavailable branch has a
+distinct status. Neither call solves a chemical or phase equilibrium problem.
+Each EOS snapshot must lie on the requested density side when a loop is
+detected. A charged composition with permittivity lacking a unit vacuum
+limit requires a liquid-side witness. A refused branch returns
+`PhaseUnavailable`. Exceeding a parameter fit range keeps the calculated
+force and reports a warning and `domain_violations`. Phase 0 identifies
+the reaction snapshot or donor, and phase 1 identifies the receiver.
+
 The explicit `reaction_activities(model, result)` call reads dimensionless species
 activities and their logarithms at each returned phase composition and density,
 including a finite candidate that misses its requested criterion. It performs

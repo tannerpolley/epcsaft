@@ -271,6 +271,19 @@ void homogeneous_responses() {
     const auto thermal = p3_binary_record();
     const HelmholtzModel model(parameters, active, thermal);
     const auto state = model.state_at_pressure(T, P, x, branch, {}, true);
+    const auto factor = model.thermodynamic_factor(T, P, x, branch, 2, {1});
+    const double gamma = factor.gamma.at(0).at(0).value();
+    CHECK(close(-gamma, factor.eos_gauge_rows.at(1).at(0).value(), 1e-10));
+    // FeOs 0.11.0 PC-SAFT State.ln_phi(), neutral_binary parameters, k12=0, vapor
+    // at T,P above. Densities across all six roots lie in [199.97, 200.03] mol/m³.
+    action_ladder("FeOs-factor", {gamma, -gamma}, 0.001, [&](double h) {
+        const std::array<Values, 6> phi{{
+            {-0.006041602285837652, -0.03515569286704119}, {-0.006121778245565885, -0.03510224253342312},
+            {-0.006061762035927211, -0.0351424202005218}, {-0.006101849937817306, -0.03511569497087022},
+            {-0.006071812946555975, -0.03513576136839146}, {-0.0060918568877543385, -0.03512239874571044}}};
+        const auto& row = phi[(std::abs(h) == 0.004 ? 0 : std::abs(h) == 0.002 ? 2 : 4) + (h > 0)];
+        return Values{x[0] * (std::log(x[0] + h) + row[0]), x[1] * (std::log(x[1] - h) + row[1])};
+    });
     const auto rho = state.molar_density;
     const std::vector rows{O::SpeedOfSound, O::IsothermalCompressibility, O::IsobaricExpansivity, O::JouleThomsonCoefficient};
     const auto read = [](const State& s) -> Values {
@@ -399,6 +412,20 @@ void phase_amount_actions() {
     const auto liquid = DensityBranch::Liquid;
     const auto brine_state = brine.state_at_pressure(298.15, 1e5, z, liquid, {}, true, false, PartialHeatCapacities::Include);
     const auto brine_rho = brine_state.molar_density;
+    const auto factor = brine.thermodynamic_factor(298.15, 1e5, z, liquid, 2, {0, 2}, {{0, 1, 1}});
+    CHECK(factor.chart == std::vector<Values>({{-2}, {1}, {1}}));
+    const double plus = factor.eos_gauge_rows[1][0].value(), minus = factor.eos_gauge_rows[2][0].value();
+    const double physical = factor.neutral_actions[0][0].value();
+    CHECK(close(plus + minus, 0.1 * physical, 1e-10));
+    CHECK(close(factor.eos_gauge_rows[0][0].value(), -plus - minus, 1e-10));
+    action_ladder("brine-factor", {physical, plus, minus, plus - 0.2, minus + 0.2, physical}, 1e-4, [&](double h) {
+        const Values y{0.8 - 2*h, 0.1 + h, 0.1 + h};
+        const auto s = brine.state_at_pressure(298.15, 1e5, y, liquid, brine_rho);
+        CHECK(s.pressure_density_derivative > 0 && s.density_branch == liquid);
+        const double c = std::log(y[1]) + s.log_fugacity_coefficient->at(1).value();
+        const double d = std::log(y[2]) + s.log_fugacity_coefficient->at(2).value();
+        return Values{c+d, 0.1*c, 0.1*d, 0.1*(c+y[0]), 0.1*(d-y[0]), (c+y[0])+(d-y[0])};
+    });
     const auto ion = brine.log_fugacity_amount_jacobian(298.15, 1e5, z, liquid, 2.0, brine_rho);
     CHECK(ion.formal_ionic);
     const auto salt_row = [&](int i) { return ion.jacobian[i][1].action.value() + ion.jacobian[i][2].action.value(); };
@@ -472,6 +499,16 @@ void caloric_partials() {
     ideal.ideal_gas = true;
     ideal.charge_number = {0, 0};
     ideal.molar_mass_kg_per_mol = {0.02, 0.03};
+    const HelmholtzModel ideal_model(ideal);
+    const auto vapor = DensityBranch::Vapor;
+    CHECK(close(ideal_model.thermodynamic_factor(300, 1e5, x, vapor, 2, {1}).gamma[0][0].value(), 1, 1e-12));
+    const equilibrium::PhaseSnapshot donor{300, 2e5, equilibrium::PhaseKind::Vapor, x, {}, {}, {}};
+    auto receiver = donor;
+    receiver.pressure = 1e5;
+    const auto forward = equilibrium::phase_transfer_driving_force(ideal_model, donor, receiver, {1, 0});
+    const auto reverse = equilibrium::phase_transfer_driving_force(ideal_model, receiver, donor, {1, 0});
+    CHECK(close(forward.affinity_over_rt.value(), std::log(2.), 1e-12));
+    CHECK(close(reverse.affinity_over_rt.value(), -std::log(2.), 1e-12));
     auto incomplete = thermal;
     incomplete.component_intervals[1].clear();
     const auto gas = HelmholtzModel(ideal, {}, incomplete).state(300, 100, x, true, PartialHeatCapacities::Include);
