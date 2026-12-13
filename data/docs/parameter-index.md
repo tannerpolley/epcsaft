@@ -17,6 +17,10 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `feos-gross-sadowski-2001` | 1 | 1 | Gross and Sadowski 2001 Table 2 nonassociating pure fluids as distributed by FeOs; values equal gross-sadowski-2001. |
 | `feos-gross-sadowski-2002` | 1 | 1 | Gross and Sadowski 2002 Table 1 associating pure fluids (FeOs) with explicit Wolbach-Sandler rules; supply k_ij for a mixture. |
 | `feos-gross-sadowski-2002-binary` | 1 | 1 | Nine FeOs Gross–Sadowski 2002 constant binary dispersion interactions paired with the exact FeOs 2001/1 and 2002/1 pure records. |
+| `feos-rehner2023-hetero` | 1 | 1 | Rehner 2023 heterosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions. |
+| `feos-rehner2023-homo` | 1 | 1 | Rehner 2023 homosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions. |
+| `feos-sauer2014-hetero` | 1 | 1 | Sauer 2014 heterosegmented GC-PC-SAFT groups for explicit materialization without a binary table. |
+| `feos-sauer2014-homo` | 1 | 1 | Sauer 2014 homosegmented GC-PC-SAFT groups for explicit materialization without a binary table. |
 | `figiel-2025-aqueous-iodides` | 3 | 2, 3 | Figiel 2025 aqueous NaI and KI at 298.15 K and 1 bar. |
 | `figiel-2025-chloride-activity-refit` | 2 | 2 | Provisional (relaxed target): aqueous MgCl2 and CaCl2 refit on the Figiel 2025 set; the packet description states its measured errors. |
 | `figiel-2025-chloride-mixture-refit` | 4 | 1, 2, 3, 4 | Aqueous chloride brines at 298.15 K: /2 adds the issue-658 Li calibration and opt-in Li-Mg term under owner-amended limits; Yao is calibration, covariance is withheld at the Born bound. The unchanged /1 Na/Mg/Ca basis retains its r1408 exception. See each packet's domain and claim limits. |
