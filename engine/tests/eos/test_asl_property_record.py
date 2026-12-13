@@ -20,7 +20,10 @@ import numpy as np
 import pytest
 from pyomo.environ import ConcreteModel, Constraint, ExternalFunction, value  # type: ignore[import-untyped]
 
-from epcsaft import ActiveParameter, IdealDIPPR107, IdealNASA7, IdealNASA9, IdealPolynomial, IdealShomate, Mixture, Parameters, Pure
+from epcsaft import (
+    ActiveParameter, IdealCorrelation, IdealDIPPR107, IdealInterval, IdealNASA7, IdealNASA9, IdealPolynomial,
+    IdealShomate, Mixture, Parameters, Pure, ThermochemistryRecord,
+)
 from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R
 from epcsaft import IdealOscillatorSum, IdealScaledPolynomial, OsmoticPressureStatus, State, _core, regression
 from epcsaft.parameters import document_mapping
@@ -236,15 +239,15 @@ def test_every_thermochemistry_form_exports(form: Any) -> None:
     assert_callback_equals_native(model)
 
 
-@pytest.mark.parametrize("form", [
-    IdealOscillatorSum([8., 4., 2., 800.], 275., 100., 25.),
-    IdealScaledPolynomial([32., 100., 400., .5, .3, .2, .1], 275., 100., 25.),
+@pytest.mark.parametrize("cls,coeffs", [
+    (IdealOscillatorSum, [8., 4., 2., 800.]),
+    (IdealScaledPolynomial, [32., 100., 400., .5, .3, .2, .1]),
 ])
-def test_thermal_coefficient_change_at_fixed_species(form: Any) -> None:
+def test_thermal_coefficient_change_at_fixed_species(cls: Any, coeffs: list[float]) -> None:
     params = Parameters.from_json(parameters_json("gross-2001-propane", 3), components=["propane"])
+    form = cls(coeffs, 275., 100., 25.)
     original = Pure(params, thermochemistry=record(form))
-    form.coefficients = [*form.coefficients[:-1], 2*form.coefficients[-1]]
-    changed = Pure(params, thermochemistry=record(form))
+    changed = Pure(params, thermochemistry=record(cls([*coeffs[:-1], 2*coeffs[-1]], 275., 100., 25.)))
     values = []
     for model in (original, changed, original):
         text = property_asl_record(model)
@@ -254,6 +257,22 @@ def test_thermal_coefficient_change_at_fixed_species(form: Any) -> None:
         assert value == batch.results[0].value
         values.append(value)
     assert values[0] == values[2] != values[1]
+    # Endpoint ownership survives ASL export: T = 250 K is admitted only when lower_inclusive is True.
+    closed_interval = IdealInterval(250., 450., True, True, IdealCorrelation(form, 1e5))
+    open_interval = IdealInterval(250., 450., False, True, IdealCorrelation(form, 1e5))
+    closed_model = Pure(params, thermochemistry=ThermochemistryRecord(1e5, [[closed_interval]]))
+    open_model = Pure(params, thermochemistry=ThermochemistryRecord(1e5, [[open_interval]]))
+    closed_value = property_fgh(property_asl_record(closed_model), [250., 1e6, 1.], 1, 0)[0]
+    native_closed = closed_model.pressure_actions(250., 1e6, phase="liquid", directions=[PressureActionDirection()],
+                                                  observables=[PropertyObservable.TotalEnthalpy]).results[0].value
+    assert closed_value == native_closed
+    with pytest.raises(RuntimeError, match="epcsaft_property:"):
+        property_fgh(property_asl_record(open_model), [250., 1e6, 1.], 1, 0)
+    # Entropy anchor and source pressure enter the ASL record distinctly.
+    shifted = cls(coeffs, 275., 100., 125.)
+    assert property_asl_record(Pure(params, thermochemistry=record(shifted))) != property_asl_record(original)
+    p2_interval = IdealInterval(200., 450., True, True, IdealCorrelation(form, 2e5))
+    assert property_asl_record(Pure(params, thermochemistry=ThermochemistryRecord(2e5, [[p2_interval]]))) != property_asl_record(original)
 
 
 CHARGED = {"NaCl": (("held-cameretti-sadowski-2008", 3), BRINE, [0.96, 0.02, 0.02], [0.0, 1.0, 1.0]),

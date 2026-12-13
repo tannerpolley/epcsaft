@@ -260,6 +260,144 @@ void check_legacy_rank_refusal() {
     CHECK(std::isnan(after.first) && after.second == cold.second);
 }
 
+void check_asl_ideal_correlation_roundtrip_and_request_identity() {
+    using namespace epcsaft;
+    ParameterDocument doc;
+    doc.component_ids = {"A"};
+    doc.base_choice = "pc-saft";
+    doc.association_choice = doc.electrolyte_choice = doc.permittivity_choice = "none";
+    const auto add = [&](const char* name, double value, const char* unit) {
+        doc.entries.push_back({name, name, {0}, value, unit});
+    };
+    add("molar_mass", 0.044097, "kilogram / mole");
+    add("charge_number", 0.0, "elementary-charge");
+    add("segment_count", 2.0020, "dimensionless");
+    add("sigma_constant", 3.6184, "angstrom");
+    add("dispersion_energy_over_k", 208.11, "kelvin");
+    const auto params = build_parameters(doc);
+    const auto eval_hs = [](const HelmholtzModel& model, double T, double rho) {
+        const auto batch = model.density_actions(T, rho, {1.0}, {PropertyObservable::TotalEnthalpy, PropertyObservable::TotalEntropy}, {});
+        CHECK(batch.results.size() == 2 && batch.results[0].status == PropertyActionStatus::Available
+            && batch.results[1].status == PropertyActionStatus::Available
+            && batch.results[0].value && batch.results[1].value);
+        return std::pair{*batch.results[0].value, *batch.results[1].value};
+    };
+    const auto make_record = [](const decltype(IdealCorrelation::form)& form, double lower, double upper, bool inc_lo,
+                                bool inc_hi, double p_source, double p_std) {
+        ThermochemistryRecord thermo;
+        thermo.standard_pressure = p_std;
+        thermo.component_intervals = {{IdealInterval{lower, upper, inc_lo, inc_hi, IdealCorrelation{form, p_source}}}};
+        return thermo;
+    };
+
+    const IdealOscillatorSum osc{{8.314462618, 4.0, 31.94, 800.0, 29.98, 2382.0}, 298.15, 1234.5, 270.1};
+    const IdealScaledPolynomial wil{{4.0 * GAS_CONSTANT_J_PER_MOL_K, 21.5 * GAS_CONSTANT_J_PER_MOL_K, 1068.68,
+                                     0.0977518, -16.3067, 26.2524, -12.6785}, 400.0, 2345.6, 161.2};
+
+    // 1. ASL round-trip must preserve TotalEnthalpy, TotalEntropy, source-pressure shift and endpoint ownership.
+    for (const auto& form : {decltype(IdealCorrelation::form){osc}, decltype(IdealCorrelation::form){wil}}) {
+        const HelmholtzModel base(params, {}, make_record(form, 250.0, 600.0, true, true, 1.0e5, 1.0e5));
+        const auto decoded = prepare_property(eq::asl_property_record(doc, base, false, {}, {}, {}));
+        const auto [h0, s0] = eval_hs(base, 350.0, 100.0);
+        const auto [hd, sd] = eval_hs(*decoded->model, 350.0, 100.0);
+        CHECK(h0 == hd && s0 == sd);
+
+        auto shifted_form = form;
+        std::visit([](auto& c) {
+            if constexpr (ideal_has_anchor<std::decay_t<decltype(c)>>) c.reference_entropy += 100.0;
+        }, shifted_form);
+        const HelmholtzModel shifted_s(params, {}, make_record(shifted_form, 250.0, 600.0, true, true, 1.0e5, 1.0e5));
+        const auto decoded_s = prepare_property(eq::asl_property_record(doc, shifted_s, false, {}, {}, {}));
+        const auto [hs, ss] = eval_hs(*decoded_s->model, 350.0, 100.0);
+        CHECK(hs == h0 && std::abs((ss - s0) - 100.0) <= 1.0e-11);
+
+        const HelmholtzModel doubled_p(params, {}, make_record(form, 250.0, 600.0, true, true, 2.0e5, 1.0e5));
+        const auto decoded_p = prepare_property(eq::asl_property_record(doc, doubled_p, false, {}, {}, {}));
+        const auto [hp, sp] = eval_hs(*decoded_p->model, 350.0, 100.0);
+        CHECK(hp == h0 && std::abs((sp - s0) - GAS_CONSTANT_J_PER_MOL_K * std::log(2.0)) <= 1.0e-11);
+
+        const HelmholtzModel open_lo(params, {}, make_record(form, 250.0, 600.0, false, true, 1.0e5, 1.0e5));
+        const auto decoded_open = prepare_property(eq::asl_property_record(doc, open_lo, false, {}, {}, {}));
+        CHECK(decoded->model->density_actions(250.0, 100.0, {1.0}, {PropertyObservable::TotalEntropy}, {})
+                  .results[0].status == PropertyActionStatus::Available);
+        CHECK(decoded_open->model->density_actions(250.0, 100.0, {1.0}, {PropertyObservable::TotalEntropy}, {})
+                  .results[0].status == PropertyActionStatus::OutsideInterval);
+    }
+
+    // 2. Structured equilibrium request identity (same_declaration / refresh_problem) must detect every caloric change.
+    const HelmholtzModel model(equilibrium_support::synthetic_reactive_ternary());
+    const std::vector<std::string> species{"A", "B", "C"};
+    auto make_problem = [&](const IdealInterval& interval) {
+        eq::EquilibriumProblem p;
+        p.temperature = eq::FreeValue::fixed(350.0);
+        p.pressure = eq::FreeValue::fixed(1.0e5);
+        p.feed.kind = eq::FeedKind::Amounts;
+        p.feed.values = {0.8, 0.2, 0.0};
+        eq::PhaseSpec liquid;
+        liquid.name = "L";
+        liquid.kind = eq::PhaseKind::Liquid;
+        liquid.support = {0, 1};
+        liquid.support_declared = true;
+        p.phases = {liquid};
+        p.topology_declared = true;
+        p.source_reference = NeutralReferenceDeclaration{0, {0.0, 1.0, 1.0}, 1.0, {}};
+        eq::SolidSpec solid;
+        solid.name = "S";
+        solid.stoichiometry = {0.0, 1.0, 0.0};
+        solid.equilibrium_constant = 1.0;
+        solid.reference = ReactionReference{1.0e5, {}};
+        solid.molar_volume_m3_per_mol = 1.0e-5;
+        solid.amount = eq::AmountSpec::pinned(0.0);
+        solid.calorics = {interval};
+        p.solids = {solid};
+        return p;
+    };
+
+    const IdealInterval base_osc{250.0, 600.0, true, true, IdealCorrelation{osc, 1.0e5}};
+    const auto base_problem = make_problem(base_osc);
+    const auto compiled = eq::compile_problem(model, base_problem, species);
+    {
+        epcsaft::core::Capture trace(true);
+        const auto reused = eq::refresh_problem(model, base_problem, species, compiled);
+        CHECK(spans(trace, "compile_problem") == 0);
+        CHECK(reused.problem.solids.size() == 1);
+    }
+
+    auto osc_coeff = osc; osc_coeff.coefficients.back() += 1.0;
+    auto osc_tr = osc; osc_tr.reference_temperature += 1.0;
+    auto osc_hr = osc; osc_hr.reference_enthalpy += 1.0;
+    auto osc_sr = osc; osc_sr.reference_entropy += 1.0;
+    auto wil_coeff = wil; wil_coeff.coefficients.back() += 0.1;
+    auto wil_sr = wil; wil_sr.reference_entropy += 10.0;
+    const std::vector<IdealInterval> osc_mutations = {
+        {250.0, 600.0, true, true, IdealCorrelation{osc_coeff, 1.0e5}},
+        {250.0, 600.0, true, true, IdealCorrelation{osc_tr, 1.0e5}},
+        {250.0, 600.0, true, true, IdealCorrelation{osc_hr, 1.0e5}},
+        {250.0, 600.0, true, true, IdealCorrelation{osc_sr, 1.0e5}},
+        {250.0, 600.0, true, true, IdealCorrelation{osc, 2.0e5}},
+        {251.0, 600.0, true, true, IdealCorrelation{osc, 1.0e5}},
+        {250.0, 601.0, true, true, IdealCorrelation{osc, 1.0e5}},
+        {250.0, 600.0, false, true, IdealCorrelation{osc, 1.0e5}},
+        {250.0, 600.0, true, false, IdealCorrelation{osc, 1.0e5}},
+        {250.0, 600.0, true, true, IdealCorrelation{wil, 1.0e5}},
+    };
+    for (const auto& mutated : osc_mutations) {
+        epcsaft::core::Capture trace(true);
+        const auto refreshed = eq::refresh_problem(model, make_problem(mutated), species, compiled);
+        CHECK(spans(trace, "compile_problem") == 1);
+        CHECK(refreshed.problem.solids[0].calorics[0].lower == mutated.lower);
+    }
+    const IdealInterval base_wil{250.0, 600.0, true, true, IdealCorrelation{wil, 1.0e5}};
+    const auto compiled_wil = eq::compile_problem(model, make_problem(base_wil), species);
+    for (const auto& mutated : {IdealInterval{250.0, 600.0, true, true, IdealCorrelation{wil_coeff, 1.0e5}},
+                                IdealInterval{250.0, 600.0, true, true, IdealCorrelation{wil_sr, 1.0e5}}}) {
+        epcsaft::core::Capture trace(true);
+        const auto refreshed = eq::refresh_problem(model, make_problem(mutated), species, compiled_wil);
+        CHECK(spans(trace, "compile_problem") == 1);
+        CHECK(refreshed.problem.solids[0].calorics[0].lower == mutated.lower);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -271,5 +409,6 @@ int main(int argc, char** argv) {
         {{"native.regression.asl-equilibrium-value-order", "ASLEquilibriumValueOrder"}, check_value_order},
         {{"native.regression.asl-reactive-lle-refused-value-seed", "ASLReactiveLLERefusedValueSeed"}, check_refused_value_seed},
         {{"native.regression.asl-equilibrium-legacy-rank-refusal", "ASLEquilibriumLegacyRankRefusal"}, check_legacy_rank_refusal},
+        {{"native.regression.asl-ideal-correlation-roundtrip-and-identity", "ASLIdealCorrelationRoundtripAndIdentity"}, check_asl_ideal_correlation_roundtrip_and_request_identity},
     });
 }

@@ -435,11 +435,15 @@ def test_source_correlations(tmp_path: Path, evidence: Any, species: str, t: flo
 
 @pytest.mark.parametrize("index,field,bad", [
     (0, "coefficients", MDEA[:2]), (0, "coefficients", MDEA[:-1]), (0, "coefficients", [0., *MDEA[1:]]),
-    (0, "coefficients", [*MDEA[:-1], -1.]), (0, "coefficients", [*MDEA[:-1], math.inf]),
-    (1, "coefficients", ETHANE + [1.]), (1, "coefficients", [*ETHANE[:2], 0., *ETHANE[3:]]),
+    (0, "coefficients", [True, *MDEA[1:]]), (0, "coefficients", [*MDEA[:-1], -1.]),
+    (0, "coefficients", [*MDEA[:-1], math.inf]), (1, "coefficients", ETHANE + [1.]),
+    (1, "coefficients", [*ETHANE[:2], 0., *ETHANE[3:]]), (1, "coefficients", [*ETHANE[:2], True, *ETHANE[3:]]),
     (1, "coefficients", [*ETHANE[:-1], math.nan]), (0, "reference_temperature_K", 0.),
-    (1, "reference_temperature_K", 299.), (1, "reference_entropy_J_per_mol_K", math.nan),
-    (0, "reference_enthalpy_J_per_mol", math.inf), (1, "form", "wilhoit"), (0, "lower_inclusive", 1),
+    (0, "reference_temperature_K", True), (1, "reference_temperature_K", 299.),
+    (1, "reference_entropy_J_per_mol_K", math.nan), (1, "reference_entropy_J_per_mol_K", False),
+    (0, "reference_enthalpy_J_per_mol", math.inf), (0, "reference_enthalpy_J_per_mol", True),
+    (0, "lower_K", True), (1, "upper_K", True),
+    (1, "form", "wilhoit"), (0, "lower_inclusive", 1),
 ])
 def test_correlation_admission(tmp_path: Path, index: int, field: str, bad: object) -> None:
     doc = correlation_document()
@@ -450,7 +454,9 @@ def test_correlation_admission(tmp_path: Path, index: int, field: str, bad: obje
 
 def test_correlation_packet_structure(tmp_path: Path) -> None:
     doc = correlation_document()
-    for pressure in (0., -1., math.inf):
+    with pytest.raises(ParameterError, match="form or version"):
+        load_correlations(tmp_path, doc | {"schema_version": True})
+    for pressure in (0., -1., math.inf, True):
         with pytest.raises(ParameterError, match="pressure"):
             load_correlations(tmp_path, doc | {"standard_pressure_Pa": pressure})
     mdea, ethane = doc["species"]

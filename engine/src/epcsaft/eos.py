@@ -206,13 +206,22 @@ class ThermochemistryPacket:
             The file is not valid JSON. Missing required keys raise ``KeyError``.
         """
         document = json.loads(Path(path).read_text(encoding="utf-8"))
-        form = (document.get("schema"), document.get("schema_version"), document.get("coefficient_order"))
+        version = document.get("schema_version")
+        if isinstance(version, bool) or version != 1:
+            raise ParameterError("unsupported thermochemistry packet form or version")
+        form = (document.get("schema"), version, document.get("coefficient_order"))
         polynomial = form == ("ideal-gas-cp-polynomial-records", 1, "ascending-centred-powers")
         correlations = form == ("ideal-gas-cp-correlation-records", 1, None)
         nasa9 = form == ("nasa-glenn-nasa9-records", 1, "a1 a2 a3 a4 a5 a6 a7 b1 b2".split())
         if not (polynomial or correlations or nasa9):
             raise ParameterError("unsupported thermochemistry packet form or version")
-        p0, species = document["standard_pressure_Pa"], document["species"]
+
+        def number(value: Any, label: str) -> float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ParameterError(f"expected numeric {label}")
+            return float(value)
+
+        p0, species = number(document["standard_pressure_Pa"], "standard_pressure_Pa"), document["species"]
         self.species_ids: tuple[str, ...] = tuple(item["species_id"] for item in species)
         if correlations and (not species or any(not isinstance(key, str) or not key for key in self.species_ids)):
             raise ParameterError("expected named thermochemistry species")
@@ -220,14 +229,20 @@ class ThermochemistryPacket:
             raise ParameterError("duplicate thermochemistry species")
 
         def interval(item: Any, last: bool) -> IdealInterval:
-            coefficients = item["coefficients"]
+            raw_coefficients = item["coefficients"]
+            if not isinstance(raw_coefficients, list):
+                raise ParameterError("expected an ideal coefficient array")
+            coefficients = [number(c, "coefficient") for c in raw_coefficients]
             cp: _core.IdealForm
             if nasa9:
                 lower_inclusive, upper_inclusive = True, last
                 cp = IdealNASA9(coefficients)
             else:
-                anchors = (item["reference_temperature_K"], item["reference_enthalpy_J_per_mol"],
-                           item["reference_entropy_J_per_mol_K"])
+                anchors = (
+                    number(item["reference_temperature_K"], "reference_temperature_K"),
+                    number(item["reference_enthalpy_J_per_mol"], "reference_enthalpy_J_per_mol"),
+                    number(item["reference_entropy_J_per_mol_K"], "reference_entropy_J_per_mol_K"),
+                )
                 if polynomial:
                     lower_inclusive, upper_inclusive = False, False
                     cp = IdealPolynomial(coefficients, *anchors)
@@ -235,8 +250,6 @@ class ThermochemistryPacket:
                     lower_inclusive, upper_inclusive = item["lower_inclusive"], item["upper_inclusive"]
                     if not isinstance(lower_inclusive, bool) or not isinstance(upper_inclusive, bool):
                         raise ParameterError("expected boolean interval ownership")
-                    if not isinstance(coefficients, list):
-                        raise ParameterError("expected an ideal coefficient array")
                     if item["form"] == "planck-einstein":
                         cp = IdealOscillatorSum(coefficients, *anchors)
                     elif item["form"] == "wilhoit-rmg":
@@ -245,10 +258,11 @@ class ThermochemistryPacket:
                         cp = IdealScaledPolynomial(coefficients, *anchors)
                     else:
                         raise ParameterError(f"unsupported ideal correlation {item['form']}")
-            return IdealInterval(item["lower_K"], item["upper_K"], lower_inclusive, upper_inclusive,
-                                 IdealCorrelation(cp, p0))
+            return IdealInterval(number(item["lower_K"], "lower_K"), number(item["upper_K"], "upper_K"),
+                                 lower_inclusive, upper_inclusive, IdealCorrelation(cp, p0))
 
-        groups = [[item] if polynomial else sorted(item["intervals"], key=lambda row: row["lower_K"]) for item in species]
+        groups = [[item] if polynomial else sorted(item["intervals"], key=lambda row: number(row["lower_K"], "lower_K"))
+                  for item in species]
         if correlations and not all(groups):
             raise ParameterError("missing ideal intervals")
         bases = {"Declared": CaloricBasis.Declared, "Formation": CaloricBasis.Formation, "NonFormation": CaloricBasis.NonFormation}
@@ -258,8 +272,9 @@ class ThermochemistryPacket:
             references.append(None if metadata is None else FormationReference(
                 bases[metadata.get("enthalpy_basis", "Declared")],
                 bases[metadata.get("entropy_basis", "Declared")],
-                metadata["reference_state"], metadata["reference_temperature_K"],
-                metadata.get("enthalpy_offset_J_per_mol"), metadata.get("entropy_offset_J_per_mol_K"),
+                metadata["reference_state"], number(metadata["reference_temperature_K"], "reference_temperature_K"),
+                None if metadata.get("enthalpy_offset_J_per_mol") is None else number(metadata["enthalpy_offset_J_per_mol"], "enthalpy_offset_J_per_mol"),
+                None if metadata.get("entropy_offset_J_per_mol_K") is None else number(metadata["entropy_offset_J_per_mol_K"], "entropy_offset_J_per_mol_K"),
             ))
         record = ThermochemistryRecord(
             p0, [[interval(item, item is group[-1]) for item in group] for group in groups],
@@ -268,7 +283,7 @@ class ThermochemistryPacket:
         if correlations:
             _core.validate_thermochemistry(record, len(species))
         elif nasa9:
-            record = _core.prepare_thermochemistry(record, document["gas_constant_J_per_mol_K"])
+            record = _core.prepare_thermochemistry(record, number(document["gas_constant_J_per_mol_K"], "gas_constant_J_per_mol_K"))
         self._record = record
 
     def select(self, species_ids: Sequence[str]) -> ThermochemistryRecord:
