@@ -566,12 +566,40 @@ void register_eos(nb::module_& module) {
         return domain_point_if(epcsaft::solvent_activity(model, T, P, x, reference), model, x, T, P, std::nullopt,
             bindings::available<&SolventActivity::solvent_activity>);
     }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "reference"_a);
+    EPCSAFT_RESULT(module, ApparentValue, status, cause, value, subtraction_error);
+    EPCSAFT_DOMAIN_CLASS(module, ApparentProperties)
+        EPCSAFT_READONLY(ApparentProperties, background, solution, diluted, volume, isobaric_heat_capacity,
+            enthalpy, enthalpy_limit, relative_enthalpy, dilution_enthalpy);
+    module.def("apparent_properties", [](const HelmholtzModel& model, double t, double p,
+        const std::vector<double>& background, const std::array<std::size_t, 2>& ions,
+        const std::array<int, 2>& nu, double increment, std::optional<double> final) {
+        return domain_result(apparent_properties(model, t, p, background, ions, nu, increment, final), &model,
+            [&](auto& rows, const ApparentProperties& result) {
+                const auto check = [&](const MixingReference& ref, std::size_t i) {
+                    if (ref.state) outside_domains(rows, model.parameters(), model.domains.get(),
+                        ref.state->composition, t, p, i);
+                };
+                check(result.background, 0);
+                check(result.solution, 1);
+                if (result.diluted) check(*result.diluted, 2);
+            });
+    }, "model"_a, "temperature"_a, "pressure"_a, "background_moles"_a, "ion_indices"_a, "stoichiometry"_a,
+       "increment_mol"_a, "final_increment_mol"_a = nb::none());
+    EPCSAFT_DOMAIN_CLASS(module, AqueousPH)
+        EPCSAFT_READONLY(AqueousPH, status, cause, activity, ph);
+    module.def("aqueous_ph", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
+        const InfiniteDilutionReference& reference, std::size_t hydrogen, std::size_t water,
+        double standard, const std::string& gauge) {
+        return domain_point(aqueous_ph(model, t, p, x, reference, hydrogen, water, standard, gauge), model, x, t, p);
+    }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "reference"_a, "hydrogen_ion"_a,
+       "aqueous_solvent"_a, "standard_molality"_a, "gauge"_a);
     nb::class_<ElectrolyteActivity>(module, "ElectrolyteActivity", "Selected salt coefficients on the declared solvent infinite-dilution reference; mean_ionic_molality_scale is the molality-scale gamma+-.", nb::dynamic_attr())
         EPCSAFT_DOMAIN_VIOLATIONS
         EPCSAFT_SOLVER_OPTIONS(ElectrolyteActivity, PROPERTY_SCOPE)
         EPCSAFT_READONLY(ElectrolyteActivity, single_ion, mean_ionic_mole_fraction_scale,
             mean_ionic_log_molality_scale, mean_ionic_molality_scale, osmotic_coefficient, mean_ionic_parameter_derivative,
-            reference_solvent_fractions)
+            mean_ionic_molarity_scale, ionic_strength_mol_per_kg, ionic_strength_mol_per_m3,
+            solute_molalities, solute_molarities, reference_solvent_fractions)
         EPCSAFT_REPR(ElectrolyteActivity, "mean_ionic_molality_scale", "osmotic_coefficient", "single_ion");
     module.def("infinite_dilution_reference", [](const HelmholtzModel& model, double temperature, double pressure,
         const std::vector<double>& solvent, const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry) {
