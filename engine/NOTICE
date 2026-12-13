@@ -165,6 +165,19 @@ identity, license and provenance. Installed copies are in epcsaft/data/packets.
 
 Retained data
 
+Three author-fitted parameter rows in the repository are licensed under
+Creative Commons Attribution 4.0 (CC-BY-4.0) and remain outside the installed
+packet selection. Each data/packets/<packet>/1/sources/NOTICE.txt retains
+the authors, source row and changes. See https://creativecommons.org/licenses/by/4.0/.
+
+* bulow-2021-emim-ntf2, Bülow et al. (2021), Table 4, neutral 2B sites.
+  https://doi.org/10.1002/open.202000258. The separately sourced molecular
+  mass is identified in the packet.
+* doghieri-2024-polycarbonate, Doghieri (2024), Table 1, finite chains
+  representing the infinite-chain melt. https://doi.org/10.1021/acs.jced.3c00441
+* luebbert-2017-felodipine, Luebbert et al. (2017), Table 9, conversion
+  from segments per unit mass. https://doi.org/10.3390/molecules22020296
+
 The repository retains the CC BY-NC 4.0 items below. Public source archives
 omit them, together with
 analyses/2026-neutral-solvent-densities/inputs/esper-parameters.json, an

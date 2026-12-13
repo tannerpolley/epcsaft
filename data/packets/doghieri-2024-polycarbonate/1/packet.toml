@@ -1,0 +1,54 @@
+schema_version = 2
+packet_id = "doghieri-2024-polycarbonate"
+packet_version = "1"
+title = "Polycarbonate equilibrium melt"
+description = "Doghieri Table 1, nonassociating polycarbonate melt. Select one finite chain at 20, 200 or 2000 kg/mol to approach the infinite-chain limit."
+license_or_use_basis = "CC-BY-4.0 author-fitted row. See sources/NOTICE.txt for attribution and changes."
+attribution = "© 2024 Ferruccio Doghieri. https://doi.org/10.1021/acs.jced.3c00441"
+tolerance_rationale = "Compare the melt-side density at the stated 1.16 kg/L precision and specific volumes at Figure 3 line resolution. These are model checks without a physical prediction tolerance."
+
+[[sources]]
+source_id = "doghieri-2024-polycarbonate"
+citation = "Ferruccio Doghieri. pVT Data Analysis for the Prediction of Vapor Sorption in Glassy Polymers through the Nonequilibrium PC-SAFT Model. J. Chem. Eng. Data 69, 538–559 (2024)."
+doi = "10.1021/acs.jced.3c00441"
+url = "https://cris.unibo.it/retrieve/95552c82-662f-4a91-ab2c-b8cfa9b5e3c7/doghieri-2024-pvt-data-analysis-for-the-prediction-of-vapor-sorption-in-glassy-polymers-through-the-nonequilibrium-pc.pdf"
+file_sha256 = "800961c420e2515d5f001e6f36b331228b1c9ebb2c9f7dcddd18cc844ae4c6c5"
+use_basis = "Table 1, PC. Original fit under CC BY 4.0."
+
+[[domains]]
+domain_id = "polycarbonate-melt"
+kind = "source-interval"
+temperature_min = 420
+temperature_max = 573.15
+temperature_unit = "kelvin"
+pressure_min = 100000
+pressure_max = 100000000
+pressure_unit = "pascal"
+description = "Equilibrium melt only, from the low-pressure Tg on its melt side (420 K in Table 2, 147 °C on p. 542, correcting 147 K on p. 544). Figure 3 spans 1–1000 bar to 300 °C. The range does not locate pressure-dependent vitrification. The low-pressure density on p. 544 and the Figure 3 curve at Tg disagree, so no full curve reproduction is claimed. Exclude glassy states, sorption, mixtures and cloud points."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "f40006c2a62a845d7f43690d19a3c58b6a0a36f1d3234ceeab755325faa171a3"
+source_refs = ["doghieri-2024-polycarbonate"]
+domain_refs = ["polycarbonate-melt"]
+units_basis = "M in kg/mol, σ in angstrom, energies divided by k in kelvin. Segment count, site counts and κ are dimensionless where applicable. Charge in elementary charges."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "ccf25c5b5cd7cef01dd5797bd5aad81f8ce8629b7e96f43cc494ceb3d42f7c65"
+source_refs = ["doghieri-2024-polycarbonate"]
+domain_refs = ["polycarbonate-melt"]
+units_basis = "Source row in the stated units and non-numeric attribution."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "c4149c11830b0975c31ac5fe54ab3d363ce239b1021e85f44c7d46281bfbdcb7"
+source_refs = ["doghieri-2024-polycarbonate"]
+domain_refs = ["polycarbonate-melt"]
+units_basis = "Transformations with units and SHA-256 identifiers."

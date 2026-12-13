@@ -1,0 +1,281 @@
+{
+  "schema": "epcsaft.parameters",
+  "schema_version": 1,
+  "document_id": "doghieri-2024-polycarbonate",
+  "document_version": 1,
+  "purpose": "external-document",
+  "sources": [
+    {
+      "source_id": "doghieri-2024-polycarbonate",
+      "citation": "Ferruccio Doghieri. pVT Data Analysis for the Prediction of Vapor Sorption in Glassy Polymers through the Nonequilibrium PC-SAFT Model. J. Chem. Eng. Data 69, 538–559 (2024).",
+      "doi": "10.1021/acs.jced.3c00441",
+      "use_basis": "Table 1, PC. Original fit under CC BY 4.0."
+    }
+  ],
+  "domains": [
+    {
+      "domain_id": "polycarbonate-melt",
+      "kind": "source-interval",
+      "temperature_min": {
+        "magnitude": 420,
+        "unit": "kelvin"
+      },
+      "temperature_max": {
+        "magnitude": 573.15,
+        "unit": "kelvin"
+      },
+      "pressure_min": {
+        "magnitude": 100000,
+        "unit": "pascal"
+      },
+      "pressure_max": {
+        "magnitude": 100000000,
+        "unit": "pascal"
+      }
+    }
+  ],
+  "components": [
+    {
+      "component_id": "polycarbonate-20kg-mol",
+      "identifier": {
+        "name": "polycarbonate"
+      },
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 20,
+            "unit": "kg / mol"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Finite chain proxy, M = 20 kg/mol. See transformations.",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/polycarbonate-20kg-mol/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 820,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        {
+          "identity": "component/polycarbonate-20kg-mol/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.063,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        {
+          "identity": "component/polycarbonate-20kg-mol/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 275.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        }
+      ]
+    },
+    {
+      "component_id": "polycarbonate-200kg-mol",
+      "identifier": {
+        "name": "polycarbonate"
+      },
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 200,
+            "unit": "kg / mol"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Finite chain proxy, M = 200 kg/mol. See transformations.",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/polycarbonate-200kg-mol/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 8200,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        {
+          "identity": "component/polycarbonate-200kg-mol/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.063,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        {
+          "identity": "component/polycarbonate-200kg-mol/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 275.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        }
+      ]
+    },
+    {
+      "component_id": "polycarbonate-2000kg-mol",
+      "identifier": {
+        "name": "polycarbonate"
+      },
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 2000,
+            "unit": "kg / mol"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Finite chain proxy, M = 2000 kg/mol. See transformations.",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/polycarbonate-2000kg-mol/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 82000,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        {
+          "identity": "component/polycarbonate-2000kg-mol/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.063,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        },
+        {
+          "identity": "component/polycarbonate-2000kg-mol/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 275.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "doghieri-2024-polycarbonate",
+            "locator": "Table 1, PC",
+            "domain_id": "polycarbonate-melt"
+          }
+        }
+      ]
+    }
+  ],
+  "pairs": [],
+  "topology": {
+    "sites": [],
+    "edges": []
+  },
+  "model_families": [
+    {
+      "family_id": "model/base",
+      "kind": "base",
+      "choice": "pc-saft"
+    },
+    {
+      "family_id": "model/association",
+      "kind": "association",
+      "choice": "none"
+    },
+    {
+      "family_id": "model/electrolyte",
+      "kind": "electrolyte",
+      "choice": "none"
+    },
+    {
+      "family_id": "model/permittivity",
+      "kind": "permittivity",
+      "choice": "none"
+    }
+  ],
+  "model_coefficients": [],
+  "correlations": []
+}
