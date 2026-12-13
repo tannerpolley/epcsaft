@@ -550,6 +550,16 @@ regression_association_site_checks = executable(
 )
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
 
+regression_pareto_checks = executable(
+  'regression_pareto_checks',
+  'tests/native/regression_pareto_checks.cpp',
+  dependencies: private_check_deps,
+  # Inject a deterministic deadline during a real observation in the private archive.
+  link_args: linux ? ['-Wl,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv'] : [],
+  kwargs: private_check_kwargs,
+)
+test('regression/Automatic_fast/pareto', regression_pareto_checks)
+
 regression_profile_checks = executable(
   'regression_profile_checks',
   'tests/native/regression_profile_checks.cpp',

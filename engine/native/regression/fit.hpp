@@ -127,6 +127,13 @@ struct FitRequest final {
     std::vector<GaussianPrior> priors{};
     std::vector<std::size_t> multiplicities{};  // internal robust bootstrap replication, one count per observation
     CalibrationLaws calibration_laws{};
+    // A zero-weight row required by a caller still needs its prediction failure reported.
+    std::vector<bool> required_predictions{};
+    // Absolute cutoff for starting observations, including unweighted final checks.
+    std::optional<std::chrono::steady_clock::time_point> evaluation_deadline{};
+    bool expired() const {
+        return evaluation_deadline && std::chrono::steady_clock::now() >= *evaluation_deadline;
+    }
 };
 
 // One rejected trial: the observation that failed, its typed cause and the optimizer point. A
