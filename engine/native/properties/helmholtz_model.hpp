@@ -348,6 +348,13 @@ inline double require_component_property(const std::optional<double>& value) {
     if (!value) throw std::invalid_argument("ionic_insertion: absent charged component property");
     return *value;
 }
+enum class CharacteristicCurve { Zeno, Boyle, Amagat, Charles };
+struct CharacteristicLevel final {
+    double pressure, residual, residual_error;
+    std::array<double, 2> gradient, gradient_error;
+    double mechanical_slope, mechanical_error;  // P_rho/(RT)
+};
+
 enum class VirialParameterStatus { Available, DipolarChainCap, UnlikeEnergyRoot, UndefinedLoading, Nonfinite };
 struct VirialParameterColumn final {
     VirialParameterStatus status;
@@ -489,6 +496,7 @@ struct PressurePoint final {
     std::optional<core::Convergence> association_refinement, first_numerical_failure;
 };
 
+bool law_interval_admitted(const Parameters&, double from, double to);
 double pressure_limit(double density, double rt, double target, double reduced_tolerance);
 double pressure_roundoff(double rt, double density, double phi_v);
 bool pressure_cancellation(double pressure, double uncertainty);
@@ -853,6 +861,8 @@ public:
         const std::vector<Base>& amounts, const std::vector<double>* sites = nullptr,
         const AssociationJacobian* prepared = nullptr, Eigen::MatrixXd* site_sensitivity = nullptr,
         const AssociationAction* association = nullptr) const;
+    EPC_API CharacteristicLevel characteristic_level(CharacteristicCurve, double temperature, double molar_density,
+        const std::vector<double>& composition, double temperature_scale, double density_scale) const;
     EPC_API VirialCoefficients virial_coefficients(double temperature, const std::vector<double>& composition,
         bool fourth = false, bool parameter_columns = false) const;
     EPC_API VirialCoefficientActions virial_coefficient_actions(double temperature, const std::vector<double>& composition,

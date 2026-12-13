@@ -51,6 +51,7 @@ from .problem import (
     compile_problem,
     feed_composition,
     continue_equilibrium,
+    trace_characteristic,
     dew_point,
     problem_from_mapping,
     solve_equilibrium,
@@ -77,6 +78,11 @@ EquilibriumResult = _core.EquilibriumResult
 CoexistenceEnthalpyGap = _core.CoexistenceEnthalpyGap
 TopologyEvent = _core.TopologyEvent
 BranchEndCondition = _core.BranchEndCondition
+CharacteristicCurve = _core.CharacteristicCurve
+CharacteristicCause = _core.CharacteristicCause
+CharacteristicLevel = _core.CharacteristicLevel
+CharacteristicPoint = _core.CharacteristicPoint
+CharacteristicTrace = _core.CharacteristicTrace
 ContinuationResult = _core.ContinuationResult
 # An envelope is a continuation with one local condition per accepted point.
 EnvelopeResult = NewType("EnvelopeResult", ContinuationResult)
@@ -197,6 +203,12 @@ __all__ = (
     "PreparedSuppliedTrials",
     "prepare_supplied_trials",
     "asl_record",
+    "CharacteristicCurve",
+    "CharacteristicCause",
+    "CharacteristicLevel",
+    "CharacteristicPoint",
+    "CharacteristicTrace",
+    "trace_characteristic",
     "Continuation",
     "ContinuationResult",
     "EnvelopeResult",
