@@ -1,0 +1,18 @@
+SPDX-License-Identifier: CC-BY-4.0
+© 2021 Mark Bülow, Moritz Greive, Dzmitry H. Zaitsau, Sergey P. Verevkin and Christoph
+Held
+Extremely Low Vapor-Pressure Data as Access to PC-SAFT Parameter Estimation for Ionic
+Liquids and Modeling of Precursor Solubility in Ionic Liquids. ChemistryOpen 10, 216–226
+(2021).
+https://doi.org/10.1002/open.202000258
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Table 4, [C2mim][NTf2] (2B). m = 6.5240, σ = 3.9733 Å, u/k = 342.0918 K, εAB/k =
+4016.5728 K, κAB = 0.1100.
+
+Changes by the ePC-SAFT maintainers. Transcribe the joint vapor-pressure and density fit
+as one neutral species. Use 391.31 g/mol = 0.39131 kg/mol. Represent 2B by one donor and
+one acceptor. Use κAB with σ³ without a diameter correction.
+The mass is a separate numerical fact from Proionic PI.PS.00116.1000_05. The article
+license covers the fitted parameters only.
