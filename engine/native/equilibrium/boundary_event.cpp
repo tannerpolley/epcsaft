@@ -283,6 +283,9 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
         l.action.reset();
         l.cause.clear();
     }
+    // Selectors refer to the pinned declaration even when no adjacent chart is available.
+    auto reads = observables;
+    if (pinned.model) validate_selectors(pinned, reads);
     // A local crossing cannot overturn a driver's refusal of an adjacent state.
     if (e.status != Event::Supplied && e.status != Event::Located && e.status != Event::Transverse)
         return output;
@@ -291,11 +294,7 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
         side->indicator = {};
         side->path_rate.reset();
     }
-    std::vector<SolvedStateObservable> reads;
     const auto refuse = [&](Event status, std::string cause) {
-        // Before projection only the pinned declaration is available for selector checks.
-        if (reads.empty() && !observables.empty() && pinned.model)
-            validate_observables(pinned, observables, 1);
         e.status = status;
         e.cause = std::move(cause);
         return std::move(output);
@@ -478,7 +477,7 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     e.center_radii = BoundaryControls{external[0], external[1], Series(external.begin()+2, external.begin()+2+c.n_feed.size())};
     point.insert(point.begin() + column, 0.);
     u.insert(u.begin() + column, 0.);
-    if (!observables.empty()) reads = validate_observables(tp, observables, 1);
+    validate_observable_chart(tp, reads, 1);
     validate_direction(tp, e.path.direction, 1);
     if (output.location) {
         validate_direction(tp, output.location->lambda.direction, 1);

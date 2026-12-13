@@ -307,6 +307,9 @@ void bubble() {
     CHECK(cp.event.status == BoundaryStatus::Transverse);
     for (const auto* side : {&cp.event.before, &cp.event.after})
         CHECK(side->actions && side->actions->results.front().action);
+    CHECK(recording_support::refusal([&] {
+        solved_state_actions(c,b,{{{O::EquilibriumIsobaricHeatCapacity}},{temp}});
+    }).find("apparent Cp requires") == 0);
     for (auto status : {BoundaryStatus::InconsistentEventSide, BoundaryStatus::Unlocated, BoundaryStatus::GrazingEvent,
                         BoundaryStatus::SimultaneousEvents, BoundaryStatus::CoalescedPhases,
                         BoundaryStatus::SingularJacobian, BoundaryStatus::Unavailable}) {
@@ -329,7 +332,10 @@ void bubble() {
     CHECK(!band.event.before.actions && !band.event.after.actions);
     auto wrong = crossed.event;
     wrong.after.declaration->phases[1].name = "untracked";
-    CHECK(boundary_actions(c,wrong,reads).event.status == BoundaryStatus::InconsistentEventSide);
+    const auto mismatch = boundary_actions(c,wrong,{{O::EquilibriumIsobaricHeatCapacity}});
+    CHECK(mismatch.event.status == BoundaryStatus::InconsistentEventSide && mismatch.event.cause == "inconsistent_event_side");
+    CHECK(recording_support::refusal([&] { boundary_actions(c,mismatch.event,{{O::PhaseLogFugacityCoefficient,1,2}}); }) ==
+          "solved-state observable component ordinal");
     wrong = crossed.event;
     wrong.after.declaration.reset();
     auto& discovery = *wrong.before.declaration;
@@ -894,7 +900,7 @@ void pure_saturation() {
     event.boundary = solve(model,p);
     CHECK(c.rank == 1 && event.boundary.amounts[1] == 0);
     event.path.direction.pressure_pa = -1;
-    const auto result = boundary_actions(c,event,{{O::PhaseAmount,1}});
+    const auto result = boundary_actions(c,event,{{O::PhaseAmount,1},{O::EquilibriumIsobaricHeatCapacity}});
     CHECK(result.event.status == BoundaryStatus::SingularJacobian && result.event.cause == "singular_jacobian");
     CHECK(!result.event.before.actions && !result.event.after.actions);
 }
@@ -923,6 +929,8 @@ void coalescence() {
     const auto r = boundary_actions(c,e,{{O::PhaseAmount,1}});
     CHECK(r.event.status == BoundaryStatus::CoalescedPhases && r.event.cause == "phases_coalesced");
     CHECK(!r.event.before.actions && !r.event.after.actions);
+    CHECK(recording_support::refusal([&] { boundary_actions(c,r.event,{{O::PhaseFraction}}); }) ==
+          "solved-state observable phase ordinal");
 }
 } // namespace
 
