@@ -1,0 +1,39 @@
+name: PyTorch autograd
+
+on:
+  pull_request:
+    paths:
+      - 'engine/src/epcsaft/ad/**'
+      - 'engine/tests/eos/test_ad_torch.py'
+      - 'engine/pyproject.toml'
+      - '.github/workflows/ad-torch.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CC: ccache gcc
+      CXX: ccache g++
+      EPCSAFT_IPOPT_LINEAR_SOLVER: mumps
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-engine
+        with:
+          cache: release
+      - name: Install the Engine wheel without PyTorch
+        run: |
+          bash tools/setup.sh --install-wheel
+          .venv/bin/python -c 'from importlib.util import find_spec; assert find_spec("torch") is None; import epcsaft.ad'
+      - name: Check CPU autograd on the installed Engine
+        run: |
+          uv pip install --python .venv/bin/python --torch-backend cpu torch
+          .venv/bin/python -m pytest -q engine/tests/eos/test_ad_torch.py
