@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 
 from epcsaft import (
-    GAS_CONSTANT_J_PER_MOL_K as R, IdealCorrelation, IdealInterval, Mixture, Parameters, PressureActionDirection,
+    GAS_CONSTANT_J_PER_MOL_K as R, IdealCorrelation, IdealInterval, MixingQuantity, MixingStatus, Mixture, Parameters,
+    PressureActionDirection,
     PropertyObservable, Pure, ThermochemistryRecord,
 )
 from tests.eos.test_dipolar import _document as dipolar_document
@@ -116,21 +117,21 @@ def test_propane_joule_thomson_sign_change(evidence: Any) -> None:
 
 
 @pytest.mark.parametrize("case", ("C2", "C4"))
-def test_associating_excess_enthalpy_and_gibbs_duhem(case: str, evidence: Any) -> None:
-    model = neutral_model(case)
+def test_associating_excess_and_gibbs_duhem(case: str, evidence: Any) -> None:
+    model = cross_model(case)  # matched ideal thermal terms cancel without a record
     for rows in new_rows(case, "excess").values():
-        [row] = rows
+        row = rows[0]
         T, P = float(row["temperature_K"]), float(row["pressure_Pa"])
         x = tuple(map(float, row["x"].split()))
-        state = model.state(T, P=P, x=x, phase="liquid")
-        h = state.total_enthalpy
-        pure = []
-        for species in model.component_ids:
-            h_pure = cross_model(case, (species,), thermochemistry=basic_ideal(1)).state(T, P=P, phase="liquid").total_enthalpy
-            assert h_pure is not None
-            pure.append(h_pure)
-        assert h is not None
-        compare_fixed(evidence, row, h - math.fsum(a*b for a, b in zip(x, pure, strict=True)))
+        result = model.mixing_properties(T, P, x=x, phase="liquid", pure_phases=["liquid", "liquid"],
+                                         quantities=[MixingQuantity.ExcessEnthalpy, MixingQuantity.ExcessGibbs,
+                                                     MixingQuantity.ExcessVolume])
+        state = result.mixture.state
+        assert state is not None and state.total_enthalpy is None
+        values = dict(zip(("excess_enthalpy", "excess_gibbs", "excess_volume"), result.results, strict=True))
+        assert {r["quantity"] for r in rows} == set(values)
+        for row in rows:
+            compare_fixed(evidence, row, values[row["quantity"]].value)
         derivative = model.pressure_actions(T, P, x=x, phase="liquid", anchor=state,
             observables=[PropertyObservable.LogFugacityCoefficient], directions=[PressureActionDirection(composition=[1., -1.])])
         terms = []
@@ -138,3 +139,49 @@ def test_associating_excess_enthalpy_and_gibbs_duhem(case: str, evidence: Any) -
             assert b.action is not None, b.status
             terms.append(a*b.action)
         same(evidence, f"{case}/Gibbs-Duhem", math.fsum(terms), 0., FIXED, 0., scale=1., gas_constant_J_per_mol_K=R)
+
+
+def test_ethane_saturation_reference_sides(evidence: Any) -> None:
+    # Regression F1 model saturation pressure (Gross 2001 ethane, 180 K).
+    model = neutral_model("methane_ethane")
+    pressure = 78838.3060997493
+    x = (0., 1.)
+    quantities = [MixingQuantity.ExcessVolume, MixingQuantity.MixingEnthalpy, MixingQuantity.ExcessGibbs]
+    own = model.mixing_properties(180., pressure, x=x, phase="liquid", pure_phases=[None, "liquid"],
+                                   quantities=quantities)
+    assert own.pure[0].status == MixingStatus.Absent
+    assert [row.value for row in own.results] == [0., 0., 0.]
+    other = model.mixing_properties(180., pressure, x=x, phase="liquid", pure_phases=[None, "vapor"],
+                                     quantities=quantities)
+    ref = other.pure[1]
+    assert ref.status == MixingStatus.Available and ref.state is not None and ref.sibling is not None
+    assert ref.state.molar_density < ref.sibling.molar_density
+    assert other.mixture.state is not None
+    liquid = other.mixture.state
+    same(evidence, "ethane/tie/volume", other.results[0].value, liquid.molar_volume - ref.state.molar_volume, 0., FIXED)
+    assert other.results[0].value is not None and other.results[0].value < 0
+    assert other.results[1].value is not None and other.results[1].value < 0
+    same(evidence, "ethane/tie/gibbs", other.results[2].value, 0., FIXED * R * 180., 0.)
+
+
+def test_pure_reference_refusals() -> None:
+    model = neutral_model("methane_ethane")
+    unstable = model.mixing_properties(180., 1e5, x=(0., 1.), phase="liquid", pure_phases=[None, "vapor"],
+                                        quantities=[MixingQuantity.MixingVolume])
+    ref = unstable.pure[1]
+    assert ref.status == MixingStatus.UnstableReference and ref.log_phi_gap is not None and ref.log_phi_gap > 0
+    assert unstable.results[0].value is None
+    unresolved = model.mixing_properties(310., 100., x=(0., 1.), phase="vapor", pure_phases=[None, "liquid"],
+                                          quantities=[MixingQuantity.ExcessGibbs])
+    assert unresolved.pure[1].status == MixingStatus.BranchUnavailable
+    assert unresolved.pure[1].state is not None and unresolved.results[0].value is None
+
+
+def test_occupied_ions_lack_pure_references() -> None:
+    from tests.eos.test_state_arrays import model_for
+
+    refusal = model_for("salt").mixing_properties(298.15, 1e5, x=(.98, .01, .01), phase="liquid",
+                                                   pure_phases=["liquid", None, None],
+                                                   quantities=[MixingQuantity.ExcessVolume])
+    assert refusal.pure[1].status == refusal.pure[2].status == MixingStatus.ChargedSpecies
+    assert refusal.results[0].value is None

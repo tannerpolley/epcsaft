@@ -109,7 +109,7 @@ and `feos-gross-sadowski-2002-binary/1` for nine binary interaction pairs.
 They also include `nasa-glenn-2002-ideal-gas/1` and
 `nasa-glenn-2002-ideal-gas/2` for ideal-gas calorics, and
 `nasa-cea-condensed-thermochemistry/1` for condensed thermochemistry.
-`epcsaft.installed_packet_root()` returns their filesystem root.
+Use `epcsaft.installed_packet_root()` for the installed packet directory.
 A misspelled component name raises `ParameterError` that points to the valid names.
 
 ```{doctest}
@@ -119,6 +119,27 @@ A misspelled component name raises `ParameterError` that points to the valid nam
 >>> ethanol.component_ids
 ('ethanol',)
 ```
+
+The same directory contains six solid packets. Each stores its records in
+`parameters/parameters.json`. Select the packet version and solid ID explicitly
+when declaring a solid. The PHREEQC records use the infinite-dilution molality
+standard and require separate aqueous parameters. The Ice Ih law uses pure
+liquid water as its reference and applies at 272.15–273.16 K and 100–101.325 kPa.
+
+| Packet | Solid IDs |
+| --- | --- |
+| `phreeqc-bischofite/1` | `bischofite` |
+| `phreeqc-calcite/1` | `calcite` |
+| `phreeqc-calcium-sulfates/1` | `anhydrite`, `gypsum` |
+| `phreeqc-sodium-sulfates/1` | `mirabilite`, `thenardite` |
+| `phreeqc-sylvite/1` | `sylvite` |
+| `iapws-2009-ice-ih/1` | `ice-ih` |
+
+The PHREEQC extracts retain the USGS User Rights Notice and describe the
+changes in each manifest. The Ice Ih manifest credits the International
+Association for the Properties of Water and Steam and identifies the separate
+heat of fusion and molar mass sources. The bundle excludes the Held electrolyte
+parameters and the halite packet.
 
 Use `epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-N")` to list
 the installed water parameterizations. For a checkout or extracted source
