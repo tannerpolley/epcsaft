@@ -1110,9 +1110,9 @@ std::vector<double> CompiledSystem::generic_point() const {
             point[coordinate] = std::log(point[coordinate] / total);
         if (shape[phase].amount.has_value()) point[*shape[phase].amount] = 1.0;
         double eta = 0.25 + 0.05 * static_cast<double>(phase);
-        if (!parameters.contact_distance_angstrom.empty() && msa_screening(parameters.electrolyte_form)) {
+        if (!parameters.contact_distance_angstrom.empty()) {
             // The synthetic rank probe can be far richer in ions than the feed.
-            // Keep its fraction of the packing interval if it exceeds the MSA cap.
+            // Keep its fraction of the packing interval if it exceeds the density bound.
             for (std::size_t i = 0; i < support.size(); ++i)
                 fractions[support[i]] = std::exp(point[shape[phase].x[i]]);
             const double cap = model->packing_fraction_coefficient(seed_temperature(), fractions)
