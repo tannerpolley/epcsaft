@@ -307,13 +307,17 @@ def test_merge_and_dispersion_override(tmp_path: Path) -> None:
         assert m_ov.active_parameter_values == [.02, .08, -.04]
         assert m_ov.state(330., rho=5000., x=[.5, .5]).pressure == pytest.approx(ref_pressure, rel=1e-12, abs=0)
 
-    # Finding 2: unknown polar pair endpoints must raise ParameterError, while declared-but-unselected endpoints are skipped.
+    # Finding 2: unknown polar pair endpoints must raise ParameterError via both direct mapping and packet selection,
+    # while declared-but-unselected endpoints are skipped.
     for fam in ("k_ij_qq", "k_ij_mu_q"):
         bad = deepcopy(doc)
         bad["pairs"].append({"component_id_a": GROSS[0], "component_id_b": "nitrogren", "coefficients": [
             {"identity": f"pair/co2/typo/{fam}", "family": fam, "value": {"magnitude": .4, "unit": "dimensionless"}}]})
         with pytest.raises(ParameterError, match=f"{fam} on unknown pair"):
             Parameters.from_mapping(bad)
+        save(f"bad_{fam}", bad)
+        with pytest.raises(ParameterError, match=f"{fam} on unknown pair"):
+            Parameters.from_packets(tmp_path, [(f"bad_{fam}", GROSS)])
     # Declared-but-unselected component in a 3-component document is cleanly excluded when selecting 2 components.
     three = document(D, Q, BOTH)
     three["pairs"] = [

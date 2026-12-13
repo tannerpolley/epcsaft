@@ -646,6 +646,15 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         if retained and _has_born_solvent_declaration(iter(document["components"])) and not _has_born_solvent_declaration(iter(retained)):
             retained[0].setdefault("fixed", {})["born_solvent"] = {"value": {"magnitude": 0, "unit": "dimensionless"}}
         merged["components"] += retained
+        declared_ids = {c["component_id"] for c in document["components"]}
+        for pair in document.get("pairs", ()):
+            a, b = pair.get("component_id_a"), pair.get("component_id_b")
+            if a not in declared_ids or b not in declared_ids:
+                for item in pair.get("coefficients", ()):
+                    if isinstance(item, Mapping) and (fam := item.get("family")) in {
+                        "ion_solvent_suppression_coefficient", "k_ij_qq", "k_ij_mu_q"
+                    }:
+                        raise _core.ParameterError(f"{fam} on unknown pair {a}/{b}")
         for key, records in _packet_records(document).items():
             store = merged if key in _RECORD_KEYS else merged["topology"]
             store[key].extend(record for record in records if _named(record) <= chosen)

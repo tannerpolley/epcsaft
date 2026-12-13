@@ -74,16 +74,19 @@ def test_manufactured_bubble_continuation(row: dict[str, str], evidence: Any) ->
                  - states_iso[QQ][0].pressure + states_iso["none"][0].pressure)
     dp_dd_liq = states_iso[DD][0].pressure - states_iso["none"][0].pressure
     assert abs(dp_dq_liq) > 1e-3 * p and abs(dp_dq_liq) > 10. * abs(dp_dd_liq)
-    # Isolated DQ chemical-potential / log-fugacity equilibrium-row residual between liquid and vapor.
-    dlnphi_dq = [
-        (states_iso[DQ][0].log_fugacity_coefficient[j] - states_iso[DQ][1].log_fugacity_coefficient[j])
-        - (states_iso[DD][0].log_fugacity_coefficient[j] - states_iso[DD][1].log_fugacity_coefficient[j])
-        - (states_iso[QQ][0].log_fugacity_coefficient[j] - states_iso[QQ][1].log_fugacity_coefficient[j])
-        + (states_iso["none"][0].log_fugacity_coefficient[j] - states_iso["none"][1].log_fugacity_coefficient[j])
+    # Isolated DQ log-fugacity (equivalently residual chemical potential / RT at fixed T, rho, x) equilibrium-row residual.
+    def mu_r(fam: str, phase: int, comp: int) -> float:
+        value = states_iso[fam][phase].residual_chemical_potential_over_rt[comp]
+        assert value is not None
+        return value
+
+    dlnf_dq = [
+        (mu_r(DQ, 0, j) - mu_r(DQ, 1, j)) - (mu_r(DD, 0, j) - mu_r(DD, 1, j))
+        - (mu_r(QQ, 0, j) - mu_r(QQ, 1, j)) + (mu_r("none", 0, j) - mu_r("none", 1, j))
         for j in (0, 1)
     ]
-    assert max(abs(v) for v in dlnphi_dq) > 1e-3
-    evidence.observe(f"multipole/dq_isolation/{t}", dp_dq_liq_Pa=dp_dq_liq, dp_dd_liq_Pa=dp_dd_liq, dlnphi_dq=dlnphi_dq)
+    assert max(abs(v) for v in dlnf_dq) > 1e-3
+    evidence.observe(f"multipole/dq_isolation/{t}", dp_dq_liq_Pa=dp_dq_liq, dp_dd_liq_Pa=dp_dd_liq, dlnf_dq=dlnf_dq)
 
     observables = [SolvedStateObservable(Kind.Pressure), SolvedStateObservable(Kind.PhaseMoleFraction, 1, 1)]
     direction = SolvedStateActionDirection(0., 0., [-1., 1.], [])
