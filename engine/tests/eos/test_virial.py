@@ -182,3 +182,46 @@ def test_dq35_third_virial_insertion(host: int) -> None:
     coarse, fine = 2*slopes[1] - slopes[0], 2*slopes[2] - slopes[1]
     assert abs(fine - coarse) < 1e-7 * abs(fine)
     assert exact == pytest.approx(fine, rel=1e-7, abs=0)
+
+
+def test_dq35_virial_temperature_actions_and_vacuum_approach() -> None:
+    """#466 A5: DQ temperature derivatives of B2/B3 and finite-density vacuum approach."""
+    from epcsaft import Parameters
+    from tests.eos.test_multipole_mixtures import D, Q, DD, QQ, DQ, document, select
+
+    models = [Mixture(Parameters.from_mapping(select(document(D, Q), family))) for family in (DQ, DD, QQ, "none")]
+    t0, x = 330., [.2, .8]
+    actions = [m.virial_coefficient_actions(t0, x, temperature_direction=1.) for m in models]
+    db2_exact = actions[0].second_action - actions[1].second_action - actions[2].second_action + actions[3].second_action
+    db3_exact = actions[0].third_action - actions[1].third_action - actions[2].third_action + actions[3].third_action
+    b2_slopes, b3_slopes = [], []
+    for h in (.2, .1, .05):
+        plus = [m.virial_coefficients(t0 + h, x) for m in models]
+        minus = [m.virial_coefficients(t0 - h, x) for m in models]
+        b2_p = plus[0].second - plus[1].second - plus[2].second + plus[3].second
+        b2_m = minus[0].second - minus[1].second - minus[2].second + minus[3].second
+        b3_p = plus[0].third - plus[1].third - plus[2].third + plus[3].third
+        b3_m = minus[0].third - minus[1].third - minus[2].third + minus[3].third
+        b2_slopes.append((b2_p - b2_m) / (2 * h))
+        b3_slopes.append((b3_p - b3_m) / (2 * h))
+    for exact, slopes in ((db2_exact, b2_slopes), (db3_exact, b3_slopes)):
+        coarse, fine = (4*slopes[1] - slopes[0]) / 3, (4*slopes[2] - slopes[1]) / 3
+        assert abs(fine - coarse) < 1e-8 * abs(fine)
+        assert exact == pytest.approx(fine, rel=1e-8, abs=0)
+
+    # Finite-density approach to vacuum: a_dq^r / rho -> B2_dq and 2*(a_dq^r - B2_dq*rho) / rho^2 -> B3_dq.
+    virials = [m.virial_coefficients(t0, x) for m in models]
+    b2_dq = virials[0].second - virials[1].second - virials[2].second + virials[3].second
+    b3_dq = virials[0].third - virials[1].third - virials[2].third + virials[3].third
+    b2_est, b3_est = [], []
+    for rho in (2., 1., .5):
+        a = [m.state(t0, rho=rho, x=x).residual_helmholtz for m in models]
+        da_dq = a[0] - a[1] - a[2] + a[3]
+        b2_est.append(da_dq / rho)
+        b3_est.append(2 * (da_dq - b2_dq * rho) / (rho * rho))
+    b2_coarse, b2_fine = 2*b2_est[1] - b2_est[0], 2*b2_est[2] - b2_est[1]
+    b3_coarse, b3_fine = 2*b3_est[1] - b3_est[0], 2*b3_est[2] - b3_est[1]
+    assert abs(b2_fine - b2_coarse) < 1e-8 * abs(b2_fine)
+    assert abs(b3_fine - b3_coarse) < 1e-7 * abs(b3_fine)
+    assert b2_fine == pytest.approx(b2_dq, rel=1e-8, abs=0)
+    assert b3_fine == pytest.approx(b3_dq, rel=1e-7, abs=0)

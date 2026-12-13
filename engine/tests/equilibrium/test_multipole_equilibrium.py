@@ -14,7 +14,7 @@ from epcsaft.equilibrium import (
     Amounts, EquilibriumResult, Free, Phase, Pinned, Problem, SolvedStateActionDirection, SolvedStateActionRequest,
     SolvedStateObservable, SolvedStateObservableKind as Kind, compile_problem, solve_equilibrium, solved_state_actions,
 )
-from tests.eos.test_multipole_mixtures import GROSS, REFERENCE, gross, isolated
+from tests.eos.test_multipole_mixtures import DD, DQ, GROSS, QQ, REFERENCE, gross, isolated, select
 from tests.eos.test_quadrupolar import _rows
 
 
@@ -65,6 +65,25 @@ def test_manufactured_bubble_continuation(row: dict[str, str], evidence: Any) ->
         dq = isolated(doc, t, rho, x)
         evidence.compare(f"dq35/{name}/{t}", dq, float(reference["F"]))
         assert dq == pytest.approx(float(reference["F"]), rel=1e-10, abs=0)
+
+    # Isolate DQ removal at the returned phases holding DD and QQ fixed (separating DQ from the smaller DD shift).
+    models_iso = {fam: Mixture(Parameters.from_mapping(select(doc, fam), components=GROSS)) for fam in (DQ, DD, QQ, "none")}
+    states_iso = {fam: [m.state(t, rho=result.molar_densities[i], x=result.phase_mole_fractions(i)) for i in (0, 1)]
+                  for fam, m in models_iso.items()}
+    dp_dq_liq = (states_iso[DQ][0].pressure - states_iso[DD][0].pressure
+                 - states_iso[QQ][0].pressure + states_iso["none"][0].pressure)
+    dp_dd_liq = states_iso[DD][0].pressure - states_iso["none"][0].pressure
+    assert abs(dp_dq_liq) > 1e-3 * p and abs(dp_dq_liq) > 10. * abs(dp_dd_liq)
+    # Isolated DQ chemical-potential / log-fugacity equilibrium-row residual between liquid and vapor.
+    dlnphi_dq = [
+        (states_iso[DQ][0].log_fugacity_coefficient[j] - states_iso[DQ][1].log_fugacity_coefficient[j])
+        - (states_iso[DD][0].log_fugacity_coefficient[j] - states_iso[DD][1].log_fugacity_coefficient[j])
+        - (states_iso[QQ][0].log_fugacity_coefficient[j] - states_iso[QQ][1].log_fugacity_coefficient[j])
+        + (states_iso["none"][0].log_fugacity_coefficient[j] - states_iso["none"][1].log_fugacity_coefficient[j])
+        for j in (0, 1)
+    ]
+    assert max(abs(v) for v in dlnphi_dq) > 1e-3
+    evidence.observe(f"multipole/dq_isolation/{t}", dp_dq_liq_Pa=dp_dq_liq, dp_dd_liq_Pa=dp_dd_liq, dlnphi_dq=dlnphi_dq)
 
     observables = [SolvedStateObservable(Kind.Pressure), SolvedStateObservable(Kind.PhaseMoleFraction, 1, 1)]
     direction = SolvedStateActionDirection(0., 0., [-1., 1.], [])

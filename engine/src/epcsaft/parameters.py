@@ -672,17 +672,27 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         for (a, b), magnitude in values.items():
             if a == b or not {a, b} <= selected:
                 raise _core.ParameterError(f"{family} pair ({a}, {b}) needs two selected components")
-            pair = next((p for p in merged["pairs"] if {p["component_id_a"], p["component_id_b"]} == {a, b}), None)
-            if pair is None:
+            matches = [p for p in merged["pairs"] if {p["component_id_a"], p["component_id_b"]} == {a, b}]
+            if not matches:
                 pair = {"component_id_a": a, "component_id_b": b, "coefficients": []}
                 merged["pairs"].append(pair)
-            # A set k_ij also replaces the pair's k_ij temperature law and reciprocal-temperature slope.
+                matches = [pair]
+            # A set k_ij replaces the pair's k_ij temperature law and reciprocal-temperature slope across all matching records.
             replaced = {"k_ij", "k_ij_reciprocal_temperature_slope"} if family == "k_ij" else {"l_ij"}
-            old = [c for c in pair["coefficients"] if c["family"] in replaced]
-            pair["coefficients"] = [c for c in pair["coefficients"] if c not in old] + [{
+            old: list[dict[str, Any]] = []
+            for match in matches:
+                retained_coeffs: list[dict[str, Any]] = []
+                for c in match["coefficients"]:
+                    if c["family"] in replaced:
+                        old.append(c)
+                    else:
+                        retained_coeffs.append(c)
+                match["coefficients"] = retained_coeffs
+            matches[0]["coefficients"].append({
                 "identity": next((c["identity"] for c in old if c["family"] == family), f"pair/{a}/{b}/{family}"),
                 "family": family, "value": {"magnitude": magnitude, "unit": "dimensionless"},
-                "provenance": {"locator": "caller-declared"}}]
+                "provenance": {"locator": "caller-declared"}})
+            merged["pairs"] = [p for p in merged["pairs"] if p["coefficients"]]
     return merged
 
 
@@ -940,10 +950,11 @@ class Parameters:
             a, b = (_text(pair, key, f"pair[{index}]") for key in ("component_id_a", "component_id_b"))
             coefficients = _records(pair.get("coefficients", ()), f"pair/{a}/{b} coefficients")
             if a not in positions or b not in positions:
-                if (a not in component_records or b not in component_records) and any(
-                    item.get("family") == "ion_solvent_suppression_coefficient" for item in coefficients
-                ):
-                    raise ParameterError(f"ion_solvent_suppression_coefficient on unknown pair {a}/{b}")
+                if a not in component_records or b not in component_records:
+                    for item in coefficients:
+                        fam = item.get("family")
+                        if fam in {"ion_solvent_suppression_coefficient", "k_ij_qq", "k_ij_mu_q"}:
+                            raise ParameterError(f"{fam} on unknown pair {a}/{b}")
                 continue
             indices = (positions[a], positions[b])
             for item in coefficients:

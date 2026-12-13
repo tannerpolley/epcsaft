@@ -282,3 +282,44 @@ def test_merge_and_dispersion_override(tmp_path: Path) -> None:
     save("b", second)
     with pytest.raises(ParameterError, match="conflicts"):
         parameter_document(tmp_path, packets)
+
+    # Finding 1: k_ij override must replace dispersion laws/slopes across ALL matching pair records while keeping polar entries.
+    polar_pair = {"component_id_a": GROSS[0], "component_id_b": GROSS[1], "coefficients": [
+        {"identity": "pair/co2/n2/k_ij_qq", "family": "k_ij_qq", "value": {"magnitude": .08, "unit": "dimensionless"}},
+        {"identity": "pair/co2/n2/k_ij_mu_q", "family": "k_ij_mu_q", "value": {"magnitude": -.04, "unit": "dimensionless"}},
+    ]}
+    disp_slope_pair = {"component_id_a": GROSS[1], "component_id_b": GROSS[0], "coefficients": [
+        {"identity": "manufactured/k01", "family": "k_ij", "value": {"magnitude": 0., "unit": "dimensionless"}},
+        {"identity": "manufactured/k01/slope", "family": "k_ij_reciprocal_temperature_slope",
+         "value": {"magnitude": 25., "unit": "kelvin"},
+         "reference_temperature": {"magnitude": 300., "unit": "kelvin"}},
+    ]}
+    ref_pressure = Mixture(Parameters.from_mapping(merged)).state(330., rho=5000., x=[.5, .5]).pressure
+    for order_name, pair_list in (("polar_first", [polar_pair, disp_slope_pair]),
+                                  ("disp_first", [disp_slope_pair, polar_pair])):
+        split_doc = deepcopy(doc)
+        split_doc["pairs"] = deepcopy(pair_list)
+        save(order_name, split_doc)
+        overridden = parameter_document(tmp_path, [(order_name, GROSS)], k_ij={GROSS: .02})
+        p_ov = Parameters.from_mapping(overridden)
+        m_ov = Mixture(p_ov, active_parameters=[regression.active_parameter(p_ov, k, GROSS)
+                       for k in ("k_ij", "k_ij_qq", "k_ij_mu_q")])
+        assert m_ov.active_parameter_values == [.02, .08, -.04]
+        assert m_ov.state(330., rho=5000., x=[.5, .5]).pressure == pytest.approx(ref_pressure, rel=1e-12, abs=0)
+
+    # Finding 2: unknown polar pair endpoints must raise ParameterError, while declared-but-unselected endpoints are skipped.
+    for fam in ("k_ij_qq", "k_ij_mu_q"):
+        bad = deepcopy(doc)
+        bad["pairs"].append({"component_id_a": GROSS[0], "component_id_b": "nitrogren", "coefficients": [
+            {"identity": f"pair/co2/typo/{fam}", "family": fam, "value": {"magnitude": .4, "unit": "dimensionless"}}]})
+        with pytest.raises(ParameterError, match=f"{fam} on unknown pair"):
+            Parameters.from_mapping(bad)
+    # Declared-but-unselected component in a 3-component document is cleanly excluded when selecting 2 components.
+    three = document(D, Q, BOTH)
+    three["pairs"] = [
+        {"component_id_a": "D", "component_id_b": "Q", "coefficients": [
+            {"identity": "p/dq/k", "family": "k_ij", "value": {"magnitude": 0., "unit": "dimensionless"}}]},
+        {"component_id_a": "Q", "component_id_b": "both", "coefficients": [
+            {"identity": "p/qb/kqq", "family": "k_ij_qq", "value": {"magnitude": .1, "unit": "dimensionless"}}]},
+    ]
+    assert Parameters.from_mapping(three, components=["D", "Q"]).component_ids == ("D", "Q")
