@@ -551,6 +551,11 @@ inline std::string law_domain_failure(const char* quantity, std::size_t slot, st
         + std::to_string(slot % size) + " at T = " + std::to_string(temperature) + " K";
 }
 
+inline bool admitted_law_value(TemperatureLaw target, double value) {
+    return std::isfinite(value) && (target != TemperatureLaw::Lij || value < 1.0)
+        && (target < TemperatureLaw::AssociationEnergyOverK || value >= 0.0);
+}
+
 // The law value owning `slot` (row-major over `size`, smaller index first). An evaluated value outside its
 // quantity's domain is refused with its target and temperature, never clamped: finite k_ij, l_ij < 1
 // (positive unlike diameter), nonnegative association energy and volume.
@@ -561,8 +566,7 @@ std::optional<Fixed> temperature_law_value(const Fixed& temperature, const Param
         if (owner != static_cast<int>(target) || static_cast<std::size_t>(owned) != slot) continue;
         const Fixed& value = laws[static_cast<std::size_t>(law)];
         if constexpr (std::is_same_v<Fixed, double>) {
-            if (!std::isfinite(value) || (target == TemperatureLaw::Lij && !(value < 1.0))
-                || (target >= TemperatureLaw::AssociationEnergyOverK && !(value >= 0.0)))
+            if (!admitted_law_value(target, value))
                 throw core::FluidDomainError(law_domain_failure(
                     target <= TemperatureLaw::Kij ? "k_ij" : target == TemperatureLaw::Lij ? "l_ij"
                     : target == TemperatureLaw::AssociationVolume ? "association_volume" : "association_energy_over_k",
