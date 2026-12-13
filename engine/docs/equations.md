@@ -1940,6 +1940,21 @@ $$
 x_i=\frac{n_i}{n}.
 $$
 
+## `fluid_phase_fraction`
+
+- Section: Equilibrium
+- Status: Exact derivation
+- Source: Fluid phase inventory and the quotient rule on the smooth branch of `implicit_sensitivity`
+- Description: The dimensionless share of fluid phase $p$ uses the positive total moles of all fluid phases $\mathcal F$. Solid formula amounts are excluded. The component composition within a phase is given by `phase_mole_fraction`.
+- Change note: All coefficients follow the solved phase amounts. A feed-relative pin $N_p=qN_{\rm feed}$ gives $\beta_p=q$ only when fluid moles equal feed moles or the pinned amount is zero.
+
+$$
+N_{\rm fluid}=\sum_{r\in\mathcal F}N_r,\qquad
+\beta_p=\frac{N_p}{N_{\rm fluid}},\qquad
+D\beta_p=\frac{DN_p-\beta_p\,DN_{\rm fluid}}{N_{\rm fluid}},\qquad
+\sum_{p\in\mathcal F}\beta_p=1.
+$$
+
 ## `phase_normalization`
 
 - Section: Equilibrium

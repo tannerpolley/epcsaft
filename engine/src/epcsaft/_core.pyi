@@ -4328,9 +4328,7 @@ class SolvedStateObservableKind:
     PhaseResidualChemicalPotentialOverRt: SolvedStateObservableKind
     """Component residual chemical potential divided by RT, dimensionless."""
     PhaseProperty: SolvedStateObservableKind
-    """Selected homogeneous molar property in PropertyObservable units; log fugacity is not
-    admitted by this solved-state consumer.
-    """
+    """Selected molar caloric property. Use PhaseLogFugacityCoefficient for a component ln(phi)."""
     PhaseLogActivity: SolvedStateObservableKind
     """ln[(rho*x_i/(1 mol/m^3))*exp(mu_res_i/(RT))], dimensionless on EOS_STANDARD_STATE_ID;
     excludes an added source-standard term.
@@ -4356,32 +4354,45 @@ class SolvedStateObservableKind:
     SolidSaturationIndex: SolvedStateObservableKind
     """Solid saturation index in log10 decades; phase selects the solid ordinal."""
 
+    PhaseCompressibilityFactor: SolvedStateObservableKind
+    """Z from the selected fluid phase's EOS pressure, dimensionless."""
+    PhaseIsothermalCompressibility: SolvedStateObservableKind
+    """Frozen-composition isothermal compressibility, 1/Pa."""
+    PhaseIsobaricExpansivity: SolvedStateObservableKind
+    """Frozen-composition isobaric expansivity, 1/K."""
+    PhaseSpeedOfSound: SolvedStateObservableKind
+    """Frozen-composition sound speed, m/s."""
+    PhaseJouleThomsonCoefficient: SolvedStateObservableKind
+    """Frozen-composition Joule–Thomson coefficient, K/Pa."""
+    PhaseLogFugacityCoefficient: SolvedStateObservableKind
+    """Natural log of one supported component's fugacity coefficient, dimensionless."""
+    PhaseFraction: SolvedStateObservableKind
+    """Selected phase moles divided by total fluid moles, dimensionless."""
+
 class SolvedStateObservable:
-    """Observable with declared phase/component selection."""
+    """The seven phase responses and shares require an explicit phase. Only ln(phi) also takes a component."""
     kind: SolvedStateObservableKind
     """Quantity and unit selected; see SolvedStateObservableKind."""
-    phase: int
-    """Fluid phase ordinal, or solid ordinal for SolidAmount/SolidSaturationIndex; ignored for a
-    system quantity.
-    """
-    component: int
-    """Component index for component observables; ignored otherwise."""
+    phase: int | None
+    """Fluid phase ordinal, or solid ordinal for SolidAmount/SolidSaturationIndex."""
+    component: int | None
+    """Model index for component observables. Legacy selectors default to zero."""
     property: PropertyObservable
     """Molar property selection when kind is PhaseProperty; ignored for other kinds."""
-    def __init__(self, kind: SolvedStateObservableKind, phase: int = 0, component: int = 0,
-                 property: PropertyObservable = ...) -> None:
+    def __init__(self, kind: SolvedStateObservableKind, phase: int | None = None, component: int | None = None,
+                 property: PropertyObservable | None = None) -> None:
         """Initialize SolvedStateObservable from the declared inputs.
 
         Parameters
         ----------
         kind : SolvedStateObservableKind
             Initial value of SolvedStateObservable.kind; see its attribute description for units and ordering.
-        phase : int
-            Initial value of SolvedStateObservable.phase; see its attribute description for units and ordering.
-        component : int
-            Initial value of SolvedStateObservable.component; see its attribute description for units and ordering.
-        property : PropertyObservable
-            Initial value of SolvedStateObservable.property; see its attribute description for units and ordering.
+        phase : int, optional
+            Select a fluid phase for Z, compressibility, expansivity, sound speed, Joule–Thomson, ln(phi) and fluid share.
+        component : int, optional
+            Also required for PhaseLogFugacityCoefficient and rejected for the other six.
+        property : PropertyObservable, optional
+            Select the caloric property for PhaseProperty.
 
         Returns
         -------

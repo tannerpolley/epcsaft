@@ -240,7 +240,9 @@ struct PhaseMap {
     }
 };
 
-bool caloric_property(PropertyObservable o) { return property_family(o) != 1; }
+bool caloric_property(PropertyObservable o) {
+    return static_cast<std::size_t>(o) < CALORIC_PROPERTY_COUNT && property_family(o) != 1;
+}
 bool system_caloric(Kind k) { return k == Kind::SystemEnthalpy || k == Kind::SystemEntropy || k == Kind::SystemInternalEnergy; }
 bool caloric_observable(const SolvedStateObservable& o) {
     return system_caloric(o.kind) || o.kind == Kind::PhaseGibbsMolarVolume ||
@@ -349,10 +351,11 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
         if (k == order) item.property_diagnostics = actions.diagnostics;
         diagnostics.maximum_energy_order = std::max(diagnostics.maximum_energy_order, actions.maximum_energy_order);
         for (std::size_t i = 0; i < requested.size(); ++i) {
-            const auto& r = actions.results[i];
+            const auto& r = actions.results.at(o == PropertyObservable::LogFugacityCoefficient ? item.observable.component : i);
             if (r.status != PropertyActionStatus::Available) {
                 const auto status = solved_state_status(r.status);
-                throw Unavailable(status, std::string("phase_property dependency: ") + solved_state_status_name(status));
+                throw Unavailable(status, std::string("phase_property dependency: ") +
+                    (r.status == PropertyActionStatus::MissingMolarMass ? "MissingMolarMass" : solved_state_status_name(status)));
             }
             if (k == order) value[i].c[0] = r.value.value_or(NAN);
             if (k) value[i].c[k] += weight * r.action.value_or(NAN);
@@ -464,10 +467,16 @@ Polynomial row_projection(Projection& p, SolvedStateActionResult& r) {
 
 Polynomial extensive(Projection& p, SolvedStateActionResult& r) { return p.system(r.observable.kind, r); }
 
+template <PropertyObservable property>
+Polynomial frozen_phase(Projection& p, SolvedStateActionResult& r) {
+    return p.property(r.observable.phase, property, r);
+}
+
 // One map projects both the center and every coefficient of the admitted Taylor path.
 const auto& observables() {
     constexpr auto S = Domain::System, P = Domain::Phase, D = Domain::Solid;
     using O = SolvedStateObservable;
+    using F = PropertyObservable;
     static const Observable entries[] {
         {"temperature", "K", S, false, intensive<&Projection::t>},
         {"pressure", "Pa", S, false, intensive<&Projection::p>},
@@ -518,9 +527,20 @@ const auto& observables() {
         }},
         {"system.entropy", "J/K", S, false, extensive},
         {"system.internal_energy", "J", S, false, extensive},
-        {"system.volume", "m^3", S, false, extensive}
+        {"system.volume", "m^3", S, false, extensive},
+        {"compressibility_factor", "1", P, false, frozen_phase<F::CompressibilityFactor>},
+        {"isothermal_compressibility", "1/Pa", P, false, frozen_phase<F::IsothermalCompressibility>},
+        {"isobaric_expansivity", "1/K", P, false, frozen_phase<F::IsobaricExpansivity>},
+        {"speed_of_sound", "m/s", P, false, frozen_phase<F::SpeedOfSound>},
+        {"joule_thomson_coefficient", "K/Pa", P, false, frozen_phase<F::JouleThomsonCoefficient>},
+        {"log_fugacity_coefficient", "1", P, true, frozen_phase<F::LogFugacityCoefficient>},
+        {"phase_fraction", "1", P, false, [](Projection& p, auto& r) {
+            Polynomial total;
+            for (const auto& phase : p.phase) total += phase.amount;
+            return phase_scalar<&PhaseMap::amount>(p, r) / total;
+        }}
     };
-    static_assert(std::size(entries) == static_cast<std::size_t>(Kind::SystemVolume) + 1);
+    static_assert(std::size(entries) == static_cast<std::size_t>(Kind::PhaseFraction) + 1);
     return entries;
 }
 
@@ -558,6 +578,10 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
         if (f.domain == Domain::Phase && o.phase >= p.phases.size()) throw std::invalid_argument("solved-state observable phase ordinal");
         if (f.domain == Domain::Solid && o.phase >= p.solids.size()) throw std::invalid_argument("solved-state observable solid ordinal");
         if (f.component && o.component >= c.component_count()) throw std::invalid_argument("solved-state observable component ordinal");
+        if (o.kind >= Kind::PhaseCompressibilityFactor &&
+            ((!f.component && o.component != SolvedStateObservable::omitted) || o.site || o.plane_uncertainty ||
+             o.property != PropertyObservable::IdealEnthalpy))
+            throw std::invalid_argument("unexpected solved-state observable selector");
         if (o.kind == Kind::PhaseProperty && static_cast<std::size_t>(o.property) >= CALORIC_PROPERTY_COUNT)
             throw std::invalid_argument("solved-state property observable");
         if (o.kind == Kind::EquilibriumIsobaricHeatCapacity && (!c.admits_apparent_cp() || order != 1))
@@ -567,10 +591,12 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
         if (o.kind == Kind::AssociationSiteFraction && order != 1)
             throw std::invalid_argument("observable supports first actions only");
         if (o.kind == Kind::AssociationSiteFraction) validate_phase_site(c.model->parameters(), p.phases[o.phase], o.site);
-        if (o.kind == Kind::PhaseLogActivity || o.kind == Kind::PhaseResidualChemicalPotentialOverRt) {
+        if (o.kind == Kind::PhaseLogActivity || o.kind == Kind::PhaseResidualChemicalPotentialOverRt ||
+            o.kind == Kind::PhaseLogFugacityCoefficient) {
             const auto& support = p.phases[o.phase].support;
             if (std::find(support.begin(), support.end(), o.component) == support.end())
                 throw std::invalid_argument(o.kind == Kind::PhaseLogActivity ? "log activity outside the phase support" :
+                    o.kind == Kind::PhaseLogFugacityCoefficient ? "log fugacity coefficient outside the phase support" :
                     "residual chemical potential outside the phase support");
         }
         if (o.kind == Kind::Loading && !p.loading) throw std::invalid_argument("loading action requires a declared affine coordinate");

@@ -3470,8 +3470,8 @@ the third-order `(T,P,P)` sum in the dense liquid: 5.2e-10 against its 1e-9
 criterion; Gibbs-Duhem holds within 1.4e-12 of its term scale. At an ion-free
 solvent the ordinary pressure chart supplies the ion fugacity limit and its
 tangent actions. With two or three directions the batch carries an admitted
-mixed density action `d^k rho`. Equilibrium solved-state requests do not admit
-this observable.
+mixed density action `d^k rho`. Solved equilibrium projections use the
+density chart at each phase's own EOS pressure.
 
 `Model.log_fugacity_terms(T, rho, x)` splits the same `d(A_res/RT)/dn_i` by residual
 Helmholtz term (EqID: `log_fugacity_coefficient_terms`). It records one tape of
@@ -3620,8 +3620,25 @@ and no ionic gauge, is rejected outside the phase support, and for an ion is
 the model's unconstrained single-species value, physical only in
 charge-neutral combinations. Fugacity is f_i = a_i R T (1 mol/m^3) and the full
 chemical potential g_i(T)/RT + ln a_i needs the caller's thermochemical datum;
-neither is a solved-state observable. Phase calorics compose the P4 density-chart actions of
-each order with the lower-order curvature terms, [t^2] g = Dg[z_2]
+neither is a solved-state observable.
+
+For an explicitly selected fluid phase, Z and the log fugacity coefficient of a
+supported component use the phase EOS pressure. System pressure remains an
+independent observable. Isothermal compressibility, isobaric expansivity,
+sound speed and the Joule–Thomson coefficient are frozen-composition response
+properties evaluated at each moving phase state. An order-k action consumes
+energy through order k+1 for Z and ln φ and k+2 for these four responses.
+The density chart checks mechanical and thermal dependencies per observable.
+Missing molar mass disables sound speed with `CentralPropertyUnavailable`
+and diagnostic `MissingMolarMass`. Missing calorics disable sound speed and
+the Joule–Thomson coefficient. Independently available rows and lower orders
+retain their values.
+
+Fluid phase shares use the series quotient in EqID: `fluid_phase_fraction`
+through the requested order. The shares sum to one and their actions sum to
+zero even under changing fluid inventory. Phase calorics and homogeneous
+responses compose the P4 density-chart actions along T, density, composition
+and active parameters with the lower-order curvature terms, [t^2] g = Dg[z_2]
 + D2g[z_1, z_1]/2 and [t^3] g = Dg[z_3] + D2g[z_1, z_2] + D3g[z_1, z_1, z_1]/6.
 Precedence is input validation; central solve and classified rows; support,
 chart and topology; finite, rank and linear residual; the selected P4
