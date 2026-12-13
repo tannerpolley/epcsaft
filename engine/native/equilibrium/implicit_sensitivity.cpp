@@ -240,15 +240,17 @@ struct PhaseMap {
     }
 };
 
-bool caloric_property(PropertyObservable o) { return property_family(o) != 1; }
+bool caloric_property(PropertyObservable o) {
+    return static_cast<std::size_t>(o) < CALORIC_PROPERTY_COUNT && property_family(o) != 1;
+}
 bool system_caloric(Kind k) { return k == Kind::SystemEnthalpy || k == Kind::SystemEntropy || k == Kind::SystemInternalEnergy; }
 bool caloric_observable(const SolvedStateObservable& o) {
     return system_caloric(o.kind) || o.kind == Kind::PhaseGibbsMolarVolume ||
-           (o.kind == Kind::PhaseProperty && caloric_property(o.property));
+           (o.kind == Kind::PhaseProperty && caloric_property(*o.property));
 }
 
 bool phase_entropy(const SolvedStateObservable& o) {
-    return o.kind == Kind::PhaseProperty && caloric_property(o.property) && property_kind(o.property) == 2;
+    return o.kind == Kind::PhaseProperty && caloric_property(*o.property) && property_kind(*o.property) == 2;
 }
 
 struct Projection {
@@ -349,10 +351,11 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
         if (k == order) item.property_diagnostics = actions.diagnostics;
         diagnostics.maximum_energy_order = std::max(diagnostics.maximum_energy_order, actions.maximum_energy_order);
         for (std::size_t i = 0; i < requested.size(); ++i) {
-            const auto& r = actions.results[i];
+            const auto& r = actions.results.at(o == PropertyObservable::LogFugacityCoefficient ? item.observable.component : i);
             if (r.status != PropertyActionStatus::Available) {
                 const auto status = solved_state_status(r.status);
-                throw Unavailable(status, std::string("phase_property dependency: ") + solved_state_status_name(status));
+                throw Unavailable(status, std::string("phase_property dependency: ") +
+                    (r.status == PropertyActionStatus::MissingMolarMass ? "MissingMolarMass" : solved_state_status_name(status)));
             }
             if (k == order) value[i].c[0] = r.value.value_or(NAN);
             if (k) value[i].c[k] += weight * r.action.value_or(NAN);
@@ -464,10 +467,16 @@ Polynomial row_projection(Projection& p, SolvedStateActionResult& r) {
 
 Polynomial extensive(Projection& p, SolvedStateActionResult& r) { return p.system(r.observable.kind, r); }
 
+template <PropertyObservable property>
+Polynomial frozen_phase(Projection& p, SolvedStateActionResult& r) {
+    return p.property(r.observable.phase, property, r);
+}
+
 // One map projects both the center and every coefficient of the admitted Taylor path.
 const auto& observables() {
     constexpr auto S = Domain::System, P = Domain::Phase, D = Domain::Solid;
     using O = SolvedStateObservable;
+    using F = PropertyObservable;
     static const Observable entries[] {
         {"temperature", "K", S, false, intensive<&Projection::t>},
         {"pressure", "Pa", S, false, intensive<&Projection::p>},
@@ -484,7 +493,7 @@ const auto& observables() {
         {"packing_fraction", "1", P, false, phase_scalar<&PhaseMap::packing>},
         {"pressure", "Pa", P, false, phase_scalar<&PhaseMap::pressure>},
         {"residual_chemical_potential_over_rt", "1", P, true, phase_species<&PhaseMap::mu>},
-        {"property", nullptr, P, false, [](Projection& p, auto& r) { return p.property(r.observable.phase, r.observable.property, r); }},
+        {"property", nullptr, P, false, [](Projection& p, auto& r) { return p.property(r.observable.phase, *r.observable.property, r); }},
         {"log_activity", "1", P, true, [](Projection& p, auto& r) {
             return scalar_log(phase_species<&PhaseMap::x>(p, r) * phase_scalar<&PhaseMap::density>(p, r)) +
                    phase_species<&PhaseMap::mu>(p, r);
@@ -518,9 +527,20 @@ const auto& observables() {
         }},
         {"system.entropy", "J/K", S, false, extensive},
         {"system.internal_energy", "J", S, false, extensive},
-        {"system.volume", "m^3", S, false, extensive}
+        {"system.volume", "m^3", S, false, extensive},
+        {"compressibility_factor", "1", P, false, frozen_phase<F::CompressibilityFactor>},
+        {"isothermal_compressibility", "1/Pa", P, false, frozen_phase<F::IsothermalCompressibility>},
+        {"isobaric_expansivity", "1/K", P, false, frozen_phase<F::IsobaricExpansivity>},
+        {"speed_of_sound", "m/s", P, false, frozen_phase<F::SpeedOfSound>},
+        {"joule_thomson_coefficient", "K/Pa", P, false, frozen_phase<F::JouleThomsonCoefficient>},
+        {"log_fugacity_coefficient", "1", P, true, frozen_phase<F::LogFugacityCoefficient>},
+        {"phase_fraction", "1", P, false, [](Projection& p, auto& r) {
+            Polynomial total;
+            for (const auto& phase : p.phase) total += phase.amount;
+            return phase_scalar<&PhaseMap::amount>(p, r) / total;
+        }}
     };
-    static_assert(std::size(entries) == static_cast<std::size_t>(Kind::SystemVolume) + 1);
+    static_assert(std::size(entries) == static_cast<std::size_t>(Kind::PhaseFraction) + 1);
     return entries;
 }
 
@@ -546,19 +566,31 @@ void validate_center(const CompiledSystem& c, const EquilibriumResult& result) {
         throw std::invalid_argument("central result does not match the compiled system");
 }
 
-void validate(const CompiledSystem& c, const EquilibriumResult& result, const SolvedStateActionRequest& request) {
+SolvedStateObservable resolved(SolvedStateObservable o) {
+    o.property = o.resolved_property();
+    if (o.phase == SolvedStateObservable::omitted) o.phase = SolvedStateObservable::default_index(o.kind);
+    if (o.component == SolvedStateObservable::omitted) o.component = SolvedStateObservable::default_index(o.kind);
+    return o;
+}
+
+std::vector<SolvedStateObservable> validate(const CompiledSystem& c, const EquilibriumResult& result,
+    std::vector<SolvedStateObservable> os, const std::vector<SolvedStateActionDirection>& ds, bool batch = false) {
     validate_center(c, result);
     const auto& p = c.problem;
-    const auto order = request.directions.size();
-    if (order < 1 || order > 3) throw std::invalid_argument("solved-state action order");
-    if (request.observables.empty()) throw std::invalid_argument("no solved-state observables");
+    const auto order = batch ? 1 : ds.size();
+    if (ds.empty() || order > 3) throw std::invalid_argument("solved-state action order");
+    if (os.empty()) throw std::invalid_argument("no solved-state observables");
     std::vector<std::string> ids;
-    for (const auto& o : request.observables) {
+    for (auto& o : os) {
+        o = resolved(o);
         const auto& f = field(o.kind);
         if (f.domain == Domain::Phase && o.phase >= p.phases.size()) throw std::invalid_argument("solved-state observable phase ordinal");
         if (f.domain == Domain::Solid && o.phase >= p.solids.size()) throw std::invalid_argument("solved-state observable solid ordinal");
         if (f.component && o.component >= c.component_count()) throw std::invalid_argument("solved-state observable component ordinal");
-        if (o.kind == Kind::PhaseProperty && static_cast<std::size_t>(o.property) >= CALORIC_PROPERTY_COUNT)
+        if (o.kind >= Kind::PhaseCompressibilityFactor &&
+            ((!f.component && o.component != SolvedStateObservable::omitted) || o.site || o.plane_uncertainty || o.property))
+            throw std::invalid_argument("unexpected solved-state observable selector");
+        if (o.kind == Kind::PhaseProperty && static_cast<std::size_t>(*o.property) >= CALORIC_PROPERTY_COUNT)
             throw std::invalid_argument("solved-state property observable");
         if (o.kind == Kind::EquilibriumIsobaricHeatCapacity && (!c.admits_apparent_cp() || order != 1))
             throw std::invalid_argument("apparent Cp requires driven T/P or free T with a fixed-P enthalpy target, and first actions only");
@@ -567,10 +599,12 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
         if (o.kind == Kind::AssociationSiteFraction && order != 1)
             throw std::invalid_argument("observable supports first actions only");
         if (o.kind == Kind::AssociationSiteFraction) validate_phase_site(c.model->parameters(), p.phases[o.phase], o.site);
-        if (o.kind == Kind::PhaseLogActivity || o.kind == Kind::PhaseResidualChemicalPotentialOverRt) {
+        if (o.kind == Kind::PhaseLogActivity || o.kind == Kind::PhaseResidualChemicalPotentialOverRt ||
+            o.kind == Kind::PhaseLogFugacityCoefficient) {
             const auto& support = p.phases[o.phase].support;
             if (std::find(support.begin(), support.end(), o.component) == support.end())
                 throw std::invalid_argument(o.kind == Kind::PhaseLogActivity ? "log activity outside the phase support" :
+                    o.kind == Kind::PhaseLogFugacityCoefficient ? "log fugacity coefficient outside the phase support" :
                     "residual chemical potential outside the phase support");
         }
         if (o.kind == Kind::Loading && !p.loading) throw std::invalid_argument("loading action requires a declared affine coordinate");
@@ -578,7 +612,9 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
         if (std::find(ids.begin(), ids.end(), id) != ids.end()) throw std::invalid_argument("duplicate solved-state observable");
         ids.push_back(id);
     }
-    for (const auto& d : request.directions) {
+    // Failed first-action batches still validate selectors, but have no solved layout to differentiate.
+    if (batch && !result.has_state()) return os;
+    for (const auto& d : ds) {
         if (p.temperature.free && d.temperature_k != 0.0) throw std::invalid_argument("free temperature is a solved output, not an external control");
         if (p.pressure.free && d.pressure_pa != 0.0) throw std::invalid_argument("free pressure is a solved output, not an external control");
         if (!std::isfinite(d.temperature_k) || !std::isfinite(d.pressure_pa) ||
@@ -608,6 +644,7 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
             return a.kind == b.kind && a.phase == b.phase && a.index == b.index;
         }) || (result.has_state() && result.coordinates.size() != c.unknown_count()))
         throw std::invalid_argument("central result does not match the compiled layout");
+    return os;
 }
 
 struct Direction {
@@ -710,7 +747,7 @@ void Context::reference(const std::vector<SolvedStateObservable>& os, const std:
     std::size_t extra = 1;
     bool moving = apparent || p.temperature.free || p.pressure.free, pressure = p.pressure.free;
     for (const auto& o : os) {
-        const auto kind = o.kind == Kind::PhaseProperty && caloric_property(o.property) ? property_kind(o.property) : 0;
+        const auto kind = o.kind == Kind::PhaseProperty && caloric_property(*o.property) ? property_kind(*o.property) : 0;
         if (kind >= 3) extra = 2;
         pressure |= o.kind == Kind::PhaseGibbsMolarVolume || o.kind == Kind::SystemInternalEnergy || kind == 1 || kind == 4;
     }
@@ -887,7 +924,7 @@ SolvedStateActionBatch empty_batch(const CompiledSystem& c, const std::vector<So
         SolvedStateActionResult item;
         item.observable = o;
         item.order = order;
-        item.unit = field(o.kind).unit ? field(o.kind).unit : property_kind(o.property) < 2 ? "J/mol" : "J/(mol K)";
+        item.unit = field(o.kind).unit ? field(o.kind).unit : property_kind(*o.property) < 2 ? "J/mol" : "J/(mol K)";
         out.results.push_back(std::move(item));
     }
     return out;
@@ -1059,8 +1096,8 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                             throw Unavailable(Status::SupportChange, "the trace species' supporting potential contains its ideal log fraction");
                         if (system_caloric(os[i].kind) && std::any_of(ds.begin(), ds.end(), [](const auto& d) { return moves(d.solid_log_k); }))
                             throw Unavailable(Status::ReferenceUnavailable, "solid ln K direction carries no temperature slope; system calorics need d(delta ln K_s)/dT");
-                        if (fifth && os[i].kind == Kind::PhaseProperty && caloric_property(os[i].property)
-                            && property_kind(os[i].property) >= 3)
+                        if (fifth && os[i].kind == Kind::PhaseProperty && caloric_property(*os[i].property)
+                            && property_kind(*os[i].property) >= 3)
                             throw Unavailable(Status::EnergyOrderUnavailable, "frozen heat capacity needs a fifth-order Gibbs reference");
                         projection.regular_entropy = regular_entropy[i];
                         actions[i] += weight * projection.get(item).c[order];
@@ -1313,7 +1350,8 @@ HelmholtzDerivatives phase_site_values(const HelmholtzModel& model, const Equili
                           std::vector<double>(start, start + count), DerivativeOrder::Value);
 }
 
-std::string solved_state_observable_id(const SolvedStateObservable& o) {
+std::string solved_state_observable_id(const SolvedStateObservable& observable) {
+    const auto o = resolved(observable);
     const auto& f = field(o.kind);
     std::string id;
     if (f.domain != Domain::System)
@@ -1325,17 +1363,17 @@ std::string solved_state_observable_id(const SolvedStateObservable& o) {
         static const char* const family[] = {"Ideal", "Residual", "Total"};
         static const char* const kind[] = {"Enthalpy", "InternalEnergy", "Entropy", "IsobaricHeatCapacity", "IsochoricHeatCapacity"};
         id += "/";
-        id += static_cast<std::size_t>(o.property) < CALORIC_PROPERTY_COUNT ?
-            std::string(family[property_family(o.property)]) + kind[property_kind(o.property)] : "unknown";
+        id += static_cast<std::size_t>(*o.property) < CALORIC_PROPERTY_COUNT ?
+            std::string(family[property_family(*o.property)]) + kind[property_kind(*o.property)] : "unknown";
     }
     return id;
 }
 
 SolvedStateActionBatch solved_state_actions(const CompiledSystem& c, const EquilibriumResult& central, const SolvedStateActionRequest& r) {
     core::Scope scope("solved_state_actions");
-    validate(c, central, r);
+    const auto os = validate(c, central, r.observables, r.directions);
     std::shared_ptr<Center> center;
-    return run_actions(c, central, r.observables, r.directions, false, scope, center).front();
+    return run_actions(c, central, os, r.directions, false, scope, center).front();
 }
 
 struct SolvedStateActionWorkspace {
@@ -1354,11 +1392,11 @@ SolvedStateActionBatch solved_state_actions_prepared(const CompiledSystem& c, co
         }) && std::all_of(r.observables.begin(), r.observables.end(), [](const auto& o) { return o.kind == Kind::PhaseComponentAmount; });
     if (!reusable) return solved_state_actions(c, central, r);
     core::Scope scope("solved_state_actions");
-    validate(c, central, r);
+    const auto os = validate(c, central, r.observables, r.directions);
     if (!workspace || workspace->model != central.model_identity || workspace->declaration != central.declaration ||
         (workspace->center && !core::bitwise_equal(workspace->center->at.point, central.coordinates)))
         workspace = std::make_shared<SolvedStateActionWorkspace>(SolvedStateActionWorkspace{central.model_identity, central.declaration, {}});
-    return run_actions(c, central, r.observables, r.directions, false, scope, workspace->center, true).front();
+    return run_actions(c, central, os, r.directions, false, scope, workspace->center, true).front();
 }
 
 struct SolvedStateCaloricCenter {
@@ -1369,15 +1407,14 @@ struct SolvedStateCaloricCenter {
 };
 
 std::vector<SolvedStateActionBatch> solved_state_first_actions(const CompiledSystem& c, const EquilibriumResult& central,
-    const std::vector<SolvedStateObservable>& os, const std::vector<SolvedStateActionDirection>& ds,
+    const std::vector<SolvedStateObservable>& observables, const std::vector<SolvedStateActionDirection>& ds,
     std::shared_ptr<const SolvedStateCaloricCenter>* cache) {
     core::Scope scope("solved_state_first_actions");
-    if (ds.empty()) throw std::invalid_argument("solved-state action order");
+    const auto os = validate(c, central, observables, ds, true);
     if (!central.has_state()) {
         if (cache) cache->reset();
         return std::vector(ds.size(), empty_batch(c, os, 1));
     }
-    for (const auto& d : ds) validate(c, central, {os, {d}});
     const bool retain = cache && central.declaration && central.model_identity == c.model->identity() && os.size() == 1 &&
         (os.front().kind == Kind::SystemEnthalpy || os.front().kind == Kind::EquilibriumIsobaricHeatCapacity);
     auto center = retain && *cache && (*cache)->model->identity() == central.model_identity &&
@@ -1400,7 +1437,7 @@ SolvedStateActionResult EquilibriumResult::system_property(const CompiledSystem&
         for (const auto activity : solid_activities(*this))
             if (activity) throw std::invalid_argument("the Mole basis counts fluid phases");
     std::shared_ptr<Center> center;
-    auto out = run_actions(c, *this, {{kind}}, {}, false, scope, center).front().results.front();
+    auto out = run_actions(c, *this, {resolved({kind})}, {}, false, scope, center).front().results.front();
     if (molar) {
         out.unit = kind == Kind::SystemEntropy ? "J/(mol K)" : out.unit + "/mol";
         if (out.value) *out.value /= fluid_amount_mol().value();

@@ -139,7 +139,7 @@ public:
             case SolvedStateObservableKind::PhaseResidualChemicalPotentialOverRt:v=sys.mu;break;
             case SolvedStateObservableKind::PhaseLogActivity:v=CppAD::log(x[o.component]/sys.v)+sys.mu;break;
             case SolvedStateObservableKind::PhaseGibbsMolarVolume:v=volume;break;
-            case SolvedStateObservableKind::PhaseProperty:{const auto k=std::size_t(o.property);v=k<5?ideal[k]:total[k-10];break;}
+            case SolvedStateObservableKind::PhaseProperty:{const auto k=std::size_t(o.property.value());v=k<5?ideal[k]:total[k-10];break;}
             }
             if(item.name=="H") v=n*total[0];if(item.name=="U_G") v=n*total[1];
             if(item.name=="S") v=n*total[2];if(item.name=="V_G") v=n*volume;

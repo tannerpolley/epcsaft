@@ -57,6 +57,20 @@ phase fraction from molar amount, and fixed-composition Cp from equilibrium
 isobaric heat capacity. The latter includes admitted reaction and phase
 responses and has additional thermal/reference requirements.
 
+Always supply the fluid phase for `PhaseCompressibilityFactor`,
+`PhaseIsothermalCompressibility`, `PhaseIsobaricExpansivity`, `PhaseSpeedOfSound`,
+`PhaseJouleThomsonCoefficient` and `PhaseFraction`. For
+`PhaseLogFugacityCoefficient` also supply a supported component. For example,
+`("PhaseLogFugacityCoefficient", "V", "methane")` selects one coefficient.
+These seven observables reject a `property` selector, including an explicit
+`IdealEnthalpy`. Their Python `property` attribute is `None`. For
+`PhaseProperty`, omitting the selector chooses `IdealEnthalpy` in J/mol.
+The response at each point is a property of that homogeneous phase. Its
+solved derivative follows the moving composition, density and temperature.
+`("PhaseFraction", "V")` measures vapor moles divided by total fluid moles.
+This share can move at fixed feed-relative vapor pin when reaction changes
+the total fluid inventory.
+
 ## Actions retain the observable unit
 
 Each path variable is dimensionless. For a temperature increment ΔT,

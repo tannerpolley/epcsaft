@@ -155,15 +155,15 @@ def derivative(
     if not isinstance(of, SolvedStateObservable):
         kind_name, *indices = (of,) if isinstance(of, str) else of
         kind = getattr(_core.SolvedStateObservableKind, kind_name)
-        phase, component = indices + [0] * (2 - len(indices))
+        phase, component = indices + [None] * (2 - len(indices))
         if isinstance(phase, str) and not kind_name.startswith("Solid"):
-            # Without a declaration, native admission refuses the state before using the phase ordinal.
+            names = [spec.name for spec in declaration.phases] if declaration is not None else compiled._phase_names()
             try:
-                phase = [spec.name for spec in declaration.phases].index(phase) if declaration is not None else 0
+                phase = names.index(phase)
             except ValueError as error:
                 raise ValueError(f"unknown phase {phase!r}") from error
         component = _index(model.component_ids, component) if isinstance(component, str) else component
-        of = SolvedStateObservable(kind, cast(int, phase), component)
+        of = SolvedStateObservable(kind, cast(int | None, phase), component)
     if not isinstance(wrt, _core.SolvedStateActionDirection):
         feed, active = [0.0] * len(model.component_ids), [0.0] * len(native.active_parameter_values)
         fields = dict(temperature_k=0.0, pressure_pa=0.0, feed_amounts_mol=feed, active_parameters=active)

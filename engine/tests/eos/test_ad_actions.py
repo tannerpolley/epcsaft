@@ -194,6 +194,22 @@ def test_solved_feed_and_pressure_density_through_third_order(binary: Mixture) -
         same(partial, direct)
 
 
+def test_solved_map_keeps_phase_and_component_selectors(binary: Mixture) -> None:
+    problem = eq.Problem(T=180, P=5e5, feed=eq.Amounts({"methane": .3, "ethane": .7}),
+                         phases=[eq.Phase("L", kind="liquid"), eq.Phase("V", kind="vapor")])
+    state = eq.solve_equilibrium(binary, problem)
+    kind = eq.SolvedStateObservableKind
+    obs = [eq.SolvedStateObservable(kind.PhaseFraction, 0),
+           eq.SolvedStateObservable(kind.PhaseLogFugacityCoefficient, 0, 1)]
+    mapping = ad.solved(binary, state, observables=obs)
+    assert mapping.outputs == (("PhaseFraction[0]", "1"), ("PhaseLogFugacityCoefficient[0,1]", "1"))
+    same(mapping.value(mapping.point)[0], state.phase_fractions[0])
+    for value, selector in zip(mapping.jvp(mapping.point, (1, 0, 0, 0)), obs, strict=True):
+        action = eq.derivative(binary, state, selector, "temperature_k")
+        assert action.action is not None
+        same(value, action.action)
+
+
 def test_reacting_cp_refuses_second_order_and_uses_absolute_feed() -> None:
     model = twin_ethane(A_RECORD, [])
     problem = dimer_problem(260, None)
