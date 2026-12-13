@@ -4150,8 +4150,11 @@ actions. No Python callbacks or pressure searches are introduced.
 
 A finite penalty does not enforce a hard inequality. Final acceptance requires
 a fresh Full search at the returned parameters for every stability state. A
-remaining witness fails that requirement; unavailable final evidence makes the
-candidate unusable. Current-point unresolved branch or resolution events interrupt Ceres. A transition detected between evaluations is recorded in `stability_transitions` with both coordinate vectors, both minimizing trials and classifications, and its kind. A newly resolved unique stationary branch supplies its own exact local action even after such a transition. This admits neither smoothing, interpolation nor a second search, and makes no smoothness claim across the two points.
+remaining witness fails that requirement. Unavailable final evidence makes the
+candidate unusable. Check cancellation and the observation deadline before each
+replay. If the deadline prevents verification, retain the committed point,
+predictions and costs. Acceptance is unavailable unless a failure is already
+established. Current-point unresolved branch or resolution events interrupt Ceres. A transition detected between evaluations is recorded in `stability_transitions` with both coordinate vectors, both minimizing trials and classifications, and its kind. A newly resolved unique stationary branch supplies its own exact local action even after such a transition. This admits neither smoothing, interpolation nor a second search, and makes no smoothness claim across the two points.
 
 Use the [parameter regression formulation](../regression/science/pure-saturation-regression.md)
 for observation algebra, weights, parameter coordinates and uncertainty.
@@ -4165,6 +4168,15 @@ observables on a critical declaration (EqID: `critical_equations`).
 Pressure-closed isochoric heat capacity reads total molar `c_v`
 (EqID: `total_heat_capacity_cv`) and its first parameter actions from Properties.
 Missing or out-of-interval thermochemistry returns `thermochemistry_unavailable`.
+Group response observations by identical T, P, composition and declared branch.
+Close density once for the State values and request distinct Properties
+observables together for the exact first actions at fixed controls.
+Compressibility and isobaric expansivity need a positive mechanical slope
+and no caloric record. Joule–Thomson also needs positive total molar
+$c_p$. Sound speed additionally requires positive $c_v$ and molar masses
+for occupied species. Preserve the pressure or action refusal for the
+affected row. Use scaled differences for signed data, including negative
+Joule–Thomson coefficients.
 Pure-component saturation enthalpy of vaporization projects vapor minus liquid
 residual enthalpy from one solved-state first-action batch (EqID: `residual_enthalpy`).
 A coalesced phase pair is a topology event.
@@ -4258,7 +4270,15 @@ failure and reduces the objective in observation order. Every partition's
 trial starts and cache are committed together after the evaluation succeeds.
 Sparse Ipopt attempts are serialized by the common guard, including those
 selected by an explicit override. Bootstrap refits parallelize independent
-draws, with each draw running its fits on one thread. The Python binding
+draws, with each draw running its fits on one thread. The same scheduler
+assigns whole screen points, evolution trials, selected polishes, profile
+sides and Pareto anchors to workers. Each candidate owns its mutable state
+and uses a single inner worker. The caller reserves no extra thread. A
+trace, work limit or association observation scope keeps execution serial.
+Admit candidates in index order until the run deadline, join all attempted
+work and reduce results in their declared order. With nonbinding wall time,
+worker count leaves numerical results, statuses and counts bitwise unchanged.
+The Python binding
 releases the GIL during native fitting. Only the caller polls for Python
 signals, and `KeyboardInterrupt` reaches it after all of the fit's workers
 have joined. Named scalar ln K and stored
@@ -4297,6 +4317,25 @@ source record directly (EqID: `source_log_equilibrium_constant_observation`).
 It skips equilibrium compilation, reference transfer and solving; its exact
 columns reuse the coefficient basis above, with zero EOS/other-reaction columns.
 It admits Difference residuals only and shares named-coordinate admission.
+`ExcessEnthalpy` and `ExcessVolume` share ALG-REFERENCE mixing results at
+identical $T,P,x$ and declared mixture and pure branches (EqID: `excess_and_mixing_properties`).
+Absent species need no branch. An occupied ion or unqualified pure branch
+prevents a pure reference. The mixture and pure states in `Prediction.mixing`
+anchor the pressure actions. Subtract the mole-weighted pure actions from
+the mixture action, using residual enthalpy and $dv=-d\rho/\rho^2$.
+The ideal thermal terms cancel at common temperature.
+
+`HenryConstant` and `InfiniteDilutionActivityCoefficient` batch the distinct
+requested probes on each identical normalized electroneutral liquid background
+at fixed $T,P$ (EqID: `henry_constant_px`). Each row selects its component
+in `Prediction.insertion`, including when another row was refused.
+Read $H^{px}$ in Pa and $\ln\gamma^\infty$ directly with their respective
+parameter columns. A fit requests a pure liquid only for probes with an
+activity row. A standalone prediction retains both outputs. All four
+rows retain individual parameter action failures and use the ordinary
+coordinate map with zero reaction derivatives. They take fixed inputs.
+Use Difference for signed data. LogRatio requires positive target and prediction.
+
 `SecondVirial` and `ThirdVirial` share one ALG-VIRIAL evaluation per identical
 temperature and composition. Require finite positive $T$ in K and finite,
 nonnegative normalized mole fractions in model order. Every declared species
@@ -4434,7 +4473,7 @@ measured-input directions.
 EqID: `pareto_scalarization` uses at least two nonempty, disjoint groups
 of positive-weight data rows. Exclude ungrouped rows. Refuse robust loss,
 priors, measurement uncertainty, stability rows and a minimax declaration.
-Fit each anchor serially with the other weights zero, using the same declared
+Fit anchors independently with the other weights zero, using the same declared
 start and per-fit limits. Evaluate all groups at each anchor. Retain the
 anchor fits and payoff rows on failure. A missing or unsettled anchor or
 an unavailable payoff prevents normalization. Report each group with
@@ -4471,7 +4510,8 @@ indexes the declared optimizer chart. Its grid values use base-coordinate units,
 before multiplication by target coefficients. Dependent held rows and
 measured-input columns cannot be scanned. A minimax fit cannot be profiled.
 
-Split the grid at the base and traverse each side outward. Give each point one
+Split the grid at the base. The two sides may run concurrently, each in
+sequential outward order. Give each point one
 native `fit_from_start` call with equal physical lower and upper bounds on that
 coordinate. Start from the last usable converged nuisance point on that side,
 initially the base. A grid entry at the base gets its own fit. Keep the results
@@ -4520,7 +4560,11 @@ permutes $N$ centered strata in each dimension. Both samplers map the unit
 box to the declared bounds. Latin-hypercube permutations and differential
 evolution use the declared seed with the native 64-bit Mersenne Twister,
 rejection for integer draws and the high 53 bits for unit-interval draws.
-An unavailable screen point retains its typed cause and has no cost.
+Generate Sobol points in bounded batches, carrying the index and direction
+state across dispatches. The evaluation budget truncates the ordered prefix
+without changing the declared Latin-hypercube strata. The caller polls for
+interrupts during sampling and trial generation. An unavailable screen point
+retains its typed cause and has no cost.
 
 For differential evolution, declare $NP\ge 4$, the number of generations,
 $0<F_{\mathrm{DE}}\le 2$ and $0\le CR\le 1$. Start with the lowest-cost
@@ -4536,7 +4580,7 @@ Sort successful screened and evolved points by cost and sample index.
 Reserve the declared start separately and skip exact copies of that point.
 Select up to $K$ with infinity-norm distances strictly greater than $d$
 from every prior selection. Polish the declared start first, outside $K$,
-then polish each selection through `fit_from_start` with the same fixed
+then independently polish each selection through `fit_from_start` with the same fixed
 iteration limit. Charge only the value-only calls to the screen counter
 and count the local fit residual and Jacobian calls separately. A screen
 evaluation stop still allows the polishes within remaining wall time.

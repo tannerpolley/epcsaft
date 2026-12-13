@@ -1,6 +1,5 @@
 """Public transport and falsifiers for the native profile scan."""
 from math import sqrt
-from struct import pack
 from sys import float_info
 from typing import Any
 
@@ -9,6 +8,7 @@ import pytest
 from epcsaft import ParameterError, Parameters, regression as reg
 from epcsaft.equilibrium import Amounts, EOS_STANDARD_STATE_ID, Phase, Problem, Reaction, ReactionLogPolynomial
 from tests.native_inputs import ETHANE, parameters
+from tests.regression.candidate_records import signature
 from tests.regression.test_loss_prior import constant_rows, controls
 
 CHI95 = 3.841459
@@ -41,7 +41,7 @@ def test_linear_profile_worker_identity_and_interpolation(evidence: Any) -> None
     a, b, sd = 0.25, -30.0, sqrt(caa)
     grid = [a + 3 * sd, a - sd, a, a - 3 * sd, a + sd]
     profiles = []
-    for workers in (1, 2):
+    for workers in (1, 2, 4):
         fit_controls = controls(workers=workers)
         base = reg.fit(p, coordinates, rows, controls=fit_controls)
         assert base.usable and base.status == "converged"
@@ -51,29 +51,22 @@ def test_linear_profile_worker_identity_and_interpolation(evidence: Any) -> None
         assert not scan.lower_minimum_found and not scan.time_limit_reached
         assert scan.largest_delta == pytest.approx(9.0, rel=1e-10)
         assert [point.q_k for point in scan.points] == grid
-        signature = []
         for point in scan.points:
             assert point.status == "converged" and point.usable and not point.stability_penalty_active
             assert point.F_PL is not None and point.delta is not None and point.delta_scaled is not None
             assert point.delta == pytest.approx((point.q_k - a)**2 / caa, abs=1e-10 * max(1.0, point.F_PL))
             resolution = 0.2 * sqrt(32 * float_info.epsilon * point.F_PL / sxx)
             assert point.physical[1] == pytest.approx(b - sx / sxx * (point.q_k - a), abs=resolution)
-            numeric = [point.q_k, point.F_PL, point.delta, point.delta_scaled, point.stability_cost,
-                       *point.optimizer, *point.physical]
-            signature.append((pack(f"{len(numeric)}d", *numeric), point.status, point.termination, point.usable,
-                              point.stability_penalty_active, point.iterations, point.trial_failures))
         interval, = scan.intervals
-        limits = []
         for sign, limit in [(-1, interval.lower), (1, interval.upper)]:
             assert limit.status == "crossed" and limit.bracket is not None and limit.interpolated is not None
             inside, outside = (sign * (value - a) for value in limit.bracket)
             assert inside < 1.959964 * sd < outside
             assert limit.interpolated == pytest.approx(a + sign * sd * (1 + (CHI95 - 1) / 4), rel=1e-10)
-            limits.append(pack("3d", *limit.bracket, limit.interpolated))
-        profiles.append((signature, limits, pack("2d", scan.base_q, scan.largest_delta)))
-    assert profiles[0] == profiles[1]
+        profiles.append(signature(scan))
+    assert profiles[0] == profiles[1] == profiles[2]
     evidence.observe("profile-linear", caa=caa, estimates=[a, b], delta=[point.delta for point in scan.points],
-                     bracket=[interval.lower.bracket, interval.upper.bracket], workers=[1, 2])
+                     bracket=[interval.lower.bracket, interval.upper.bracket], workers=[1, 2, 4])
 
     budgets = [100, 1, 100, 100, 100]
     gapped = reg.profile_likelihood(p, coordinates, rows, base=base, coordinate=0, grid=grid, thresholds=[CHI95],
