@@ -38,7 +38,7 @@ static Dual dual(double value, double action = 0.0) {
     return result;
 }
 
-enum class Owner { Electrolyte, Pressure, Equilibrium, Law, Addition, Stability, Countercurrent };
+enum class Owner { Virial, Electrolyte, Pressure, Equilibrium, Law, Addition, Stability, Countercurrent };
 enum Selection { None = 0, Species = 1, CanHaveSolids = 2, Caloric = 4 };
 enum class Formula { Primitive, Sum, PressureTimesSum, DensityTimesSum, Ratio, Fraction, Density, Activity, LogLinear, Vaporization };
 struct Spec {
@@ -84,11 +84,13 @@ constexpr Spec inventory[] = {
     {O::SolidAmount, Owner::Equilibrium, "mol", CanHaveSolids, Kind::SolidAmount},
     {O::SolidSaturationIndex, Owner::Equilibrium, "decades", CanHaveSolids, Kind::SolidSaturationIndex},
     {O::CellPotential, Owner::Equilibrium, "V", None, Kind::Temperature, Formula::LogLinear},
+    {O::SecondVirial, Owner::Virial, "m^3/mol"},
+    {O::ThirdVirial, Owner::Virial, "m^6/mol^2"},
 };
 static_assert([] {
     for (std::size_t i = 0; i < std::size(inventory); ++i)
         if (static_cast<std::size_t>(inventory[i].kind) != i) return false;
-    return std::size(inventory) == static_cast<std::size_t>(O::CellPotential) + 1;
+    return std::size(inventory) == static_cast<std::size_t>(O::ThirdVirial) + 1;
 }());
 static const Spec& spec(O kind) {
     const auto i = static_cast<std::size_t>(kind);
@@ -139,9 +141,12 @@ static bool same_pressure_point(const Observation& a, const Observation& b) {
 bool addition(O k) { return spec(k).owner == Owner::Addition; }
 bool pressure_closed(O k) { return spec(k).owner == Owner::Pressure; }
 bool electrolyte_observation(O k) { return spec(k).owner == Owner::Electrolyte; }
+bool direct_observation(O k) {
+    return pressure_closed(k) || electrolyte_observation(k) || spec(k).owner == Owner::Virial;
+}
 bool batchable(O k) {
     const auto owner = spec(k).owner;
-    return owner == Owner::Equilibrium || owner == Owner::Electrolyte;
+    return owner == Owner::Equilibrium || owner == Owner::Electrolyte || owner == Owner::Virial;
 }
 
 const char* observation_status_name(ObservationStatus status) noexcept {
@@ -219,6 +224,8 @@ static bool same_electrolyte_inputs(const Observation& left, const Observation& 
 bool same_state(const Observation& left, const Observation& right) {
     const auto owner = spec(left.kind).owner;
     if (left.countercurrent || right.countercurrent || !batchable(left.kind) || owner != spec(right.kind).owner) return false;
+    if (owner == Owner::Virial)
+        return core::bitwise_equal(left.temperature, right.temperature) && core::bitwise_equal(left.composition, right.composition);
     if (owner == Owner::Electrolyte)
         return (left.kind == right.kind || (formula_activity(left.kind) && formula_activity(right.kind) && left.molality > 0.0))
             && same_electrolyte_inputs(left, right);
@@ -338,6 +345,10 @@ bool validate_declaration(const Observation& row, const HelmholtzModel& model, c
     if (row.finite_solute_molalities)
         (void)formula_composition(row.composition, model.parameters(), row.ion_indices,
             row.stoichiometry, row.molality, row.finite_solute_molalities);
+    if (spec(k).owner == Owner::Virial) {
+        model.validate_virial_inputs(row.temperature, row.composition);
+        return false;
+    }
     if (electrolyte_observation(k)) {
         require(positive(row.temperature) && positive(row.pressure), "positive finite T/P");
         require(row.branch == DensityBranch::Liquid && row.composition.size() == components, "liquid composition");
@@ -1156,8 +1167,30 @@ static void project_solved(const HelmholtzModel& model, const Observation& row, 
 }
 
 
+class Prediction::VirialCenter final {
+public:
+    std::shared_ptr<const char> model;
+    double temperature;
+    std::vector<double> composition;
+    VirialCoefficients coefficients;
+
+    bool matches(const HelmholtzModel& eos, const Observation& row) const {
+        return model == eos.identity() && core::bitwise_equal(temperature, row.temperature)
+            && core::bitwise_equal(composition, row.composition);
+    }
+};
+
 void project_prediction(const HelmholtzModel& model, const Observation& row, Prediction& result, const CalibrationLaws& calibration_laws) {
     const auto owner = spec(row.kind).owner;
+    if (owner == Owner::Virial) {
+        result.unit = spec(row.kind).unit;
+        result.value.reset();
+        result.residual.reset();
+        if (!result.virial_center || !result.virial_center->matches(model, row))
+            return refuse(result, Status::CentralSolveUnavailable, "virial prediction model or state mismatch");
+        const auto& v = result.virial_center->coefficients;
+        return finish(result, row, row.kind == O::SecondVirial ? v.second : v.third);
+    }
     if (owner == Owner::Electrolyte) return project_electrolyte(model, row, result);
     if (owner != Owner::Equilibrium && owner != Owner::Stability) return;
     result.value.reset();
@@ -1692,6 +1725,18 @@ Prediction predict(const HelmholtzModel& model, const Observation& row, const st
     const ObservationPredictor predictor{model, references, deadline, limits, calibration_laws};
     predictor.bind();
     switch (spec(row.kind).owner) {
+    case Owner::Virial: {
+        Prediction result;
+        result.unit = spec(row.kind).unit;
+        try {
+            result.virial_center = std::make_shared<const Prediction::VirialCenter>(Prediction::VirialCenter{
+                model.identity(), row.temperature, row.composition, model.virial_coefficients(row.temperature, row.composition, false, true)});
+        } catch (const std::runtime_error& error) {
+            return unavailable_solve(std::move(result), error, Status::CentralSolveUnavailable, "virial coefficients");
+        }
+        project_prediction(model, row, result);
+        return result;
+    }
     case Owner::Countercurrent: return predict_countercurrent(model, row, previous, deadline);
     case Owner::Pressure:
     case Owner::Electrolyte: return predictor.pressure(row, previous, previous_model, same_parameters);
@@ -2180,6 +2225,32 @@ static std::vector<PredictionGradient> solved_gradients(const HelmholtzModel& mo
     return results;
 }
 
+static PredictionGradient virial_gradient(const HelmholtzModel& model, const Observation& row,
+    const Prediction& center, std::size_t reaction_columns) {
+    if (!center.virial_center || !center.virial_center->matches(model, row))
+        return unavailable_gradient(Status::ActionUnavailable, "virial prediction model or state mismatch");
+    const auto& v = center.virial_center->coefficients;
+    const bool second = row.kind == O::SecondVirial;
+    PredictionGradient result;
+    result.central_value = second ? v.second : v.third;
+    result.status = Status::Available;
+    if (!residual(row, *result.central_value, result.status)) return result;
+    for (const auto& column : v.parameter_columns) {
+        const auto& action = second ? column.second : column.third;
+        if (column.status != VirialParameterStatus::Available) {
+            constexpr const char* causes[] = {"Available", "DipolarChainCap", "UnlikeEnergyRoot", "UndefinedLoading", "Nonfinite"};
+            if (result.status == Status::Available) result.virial_columns = v.parameter_columns;
+            result.status = Status::ActionUnavailable;
+            if (!result.message.empty()) result.message += ", ";
+            result.message += "virial column " + std::to_string(result.value.size()) + ": "
+                + causes[static_cast<std::size_t>(column.status)];
+        }
+        result.value.push_back(action.value_or(NAN));
+    }
+    result.value.resize(result.value.size() + reaction_columns, 0.0);
+    return result;
+}
+
 std::vector<PredictionGradient> differentiate_group(const HelmholtzModel& model, const std::vector<const Observation*>& rows,
     const Prediction& center, const CoordinateSet& coordinates, const std::vector<ObservationInputDirection>& inputs,
     const std::function<void(const double*, double*)>& optimizer_action, ReferenceCache* references, const CalibrationLaws& calibration_laws) {
@@ -2195,6 +2266,12 @@ std::vector<PredictionGradient> differentiate_group(const HelmholtzModel& model,
         return std::vector(rows.size(), unavailable_gradient(Status::ActionUnavailable, "prediction model or state mismatch"));
     const auto active = model.active_parameters().size();
     auto reactions = reaction_coordinates(coordinates);
+    if (owner == Owner::Virial) {
+        if (!inputs.empty()) return std::vector(rows.size(), unavailable_gradient(Status::ActionUnavailable, "virial input actions are not declared"));
+        std::vector<PredictionGradient> results;
+        for (const auto* item : rows) results.push_back(virial_gradient(model, *item, center, reactions.size()));
+        return results;
+    }
     if (owner == Owner::Pressure || owner == Owner::Electrolyte) {
         std::vector<PredictionGradient> results;
         for (const auto* item : rows)
