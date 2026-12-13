@@ -467,6 +467,19 @@ void register_eos(nb::module_& module) {
              "pressure"_a, "composition"_a, "request"_a)
         .def("counters", &HelmholtzModel::counters)
         .def("reset_counters", &HelmholtzModel::reset_counters);
+    EPCSAFT_ENUM(module, MixingQuantity, ExcessGibbs, ExcessEnthalpy, ExcessEntropy, ExcessVolume,
+        ExcessIsobaricHeatCapacity, MixingGibbs, MixingEnthalpy, MixingEntropy, MixingVolume);
+    EPCSAFT_ENUM(module, MixingStatus, Absent, Available, MissingBranch, ChargedSpecies, DensityUnavailable,
+        BranchUnavailable, UnstableReference, MissingReference, PropertyUnavailable);
+    EPCSAFT_RESULT(module, MixingReference, requested, status, cause, state, sibling, log_phi_gap);
+    EPCSAFT_RESULT(module, MixingValue, quantity, status, value);
+    EPCSAFT_DOMAIN_CLASS(module, MixingProperties)
+        EPCSAFT_READONLY(MixingProperties, mixture, pure, results);
+    module.def("mixing_properties", [](const HelmholtzModel& model, double t, double p,
+        const std::vector<double>& x, DensityBranch branch, const std::vector<DensityBranch>& pure,
+        const std::vector<MixingQuantity>& quantities) {
+        return bindings::domain_point(model.mixing_properties(t, p, x, branch, pure, quantities), model, x, t, p);
+    }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "branch"_a, "pure_branches"_a, "quantities"_a);
     EPCSAFT_DOMAIN_CLASS(module, InfiniteDilutionReference)
         EPCSAFT_SOLVER_OPTIONS(InfiniteDilutionReference, PROPERTY_SCOPE)
         EPCSAFT_READONLY(InfiniteDilutionReference, log_fugacity, molality, convergence_error,
