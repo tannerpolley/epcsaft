@@ -118,6 +118,15 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
         (void)packing_fraction_from_geometry(density, static_cast<double>(scalar_lead((*packing)[3])));
     else
         (void)packing_fraction_from_geometry(density, central(x), model.parameters(), central(diameter));
+    const auto &support = [&]() -> decltype(auto) {
+        if constexpr (std::is_same_v<Fixed, double>)
+            return (x);
+        else
+            return central(x);
+    }();
+    const auto screen = [&] { return detail::supported_electrostatics(t, rho, x, support, p, &sigma); };
+    std::optional<decltype(screen())> screened;
+    if (!p.contact_distance_angstrom.empty()) screened.emplace(screen());
     floor = 0.0;
     std::vector<S> sites;
     std::pair<std::vector<S>, std::vector<S>> products;
@@ -125,14 +134,10 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
         const auto zeta = packing_moments(rho, x, p, diameter, packing);
         const auto count = p.site_component.size();
         std::vector<S> delta(count * count, S(0));
-        for (const auto &edge : edges) delta[edge.slot] = edge.strength(zeta);
+        const auto *screening = screened ? &screened->first : nullptr;
+        for (const auto &edge : edges) delta[edge.slot] = edge.strength(zeta, screening, p, sigma);
         const auto strength = central(delta);
-        const auto &fixed_x = [&]() -> decltype(auto) {
-            if constexpr (std::is_same_v<Fixed, double>)
-                return (x);
-            else
-                return central(x);
-        }();
+        const auto &fixed_x = support;
         core::Convergence record;
         std::optional<AssociationAction> accepted;
         const auto solved = prepared
@@ -253,13 +258,7 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
             if (volume_error)
                 floor = volume_site_error(sites, delta, products, rho, volume, total, t, x, p, *prepared);
     }
-    const auto &support = [&]() -> decltype(auto) {
-        if constexpr (std::is_same_v<Fixed, double>)
-            return (x);
-        else
-            return central(x);
-    }();
-    const auto [electro, born] = detail::supported_electrostatics(t, rho, x, support, p, &sigma);
+    const auto& [electro, born] = screened ? *screened : screen();
     const auto energy = extensive_residual_helmholtz(
         total, residual_helmholtz(t, rho, x, p, sigma, diameter, sites, products, moments), electro.screening, born, p);
     if (fractions) *fractions = std::move(sites);

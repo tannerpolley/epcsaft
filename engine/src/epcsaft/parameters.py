@@ -368,6 +368,18 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
         pair = tuple(sites[end][0] for end in ends)
         source = _mapping(edge.get("source"), "topology edge source")
         coefficients = {}
+        if "contact_distance" in edge and source.get("kind") != "ion-pair":
+            raise ParameterError("contact_distance requires an ion-pair edge")
+        if source.get("kind") == "ion-pair":
+            for field in (*_ASSOCIATION_FIELDS, *_ASSOCIATION_CORRECTIONS, "inputs", "rule_id"):
+                if field in edge or field in source:
+                    raise ParameterError(f"unconsumed {field} on ion-pair edge")
+            distance = _mapping(edge.get("contact_distance"), "ion-pair contact_distance")
+            if "temperature_law" in distance:
+                raise ParameterError("ion-pair contact_distance requires a constant value")
+            entries.cite(_own(edge, source))
+            _scalar(distance, "contact_distance", pair, laws, entries)
+            continue
         if source.get("kind") == "explicit":
             for correction in _ASSOCIATION_CORRECTIONS:
                 if correction in edge:

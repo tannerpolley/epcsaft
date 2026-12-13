@@ -66,6 +66,7 @@ template <typename Scalar>
 struct ElectrolyteResult final {
     Scalar bulk_relative_permittivity;
     Scalar screening;
+    Scalar bjerrum_length{}, inverse_length{}, msa_coupling{};  // Å, Å⁻¹, c P_n in Å⁻²
 };
 
 struct EPC_EXCEPTION BulkPermittivityDomainError final : std::domain_error {
@@ -302,21 +303,26 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     if constexpr (std::is_same_v<Scalar, double>) {
         if (!(bulk_permittivity > 0.0) || !std::isfinite(bulk_permittivity))
             throw core::FluidDomainError("bulk relative permittivity is nonpositive");
-        if (charge_square_sum == 0.0 && !ion_free_regular_part) return {bulk_permittivity, Scalar(0.0)};
     }
-    if (reference_charge == 0.0 && !ion_free_regular_part) return {bulk_permittivity, Scalar(0.0)};
+    const bool pairing = !parameters.contact_distance_angstrom.empty();
+    const auto bjerrum = [&] {
+        return Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
+            / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
+            / (bulk_permittivity * temperature);
+    };
+    if (!ion_free_regular_part && (reference_charge == 0.0 ||
+        (std::is_same_v<Scalar, double> && permittivity_primal(scalar_lead(charge_square_sum)) == 0.0)))
+        return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0)};
 
     const bool msa = msa_screening(parameters.electrolyte_form);
     if (msa || reference_charge == 0.0) {
         const Scalar number_density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
         if (permittivity_primal(scalar_lead(number_density)) == 0.0)
-            return {bulk_permittivity, Scalar(0.0)};
+            return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0)};
         const auto evaluated = msa && parameters.msa_diameter_angstrom.empty() && !segment_sizes
             ? segment_sigma(temperature, parameters) : std::vector<Fixed>{};
         const auto& sigma = segment_sizes ? *segment_sizes : evaluated;
-        const Scalar bjerrum_length = Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
-            / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
-            / (bulk_permittivity * temperature);
+        const Scalar bjerrum_length = bjerrum();
         if (reference_charge == 0.0) {
             // Quadratic terms after the universal Debye limiting term. In DH, chi(r)=1-3r/4+O(r²).
             // In MSA the O(I) correction to gamma cancels in the energy at the leading screening root.
@@ -331,7 +337,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
                 if (msa) charge_size += charge * size;
             }
             return {bulk_permittivity, (PI * number_density * bjerrum_length)
-                * (bjerrum_length * charge_square * size_moment - 0.5 * charge_size * charge_size)};
+                * (bjerrum_length * charge_square * size_moment - 0.5 * charge_size * charge_size), bjerrum_length};
         }
         std::vector<Scalar> inputs{bjerrum_length};
         for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
@@ -341,7 +347,9 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
             inputs.emplace_back(static_cast<double>(parameters.charge_number[i]));
         }
         const Scalar gamma = msa_gamma(inputs);
-        return {bulk_permittivity, msa_helmholtz_density(gamma, inputs) / number_density};
+        Scalar coupling{};
+        const Scalar energy = msa_helmholtz_density(gamma, inputs, &coupling) / number_density;
+        return {bulk_permittivity, energy, bjerrum_length, gamma, coupling};
     }
 
     // EqID: debye_screening_parameter
@@ -368,7 +376,44 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         * ELEMENTARY_CHARGE_C * weighted_chi
         / (12.0 * Scalar(PI) * VACUUM_PERMITTIVITY_F_PER_M
            * bulk_permittivity * BOLTZMANN_J_PER_K * temperature);
-    return {bulk_permittivity, debye_huckel};
+    if (!pairing) return {bulk_permittivity, debye_huckel};
+    return {bulk_permittivity, debye_huckel, bjerrum(), kappa * ANGSTROM_M};
+}
+
+// EqID: ion_pair_association_strength
+// Silva et al. (2026), Eq. 24, per particle. Factor b^4/4! out of the positive series.
+template <class Scalar>
+Scalar ebeling_volume(const Scalar& b, const Scalar& a) {
+    const auto lead = permittivity_primal(scalar_lead(b));
+    if (!(lead >= 0.0 && lead <= policy::EBELING_MAX_B.value))
+        throw core::FluidDomainError("ion-pair Ebeling b outside [0,30]: " + std::to_string(double(lead)));
+    const Scalar square = b * b;
+    Scalar sum{};
+    for (int m = int(policy::EBELING_LAST_M.value); m >= 2; --m)
+        sum = Scalar(1.0) / Scalar(2 * m - 3) + sum * square / Scalar((2 * m + 1) * (2 * m + 2));
+    return Scalar(PI / 3.0) * a * a * a * square * square * sum;
+}
+
+template <class Scalar, class Fixed, class ParameterSet>
+Scalar ion_pair_strength(const ElectrolyteResult<Scalar>& electro, const Scalar& contact,
+                         const std::vector<Fixed>& sigma, const ParameterSet& p, std::size_t slot) {
+    const auto i = p.site_component[slot / p.site_count()], j = p.site_component[slot % p.site_count()];
+    const Scalar a(p.contact_distance_angstrom[slot]);
+    const Scalar zz = Scalar(p.charge_number[i]) * Scalar(p.charge_number[j]);
+    const Scalar b = -zz * electro.bjerrum_length / a;
+    const Scalar volume = ebeling_volume(b, a);
+    const auto& inverse = electro.inverse_length;
+    if (!msa_screening(p.electrolyte_form)) {
+        const Scalar reduced = inverse * a;
+        return volume * contact * scalar_exp(-b * reduced / (Scalar(1.0) + reduced));
+    }
+    // The MSA contact is independent of the fitted Ebeling distance.
+    const Scalar di(msa_contact_diameter(sigma, p, i)), dj(msa_contact_diameter(sigma, p, j));
+    const auto q = [&](int component, const Scalar& d) {
+        return (Scalar(p.charge_number[component]) - electro.msa_coupling * d * d) / (Scalar(1.0) + inverse * d);
+    };
+    return volume * contact * scalar_exp(-electro.bjerrum_length * (q(i, di) * q(j, dj) - zz)
+                                       / ((di + dj) * Scalar(0.5)));
 }
 
 }  // namespace epcsaft

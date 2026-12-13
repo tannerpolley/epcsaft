@@ -73,6 +73,11 @@ enum class IonicDispersion {
 enum class AssociationVolumeScale { SigmaCubed, DiameterCubed };
 enum class AssociationRuleKind { ArithmeticGeometric, WolbachSandler, GeometricMeanStrength, Induced };
 inline constexpr int ASSOCIATION_GEOMETRIC_MEAN_EDGE = 3;
+inline constexpr int ASSOCIATION_ION_PAIR_EDGE = 4;
+
+inline bool association_uses_size_mixing(int edge) {
+    return edge == 1 || edge == 2;
+}
 
 struct AssociationThermalRule {
     AssociationRuleKind kind;
@@ -127,7 +132,7 @@ struct FixedParameters {
     std::vector<std::string> site_ids;  // "component_id/site_id" per site, or empty; names sites in messages
     std::vector<int> site_component;
     std::vector<int> site_multiplicity;
-    std::vector<int> association_active;  // 0 inactive, 1 ordinary, 2 Wolbach--Sandler size factor, 3 geometric-mean strength
+    std::vector<int> association_active;  // 0 inactive, 1 ordinary, 2 Wolbach--Sandler size factor, 3 geometric-mean strength, 4 ion pair
     // Pathway blocks (pathway_weighted_association_helmholtz): per site 0 unweighted, 1 weight w, 2 weight 1 - w;
     // per site 1 for the symmetric_reactive_site_correction. Each empty unless declared.
     std::vector<int> site_pathway;
@@ -224,6 +229,7 @@ struct ParameterRecord final : FixedParameters {
     std::vector<Scalar> l_ij;
     std::vector<Scalar> association_energy_over_k;
     std::vector<Scalar> association_volume;
+    std::vector<Scalar> contact_distance_angstrom;  // site-pair slots, empty without ion pairs
     std::vector<Scalar> dielectric_volume_m3_per_mol;
     std::vector<Scalar> dielectric_temperature_k;
     std::vector<Scalar> temperature_law_coefficient;

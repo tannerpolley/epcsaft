@@ -11,7 +11,7 @@ from epcsaft import (
 from epcsaft.equilibrium import Amounts, Continuation, Discover, EquilibriumWorkLimits, Phase, Problem, asl_record, solve_equilibrium
 from epcsaft.parameters import document_mapping
 
-from tests.eos.test_parameter_document import AQUEOUS, msa_document
+from tests.eos.test_parameter_document import AQUEOUS, ion_pair_document, msa_document
 from tests.eos.test_pathway_weight import L_STATE, document as pathway_document
 from tests.native_inputs import ETHANE, ROWS, bubble, budget, aqueous_electrolyte, associating_binary, p3_forms, parameters, record, same, surface_model
 
@@ -166,6 +166,37 @@ def test_fitted_pathway_weight_document_round_trip(evidence: Any) -> None:
     evidence.observe("pathway-weight/fit-round-trip", intercept=result.physical[0], initial_cost=result.initial_cost,
                      final_cost=result.final_cost, fitted_weight=fitted_weight, reloaded_weight=reloaded_weight)
     assert reloaded_weight == fitted_weight
+
+
+def test_fitted_ion_pair_document_round_trip(evidence: Any) -> None:
+    truth = Parameters.from_mapping(ion_pair_document(4.25), components=AQUEOUS)
+    start = Parameters.from_mapping(ion_pair_document(3.5), components=AQUEOUS)
+    sites = (("sodium-cation", "pair"), ("chloride-anion", "pair"))
+    active = regression.active_parameter(start, "contact_distance", sites)
+    assert active.family == ParameterFamily.ContactDistance and active.indices == [11, 14]
+
+    x = dict(zip(AQUEOUS, (0.94, 0.03, 0.03), strict=True))
+    problem = Problem(T=298.15, P=100000, feed=Amounts(x), phases=[Phase("L", kind="liquid")])
+    row = regression.observation(truth, "association_site_fraction", problem, phase="L", site=sites[0],
+                                 observed=1.0, form="log_ratio")
+    value = regression.predict(Mixture(truth), row).value
+    assert value is not None and 0 < value < 1
+    row.observed = value
+    coordinate = regression.coordinate(start, [("contact_distance", sites, 1.0)], origin=3.5, scale=1.0, bounds=(2.0, 6.0))
+    result = regression.fit(start, [coordinate], [row], controls=budget())
+    assert result.usable and result.final_cost < result.initial_cost
+    assert result.physical[0] == pytest.approx(4.25, rel=1e-5)
+    fitted = regression.fitted_parameters(start, result)
+    document = document_mapping(fitted)
+    topology: Any = document["topology"]
+    edge = topology["edges"][-1]
+    assert edge["source"] == {"kind": "ion-pair"}
+    assert edge["contact_distance"]["value"] == {"magnitude": result.physical[0], "unit": "angstrom"}
+    reloaded = Parameters.from_mapping(document, components=AQUEOUS)
+    restored = Mixture(reloaded).state(298.15, P=100000, x=x, phase="liquid")
+    assert restored.site_fractions == Mixture(fitted).state(298.15, P=100000, x=x, phase="liquid").site_fractions
+    evidence.observe("contact-distance/fit-round-trip", distance=result.physical[0], site_fraction=restored.site_fractions[2],
+                     initial_cost=result.initial_cost, final_cost=result.final_cost)
 
 
 def test_fitted_msa_diameter_document_round_trip(evidence: Any) -> None:

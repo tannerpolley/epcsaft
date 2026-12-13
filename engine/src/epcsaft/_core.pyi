@@ -924,6 +924,7 @@ class ParameterFamily:
     AssociationEnergyOverK: ParameterFamily
     """Association energy divided by Boltzmann's constant, K, flattened site-pair slots."""
     AssociationVolume: ParameterFamily
+    ContactDistance: ParameterFamily
     """Association bonding-volume coefficient, dimensionless, flattened site-pair slots."""
     KijReciprocalTemperatureSlope: ParameterFamily
     """b_ij in k_ij(T)=k_ij+b_ij*(1/T-1/Tref), K, flattened component-pair slots."""
