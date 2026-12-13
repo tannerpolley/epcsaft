@@ -1,5 +1,6 @@
 #include "equilibrium/boundary_event.hpp"
 #include "equilibrium_support.hpp"
+#include "caloric_specification_inputs.hpp"
 
 #include <array>
 #include <cstdio>
@@ -28,7 +29,7 @@ EquilibriumResult solve(const HelmholtzModel& model, const EquilibriumProblem& p
     return r;
 }
 
-struct Operand { double value, error; };
+struct Operand { double value, error = 0; };
 
 // #473 chord in physical coordinates. Only phases present in the neighbor
 // contribute, including the incipient vapor on the two-phase side.
@@ -93,7 +94,92 @@ struct Refinement {
     }
 };
 
-void verify_refinements(std::initializer_list<const Refinement*> rows) {
+// In both fixtures T is imposed and composition has a single independent
+// coordinate (the second component, moving both ions together in brine).
+void request_phase(std::vector<SolvedStateObservable>& reads, std::size_t ph) {
+    for (auto k : {O::PhaseCompressibilityFactor, O::PhaseIsothermalCompressibility, O::PhaseIsobaricExpansivity,
+                   O::PhaseSpeedOfSound, O::PhaseJouleThomsonCoefficient})
+        reads.push_back({k,ph});
+    for (unsigned i : {0,1}) reads.push_back({O::PhaseLogFugacityCoefficient,ph,i});
+    reads.push_back({O::PhaseFraction,ph});
+}
+
+using PhaseValues = std::array<Operand,8>;
+PhaseValues phase_values(const HelmholtzModel& model, const EquilibriumResult& r,
+                         const EquilibriumNumericalEstimates& u, std::size_t ph) {
+    const auto n = model.parameters().component_count();
+    const auto start = r.mole_fractions.begin() + n * ph;
+    const std::vector<double> x(start, start + n);
+    const double rho = r.molar_densities[ph];
+    const auto state = model.state(*r.temperature, rho, x, true);
+    const auto& phi = state.log_fugacity_coefficient.value();
+    CHECK(state.speed_of_sound.has_value() == model.thermochemistry().has_value());
+    CHECK(state.joule_thomson_coefficient.has_value() == model.thermochemistry().has_value());
+    const double sum = std::accumulate(r.amounts.begin(), r.amounts.end(), 0.);
+    PhaseValues values{{{state.compressibility_factor}, {state.isothermal_compressibility.value()},
+        {state.isobaric_expansivity.value()}, {state.speed_of_sound.value_or(NAN)},
+        {state.joule_thomson_coefficient.value_or(NAN)}, {phi[0].value()}, {phi[1].value()}, {r.amounts[ph]/sum}}};
+    // Propagate the independent solves' radii through the homogeneous reads.
+    using P = PropertyObservable;
+    for (bool density : {true,false}) {
+        DensityActionDirection d;
+        d.molar_density = density ? 1 : 0;
+        d.composition.assign(n, density ? 0 : 1);
+        if (!density) d.composition[0] = 1. - n;
+        const auto columns = model.density_actions(*r.temperature, rho, x, {P::CompressibilityFactor,
+            P::IsothermalCompressibility, P::IsobaricExpansivity, P::SpeedOfSound, P::JouleThomsonCoefficient,
+            P::LogFugacityCoefficient}, {d});
+        const auto radius = density ? u.densities[ph].absolute : u.composition[n*ph+1].absolute;
+        for (std::size_t i = 0; i < 7; ++i)
+            if (std::isfinite(values[i].value)) values[i].error += std::abs(columns.results.at(i).action.value()) * radius;
+    }
+    auto& share = values.back();
+    for (std::size_t j = 0; j < r.amounts.size(); ++j)
+        share.error += std::abs(double(j == ph) - share.value) * u.amounts[j].absolute / sum;
+    for (auto& v : values) v.error += 1e-12 * std::abs(v.value);
+    return values;
+}
+
+struct PhaseChecks {
+    PhaseValues center;
+    std::vector<std::pair<std::size_t,Refinement>> moving;
+
+    PhaseChecks(const std::string& label, const BoundaryBranch& side, std::size_t offset,
+                PhaseValues values, bool fixed_composition = false) : center(values) {
+        for (std::size_t i = 0; i < center.size(); ++i) {
+            const auto& row = side.actions->results.at(offset+i);
+            const auto& o = row.observable;
+            const auto id = label + "/" + solved_state_observable_id(o);
+            const bool fraction = o.kind == O::PhaseFraction;
+            const bool absent = o.phase >= side.declaration->phases.size();
+            if (absent && !fraction) {
+                CHECK(!row.action && !row.value && row.status == SolvedStateActionStatus::PhaseBoundaryNotDifferentiable);
+                continue;
+            }
+            if (!std::isfinite(center[i].value)) {
+                CHECK(!row.action && !row.value && row.status == SolvedStateActionStatus::MissingThermochemistry);
+                continue;
+            }
+            CHECK(row.status == SolvedStateActionStatus::Available && row.value && row.action);
+            recording_support::compare(id + "/center", "phase limit", row.unit.c_str(), *row.value, center[i].value,
+                recording_support::Rule::SymmetricClose, fraction ? 1e-12 : 1e-12 * std::abs(center[i].value), 1e-10, "state");
+            if (fraction && side.declaration->phases.size() == 1) {
+                CHECK(row.value == (absent ? 0 : 1) && std::abs(*row.action) <= 1e-12);
+            } else if (fixed_composition) {
+                // At fixed T and P, dilution before exhaustion changes only the amounts.
+                CHECK(std::abs(*row.action) <= 1e-10 * std::abs(center[i].value));
+            } else moving.push_back({i, {id,*row.action}});
+        }
+    }
+
+    void sample(int i, const PhaseValues& neighbor, Operand sigma) {
+        for (auto& [j,row] : moving) row.sample(i,neighbor[j],center[j],sigma);
+    }
+};
+
+void verify_refinements(std::vector<const Refinement*> rows, std::initializer_list<const PhaseChecks*> phases) {
+    for (auto* phase : phases)
+        for (const auto& entry : phase->moving) rows.push_back(&entry.second);
     std::string failures;
     for (const auto* row : rows) {
         try {
@@ -133,7 +219,8 @@ HelmholtzModel gas(double delta = 0) {
     p.dispersion_energy_over_k = {163.33 + delta, 91.4};
     p.quadrupole_count = {1,1};
     p.quadrupole_moment_debye_angstrom = {4.4, 1.43};
-    return HelmholtzModel(p, {{ParameterFamily::DispersionEnergyOverK, {0}}});
+    // Manufactured caloric records exercise the response projections only.
+    return HelmholtzModel(p, {{ParameterFamily::DispersionEnergyOverK, {0}}}, caloric_specification_checks::records());
 }
 
 Operand gap(const CompiledSystem& c, const EquilibriumResult& r, PhaseSpec vapor, const EquilibriumResult& bubble) {
@@ -194,7 +281,17 @@ void bubble() {
     CHECK(!trap.location->denominator.resolved() && trap.event.before.actions && trap.event.after.actions);
     location.coordinate = "pressure_pa";
     location.lambda.direction = pressure;
-    const auto crossed = boundary_actions(c,event,reads,location);
+    const auto reject = [&](SolvedStateObservable o) {
+        return recording_support::refusal([&] { boundary_actions(c,event,{o}); });
+    };
+    CHECK(reject({O::PhaseFraction}) == "solved-state observable phase ordinal");
+    CHECK(reject({O::PhaseLogFugacityCoefficient,1}) == "solved-state observable component ordinal");
+    CHECK(reject({O::PhaseLogFugacityCoefficient,1,2}) == "solved-state observable component ordinal");
+    CHECK(reject({O::PhaseSpeedOfSound,0,0}) == "unexpected solved-state observable selector");
+    auto projections = reads;
+    request_phase(projections,0);
+    request_phase(projections,1);
+    const auto crossed = boundary_actions(c,event,projections,location);
     evidence(crossed);
     CHECK(crossed.event.status == BoundaryStatus::Transverse && crossed.location->action);
     CHECK(crossed.event.center_radii->pressure_pa > 0 && crossed.event.center_radii->temperature_k == 0);
@@ -232,6 +329,9 @@ void bubble() {
     wrong.path.direction.pressure_pa = *derivative.action + std::abs(*derivative.action) / 10;
     CHECK(boundary_actions(c,wrong,reads).event.status == BoundaryStatus::InconsistentEventSide);
     const auto base = equilibrium_numerical_estimates(c,b);
+    const auto liquid = phase_values(model,b,base,0), vapor = phase_values(model,b,base,1);
+    PhaseChecks incoming("bubble/before",a,reads.size(),liquid), outgoing("bubble/after",z,reads.size(),liquid),
+        absent("bubble/before",a,reads.size()+liquid.size(),vapor), appearing("bubble/after",z,reads.size()+liquid.size(),vapor);
     Refinement before{"bubble/tpd",*a.indicator.slope}, after{"bubble/vapor",*z.indicator.slope},
         before_rate{"bubble/path-rate-before",*a.path_rate}, after_rate{"bubble/path-rate-after",*z.path_rate},
         left{"bubble/liquid-density-before",*a.actions->results[0].action},
@@ -249,7 +349,9 @@ void bubble() {
             const auto err = equilibrium_numerical_estimates(compiled,r);
             const auto sigma = arclength(b,base,r,err,step);
             (on ? after_rate : before_rate).sample(i,{step,0},{0,0},sigma);
+            (on ? outgoing : incoming).sample(i,phase_values(model,r,err,0),sigma);
             if (on) {
+                appearing.sample(i,phase_values(model,r,err,1),sigma);
                 CHECK(r.amounts[1] > 0 && r.molar_densities[0] > r.molar_densities[1]);
                 after.sample(i,{r.amounts[1],err.amounts[1].absolute},{0,0},sigma);
             } else before.sample(i,gap(compiled,r,p.phases[1],b),{*a.indicator.value, b.residual_norm()},sigma);
@@ -264,7 +366,7 @@ void bubble() {
         };
         position.sample(i,relocated(h),relocated(-h),{2*h,0});
     }
-    verify_refinements({&before,&after,&left,&right,&before_rate,&after_rate,&position});
+    verify_refinements({&before,&after,&left,&right,&before_rate,&after_rate,&position},{&incoming,&outgoing,&appearing});
 }
 
 // Held 2014, strategy 2, held-2014-strategy2/1 parameters.json
@@ -576,7 +678,9 @@ void halite() {
     CHECK(missing.event.status == BoundaryStatus::Unavailable && missing.event.cause == "missing_solid_locator");
     CHECK(!missing.event.before.actions && !missing.event.after.actions && !missing.location->action);
     event.locator_radii = BoundaryControls{0,0,{0,ms.error,ms.error}};
-    auto crossed = boundary_actions(c,event,reads,location);
+    auto projections = reads;
+    request_phase(projections,0);
+    auto crossed = boundary_actions(c,event,projections,location);
     evidence(crossed);
     CHECK(crossed.event.status == BoundaryStatus::Transverse && crossed.location->action);
     // Recover the independent pure-water floor in the reported decades/K.
@@ -649,6 +753,8 @@ void halite() {
     CHECK(*reversed.event.before.indicator.slope == -*r.indicator.slope);
     CHECK(*reversed.event.after.indicator.slope == -*l.indicator.slope);
     const auto base = equilibrium_numerical_estimates(c,b);
+    const auto liquid = phase_values(model,b,base,0);
+    PhaseChecks saturated("halite/before",l,reads.size(),liquid,true), diluted("halite/after",r,reads.size(),liquid);
     Refinement before{"halite/amount",*l.indicator.slope}, after{"halite/negative-si",*r.indicator.slope},
         before_rate{"halite/path-rate-before",*l.path_rate}, after_rate{"halite/path-rate-after",*r.path_rate},
         left{"halite/liquid-amount-before",*l.actions->results[0].action},
@@ -671,6 +777,7 @@ void halite() {
                 before.sample(i,{state.solid_amounts[0]/total,salt_error/total},{0,0},sigma);
             } else {
                 CHECK(state.solid_amounts[0] == 0 && state.solid_affinity_decades[0] < 0);
+                diluted.sample(i,phase_values(model,state,u,0),sigma);
                 const auto compiled = compile_problem(model,q);
                 SolvedStateObservable na{O::SpeciesStandardMinusPlane,0,1}, cl{O::SpeciesStandardMinusPlane,0,2};
                 na.plane_uncertainty = cl.plane_uncertainty = true;
@@ -693,7 +800,7 @@ void halite() {
         };
         position.sample(i,relocated(h),relocated(-h),{2*h,0});
     }
-    verify_refinements({&before,&after,&left,&right,&before_rate,&after_rate,&position});
+    verify_refinements({&before,&after,&left,&right,&before_rate,&after_rate,&position},{&diluted});
 }
 
 void solid_bounds() {
