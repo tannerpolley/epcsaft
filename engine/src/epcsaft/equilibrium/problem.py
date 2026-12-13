@@ -21,6 +21,7 @@ from ..parameters import _record_document
 
 if TYPE_CHECKING:
     from ..eos import Mixture
+    from ..parameters import Parameters
 
 
 class _Species(Protocol):
@@ -1033,7 +1034,9 @@ class ReactionLogPolynomial(_core.ReactionLogPolynomial):
 class SolvedStateActionDirection(_core.SolvedStateActionDirection):
     """External increments in the same units as the corresponding Problem fields.
 
-    For quantity-valued active parameters supply their families in model order.
+    Supply the model's ActiveParameter sequence as parameter_descriptors and
+    its Parameters as parameters for slot-dependent quantities. For units
+    determined by family alone, parameter_families also works.
     """
 
     def __init__(self, temperature_k: float, pressure_pa: float, feed_amounts_mol: Sequence[float],
@@ -1042,13 +1045,29 @@ class SolvedStateActionDirection(_core.SolvedStateActionDirection):
                  internal_energy_j: float | None = None, *, enthalpy_j_per_mol: float | None = None,
                  entropy_j_per_mol_k: float | None = None, volume_m3_per_mol: float | None = None,
                  internal_energy_j_per_mol: float | None = None,
-                 parameter_families: Sequence[_core.ParameterFamily] | None = None) -> None:
-        if parameter_families is not None:
-            active_parameters = [si(value, parameter_unit(family), "active_parameters", increment=True)
-                                 if hasattr(value, "m_as") else value
-                                 for value, family in zip(active_parameters, parameter_families, strict=True)]
+                 parameter_families: Sequence[_core.ParameterFamily] | None = None,
+                 parameter_descriptors: Sequence[_core.ActiveParameter] | None = None,
+                 parameters: Parameters | None = None) -> None:
+        if parameter_descriptors is not None and parameter_families is not None:
+            raise _core.ParameterError("supply either parameter_descriptors or parameter_families")
+        descriptors = parameter_descriptors if parameter_descriptors is not None else parameter_families
+        if descriptors is not None:
+            if len(descriptors) != len(active_parameters):
+                raise _core.ParameterError("supply one descriptor per active parameter in model order")
+            active_parameters = list(active_parameters)
+            for index, descriptor in enumerate(descriptors):
+                value = active_parameters[index]
+                if not hasattr(value, "m_as"):
+                    continue
+                if parameter_descriptors is not None and isinstance(descriptor, _core.ActiveParameter):
+                    unit = parameter_unit(descriptor.family, parameters, descriptor.indices)
+                elif parameter_families is not None and isinstance(descriptor, _core.ParameterFamily):
+                    unit = parameter_unit(descriptor)
+                else:
+                    raise _core.ParameterError("expected ActiveParameter descriptors or ParameterFamily families")
+                active_parameters[index] = si(value, unit, "active_parameters", increment=True)
         elif any(hasattr(value, "m_as") for value in active_parameters):
-            raise _core.ParameterError("quantity-valued active_parameters require parameter_families in model order")
+            raise _core.ParameterError("quantity-valued active_parameters require parameter_descriptors or parameter_families in model order")
         targets = locals()
         options = {key: si(targets[key], unit, key) for key, unit in TARGET_UNITS.items() if targets[key] is not None}
         if reaction_coefficients is not None:
