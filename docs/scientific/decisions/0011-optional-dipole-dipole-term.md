@@ -56,6 +56,19 @@ the J integrals. Retain the physical segment counts elsewhere. For example,
 counts 1 and 4 give a pair argument of 2. The cap does not extend the
 simulation range.
 
+The DD policy `cap-mixed-at-two` is the legacy default. The alternative
+`require-at-most-two` rejects an occupied dipole record with $m_i>2$,
+including fitted trials, regardless of its current mole fraction. Both
+policies use the same DD integrals on their common domain. Combined neutral
+models must declare the policy explicitly.
+
+> Adopt Vrabec–Gross DQ in the FeOs 0.10.1 DQ35 convention, with −9πr/4 for A₂, +π²r² for A₃, FeOs ADQ/BDQ/CDQ and α=1.1937350, and m̂ᵢ=min(mᵢ,2) before the geometric means in DQ integrals only, keeping physical mᵢ in packing and reduced moments, DD mixed-capped and QQ uncapped.
+
+[Addendum 1, source-fluid and long-dipole evidence tables](https://github.com/tannerpolley/epcsaft/issues/466#issuecomment-7667170205)
+compares the sign conventions on 220 density paths and the chain rules on 72
+mixture states. These checks establish the numerical convention. They do
+not establish global regularity or experimental mixture accuracy.
+
 Under [#475 D2, slice P1](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903),
 $\mu$ stays fixed by default and may be active, in which case the fitted
 moment is an effective parameter of a documented refit.

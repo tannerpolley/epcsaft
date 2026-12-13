@@ -50,10 +50,14 @@ At the exact zero-center Taylor endpoint, shared density-independent
 composition moments cancel the removable hard-sphere singularity. Positive-
 density evaluation retains its existing arithmetic and operation order. The internal Taylor packing check admits its zero
 center; ordinary homogeneous states still require strictly positive density.
-At that endpoint for the selected polar family, factor a2=r U and a3=r² V before evaluating
+At that endpoint for each selected polar fraction separately, factor a2=r U and a3=r² V before evaluating
 r U²/(U-r V). Decide absent polar support independently of density. A zero
 pair coefficient on active support with unresolved Padé limit is a named
-numerical refusal, never a fabricated zero coefficient.
+numerical refusal, never a fabricated zero coefficient. For $U(0)\ne0$ and
+$\lambda=N_A10^{-30}$ the increments are $B=\lambda U(0)$ and
+$C=2\lambda^2[U'(0)+V(0)]$, with the prime in number density per Å³.
+Take composition limits of the coefficients, retaining the variation of
+$V(0)$ even where DQ vanishes (EqID: `multipole_insertion_limit`).
 
 Association starts at the exact vacuum solution X=1. At each order k through the requested density order,
 evaluate the existing mass-action rows with the unknown order-k coefficients
@@ -79,7 +83,8 @@ For selected parameter columns keep density order two. Seed a unit tangent
 in every storage slot of one active coordinate at a time, including both
 reciprocal slots, with T, x and topology fixed. Read the tangents of B and C
 per native parameter unit in active order. Retain the values and other columns
-when an occupied dipolar pair or triple crosses the effective chain cap of two,
+when an occupied DD pair or triple reaches the mixed cap of two,
+a contributing DQ carrier reaches two before mixing,
 or a zero energy couples through a square root to an occupied positive energy.
 The latter requires nonzero dispersion coupling (effective k_ij different from
 one) or a polar pair, whose integral uses the uncorrected geometric mean.
@@ -359,6 +364,17 @@ For a declared residual polar term, `DipoleMoment` (debye) or
 moment and count at entry and a positive minimum mapped moment over the
 entire coordinate interval. Zero entries remain fixed and outside the polar
 sum. Keep counts and the dielectric dipole scaling fixed.
+
+`KijQQ` and `KijMuQ` each select both reciprocal slots of one declared,
+dimensionless constant (EqID: `multipole_pair_modifier`). Require nonzero
+fixed roles on unlike components, independent of composition. Explicit zero
+is active on request. Omission leaves no coordinate. A dispersion law on the
+same pair owns neither polar slot. For DD test the contributing segment
+products against 4 and 8 before taking roots. For DQ test each carrier
+against 2. Withhold a nonsmooth active segment-count column at equality
+while retaining fixed-parameter values and actions. See ALG-VIRIAL and
+ALG-ACTIONS.
+
 `SigmaTermAmplitude` (Å) selects one declared exponential by its amplitude
 identity. Resolve it to the term slot independently of component order.
 Keep its exponent and component fixed. Record the selected values on the
@@ -2062,7 +2078,17 @@ under positive feed scaling except for the $\max(1,N_{\mathrm{feed}})$ dual-tole
 below 1 mol and Ipopt's absolute `compl_inf_tol`. C3 still refuses its vanished vapor; its
 convergence category is now `stalled` instead of `converged_to_floor`.
 
-For a reacting Gibbs declaration whose selected primary attempt is rejected by `run_driver_once` for `PhaseDisappeared` after its existing non-error stop decision or a nonfatal `ERROR_IN_STEP_COMPUTATION`, stops non-error with its iteration budget exhausted, or stalls after a nonfatal restoration failure, the shared driver may make one additional invocation with physical-mol amount coordinates, $S=I$. `check_topology` alone owns disappearance classification. An exhausted attempt qualifies without it: whether its last, unconverged iterate classifies a phase as vanished depends on last-bit arithmetic (one retained MEA case classified a vanished phase on some platform builds and not on another). Successful attempts, nonreacting declarations, feasibility cells, solids, critical candidates, fatal stops and nonfatal errors outside the listed cases, and other admission refusals do not enter this recovery. Ordinary solves rebuild the original declaration's start after their existing attempts; discovery uses its conserved declaration coordinates and spends another declaration-solve slot; explicit starts and continuation use their declared or predicted coordinates. The physical-mol invocation carries no optimizer multipliers and uses the same equations, exact derivatives, options, polish and physical admission. It never restarts from a vanished endpoint and never retries itself. All caller limits remain shared and are checked again after preparation. Retain primary, preparation and recovery work, each counted once, and both causes on failure, including exceptions: an ordinary result reports their sum, while each discovery declaration record keeps its own invocation's work and the discovery total sums the records; an unavailable public result has no usable physical-state arrays. If discovery has no new raw endpoint, retain its primary point only for a budget-permitted conserved removal and keep the failed invocation's raw-point record empty. Remaining disappearance is returned to the existing caller; recovery supplies no physical-absence or global-stability conclusion.
+For a reacting Gibbs declaration whose selected primary attempt is rejected by `run_driver_once` for `PhaseDisappeared` after its existing non-error stop decision or a nonfatal `ERROR_IN_STEP_COMPUTATION`, stops non-error with its iteration budget exhausted, or stalls after a nonfatal restoration failure, the shared driver may make one additional invocation with physical-mol amount coordinates, $S=I$.
+
+One additional exit qualifies only after the ordinary public declaration's
+starts finish. A failed cold reacting Gibbs flash at fixed T and P, with
+declared topology, two free fluid amounts, no solids and no caller start, may
+use the same single retry when a nonfatal `ERROR_IN_STEP_COMPUTATION` leaves
+a stalled stop and no topology event. Ordered and supplied-coordinate calls,
+previous results, warm fallbacks, continuation, discovery, nested solves,
+Newton and physical-mol attempts gain no retry from this exit.
+
+`check_topology` alone owns disappearance classification. An exhausted attempt qualifies without it: whether its last, unconverged iterate classifies a phase as vanished depends on last-bit arithmetic (one retained MEA case classified a vanished phase on some platform builds and not on another). Successful attempts, nonreacting declarations, feasibility cells, solids, critical candidates, fatal stops and nonfatal errors outside the listed cases, and other admission refusals do not enter this recovery. Ordinary solves rebuild the original declaration's start after their existing attempts; discovery uses its conserved declaration coordinates and spends another declaration-solve slot; explicit starts and continuation use their declared or predicted coordinates. The physical-mol invocation carries no optimizer multipliers and uses the same equations, exact derivatives, options, polish and physical admission. It never restarts from a vanished endpoint and never retries itself. All caller limits remain shared and are checked again after preparation. Retain primary, preparation and recovery work, each counted once, and both causes on failure, including exceptions: an ordinary result reports their sum, while each discovery declaration record keeps its own invocation's work and the discovery total sums the records; an unavailable public result has no usable physical-state arrays. If discovery has no new raw endpoint, retain its primary point only for a budget-permitted conserved removal and keep the failed invocation's raw-point record empty. Remaining disappearance is returned to the existing caller; recovery supplies no physical-absence or global-stability conclusion.
 
 For a public fixed-T/P flash, a failed physical-mol retry can leave the primary
 disappearance as the reported outcome when the surviving declaration closes
@@ -3654,9 +3680,12 @@ refused.
 Ideal and Total entropy report `support_change` when all requested directions
 act on the same absent species, through `x ln x`. A tangent to that species'
 zero-weight face removes this singular term from the mixed action. The tape
-keeps the regular thermal and density terms for each species. Neutral insertions in models with a multipole
-term keep their `support_change` refusal, since the A2-only branch with every
-dipole absent omits A3 (full EOS 4.1).
+keeps the regular thermal and density terms for each species. For neutral multipoles, retain individual insertions and their fixed-support
+tangents (EqID: `multipole_insertion_limit`). At a DQ face with one missing
+class, factor the single entering amount out of both orders. A joint
+transverse derivative need not equal a sum of separate insertions.
+Report `support_change` for unsupported motions. Reuse a recording only
+on compatible support and cap branches (full EOS 4.3).
 
 Polarization mixes each direction with the relative-`T`, relative-`V` and
 unit-amount labels. Each direction is therefore divided by the power of two
@@ -5886,8 +5915,9 @@ implicit global stability search is made.
 
 **Other neutral recovery.** An ordinary neutral, nonreacting, non-associating
 declared L+V solve may perform one bounded continuation recovery only after coincidence, local phase
-instability, local infeasibility or an optimizer iteration limit. A successful ordinary result returns
-unchanged. Recovery uses the existing driver, start mapper, exact predictor/corrector and anchored phase
+instability, local infeasibility, an optimizer iteration limit or an initial
+liquid/vapor packing inversion in a cold mixture bubble at fixed T, free P
+and zero-pinned vapor. A successful ordinary result needs no recovery. Recovery uses the existing driver, start mapper, exact predictor/corrector and anchored phase
 admission, with all failed initial, source and corrector work charged to the same remaining caller
 budget. It cannot restart an exhausted budget, change phase identity, select another branch after a
 terminal continuation event, or certify global stability. A failed recovery preserves both stopping
@@ -5897,8 +5927,12 @@ amounts free, on the full positive feed support; it excludes discovery, critical
 source-reference declarations. Only the public solve without a caller start and cooling onset's first
 solve recover; regression observations, the speciation seed, ordered starts and the recovery's own solves
 do not. The triggers are a non-fatal Ipopt return at `LOCAL_INFEASIBILITY` or `MAXITER_EXCEEDED`,
-coalesced phases, or a resolved negative lowest local-stability eigenvalue; a vanished phase, a
-density-branch refusal and every other stop stand. Sources are ordinary solves at
+coalesced phases, a resolved negative lowest local-stability eigenvalue, or the
+initial packing inversion identified by density-branch admission for the
+public cold mixture bubble above. The inverted point remains rejected and
+the phase labels stay fixed. A vanished phase, all other density-branch
+refusals, inversions from supplied starts or continuation, and every other
+stop stand. Sources are ordinary solves at
 $T_j=0.95^j\,T_\mathrm{seed}$ (`COOLING_RATIO`), $j=1,\dots,8$ (`EQUILIBRIUM_RECOVERY_SOURCES`), with guesses removed and an
 absent free-pressure seed; the first admitted one is continued at fixed $T$ to the target, or, for a
 free-$T$ boundary, first corrected at its own pressure in the free-$T$ chart (agreeing with the source

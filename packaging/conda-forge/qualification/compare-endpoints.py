@@ -37,11 +37,16 @@ for mode in ('qualify', 'frozen'):
                 if distance > radius:
                     issues.append(radii[name])
                     enclosed = False
-        residual = number(row['classified_residual'])
         tolerance = number(row['requested_row_tolerance'])
-        if (row['requested_tolerance'] != '1' or not residual.is_finite()
-                or not tolerance.is_finite() or residual > tolerance):
-            issues.append('classified_residual')
+        for field in ('raw_residual', 'classified_residual'):
+            residual = number(row[field])
+            if (not residual.is_finite() or not tolerance.is_finite()
+                    or not 0 <= residual <= min(tolerance, D('1e-10'))):
+                issues.append(field)
+        if row['requested_tolerance'] != '1' or row['cause']:
+            issues.append('closure_or_estimate')
+        if row['decisions'] != '1' or row['activations'] != '1':
+            issues.append('precision_activation')
         if row['success'] != '1' or row['bits'] != '64':
             issues.append('success_or_precision')
         if issues:
@@ -55,5 +60,5 @@ for mode in ('qualify', 'frozen'):
 print(json.dumps(reports, indent=2))
 assert all(report['rows'] == report['successes'] == 18 and report['enclosed']
            and report['bits'] == ['64'] and not report['failures']
-           and max(D(report['errors'][name]) for name in ('rhoL', 'rhoV')) <= D('1e-7')
+           and max(D(report['errors'][name]) for name in reference) <= D('1e-7')
            for report in reports)

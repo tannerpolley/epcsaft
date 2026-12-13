@@ -38,7 +38,9 @@ the leaf issue for delivery and the retained comparisons for qualification.
   inputs and which cleared packets may ship.
 - [ADR 0011](decisions/0011-optional-dipole-dipole-term.md) and
   [ADR 0014](decisions/0014-optional-quadrupole-quadrupole-term.md)
-  admit optional dipole and quadrupole terms together with their cross term.
+  admit the neutral DD + QQ + FeOs DQ35 model and optional reciprocal
+  second-order QQ and DQ corrections. [Full EOS §4](../../engine/docs/science/full-eos.md#43-combined-neutral-multipoles)
+  defines its physical scope.
 - [ADR 0015](decisions/0015-wertheim-ion-pair-edges.md) covers ion pairing
   on a dissociated reference. [ADR 0016](decisions/0016-segment-indexed-chain-kernel.md)
   covers the shared segment kernel and the two hydrate comparisons.

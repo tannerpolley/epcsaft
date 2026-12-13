@@ -362,6 +362,18 @@ class ParameterEntry:
         """
         ...
 
+class DipoleChainPolicy:
+    """Admission of long dipoles under the mixed DD cap."""
+    CapMixedAtTwo: DipoleChainPolicy
+    RequireAtMostTwo: DipoleChainPolicy
+
+class PolarFamily:
+    """Residual multipole contributions."""
+    None_: PolarFamily
+    DipoleDipole: PolarFamily
+    QuadrupoleQuadrupole: PolarFamily
+    DipoleQuadrupole: PolarFamily
+
 class ParameterDocument:
     """Ordered component, site, model-choice and coefficient declarations.
 
@@ -390,6 +402,8 @@ class ParameterDocument:
     """Declared bulk relative-permittivity model identifier."""
     polar_choice: str
     """Declared polar contribution identifier."""
+    dipole_chain_policy: str | None
+    """Explicit chain policy, required for the combined polar model."""
     entries: list[ParameterEntry]
     """Source-identified scalar entries with explicit indices and units."""
     @overload
@@ -1007,6 +1021,10 @@ class ParameterFamily:
     """Constant segment diameter in angstrom, component slots."""
     DispersionEnergyOverK: ParameterFamily
     """Dispersion energy divided by Boltzmann's constant, K, component slots."""
+    KijQQ: ParameterFamily
+    """Dimensionless reciprocal second-order QQ pair modifier."""
+    KijMuQ: ParameterFamily
+    """Dimensionless reciprocal second-order DQ pair modifier."""
     Kij: ParameterFamily
     """Unlike dispersion interaction coefficient, dimensionless, flattened component-pair slots."""
     Lij: ParameterFamily

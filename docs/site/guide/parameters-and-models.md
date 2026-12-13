@@ -233,8 +233,19 @@ tests skip until this step has run. Cite the parameter sources:
 Selection and mathematical
 admission do not establish a fit range or validate an extrapolation.
 
-The polar model may select a quadrupole–quadrupole contribution. Only one
-polar choice is active, and dipole–quadrupole mixing is not supported. Gross's
+The `polar` choice defaults to `none`. Select `dipole-dipole` for DD,
+`quadrupole-quadrupole` for QQ or `dipole-quadrupole` for the neutral
+sum of DD, QQ and DQ. Combined models require `dipole_moment` (debye),
+`quadrupole_moment` (debye Å), `dipole_count` and `quadrupole_count`
+(dimensionless) on every component. Set missing
+roles to zero. Set `dipole_chain_policy` on the polar record to
+`cap-mixed-at-two` (the DD-only default) or `require-at-most-two` to reject
+long dipoles. DQ always caps each carrier before mixing in its integrals.
+QQ remains uncapped.
+
+Optional dimensionless `k_ij_qq` and `k_ij_mu_q` correct only the matching
+unlike second-order terms. Declare a zero to fit a correction from zero.
+Dispersion `k_ij` overrides preserve these independent constants. Gross's
 mixing rule is unsuitable for real mixtures with more than one quadrupolar
 component. The [EOS theory](../theory/eos.md) describes the contribution.
 

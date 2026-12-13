@@ -39,14 +39,14 @@ ReactionLogPolynomial = _equilibrium.ReactionLogPolynomial
 _FAMILIES = _enum_members(
     _core.ParameterFamily,
     "born_c_dielectric ionic_region_relative_permittivity segment_count packing_diameter debye_huckel_diameter "
-    "born_diameter msa_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij "
+    "born_diameter msa_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij k_ij_qq k_ij_mu_q "
     "association_energy_over_k association_volume contact_distance k_ij_reciprocal_temperature_slope dielectric_volume "
     "dielectric_temperature temperature_law_coefficient cation_pair_mixing cation_triple_mixing pathway_weight "
     "dipole_moment quadrupole_moment sigma_term_amplitude permittivity_term_coefficient",
-    aliases={"segment_diameter": "SigmaConstant", "k_ij": "Kij", "l_ij": "Lij",
+    aliases={"segment_diameter": "SigmaConstant", "k_ij": "Kij", "l_ij": "Lij", "k_ij_qq": "KijQQ", "k_ij_mu_q": "KijMuQ",
              "k_ij_reciprocal_temperature_slope": "KijReciprocalTemperatureSlope"},
 )
-_PAIRS = {"k_ij", "l_ij", "k_ij_reciprocal_temperature_slope"}
+_PAIRS = {"k_ij", "l_ij", "k_ij_qq", "k_ij_mu_q", "k_ij_reciprocal_temperature_slope"}
 _SITE_PAIRS = {"association_energy_over_k", "association_volume", "contact_distance"}
 _FORMS = {"difference": ResidualForm.Difference, "log_ratio": ResidualForm.LogRatio}
 _MEASURED_UNITS = {"temperature": "K", "pressure": "Pa", "mole_fraction": "mol/mol", "molality": "mol/kg"}
@@ -258,7 +258,7 @@ def active_parameter(parameters: Parameters, family: str, target: object) -> _co
     parameter : ActiveParameter
         One physical derivative coordinate owning the selected native slots.
         Native units include Å for diameters, K for energy/k, m³/mol for
-        dielectric volume and dimensionless k_ij/l_ij (ALG-PARAMETERS).
+        dielectric volume and dimensionless k_ij, l_ij, k_ij_qq and k_ij_mu_q (ALG-PARAMETERS).
 
     Raises
     ------
