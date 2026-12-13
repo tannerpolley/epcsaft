@@ -8,7 +8,7 @@ import pytest
 
 from epcsaft import _core, regression as reg
 from epcsaft.equilibrium import Pinned
-from tests.native_inputs import HALITE_LN_K, halite_in_water, held_parameters, parameters
+from tests.native_inputs import HALITE_LN_K, HALITE_PARAMETERS, halite_in_water, held_parameters, parameters
 from tests.regression.test_loss_prior import constant_rows, controls
 
 
@@ -123,7 +123,7 @@ def test_values_survive_unavailable_temperature_action(evidence: Any) -> None:
     solid = replace(problem.solids[0], correlation=None, equilibrium_constant=exp(HALITE_LN_K))
     row = reg.observation(p, "solid_saturation_index", replace(problem, solids=[solid]), phase=solid.name,
                           observed=0.0, form="difference", scale=1.0)
-    c = reg.coordinate(p, [("dispersion_energy_over_k", "sodium-cation", 1.0)], origin=230.0, scale=10.0,
+    c = reg.coordinate(p, [("dispersion_energy_over_k", "sodium-cation", 1.0)], origin=HALITE_PARAMETERS[0][2], scale=10.0,
                        bounds=(210.0, 250.0))
     uncertainty = reg.MeasurementUncertainty()
     temperature = reg.measured_input(p, "temperature", sigma=1.0, bounds=(290.0, 310.0), unit="K")
