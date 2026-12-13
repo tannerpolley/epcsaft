@@ -16,19 +16,20 @@ namespace epcsaft::equilibrium { struct EquilibriumWorkLimits; }
 namespace epcsaft::regression {
 
 // The built-in observation inventory. Values come from the shared owners only:
-// Density and total c_p from the Properties pressure closure, other kinds from one declared
-// specification of the single equilibrium driver. PartialPressure is P sum_{i in S} y_i.
+// Properties supplies virials at vacuum and pressure-closed density and heat capacities.
+// PartialPressure is P sum_{i in S} y_i on the declared equilibrium problem.
 // MixtureOsmoticCoefficient is -ln a_w / (M_w sum_j m_j) of a full electroneutral liquid composition in one solvent.
 enum class ObservationKind {
     MeanIonicActivityCoefficient, OsmoticCoefficient, MixtureOsmoticCoefficient, SolvationGibbsEnergy, TransferGibbsEnergy, BulkRelativePermittivity,
     Density, IsobaricHeatCapacity, EquilibriumIsobaricHeatCapacity, PhaseDensity, EquilibriumPressure, EquilibriumTemperature, PhaseMoleFraction,
     PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, LogEquilibriumConstant, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, SystemEnthalpy, FeedEnthalpy, Stability,
     PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration,
-    IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential
+    IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial
 };
 EPC_API bool addition(ObservationKind kind);
 EPC_API bool pressure_closed(ObservationKind kind);
 EPC_API bool electrolyte_observation(ObservationKind kind);
+bool direct_observation(ObservationKind kind);
 bool batchable(ObservationKind kind);
 enum class ResidualForm { Difference, LogRatio };
 enum class ObservationStatus {
@@ -46,7 +47,7 @@ struct Countercurrent final {
 
 struct Observation final {
     ObservationKind kind = ObservationKind::Density;
-    // Density and total c_p: T (K), P (Pa), normalized composition and the declared branch.
+    // Virials use only T (K) and normalized composition. Pressure closure also needs P (Pa) and the branch.
     double temperature = 0.0;
     double pressure = 0.0;
     std::vector<double> composition;
@@ -114,7 +115,8 @@ EPC_API EvaluatedCoordinates evaluate_coordinates(const Parameters& parameters, 
     const std::optional<ThermochemistryRecord>& thermochemistry = {}, const policy::SolverOptions& solver_options = {});
 
 // d(value)/d(theta) in EOS-row order, then the requested reaction-coordinate order;
-// value units per native coefficient unit, or empty with the blocking action status.
+// Value units per native coefficient unit. Check status before using the dense row.
+// On a virial refusal, virial_columns identifies the missing directions and retains the others.
 struct PredictionGradient final {
     std::vector<double> value;
     ObservationStatus status = ObservationStatus::ActionUnavailable;
@@ -123,6 +125,7 @@ struct PredictionGradient final {
     std::optional<core::Convergence> first_numerical_failure, refusal_convergence;
     std::vector<double> raw_minimum;
     std::optional<double> central_value{};
+    std::vector<VirialParameterColumn> virial_columns{};  // Retain individual columns on action refusal.
 };
 struct ObservationInputDirection final {
     equilibrium::SolvedStateActionDirection state;
@@ -133,6 +136,8 @@ struct ObservationInputDirection final {
 class ReferenceCache;
 
 struct Prediction final {
+    class VirialCenter;
+    std::shared_ptr<const VirialCenter> virial_center;
     class ElectrolyteCenter;
     struct CountercurrentCenter final {
         Countercurrent declaration;
