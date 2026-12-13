@@ -932,6 +932,7 @@ def test_property_solvent_in_both_phase_records() -> None:
     from epcsaft.idaes import property_configuration
 
     model = methane_ethane()
+
     def configured(solvent: str | None) -> Any:
         config = property_configuration(model, phases=("liquid", "vapor"), temperature_ref=200., pressure_ref=1e5,
                                         state_bounds={}, solvent=solvent)

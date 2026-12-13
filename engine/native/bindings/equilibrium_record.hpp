@@ -397,6 +397,7 @@ inline std::string asl_record(ParameterDocument d, std::vector<ActiveParameter> 
 
 inline std::string asl_property_record(ParameterDocument d, const HelmholtzModel& source, bool require_phase_identity,
     std::vector<SolidSpec> solids, std::optional<NeutralReferenceDeclaration> reference, std::optional<std::string> solvent) {
+    core::Scope scope("asl_property_record");
     asl_solvent_index(d, source.parameters(), solvent);
     AslRecordWriter w;
     AslModelRecord model{std::move(d), source.active_parameters(), source.thermochemistry()};
