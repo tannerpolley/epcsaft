@@ -5027,6 +5027,10 @@ class ObservationKind:
     """Solved amount in mol of the selected Free solid."""
     SolidSaturationIndex: ObservationKind
     """Saturation index in decades for the selected Pinned(0) solid at fixed T."""
+    SecondVirial: ObservationKind
+    """Second molar virial coefficient in m³/mol for a neutral model at fixed T and x."""
+    ThirdVirial: ObservationKind
+    """Third molar virial coefficient in m⁶/mol² for a neutral model at fixed T and x."""
     CellPotential: ObservationKind
     """Reference-fugacity cell potential in volts for a fixed-T/P liquid."""
     IsobaricHeatCapacity: ObservationKind
@@ -5172,7 +5176,7 @@ class Observation:
     kind: ObservationKind
     """Observation quantity, unit and native consumer; see ObservationKind."""
     temperature: float
-    """Pressure-closed or feed-state temperature in K; equilibrium observations use
+    """Virial, pressure-closed or feed-state temperature in K; equilibrium observations use
     problem.temperature instead.
     """
     pressure: float
@@ -5293,12 +5297,14 @@ class PredictionGradient:
     """Central observation value retained where available on action refusal."""
     refusal_convergence: Optional[Convergence]
     parameter_actions: list[ResidualEnergyAction]
+    virial_columns: list[VirialParameterColumn]
+    """On virial action refusal, the Properties columns in active order with individual causes."""
     raw_minimum: list[float]
 
     value: list[float]
     """Physical prediction partials in model active-parameter order, with requested
     reaction-coordinate columns where the consumer supplies them; unit divided by each native
-    coefficient unit. Empty on refusal.
+    coefficient unit. A refused virial action leaves NaN in its slot and retains valid columns.
     """
     status: ObservationStatus
     """Availability or blocking native action cause."""
@@ -5524,6 +5530,8 @@ class TrialFailure:
     """Retained refusal at one optimizer trial."""
 
     parameter_actions: list[ResidualEnergyAction]
+    virial_columns: list[VirialParameterColumn]
+    """Individual Properties columns in active order on virial action refusal."""
     central_value: Optional[float]
     """Available central value of the refused row."""
     convergence: Optional[Convergence]

@@ -74,7 +74,8 @@ _KINDS = {
 }
 __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitLoss", "FitResult", "GaussianPrior", "LossKind", "PredictionUncertainty", "Observation", "ObservationKind",
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
-           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity", "differentiate", "fit", "fitted_parameters", "observation",
+           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity", "second_virial", "third_virial",
+           "differentiate", "fit", "fitted_parameters", "observation",
            "predict", "log_linear", "cell_potential", "ReactionLogPolynomial", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
@@ -593,6 +594,33 @@ def isochoric_heat_capacity(parameters: Parameters, T: float, P: float, x: Mappi
     The residual form and scale follow :func:`isobaric_heat_capacity`.
     """
     return _pressure_closed(parameters, ObservationKind.IsochoricHeatCapacity, T, P, x, phase, observed, form, scale, False)
+
+
+def second_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, observed: float,
+                  form: str, scale: float | None = None) -> Observation:
+    """Declare the second virial coefficient B in m³/mol at T in K.
+
+    Supply normalized mole fractions x by name. Every declared species must
+    be neutral, including absent species. Use a positive scale in m³/mol for
+    signed differences. A log ratio requires positive observed and predicted B.
+    """
+    return _virial(parameters, ObservationKind.SecondVirial, T, x, observed, form, scale)
+
+
+def third_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, observed: float,
+                 form: str, scale: float | None = None) -> Observation:
+    """Declare the third virial coefficient C in m⁶/mol² at T in K.
+
+    Composition and residual forms follow :func:`second_virial`. Supply
+    the observation and any difference scale in m⁶/mol².
+    """
+    return _virial(parameters, ObservationKind.ThirdVirial, T, x, observed, form, scale)
+
+
+def _virial(parameters: Parameters, kind: ObservationKind, T: float, x: Mapping[str, float],
+             observed: float, form: str, scale: float | None) -> Observation:
+    row = _set_fields(Observation(), kind=kind, temperature=T, composition=_composition(parameters, x, "species"))
+    return _finish(row, observed, form, scale, False)
 
 
 def _pressure_closed(parameters: Parameters, kind: ObservationKind, T: float, P: float, x: Mapping[str, float],

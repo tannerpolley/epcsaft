@@ -1066,13 +1066,17 @@ static VirialParameterStatus virial_parameter_status(const Parameters& p, const 
     return Status::Available;
 }
 
-VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const std::vector<double>& composition,
-    bool fourth, bool parameter_columns) const {
-    core::Scope scope("virial_coefficients");
+void HelmholtzModel::validate_virial_inputs(double temperature, const std::vector<double>& composition) const {
     require(std::isfinite(temperature) && temperature > 0.0, "temperature");
     validate_composition(composition);
     if (std::any_of(parameters_.charge_number.begin(), parameters_.charge_number.end(), [](int z) { return z != 0; }))
         throw std::invalid_argument("virial coefficients require a neutral model: charged declaration is nonanalytic at zero density");
+}
+
+VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const std::vector<double>& composition,
+    bool fourth, bool parameter_columns) const {
+    core::Scope scope("virial_coefficients");
+    validate_virial_inputs(temperature, composition);
     VirialCoefficients result;
     const auto read = [&](const auto& energy) {
         result.second = energy.c[1];
