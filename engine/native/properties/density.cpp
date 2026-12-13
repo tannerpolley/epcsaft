@@ -12,6 +12,10 @@
 #include <numeric>
 
 namespace epcsaft {
+double properties::safeguarded_step(double lower, double upper, double proposal) {
+    return proposal > lower && proposal < upper ? proposal : lower + (upper - lower) / 2;
+}
+
 namespace {
 
 constexpr auto max_steps = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
@@ -551,7 +555,7 @@ struct Isotherm {
             const double next = checked_enclosure && side(best) == 0
                 ? best.rho + std::copysign(0.25 * tolerance() / std::abs(residual_slope(best)), from_lower ? 1.0 : -1.0)
                 : best.rho - value(best) / slope;
-            const auto trial = at(next > low.rho && next < high.rho && next != best.rho ? next : middle);
+            const auto trial = at(properties::safeguarded_step(low.rho, high.rho, next));
             const bool replace_upper = checked_enclosure && side(best) == 0 ? from_lower
                 : checked_enclosure && side(trial) == 0 ? !from_lower : side(trial) != side(low);
             (replace_upper ? high : low) = trial;
@@ -1989,16 +1993,16 @@ std::optional<std::string> properties::DensityLoopWitnesses::snapshot_refusal(
 }
 
 State properties::close_density(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
-                                DensityBranch branch, std::optional<double> anchor, bool fixed) {
+                                DensityBranch branch, std::optional<double> anchor, bool fixed, bool derived) {
     if (anchor) try {
-            auto state = model.state_at_pressure(t, p, x, branch, anchor, false, fixed);
+            auto state = model.state_at_pressure(t, p, x, branch, anchor, derived, fixed);
             if (regular_density(state.molar_density, state.pressure_density_derivative, state.density_convergence))
                 return state;
         } catch (const DensityStructureError &) {
             throw;
         } catch (const std::runtime_error &) {
         }
-    return model.state_at_pressure(t, p, x, branch, {}, false, fixed);
+    return model.state_at_pressure(t, p, x, branch, {}, derived, fixed);
 }
 
 namespace {

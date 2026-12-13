@@ -3762,6 +3762,57 @@ and absolute uncertainty with status `Unresolved`. Only a resolved sign
 yields a coefficient. The estimate addresses numerical resolution and
 does not include parameter or model uncertainty.
 
+For EqID `apparent_formula_properties`, close the initial inventory and each
+positive increment independently with ALG-DENSITY on the liquid branch.
+For a molar residual property or volume q, evaluate the quotient as
+$s q(n)+(N^0/\xi)[q(n)-q(n^0)]$ with a fused multiply-add. At each
+endpoint multiply the same pressure error used for the Sechenov secant
+(absolute residual, pressure roundoff and association site error) by
+$|(\partial q/\partial P)_{T,x}|$. Add a local evaluation error even
+when the signed pressure residual vanishes. With the binary64 $\epsilon$
+and $\gamma_k=k\epsilon/(1-k\epsilon)$ of ALG-DENSITY, use
+$2\epsilon v$ for the published density and its reciprocal,
+$\gamma_8\max(RT,|u^r|+|h^r-u^r|)$ for residual enthalpy
+(one reciprocal, six multiplications and one subtraction), and the
+local derivative assembly estimate
+$\gamma_{16}(|c_v^r|+|c_p^r-c_v^r+R|+R)$ for residual heat capacity.
+The caloric estimates cover the final assembly. Earlier cancellations in
+the Helmholtz derivatives can produce larger errors.
+
+Anchor independent first actions to the endpoint liquid density on one
+pressure root. For $h^r$, measure the spread between the State and the
+pressure action's central value. For $c_p^r$, take the maximum minus the
+minimum of the State value, the pressure action's central value and
+$(\partial h^r/\partial T)_{P,x}$. Request the temperature direction only
+for heat capacity. Each property needs its own pressure action, and only
+heat capacity needs the enthalpy temperature action. Use the larger of the
+spread and the corresponding assembly estimate before adding the pressure
+contribution. The spread measures local disagreement and cannot detect
+errors common to all evaluations.
+
+For endpoint errors $e_0,e_1$, propagate
+$(N^0/\xi)(e_0+e_1)+s e_1$ and add the rounding estimates for the ratio,
+subtraction, added term and fused result. Sum the errors when subtracting
+two apparent quantities. Keep each estimate and mark it unresolved when
+its error reaches its magnitude. This local estimate excludes parameter
+and model uncertainty and error in the analytic limit. Only the inserted ions need
+ideal records for absolute enthalpy and heat capacity. Subtract residual terms
+directly for relative and dilution enthalpies.
+
+For an occupied pair, take the residual enthalpy action at fixed pressure
+along $\nu-sx^0$. At an ion-free background use the analytic temperature
+column of each one-sided ionic insertion at the actual background composition.
+A new ionic species in an existing brine has no admitted insertion limit here.
+Its finite quantities and the difference between two finite additions remain
+independent of that limit.
+
+For EqID `asymmetric_ionic_scales`, use the same salt-free liquid density and
+ion order as the ionic reference. Include every charged solute in both strengths.
+For EqID `aqueous_molality_ph`, the named cation must belong to the reference
+pair. Restore the density standard from its limiting fugacity coefficient and
+use the species activity evaluator on the common molality basis. Report zero
+hydrogen activity with its cause and leave pH unavailable.
+
 Referenced solved-state actions use the mixed derivative inventory below.
 A fixed source pressure cancels only derivatives of the transfer containing
 system pressure. The actual phase still follows the system pressure.
@@ -3932,6 +3983,51 @@ before this reporting restriction. Qualification is limited to the
 retained aqueous chloride packets at 298.15 K and 1 bar; neither the floor nor
 the observed trace error is a universal accuracy guarantee.
 
+For EqID: `osmotic_pressure`, close the solution and the named pure solvent
+as regular liquids at the solution pressure $P$. The constant-volume request
+stops here. For the exact request, start at $P$ and follow the sign of
+$-F$ toward the unique possible crossing. Limit the pressure step by the
+local pressure slope times a half-window density displacement from ALG-DENSITY.
+Use the tangent intercept initially and twice the remaining Newton correction
+while seeking opposite signs. In this search, request at least twice the
+current pressure allowance so that the anchor and trial can resolve
+distinct pressures, subject to the same window and pressure bounds.
+Close each trial strictly from its preceding liquid density anchor. If
+the step leaves the local liquid domain, record the miss and halve the
+step from that anchor. Never restart from a cold search or accept an
+unclosed pressure as an interval endpoint.
+Keep the evaluated pure endpoints, signed $RTF$ in J/mol and
+$RT|F|/v^*$ in Pa. At opposite signs refine from the smaller absolute
+residual with the ALG-DENSITY interior Newton step or bracket midpoint.
+A zero at $P$ needs no pressure displacement.
+
+Require both $|F|$ within `EQUILIBRIUM_ROW_RESIDUAL` and the projected
+pressure error within the ALG-DENSITY pressure allowance at $p^*$,
+using the caller's effective controls.
+
+Allow $N$ trials initially to reach a bracket, with $N$ given by
+`DENSITY_MAX_ITERATIONS` and $W$ by `DENSITY_ANCHOR_LOG_WINDOW`.
+Whenever the traversal allowance runs out, use the current accepted
+anchor density $\rho$ to recompute the total as
+$N+\lfloor\max(0,-\operatorname{sign}(F(P))\ln(\rho/\rho^*(P)))/(W/2)\rfloor$.
+Each completed half-window of net forward travel counts once, so the
+finite regular density interval bounds traversal. The first bracket starts a separate
+`DENSITY_MAX_ITERATIONS` allowance for refinement. Charge each closure
+attempt, including domain misses and halved retries, once to its phase.
+Check for a crossing or success before reporting exhaustion. Retain the
+phase, interval, candidate and any failed trial with its cause.
+
+A same-sign interval ending at the evaluated
+1 Pa lower boundary reports no crossing on that interval. This gives no
+sub-Pascal or tensile-liquid qualification. A liquid domain limit and an
+unresolved trial have separate outcomes. In particular, if the density
+closure returns the anchor unchanged while the equality still misses its
+target, retain the trial closure and report the unresolved correction.
+Keep the closest evaluated endpoint and any common-pressure estimate.
+The quadratic estimate in the
+equation assumes exact closure, so include closure and arithmetic error
+when checking it numerically.
+
 For an explicitly referenced neutral reaction, use
 `neutral_reaction_reference_transfer`: one pure neutral solvent, charge-neutral
 positive solute ratios and one declared source basis per reaction. Resolve one
@@ -4099,8 +4195,11 @@ actions. No Python callbacks or pressure searches are introduced.
 
 A finite penalty does not enforce a hard inequality. Final acceptance requires
 a fresh Full search at the returned parameters for every stability state. A
-remaining witness fails that requirement; unavailable final evidence makes the
-candidate unusable. Current-point unresolved branch or resolution events interrupt Ceres. A transition detected between evaluations is recorded in `stability_transitions` with both coordinate vectors, both minimizing trials and classifications, and its kind. A newly resolved unique stationary branch supplies its own exact local action even after such a transition. This admits neither smoothing, interpolation nor a second search, and makes no smoothness claim across the two points.
+remaining witness fails that requirement. Unavailable final evidence makes the
+candidate unusable. Check cancellation and the observation deadline before each
+replay. If the deadline prevents verification, retain the committed point,
+predictions and costs. Acceptance is unavailable unless a failure is already
+established. Current-point unresolved branch or resolution events interrupt Ceres. A transition detected between evaluations is recorded in `stability_transitions` with both coordinate vectors, both minimizing trials and classifications, and its kind. A newly resolved unique stationary branch supplies its own exact local action even after such a transition. This admits neither smoothing, interpolation nor a second search, and makes no smoothness claim across the two points.
 
 Use the [parameter regression formulation](../regression/science/pure-saturation-regression.md)
 for observation algebra, weights, parameter coordinates and uncertainty.
@@ -4114,6 +4213,15 @@ observables on a critical declaration (EqID: `critical_equations`).
 Pressure-closed isochoric heat capacity reads total molar `c_v`
 (EqID: `total_heat_capacity_cv`) and its first parameter actions from Properties.
 Missing or out-of-interval thermochemistry returns `thermochemistry_unavailable`.
+Group response observations by identical T, P, composition and declared branch.
+Close density once for the State values and request distinct Properties
+observables together for the exact first actions at fixed controls.
+Compressibility and isobaric expansivity need a positive mechanical slope
+and no caloric record. Joule–Thomson also needs positive total molar
+$c_p$. Sound speed additionally requires positive $c_v$ and molar masses
+for occupied species. Preserve the pressure or action refusal for the
+affected row. Use scaled differences for signed data, including negative
+Joule–Thomson coefficients.
 Pure-component saturation enthalpy of vaporization projects vapor minus liquid
 residual enthalpy from one solved-state first-action batch (EqID: `residual_enthalpy`).
 A coalesced phase pair is a topology event.
@@ -4207,7 +4315,15 @@ failure and reduces the objective in observation order. Every partition's
 trial starts and cache are committed together after the evaluation succeeds.
 Sparse Ipopt attempts are serialized by the common guard, including those
 selected by an explicit override. Bootstrap refits parallelize independent
-draws, with each draw running its fits on one thread. The Python binding
+draws, with each draw running its fits on one thread. The same scheduler
+assigns whole screen points, evolution trials, selected polishes, profile
+sides and Pareto anchors to workers. Each candidate owns its mutable state
+and uses a single inner worker. The caller reserves no extra thread. A
+trace, work limit or association observation scope keeps execution serial.
+Admit candidates in index order until the run deadline, join all attempted
+work and reduce results in their declared order. With nonbinding wall time,
+worker count leaves numerical results, statuses and counts bitwise unchanged.
+The Python binding
 releases the GIL during native fitting. Only the caller polls for Python
 signals, and `KeyboardInterrupt` reaches it after all of the fit's workers
 have joined. Named scalar ln K and stored
@@ -4246,6 +4362,25 @@ source record directly (EqID: `source_log_equilibrium_constant_observation`).
 It skips equilibrium compilation, reference transfer and solving; its exact
 columns reuse the coefficient basis above, with zero EOS/other-reaction columns.
 It admits Difference residuals only and shares named-coordinate admission.
+`ExcessEnthalpy` and `ExcessVolume` share ALG-REFERENCE mixing results at
+identical $T,P,x$ and declared mixture and pure branches (EqID: `excess_and_mixing_properties`).
+Absent species need no branch. An occupied ion or unqualified pure branch
+prevents a pure reference. The mixture and pure states in `Prediction.mixing`
+anchor the pressure actions. Subtract the mole-weighted pure actions from
+the mixture action, using residual enthalpy and $dv=-d\rho/\rho^2$.
+The ideal thermal terms cancel at common temperature.
+
+`HenryConstant` and `InfiniteDilutionActivityCoefficient` batch the distinct
+requested probes on each identical normalized electroneutral liquid background
+at fixed $T,P$ (EqID: `henry_constant_px`). Each row selects its component
+in `Prediction.insertion`, including when another row was refused.
+Read $H^{px}$ in Pa and $\ln\gamma^\infty$ directly with their respective
+parameter columns. A fit requests a pure liquid only for probes with an
+activity row. A standalone prediction retains both outputs. All four
+rows retain individual parameter action failures and use the ordinary
+coordinate map with zero reaction derivatives. They take fixed inputs.
+Use Difference for signed data. LogRatio requires positive target and prediction.
+
 `SecondVirial` and `ThirdVirial` share one ALG-VIRIAL evaluation per identical
 temperature and composition. Require finite positive $T$ in K and finite,
 nonnegative normalized mole fractions in model order. Every declared species
@@ -4383,7 +4518,7 @@ measured-input directions.
 EqID: `pareto_scalarization` uses at least two nonempty, disjoint groups
 of positive-weight data rows. Exclude ungrouped rows. Refuse robust loss,
 priors, measurement uncertainty, stability rows and a minimax declaration.
-Fit each anchor serially with the other weights zero, using the same declared
+Fit anchors independently with the other weights zero, using the same declared
 start and per-fit limits. Evaluate all groups at each anchor. Retain the
 anchor fits and payoff rows on failure. A missing or unsettled anchor or
 an unavailable payoff prevents normalization. Report each group with
@@ -4420,7 +4555,8 @@ indexes the declared optimizer chart. Its grid values use base-coordinate units,
 before multiplication by target coefficients. Dependent held rows and
 measured-input columns cannot be scanned. A minimax fit cannot be profiled.
 
-Split the grid at the base and traverse each side outward. Give each point one
+Split the grid at the base. The two sides may run concurrently, each in
+sequential outward order. Give each point one
 native `fit_from_start` call with equal physical lower and upper bounds on that
 coordinate. Start from the last usable converged nuisance point on that side,
 initially the base. A grid entry at the base gets its own fit. Keep the results
@@ -4469,7 +4605,11 @@ permutes $N$ centered strata in each dimension. Both samplers map the unit
 box to the declared bounds. Latin-hypercube permutations and differential
 evolution use the declared seed with the native 64-bit Mersenne Twister,
 rejection for integer draws and the high 53 bits for unit-interval draws.
-An unavailable screen point retains its typed cause and has no cost.
+Generate Sobol points in bounded batches, carrying the index and direction
+state across dispatches. The evaluation budget truncates the ordered prefix
+without changing the declared Latin-hypercube strata. The caller polls for
+interrupts during sampling and trial generation. An unavailable screen point
+retains its typed cause and has no cost.
 
 For differential evolution, declare $NP\ge 4$, the number of generations,
 $0<F_{\mathrm{DE}}\le 2$ and $0\le CR\le 1$. Start with the lowest-cost
@@ -4485,7 +4625,7 @@ Sort successful screened and evolved points by cost and sample index.
 Reserve the declared start separately and skip exact copies of that point.
 Select up to $K$ with infinity-norm distances strictly greater than $d$
 from every prior selection. Polish the declared start first, outside $K$,
-then polish each selection through `fit_from_start` with the same fixed
+then independently polish each selection through `fit_from_start` with the same fixed
 iteration limit. Charge only the value-only calls to the screen counter
 and count the local fit residual and Jacobian calls separately. A screen
 evaluation stop still allows the polishes within remaining wall time.

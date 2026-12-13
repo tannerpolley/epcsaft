@@ -48,7 +48,7 @@ struct MeasurementChart final {
             const bool ionic = electrolyte_observation(anchor.kind), pressure = pressure_closed(anchor.kind);
             const bool law = anchor.kind == ObservationKind::LogEquilibriumConstant;
             require(group.inputs.empty() || !direct_observation(anchor.kind) || ionic || pressure,
-                "virial observations require fixed temperature and composition");
+                "virial and reference observations require fixed inputs");
             bool objective = false;
             for (const auto row : group.rows) {
                 require(row < membership.size() && membership[row] == membership.size(), "overlapping measurement groups");

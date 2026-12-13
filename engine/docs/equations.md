@@ -48,7 +48,7 @@ $$
 - Status: Exact derivation
 - Source: Fugacity definition with the raw density-standard reference of `neutral_reaction_reference_transfer`
 - Description: Insert an absent neutral molecule into a normalized electroneutral liquid background b at fixed T and P along x = (1−ε)b + εe_i. The symmetric mole-fraction activity coefficient additionally requires a qualified pure liquid at T and P.
-- Change note: A salt formula amount ξ in mol on a fixed solvent blend defines the endpoint secant in kg/mol of formula units. H^px is in Pa and H^pm in Pa kg/mol. Positive k denotes salting out. Parameter derivatives hold T, P and b fixed.
+- Change note: A salt formula amount ξ in mol on a fixed solvent blend defines the endpoint secant in kg/mol of formula units. H^px is in Pa and H^pm in Pa kg/mol. Positive k denotes salting out. Parameter derivatives hold T, P and b fixed. HenryConstant observes H^px in Pa. InfiniteDilutionActivityCoefficient observes the natural logarithm of the symmetric activity coefficient.
 
 $$
 \begin{aligned}
@@ -1401,7 +1401,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Isobaric expansivity at fixed composition.
-- Change note: Computed only on a derived_properties request; unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
+- Change note: Available to State and pressure-closed regression. Unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
 
 $$
 \alpha_P=\frac{1}{v}\left(\frac{\partial v}{\partial T}\right)_{P,\boldsymbol{x}}=\frac{P_T}{\rho_m P_\rho},\qquad P_T=\frac{P}{T}-RT\Phi_{VT}.
@@ -1413,7 +1413,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Isothermal compressibility at fixed composition.
-- Change note: Computed only on a derived_properties request; unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
+- Change note: Available to State and pressure-closed regression. Unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
 
 $$
 \kappa_T=-\frac{1}{v}\left(\frac{\partial v}{\partial P}\right)_{T,\boldsymbol{x}}=\frac{1}{\rho_m P_\rho},\qquad P_\rho=\left(\frac{\partial P}{\partial\rho_m}\right)_{T,\boldsymbol{x}}.
@@ -1425,7 +1425,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Joule-Thomson coefficient (dT/dP at constant molar enthalpy) in K/Pa; negative values are physical.
-- Change note: Computed only on request; unavailable unless total c_p is available and positive. Numerator and denominator are both molar.
+- Change note: Available to State and pressure-closed regression. Unavailable unless total c_p is available and positive. Numerator and denominator are both molar.
 
 $$
 \mu_{JT}=\left(\frac{\partial T}{\partial P}\right)_{h,\boldsymbol{x}}=\frac{Tv_T-v}{c_p},\qquad v_T=\left(\frac{\partial v}{\partial T}\right)_{P,\boldsymbol{x}}=-\frac{P_T}{P_v}.
@@ -1490,7 +1490,7 @@ $$
 - Status: Exact derivation
 - Source: Euler homogeneity in `homogeneous_free_energies`, `residual_enthalpy` and the ideal entropy of mixing
 - Description: SI molar differences from explicitly selected pure states at common T and P, with frozen composition and the same model.
-- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches.
+- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches. ExcessEnthalpy and ExcessVolume use the same qualified states for their pressure-closed parameter derivatives.
 
 $$
 \begin{aligned}
@@ -1568,6 +1568,61 @@ $$
 
 $$
 \sum_p N_p\,\mathbf{B}\,\mathbf{x}_p=\mathbf{B}\,\mathbf{n}_{\mathrm{feed}}.
+$$
+
+## `apparent_formula_properties`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: Extensive property differences and the fixed-pressure Gibbs–Helmholtz identity applied to `infinite_dilution_reference`
+- Description: A positive amount of one neutral formula is added to the actual inventory at fixed T, P and frozen chemistry on a regular liquid branch. Volume, heat capacity and enthalpy are extensive before subtraction.
+- Change note: The enthalpy limit uses the composition action only on unchanged support. At ion-free insertion use the analytic ionic fugacity limit. The ideal enthalpy cancels from both relative and dilution enthalpies.
+
+$$
+\begin{aligned}
+n &= n^0+\xi\nu,\quad z^\mathsf{T}\nu=0,\quad
+s=\mathbf{1}^{\mathsf T}\nu,\quad x^0=n^0/N^0,\quad \xi>0,\\
+Q_\phi(\xi)&=\frac{Q(n)-Q(n^0)}{\xi},\qquad Q\in\{V,C_p,H\},\\
+H_\phi^\infty&=D_\nu H(n^0)=
+\begin{cases}
+s h(x^0)+D_xh(x^0)[\nu-sx^0] & \text{unchanged support},\\
+\sum_i\nu_i\bigl(h_i^{\rm ig}-RT^2\partial_T\ln\phi_i^\infty\bigr)
+ & \text{ion-free background},
+\end{cases}\\
+L_\phi(\xi)&=H_\phi(\xi)-H_\phi^\infty,\qquad
+\Delta_{\rm dil}H_{a\to b}=L_\phi(\xi_b)-L_\phi(\xi_a).
+\end{aligned}
+$$
+
+## `asymmetric_ionic_scales`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: `mean_ionic_activity_coefficient` and `molality_activity_conversion` at fixed solvent mole ratios, with the IUPAC ionic strength definition in `molality_ionic_strength`
+- Description: The solvent set S contributes W kilograms. Use molar densities of the solution and the salt-free solvent blend at the same T and P. Count all ions in the strength, in mol/kg solvent or mol/m³ solution.
+- Change note: Asymmetric coefficients approach unity on each scale. Scaling the concentration also changes its standard state.
+
+$$
+\begin{aligned}
+n_S &= \sum_{s\in S}n_s,\quad W=\sum_{s\in S} n_sM_s,\quad
+m_i=n_i/W,\quad c_i=\rho x_i,\\
+\gamma_\pm^{(m)}&=\gamma_\pm^{(x)}n_S/N,\qquad
+\gamma_\pm^{(c)}=\gamma_\pm^{(x)}\rho^\infty/\rho,\\
+I_m&=\tfrac12\sum_i m_i z_i^2,\qquad I_c=\tfrac12\sum_i c_i z_i^2 .
+\end{aligned}
+$$
+
+## `aqueous_molality_ph`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Source equation
+- Source: [IUPAC Gold Book, pH](https://goldbook.iupac.org/terms/view/P04524) and `molality_activity_conversion`
+- Description: Model pH for the declared hydrogen cation in the EOS single-ion gauge with a pure water infinite-dilution reference and standard molality in mol/kg.
+- Change note: A positive activity is required. The result depends on the single-ion convention.
+
+$$
+a_{\rm H^+}=\gamma_{\rm H^+}^{(m)}m_{\rm H^+}/m^\circ,\qquad
+\mathrm{pH}=-\ln(a_{\rm H^+})/\ln(10).
 $$
 
 ## `mean_ionic_activity_coefficient`
@@ -1957,6 +2012,27 @@ $$
 
 $$
 n=\sum_i n_i.
+$$
+
+## `osmotic_pressure`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: [IUPAC Gold Book O04344](https://goldbook.iupac.org/terms/view/O04344), solvent chemical potential equality and the isothermal identity $d\mu^*=v^*dp$.
+- Description: Signed solution minus pure solvent pressure in Pa. The solution at $T,P,x$ and connected pure liquid at $T,p^*$ share a neutral solvent $s$ with $x_s>0$ and density standard $\rho_0=1$ mol/m³.
+- Change note: The ideal standard cancels. The constant-volume estimate uses the pure molar volume at the solution pressure. It is exact only in the incompressible limit or at zero displacement. Both liquids require positive pressure and mechanical regularity.
+
+$$
+\begin{aligned}
+L_{\mathrm{sol}} &= \ln(x_s\rho_{\mathrm{sol}}/\rho_0)+\mu_s^{r,\mathrm{sol}}/(RT),&
+L^*(p)&=\ln(\rho^*(p)/\rho_0)+\mu_s^{r,*}(p)/(RT),\\
+F(p^*)&=L^*(p^*)-L_{\mathrm{sol}}=0,&
+\Pi&=P-p^*,\qquad F'(p)=v^*(p)/(RT)>0,\\
+-RT\ln a_s &= RT F(P)=\int_{p^*}^{P}v^*(p)\,dp,&
+\Pi_{\mathrm{cv}}&=-RT\ln a_s/v^*(P),\\
+|\Pi-\Pi_{\mathrm{cv}}|&\le
+\frac{\Pi^2}{2v^*(P)}\sup_{p\text{ between }p^*\text{ and }P}|\partial_p v^*(p)|.
+\end{aligned}
 $$
 
 ## `practical_osmotic_coefficient`
@@ -2409,7 +2485,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Thermodynamic speed of sound in m/s: the composition-frozen acoustic limit without transport, chemical relaxation or phase redistribution.
-- Change note: Computed only on request; availability of `isentropic_compressibility`, plus a positive molar mass for every occupied species. M is in kg/mol; zero-fraction species do not contribute.
+- Change note: State and pressure-closed regression require `isentropic_compressibility`, plus a positive molar mass for every occupied species. M is in kg/mol; zero-fraction species do not contribute.
 
 $$
 w=\frac{1}{\sqrt{\rho_m M\kappa_S}}=\sqrt{\frac{c_p}{c_v}\frac{P_\rho}{M}},\qquad M=\sum_i x_iM_i.
