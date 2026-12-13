@@ -190,7 +190,8 @@ struct LimitAction {
     Series tangent;
     Status status;
 };
-void validate_request(const CompiledSystem&, const SolvedStateActionRequest&);
+std::vector<SolvedStateObservable> validate_observables(const CompiledSystem&, std::vector<SolvedStateObservable>, std::size_t order);
+void validate_direction(const CompiledSystem&, const SolvedStateActionDirection&, std::size_t order);
 bool intensive_phase_read(Kind);
 LimitAction limit_action(const CompiledSystem&, Center&, const SolvedStateActionRequest&);
 

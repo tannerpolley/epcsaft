@@ -229,7 +229,7 @@ struct Limit {
         const bool normalize = side != BoundarySide::Both;
         Series du(controls.size());
         if (path.uncertainty) {
-            validate_request(system, {{{Kind::Temperature}}, {*path.uncertainty}});
+            validate_direction(system, *path.uncertainty, 1);
             du = Direction(system, center.at, *path.uncertainty).control;
             if (vector(du).minCoeff() < 0) throw std::invalid_argument("negative path uncertainty");
         }
@@ -470,8 +470,12 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     e.center_radii = BoundaryControls{external[0], external[1], Series(external.begin()+2, external.begin()+2+c.n_feed.size())};
     point.insert(point.begin() + column, 0.);
     u.insert(u.begin() + column, 0.);
-    const auto reads = observables.empty() ? std::vector<SolvedStateObservable>{{Kind::Temperature}} : observables;
-    validate_request(tp, {reads, {e.path.direction}});
+    const auto reads = validate_observables(tp, observables.empty() ? std::vector<SolvedStateObservable>{{Kind::Temperature}} : observables, 1);
+    validate_direction(tp, e.path.direction, 1);
+    if (output.location) {
+        validate_direction(tp, output.location->lambda.direction, 1);
+        validate_direction(tp, output.location->theta.direction, 1);
+    }
     std::vector<bool> sites;
     bool plane = false;
     for (const auto& o : reads) {
