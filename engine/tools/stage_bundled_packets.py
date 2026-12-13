@@ -14,6 +14,19 @@ from pathlib import Path
 ENGINE = Path(__file__).resolve().parents[1]
 DATA = ENGINE.parent / "data"
 ALLOWLIST = ENGINE / "data" / "bundled-packets.json"
+# Match the reviewed use basis, including the scope of each custom LicenseRef.
+# The Ice Ih packet reuses the molar mass from the bundled NASA CEA distribution.
+LICENSE_TERMS = {
+    "MIT": (r"\bMIT\b", set()),
+    "Apache-2.0": (r"\bApache[- ]2\.0\b", {"sources/LICENSE.txt", "sources/NOTICE.txt"}),
+    "LicenseRef-USGS-PHREEQC": (
+        r"USGS PHREEQC Version 3 public-domain database/pitzer\.dat", {"packet.toml", "sources/NOTICE.txt"},
+    ),
+    "LicenseRef-IAPWS-2009 AND Apache-2.0": (
+        r"IAPWS permits republication with attribution to the International Association for the Properties of Water and Steam",
+        {"packet.toml"},
+    ),
+}
 VALIDATOR = ENGINE / "tools" / "validate_packets.py"
 if not VALIDATOR.is_file():
     VALIDATOR = DATA / "tools" / "validate_packets.py"
@@ -40,14 +53,17 @@ def allowlist():
     for ref, entry in packets.items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*/[1-9][0-9]*", ref):
             raise ValueError(f"Invalid bundled packet version: {ref!r}")
-        if entry["license"] not in {"MIT", "Apache-2.0"} or not entry["rights_basis"].strip():
+        if entry["license"] not in LICENSE_TERMS or not entry["rights_basis"].strip():
             raise ValueError(f"No redistribution clearance for {ref}")
         if not re.fullmatch(r"[0-9a-f]{64}", entry["packet_fingerprint"]):
             raise ValueError(f"Invalid fingerprint for {ref}")
-        if not entry["notices"] or any(
+        _, required = LICENSE_TERMS[entry["license"]]
+        if not entry["notices"] or not required.issubset(entry["notices"]) or any(
             Path(notice).is_absolute() or ".." in Path(notice).parts for notice in entry["notices"]
         ):
-            raise ValueError(f"No notices declared for {ref}")
+            raise ValueError(f"Invalid or missing notices for {ref}")
+    if "iapws-2009-ice-ih/1" in packets and "nasa-cea-condensed-thermochemistry/1" not in packets:
+        raise ValueError("Ice Ih requires the NASA CEA license and notice")
     return document, packets, metadata
 
 
@@ -106,9 +122,10 @@ def validate_selected(data, packets):
             raise ValueError("\n".join(errors))
         with (root / "packet.toml").open("rb") as stream:
             manifest = tomllib.load(stream)
-        basis = manifest["license_or_use_basis"].casefold().replace(" ", "-")
-        source_terms = " ".join(source["use_basis"] for source in manifest["sources"]).casefold().replace(" ", "-")
-        if entry["license"].casefold() not in basis or "by-nc" in f"{basis} {source_terms}":
+        basis = manifest["license_or_use_basis"]
+        source_terms = " ".join(source["use_basis"] for source in manifest["sources"])
+        pattern, _ = LICENSE_TERMS[entry["license"]]
+        if not re.search(pattern, basis, re.I) or re.search(r"BY[- ]NC", f"{basis} {source_terms}", re.I):
             raise ValueError(f"Bundled packet {ref} has inconsistent redistribution terms")
         actual = validator.packet_fingerprint(root)
         if actual != entry["packet_fingerprint"]:
