@@ -1377,6 +1377,19 @@ def test_slice8_installed_actions(name: str, evidence: Any) -> None:
     assert np.isfinite(gradient).all() and np.isfinite(hessian).all()
     same(evidence, f"asl-slice8/{name}/value", returned, expected, atol=floor + 1e-12 * scale, rtol=1e-10)
 
+    if name in OSMOTIC_ROWS:
+        # A neutral salt increment cannot detect spurious motion along the charge vector.
+        z = np.array([0., 0., 0., 1., -1., 0.])
+        assert abs(gradient @ z) <= 1e-10 * (abs(gradient) @ abs(z))
+        assert np.all(abs(hessian @ z) <= 1e-10 * (abs(hessian) @ abs(z)))
+
+    # Reuse the serialized record but change its live parameter, then return to the original point.
+    shifted = q + axes["epsilon"]
+    shifted_value, shifted_floor = sample(tuple(shifted))[:, index]
+    same(evidence, f"asl-slice8/{name}/shifted-epsilon", property_fgh(text, shifted, row, 0)[0],
+         shifted_value, atol=shifted_floor + 1e-12 * scale, rtol=1e-10)
+    assert property_fgh(text, q, row, 0)[0] == initial
+
     for directions, ladder, allowance in checks:
         a = axes[directions[0]]
         exact = float(gradient @ a) if len(directions) == 1 else float(a @ hessian @ axes[directions[1]])
@@ -1454,7 +1467,7 @@ def test_slice8_one_bar_refusal_retains_common_pressure_rows(evidence: Any) -> N
     if result.status == OsmoticPressureStatus.NoCrossing:
         assert result.lower and result.upper and result.lower.pure.requested_pressure == 1.
         assert 0 < result.lower.residual_j_per_mol < result.upper.residual_j_per_mol
-        cause = r"(?i)no[_ ]?crossing|lower pressure limit"
+        cause = r"(?i)no[_ ]?crossing"
     else:
         # On platforms where the 1 Pa trial falls between representable densities,
         # require the measured closure miss and adjacent-density witness.
@@ -1462,7 +1475,7 @@ def test_slice8_one_bar_refusal_retains_common_pressure_rows(evidence: Any) -> N
         assert result.status == OsmoticPressureStatus.Unresolved and result.trial_pressure_pa == 1.
         assert trial and trial.witness and trial.relative_residual > trial.relative_tolerance
         assert trial.witness.lower_residual_pa * trial.witness.upper_residual_pa < 0.
-        cause = r"(?i)unresolved|adjacent representable densities"
+        cause = r"(?i)unresolved"
     cv = reference.osmotic_pressure_constant_volume(x=x, solvent="water")
     activity = reference.solvent_activity(x=x).solvent_activity
     assert cv is not None and cv > p and activity is not None and 0 < activity < 1
@@ -1480,6 +1493,29 @@ def test_slice8_one_bar_refusal_retains_common_pressure_rows(evidence: Any) -> N
         for got, want in zip((value_after, g, h), initial, strict=True):
             assert np.isfinite(got).all()
             np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("tight", [False, True], ids=["vapor-only", "chemical-closure"])
+def test_slice8_distinguishes_exact_pressure_refusals(tight: bool) -> None:
+    # Exercise the two other native refusals independently of one-bar density resolution.
+    model = Mixture(charged("Born").parameters,
+                    solver_options={"EQUILIBRIUM_ROW_RESIDUAL": math.ulp(1.)**2} if tight else None)
+    t, p, x = (298.15, 5e7, [0.92, 0.04, 0.04]) if tight else (650., 100., [1., 0., 0.])
+    result = model.reference(t, p, solvent_fractions=[1., 0., 0.]).osmotic_pressure(x=x, solvent="water")
+    assert result.value is None
+    if tight:
+        assert result.status == OsmoticPressureStatus.Unresolved and result.candidate
+        assert abs(result.candidate.residual_j_per_mol) > result.chemical_tolerance_j_per_mol
+        assert result.osmotic_pressure_constant_volume is not None
+        status = r"(?i)unresolved"
+    else:
+        assert result.status == OsmoticPressureStatus.PressureLimit
+        assert result.pure_at_solution_pressure and result.pure_at_solution_pressure.density_branch_mismatch
+        assert result.osmotic_pressure_constant_volume is None
+        status = r"(?i)pressure_?limit"
+    options = slice8_options(model, solvent="water")
+    with pytest.raises(RuntimeError, match=status):
+        property_fgh(options["record"], [t, p, *x], options["rows"]["osmotic_pressure"], 0)
 
 
 def test_slice8_rows_coexist_with_halite_and_v5_reads(evidence: Any) -> None:
