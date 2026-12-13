@@ -108,3 +108,16 @@ def test_fit_observations_and_uncertainty() -> None:
     coord = reg.coordinate(params, [("segment_diameter", "propane", 1.)], origin=Q(.37, "nm"),
                            scale=Q(10, "pm"), bounds=(Q(.3, "nm"), Q(.4, "nm")))
     assert (coord.origin, coord.scale, coord.lower, coord.upper) == pytest.approx((3.7, .1, 3., 4.), abs=0, rel=1e-10)
+
+
+def test_parameter_unit_depends_on_temperature_law_power() -> None:
+    from epcsaft import Parameters
+    from tests.regression.test_temperature_laws import _document
+
+    params = Parameters.from_mapping(_document())
+    family = ParameterFamily.TemperatureLawCoefficient
+    slots = reg.active_parameter(params, "temperature_law_coefficient", "manufactured/k01/a1").indices
+    slope = ParameterActionDirection(family, slots, Q(1, "1/delta_degF"), parameters=params)
+    assert slope.value == pytest.approx(1.8, abs=0, rel=1e-10)
+    with pytest.raises(ParameterError, match="kelvin"):
+        ParameterActionDirection(family, slots, Q(1, "K"), parameters=params)

@@ -44,7 +44,8 @@ _FAMILIES = _enum_members(
 _PAIRS = {"k_ij", "l_ij", "k_ij_reciprocal_temperature_slope"}
 _SITE_PAIRS = {"association_energy_over_k", "association_volume"}
 _FORMS = {"difference": ResidualForm.Difference, "log_ratio": ResidualForm.LogRatio}
-_MEASURED_KINDS = _enum_members(MeasuredInputKind, "temperature pressure mole_fraction molality")
+_MEASURED_UNITS = {"temperature": "K", "pressure": "Pa", "mole_fraction": "mol/mol", "molality": "mol/kg"}
+_MEASURED_KINDS = _enum_members(MeasuredInputKind, " ".join(_MEASURED_UNITS))
 _ELECTROLYTE_KINDS = _enum_members(
     ObservationKind,
     "mean_ionic_activity_coefficient osmotic_coefficient solvation_gibbs_energy transfer_gibbs_energy bulk_relative_permittivity",
@@ -126,7 +127,7 @@ def measured_input(parameters: Parameters, kind: str, *, sigma: float, bounds: t
     """
     if kind not in _MEASURED_KINDS or (kind == "mole_fraction") != (species is not None):
         raise ParameterError("a measured input needs a known kind and only mole_fraction needs a species")
-    native = {"temperature": "K", "pressure": "Pa", "mole_fraction": "mol/mol", "molality": "mol/kg"}[kind]
+    native = _MEASURED_UNITS[kind]
     lower, upper = values(bounds, native, "bounds")
     result = _set_fields(MeasuredInput(), kind=_MEASURED_KINDS[kind], sigma=si(sigma, native, "sigma", increment=True),
                          lower=lower, upper=upper, unit=unit)
@@ -293,12 +294,7 @@ def coordinate(parameters: Parameters, targets: Sequence[tuple[str, object, floa
     ]
     unit = ""
     if any(hasattr(value, "m_as") for value in (origin, scale, *(bounds if bounds is not None else ()))):
-        units = set()
-        for row, (_, name, _) in zip(rows, targets, strict=True):
-            if row.family == _core.ParameterFamily.TemperatureLawCoefficient and parameters._document is not None:
-                units.add(next(entry.unit for entry in parameters._document.entries if entry.identity == name))
-            else:
-                units.add(parameter_unit(row.family))
+        units = {parameter_unit(row.family, parameters, row.indices) for row in rows}
         if len(units) != 1:
             raise ParameterError("a quantity coordinate requires targets with one common native unit")
         unit = units.pop()
@@ -470,7 +466,7 @@ def measurement_uncertainty(observations: Sequence[Observation], *, output_sigma
                                        for s, unit in zip(output_sigma, units, strict=True)])
     if covariance is not None:
         active = {i for i, row in enumerate(observations) if row.kind != ObservationKind.Stability
-                  and (weights is None or weights[i] > 0)}
+                  and (weights is None or len(weights) == 0 or weights[i] > 0)}
         axes = [unit or "1" for i, unit in enumerate(units) if i in active]
         axes.extend(item.unit for group in groups if active.intersection(group.rows) for item in group.inputs if item.sigma > 0)
         products = (f"({left})*({right})" for left in axes for right in axes)

@@ -179,10 +179,24 @@ For independent arrays of homogeneous inputs use
 
 ### Optional Pint quantities
 
-Install `pint` to supply quantities for scalar state inputs and guesses. The
-point converts them to the SI units in the tables above, including offset
-temperatures. Incompatible dimensions raise `StatePointError` and report
-the expected unit. Use molar units for molar inputs.
+Install `epcsaft[units]` to supply Pint scalars or arrays to state and
+reference calls, equilibrium declarations, action directions and fit
+observations. Plain numbers keep their documented units. Use absolute
+temperatures such as `degC` for a state or guess and `delta_degC` or K for
+a temperature direction, residual scale or standard deviation.
+Incompatible dimensions raise `StatePointError` for state-point inputs and
+`ParameterError` for model inputs.
+
+Keep extensive and molar targets distinct. For example, use kJ for
+`enthalpy_j` and kJ/mol for `enthalpy_j_per_mol`. A species mass supplied
+to `Amounts` requires its declared molar mass. In `Molalities`, solutes
+use mol/kg of solvent and solvent entries give relative mol amounts.
+
+Parameter increments follow their native family units. Supply
+`parameters=model.parameters` to `ParameterActionDirection` for a
+temperature-law coefficient whose unit depends on its polynomial power.
+Use `regression.measurement_uncertainty` to convert output standard
+deviations and covariance entries in observation order.
 
 `point.quantity(name)` and `point.phase(label).quantity(name)` return values
 in canonical SI units using Pint's application registry. They also wrap
@@ -197,6 +211,9 @@ work without Pint.
 >>> Q_ = get_application_registry().Quantity
 >>> propane = Pure(Parameters.from_packets("data/packets", [("feos-gross-sadowski-2001/1", ["propane"])]))
 >>> point = StatePoint(propane, temperature=Q_(26.85, "degC"), pressure=Q_(1, "bar"), phase="Vapor")
+>>> batch = propane.states(Q_([20, 26.85], "degC"), P=Q_(1, "bar"), phase="vapor")
+>>> batch.molar_density[1] == point.density
+True
 >>> point.quantity("temperature").to("K").magnitude
 300.0
 >>> point.phase("V").quantity("pressure").to("bar").magnitude

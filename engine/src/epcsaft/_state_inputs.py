@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, cast
+from typing import cast
 
 from . import _core
 from ._core import (
@@ -105,11 +105,15 @@ class _StateInputs:
         value, branch = _state_coordinate(rho, P), _branch(phase)
         T = _values(T, "K", "T")
         value = _values(value, "mol/m**3", "rho") if P is None else _values(value, "Pa", "P")
-        if not isinstance(x, Mapping):
+        if x is not None and not isinstance(x, Mapping):
             x = _values(x, "", "x")
         values = cast(Sequence[float], value) if hasattr(value, "__iter__") else (cast(float, value),)
-        matrix = x is not None and not isinstance(x, Mapping) and len(x) > 0 and hasattr(x[0], "__iter__")
-        composition = cast(Sequence[Sequence[float]], x) if matrix else (self._composition(cast(Any, x)),)
+        if x is None or isinstance(x, Mapping):
+            composition: Sequence[Sequence[float]] = (self._composition(x),)
+        elif len(x) > 0 and hasattr(x[0], "__iter__"):
+            composition = cast(Sequence[Sequence[float]], x)
+        else:
+            composition = (cast(Sequence[float], x),)
         return self._model.states(T, values, composition, P is not None, branch, bool(derived_properties), workers)
 
     def virial_coefficients(
@@ -595,9 +599,10 @@ class _StateInputs:
 class ParameterActionDirection(_core.ParameterActionDirection):
     """Physical increment in the parameter family's native unit."""
 
-    def __init__(self, family: _core.ParameterFamily, indices: Sequence[int], value: float) -> None:
+    def __init__(self, family: _core.ParameterFamily, indices: Sequence[int], value: float, *,
+                 parameters: Parameters | None = None) -> None:
         if hasattr(value, "m_as"):
-            value = si(value, parameter_unit(family), "parameter", increment=True)
+            value = si(value, parameter_unit(family, parameters, indices), "parameter", increment=True)
         super().__init__(family, indices, value)
 
 

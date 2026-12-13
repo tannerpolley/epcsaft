@@ -7,9 +7,12 @@ from decimal import Decimal
 from importlib import import_module
 from math import isfinite
 from numbers import Real
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import _core
+
+if TYPE_CHECKING:
+    from .parameters import Parameters
 
 
 class StatePointError(ValueError):
@@ -35,7 +38,7 @@ def si(value: Any, unit: str, name: str, *, increment: bool = False,
         raise error(f"{name}: expected {target}") from exc
     if not value.check(target):
         raise error(f"{name}: expected {target}")
-    if unit == "K":
+    if unit in ("K", "kelvin"):
         # Pint gives absolute temperatures and differences the same dimension.
         if increment and value.__class__(0, value.units).m_as("K") != 0:
             raise error(f"{name}: expected a temperature increment in K or delta units")
@@ -48,6 +51,8 @@ def si(value: Any, unit: str, name: str, *, increment: bool = False,
 
 def values(data: Any, unit: str, name: str) -> Any:
     """Handle a quantity array or nested rows of separately labelled scalars."""
+    if type(data) in (float, int) or data is None:
+        return data
     if hasattr(data, "m_as"):
         return si(data, unit, name, scalar=False)
     if isinstance(data, (list, tuple)) or getattr(getattr(data, "dtype", None), "kind", None) == "O":
@@ -76,10 +81,18 @@ _PARAMETER_UNITS = {
 }
 
 
-def parameter_unit(family: _core.ParameterFamily) -> str:
-    if family == _F.TemperatureLawCoefficient:
-        raise _core.ParameterError("temperature-law coefficient needs its declared power and unit")
-    return _PARAMETER_UNITS.get(family, "")
+def parameter_unit(family: _core.ParameterFamily, parameters: Parameters | None = None,
+                   indices: Sequence[int] = ()) -> str:
+    if family != _F.TemperatureLawCoefficient:
+        return _PARAMETER_UNITS.get(family, "")
+    if parameters is not None and parameters._document is not None:
+        names = parameters._native.temperature_law_coefficient_identities
+        if indices and all(0 <= i < len(names) for i in indices):
+            selected = {names[i] for i in indices}
+            units = {entry.unit for entry in parameters._document.entries if entry.identity in selected}
+            if len(units) == 1:
+                return units.pop()
+    raise _core.ParameterError("temperature-law coefficient needs parameters with one declared unit for its slots")
 
 
 TARGET_UNITS = {
