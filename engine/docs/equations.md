@@ -1338,6 +1338,42 @@ $$
 \frac{\mathrm d\boldsymbol y}{\mathrm d\boldsymbol\theta}=-\mathbf{F}_{\boldsymbol y}^{-1}\,\mathbf{F}_{\boldsymbol\theta}.
 $$
 
+## `boundary_event_indicator`
+
+- Section: Equilibrium
+- Status: Exact derivation
+- Source: `tangent_plane_distance` at a stationary trial and `solid_saturation_index`, with the [event orientation convention](https://github.com/tannerpolley/epcsaft/issues/473#issuecomment-7567635615) §1.
+- Description: At a simple switch the admissible side has positive indicator $g$ away from zero. The present amount $n$ (fluid moles or solid formula moles) uses current feed moles $N$, distinct from the fluid inventory in `fluid_phase_fraction`. The absent fluid uses dimensionless stationary distance $D$ on the tracked minimum with unnormalized trial amounts $X_i$ on support $S$. The absent solid uses decades.
+- Change note: Appearance uses the absent indicator before and the present one after. Disappearance reverses these assignments. At stationarity $X_i=x_i\exp(-D)$ with normalized EOS composition $x$. The reduced absent indicator also defines the local event location.
+
+$$
+g=\begin{cases}
+ n/N & \text{present fluid or solid},\\
+ D=-\ln\!\displaystyle\sum_{i\in S} X_i & \text{absent fluid},\\
+ -\mathrm{SI}_s=-A_s/(RT\ln 10) & \text{absent solid}.
+\end{cases}
+$$
+
+## `boundary_event_action`
+
+- Section: Equilibrium
+- Status: Exact derivation
+- Source: `implicit_sensitivity` applied separately to the adjacent declarations and the zero of `boundary_event_indicator`, with the [oriented tangent convention](https://github.com/tannerpolley/epcsaft/issues/469#issuecomment-7671527705).
+- Description: A dot follows the declared forward direction at unit external rate. Each side has its own dimensionless arclength $\sigma$, physical fluid set $\mathcal F$ (including the entering or leaving fluid on its present side), supported mole fractions $x_{pi}$, packing fractions $\eta_p$, variable physical amounts $n_j$ and feed amounts $f_i$ in mol, $N=\sum_i f_i$, $T$ in K and $P$ in Pa. Shadow variables and multipliers carry no weight.
+- Change note: $Q$ retains its observable units per unit arc. The indicator slope $s$ uses the same orientation on both sides. For a transverse switch, reduced partials of the absent indicator follow the solved branch per named coordinate $\lambda$ and perturbation $\theta$ unit, without arc normalization. ALG-ACTIONS owns resolution and domain checks.
+
+$$
+\begin{aligned}
+L^2&=(\dot T/T)^2+(\dot P/P)^2+
+ \frac{\sum_i\dot f_i^2+\sum_j\dot n_j^2}{N^2}
+ +\sum_{p\in\mathcal F}\left[(\dot\eta_p/\eta_p)^2+
+ \sum_{i\in S_p}(\dot x_{pi}/x_{pi})^2\right],\\
+\frac{\mathrm d Q}{\mathrm d\sigma}&=\frac{\dot Q}{L},\qquad
+s=\frac{\dot g}{L},\qquad
+\frac{\mathrm d\lambda_*}{\mathrm d\theta}=-\frac{g_\theta}{g_\lambda}.
+\end{aligned}
+$$
+
 ## `infinite_dilution_solvation_energy`
 
 - Section: Electrolyte reference states and reported activities
