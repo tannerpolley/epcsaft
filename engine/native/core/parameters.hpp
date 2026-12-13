@@ -46,6 +46,10 @@ inline bool density_temperature_permittivity(core::Declared<PermittivityForm> fo
     return form.is(PermittivityForm::DensityTemperature) || form.is(PermittivityForm::DensityTemperatureArithmetic)
         || density_temperature_ion_suppression(form);
 }
+inline bool condensed_only_permittivity(core::Declared<PermittivityForm> form) {
+    return (form.is(PermittivityForm::DensityTemperatureIonSuppression) || !density_temperature_permittivity(form))
+        && !form.is(PermittivityForm::DipolarPerturbation);
+}
 
 enum class ElectrolyteForm {
     DebyeHuckel = 1,

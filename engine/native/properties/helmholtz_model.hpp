@@ -231,6 +231,8 @@ struct DensityLoopWitnesses {
     std::optional<double> outer(DensityBranch branch) const;
     DensitySide density_side(DensityBranch branch, double density) const;
     std::optional<std::string> density_reference_refusal(DensityBranch branch, double density, DensityBranch requested) const;
+    std::optional<std::string> snapshot_refusal(DensityBranch branch, double density, DensityBranch requested,
+        const Parameters&, const std::vector<double>& x) const;
 };
 
 }  // namespace properties
@@ -874,6 +876,8 @@ private:
     friend struct detail::HelmholtzWorkspaceChecks;
     static std::size_t idle_workspace_count();
     struct PressureActionCenter;
+    DensePressureActions amount_jacobian(double, double, const std::vector<double>&, DensityBranch, double,
+        std::optional<double> anchor, bool require_snapshot) const;
     PropertyActionBatch pressure_action(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double>, std::optional<DensityRoot>*, PressureActionCenter*) const;

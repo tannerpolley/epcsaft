@@ -2442,12 +2442,21 @@ DensePressureActions HelmholtzModel::pressure_derivatives(double t, double p, co
 DensePressureActions HelmholtzModel::log_fugacity_amount_jacobian(double t, double p, const std::vector<double>& x,
     DensityBranch branch, double amount, std::optional<double> anchor) const {
     core::Scope scope("log_fugacity_amount_jacobian");
+    validate_electroneutrality(x);
+    return amount_jacobian(t, p, x, branch, amount, anchor, false);
+}
+
+DensePressureActions HelmholtzModel::amount_jacobian(double t, double p, const std::vector<double>& x,
+    DensityBranch branch, double amount, std::optional<double> anchor, bool require_snapshot) const {
     require(std::isfinite(amount) && amount > 0.0, "phase amount in mol");
     require(std::isfinite(t) && t > 0.0, "temperature");
     require(std::isfinite(p) && p > 0.0, "pressure");
-    validate_electroneutrality(x);
     const std::vector observables{PropertyObservable::LogFugacityCoefficient};
-    const auto resolved = pressure_action_root(t, p, x, branch, observables, 1, anchor);
+    auto resolved = pressure_action_root(t, p, x, branch, observables, 1, anchor);
+    if (const auto* root = std::get_if<DensityRoot>(&resolved); require_snapshot && root) {
+        if (const auto refusal = root->density_loop.snapshot_refusal(root->branch, root->molar_density, branch, parameters_, x))
+            resolved = unavailable_pressure_action(std::runtime_error(*refusal), 1, x.size(), observables);
+    }
     // Only these internally constructed columns may leave the electroneutral tangent space.
     std::vector<PressureActionDirection> axes(x.size());
     for (std::size_t j = 0; j < x.size(); ++j)
@@ -2482,7 +2491,7 @@ ThermodynamicFactor HelmholtzModel::thermodynamic_factor(double t, double p, con
     const std::vector<double> charge(z.begin(), z.end());
     for (const auto& v : combinations)
         require(v.size() == n && core::exact_zero_dot(v, charge), "factor combination must be charge neutral");
-    const auto m = log_fugacity_amount_jacobian(t, p, x, branch, amount);
+    const auto m = amount_jacobian(t, p, x, branch, amount, {}, true);
     require(!formal || !m.formal_ionic || combinations.empty(), "ionic combinations require a charge-neutral chart");
     ThermodynamicFactor out;
     out.basis = formal ? "fixed T,P mole fraction, normalization only, EOS single-ion gauge"

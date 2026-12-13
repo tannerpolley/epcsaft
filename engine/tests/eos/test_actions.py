@@ -14,6 +14,7 @@ from epcsaft import (
     PropertyActionStatus,
     PropertyObservable,
     Pure,
+    trace,
 )
 from tests.native_inputs import mixed_difference, packet_metadata
 from tests.packets import PACKETS, parameters_json
@@ -241,6 +242,22 @@ def test_dense_axes_and_independent_response_availability() -> None:
     assert outside.domain_violations and outside.jacobian[0][0].action is not None
     with pytest.raises(ParameterError, match="composition balance"):
         model.density_derivatives(300, 200, x=x, observables=rows, axes=[DensityActionDirection(composition=(1, 0))])
+
+
+def test_factor_requires_the_requested_density_side() -> None:
+    model = Mixture(Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane", "ethane")))
+    x = (0.4, 0.6)
+    # Ordinary homogeneous reads can still use the sole liquid root.
+    ordinary = model.log_fugacity_amount_jacobian(180, 3e6, x=x, phase="vapor", amount_mol=1)
+    a, b = (entry.action for entry in ordinary.jacobian[0])
+    assert a is not None and b is not None
+    with trace() as captured:
+        vapor = model.thermodynamic_factor(180, 3e6, x=x, phase="vapor", amount_mol=1, dependent="ethane")
+    assert sum(s.name == "solve_density" for s in captured.spans) == 1
+    assert vapor.row_status == [[PropertyActionStatus.DensityUnavailable]] * 2
+    assert vapor.gamma == [[None]] and vapor.eos_gauge_rows == [[None], [None]]
+    liquid = model.thermodynamic_factor(180, 3e6, x=x, phase="liquid", amount_mol=1, dependent="ethane")
+    assert liquid.gamma[0][0] == pytest.approx(1 + x[0] * (a - b), rel=1e-10)
 
 
 def test_factor_elimination_and_component_order() -> None:
