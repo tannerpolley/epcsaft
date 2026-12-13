@@ -1,7 +1,6 @@
 """Bounded native screens, local comparisons and manufactured association recovery."""
 from dataclasses import replace
 from math import exp
-from struct import pack
 from typing import Any
 
 import pytest
@@ -9,27 +8,8 @@ import pytest
 from epcsaft import _core, regression as reg
 from epcsaft.equilibrium import Pinned
 from tests.native_inputs import HALITE_LN_K, HALITE_PARAMETERS, halite_in_water, held_parameters, parameters
+from tests.regression.candidate_records import signature
 from tests.regression.test_loss_prior import constant_rows, controls
-
-
-def signature(result: reg.GlobalFitResult) -> tuple[Any, ...]:
-    """Compare numerical outputs bit for bit, excluding elapsed times."""
-    def bits(values: list[float]) -> bytes:
-        return pack(f"{len(values)}d", *values)
-
-    samples = [(bits(s.point), None if s.cost is None else pack("d", s.cost), s.stage, s.status, s.cause)
-               for s in result.samples]
-    polishes = []
-    for record in result.polished:
-        f = record.fit
-        polishes.append((record.sample, record.declared_start, f.status, f.termination, f.usable, f.acceptance,
-                         f.statuses, f.iterations, f.residual_evaluations, f.jacobian_evaluations, f.trial_failures,
-                         bits([f.initial_cost, f.final_cost, f.data_cost, f.prior_cost, *f.optimizer, *f.physical,
-                               *f.predictions, *f.residuals, *f.weighted_residuals, *f.optimizer_jacobian,
-                               *f.objective_gradient, *f.iteration_costs, *f.covariance.optimizer])))
-    return (samples, bits(result.generations), result.de_status, result.selected, polishes, result.best_index,
-            [(m.members, m.best, pack("d", m.cost)) for m in result.minima], result.budget_stop,
-            result.screen_evaluations, result.polish_evaluations, result.declared_start_guarantee_established)
 
 
 def test_escape_zero_association_strength(evidence: Any) -> None:
@@ -48,8 +28,8 @@ def test_escape_zero_association_strength(evidence: Any) -> None:
     assert local.usable and local.optimizer == [0.0, 0.0] and local.optimizer_jacobian == [0.0] * 8
     assert local.final_cost > 0.0 and local.covariance.rank == 0
     search = reg.GlobalFitControls(reg.GlobalSampler.Sobol, 15, 42, None, 3, 0.05, 16, 100, 30.0)
-    a, b = [reg.global_fit(p, coordinates, rows, controls=search, fit_controls=controls(workers=n)) for n in (1, 2)]
-    assert signature(a) == signature(b)
+    a, b, d = [reg.global_fit(p, coordinates, rows, controls=search, fit_controls=controls(workers=n)) for n in (1, 2, 4)]
+    assert signature(a) == signature(b) == signature(d)
     assert a.de_status == "not_requested" and a.screen_evaluations == 16 and a.budget_stop == "none"
     assert a.declared_start_guarantee_established and a.polished[0].declared_start
     assert a.polished[0].fit.final_cost == local.final_cost == a.samples[0].cost
@@ -62,7 +42,7 @@ def test_escape_zero_association_strength(evidence: Any) -> None:
     assert sorted(recovered.members) == [1, 2, 3] and stationary.members == [0]
     evidence.observe("global/association", local_cost=local.final_cost, local_residuals=local.residuals,
                      local_rank=local.covariance.rank, recovered=best.physical, rank=best.covariance.rank,
-                     cost=best.final_cost, residuals=best.residuals, workers=[1, 2], selected=a.selected)
+                     cost=best.final_cost, residuals=best.residuals, workers=[1, 2, 4], selected=a.selected)
 
 
 def test_robust_screen_prior_and_seeded_evolution(evidence: Any) -> None:
@@ -70,9 +50,9 @@ def test_robust_screen_prior_and_seeded_evolution(evidence: Any) -> None:
     priors = [reg.GaussianPrior([0], [1.0], [1.0])]
     search = reg.GlobalFitControls(reg.GlobalSampler.LatinHypercube, 9, 42,
                                    reg.DifferentialEvolution(4, 3, 0.75, 0.85), 4, 0.01, 22, 100, 30.0)
-    a, repeat, b = [reg.global_fit(p, [c], rows, controls=search, fit_controls=controls(reg.LossKind.Huber, workers=n),
-                                   priors=priors) for n in (1, 1, 2)]
-    assert signature(a) == signature(repeat) == signature(b)
+    a, repeat, b, d = [reg.global_fit(p, [c], rows, controls=search, fit_controls=controls(reg.LossKind.Huber, workers=n),
+                                   priors=priors) for n in (1, 1, 2, 4)]
+    assert signature(a) == signature(repeat) == signature(b) == signature(d)
     assert a.de_status == "completed" and a.budget_stop == "none" and a.reproducible
     assert a.screen_evaluations == len(a.samples) == 22 and len(a.generations) == 3
     assert [s.stage for s in a.samples] == ["screened"] * 10 + ["evolved"] * 12
@@ -86,7 +66,7 @@ def test_robust_screen_prior_and_seeded_evolution(evidence: Any) -> None:
     assert a.best is not None and a.best.final_cost == min(r.fit.final_cost for r in a.polished)
     assert a.best.final_cost == pytest.approx(9.6, rel=1e-10)
     evidence.observe("global/robust", selected=a.selected, costs=a.generations, best=a.best.optimizer,
-                     screen=a.screen_evaluations, polish=a.polish_evaluations, workers=[1, 2])
+                     screen=a.screen_evaluations, polish=a.polish_evaluations, workers=[1, 2, 4])
 
 
 def test_screen_and_polish_budgets_are_independent(evidence: Any) -> None:
@@ -146,7 +126,9 @@ def test_no_successful_screen_keeps_declared_attempt() -> None:
     p, c, rows = constant_rows([1e200])
     search = reg.GlobalFitControls(reg.GlobalSampler.Sobol, 3, 42, reg.DifferentialEvolution(4, 1, 1.0, 0.5),
                                    2, 0.0, 4, 10, 30.0)
-    result = reg.global_fit(p, [c], rows, controls=search, fit_controls=controls())
+    results = [reg.global_fit(p, [c], rows, controls=search, fit_controls=controls(workers=n)) for n in (1, 2, 4)]
+    result = results[0]
+    assert signature(result) == signature(results[1]) == signature(results[2])
     assert result.de_status == "insufficient_population" and result.successful_screen_samples == 0
     assert len(result.samples) == 4 and result.selected == []
     assert all(s.cost is None and s.status == reg.ObservationStatus.Nonfinite and "cost" in s.cause for s in result.samples)

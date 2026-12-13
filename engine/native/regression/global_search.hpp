@@ -83,7 +83,7 @@ using GlobalBox = std::pair<std::vector<double>, std::vector<double>>;
 
 // Private seam shared by the Engine fit driver and analytic native tests.
 GlobalFitResult global_screen(const std::vector<double>& start, const GlobalBox& box, const GlobalFitControls& controls,
-    GlobalSearchClock::time_point deadline, const GlobalCostFunction& cost);
+    GlobalSearchClock::time_point deadline, const GlobalCostFunction& cost, int workers = 1);
 EPC_API GlobalFitResult global_fit(FitRequest request, const GlobalFitControls& controls);
 
 }  // namespace epcsaft::regression

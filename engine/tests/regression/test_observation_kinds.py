@@ -511,3 +511,41 @@ def test_virial_admission_and_individual_refusals() -> None:
     log_c = reg.third_virial(parameters, 300., face, observed=positive, form="log_ratio")
     assert reg.predict(model, log_c).residual == 0.
     assert reg.differentiate(model, log_c).value[0] == 0.
+
+
+def test_reference_rows_by_name() -> None:
+    parameters = synthetic_parameters([(16.04, 1., 3.7039, 150.03), ETHANE], [("k_ij", (0, 1), 0.)])
+    model = Mixture(parameters, solver_options={"EQUILIBRIUM_ROW_RESIDUAL": 1e-7})
+    x = {"s1": 0.5, "s0": 0.5}
+    phases = dict.fromkeys(x, "liquid")
+    rows = [
+        declare(parameters, 140., 2e6, x, phase="liquid", pure_phases=phases, observed=0., form="difference", scale=1.)
+        for declare in (reg.excess_enthalpy, reg.excess_volume)
+    ]
+    rows.extend(declare(parameters, 140., 2e6, {"s0": 1.}, phase="liquid", solute="s1", observed=0., form="difference", scale=1.)
+                for declare in (reg.infinite_dilution_activity_coefficient, reg.henry_constant))
+    predictions = [reg.predict(model, item) for item in rows]
+    assert [p.unit for p in predictions] == ["J/mol", "m^3/mol", "1", "Pa"]
+    assert [entry["value"] for p in predictions for entry in p.solver_options
+            if entry["name"] == "EQUILIBRIUM_ROW_RESIDUAL"] == [1e-7] * len(rows)
+    assert all(p.status == STATUS.Available for p in predictions)
+    mixing, insertion = predictions[0].mixing, predictions[-1].insertion
+    assert mixing is not None and insertion is not None
+    assert [p.value for p in predictions] == [v.value for v in mixing.results] + [insertion.log_gamma_infinity, insertion.henry_constant_px]
+    coordinates = [
+        reg.coordinate(parameters, [("segment_diameter", "s0", 1.), ("segment_diameter", "s1", ETHANE[2] / 3.7039)], origin=3.7039, scale=0.1),
+        reg.reaction_coordinate("cal", "a", origin=1., scale=1.),
+    ]
+    laws = {"cal": reg.ReactionLogPolynomial(1., 0., 0., 0., 140., 130., 160., "calibration")}
+    result = reg.differentiate(parameters, coordinates, rows, optimizer=[0., 0.], calibration_laws=laws)
+    assert result.gradient[2::3] == result.optimizer_gradient[1::2] == [0.] * len(rows)
+    assert all(isfinite(v) and v != 0. for v in result.optimizer_gradient[::2])
+    rows[0].pure_branches = [_core.DensityBranch.Liquid, _core.DensityBranch.Unspecified]
+    with pytest.raises(ValueError, match="pure branch"):
+        reg.predict(model, rows[0])
+    rows[-1].branch = _core.DensityBranch.Vapor
+    with pytest.raises(ValueError, match="liquid background"):
+        reg.predict(model, rows[-1])
+    rows[-2].species = [0]
+    with pytest.raises(ValueError, match="absent solute"):
+        reg.predict(model, rows[-2])
