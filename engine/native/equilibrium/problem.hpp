@@ -1451,7 +1451,8 @@ struct BoundaryIndicator final {
 };
 
 struct BoundaryBranch final {
-    EquilibriumProblem declaration;
+    // Omit to project this side from the pinned boundary.
+    std::optional<EquilibriumProblem> declaration;
     BoundaryIndicator indicator;
     std::optional<SolvedStateActionBatch> actions;
     // Conversion from one unit of oriented arclength to the external path coordinate.

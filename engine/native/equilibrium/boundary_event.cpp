@@ -290,9 +290,11 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     }
     auto& active = entering ? e.after : e.before;
     auto& inactive = entering ? e.before : e.after;
-    const auto match = [&](BoundaryBranch& branch, const EquilibriumProblem& expected) {
-        if (branch.declaration.phases.empty()) branch.declaration = expected;
-        const auto& request = branch.declaration;
+    // Releasing the pinned amount at fixed T,P can exceed the balance rank.
+    // Diagnose that degeneracy before compilation applies the phase rule.
+    if (!solid && p.phases.size() > c.rank) return refuse(Event::SingularJacobian, "singular_jacobian");
+    const auto match = [&](const BoundaryBranch& branch, const EquilibriumProblem& expected) {
+        const auto& request = branch.declaration ? *branch.declaration : expected;
         if (request.discovery || request.phases.size() != expected.phases.size()) return false;
         for (std::size_t i = 0; i < request.phases.size(); ++i)
             if (request.phases[i].name != expected.phases[i].name) return false;
@@ -304,6 +306,8 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     };
     if (!match(active, present) || !match(inactive, absent))
         return refuse(Event::InconsistentEventSide, "inconsistent_event_side");
+    if (!active.declaration) active.declaration = present;
+    if (!inactive.declaration) inactive.declaration = absent;
     const auto values = c.evaluate_at(at).values;
     if (!(maximum_abs(values) <= tolerance))
         return refuse(Event::Unavailable, "defining_equations_not_satisfied");
@@ -311,7 +315,6 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
         // The incipient stationarity solution must be a distinct local minimum.
         const auto spectrum = helmholtz_spectrum(at.derivative[k], at.composition[k], p.phases[k].support);
         if (!(spectrum.values[0] > spectrum.band)) return refuse(Event::Unavailable, "unresolved_trial");
-        if (p.phases.size() > c.rank) return refuse(Event::SingularJacobian, "singular_jacobian");
     }
     const auto n = b.coordinates.size();
     const Matrix j = matrix(c.jacobian_at(at), n, n);
