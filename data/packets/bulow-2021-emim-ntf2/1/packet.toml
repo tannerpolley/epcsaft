@@ -1,0 +1,73 @@
+schema_version = 2
+packet_id = "bulow-2021-emim-ntf2"
+packet_version = "1"
+title = "Neutral [EMIM][NTf₂] ionic liquid"
+description = "Bülow et al. Table 4, molecular [EMIM][NTf₂] with 2B association at 362–395 K. No free ions."
+license_or_use_basis = "CC-BY-4.0 author-fitted row. See sources/NOTICE.txt for attribution and changes. The Proionic molecular mass is cited separately."
+attribution = "© 2021 Mark Bülow, Moritz Greive, Dzmitry H. Zaitsau, Sergey P. Verevkin and Christoph Held. https://doi.org/10.1002/open.202000258"
+tolerance_rationale = "The independent density has 95% expanded uncertainty 0.63 kg/m³. Report model discrepancy separately. No EOS accuracy tolerance is assigned."
+
+[[sources]]
+source_id = "bulow-2021-emim-ntf2"
+citation = "Mark Bülow, Moritz Greive, Dzmitry H. Zaitsau, Sergey P. Verevkin and Christoph Held. Extremely Low Vapor-Pressure Data as Access to PC-SAFT Parameter Estimation for Ionic Liquids and Modeling of Precursor Solubility in Ionic Liquids. ChemistryOpen 10, 216–226 (2021)."
+doi = "10.1002/open.202000258"
+url = "https://pmc-oa-opendata.s3.amazonaws.com/PMC7874510.1/PMC7874510.1.pdf"
+file_sha256 = "db4c3758efb8f5882711bf442de5338ef629462f1568d152a78de51f62691a8a"
+use_basis = "Table 4, [C2mim][NTf2] (2B). Original fit under CC BY 4.0."
+
+[[sources]]
+source_id = "proionic"
+citation = "Proionic, product specifications EMIM-TFSI, PI.PS.00116.1000_05."
+url = "https://www.proionic.com/wp-content/uploads/2024/03/PI.PS_.00116.1000_05-EMIM-TFSI.pdf"
+file_sha256 = "efff9f1167cd8d876dbe7be34c15fbc4139103f8afbda33c40e8dc2b2801049c"
+use_basis = "Molecular weight only. No supplier artwork or document redistributed."
+
+[[sources]]
+source_id = "pubchem-11731903"
+citation = "PubChem CID 11731903, Title and MolecularFormula."
+url = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/11731903,3333/property/MolecularFormula,Title/JSON"
+file_sha256 = "5ae1877ed800f89c4bdf5b52a8835de7f397b964ff557a068a671f2cabe895a5"
+use_basis = "Identity cross-check only. Name lookup uses the project index without a CAS registry entry."
+
+[[sources]]
+source_id = "safarov"
+citation = "J. Safarov, W. A. El-Awady, A. Shahverdiyev and E. Hassel. ThermoML, set 1, row 7."
+doi = "10.1021/je100945u"
+url = "https://trc.nist.gov/ThermoML/10.1021/je100945u.json"
+file_sha256 = "d5e69c3be570bbeb7e96cc4e8b921653d415f9cad7b9339a1155073d5f0769ef"
+use_basis = "Independent density comparator only. No ThermoML dataset included."
+
+[[domains]]
+domain_id = "emim-ntf2-joint-fit"
+kind = "fit-range"
+temperature_min = 362
+temperature_max = 395
+temperature_unit = "kelvin"
+description = "Pure molecular liquid. Tables 2–3 report the temperature span of the fit. Table 5 gives a different fit. Safarov set 1 is an independent comparison at 363.15 K and 101325 Pa, outside the training data from Koller et al. (ref. 35)."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "09e128f15c3637e1cf803b4fec77da7baa82cf973dfa32de4360141b2f548d20"
+source_refs = ["bulow-2021-emim-ntf2", "proionic", "pubchem-11731903"]
+domain_refs = ["emim-ntf2-joint-fit"]
+units_basis = "M in kg/mol, σ in angstrom, energies divided by k in kelvin. Segment count, site counts and κ are dimensionless where applicable. Charge in elementary charges."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "21ff51969e9965b2b9b05b82e87f386810f4bea34fcac526d8c0ff28ac9e3410"
+source_refs = ["bulow-2021-emim-ntf2", "proionic"]
+domain_refs = ["emim-ntf2-joint-fit"]
+units_basis = "Source row in the stated units and non-numeric attribution."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "f026f4066e0013360a533e9b566f3a8fd97b5e77bb143508783a0fb0dd3458a1"
+source_refs = ["bulow-2021-emim-ntf2", "proionic"]
+domain_refs = ["emim-ntf2-joint-fit"]
+units_basis = "Transformations with units and SHA-256 identifiers."

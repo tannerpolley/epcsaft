@@ -548,6 +548,27 @@
       "packet_path": "data/packets/held-2014-nacl-temperature-refit/1",
       "packet_fingerprint": "4894ebe450f9b87306b62e08ab7e82cc993b46a0ba6ba2eab4afff3043e651f1",
       "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "bulow-2021-emim-ntf2",
+      "packet_version": "1",
+      "packet_path": "data/packets/bulow-2021-emim-ntf2/1",
+      "packet_fingerprint": "c4726a92caa552bee3862e0de17971ad39a6a75d67936114b6c02d9d959d1568",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "doghieri-2024-polycarbonate",
+      "packet_version": "1",
+      "packet_path": "data/packets/doghieri-2024-polycarbonate/1",
+      "packet_fingerprint": "f09a7af0e7cd4e0f0acbf4226ada567bebf28ed79476572001c8b88723b869f1",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "luebbert-2017-felodipine",
+      "packet_version": "1",
+      "packet_path": "data/packets/luebbert-2017-felodipine/1",
+      "packet_fingerprint": "3266f98f557025c8de1d4ac65bae72fc9be1f9e2fd641d243ae60367e97eac95",
+      "materialization": "byte-for-byte"
     }
   ]
 }
