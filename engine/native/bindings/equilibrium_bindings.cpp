@@ -281,6 +281,11 @@ void register_equilibrium(nb::module_& module) {
         .def_prop_ro("eqid", [](const Row& row) { return row_kind_name(row.kind); });
     EPCSAFT_RESULT(module, PointEvaluation, values, objective, floor);
     EPCSAFT_CLASS(module, CompiledSystem)
+        .def("_phase_names", [](const CompiledSystem& system) {
+            std::vector<std::string> names;
+            for (const auto& phase : system.problem.phases) names.push_back(phase.name);
+            return names;
+        })
         .def_prop_ro("rows", [](const CompiledSystem& system) { return system.rows; })
         .def_prop_ro("flash_pair", [](const CompiledSystem& system) { return system.flash_pair; })
         EPCSAFT_READONLY(CompiledSystem, rank_records, last_rank, pinned_count, free_intensive_count, rank, charge_row_count, primal_size,

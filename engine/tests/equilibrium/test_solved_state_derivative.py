@@ -234,15 +234,24 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     print(refusal.value)
 
 
-@pytest.mark.parametrize("of", ["Pressure", ("PhaseAmount", "V")], ids=["pressure", "named-vapor-phase"])
-def test_missing_discovery_declaration(of: str | tuple[str, str]) -> None:
+@pytest.mark.parametrize("of", ["Pressure", ("PhaseAmount", "V"), ("PhaseFraction", "V"),
+                                ("PhaseLogFugacityCoefficient", "V", "ethane")])
+def test_missing_discovery_declaration(of: str | tuple[str, str] | tuple[str, str, str]) -> None:
     model = methane_ethane("methane", "ethane")
     discovered = eq.solve_equilibrium(model, eq.Problem(T=190.0, P=1e6, feed=eq.Amounts({"methane": 0.5, "ethane": 0.5}),
         phases=eq.Discover(mode="fast", declaration_budget=0)))
     assert discovered.declaration is None and "declaration budget exhausted" in discovered.message
     with pytest.raises(ValueError, match="no recorded declaration.*declaration budget exhausted") as refusal:
         eq.derivative(model, discovered, of, "temperature_k")
-    supplied = eq.derivative(model, discovered, of, "temperature_k", compiled=eq.compile_problem(model, flash_problem()))
+    compiled = eq.compile_problem(model, flash_problem())
+    supplied = eq.derivative(model, discovered, of, "temperature_k", compiled=compiled)
+    if isinstance(of, tuple):
+        assert supplied.observable.phase == 1
+        if len(of) == 3:
+            assert supplied.observable.component == 1
+    else:
+        with pytest.raises(ValueError, match="unknown phase"):
+            eq.derivative(model, discovered, ("PhaseFraction", "unknown"), "temperature_k", compiled=compiled)
     print(f"{refusal.value}; supplied={supplied.status} value={supplied.value} action={supplied.action}")
     assert (supplied.status, supplied.value, supplied.action) == (Status.CentralSolveUnavailable, None, None)
 

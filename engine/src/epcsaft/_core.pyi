@@ -3550,6 +3550,7 @@ class CompiledSystem:
     def rows(self) -> list[Row]:
         """Ordered defining/classification rows; this order owns residual and Jacobian rows."""
         ...
+    def _phase_names(self) -> list[str]: ...
     @property
     def flash_pair(self) -> bool:
         """Whether targets select a state on the Gibbs equilibrium manifold for PV, PU, TH, TS, TU or HS."""
