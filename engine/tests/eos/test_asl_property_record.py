@@ -1584,3 +1584,28 @@ def test_slice8_rows_coexist_with_halite_and_v5_reads(evidence: Any) -> None:
                             (cv, math.log(activity), state.compressibility_factor), strict=True):
         actual = property_fgh(text, q, rows[name], 0)[0]
         same(evidence, f"asl-slice8/halite/{name}", actual, native, atol=1e-12, rtol=1e-10)
+
+
+def test_combined_polar_fitted_record_and_asl() -> None:
+    """A7. Both polar columns on a pair with a genuine dispersion law."""
+    from tests.eos.test_multipole_mixtures import GROSS, STRICT, modified_binary
+
+    start, target = (Parameters.from_mapping(modified_binary(*v)) for v in ((0., 0.), (.08, -.04)))
+    assert start._document is not None and target._document is not None
+    written = _core.fitted_document(start._document, target._native)
+    assert written.dipole_chain_policy == STRICT and entries(written) == entries(target._document)
+    active = [regression.active_parameter(target, family, GROSS) for family in ("k_ij_qq", "k_ij_mu_q")]
+    model = Mixture(target, active_parameters=active)
+    text = property_asl_record(model)
+    assert STRICT in text
+    t, p, x = 330., 1e6, [.7, .3]
+    value, grad, hess = property_fgh(text, [t, p, *x, *model.active_parameter_values], 0, 2, "vapor")
+    directions = [PressureActionDirection(0., 0., [0., 0.], [ParameterActionDirection(a.family, a.indices, 1.)])
+                  for a in active]
+    for i, di in enumerate(directions):
+        for j, dj in enumerate(directions[:i+1]):
+            direct = model.pressure_actions(t, p, x=x, phase="vapor", observables=[], directions=[di, dj])
+            assert direct.molar_density is not None and direct.density_mixed_action is not None
+            assert value.hex() == direct.molar_density.hex()
+            assert grad[4+i] != 0. and grad[4+i].hex() == direct.density_action[0].hex()
+            assert hess[4+i, 4+j] != 0. and hess[4+i, 4+j].hex() == direct.density_mixed_action.hex()

@@ -157,6 +157,10 @@ template <class A> void document(A& a, ParameterDocument& d) {
          {"electrolyte_choice", &d.electrolyte_choice}, {"ionic_dispersion_choice", &d.ionic_dispersion_choice},
          {"permittivity_choice", &d.permittivity_choice}, {"polar_choice", &d.polar_choice}})
         field(a, name, *choice);
+    if (a.present("dipole_chain_policy", d.dipole_chain_policy.has_value())) {
+        auto& policy = d.dipole_chain_policy ? *d.dipole_chain_policy : d.dipole_chain_policy.emplace();
+        a.text(policy);
+    }
     if (a.present("association_volume_scale", d.association_volume_scale.has_value())) {
         auto& scale = d.association_volume_scale ? *d.association_volume_scale : d.association_volume_scale.emplace();
         a.text(scale);

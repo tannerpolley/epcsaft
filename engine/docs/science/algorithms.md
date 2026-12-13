@@ -50,10 +50,14 @@ At the exact zero-center Taylor endpoint, shared density-independent
 composition moments cancel the removable hard-sphere singularity. Positive-
 density evaluation retains its existing arithmetic and operation order. The internal Taylor packing check admits its zero
 center; ordinary homogeneous states still require strictly positive density.
-At that endpoint for the selected polar family, factor a2=r U and a3=r² V before evaluating
+At that endpoint for each selected polar fraction separately, factor a2=r U and a3=r² V before evaluating
 r U²/(U-r V). Decide absent polar support independently of density. A zero
 pair coefficient on active support with unresolved Padé limit is a named
-numerical refusal, never a fabricated zero coefficient.
+numerical refusal, never a fabricated zero coefficient. For $U(0)\ne0$ and
+$\lambda=N_A10^{-30}$ the increments are $B=\lambda U(0)$ and
+$C=2\lambda^2[U'(0)+V(0)]$, with the prime in number density per Å³.
+Take composition limits of the coefficients, retaining the variation of
+$V(0)$ even where DQ vanishes (EqID: `multipole_insertion_limit`).
 
 Association starts at the exact vacuum solution X=1. At each order k through the requested density order,
 evaluate the existing mass-action rows with the unknown order-k coefficients
@@ -79,7 +83,8 @@ For selected parameter columns keep density order two. Seed a unit tangent
 in every storage slot of one active coordinate at a time, including both
 reciprocal slots, with T, x and topology fixed. Read the tangents of B and C
 per native parameter unit in active order. Retain the values and other columns
-when an occupied dipolar pair or triple crosses the effective chain cap of two,
+when an occupied DD pair or triple reaches the mixed cap of two,
+a contributing DQ carrier reaches two before mixing,
 or a zero energy couples through a square root to an occupied positive energy.
 The latter requires nonzero dispersion coupling (effective k_ij different from
 one) or a polar pair, whose integral uses the uncorrected geometric mean.
@@ -359,6 +364,17 @@ For a declared residual polar term, `DipoleMoment` (debye) or
 moment and count at entry and a positive minimum mapped moment over the
 entire coordinate interval. Zero entries remain fixed and outside the polar
 sum. Keep counts and the dielectric dipole scaling fixed.
+
+`KijQQ` and `KijMuQ` each select both reciprocal slots of one declared,
+dimensionless constant (EqID: `multipole_pair_modifier`). Require nonzero
+fixed roles on unlike components, independent of composition. Explicit zero
+is active on request. Omission leaves no coordinate. A dispersion law on the
+same pair owns neither polar slot. For DD test the contributing segment
+products against 4 and 8 before taking roots. For DQ test each carrier
+against 2. Withhold a nonsmooth active segment-count column at equality
+while retaining fixed-parameter values and actions. See ALG-VIRIAL and
+ALG-ACTIONS.
+
 `SigmaTermAmplitude` (Å) selects one declared exponential by its amplitude
 identity. Resolve it to the term slot independently of component order.
 Keep its exponent and component fixed. Record the selected values on the
@@ -3654,9 +3670,12 @@ refused.
 Ideal and Total entropy report `support_change` when all requested directions
 act on the same absent species, through `x ln x`. A tangent to that species'
 zero-weight face removes this singular term from the mixed action. The tape
-keeps the regular thermal and density terms for each species. Neutral insertions in models with a multipole
-term keep their `support_change` refusal, since the A2-only branch with every
-dipole absent omits A3 (full EOS 4.1).
+keeps the regular thermal and density terms for each species. For neutral multipoles, retain individual insertions and their fixed-support
+tangents (EqID: `multipole_insertion_limit`). At a DQ face with one missing
+class, factor the single entering amount out of both orders. A joint
+transverse derivative need not equal a sum of separate insertions.
+Report `support_change` for unsupported motions. Reuse a recording only
+on compatible support and cap branches (full EOS 4.3).
 
 Polarization mixes each direction with the relative-`T`, relative-`V` and
 unit-amount labels. Each direction is therefore divided by the power of two

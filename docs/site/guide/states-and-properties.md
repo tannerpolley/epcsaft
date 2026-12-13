@@ -72,6 +72,17 @@ correlation to obtain a requested quantity. The methane notebook checks
 published NASA9 values and the exact enthalpy temperature action against Cp;
 it does not establish agreement with calorimetry.
 
+## Read polar contributions
+
+`State.dipolar` returns the complete dimensionless polar contribution to
+the residual Helmholtz energy. With `dipole-quadrupole` it includes DD,
+QQ and FeOs DQ35 once each. The same sum enters the fugacity decomposition.
+On a face where just one moment class is present the DQ energy vanishes,
+yet inserting a carrier of the missing class can have a finite nonzero
+chemical potential. Separate insertions need not predict a simultaneous
+change in several absent species. Unsupported directions report
+`SupportChange`. Pressure roots must stay on one side of a Padé pole.
+
 ## Interpret unavailable outputs
 
 Without thermal inputs, residual properties can remain available while Ideal
