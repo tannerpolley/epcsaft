@@ -56,7 +56,7 @@ the J integrals. Retain the physical segment counts elsewhere. For example,
 counts 1 and 4 give a pair argument of 2. The cap does not extend the
 simulation range.
 
-Under [#475 P1–P2](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903),
+Under [#475 D2, slice P1](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903),
 $\mu$ stays fixed by default and may be active, in which case the fitted
 moment is an effective parameter of a documented refit.
 

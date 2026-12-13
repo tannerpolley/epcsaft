@@ -52,7 +52,7 @@ The dipolar clamp for $m_i>2$ follows
 quadrupole term remains uncapped. No adjustable polar binary interaction
 is admitted here.
 
-Under [#475 P1–P2](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903),
+Under [#475 D2, slice P1](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903),
 $Q$ stays fixed by default and may be active, in which case the fitted
 moment is an effective parameter of a documented refit.
 

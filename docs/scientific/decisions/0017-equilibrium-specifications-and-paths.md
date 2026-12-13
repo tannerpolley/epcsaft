@@ -68,9 +68,9 @@ and [redistribution correction](https://github.com/tannerpolley/epcsaft/issues/4
   zero-pinned phases can share a cell with independent feed coordinates
   $\xi_1,\xi_2$. Keep natural stepping as the default and for parameter paths.
   Linear ties describe straight paths. Optional Keller pseudo-arclength adds
-  a scaled tangent-plane row to follow folds. Retain the Michelsen envelope
-  condition for critical passage. Use the event quantity on both sides to
-  orient changes of phase set. Fluid appearance requires the explicit
+  a scaled arclength row along the path tangent to follow folds. Retain the
+  Michelsen envelope condition for critical passage. Use the event quantity
+  on both sides to orient changes of phase set. Fluid appearance requires the explicit
   monitor in ADR 0012. [ADR 0013](0013-pure-solids-one-driver.md) governs
   solid events and pinned loci.
 
