@@ -3736,11 +3736,25 @@ does not include parameter or model uncertainty.
 For EqID `apparent_formula_properties`, close the initial inventory and each
 positive increment independently with ALG-DENSITY on the liquid branch.
 For a molar residual property or volume q, evaluate the quotient as
-$s q(n)+(N^0/\xi)[q(n)-q(n^0)]$. Propagate each endpoint's absolute pressure
-residual times its absolute pressure slope and floating-point rounding of the
-operand through the subtraction. Keep the estimate and mark it unresolved
-when the error reaches its magnitude. This local subtraction estimate excludes
-model uncertainty and error in the analytic limit. Only the inserted ions need
+$s q(n)+(N^0/\xi)[q(n)-q(n^0)]$ with a fused multiply-add. At each
+endpoint multiply the same pressure error used for the Sechenov secant
+(absolute residual, pressure roundoff and association site error) by
+$|(\partial q/\partial P)_{T,x}|$. Add local evaluation roundoff even
+when the signed pressure residual vanishes. With the binary64 $\epsilon$
+and $\gamma_k=k\epsilon/(1-k\epsilon)$ of ALG-DENSITY, use
+$2\epsilon v$ for the published density and its reciprocal,
+$\gamma_8\max(RT,|u^r|+|h^r-u^r|)$ for residual enthalpy
+(one reciprocal, six multiplications and one subtraction), and the
+local derivative assembly estimate
+$\gamma_{16}(|c_v^r|+|c_p^r-c_v^r+R|+R)$ for residual heat capacity.
+These scales preserve the magnitudes of the terms before cancellation.
+
+For endpoint errors $e_0,e_1$, propagate
+$(N^0/\xi)(e_0+e_1)+s e_1$ and add the rounding estimates for the ratio,
+subtraction, added term and fused result. Sum the errors when subtracting
+two apparent quantities. Keep each estimate and mark it unresolved when
+its error reaches its magnitude. This local estimate excludes parameter
+and model uncertainty and error in the analytic limit. Only the inserted ions need
 ideal records for absolute enthalpy and heat capacity. Subtract residual terms
 directly for relative and dilution enthalpies.
 

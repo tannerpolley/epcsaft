@@ -781,3 +781,54 @@ def test_mixed_solvent_apparent_properties_without_ideal_records() -> None:
     tiny = ref.apparent_properties(background_moles=(9., 1., 0., 0.), increment_mol=1e-18)
     assert tiny.volume.status == PropertyActionStatus.CentralPropertyUnavailable
     assert tiny.volume.value is not None and tiny.volume.subtraction_error is not None and tiny.volume.cause
+
+
+def test_apparent_resolution_in_mixed_solvent_brine(evidence: Any) -> None:
+    from epcsaft import PropertyActionStatus
+
+    ids = ("water", "ethanol", "sodium-cation", "chloride-anion")
+    model = Mixture(Parameters.from_json(parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7), components=ids))
+    ref = model.reference(293.15, 1e5, solvent_fractions=(0.9, 0.1, 0., 0.), ions=ids[2:], stoichiometry=(1, 1))
+
+    def partial_volume(brine: tuple[float, ...]) -> float:
+        state = model.state(293.15, P=1e5, x=[n / sum(brine) for n in brine], phase="liquid", derived_properties=True)
+        partials = state.partial_molar_volume
+        assert partials and partials[2] is not None and partials[3] is not None
+        return partials[2] + partials[3]
+
+    brine = (63., 7., 1.75, 1.75)
+    limit = partial_volume(brine)
+    assert math.isfinite(limit) and limit > 0
+    for xi in (7e-7, 1.24345e-14):
+        result = ref.apparent_properties(background_moles=brine, increment_mol=xi)
+        assert result.background.state is not None and result.solution.state is not None
+        v = result.volume
+        assert v.value is not None and v.subtraction_error is not None
+        evidence.observe(f"volume/{xi}", estimate=v.value, error=v.subtraction_error, partial_sum=limit)
+        assert math.isfinite(v.subtraction_error) and abs(v.value - limit) <= v.subtraction_error
+        if xi == 7e-7:
+            assert v.status == PropertyActionStatus.Available and v.value > v.subtraction_error
+        else:
+            assert v.status == PropertyActionStatus.CentralPropertyUnavailable and v.cause
+            assert abs(v.value) <= v.subtraction_error
+
+    brine = (9., 1., 0.1, 0.1)
+    previous = None
+    for xi in (1e-4, 1e-5, 1e-6, 1e-12):
+        result = ref.apparent_properties(background_moles=brine, increment_mol=xi)
+        q = result.relative_enthalpy
+        assert q.value is not None and q.subtraction_error is not None
+        assert math.isfinite(q.value) and math.isfinite(q.subtraction_error)
+        evidence.observe(f"relative-enthalpy/{xi}", estimate=q.value, error=q.subtraction_error)
+        if xi == 1e-12:
+            assert q.status == PropertyActionStatus.CentralPropertyUnavailable and q.cause
+            assert abs(q.value) <= q.subtraction_error
+            v = result.volume
+            assert v.status == PropertyActionStatus.Available and v.value is not None and v.subtraction_error is not None
+            assert abs(v.value - partial_volume(brine)) <= v.subtraction_error < v.value
+        else:
+            assert q.status == PropertyActionStatus.Available and q.value < -q.subtraction_error
+            if previous is not None:
+                # On unchanged support L approaches zero linearly with the formula increment.
+                assert abs(q.value - previous[0] / 10) <= q.subtraction_error + previous[1] / 10
+            previous = q.value, q.subtraction_error
