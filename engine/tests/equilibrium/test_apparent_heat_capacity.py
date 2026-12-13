@@ -104,3 +104,44 @@ def test_unallocated_trace_feed_refused(two_phases: bool) -> None:
     action = solved_state_actions(compile_problem(model, problem), state, SolvedStateActionRequest(
         [SolvedStateObservable(Kind.PhaseAmount)], [SolvedStateActionDirection(0.0, 0.0, [0.0, 0.0, 1.0], [])])).results[0]
     assert action.status == SolvedStateActionStatus.SupportChange and action.action is None
+
+
+@pytest.mark.parametrize("fixed", [None, 3.0e6])
+def test_anchored_equilibrium_and_frozen_capacities(fixed: float | None, evidence: object) -> None:
+    from tests.equilibrium.test_reference_calorics import (
+        CP, H, T0, _action, _checked, _dimer, _EPS, _HSYS, _PRESS, _TEMP, _TSYS, _XB,
+    )
+    from tests.native_inputs import same
+
+    label = "fixed" if fixed else "system"
+    tp = _dimer(fixed=fixed)
+    feed = tp[1].feed_total
+    apparent = SolvedStateObservable(Kind.EquilibriumIsobaricHeatCapacity)
+    cv = SolvedStateObservable(Kind.PhaseProperty, 0, 0, PropertyObservable.TotalIsochoricHeatCapacity)
+    volume = SolvedStateObservable(Kind.PhaseGibbsMolarVolume)
+    tp_batch = _action(tp, [apparent, _HSYS, CP, cv], _TEMP)
+    _, dh, _, _ = _checked(tp_batch)[0]
+    cp_eq, h, cp_frozen, cv_frozen = _checked(tp_batch, values=True)[0]
+    same(evidence, f"{label}/apparent/TP", cp_eq, dh / feed, 1e-12, 1e-10)
+    ph = _dimer(fixed=fixed, target=("enthalpy_j", h))
+    heat = SolvedStateActionDirection(0, 0, [0, 0], [0, 0], enthalpy_j=1.0)
+    response = _action(ph, [apparent, _TSYS], heat)
+    _, dt = _checked(response)[0]
+    same(evidence, f"{label}/apparent/PH", response.results[0].value, 1 / (feed * dt), 1e-12, 1e-10)
+    same(evidence, f"{label}/apparent/reciprocal", cp_eq, 1 / (feed * dt), 1e-12, 1e-10)
+    with pytest.raises(ValueError, match="first actions only"):
+        _action(tp, [apparent], _TEMP, _EPS)
+
+    # Eliminate the composition tangent using a constant ln K increment. It changes neither
+    # frozen h (its thermal derivative vanishes) nor v_G (no pressure dependence).
+    intercept = SolvedStateActionDirection(0, 0, [0, 0], [0, 0], [[1, 0, 0, 0]])
+    obs = [_XB, H, volume]
+    xa, ha, va = _checked(_action(tp, obs, intercept))[0]
+    xt, ht, vt = _checked(_action(tp, obs, _TEMP))[0]
+    xp, _, vp = _checked(_action(tp, obs, _PRESS))[0]
+    ht -= ha * xt / xa
+    vt -= va * xt / xa
+    vp = (vp - va * xp / xa) / _PRESS.pressure_pa
+    assert vp < 0
+    same(evidence, f"{label}/frozen/Cp", cp_frozen, ht, 1e-12, 1e-10)
+    same(evidence, f"{label}/frozen/Cv", cv_frozen, ht + T0 * vt**2 / vp, 1e-12, 1e-10)

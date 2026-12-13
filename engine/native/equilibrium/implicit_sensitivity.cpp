@@ -268,7 +268,7 @@ struct Projection {
         for (const auto& item : path.phase) phase.emplace_back(item, t, c.component_count(), c.model->parameters().ideal_gas);
     }
 
-    Polynomial gibbs(std::size_t ph, std::size_t a, std::size_t b, std::optional<std::size_t> species = {}) const {
+    Polynomial gibbs(std::size_t ph, std::size_t a, std::size_t b) const {
         if (!ref) return {};
         if (ref->status != Status::Available) throw Unavailable(ref->status, ref->message);
         if (ref->thermal_boundary && moves(Series(t.c.begin() + 1, t.c.end())))
@@ -280,15 +280,18 @@ struct Projection {
         for (std::size_t k = 1; k <= order; ++k)
             for (std::size_t j = 0; j < parameters.size(); ++j) parameters[j].c[k] = path.phase[ph].point[k][2 + n + j];
         Polynomial result;
+        try {
+            result = ref->source(path, a, b, phase[ph].x, dt, dp, parameters);
+        } catch (const ReferenceUnavailable& error) {
+            throw Unavailable(Status::ReferenceUnavailable, error.what());
+        }
         for (const auto& e : ref->gibbs) {
             if (e.temperature_order < a || e.pressure_order < b ||
                 e.temperature_order - a + e.pressure_order - b + e.parameter.has_value() + e.second_parameter.has_value() > order)
                 continue;
             const auto weight = e.term(Polynomial(1.0), a, b, dt, dp, parameters);
             if (std::all_of(weight.c.begin(), weight.c.begin() + order + 1, [](double v) { return v == 0.0; })) continue;
-            if (e.column.status != Status::Available) throw Unavailable(e.column.status, e.column.message);
-            if (species) result += e.column.values[*species] * weight;
-            else for (std::size_t i = 0; i < n; ++i) result += e.column.values[i] * weight * phase[ph].x[i];
+            for (std::size_t i = 0; i < n; ++i) result += e.column.values[i] * weight * phase[ph].x[i];
         }
         return result;
     }
@@ -384,28 +387,6 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
         }
     } else ideal = -t * gibbs(ph, 2, 0);
 
-    const auto& shifts = path.reaction_shift;
-    // Correlated source motions may cancel the component outside the anchored inverse's range.
-    for (std::size_t j = 0; j <= (kind >= 3 ? 2U : 1U); ++j)
-        for (std::size_t r = 0; !shifts[0].empty() && r < ref->reaction_defect.size(); ++r)
-            for (std::size_t k = 0; k <= order; ++k) {
-                double defect = 0.0, scale = 0.0;
-                for (std::size_t s = 0; s < shifts[0].size(); ++s) {
-                    const double rhs = R * t.c[0] * shifts[j][s][k];
-                    defect += ref->reaction_defect[r][s] * rhs;
-                    scale += std::abs(rhs);
-                }
-                if (std::abs(defect) > std::sqrt(std::numeric_limits<double>::epsilon()) * std::max(1.0, scale))
-                    throw Unavailable(Status::ReferenceUnavailable,
-                        "source direction inconsistent with fixed record anchors: reaction " + std::to_string(r));
-            }
-    for (std::size_t r = 0; r < shifts[0].size(); ++r) {
-        Polynomial fraction;
-        for (std::size_t i = 0; i < x.size(); ++i) fraction += ref->reaction_map[r][i] * m.x[i];
-        const auto l = polynomial(shifts[0][r]), lt = t * polynomial(shifts[1][r]);
-        const auto delta = kind < 2 ? t * lt : kind == 2 ? l + lt : 2.0 * lt + t * t * polynomial(shifts[2][r]);
-        ideal += R * fraction * delta;
-    }
     if (kind == 0) ideal += R * t;
     if (kind == 3) ideal += R;
     if (kind == 1) ideal -= p * gibbs(ph, 0, 1);
@@ -558,12 +539,6 @@ bool driven(Kind kind, const EquilibriumProblem& p) {
 }
 
 bool eos_motion(const SolvedStateActionDirection& d) { return moves(d.active_parameters); }
-bool source_motion(const SolvedStateActionDirection& d) {
-    for (const auto& row : d.reaction_coefficients)
-        for (double v : row) if (v != 0.0) return true;
-    return false;
-}
-
 void validate_center(const CompiledSystem& c, const EquilibriumResult& result) {
     if (c.problem.prescribed_liquid_composition) throw std::invalid_argument("solved-state actions unavailable for prescribed liquid composition");
     if (c.ideal) throw std::invalid_argument("ideal solved-state actions unavailable");
@@ -627,13 +602,7 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
         const bool moving = eos_motion(d) || d.temperature_k != 0 || d.pressure_pa != 0;
         if (order == 3 && !p.solids.empty() && moving)
             throw std::invalid_argument("solids admit T, P and parameter directions through order two");
-        if (order == 3 && !c.reference_diagnostics.empty() &&
-            (moving || source_motion(d) || moves(d.solid_log_k) || p.temperature.free || p.pressure.free))
-            throw std::invalid_argument("a referenced third-order action admits only feed directions at fixed T and P");
     }
-    if (c.anchored_calorics() && (std::count_if(request.directions.begin(), request.directions.end(), eos_motion) > 1 ||
-                                 std::any_of(request.directions.begin(), request.directions.end(), source_motion)))
-        throw std::invalid_argument("anchored PH/PS admits at most one EOS-parameter direction and no reaction-law direction");
     if (result.phase_count != p.phases.size() ||
         !std::equal(result.rows.begin(), result.rows.end(), c.rows.begin(), c.rows.end(), [](const auto& a, const auto& b) {
             return a.kind == b.kind && a.phase == b.phase && a.index == b.index;
@@ -759,10 +728,9 @@ void Context::reference(const std::vector<SolvedStateObservable>& os, const std:
         std::none_of(p.solids.begin(), p.solids.end(), [](const auto& s) { return !s.calorics.empty(); }))) return;
     jets.temperature_order = order == 0 ? extra : moving ? std::min<std::size_t>(4, order + apparent + extra) : 2;
     jets.pressure_order = pressure ? jets.temperature_order : 0;
-    if (std::any_of(ds.begin(), ds.end(), eos_motion)) jets.request_every_parameter(*c.model);
-    if (order > 1 && std::count_if(ds.begin(), ds.end(), eos_motion) > 1)
-        for (std::size_t a = 0; a < c.model->active_parameters().size(); ++a)
-            if (std::any_of(ds.begin(), ds.end(), [a](const auto& d) { return d.active_parameters[a] != 0.0; })) jets.pairs.push_back(a);
+    for (std::size_t a = 0; a < c.model->active_parameters().size(); ++a)
+        if (std::any_of(ds.begin(), ds.end(), [a](const auto& d) { return d.active_parameters[a] != 0.0; })) jets.parameters.push_back(a);
+    if (order > 1 && std::count_if(ds.begin(), ds.end(), eos_motion) == 2) jets.pairs = jets.parameters;
     ref = reference_calorics(c, center.at.temperature, center.at.pressure, jets);
 }
 
@@ -855,7 +823,12 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
         coefficients_[k] = {state[k], 0, norm(rhs), norm(x)};
     }
     auto path = rows();
-    if (c.has_caloric_condition() && std::any_of(path.temperature.begin() + 1, path.temperature.end(), [](double v) { return v != 0.0; })) {
+    const bool thermal_motion = std::any_of(path.temperature.begin() + 1, path.temperature.end(), [](double v) { return v != 0.0; });
+    if (thermal_motion) for (const auto& law : c.problem.reactions)
+        if (law.correlation && (center.at.temperature == law.correlation->temperature_min ||
+                                center.at.temperature == law.correlation->temperature_max))
+            throw Unavailable(Status::ThermalBoundary, "reaction law derivative crosses an interval endpoint");
+    if (c.has_caloric_condition() && thermal_motion) {
         if (!center.thermal_boundary)
             center.thermal_boundary = center.at.calorics ? center.at.calorics->thermal_boundary :
                 reference_calorics(c, center.at.temperature, center.at.pressure, {}).thermal_boundary;
@@ -1005,6 +978,15 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
         return batch;
     };
     if (const auto gate = admission(controls, order); gate != Status::Available) return refuse(gate);
+    if (species != c.problem.reactions.end())
+        for (const auto& d : ds)
+            for (std::size_t r = 0; r < d.reaction_coefficients.size(); ++r)
+                if (c.problem.reactions[r].uses_species_thermochemistry() &&
+                    std::any_of(d.reaction_coefficients[r].begin(), d.reaction_coefficients[r].end(), [](double v) { return v != 0.0; }))
+                    return refuse(Status::ReferenceUnavailable, "species-derived law has no independent coefficients");
+    const auto eos_directions = std::count_if(ds.begin(), ds.end(), eos_motion);
+    if (!c.reference_diagnostics.empty() && eos_directions > 2)
+        return refuse(Status::ReferenceUnavailable, "third EOS-parameter derivative of the reaction reference unavailable");
     if (std::any_of(os.begin(), os.end(), [](const auto& o) { return o.kind == Kind::SpeciesStandardMinusPlane && o.plane_uncertainty; })) {
         const auto n = center.at.point.size();
         const auto u = c.row_uncertainty(center.at);
@@ -1048,7 +1030,12 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                 item.diagnostic_message = e.what();
             }
         }
-        const bool pairs = std::count_if(ds.begin(), ds.end(), eos_motion) > 1;
+        const bool system_pressure = order == 3 && ref && std::any_of(c.problem.reactions.begin(), c.problem.reactions.end(),
+            [](const auto& law) { return law.reference && !law.reference->reference_pressure_pa; });
+        const bool fifth = order == 3 && ref && std::all_of(ds.begin(), ds.end(), [&](const auto& d) {
+            return c.problem.temperature.free || d.temperature_k || eos_motion(d)
+                || (system_pressure && (c.problem.pressure.free || d.pressure_pa));
+        });
         for (std::size_t mask = 0; mask < paths; ++mask) {
             Series control(c.extended_control_width());
             double weight = 1.0;
@@ -1059,7 +1046,7 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                     control[i] += sign * controls[j].control[i] / controls[j].magnitude;
             }
             try {
-                const auto path = follow(control, order, pairs);
+                const auto path = follow(control, order, eos_directions > 1);
                 Projection projection(c, center.at, path, ref ? &*ref : nullptr, order, info);
                 for (std::size_t i = 0; i < os.size(); ++i) {
                     auto& item = batch.results[i];
@@ -1072,6 +1059,9 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                             throw Unavailable(Status::SupportChange, "the trace species' supporting potential contains its ideal log fraction");
                         if (system_caloric(os[i].kind) && std::any_of(ds.begin(), ds.end(), [](const auto& d) { return moves(d.solid_log_k); }))
                             throw Unavailable(Status::ReferenceUnavailable, "solid ln K direction carries no temperature slope; system calorics need d(delta ln K_s)/dT");
+                        if (fifth && os[i].kind == Kind::PhaseProperty && caloric_property(os[i].property)
+                            && property_kind(os[i].property) >= 3)
+                            throw Unavailable(Status::EnergyOrderUnavailable, "frozen heat capacity needs a fifth-order Gibbs reference");
                         projection.regular_entropy = regular_entropy[i];
                         actions[i] += weight * projection.get(item).c[order];
                     } catch (const Unavailable& e) {
