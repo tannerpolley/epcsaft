@@ -3716,6 +3716,31 @@ EqID `formula_unit_composition`. Use only the original solvent species for
 both mass sums. Subtract natural endpoint logs and divide by ln(10) and
 formula molality.
 
+For EqID `apparent_formula_properties`, close the initial inventory and each
+positive increment independently with ALG-DENSITY on the liquid branch.
+For a molar residual property or volume q, evaluate the quotient as
+$s q(n)+(N^0/\xi)[q(n)-q(n^0)]$. Propagate each endpoint's absolute pressure
+residual times its absolute pressure slope and floating-point rounding of the
+operand through the subtraction. Keep the estimate and mark it unresolved
+when the error reaches its magnitude. This local subtraction estimate excludes
+model uncertainty and error in the analytic limit. Only the inserted ions need
+ideal records for absolute enthalpy and heat capacity. Subtract residual terms
+directly for relative and dilution enthalpies.
+
+For an occupied pair, take the residual enthalpy action at fixed pressure
+along $\nu-sx^0$. At an ion-free background use the analytic temperature
+column of each one-sided ionic insertion at the actual background composition.
+A new ionic species in an existing brine has no admitted insertion limit here.
+Its finite quantities and the difference between two finite additions remain
+independent of that limit.
+
+For EqID `asymmetric_ionic_scales`, use the same salt-free liquid density and
+ion order as the ionic reference. Include every charged solute in both strengths.
+For EqID `aqueous_molality_ph`, the named cation must belong to the reference
+pair. Restore the density standard from its limiting fugacity coefficient and
+use the species activity evaluator on the common molality basis. Report zero
+hydrogen activity with its cause and leave pH unavailable.
+
 Referenced solved-state third actions admit feed directions only at fixed T/P.
 Thermal and mixed thermal/feed third actions retain the Engine refusal;
 the solvent mole-weighting relation does not extend this derivative order.

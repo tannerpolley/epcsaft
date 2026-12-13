@@ -708,3 +708,47 @@ def test_held_chloride_refit_calcium_density(evidence: Any) -> None:
         **metadata,
     )
     assert round(density, 3) == expected
+
+
+def test_named_aqueous_ph_convention() -> None:
+    from epcsaft import ParameterError, PropertyActionStatus
+    from tests.native_inputs import mea_mapping
+
+    ids = ("water", "hydronium-cation", "hydroxide-anion")
+    inputs = mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 4))
+    model = Mixture(Parameters.from_mapping(inputs, components=ids))
+    ref = model.reference(313.15, 1e5, solvent_fractions=(1., 0., 0.), ions=ids[1:], stoichiometry=(1, 1))
+    x = (0.99996, 0.00002, 0.00002)
+    result = ref.aqueous_ph(x=x, hydrogen_ion=ids[1], aqueous_solvent=ids[0], standard_molality=1., gauge="eos")
+    assert result.status == PropertyActionStatus.Available and result.ph is not None
+    assert result.activity is not None and 0 < result.activity < 1
+    absent = ref.aqueous_ph(x=(1., 0., 0.), hydrogen_ion=ids[1], aqueous_solvent=ids[0],
+                            standard_molality=1., gauge="eos")
+    assert absent.activity == 0 and absent.ph is None and absent.cause
+    missing = model.reference(313.15, 1e5, solvent_fractions=(1., 0., 0.)).aqueous_ph(
+        x=x, hydrogen_ion=ids[1], aqueous_solvent=ids[0], standard_molality=1., gauge="eos",
+    )
+    assert missing.ph is None and "reference" in missing.cause
+    with pytest.raises(ParameterError, match="gauge"):
+        ref.aqueous_ph(x=x, hydrogen_ion=ids[1], aqueous_solvent=ids[0], standard_molality=1., gauge="")
+    with pytest.raises(ParameterError, match="monovalent"):
+        ref.aqueous_ph(x=x, hydrogen_ion=ids[2], aqueous_solvent=ids[0], standard_molality=1., gauge="eos")
+
+
+def test_mixed_solvent_apparent_properties_without_ideal_records() -> None:
+    from epcsaft import PropertyActionStatus
+
+    ids = ("water", "ethanol", "sodium-cation", "chloride-anion")
+    model = Mixture(Parameters.from_json(parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7), components=ids))
+    ref = model.reference(293.15, 1e5, solvent_fractions=(0.9, 0.1, 0., 0.), ions=ids[2:], stoichiometry=(1, 1))
+    result = ref.apparent_properties(background_moles=(9., 1., 0., 0.), increment_mol=0.1, final_increment_mol=0.05)
+    assert result.isobaric_heat_capacity.status == result.enthalpy.status == PropertyActionStatus.MissingThermochemistry
+    assert result.relative_enthalpy.status == result.volume.status == PropertyActionStatus.Available
+    assert result.dilution_enthalpy is not None
+    scaled = ref.apparent_properties(background_moles=(18., 2., 0., 0.), increment_mol=0.2, final_increment_mol=0.1)
+    assert scaled.dilution_enthalpy is not None
+    assert result.dilution_enthalpy.value is not None and scaled.dilution_enthalpy.value is not None
+    assert scaled.dilution_enthalpy.value == pytest.approx(result.dilution_enthalpy.value, rel=1e-10)
+    tiny = ref.apparent_properties(background_moles=(9., 1., 0., 0.), increment_mol=1e-18)
+    assert tiny.volume.status == PropertyActionStatus.CentralPropertyUnavailable
+    assert tiny.volume.value is not None and tiny.volume.subtraction_error is not None and tiny.volume.cause

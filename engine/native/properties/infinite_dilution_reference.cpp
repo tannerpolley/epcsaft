@@ -1,4 +1,5 @@
 #include "properties/helmholtz_model.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
 #include "core/exact_zero_dot.hpp"
 #include "core/numerical_policy.hpp"
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -196,18 +198,32 @@ struct ReferencePoint {
     }
 };
 
+void validate_formula(const Parameters &p, const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu) {
+    const auto [a, b] = ions;
+    const auto &z = p.charge_number;
+    if (a >= z.size() || b >= z.size() || a == b || nu[0] <= 0 || nu[1] <= 0)
+        throw std::invalid_argument("reference requires two distinct ions and positive stoichiometry");
+    if (!z[a] || !z[b] || std::int64_t(nu[0]) * z[a] + std::int64_t(nu[1]) * z[b] != 0)
+        throw std::invalid_argument("reference formula must be charge neutral with two ions");
+}
+
+double solvent_kg_per_mol(const Parameters &parameters, const std::vector<double> &solvent,
+                                   const std::vector<double> &x) {
+    double mass = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+        if (solvent[i] > 0) mass += x[i] * parameters.molar_mass_kg_per_mol[i];
+    return mass;
+}
+
 double reference_solvent_mass(const std::vector<double> &x, const Parameters &p,
                               const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu,
                               bool require_ion_free = false) {
+    validate_formula(p, ions, nu);
     const auto [a, b] = ions;
     const auto &z = p.charge_number;
     const auto &masses = p.molar_mass_kg_per_mol;
-    if (x.size() != masses.size() || x.size() != z.size() || a >= x.size() || b >= x.size() || a == b ||
-        nu[0] <= 0 || nu[1] <= 0)
-        throw std::invalid_argument("reference requires one solvent fraction per component, two distinct ions "
-                                    "and positive stoichiometry");
-    if (!z[a] || !z[b] || std::int64_t(nu[0]) * z[a] + std::int64_t(nu[1]) * z[b] != 0)
-        throw std::invalid_argument("reference formula must be charge neutral with two ions");
+    if (x.size() != masses.size() || x.size() != z.size())
+        throw std::invalid_argument("reference requires one solvent fraction per component");
     double mass = 0, sum = 0, charge = 0;
     bool has_ion = false;
     for (std::size_t i = 0; i < x.size(); ++i) {
@@ -759,7 +775,10 @@ SpeciesActivities species_activities(const std::vector<double> &x, const State *
     }
     for (std::size_t i = 0; i < x.size(); ++i) try {
             const auto *ref = references.empty() ? nullptr : &references.at(i);
-            if (ref && !ref->value) throw std::runtime_error("species reference unavailable: " + ref->message);
+            if (ref && !ref->value) {
+                out.causes[i] = "species reference unavailable: " + ref->message;
+                continue;
+            }
             double log_activity = std::log(x[i]) - (out.solvent_index == i ? 0 : scale);
             if (state && x[i] != 0)
                 log_activity += std::log(state->molar_density) +
@@ -881,9 +900,7 @@ std::vector<SechenovSecant> sechenov(const HelmholtzModel &model, double t, doub
     const auto zero = insert_probes(model, t, p, solvent, indices, HenryRequest::Endpoint);
     const auto salt = insert_probes(model, t, p, brine, indices, HenryRequest::Endpoint);
     const auto log_scale = [&](const std::vector<double> &x) {
-        double mass = 0;
-        for (std::size_t i = 0; i < x.size(); ++i)
-            if (solvent[i] > 0) mass += x[i] * parameters.molar_mass_kg_per_mol[i];
+        const double mass = solvent_kg_per_mol(parameters, solvent, x);
         return std::log(GAS_CONSTANT_J_PER_MOL_K * t) + std::log(mass);
     };
     const double zero_scale = log_scale(solvent), brine_scale = log_scale(brine);
@@ -1111,6 +1128,203 @@ bool InfiniteDilutionReference::matches(const HelmholtzModel &producer, double t
            solvent_state && closed(*solvent_state) && (!pure_solvent_state || closed(*pure_solvent_state));
 }
 
+namespace {
+
+using Observable = PropertyObservable;
+
+ApparentValue measured(double value, double error) {
+    if (!std::isfinite(value) || !std::isfinite(error))
+        return {ActionStatus::Nonfinite, "nonfinite formula increment or error", {}, {}};
+    if (std::abs(value) <= error && error > 0)
+        return {ActionStatus::CentralPropertyUnavailable, "increment unresolved at subtraction and closure error",
+                value, error};
+    return {ActionStatus::Available, {}, value, error};
+}
+
+// EqID: apparent_formula_properties. This action is on extensive residual H.
+// The ideal term is the same at every increment, even at the limit.
+ApparentValue residual_limit(const HelmholtzModel &model, double t, double p, const State &s,
+                             const std::array<std::size_t, 2> &ions, const std::array<int, 2> &nu) {
+    const auto &x = s.composition;
+    double value = 0;
+    if (x[ions[0]] > 0 && x[ions[1]] > 0) {
+        const double count = double(nu[0]) + nu[1];
+        PressureActionDirection direction;
+        for (double xi : x) direction.composition.push_back(-count * xi);
+        for (std::size_t j = 0; j < ions.size(); ++j) direction.composition[ions[j]] += nu[j];
+        const auto action = model.pressure_actions(t, p, x, Branch::Liquid, {Observable::ResidualEnthalpy},
+                                                   {direction}, s.molar_density);
+        if (action.density_status != ActionStatus::Available)
+            return {action.density_status, action.density_message, {}, {}};
+        const auto &row = action.results.front();
+        if (!row.action) return {row.status, "background enthalpy action unavailable", {}, {}};
+        value = count * *s.caloric(Observable::ResidualEnthalpy) + *row.action;
+    } else {
+        if (detail::charged_support(x, model.parameters()))
+            return {ActionStatus::SupportChange, "no ionic insertion limit for changing support in brine", {}, {}};
+        ReferenceTaylorBatch batch(model.identity());
+        const ReferencePoint point{model, t, s, batch, {}};
+        for (std::size_t j = 0; j < ions.size(); ++j) {
+            const auto column = point.ionic_log_fugacity(unit(x.size(), ions[j]), p, {1, 0});
+            if (!column.action) return {column.status, "ionic reference temperature action unavailable", {}, {}};
+            value -= GAS_CONSTANT_J_PER_MOL_K * t * t * nu[j] * *column.action;
+        }
+    }
+    return measured(value, 0);
+}
+
+} // namespace
+
+ApparentProperties apparent_properties(const HelmholtzModel &model, double t, double p,
+                                       const std::vector<double> &background, const std::array<std::size_t, 2> &ions,
+                                       const std::array<int, 2> &nu, double increment, std::optional<double> final) {
+    validate_formula(model.parameters(), ions, nu);
+    const double total = std::accumulate(background.begin(), background.end(), 0.);
+    if (!(total > 0 && std::isfinite(total)) || !(increment > 0 && std::isfinite(increment)) ||
+        (final && !(*final > 0 && std::isfinite(*final))))
+        throw std::invalid_argument("positive finite background total and formula increments required");
+    auto x = background;
+    for (auto &xi : x) xi /= total;
+    model.validate_electroneutrality(x);
+    ApparentProperties out;
+    const auto close = [&](MixingReference &ref, const auto &composition) {
+        ref.requested = Branch::Liquid;
+        model.close_reference(ref, t, p, composition, ref.requested, nullptr);
+    };
+    close(out.background, x);
+    const double count = double(nu[0]) + nu[1];
+    const auto add = [&](MixingReference &ref, double amount) {
+        auto n = background;
+        for (std::size_t j = 0; j < ions.size(); ++j) n[ions[j]] += amount * nu[j];
+        const double sum = total + count * amount;
+        if (!std::isfinite(sum)) throw std::invalid_argument("nonfinite solution total");
+        for (auto &ni : n) ni /= sum;
+        close(ref, n);
+    };
+    add(out.solution, increment);
+    if (final) add(out.diluted.emplace(), *final);
+
+    double h = 0, cp = 0;
+    ApparentValue ideal{ActionStatus::MissingThermochemistry, "missing formula thermochemistry", {}, {}};
+    if (const auto &record = model.thermochemistry()) {
+        ideal.status = ActionStatus::Available;
+        for (std::size_t j = 0; j < ions.size(); ++j) {
+            const auto &pieces = record->component_intervals[ions[j]];
+            const auto *piece = ideal_interval(pieces, t);
+            if (!piece) {
+                ideal.status = pieces.empty() ? ActionStatus::MissingThermochemistry : ActionStatus::OutsideInterval;
+                ideal.cause = "formula thermochemistry unavailable at T for component " + std::to_string(ions[j]);
+                break;
+            }
+            try {
+                const auto thermal = evaluate_ideal_correlation(piece->correlation, t, record->standard_pressure);
+                h += nu[j] * thermal.h;
+                cp += nu[j] * thermal.cp;
+            } catch (const std::domain_error &error) {
+                ideal.status = ActionStatus::Nonfinite;
+                ideal.cause = error.what();
+                break;
+            }
+        }
+    }
+
+    // Propagate the achieved pressure residual through each consumed molar quantity.
+    struct Endpoint {
+        ApparentValue volume, enthalpy, capacity;
+    };
+    const auto endpoint = [&](const MixingReference &ref, bool capacity) {
+        if (ref.status != Status::Available) {
+            const ApparentValue failure{ActionStatus::DensityUnavailable, ref.cause, {}, {}};
+            return Endpoint{failure, failure, failure};
+        }
+        const auto &s = *ref.state;
+        const double dp = std::abs(s.density_pressure_closure->signed_residual_pa);
+        const auto operand = [&](double q, double slope) {
+            return measured(q, dp * std::abs(slope) + std::numeric_limits<double>::epsilon() * std::abs(q));
+        };
+        const double v = s.molar_volume();
+        Endpoint result{operand(v, -v * v / s.pressure_density_derivative), {}, {}};
+        std::vector<Observable> rows{Observable::ResidualEnthalpy};
+        if (capacity) rows.push_back(Observable::ResidualIsobaricHeatCapacity);
+        PropertyActionBatch slopes;
+        if (dp > 0)
+            slopes = model.pressure_actions(t, p, s.composition, Branch::Liquid, rows,
+                                            {{0, 1, std::vector<double>(x.size()), {}}}, s.molar_density);
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto &q = i ? result.capacity : result.enthalpy;
+            const auto value = s.caloric(rows[i]);
+            if (!value) q.cause = "endpoint residual caloric unavailable";
+            else if (dp == 0) q = operand(*value, 0);
+            else if (slopes.density_status != ActionStatus::Available)
+                q = {slopes.density_status, slopes.density_message, {}, {}};
+            else if (const auto &row = slopes.results.at(i); row.action) q = operand(*value, *row.action);
+            else q = {row.status, "pressure propagation unavailable", {}, {}};
+        }
+        return result;
+    };
+    const auto quotient = [&](const ApparentValue &a, const ApparentValue &b, double amount) {
+        if (!a.value) return a;
+        if (!b.value) return b;
+        // Rearrange (N0 + count*amount)*b - N0*a to keep the added amount separate.
+        return measured(count * *b.value + total / amount * (*b.value - *a.value),
+                        total / amount * (*a.subtraction_error + *b.subtraction_error) + count * *b.subtraction_error);
+    };
+    const auto difference = [](const ApparentValue &b, const ApparentValue &a) {
+        if (!a.value) return a;
+        if (!b.value) return b;
+        return measured(*b.value - *a.value, *a.subtraction_error + *b.subtraction_error);
+    };
+    const auto absolute = [&](const ApparentValue &r, double offset) {
+        if (!r.value) return r;
+        if (ideal.status != ActionStatus::Available) return ideal;
+        return measured(*r.value + offset, *r.subtraction_error);
+    };
+    const bool need_cp = ideal.status == ActionStatus::Available;
+    const auto a = endpoint(out.background, need_cp), b = endpoint(out.solution, need_cp);
+    out.volume = quotient(a.volume, b.volume, increment);
+    out.isobaric_heat_capacity = need_cp ? absolute(quotient(a.capacity, b.capacity, increment), cp) : ideal;
+    const auto finite = quotient(a.enthalpy, b.enthalpy, increment);
+    const auto limit = out.background.status == Status::Available
+        ? residual_limit(model, t, p, *out.background.state, ions, nu) : a.enthalpy;
+    out.enthalpy = absolute(finite, h);
+    out.enthalpy_limit = absolute(limit, h);
+    out.relative_enthalpy = difference(finite, limit);
+    if (final) {
+        const auto c = endpoint(*out.diluted, false);
+        out.dilution_enthalpy = difference(quotient(a.enthalpy, c.enthalpy, *final), finite);
+    }
+    return out;
+}
+
+AqueousPH aqueous_ph(const HelmholtzModel &model, double t, double p, const std::vector<double> &x,
+                     const InfiniteDilutionReference &ref, std::size_t hydrogen, std::size_t water,
+                     double standard, const std::string &gauge) {
+    model.validate_electroneutrality(x);
+    const auto &parameters = model.parameters();
+    if (gauge != "eos" || !(standard > 0 && std::isfinite(standard)))
+        throw std::invalid_argument("pH requires the eos single-ion gauge and positive finite standard molality");
+    if (hydrogen >= x.size() || parameters.charge_number[hydrogen] != 1 || water >= x.size() ||
+        parameters.charge_number[water] != 0)
+        throw std::invalid_argument("declare a monovalent hydrogen cation and neutral aqueous solvent");
+    if (!ref.ion_indices || !ref.matches(model, t, p, unit(x.size(), water)) ||
+        (hydrogen != (*ref.ion_indices)[0] && hydrogen != (*ref.ion_indices)[1]))
+        return {ActionStatus::CentralPropertyUnavailable, "missing aqueous hydrogen-ion reference", {}, {}};
+    if (x[water] == 0) return {ActionStatus::CentralPropertyUnavailable, "aqueous solvent absent", {}, {}};
+    if (x[hydrogen] == 0) return {ActionStatus::CentralPropertyUnavailable, "zero hydrogen activity", 0., {}};
+    MixingReference liquid;
+    model.close_reference(liquid, t, p, x, Branch::Liquid, nullptr);
+    if (liquid.status != Status::Available) return {ActionStatus::DensityUnavailable, liquid.cause, {}, {}};
+    const NeutralReferenceDeclaration declaration{water, {}, standard, {}};
+    std::vector<Derivative> references(x.size());
+    const auto j = hydrogen == (*ref.ion_indices)[0] ? 0 : 1;
+    references[hydrogen].value = ref.log_fugacity[j] + std::log(p / (GAS_CONSTANT_J_PER_MOL_K * t));
+    const auto species = species_activities(x, &*liquid.state, references, &parameters, &declaration,
+                                            ReferenceSourceBasis::CommonMolalityInfiniteDilution);
+    if (!species.activities[hydrogen]) return {ActionStatus::Nonfinite, species.causes[hydrogen], {}, {}};
+    // EqID: aqueous_molality_ph
+    return {ActionStatus::Available, {}, species.activities[hydrogen], -*species.log_activities[hydrogen] / std::log(10.)};
+}
+
 ElectrolyteActivity electrolyte_activity(const HelmholtzModel &model, double t, double p,
                                          const std::vector<double> &solvent, const std::array<std::size_t, 2> &ions,
                                          const std::array<int, 2> &stoich, double molality,
@@ -1145,6 +1359,20 @@ ElectrolyteActivity electrolyte_activity(const HelmholtzModel &model, double t, 
     out.mean_ionic_mole_fraction_scale = std::exp(log_x);
     out.mean_ionic_log_molality_scale = log_x - std::log1p(ratio);
     out.mean_ionic_molality_scale = std::exp(out.mean_ionic_log_molality_scale);
+    // EqID: asymmetric_ionic_scales
+    const double rho = out.state.molar_density;
+    out.mean_ionic_molarity_scale = out.mean_ionic_mole_fraction_scale * (ref.solvent_state->molar_density / rho);
+    const double mass = solvent_kg_per_mol(model.parameters(), solvent, x);
+    out.solute_molalities.resize(x.size());
+    out.solute_molarities.resize(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (solvent[i] > 0) continue;
+        out.solute_molalities[i] = x[i] / mass;
+        out.solute_molarities[i] = rho * x[i];
+        const double z = model.parameters().charge_number[i];
+        out.ionic_strength_mol_per_kg += 0.5 * z * z * out.solute_molalities[i];
+        out.ionic_strength_mol_per_m3 += 0.5 * z * z * out.solute_molarities[i];
+    }
     if (ref.pure_solvent_state) {
         if (!molalities && molality < policy::OSMOTIC_MOLALITY_FLOOR.value)
             out.osmotic_coefficient = core::Stop::converged_to_floor;
