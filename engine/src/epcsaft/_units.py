@@ -19,13 +19,16 @@ class StatePointError(ValueError):
     """A state-point specification or property read has no admitted route."""
 
 
-def si(value: Any, unit: str, name: str, *, increment: bool = False,
-       scalar: bool = True, error: type[ValueError] = _core.ParameterError) -> Any:
+def si(value: Any, unit: str, name: str, *, increment: bool | None = None,
+       scalar: bool | None = None, error: type[ValueError] | None = None) -> Any:
     """Read a native magnitude, preserving explicit dimensions even in a Pint context."""
+    if error is None:
+        error = _core.ParameterError
     if not hasattr(value, "m_as"):
         if error is StatePointError and (isinstance(value, bool) or not isinstance(value, (Real, Decimal))):
             raise error(f"{name}: expected a real number")
         return value
+    scalar = scalar is not False
     target = unit or "dimensionless"
     raw = value.magnitude
     if scalar and (isinstance(raw, bool) or not isinstance(raw, (Real, Decimal))):
@@ -82,7 +85,7 @@ _PARAMETER_UNITS = {
 
 
 def parameter_unit(family: _core.ParameterFamily, parameters: Parameters | None = None,
-                   indices: Sequence[int] = ()) -> str:
+                   indices: Sequence[int] | None = None) -> str:
     if family != _F.TemperatureLawCoefficient:
         return _PARAMETER_UNITS.get(family, "")
     if parameters is not None and parameters._document is not None:

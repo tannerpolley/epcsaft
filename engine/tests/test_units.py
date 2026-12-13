@@ -53,6 +53,18 @@ def test_action_increments_and_pressure_scale() -> None:
         ParameterActionDirection(ParameterFamily.SigmaConstant, [0], Q(1, "K"))
 
 
+def test_solved_action_converts_only_labelled_parameter_increments() -> None:
+    families = [ParameterFamily.TemperatureLawCoefficient, ParameterFamily.SigmaConstant]
+    direction = eq.SolvedStateActionDirection(
+        0., 0., [0.], [0., Q(1., "nm")], parameter_families=families, volume_m3_per_mol=Q(2., "L/mol"),
+    )
+    assert direction.active_parameters == [0., 10.]
+    assert direction.volume_m3_per_mol == pytest.approx(.002, abs=0, rel=1e-10)
+    assert direction.volume_m3 == 0.
+    with pytest.raises(ParameterError, match="angstrom"):
+        eq.SolvedStateActionDirection(0., 0., [0.], [0., Q(0., "K")], parameter_families=families)
+
+
 def test_reference_and_mass_conversion() -> None:
     model = held()
     ions = ("sodium-cation", "chloride-anion")

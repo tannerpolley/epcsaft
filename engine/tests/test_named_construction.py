@@ -6,7 +6,10 @@ from shutil import copytree
 
 import pytest
 
-from epcsaft import Mixture, ParameterError, Parameters, Pure, installed_packet_root
+from epcsaft import (
+    DensityActionDirection, Mixture, ParameterError, Parameters, PressureActionDirection,
+    PropertyObservable, Pure, installed_packet_root,
+)
 from epcsaft.eos import ActiveParameter, ParameterFamily, property_asl_record
 from tests.packets import PACKETS
 
@@ -40,6 +43,16 @@ def test_alias_in_unlocked_catalog(tmp_path: Path) -> None:
     assert model.component_ids == ("water",)
     assert model.packet_provenance[0]["packet_fingerprint"] is None
     assert property_asl_record(model) == property_asl_record(Pure(Parameters.from_packets(root, [(PURE, ["water"])])))
+
+
+def test_named_pure_accepts_omitted_action_increments() -> None:
+    model = Pure.from_name("water", packet=PURE)
+    density = model.density_actions(300., 20., observables=[PropertyObservable.ResidualEnthalpy],
+                                    directions=[DensityActionDirection()])
+    pressure = model.pressure_actions(300., 1000., phase="vapor", observables=[],
+                                      directions=[PressureActionDirection()])
+    assert density.results[0].action == 0.
+    assert pressure.density_action == [0.]
 
 
 def test_pair_overrides_reach_native_slots() -> None:

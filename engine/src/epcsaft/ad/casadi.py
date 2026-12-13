@@ -6,7 +6,7 @@ from typing import Any
 from .actions import ActionMap
 
 
-def callback(mapping: ActionMap, *, name: str = "epcsaft") -> Any:
+def callback(mapping: ActionMap, *, name: str | None = None) -> Any:
     """Create a CasADi Callback from an independent point to ordered observables.
 
     Keep the returned object alive while using any graph built from it. It owns
@@ -23,7 +23,7 @@ def callback(mapping: ActionMap, *, name: str = "epcsaft") -> Any:
     n, m = len(mapping.inputs), len(mapping.outputs)
 
     class EngineCallback(ca.Callback):  # type: ignore[misc, name-defined]
-        def __init__(self, label: str, actions: ActionMap, *, derivative: bool = False) -> None:
+        def __init__(self, label: str, actions: ActionMap, *, derivative: bool) -> None:
             super().__init__()
             self._actions = actions
             self._derivative = derivative
@@ -55,4 +55,4 @@ def callback(mapping: ActionMap, *, name: str = "epcsaft") -> Any:
                 self._jacobian = EngineCallback(name, self._actions, derivative=True)
             return self._jacobian
 
-    return EngineCallback(name, mapping)
+    return EngineCallback("epcsaft" if name is None else name, mapping, derivative=False)

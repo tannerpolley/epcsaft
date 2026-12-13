@@ -11,7 +11,7 @@ from ._core import (
     LogFugacityTerms, ParameterError, PropertyActionBatch,
     PropertyObservable, State, StateBatch, VirialCoefficientActions, VirialCoefficients,
 )
-from ._declarations import set_fields as _set_fields
+from ._declarations import set_fields as _set_fields, supplied as _supplied
 from ._units import parameter_unit, si, values as _values
 from .equilibrium.problem import _vector
 from .parameters import Parameters
@@ -152,7 +152,7 @@ class _StateInputs:
         """
         direction = [] if composition_direction is None else self._composition(composition_direction)
         dt = si(temperature_direction, "K", "temperature_direction", increment=True)
-        return self._model.virial_coefficient_actions(si(T, "K", "T"), self._composition(x), dt or 0.0, direction)
+        return self._model.virial_coefficient_actions(si(T, "K", "T"), self._composition(x), 0.0 if dt is None else dt, direction)
 
     def state(
         self,
@@ -554,14 +554,14 @@ class _StateInputs:
         Partial results retain budget/domain causes; a finite scan is not a proof
         that no additional root exists (ALG-DENSITY).
         """
-        fields = dict(
+        fields = _supplied(
             nodes=_values(nodes, "mol/m**3", "nodes"), density_tolerance=si(density_tolerance, "mol/m**3", "density_tolerance"),
             log_tolerance=si(log_tolerance, "", "log_tolerance"),
             max_evaluations=max_evaluations, max_seconds=si(max_seconds, "s", "max_seconds"), adaptive=adaptive,
             finite_anchor=si(finite_anchor, "mol/m**3", "finite_anchor"),
             finite_upper=si(finite_upper, "mol/m**3", "finite_upper"), evaluation_order=evaluation_order,
         )
-        request = _set_fields(_core.DensityDiagnosticRequest(), **{name: value for name, value in fields.items() if value is not None})
+        request = _set_fields(_core.DensityDiagnosticRequest(), **fields)
         return self._model.density_diagnostics(si(T, "K", "T"), si(P, "Pa", "P"), self._composition(x), request)
 
 
@@ -608,16 +608,24 @@ class ParameterActionDirection(_core.ParameterActionDirection):
 class DensityActionDirection(_core.DensityActionDirection):
     """Density-chart increments in K, mol/m³ and dimensionless composition."""
 
-    def __init__(self, temperature: float = 0.0, molar_density: float = 0.0, composition: Sequence[float] = (),
-                 parameter: Sequence[_core.ParameterActionDirection] = ()) -> None:
-        super().__init__(si(temperature, "K", "temperature", increment=True), si(molar_density, "mol/m**3", "molar_density"),
-                         _values(composition, "", "composition"), parameter)
+    def __init__(self, temperature: float | None = None, molar_density: float | None = None,
+                 composition: Sequence[float] | None = None,
+                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> None:
+        super().__init__(**_supplied(
+            temperature=si(temperature, "K", "temperature", increment=True),
+            molar_density=si(molar_density, "mol/m**3", "molar_density"),
+            composition=_values(composition, "", "composition"), parameter=parameter,
+        ))
 
 
 class PressureActionDirection(_core.PressureActionDirection):
     """Pressure-chart increments in K, Pa and dimensionless composition."""
 
-    def __init__(self, temperature: float = 0.0, pressure: float = 0.0, composition: Sequence[float] = (),
-                 parameter: Sequence[_core.ParameterActionDirection] = ()) -> None:
-        super().__init__(si(temperature, "K", "temperature", increment=True), si(pressure, "Pa", "pressure"),
-                         _values(composition, "", "composition"), parameter)
+    def __init__(self, temperature: float | None = None, pressure: float | None = None,
+                 composition: Sequence[float] | None = None,
+                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> None:
+        super().__init__(**_supplied(
+            temperature=si(temperature, "K", "temperature", increment=True),
+            pressure=si(pressure, "Pa", "pressure"),
+            composition=_values(composition, "", "composition"), parameter=parameter,
+        ))

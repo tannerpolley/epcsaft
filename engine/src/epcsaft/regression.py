@@ -416,7 +416,7 @@ def reaction_enthalpy_shift(name: str, *, pivot_temperature: float, origin: floa
     )
 
 
-def _composition(parameters: Parameters, mapping: Mapping[str, float], what: str, unit: str = "") -> list[float]:
+def _composition(parameters: Parameters, mapping: Mapping[str, float], what: str, unit: str) -> list[float]:
     ids = parameters.component_ids
     for name in mapping:
         _index(ids, name, what)
@@ -453,7 +453,7 @@ def _observation_unit(kind: ObservationKind, mass_basis: bool) -> str:
 
 
 def measurement_uncertainty(observations: Sequence[Observation], *, output_sigma: Sequence[float],
-                            groups: Sequence[MeasurementGroup] = (), weights: Sequence[float] | None = None,
+                            groups: Sequence[MeasurementGroup] | None = None, weights: Sequence[float] | None = None,
                             covariance: Sequence[float] | None = None, correlation: Sequence[float] | None = None,
                             ) -> MeasurementUncertainty:
     """Declare output errors and optional flattened row-major joint measurement errors.
@@ -464,14 +464,16 @@ def measurement_uncertainty(observations: Sequence[Observation], *, output_sigma
     excluded. Native admission and whitening apply to the converted record.
     """
     units = [_observation_unit(row.kind, row.mass_basis) for row in observations]
-    result = _set_fields(MeasurementUncertainty(), groups=list(groups), correlation=values(correlation, "", "correlation"),
+    result = _set_fields(MeasurementUncertainty(), correlation=values(correlation, "", "correlation"),
                          output_sigma=[si(s, unit, "output_sigma", increment=True)
                                        for s, unit in zip(output_sigma, units, strict=True)])
+    if groups is not None:
+        result.groups = list(groups)
     if covariance is not None:
         active = {i for i, row in enumerate(observations) if row.kind != ObservationKind.Stability
                   and (weights is None or len(weights) == 0 or weights[i] > 0)}
         axes = [unit or "1" for i, unit in enumerate(units) if i in active]
-        axes.extend(item.unit for group in groups if active.intersection(group.rows) for item in group.inputs if item.sigma > 0)
+        axes.extend(item.unit for group in result.groups if active.intersection(group.rows) for item in group.inputs if item.sigma > 0)
         products = (f"({left})*({right})" for left in axes for right in axes)
         result.covariance = [si(v, unit, "covariance") for v, unit in zip(covariance, products, strict=True)]
     return result
@@ -597,7 +599,7 @@ def _pressure_closed(parameters: Parameters, kind: ObservationKind, T: float, P:
                      phase: str, observed: float, form: str, scale: float | None, mass_basis: bool) -> Observation:
     result = _set_fields(
         Observation(), kind=kind, temperature=si(T, "K", "T"), pressure=si(P, "Pa", "P"),
-        composition=_composition(parameters, x, "species"), branch=_branch(phase)
+        composition=_composition(parameters, x, "species", ""), branch=_branch(phase)
     )
     return _finish(result, observed, form, scale, mass_basis)
 
@@ -773,7 +775,7 @@ def countercurrent_concentration(
     def columns(mapping: Mapping[str, Mapping[str, float]]) -> list[list[float]]:
         transfer = [[0.0] * len(ids) for _ in ids]
         for name, column in mapping.items():
-            transfer[_index(ids, name, "outlet component")] = _composition(parameters, column, "feed component")
+            transfer[_index(ids, name, "outlet component")] = _composition(parameters, column, "feed component", "")
         return transfer
 
     linked = _core._Countercurrent()

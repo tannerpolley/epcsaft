@@ -38,7 +38,7 @@ _POINT_UNITS = {"temperature": "K", "pressure": "Pa", "fluid_amount_mol": "mol",
                 "feed_composition": "1", "electric_potential_difference_v": "V"}
 
 
-def _plain(value: Any, nonfinite: dict[str, str], path: str = "") -> Any:
+def _plain(value: Any, nonfinite: dict[str, str], path: str) -> Any:
     if isinstance(value, Enum):
         return value.name
     if isinstance(value, float) and not math.isfinite(value):
@@ -91,7 +91,7 @@ def to_dict(self: _Result) -> _Record:
     from . import provenance
 
     nonfinite: dict[str, str] = {}
-    data: _Record = _plain(self, nonfinite)
+    data: _Record = _plain(self, nonfinite, "")
     source, revision = provenance()
     axes: _Record
     if isinstance(self, _core.StateBatch):
@@ -149,8 +149,8 @@ def to_numpy(self: _Result) -> _Record:
     dimensions: dict[str, tuple[str, ...]] = {}
     arrays: _Record = {}
 
-    def add(name: str, values: Any, *dims: str, dtype: type = float) -> None:
-        arrays[name] = np.asarray(values, dtype=dtype).reshape(tuple(len(axes[d]) for d in dims))
+    def add(name: str, values: Any, *dims: str, dtype: type | None = None) -> None:
+        arrays[name] = np.asarray(values, dtype=float if dtype is None else dtype).reshape(tuple(len(axes[d]) for d in dims))
         dimensions[name] = dims
 
     if isinstance(self, _core.StateBatch):

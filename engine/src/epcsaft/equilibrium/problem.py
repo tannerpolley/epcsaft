@@ -14,7 +14,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from .. import _core
-from .._declarations import set_fields as _set_fields
+from .._declarations import set_fields as _set_fields, supplied as _supplied
 from .._log import logged
 from .._units import TARGET_UNITS, parameter_unit, si, values as _values
 from ..parameters import _record_document
@@ -1023,11 +1023,11 @@ class ReactionLogPolynomial(_core.ReactionLogPolynomial):
 
     def __init__(self, a: float, b: float, c: float, d: float, reference_temperature: float,
                  temperature_min: float, temperature_max: float, standard_state_id: str,
-                 e: float = 0.0, f: float = 0.0) -> None:
+                 e: float | None = None, f: float | None = None) -> None:
         super().__init__(si(a, "", "a"), si(b, "K", "b", increment=True), si(c, "", "c"), si(d, "1/K", "d"),
                          si(reference_temperature, "K", "reference_temperature"),
                          si(temperature_min, "K", "temperature_min"), si(temperature_max, "K", "temperature_max"),
-                         standard_state_id, si(e, "K**2", "e"), si(f, "1/K**2", "f"))
+                         standard_state_id, **_supplied(e=si(e, "K**2", "e"), f=si(f, "1/K**2", "f")))
 
 
 class SolvedStateActionDirection(_core.SolvedStateActionDirection):
@@ -1037,23 +1037,27 @@ class SolvedStateActionDirection(_core.SolvedStateActionDirection):
     """
 
     def __init__(self, temperature_k: float, pressure_pa: float, feed_amounts_mol: Sequence[float],
-                 active_parameters: Sequence[float], reaction_coefficients: Sequence[Sequence[float]] = (),
-                 enthalpy_j: float = 0.0, entropy_j_per_k: float = 0.0, volume_m3: float = 0.0,
-                 internal_energy_j: float = 0.0, *, enthalpy_j_per_mol: float = 0.0,
-                 entropy_j_per_mol_k: float = 0.0, volume_m3_per_mol: float = 0.0,
-                 internal_energy_j_per_mol: float = 0.0,
+                 active_parameters: Sequence[float], reaction_coefficients: Sequence[Sequence[float]] | None = None,
+                 enthalpy_j: float | None = None, entropy_j_per_k: float | None = None, volume_m3: float | None = None,
+                 internal_energy_j: float | None = None, *, enthalpy_j_per_mol: float | None = None,
+                 entropy_j_per_mol_k: float | None = None, volume_m3_per_mol: float | None = None,
+                 internal_energy_j_per_mol: float | None = None,
                  parameter_families: Sequence[_core.ParameterFamily] | None = None) -> None:
         if parameter_families is not None:
             active_parameters = [si(value, parameter_unit(family), "active_parameters", increment=True)
+                                 if hasattr(value, "m_as") else value
                                  for value, family in zip(active_parameters, parameter_families, strict=True)]
         elif any(hasattr(value, "m_as") for value in active_parameters):
             raise _core.ParameterError("quantity-valued active_parameters require parameter_families in model order")
-        coefficients = [[si(value, unit, "reaction_coefficients", increment=True)
-                         for value, unit in zip(row, ("", "K", "", "1/K"), strict=True)] for row in reaction_coefficients]
         targets = locals()
+        options = {key: si(targets[key], unit, key) for key, unit in TARGET_UNITS.items() if targets[key] is not None}
+        if reaction_coefficients is not None:
+            options["reaction_coefficients"] = [
+                [si(value, unit, "reaction_coefficients", increment=True)
+                 for value, unit in zip(row, ("", "K", "", "1/K"), strict=True)] for row in reaction_coefficients
+            ]
         super().__init__(si(temperature_k, "K", "temperature_k", increment=True), si(pressure_pa, "Pa", "pressure_pa"),
-                         _values(feed_amounts_mol, "mol", "feed_amounts_mol"), active_parameters, coefficients,
-                         **{key: si(targets[key], unit, key) for key, unit in TARGET_UNITS.items()})
+                         _values(feed_amounts_mol, "mol", "feed_amounts_mol"), active_parameters, **options)
 
 
 solved_state_actions = _core.solved_state_actions

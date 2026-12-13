@@ -130,7 +130,7 @@ class _Composition:
         free = tuple(i for i in range(len(z)) if i not in (balance, counterion))
         return cls(_vector(center, len(z)), z, balance, counterion, free)
 
-    def lift(self, coords: Vector, *, point: bool = False) -> Vector:
+    def lift(self, coords: Vector, *, point: bool) -> Vector:
         dx = [0.0] * len(self.center)
         for i, value in zip(self.free, coords, strict=True):
             dx[i] = value - self.center[i] if point else value
@@ -213,9 +213,9 @@ def _properties(model: Mixture, T: float, coordinate: float, x: Sequence[float] 
         composition = chart.lift(q[2:], point=True)
         if phase is None:
             return [model.density_actions(*q[:2], x=composition, observables=obs, directions=[
-                DensityActionDirection(d[0], d[1], chart.lift(d[2:])) for d in directions
+                DensityActionDirection(d[0], d[1], chart.lift(d[2:], point=False)) for d in directions
             ]) for directions in requests]
-        paths = [[PressureActionDirection(d[0], d[1], chart.lift(d[2:])) for d in ds] for ds in requests]
+        paths = [[PressureActionDirection(d[0], d[1], chart.lift(d[2:], point=False)) for d in ds] for ds in requests]
         if len(paths) > 1 and len(paths[0]) == 1:
             batches = model.pressure_first_actions(*q[:2], x=composition, phase=phase, observables=obs,
                                                    directions=[ds[0] for ds in paths])
@@ -272,7 +272,7 @@ def solved(model: Mixture, result: eq.EquilibriumResult, *,
         tp = [0.0, 0.0]
         for k, (i, _) in enumerate(controls):
             tp[i] = d[k]
-        return eq.SolvedStateActionDirection(tp[0], tp[1], chart.lift(d[len(controls):]), active)
+        return eq.SolvedStateActionDirection(tp[0], tp[1], chart.lift(d[len(controls):], point=False), active)
 
     def evaluate(q: Vector, requests: tuple[Directions, ...]) -> Sequence[eq.SolvedStateActionBatch]:
         system, state = compiled, result
