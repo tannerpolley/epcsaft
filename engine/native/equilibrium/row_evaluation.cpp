@@ -36,7 +36,8 @@ struct ReferenceCenter {
             references.push_back(*laws[row].reference);
         }
         auto result = reaction_references(model, T, P, *declaration, nu, references, jets.pressure_order,
-            anchor, jets.temperature_order, jets.parameters, jets.reference_order, nullptr, jets.pairs, thermal_parameters);
+            anchor, jets.temperature_order, jets.parameters, jets.reference_order, nullptr, jets.pairs, thermal_parameters,
+            jets.errors);
         for (std::size_t i = 0; i < rows.size(); ++i) result[i].reaction_index = rows[i];
         return result;
     }
@@ -174,7 +175,7 @@ std::vector<ReactionSpec> central_reference_reactions(const HelmholtzModel& mode
     const ReferenceCenter center{model, problem.source_reference, T, P};
     const auto anchor = fixed ? solvent_anchor(*fixed) : std::nullopt;
     std::vector<NeutralReferenceReactionDiagnostic> resolved;
-    if (fixed && !jets.temperature_order && jets.parameters.empty() && jets.pressure_order <= 2)
+    if (fixed && !jets.errors && !jets.temperature_order && jets.parameters.empty() && jets.pressure_order <= 2)
         for (const auto& ref : *fixed)
             if (consumed || laws[ref.reaction_index].reference->reference_pressure_pa) resolved.push_back(ref);
     diagnostics.clear();

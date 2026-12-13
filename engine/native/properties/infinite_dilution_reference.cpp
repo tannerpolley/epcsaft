@@ -116,6 +116,14 @@ State reference_state(const HelmholtzModel &model, double t, double p, const std
     return state;
 }
 
+double reference_pressure_error(const State &s, double rt) {
+    const auto &closure = *s.density_pressure_closure;
+    const double rho = s.molar_density;
+    return std::abs(closure.signed_residual_pa) +
+        properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
+        s.density_convergence->floor.value_or(0) * rho * rt;
+}
+
 // EqID: reference_single_insertion_taylor. The batch shares the pressure lift across insertion rows.
 struct ReferencePoint {
     const HelmholtzModel &model;
@@ -125,12 +133,13 @@ struct ReferencePoint {
     const std::vector<double> &values;
 
     ReferenceTaylor series(const std::vector<double> &insertion, const PressureActionDirection &direction,
-                           std::size_t order, bool dilute) const {
+                           std::size_t order, bool dilute, ReferenceTaylorError *error = nullptr) const {
         return model.reference_taylor(temperature, 1 / state.molar_density, state.composition, insertion, direction,
-                                      order, dilute, nullptr, &batch);
+                                      order, dilute, error, &batch);
     }
 
-    ResidualEnergyAction contract(const std::vector<double> &insertion, Column column, bool dilute) const {
+    ResidualEnergyAction contract(const std::vector<double> &insertion, Column column, bool dilute,
+                                  ReferenceTaylorError *error = nullptr) const {
         ResidualEnergyAction out;
         if (!(state.molar_density > 0) || !std::isfinite(state.molar_density) ||
             !(state.pressure_density_derivative > 0) || !std::isfinite(state.pressure_density_derivative)) {
@@ -163,7 +172,7 @@ struct ReferencePoint {
                 direction.parameter.push_back({parameter.family, parameter.indices, sign(nt + np + j) * scales[j]});
             }
             if (mask && direction.temperature == 0 && direction.pressure == 0 && direction.parameter.empty()) continue;
-            const auto part = series(insertion, direction, order, dilute);
+            const auto part = series(insertion, direction, order, dilute, error);
             add_reference_work(out.diagnostics, part.diagnostics);
             out.status = part.status;
             if (out.status != ActionStatus::Available) return out;
@@ -171,12 +180,43 @@ struct ReferencePoint {
             for (std::size_t j = 0; j < order; ++j) weight *= sign(j);
             sum += weight * part.contraction[order];
         }
-        sum /= paths * std::pow(temperature, int(nt)) * std::pow(pressure_scale, int(np)) * scales[0] * scales[1];
+        const double scale = paths * std::pow(temperature, int(nt)) * std::pow(pressure_scale, int(np)) * scales[0] * scales[1];
+        sum /= scale;
+        if (error && order == 1) {
+            error->fixed[1] = error->fixed[1] / scale + std::numeric_limits<double>::epsilon() * std::abs(sum);
+            error->pressure[1] /= scale;
+            error->pressure_floor[1] /= scale;
+        }
         if (std::isfinite(sum))
             out.action = sum;
         else
             out.status = ActionStatus::Nonfinite;
         return out;
+    }
+
+    double closed_error(const std::vector<double> &insertion, Column column, bool dilute,
+                        const ReferenceTaylorError &error, PropertyActionDiagnostics &work) const {
+        if (!state.density_pressure_closure || !state.density_convergence)
+            throw std::runtime_error("reference pressure closure unavailable");
+        // The published root may have used wider arithmetic. Cover the actual lifted pressure as well.
+        const double root = reference_pressure_error(state, GAS_CONSTANT_J_PER_MOL_K * temperature);
+        const double lifted = std::abs(error.pressure[0] - state.density_pressure_closure->target_pressure_pa)
+                            + error.pressure_floor[0];
+        if (!std::isfinite(root) || !std::isfinite(lifted))
+            throw std::runtime_error("nonfinite reference pressure closure error");
+        const double dp = std::max(root, lifted);
+        const auto pressure_partial = [&](Column c) {
+            ++c.p; // Source pressure is a coordinate here even for a fixed-pressure standard.
+            const auto part = contract(insertion, c, dilute);
+            add_reference_work(work, part.diagnostics, false);
+            if (!part.action) throw std::runtime_error("reference source pressure partial unavailable, action status " +
+                                                       std::to_string(int(part.status)));
+            return std::abs(*part.action);
+        };
+        const double cp = pressure_partial({});
+        if (!column.t && !column.p && !column.first) return error.fixed[0] + cp * dp;
+        const double dp1 = std::abs(error.pressure[1] - double(column.p)) + error.pressure_floor[1];
+        return error.fixed[1] + pressure_partial(column) * dp + cp * dp1;
     }
 
     ResidualEnergyAction ionic_log_fugacity(const std::vector<double> &insertion, double pressure, Column column) const {
@@ -414,23 +454,41 @@ namespace {
 
 Derivative column_at(const HelmholtzModel &model, double t, const NeutralReferenceTrace &trace,
                      const std::vector<double> &n, Column column, bool fixed_pressure, ReferenceTaylorBatch &batch,
-                     const std::vector<double> &values) {
+                     const std::vector<double> &values, bool errors) {
     Derivative out{column.t, column.p, column.first, column.second, {}, 0.0, {}, {}};
+    if (errors) out.error = 0;
     if (fixed_pressure && column.p) return out;
+    if (errors && column.t + column.p + bool(column.first) + bool(column.second) > 1) {
+        out.error.reset();
+        out.error_cause = "reference error unavailable above first order";
+    }
     core::Scope scope("reference_column");
     try {
         trace.for_insertions(n, [&](const State &state, const std::vector<double> &insertion, bool dilute) {
-            const auto part = ReferencePoint{model, t, state, batch, values}.contract(insertion, column, dilute);
+            const ReferencePoint point{model, t, state, batch, values};
+            ReferenceTaylorError error;
+            const auto part = point.contract(insertion, column, dilute, out.error ? &error : nullptr);
             add_reference_work(out.diagnostics, part.diagnostics,
                                dilute || !out.diagnostics.pressure_density_derivative);
             out.action_status = part.status;
             if (!part.action) throw std::runtime_error("reference action status " + std::to_string(int(part.status)));
+            if (out.error) {
+                try {
+                    *out.error += point.closed_error(insertion, column, dilute, error, out.diagnostics);
+                    *out.error += std::numeric_limits<double>::epsilon() * (std::abs(*out.value) + std::abs(*part.action));
+                    if (!std::isfinite(*out.error)) throw std::runtime_error("nonfinite reference error");
+                } catch (const std::exception &failure) {
+                    out.error.reset();
+                    out.error_cause = failure.what();
+                }
+            }
             *out.value += *part.action;
             return out.value.has_value();
         });
         if (out.value && !std::isfinite(*out.value)) throw std::runtime_error("nonfinite reference contraction");
     } catch (const std::exception &error) {
         out.value.reset();
+        out.error.reset();
         out.message = error.what();
     }
     return out;
@@ -565,7 +623,7 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
                                             std::size_t pressure_order, std::optional<double> anchor,
                                             std::size_t temperature_order, const std::vector<std::size_t> &parameters,
                                             std::size_t order, std::vector<std::vector<Derivative>> *species_values,
-                                            const std::vector<std::size_t> &pairs, bool thermal_parameters) {
+                                            const std::vector<std::size_t> &pairs, bool thermal_parameters, bool errors) {
     core::Scope scope("reaction_references");
     if (rows.size() != references.size() || order > 4)
         throw std::invalid_argument("invalid neutral reference batch size or order");
@@ -594,7 +652,7 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
         inputs.insert(inputs.end(), {double(references[row].reference_pressure_pa.has_value()),
             references[row].reference_pressure_pa.value_or(0.0), double(references[row].source_basis)});
     }
-    inputs.push_back(double(species_values != nullptr));
+    inputs.insert(inputs.end(), {double(species_values != nullptr), double(errors)});
     auto stored = model.stored_references(inputs, 4, species_values ? 4 : 8 + active);
     if (stored && !species_values) return std::move(*stored);
     if (!stored) scope.probe("reference_cache_miss", 1.0);
@@ -613,7 +671,7 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
                     c.message = out.trace->causes[j];
                     c.action_status = ActionStatus::DensityUnavailable;
                 } else
-                    c = column_at(model, t, *out.trace, unit(columns.size(), j), {}, false, preparation, values);
+                    c = column_at(model, t, *out.trace, unit(columns.size(), j), {}, false, preparation, values, errors);
             }
         }
     };
@@ -726,7 +784,7 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
         out.solvent_density = trace->solvent->molar_density;
         out.density_convergence = trace->solvent->density_convergence;
         const auto column = [&](Column c) {
-            out.derivatives.push_back(column_at(model, t, *trace, n, c, fixed, preparation, values));
+            out.derivatives.push_back(column_at(model, t, *trace, n, c, fixed, preparation, values, errors));
         };
         column({});
         out.diagnostics = out.derivatives.front().diagnostics;
@@ -800,14 +858,6 @@ SpeciesActivities species_activities(const std::vector<double> &x, const State *
 namespace {
 
 enum class HenryRequest { Endpoint, Full };
-
-double reference_pressure_error(const State &s, double rt) {
-    const auto &closure = *s.density_pressure_closure;
-    const double rho = s.molar_density;
-    return std::abs(closure.signed_residual_pa) +
-        properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
-        s.density_convergence->floor.value_or(0) * rho * rt;
-}
 
 // EqID: henry_constant_px. One closed liquid and one pressure lift per direction for the whole probe set.
 std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, double p,

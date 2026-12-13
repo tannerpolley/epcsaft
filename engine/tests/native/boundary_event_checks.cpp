@@ -238,6 +238,91 @@ EquilibriumProblem salt(double molality) {
     return p;
 }
 
+void reference_errors() {
+    const auto model = brine();
+    const auto problem = salt(6.5);
+    const auto& nu = problem.solids[0].stoichiometry;
+    const double t = problem.temperature.value, p = problem.pressure.value, rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    const auto moving = [&](bool errors) {
+        return reaction_references(model, t, p, *problem.source_reference, {nu}, {{}}, 2, {}, 1, {0}, 2,
+                                   nullptr, {}, true, errors).front();
+    };
+    // Get independent source-pressure partials before warming the error-bearing cache.
+    const auto source = moving(false);
+    CHECK(!source.column(0,0,0).error);
+    const auto cp = std::abs(source.partial(0,1).value()), ctp = std::abs(source.partial(0,1,0).value());
+    const std::vector<double> water{1,0,0};
+    const auto pure = model.state_at_pressure(t, p, water, DensityBranch::Liquid, {}, false, true);
+    const auto& closure = *pure.density_pressure_closure;
+    const double rho = pure.molar_density;
+    const double dp = std::abs(closure.signed_residual_pa) +
+        properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
+        rt * rho * pure.density_convergence->floor.value_or(0);
+    PressureActionDirection theta;
+    theta.parameter.push_back({ParameterFamily::DispersionEnergyOverK,{1},1});
+    ReferenceTaylorError raw;
+    const auto path = model.reference_taylor(t, 1/rho, water, nu, theta, 1, true, &raw);
+    CHECK(path.status == PropertyActionStatus::Available);
+    // On a pure-water volume path there is no ionic insertion. The regular site
+    // equations give the same pressure adjoint, independent of the dilute tape.
+    const double volume = 1/rho;
+    const auto site = model.residual_coefficient_errors({{t,volume,1,0,0},{0,volume,0,0,0}}, pure.site_fractions);
+    CHECK(site[1] > 0 && raw.pressure_floor[0] >= rt * site[1] / volume);
+    CHECK(raw.pressure_floor[0] > properties::pressure_roundoff(rt, rho, rho - raw.pressure[0]/rt));
+    const double floor = raw.fixed[1] + ctp * dp + cp * (std::abs(raw.pressure[1]) + raw.pressure_floor[1]);
+    CHECK(ctp * dp > 0 && cp > 0);
+    ReferenceJets jets;
+    jets.parameters = {0};
+    jets.temperature_order = 1;
+    jets.errors = true;
+    const auto fixed = solid_log_k(model, t, 2*p, problem.source_reference, problem.solids, jets).at(0).reference;
+    const auto regular = moving(true);
+    CHECK(fixed.partial(0,1) == 0 && fixed.column(0,1,{}).error == 0);
+    // A relative-density pressure path has a large Pa scale. Only the differentiated
+    // defect and fixed-path terms need conversion back to one Pa.
+    PressureActionDirection pressure;
+    pressure.pressure = rho * pure.pressure_density_derivative;
+    ReferenceTaylorError lifted;
+    const auto pp = model.reference_taylor(t, volume, water, nu, pressure, 1, true, &lifted);
+    CHECK(pp.status == PropertyActionStatus::Available);
+    const double dp1 = std::abs(lifted.pressure[1]/pressure.pressure - 1) + lifted.pressure_floor[1]/pressure.pressure;
+    const double up = std::abs(source.partial(0,2).value()) *
+        std::max(dp, std::abs(lifted.pressure[0]-p) + lifted.pressure_floor[0]) +
+        cp * dp1 + lifted.fixed[1]/pressure.pressure + 2*std::numeric_limits<double>::epsilon()*cp;
+    CHECK(up > 0 && std::abs(regular.column(0,1,{}).error.value() - up) <= 1e-10 * up);
+    CHECK(regular.column(0,1,0).error_cause && !regular.column(0,1,0).error);
+    for (const auto* ref : {&fixed, &regular}) {
+        const auto action = ref->column(0,0,0);
+        std::printf("halite C_theta %.17g +/- %.17g per K, source %.17g Pa, mixed %.17g per Pa K, "
+                    "reconstructed %.17g per K, %.17g decades/K\n",
+                    action.value, action.error.value(), dp, ctp, floor, floor/std::log(10.0));
+        CHECK(action.value == source.partial(0,0,0) && action.error.value() >= floor);
+        CHECK(ref->column(0,0,{}).error.value() >= raw.fixed[0] + cp * dp);
+        CHECK(ref->column(1,0,{}).error.value() > 0);
+    }
+    CHECK(!moving(false).column(0,0,0).error);
+
+    // Identical species cancel both the insertion and the log-volume gauge, in a single
+    // dilute contraction and across separate solvent and pure-liquid pressure closures.
+    const HelmholtzModel pair(properties_support::identical_ethane_pair());
+    const ReactionReference basis{{}, ReferenceSourceBasis::RawMoleFractionInfiniteDilution};
+    NeutralReferenceDeclaration declaration{0,{0,1},1,{}};
+    for (bool separate : {false,true}) {
+        if (separate) declaration.species_reference = {SpeciesReference::InfiniteDilution, SpeciesReference::PureLiquid};
+        const auto rows = reaction_references(pair, 200, properties_support::ethane_two_root_pressure, declaration,
+            {{-1,1},{-1,0},{0,1}}, {basis,basis,basis}, 1, {}, 1, {}, 0, nullptr, {}, true, true);
+        for (const auto& orders : {std::pair{0,0}, std::pair{1,0}, std::pair{0,1}}) {
+            const auto [a,b] = orders;
+            const auto sum = rows[0].column(a,b,{});
+            const double parts = std::abs(rows[1].partial(a,b).value()) + std::abs(rows[2].partial(a,b).value());
+            CHECK(parts > 0 && std::abs(sum.value) <= sum.error.value());
+            CHECK(sum.error.value() >= std::numeric_limits<double>::epsilon() * parts);
+            if (separate) CHECK(sum.error.value() >= rows[1].column(a,b,{}).error.value() +
+                                                      rows[2].column(a,b,{}).error.value());
+        }
+    }
+}
+
 Operand saturation(const HelmholtzModel& model) {
     const auto r = solve(model,salt(6.5));
     CHECK(r.solid_amounts[0] > 0 && std::abs(r.solid_affinity_decades[0]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
@@ -358,6 +443,7 @@ int main(int argc, char** argv) {
     return recording_support::run(argc, argv, {
         {{"native.boundary-event.bubble", "bubble"}, bubble},
         {{"native.boundary-event.halite", "halite"}, halite},
+        {{"native.boundary-event.reference-errors", "reference-errors"}, reference_errors},
         {{"native.boundary-event.coalescence", "coalescence"}, coalescence},
     });
 }

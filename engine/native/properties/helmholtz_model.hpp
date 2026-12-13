@@ -304,6 +304,7 @@ struct ReferenceTaylor final {
     PropertyActionDiagnostics diagnostics;
 };
 struct ReferenceTaylorError final {
+    // Same physical path as ReferenceTaylor. Pressure and its floor are in Pa per path unit.
     std::array<double, 2> fixed{}, pressure{}, pressure_floor{};
     double temperature_coefficient = 0.0;
 };
@@ -624,6 +625,8 @@ struct ReferenceColumn final {
     ReferenceColumnState state;
     double value = 0.0;
     const std::string* cause = nullptr;
+    std::optional<double> error{};
+    const std::string* error_cause = nullptr;
 };
 
 struct NeutralReferenceTrace;
@@ -644,13 +647,16 @@ struct NeutralReferenceReactionDiagnostic final {
         std::optional<double> value;
         std::string message;
         std::optional<PropertyActionStatus> action_status;
+        std::optional<double> error{};
+        std::string error_cause{};
     };
     std::vector<Derivative> derivatives;  // raw SI partials; system-P zeros for fixed sources
     ReferenceColumn column(std::size_t a, std::size_t b, std::optional<std::size_t> p,
                            std::optional<std::size_t> q = std::nullopt) const {
         for (const auto& d : derivatives)
             if (d.temperature_order == a && d.pressure_order == b && d.parameter == p && d.second_parameter == q)
-                return d.value ? ReferenceColumn{ReferenceColumnState::Available, *d.value}
+                return d.value ? ReferenceColumn{ReferenceColumnState::Available, *d.value, nullptr, d.error,
+                                                 d.error_cause.empty() ? nullptr : &d.error_cause}
                                : ReferenceColumn{ReferenceColumnState::Refused, 0.0, &d.message};
         const bool reached = status == NeutralReferenceStatus::Available;
         return {reached ? ReferenceColumnState::NotRequested : ReferenceColumnState::Refused, 0.0, &message};
@@ -959,7 +965,8 @@ EPC_API std::vector<NeutralReferenceReactionDiagnostic> reaction_references(
     std::size_t reference_order = 0,  // consumed C3/C4 and one-theta columns; 0 preserves lower work
     std::vector<std::vector<NeutralReferenceReactionDiagnostic::Derivative>>* species_values = nullptr,
     const std::vector<std::size_t>& pair_coordinates = {},  // ascending; d2C/dtheta_a dtheta_b for a <= b among them
-    bool temperature_parameter_jets = true  // include d2C/dT dtheta when T and parameter jets are requested
+    bool temperature_parameter_jets = true,  // include d2C/dT dtheta when T and parameter jets are requested
+    bool errors = false  // absolute errors for the center and first partials in their own SI units
 );
 
 // Fixed T, P and background, in active parameter order. Log derivatives use natural logs.
