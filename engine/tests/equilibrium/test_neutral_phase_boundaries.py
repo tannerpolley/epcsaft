@@ -90,6 +90,9 @@ def test_bubble_boundary_actions(evidence: Any) -> None:
     same(evidence, "bubble/event/pressure_pa_per_k", result.location.action, dp_dt, rtol=1e-10)
     left, right = result.event.before, result.event.after
     assert left.actions is not None and right.actions is not None
+    absent_share = left.actions.results[0]
+    assert absent_share.status == eq.SolvedStateActionStatus.Available
+    assert absent_share.value == absent_share.action == 0
     for absent in left.actions.results[1:3]:
         assert absent.status == eq.SolvedStateActionStatus.PhaseBoundaryNotDifferentiable
         assert absent.value is absent.action is None
