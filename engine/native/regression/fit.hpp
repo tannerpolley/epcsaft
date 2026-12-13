@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 
 #include "regression/coordinates.hpp"
@@ -227,6 +228,10 @@ struct FitResult final {
     policy::SolverOptions solver_options;
     // Ceres: converged | limit_reached | initial_evaluation_failed | failed | invalid_setup;
     // minimax: converged | limit_or_failure | point_evaluated | invalid_setup.
+    FitTermination termination_kind = FitTermination::NotRun;
+    bool settled() const {
+        return termination_kind == FitTermination::Settled || termination_kind == FitTermination::AllHeld;
+    }
     std::string status = "invalid_setup";
     std::string termination = "not_run";
     std::string message;
@@ -309,11 +314,14 @@ class FitPointEvaluator final {
 public:
     explicit FitPointEvaluator(FitRequest request, bool design = false,
         const std::vector<Observation>* coordinate_sources = nullptr);
+    FitPointEvaluator(FitRequest request, std::chrono::steady_clock::time_point screen_deadline);
     ~FitPointEvaluator();
     FitPointEvaluator(const FitPointEvaluator&) = delete;
     FitPointEvaluator& operator=(const FitPointEvaluator&) = delete;
 
     FitPoint evaluate(const std::vector<double>& point, bool gradient);
+    std::vector<double> declared_start() const;
+    const auto& bounds() const { return bounds_; }
     std::string target_kind() const;
     std::vector<double> scales() const;
     std::pair<std::size_t, std::vector<double>> information_rows() const;
@@ -321,6 +329,8 @@ public:
     FitPoint design_row(Observation row, double weight, const std::vector<double>& point) const;
 
 private:
+    FitPointEvaluator(FitRequest request, bool design, const std::vector<Observation>* coordinate_sources,
+        std::optional<std::chrono::steady_clock::time_point> screen_deadline);
     FitResult diagnostics_;
     std::unique_ptr<ObservationEvaluator::Impl> evaluator_;
     std::pair<std::vector<double>, std::vector<double>> bounds_;
@@ -339,6 +349,9 @@ EPC_API FitInterruptPoll set_fit_interrupt_poll(FitInterruptPoll poll);
 struct EPC_EXCEPTION FitInterrupted final {};
 EPC_API FitResult fit(const FitRequest& request, const std::vector<Observation>& prediction_rows = {});
 EPC_API FitResult fit_from_start(FitRequest request, const std::vector<double>& start);
+// A null start uses the request's declared start without rebasing its physical values.
+FitResult fit_from_start(FitRequest request, const std::vector<double>* start,
+    std::optional<std::chrono::steady_clock::time_point> deadline);
 EPC_API std::vector<FitResult> fit_sequence(FitRequest request, const std::vector<std::vector<double>>& starts,
     int iterations, double seconds, const std::vector<Observation>& prediction_rows = {});  // shared budgets, ordered results; unstarted points are absent
 

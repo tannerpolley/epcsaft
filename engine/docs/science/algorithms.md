@@ -4300,6 +4300,59 @@ minimized over nuisance coordinates. The lowest usable converged grid fit below
 the base by more than the relative function tolerance is reported as a lower
 minimum found. A flat grid shows numerical insensitivity on the sampled branch.
 
+### Bounded global search and local polishes
+
+Declare the sampler, point count $N$, seed, optional differential evolution
+controls, screen evaluation budget, polish count $K$, optimizer-space
+separation $d$, iteration limit per polish and wall time for the whole run.
+Minimax is refused. Each optimizer column, including reconciled inputs,
+requires finite bounds. The screen evaluates EqID: `robust_fit_objective`
+without observation actions or warm starts between samples.
+
+Count the declared start as sample zero in addition to $N$ sampler points.
+Sobol uses the first 32 dimensions of the [Joe–Kuo direction numbers][joe-kuo]
+in Gray-code order, skipping the origin. Latin hypercube independently
+permutes $N$ centered strata in each dimension. Both samplers map the unit
+box to the declared bounds. Latin-hypercube permutations and differential
+evolution use the declared seed with the native 64-bit Mersenne Twister,
+rejection for integer draws and the high 53 bits for unit-interval draws.
+An unavailable screen point retains its typed cause and has no cost.
+
+For differential evolution, declare $NP\ge 4$, the number of generations,
+$0<F_{\mathrm{DE}}\le 2$ and $0\le CR\le 1$. Start with the lowest-cost
+$NP$ successful screened points, breaking ties by sample order. With fewer than $NP$ usable
+points, report the requested and available population and skip evolution.
+Draw all EqID: `regression_global_trial` trials in target order against the
+same generation. After evaluating them, replace each parent only for an
+available trial of equal or lower cost. Keep the best population cost for
+each completed generation and retain the evaluated trials of a partial
+generation.
+
+Sort successful screened and evolved points by cost and sample index.
+Reserve the declared start separately and skip exact copies of that point.
+Select up to $K$ with infinity-norm distances strictly greater than $d$
+from every prior selection. Polish the declared start first, outside $K$,
+then polish each selection through `fit_from_start` with the same fixed
+iteration limit. Charge only the value-only calls to the screen counter
+and count the local fit residual and Jacobian calls separately. A screen
+evaluation stop still allows the polishes within remaining wall time.
+
+Keep the full fit result for each attempted polish. Group usable converged
+results within $d$ of the lowest-cost representative of each cluster.
+The best result is the lowest-cost usable polish, including a usable
+budget-limited fit, with ties resolved by polish order. When the dedicated
+polish completes under equivalent controls and is usable, the best result
+has cost at most the standalone fit from the declared start. A wall-time
+stop before that polish completes leaves the comparison unestablished.
+Retain available partial results and flag the run as host-time dependent.
+The search gives no global-optimum certificate. The native
+[search checks](../../tests/native/regression_global_checks.cpp) exercise
+the sequences and the four Himmelblau basins. The [fit checks](../../tests/regression/test_global_fit.py)
+verify escape from a stationary zero-strength association start using
+manufactured liquid densities.
+
+[joe-kuo]: https://web.maths.unsw.edu.au/~fkuo/sobol/
+
 ### Joint log target and local experimental design
 
 EqID: `regression_log_target` uses the same complete objective and analytic
