@@ -1,0 +1,63 @@
+schema_version = 2
+packet_id = "luebbert-2017-felodipine"
+packet_version = "1"
+title = "Felodipine liquid"
+description = "Luebbert et al. Table 9, pure felodipine liquid with two donors and two acceptors. No solid, solvent or solubility model."
+license_or_use_basis = "CC-BY-4.0 author-fitted row. See sources/NOTICE.txt for attribution and changes."
+attribution = "© 2017 Christian Luebbert, Fabian Huxoll and Gabriele Sadowski. https://doi.org/10.3390/molecules22020296"
+tolerance_rationale = "Table 4 cites a density for FEL(I) from Marsac et al. without the temperature and pressure needed for comparison at 423.15 K and 101325 Pa. The liquid calculation tests implementation only."
+
+[[sources]]
+source_id = "luebbert-2017-felodipine"
+citation = "Christian Luebbert, Fabian Huxoll and Gabriele Sadowski. Amorphous-Amorphous Phase Separation in API/Polymer Formulations. Molecules 22, 296 (2017)."
+doi = "10.3390/molecules22020296"
+url = "https://pmc-oa-opendata.s3.amazonaws.com/PMC6155819.1/PMC6155819.1.pdf"
+file_sha256 = "b566f1a631312698df32ca08122752dbeb7cb24800d9d890a6e68b7117f645cf"
+use_basis = "Table 9, FEL. Original fit under CC BY 4.0."
+
+[[sources]]
+source_id = "pubchem-3333"
+citation = "PubChem CID 3333, Title and MolecularFormula."
+url = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/11731903,3333/property/MolecularFormula,Title/JSON"
+file_sha256 = "5ae1877ed800f89c4bdf5b52a8835de7f397b964ff557a068a671f2cabe895a5"
+use_basis = "Identity cross-check only. Name lookup uses the project index without a CAS registry entry."
+
+[[sources]]
+source_id = "luebbert-si"
+citation = "C. Luebbert, F. Huxoll and G. Sadowski, Supplementary Materials, Tables S1–S2."
+doi = "10.3390/molecules22020296"
+url = "https://mdpi-res.com/d_attachment/molecules/molecules-22-00296/article_deploy/molecules-22-00296-s001.pdf"
+file_sha256 = "0c05efe9804d40cda7ef4a2f5a65b3cc3dd91715377d8a6444ed20cbe8139c61"
+use_basis = "Calibration context only. No solubility data or binary interactions included."
+
+[[domains]]
+domain_id = "felodipine-liquid"
+kind = "unknown"
+description = "Pure liquid branch only. The study used form I and included solubility calibration in toluene. No pure-liquid validity interval is reported. The packet omits binary interactions, fusion data and solid volume. Liquid density cannot stand in for solid density."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "b462b6ca0482b33ca6446c633fa57fa7bc4abfc6617a4b9463387c559d62b052"
+source_refs = ["luebbert-2017-felodipine", "pubchem-3333"]
+domain_refs = ["felodipine-liquid"]
+units_basis = "M in kg/mol, σ in angstrom, energies divided by k in kelvin. Segment count, site counts and κ are dimensionless where applicable. Charge in elementary charges."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "85b36923383875c0246f0f5acb0a4ad2e7264f5ab3676d601829d6fa1e11dfc0"
+source_refs = ["luebbert-2017-felodipine"]
+domain_refs = ["felodipine-liquid"]
+units_basis = "Source row in the stated units and non-numeric attribution."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "0846517f1a6c5e8ee2b4de38775a6fdae906cbf2d66225f244fdd4891228fac3"
+source_refs = ["luebbert-2017-felodipine"]
+domain_refs = ["felodipine-liquid"]
+units_basis = "Transformations with units and SHA-256 identifiers."
