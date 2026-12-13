@@ -410,11 +410,8 @@ bool has_charge_support(const PhaseSpec& phase, const std::vector<int>& z) {
 
 struct CondensedRefusal final : std::domain_error { using std::domain_error::domain_error; };
 bool requires_condensed_domain(const HelmholtzModel& model, const PhaseSpec& phase) {
-    const auto& form = model.parameters().permittivity_form;
-    const auto& z = model.parameters().charge_number;
-    return (form.is(PermittivityForm::DensityTemperatureIonSuppression) || !density_temperature_permittivity(form))
-        && !form.is(PermittivityForm::DipolarPerturbation)
-        && has_charge_support(phase, z);
+    const auto& p = model.parameters();
+    return condensed_only_permittivity(p.permittivity_form) && has_charge_support(phase, p.charge_number);
 }
 // Without a unit vacuum limit, a charged trial counts only on its own liquid side.
 void condensed_admission(const DensityRoot* root, bool quotient, Quantities* q = nullptr) {

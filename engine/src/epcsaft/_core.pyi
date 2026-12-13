@@ -1388,6 +1388,18 @@ class DenseDensityActions:
     formal_ionic: bool
     domain_violations: list[OutsideDomain] | None
 
+class ThermodynamicFactor:
+    axes: list[int]
+    dependent: list[int]
+    basis: str
+    chart: list[list[float]]
+    gamma: list[list[float | None]]
+    eos_gauge_rows: list[list[float | None]]
+    neutral_actions: list[list[float | None]]
+    row_status: list[list[PropertyActionStatus]]
+    neutral_status: list[list[PropertyActionStatus]]
+    domain_violations: list[OutsideDomain] | None
+
 class DensePressureActions:
     """Derivative entries in observable/component order, then axis order."""
     axes: list[PressureActionDirection]
@@ -2120,6 +2132,9 @@ class HelmholtzModel:
     def pressure_derivatives(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
                              branch: DensityBranch, observables: Sequence[PropertyObservable], axes: Sequence[PressureActionDirection],
                              hessian: bool, anchor_density: float | None) -> DensePressureActions: ...
+    def thermodynamic_factor(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
+        branch: DensityBranch, amount_mol: float, dependent: Sequence[int],
+        neutral_combinations: Sequence[Sequence[float]]) -> ThermodynamicFactor: ...
     def log_fugacity_amount_jacobian(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
                                      branch: DensityBranch, amount_mol: float, anchor_density: float | None) -> DensePressureActions: ...
     def pressure_first_actions(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
@@ -7412,6 +7427,39 @@ class SpeciesActivities:
     log_activities: list[float | None]
     activities: list[float | None]
     causes: list[str]
+
+class PhaseSnapshot:
+    temperature: float
+    pressure: float
+    kind: PhaseKind
+    mole_fractions: list[float]
+    support: list[int] | None
+    amount_mol: float | None
+    standard_state_id: str | None
+
+class DrivingForceStatus:
+    Available: DrivingForceStatus
+    GaugeDependent: DrivingForceStatus
+    SpeciesUnavailable: DrivingForceStatus
+    StandardUnavailable: DrivingForceStatus
+    PhaseUnavailable: DrivingForceStatus
+    Nonfinite: DrivingForceStatus
+
+class DrivingForce:
+    status: DrivingForceStatus
+    affinity_j_per_mol: float | None
+    affinity_over_rt: float | None
+    cause: str
+    domain_violations: list[OutsideDomain] | None
+
+@overload
+def reaction_affinity(model: HelmholtzModel, phase: PhaseSnapshot, reaction: ReactionSpec,
+    conserved_rows: Sequence[Sequence[float]], source_reference: NeutralReferenceDeclaration | None) -> DrivingForce: ...
+@overload
+def reaction_affinity(model: IdealMoleFraction, phase: PhaseSnapshot, reaction: ReactionSpec,
+    conserved_rows: Sequence[Sequence[float]]) -> DrivingForce: ...
+def phase_transfer_driving_force(model: HelmholtzModel, donor: PhaseSnapshot, receiver: PhaseSnapshot,
+    transfer: Sequence[float]) -> DrivingForce: ...
 
 class ReactionActivities:
     phase_index: int

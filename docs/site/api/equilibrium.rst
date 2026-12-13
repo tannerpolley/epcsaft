@@ -5,6 +5,8 @@ epcsaft.equilibrium.problem
 
 .. autoapimodule:: epcsaft.equilibrium
 
+.. py:currentmodule:: epcsaft.equilibrium.problem
+
 .. autoapiclass:: epcsaft.equilibrium.problem.Free
    :members:
    :undoc-members:
@@ -71,6 +73,15 @@ epcsaft.equilibrium.problem
    :show-inheritance:
    :special-members: __init__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft.equilibrium.problem.PhaseSnapshot
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapifunction:: epcsaft.equilibrium.problem.phase_transfer_driving_force
+
+.. autoapifunction:: epcsaft.equilibrium.problem.reaction_affinity
+
 .. autoapiclass:: epcsaft.equilibrium.problem.Solid
    :members:
    :undoc-members:
@@ -119,6 +130,7 @@ Re-exported names
 * ``epcsaft.equilibrium.NeutralReference`` → :py:obj:`epcsaft.equilibrium.problem.NeutralReference`
 * ``epcsaft.equilibrium.Pinned`` → :py:obj:`epcsaft.equilibrium.problem.Pinned`
 * ``epcsaft.equilibrium.Phase`` → :py:obj:`epcsaft.equilibrium.problem.Phase`
+* ``epcsaft.equilibrium.PhaseSnapshot`` → :py:obj:`epcsaft.equilibrium.problem.PhaseSnapshot`
 * ``epcsaft.equilibrium.Problem`` → :py:obj:`epcsaft.equilibrium.problem.Problem`
 * ``epcsaft.equilibrium.Reaction`` → :py:obj:`epcsaft.equilibrium.problem.Reaction`
 * ``epcsaft.equilibrium.Solid`` → :py:obj:`epcsaft.equilibrium.problem.Solid`
@@ -126,10 +138,14 @@ Re-exported names
 * ``epcsaft.equilibrium.compile_problem`` → :py:obj:`epcsaft.equilibrium.problem.compile_problem`
 * ``epcsaft.equilibrium.continue_equilibrium`` → :py:obj:`epcsaft.equilibrium.problem.continue_equilibrium`
 * ``epcsaft.equilibrium.dew_point`` → :py:obj:`epcsaft.equilibrium.problem.dew_point`
+* ``epcsaft.equilibrium.phase_transfer_driving_force`` → :py:obj:`epcsaft.equilibrium.problem.phase_transfer_driving_force`
+* ``epcsaft.equilibrium.reaction_affinity`` → :py:obj:`epcsaft.equilibrium.problem.reaction_affinity`
 * ``epcsaft.equilibrium.problem_from_mapping`` → :py:obj:`epcsaft.equilibrium.problem.problem_from_mapping`
 * ``epcsaft.equilibrium.solve_equilibrium`` → :py:obj:`epcsaft.equilibrium.problem.solve_equilibrium`
 * ``epcsaft.equilibrium.solve_equilibrium_starts`` → :py:obj:`epcsaft.equilibrium.problem.solve_equilibrium_starts`
 * ``epcsaft.equilibrium.solved_state_actions`` → :py:obj:`epcsaft._core.solved_state_actions`
+* ``epcsaft.equilibrium.DrivingForce`` → :py:obj:`epcsaft._core.DrivingForce`
+* ``epcsaft.equilibrium.DrivingForceStatus`` → :py:obj:`epcsaft._core.DrivingForceStatus`
 * ``epcsaft.equilibrium.EquilibriumStart`` → :py:obj:`epcsaft._core.EquilibriumStart`
 * ``epcsaft.equilibrium.EquilibriumWorkLimits`` → :py:obj:`epcsaft._core.EquilibriumWorkLimits`
 * ``epcsaft.equilibrium.EquilibriumStartsResult`` → :py:obj:`epcsaft._core.EquilibriumStartsResult`

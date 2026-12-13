@@ -27,6 +27,9 @@ from .problem import (
     asl_record,
     IdealMoleFraction,
     reaction_activities,
+    PhaseSnapshot,
+    reaction_affinity,
+    phase_transfer_driving_force,
     solid_activities,
     Continuation,
     Discover,
@@ -93,6 +96,8 @@ SolvedStateActionStatus = _core.SolvedStateActionStatus
 SolvedStateObservable = _core.SolvedStateObservable
 SolvedStateObservableKind = _core.SolvedStateObservableKind
 EOS_STANDARD_STATE_ID = _core.EOS_STANDARD_STATE_ID
+DrivingForce = _core.DrivingForce
+DrivingForceStatus = _core.DrivingForceStatus
 IDEAL_MOLE_FRACTION_STANDARD_STATE_ID = _core.IDEAL_MOLE_FRACTION_STANDARD_STATE_ID
 IDEAL_MOLARITY_STANDARD_STATE_ID = _core.IDEAL_MOLARITY_STANDARD_STATE_ID
 solved_state_first_actions = _core.solved_state_first_actions
@@ -175,6 +180,11 @@ __all__ = (
     "Amounts",
     "IdealMoleFraction",
     "reaction_activities",
+    "PhaseSnapshot",
+    "DrivingForce",
+    "DrivingForceStatus",
+    "reaction_affinity",
+    "phase_transfer_driving_force",
     "solid_activities",
     "IDEAL_MOLE_FRACTION_STANDARD_STATE_ID",
     "IDEAL_MOLARITY_STANDARD_STATE_ID",
