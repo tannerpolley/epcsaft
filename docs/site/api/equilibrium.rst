@@ -5,6 +5,8 @@ epcsaft.equilibrium.problem
 
 .. autoapimodule:: epcsaft.equilibrium
 
+.. py:currentmodule:: epcsaft.equilibrium.problem
+
 .. autoapiclass:: epcsaft.equilibrium.problem.Free
    :members:
    :undoc-members:
