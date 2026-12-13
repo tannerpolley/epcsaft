@@ -3807,6 +3807,101 @@ increment; Taylor factorial conversion is separate and applied once. The
 retained numerical notebook (private research repository)
 owns the tested cases, tolerances, errors and interpretation limits.
 
+### Local actions at a simple boundary event
+
+A supplied or driver-located `BoundaryEvent` identifies one switch, the
+pinned solution, oriented path and requested sides. This calculation neither
+searches for events nor continues through them. Ordinary smooth actions keep
+their switch and coalescence refusals. A derivative along a pinned boundary
+does not supply the two adjacent limits.
+
+1. Verify solution origin, phase identity, coordinates, amounts and defining
+   residuals against the tighter of the requested and canonical row limits.
+   A fluid has one exact zero pin and one free intensive ($T$ or $P$). Require
+   a distinct stationary trial with smallest Helmholtz eigenvalue above its
+   uncertainty band. A solid has fixed $T,P$, exact zero amount without a
+   free column and reduced affinity within the row limit. Reject simultaneous
+   switches, coalescence and rank loss, including excess fluid phases over
+   balance rank on release. Exclude caloric, volume, critical, spinodal,
+   azeotrope, envelope, loading, prescribed-liquid-composition, discovery,
+   held-species and conserved-trace charts.
+2. Fix both intensives at the boundary for the adjacent declarations. Free
+   the switching amount on the present side. Remove the absent fluid from
+   the physical declaration or keep the absent solid at zero. Match supplied
+   neighbors to these projections and preserve the balance and charge basis.
+   For EqID: `boundary_event_indicator` keep the absent fluid's stationarity
+   rows as a shadow. Replace the amount slot by $D$, subtract it from each
+   shadow chemical row and release normalization of $X$ while retaining
+   normalized $x$ for the EOS. The shadow contributes no inventory or
+   intensive phase reads, including composition.
+3. Estimate componentwise center radii with the actual pinned residual,
+   identity projection and the equilibrated linear calculation in
+   [Polish and endpoint trace records](#polish-and-endpoint-trace-records).
+   Take the larger of each canonical floor and its evaluated row error.
+   Add $|F_a|u_a$ for imported fixed-control radii (K, Pa, feed mol).
+   For a released fluid intensive take the larger of its solved and imported
+   radii. Without imported radii a solid requires a supported, charge-neutral,
+   nonzero locating direction. Border the pinned rows by $A_s/(RT)=0$ and
+   that direction's column. Map the locator radius through the absolute
+   control rates. Transfer radii to both charts, keeping the switching amount
+   exactly zero and direction uncertainty separate.
+4. Solve each first tangent with the usual scaled action gates. Use EqID:
+   `boundary_event_action` with finite positive $L$. The path rate is $1/L$.
+   Keep boundary ordinals for requested reads. Check each consumed solid's
+   correlation temperature and pressure bounds, including the switching
+   solid and requested saturation indices. When the center interval touches
+   a bound, the entire motion interval must be inward or fixed, using minus
+   the path before and plus after. Outward motion names the solid and bound
+   and makes that side inconsistent. Preserve the center and independent side.
+
+**Absolute slope uncertainty.** Let $z$ collect side data and control rates
+with absolute radii $u$, and $t$ be the unnormalized state tangent. Re-evaluate
+$H(z,t)=Jt+b$ by exact row series, including direct controls. With $G=s_t$
+including the derivative of normalization, the slope radius in indicator
+units per arc is
+
+$$
+E=\operatorname{radius}(J,H,G,\eta_H+|H_z|u)+|s_z|u+\eta_s .
+$$
+
+Here `radius` uses the same scaled factorization for the absolute projected
+correction, propagated floor and compensated solve defect. Hold $t$ fixed
+in both data partials. Polarize analytic second Taylor coefficients for mixed
+terms. Differentiate all metric scales, including $N$ in every feed and
+amount weight and in the present indicator. The row and output errors
+$\eta_H,\eta_s$ include inner errors and $\gamma_m\sum|\mathrm{term}|$
+over uncancelled products with the operation count of each contraction.
+Include site adjoints, reference pressure closure at the source pressure,
+direct affinity terms, conversion to decades, normalization and return
+rounding. Missing orders, failed references or closures, rank loss and
+nonfinite estimates retain their causes. A nominal slope alone cannot
+resolve a sign.
+
+For a consumed reference $C$, augment its fixed-state error by
+$|C_P|\delta P_0$ and its directional error by
+$|C'_P|\delta P_0+|C_P|\delta P_1$. Evaluate these partials at source
+pressure even for a fixed-pressure standard. Use the larger of the root
+error and the lifted pressure defect plus its floor for $\delta P_0$ (Pa).
+Use the differentiated pressure defect plus its floor for $\delta P_1$
+(Pa per direction unit).
+
+Record each quantity, value, slope and error. Release requested actions
+independently for admissible sides with $s_\mathrm{before}<-E_\mathrm{before}$
+or $s_\mathrm{after}>E_\mathrm{after}$ respectively. A transverse event
+requires both. An available slope interval containing zero gives
+`grazing_event`. Resolved wrong orientation gives `inconsistent_event_side`.
+
+**Independent location.** Repeat the absolute estimate with $L=1$ and
+no metric derivatives for each reduced partial. The named coordinate may
+differ from the original locator. Check both signs of each direction against
+the solid source bounds. Return the location action $q$ only for a transverse
+event with available partials and $|g_\lambda|>E_\lambda$. A denominator
+interval containing zero gives `grazing_location`. Check both signs of the
+combined motion $a_\theta+q a_\lambda$ as well. For each temperature or
+pressure rate use radius $u_\theta+|q|u_\lambda+
+(|a_\lambda|+u_\lambda)(E_\theta+|q|E_\lambda)/(|g_\lambda|-E_\lambda)$.
+A failed location check leaves the side actions intact.
+
 ### Difference checks of exact actions
 
 `CompiledSystem.jacobian_difference`, `solved_state_difference` and
