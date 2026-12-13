@@ -191,7 +191,8 @@ struct LimitAction {
     Status status;
     std::string cause;
 };
-std::vector<SolvedStateObservable> validate_observables(const CompiledSystem&, std::vector<SolvedStateObservable>, std::size_t order);
+void validate_selectors(const CompiledSystem&, std::vector<SolvedStateObservable>&);
+void validate_observable_chart(const CompiledSystem&, const std::vector<SolvedStateObservable>&, std::size_t order);
 void validate_direction(const CompiledSystem&, const SolvedStateActionDirection&, std::size_t order);
 bool intensive_phase_read(Kind);
 LimitAction limit_action(const CompiledSystem&, Center&, const SolvedStateActionRequest&);

@@ -480,10 +480,8 @@ SolvedStateObservable resolved(SolvedStateObservable o) {
 
 }  // namespace
 
-std::vector<SolvedStateObservable> action_detail::validate_observables(const CompiledSystem& c,
-    std::vector<SolvedStateObservable> os, std::size_t order) {
+void action_detail::validate_selectors(const CompiledSystem& c, std::vector<SolvedStateObservable>& os) {
     const auto& p = c.problem;
-    if (os.empty()) throw std::invalid_argument("no solved-state observables");
     std::vector<std::string> ids;
     for (auto& o : os) {
         o = resolved(o);
@@ -496,12 +494,6 @@ std::vector<SolvedStateObservable> action_detail::validate_observables(const Com
             throw std::invalid_argument("unexpected solved-state observable selector");
         if (o.kind == Kind::PhaseProperty && static_cast<std::size_t>(*o.property) >= CALORIC_PROPERTY_COUNT)
             throw std::invalid_argument("solved-state property observable");
-        if (o.kind == Kind::EquilibriumIsobaricHeatCapacity && (!c.admits_apparent_cp() || order != 1))
-            throw std::invalid_argument("apparent Cp requires driven T/P or free T with a fixed-P enthalpy target, and first actions only");
-        if (o.kind == Kind::PhaseBulkRelativePermittivity && order != 1)
-            throw std::invalid_argument("bulk relative permittivity supports first actions only");
-        if (o.kind == Kind::AssociationSiteFraction && order != 1)
-            throw std::invalid_argument("observable supports first actions only");
         if (o.kind == Kind::AssociationSiteFraction) validate_phase_site(c.model->parameters(), p.phases[o.phase], o.site);
         if (o.kind == Kind::PhaseLogActivity || o.kind == Kind::PhaseResidualChemicalPotentialOverRt ||
             o.kind == Kind::PhaseLogFugacityCoefficient) {
@@ -516,7 +508,18 @@ std::vector<SolvedStateObservable> action_detail::validate_observables(const Com
         if (std::find(ids.begin(), ids.end(), id) != ids.end()) throw std::invalid_argument("duplicate solved-state observable");
         ids.push_back(id);
     }
-    return os;
+}
+
+void action_detail::validate_observable_chart(const CompiledSystem& c,
+    const std::vector<SolvedStateObservable>& os, std::size_t order) {
+    for (const auto& o : os) {
+        if (o.kind == Kind::EquilibriumIsobaricHeatCapacity && (!c.admits_apparent_cp() || order != 1))
+            throw std::invalid_argument("apparent Cp requires driven T/P or free T with a fixed-P enthalpy target, and first actions only");
+        if (o.kind == Kind::PhaseBulkRelativePermittivity && order != 1)
+            throw std::invalid_argument("bulk relative permittivity supports first actions only");
+        if (o.kind == Kind::AssociationSiteFraction && order != 1)
+            throw std::invalid_argument("observable supports first actions only");
+    }
 }
 
 void action_detail::validate_direction(const CompiledSystem& c, const SolvedStateActionDirection& d, std::size_t order) {
@@ -559,7 +562,9 @@ std::vector<SolvedStateObservable> validate(const CompiledSystem& c, const Equil
     validate_center(c, result);
     const auto order = batch ? 1 : ds.size();
     if (ds.empty() || order > 3) throw std::invalid_argument("solved-state action order");
-    os = validate_observables(c, std::move(os), order);
+    if (os.empty()) throw std::invalid_argument("no solved-state observables");
+    validate_selectors(c, os);
+    validate_observable_chart(c, os, order);
     // Failed first-action batches still validate selectors, but have no solved layout to differentiate.
     if (batch && !result.has_state()) return os;
     for (const auto& d : ds) validate_direction(c, d, order);
