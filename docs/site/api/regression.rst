@@ -42,6 +42,14 @@ bulk permittivity rule can be active.
 
 .. autoapifunction:: epcsaft.regression.third_virial
 
+.. autoapifunction:: epcsaft.regression.excess_enthalpy
+
+.. autoapifunction:: epcsaft.regression.excess_volume
+
+.. autoapifunction:: epcsaft.regression.infinite_dilution_activity_coefficient
+
+.. autoapifunction:: epcsaft.regression.henry_constant
+
 .. autoapifunction:: epcsaft.regression.observation
 
 .. autoapifunction:: epcsaft.regression.log_linear

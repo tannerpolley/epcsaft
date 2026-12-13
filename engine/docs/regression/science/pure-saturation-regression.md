@@ -61,6 +61,10 @@ declared problem; a mass basis multiplies by the fixed molar masses.
 | LogEquilibriumConstant | fixed positive `problem.temperature.value`, named `reaction`, declared source record | `evaluate_reaction_properties` for a/b/c/d, or ln(scalar K); no equilibrium solve | 1 |
 | SecondVirial | positive $T$ (K), normalized mole fractions, neutral model | Properties $B$ at zero density (EqID: `neutral_virial_coefficients`) | m³/mol |
 | ThirdVirial | same as SecondVirial | Properties $C$ at zero density (EqID: `neutral_virial_coefficients`) | m⁶/mol² |
+| ExcessEnthalpy | $T,P,x$, mixture branch and occupied pure branches | $h^E$ from residual enthalpies (EqID: `excess_and_mixing_properties`) | J/mol |
+| ExcessVolume | same as ExcessEnthalpy | $v^E$ from molar volumes (EqID: `excess_and_mixing_properties`) | m³/mol |
+| InfiniteDilutionActivityCoefficient | $T,P$, liquid background and absent neutral probe $i$ | $\ln\gamma_i^\infty$ relative to pure liquid (EqID: `henry_constant_px`) | 1 |
+| HenryConstant | same as InfiniteDilutionActivityCoefficient | $H_i^{px}$ independent of pure liquid availability (EqID: `henry_constant_px`) | Pa |
 | CellPotential | One fixed-T/P liquid, positive electron count, charge-neutral activity terms and named calibration law | Nernst potential using the solved liquid activities and a separate four-coefficient calibration law | V |
 | IsobaricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, fixed thermochemistry record | pressure closure `state_at_pressure`; total molar $c_p$ | J mol$^{-1}$ K$^{-1}$ |
 | IsochoricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, thermochemistry covering $T$ | pressure closure and Properties first actions for total molar $c_v$ (EqID: `total_heat_capacity_cv`) | J mol$^{-1}$ K$^{-1}$ |
