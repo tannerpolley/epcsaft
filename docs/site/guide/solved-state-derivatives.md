@@ -104,6 +104,68 @@ can prevent the requested action. Do not differentiate through a changed
 phase count by reusing the previous branch's derivative. The
 [limits](../limits.md) state these restrictions.
 
+## One-sided actions at a phase boundary
+
+At a bubble point, `derivative` can give the pressure change **along** the
+saturation curve. To ask how the phases respond **across** that curve, give
+`boundary_actions` a solved zero-amount boundary and an oriented path.
+For example, take a binary CO₂–N₂ model in that order with no active
+parameters. At 240 K, heat the liquid at fixed pressure until vapor appears.
+
+```python
+from epcsaft import equilibrium as eq
+
+problem = eq.bubble_point(
+    T=240., liquid=eq.Phase("L", kind="liquid"),
+    feed=eq.MoleFractions({"carbon-dioxide": .95, "nitrogen": .05}),
+)
+problem.P = eq.Free(5.15e6)
+center = eq.solve_equilibrium(model, problem)
+warm = eq.BoundaryPath(eq.SolvedStateActionDirection(1., 0., [0., 0.], []))
+raise_p = eq.BoundaryPath(eq.SolvedStateActionDirection(0., 1., [0., 0.], []))
+event = eq.BoundaryEvent(eq.BoundaryKind.PhaseAppears, "V", center, warm)
+answer = eq.boundary_actions(
+    model, event, [("PhaseAmount", "V"), ("PhaseLogFugacityCoefficient", "V", "nitrogen")],
+    location=eq.BoundaryLocation("pressure_pa", lambda_=raise_p, theta=warm),
+)
+for branch in (answer.event.before, answer.event.after):
+    print(branch.indicator.quantity, branch.indicator.slope, branch.indicator.error)
+    if branch.actions is not None:
+        for row in branch.actions.results:
+            print(row.status, row.value, row.action, row.unit)
+```
+
+The Engine projects both adjacent declarations from the pinned solution.
+Use `before=` or `after=` with a `BoundaryBranch` to supply an adjacent
+declaration for matching. Select observables by the **boundary** phase names
+or indices on both sides. For this path, vapor amount stays zero before
+onset. The absent vapor has no composition or log fugacity coefficient.
+Use `side=eq.BoundarySide.After` on the event to request only the emerging
+branch's actions. Both sides still report crossing evidence.
+
+A transverse crossing has indicator slope below minus its absolute error
+before the event and above its error after it. On the present side the
+indicator is amount per feed mole. The absent side uses the stationary
+tangent-plane distance divided by RT for a fluid, or negative saturation
+index in decades for a solid. Slopes and first actions are per oriented
+unit arclength. Each branch's `path_rate` gives external path units per
+unit arclength. The optional `answer.location.action` instead measures
+the change in the named coordinate per perturbation unit, here Pa/K.
+Check `location.cause` separately. A tangent locating direction can leave
+both side actions available while withholding the location derivative.
+
+For a driver-located event, set `status=eq.BoundaryStatus.Located` on the
+event. For a pure solid at fixed T and P, use `SolidOnset` or
+`SolidExhausted` with its declared name, zero pinned amount and zero
+saturation index to the row tolerance. Supply the locator's absolute
+uncertainties as `locator_radii=eq.BoundaryControls(dT, dP, dn)` in K,
+Pa and feed mol. If those radii are unavailable, give the signed locating
+direction instead. For example, `locator=eq.BoundaryControls(0., 0., [0., 1., 1.])`
+moves equal amounts of sodium and chloride at fixed water inventory in
+water–Na⁺–Cl⁻ order. The native calculation estimates the center errors
+from the saturation equation. Direction uncertainty belongs on
+`BoundaryPath`, separately from center uncertainty.
+
 ## Verify without replacing the native calculation
 
 The action notebook re-solves at two temperature step sizes solely to check
