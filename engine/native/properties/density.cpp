@@ -128,9 +128,7 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
         else
             return central(x);
     }();
-    const auto screen = [&] { return detail::supported_electrostatics(t, rho, x, support, p, &sigma); };
-    std::optional<decltype(screen())> screened;
-    if (!p.contact_distance_angstrom.empty()) screened.emplace(screen());
+    const auto [electro, born] = detail::supported_electrostatics(t, rho, x, support, p, &sigma);
     floor = 0.0;
     std::vector<S> sites;
     std::pair<std::vector<S>, std::vector<S>> products;
@@ -138,7 +136,7 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
         const auto zeta = packing_moments(rho, x, p, diameter, packing);
         const auto count = p.site_component.size();
         std::vector<S> delta(count * count, S(0));
-        const auto *screening = screened ? &screened->first : nullptr;
+        const auto *screening = p.contact_distance_angstrom.empty() ? nullptr : &electro;
         for (const auto &edge : edges) delta[edge.slot] = edge.strength(zeta, screening, p, sigma);
         const auto strength = central(delta);
         const auto &fixed_x = support;
@@ -262,7 +260,6 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
             if (volume_error)
                 floor = volume_site_error(sites, delta, products, rho, volume, total, t, x, p, *prepared);
     }
-    const auto& [electro, born] = screened ? *screened : screen();
     const auto energy = extensive_residual_helmholtz(
         total, residual_helmholtz(t, rho, x, p, sigma, diameter, sites, products, moments), electro.screening, born, p);
     if (fractions) *fractions = std::move(sites);
