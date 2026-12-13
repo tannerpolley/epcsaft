@@ -260,7 +260,7 @@ class Mixture(_StateInputs):
     and property-action requests also require electroneutrality.
     """
 
-    __slots__ = ("_ionic_reference_document", "_model", "component_ids", "parameters", "site_ids")
+    __slots__ = ("_ionic_reference_document", "_model", "component_ids", "packet_provenance", "parameters", "site_ids")
 
     parameters: Parameters
     component_ids: tuple[str, ...]
@@ -299,6 +299,7 @@ class Mixture(_StateInputs):
         """
         if len(parameters.component_ids) < 2 and type(self) is Mixture:
             raise ParameterError("Mixture requires at least two components")
+        self.packet_provenance: tuple[dict[str, Any], ...] = ()
         self.parameters = parameters
         self.component_ids = parameters.component_ids
         self.site_ids = parameters.site_ids
