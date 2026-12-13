@@ -174,7 +174,7 @@ void check_stability_profile() {
     density.scale = 1000.0;
     request.observations = {density, stability};
     request.weights = {1.0, 1e-4};
-    [[maybe_unused]] std::size_t objective_roots;
+    static thread_local std::size_t objective_roots;
     const auto at = [&] {
         core::CalculationWork initial;
         auto value = evaluated_columns(request, {0.0});
@@ -198,9 +198,27 @@ void check_stability_profile() {
     const auto& point = scan.points.front();
     CHECK(point.usable && point.status == "converged" && point.stability_penalty_active && point.cost && !point.delta);
     CHECK(scan.intervals.front().lower.kind == L::Unresolved && scan.intervals.front().upper.kind == L::Unresolved);
-#if defined(__linux__) && defined(__GLIBCXX__)
     // A held point needs just its objective and columns before the fresh Full search.
     request.coordinates.coordinates.front().lower = request.coordinates.coordinates.front().upper = k;
+    CHECK(objective_roots > 0);
+    {
+        core::CalculationWork work;
+        const auto previous = set_fit_interrupt_poll([] {
+            const auto* active = core::CalculationWork::current();
+            return active && active->counts().root_calls >= objective_roots;
+        });
+        bool interrupted = false;
+        try {
+            (void)global_fit(request, {GlobalSampler::Sobol, 0, 42, {}, 0, 0.0, 0, 1, budget});
+        } catch (const FitInterrupted&) {
+            interrupted = true;
+        }
+        set_fit_interrupt_poll(previous);
+        recording_support::observe("profile/stability-interrupt", "density searches", "1",
+            work.counts().root_calls, objective_roots, "regression", fields({field("interrupted", interrupted)}));
+        CHECK(interrupted && work.counts().root_calls == objective_roots);
+    }
+#if defined(__linux__) && defined(__GLIBCXX__)
     core::CalculationWork work;
     test_clock = [&] {
         return Clock::time_point{} + std::chrono::seconds(work.counts().root_calls >= objective_roots ? 1 : 0);
@@ -213,7 +231,7 @@ void check_stability_profile() {
         work.counts().root_calls, objective_roots, "regression",
         fields({field("acceptance", stopped.acceptance), field("cost", stopped.final_cost),
             field("energy_evaluations", work.counts().energy_evaluations)}));
-    CHECK(objective_roots > 0 && work.counts().root_calls == objective_roots);
+    CHECK(work.counts().root_calls == objective_roots);
     CHECK(!stopped.usable && stopped.acceptance == "unavailable" && stopped.final_cost == *point.cost);
     CHECK(!partial.best && !partial.declared_start_guarantee_established);
     CHECK(stopped.optimizer == point.optimizer && stopped.stability_cost == point.stability_cost);
