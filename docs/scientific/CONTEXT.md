@@ -6,7 +6,7 @@ repository role: tool
 
 agent role: chemical engineer specializing in electrolyte equations of state, phase and reaction equilibrium, and numerical thermodynamics
 
-Maintain the Engine’s source-backed thermodynamic equations, shared native calculations, exact derivatives, equilibrium and fitting interfaces, and numerical qualification. Application chemistry, parameter adoption, transport and process models stay with Amine-Thermodynamics, MEA-Absorption-Column and Lithium_Extraction.
+Maintain the Engine’s source-backed thermodynamic equations, shared native calculations, exact derivatives, equilibrium and fitting interfaces, and numerical qualification. Application chemistry, parameter adoption, process-specific transport and process models stay with Amine-Thermodynamics, MEA-Absorption-Column and Lithium_Extraction.
 
 ## Purpose and first acceptance
 
@@ -21,10 +21,15 @@ Amine-Thermodynamics first requires reactive properties and fitting;
 MEA-Absorption-Column requires consistent total caloric properties and the
 solved-state actions its process equations consume; Lithium_Extraction requires
 reactive liquid-liquid equilibrium and extraction observations. Their chemistry,
-parameter adoption, transport and process models belong to the applications.
-Pure stoichiometric solids use the one equilibrium driver
-([ADR 0013](decisions/0013-pure-solids-one-driver.md)); solid solutions, kinetics and
-process simulation are not current Engine responsibilities.
+parameter adoption, equipment transport correlations and process models
+belong to the applications. The Engine owns EOS-state-coupled properties.
+Pure stoichiometric solids and cage hydrates use the one equilibrium driver
+within the distinct limits of [ADR 0013](decisions/0013-pure-solids-one-driver.md).
+Solid solutions remain deferred. Kinetics and process simulation stay outside
+the Engine.
+
+The [2026-12-12 decisions](README.md#scientific-scope) define scientific
+scope. They confer neither installed capability nor numerical qualification.
 
 ## The project map
 
@@ -35,6 +40,7 @@ flowchart TD
   E --> W[One installed wheel]
   W --> A[Analyses: numerical evidence and interpretation]
   W --> I[epcsaft-pse: process modeling interfaces]
+  E --> C[Optional companions: cDFT, prediction and simulator bridges]
   W --> U[Applications: chemistry and process calculations]
   A --> R[Review agreement and limitations]
   U --> R
@@ -54,9 +60,21 @@ this intended architecture.
 | `engine/native/` | All ePC-SAFT numerical calculations and solves, including the `libepcsaft_asl` callbacks |
 | `engine/src/epcsaft/` | Python input/output mapping, record serializers and the frozen `epcsaft.idaes` and `epcsaft.pynumero` hooks |
 | `engine/tests/` | Compact numerical falsifiers of Engine claims |
-| Private `tannerpolley/epcsaft-dev` repository | One-question calculations, retained results and interpretation using the installed wheel |
-| `tannerpolley/epcsaft-pse` (public, GPLv3) | `EpcsaftBlock`, stream adapters for WaterTAP MCAS, IDAES Generic and PrOMMiS MSContactor, `get_coupled_cyipopt_solver`, flowsheet templates and CI against IDAES, WaterTAP, PrOMMiS and `reaktoro-pse` |
-| Official application repositories | Application chemistry, parameter adoption, transport, process models and application acceptance |
+| Private `tannerpolley/epcsaft-validation` repository | One-question calculations, retained results and interpretation using the installed wheel |
+| `tannerpolley/epcsaft-pse` | Process blocks, stream adapters, solver integration and flowsheet templates |
+| `epcsaft-dft` | One- and three-dimensional classical density functional theory ([#470](https://github.com/tannerpolley/epcsaft/issues/470)) |
+| `epcsaft-predict` | Structure-based and statistical parameter prediction with explicit provenance ([#474](https://github.com/tannerpolley/epcsaft/issues/474)) |
+| `epcsaft-cobia` | Binary COBIA and COM simulator bridges ([#476](https://github.com/tannerpolley/epcsaft/issues/476)) |
+| Official application repositories | Application chemistry, parameter adoption, equipment transport correlations, process models and application acceptance |
+
+Each companion depends on the Engine in one direction. The Engine requires
+none of them. [ADR 0003](decisions/0003-explicit-parameter-inputs.md)
+separates the BSD-3-Clause decision for the Engine and `epcsaft-pse`
+from packet redistribution terms.
+
+`epcsaft-pse` owns `EpcsaftBlock`, stream adapters for WaterTAP MCAS,
+IDAES Generic and PrOMMiS MSContactor, `get_coupled_cyipopt_solver`
+and CI against IDAES, WaterTAP, PrOMMiS and `reaktoro-pse`.
 
 When available, the private repository is checked out at `validation/` inside
 the Engine checkout. Validation paths below are relative to that private
@@ -94,12 +112,17 @@ Native dependencies run downward in `ARCHITECTURE.yaml`; the root
 | Layer | Owns | Boundary |
 |---|---|---|
 | core | Common constants, parameter coordinates, numerical policy and diagnostics | Small shared foundations; no phase or application selection |
-| Contributions | Ideal-gas Helmholtz formulation and individual residual contributions, including association and electrolyte terms | Own thermal correlations and ideal mixing as physical inputs; preserve all derivative dependencies |
-| Properties | Ideal, Residual and Total quantities derived from Contributions; state evaluation, density closure and reference conversions | One native calculation; governing definitions determine assembly and derivative chains |
-| equilibrium | Specification compilation, shared rows, one equilibrium driver, continuation, local checks, explicit tangent-plane testing/discovery and solved-state actions (qualified cases in the retained analysis) | All equilibrium specifications share numerical owners; the general and prepared pure-fluid entries call one two-density reduction, with original-start general fallback; no independent bubble, dew, reactive or paper-specific solvers |
+| Contributions | Ideal-gas and residual Helmholtz terms, including multipoles, association and electrolytes | Preserve thermal correlations, ideal mixing and their derivative dependencies |
+| Properties | State evaluation, density closure, reference conversions, EOS-coupled transport and planar interfacial tension | One native calculation; governing definitions determine assembly and derivative chains |
+| equilibrium | Specification compilation, continuation, loci, diagrams, stability tests, discovery and solved-state actions | One driver and shared rows for all equilibrium specifications |
 | `regression` | Observation composition, weighted fitting and fit diagnostics | Consumes model/equilibrium values and actions; does not implement them again |
 | surface | Physical input resolution and admission | Explicit parameters, units, choices and applicability |
 | bindings | The Python/native boundary | One extension; follow the [native calculation rule](../../AGENTS.md#native-calculation-rule) |
+
+Equilibrium retains local checks and explicit tangent-plane testing.
+The general and prepared pure-fluid entries share one two-density reduction
+with the original-start general fallback. Bubble, dew and reactive
+specifications share the driver across applications.
 
 ### Dependency view and scientific owners
 
@@ -125,7 +148,7 @@ flowchart LR
 
 Paths are under `engine/native/`. Equations keep their IDs in
 [`equations.md`](../../engine/docs/equations.md); each owner below names the
-symbol that evaluates them.
+symbol that evaluates them or identifies a planned owner explicitly.
 
 | Question | Owner | Symbols |
 |---|---|---|
@@ -141,6 +164,7 @@ symbol that evaluates them.
 | The one equilibrium driver | `equilibrium/gibbs_minimizer.cpp` | `solve_equilibrium`, `try_solve_compiled`, `run_driver` |
 | Recovery and branch admission | `equilibrium/phase_boundary.cpp` | `recover_from_source`, `check_density_branches` |
 | Equilibrium continuation | `equilibrium/continuation.cpp`, `equilibrium/continuation.hpp` | `continue_equilibrium` |
+| Phase diagrams and critical loci (planned in [#473](https://github.com/tannerpolley/epcsaft/issues/473)) | `equilibrium/phase_diagram.cpp`, `equilibrium/critical_loci.cpp` | Diagram builders and critical-line searches |
 | Stability testing and phase discovery | `equilibrium/phase_stability.cpp` | `stability_test`, `discover_phases` |
 | Solved-state actions | `equilibrium/implicit_sensitivity.cpp` | `sensitivity` |
 | Reaction activities of a returned state | `equilibrium/reaction_activities.cpp` | `reaction_activities` |
@@ -153,13 +177,17 @@ are in `benchmarks/2026-reactive-caloric-actions/README.md`.
 ### Residual, ideal and state responsibilities
 
 Contributions owns the ideal-gas Helmholtz formulation and the individual residual
-formulations: hard-chain, dispersion, association and applicable electrolyte terms.
+formulations for hard chains, dispersion, multipoles, association and
+electrolytes. [ADR 0015](decisions/0015-wertheim-ion-pair-edges.md) admits
+optional ion-pair edges on a fully dissociated reference.
+[ADR 0016](decisions/0016-segment-indexed-chain-kernel.md) assigns grouped
+and ungrouped chains to one segment kernel.
 Residual thermodynamics remains the scientific priority. Ideal thermal correlations
 and mixing contain physical information; reference conventions set enthalpy/entropy
 and other consistent offsets. Ideal thermodynamics is not a synonym for reference
 conventions, and it does not need a separate parallel category.
 
-Properties has three scientific groups:
+Properties groups thermodynamic outputs by their governing definitions.
 
 - **Ideal**: quantities derived from the ideal formulation.
 - **Residual**: quantities derived from the residual formulation.
@@ -169,6 +197,16 @@ Properties has three scientific groups:
 
 Preserve the connected differentiation chain and shared calculations across these
 responsibilities. Grouping and naming do not establish implemented availability.
+
+Under [#470](https://github.com/tannerpolley/epcsaft/issues/470), Properties
+also owns EOS-state-coupled entropy scaling for dynamic viscosity $\eta$,
+thermal conductivity $\lambda$, self and Maxwell–Stefan diffusivities
+$D_i,D_{ij}$, and ionic conductivity. Planar density gradient theory (DGT)
+uses the same bulk chemical potentials and derivatives for vapor–liquid
+and liquid–liquid interfacial tension. Require explicit coefficients and
+model provenance. Transport comparisons and the DGT coexistence limits
+need their own evidence. Full classical density functional theory belongs
+to `epcsaft-dft`.
 
 A caller supplies a parameter bundle once to a reusable mixture. Construction
 validates and prepares species/site mappings and genuinely state-independent
@@ -229,22 +267,28 @@ Runtime accepts caller-supplied physical inputs and one documented unit system;
 source-parameter validity ranges are the caller's responsibility. Mathematical
 input validity and numerical diagnostics remain Engine responsibilities.
 Phase counts/types/supports are declared unless the caller explicitly requests
-`Discover()` at fixed T/P. Native tangent-plane testing and phase discovery are
-implemented with retained numerical qualification on the stated neutral and admitted
-ionic/reacting cases; the independent delivered review supports those cases
-and stated limits.
-Only an explicit `stability_test(...)` call tests a declared result, including
+`Discover()`. [ADR 0017](decisions/0017-equilibrium-specifications-and-paths.md)
+admits fixed-source reacting, ionic and multiphase TV/UV, open-system and
+Donnan specifications and phase-boundary paths. [ADR 0012](decisions/0012-native-tangent-plane-phase-discovery.md)
+admits nested free-intensive discovery and opt-in stability tests. Retained
+qualification for fixed-T/P testing and discovery covers the stated neutral
+and admitted ionic/reacting cases reviewed independently.
+
+An explicit `stability_test(...)` call tests a declared result, including
 pinned/free-intensive snapshots at solved T/P with frozen actual standards.
-Declared solves, continuation, parameter fitting and ASL incur no implicit trial
-solves, except the finite trial search a public fixed-T/P flash runs before
+Declared solves, unmonitored continuation, parameter fitting and ASL incur no implicit
+trial solves, except the finite trial search a public fixed-T/P flash runs before
 neutral recovery after its first run coalesced (owner, 2026-11-03); it refuses
 without recovery when no recorded trial descends, which is no global certificate
-and can refuse a case recovery would have solved. [ALG-STABILITY](../../engine/docs/science/algorithms.md#alg-stability)
+and can refuse a case recovery would have solved.
+
+[ALG-STABILITY](../../engine/docs/science/algorithms.md#alg-stability)
 owns the finite native search through the shared driver. Mechanical/local checks
 and limits on global claims remain required. Caller tolerances govern solve
 requests; available candidates that miss them retain warnings and achieved
 residuals. The required state/property derivative target is directional actions
 through third order on admitted smooth branches, with correct implicit chains.
+
 Fitting admits residual-EOS parameters and named source-basis reaction constants
 (scalar ln K or stored a/b/c/d), with exact first derivatives, including
 finite-addition enthalpy actions for referenced endpoints at fixed temperature;
@@ -255,6 +299,7 @@ The reaction-constant fitting notebook in `fits/2026-reaction-constant-fitting/n
 retains the manufactured first-derivative and recovery comparisons; it makes
 no application or physical-validation claim. Concrete input forms and
 outstanding qualification are recorded in the owning GitHub issues.
+
 Declared PH/PS specifications, including charged and source-referenced reacting ones, use extensive caloric balances and exact
 controls/actions in the existing driver. Declared neutral UV reuses the volume and caloric rows with both T/P free and complete smooth ideal records. Caloric properties/actions
 consumed by MEA and the absorber remain current requirements. Fitting uses
@@ -278,13 +323,15 @@ remaining work.
   in the [ADR 0009 amendment](decisions/0009-general-platform-one-driver.md). Phase fractions and absolute
   phase amounts are distinct. PH/PS and declared nonreacting UV use the same driver; explicit native
   fixed-T/P discovery has retained numerical qualification on the stated cases.
-- Requests declare phase counts, types and supports or explicitly select fixed-T/P
+
+- Requests declare phase counts, types and supports or explicitly select
   discovery. Discover at initialization, then reuse its declared topology where
   that reuse is qualified. The retained 100 mol neutral case keeps its split from cold and reused starts. Native finite searches admit charge-neutral trials and conserved
   donor splits with estimated uncertainty; they supply no global certificate.
   Mechanical and local checks remain available; a declared result implies no
   unperformed search. [ADR 0012](decisions/0012-native-tangent-plane-phase-discovery.md)
   records the adopted choices, not numerical support.
+
 - Charged trial supports in explicit testing/discovery count at every density
   under a bulk permittivity form with the vacuum limit: Schreckenberg
   `DensityTemperature` or Rueben `DipolarPerturbation` (full EOS §6.2/§6.4).
@@ -424,10 +471,15 @@ Project vocabulary: [GLOSSARY.md](../../GLOSSARY.md).
 Use bubble, dew, saturation and flash as mathematical specifications or data
 constructors. Shared solvers must not select physics by an application or paper
 name. All equilibrium specifications use the one driver described above; lower-level
-kernels and search controllers retain their distinct mathematical roles. ADR 0011 admits
-an optional Gross-Vrabec dipole-dipole residual term and ADR 0014 an optional Gross
-quadrupole-quadrupole term; the dipole-quadrupole cross term remains retired by ADR 0006,
-and dipolar relative permittivity is a distinct input and equation.
+kernels and search controllers retain their distinct mathematical roles.
+[ADR 0011](decisions/0011-optional-dipole-dipole-term.md) and
+[ADR 0014](decisions/0014-optional-quadrupole-quadrupole-term.md) admit the
+optional dipole and quadrupole residuals and their combined model with
+$a^{\mu Q}$. Dipolar relative permittivity remains a distinct input and
+equation. Under [#466](https://github.com/tannerpolley/epcsaft/issues/466),
+sPC-SAFT, Crossover PC-SAFT, SAFT-VR Mie, PCIP-SAFT and Q-PC-SAFT each
+remain deferred until a discriminating experimental dataset and matched
+parameter packet support the variant.
 
 Pathway-weighted association (Hong et al. 2027) is a site declaration, not a
 species rule: declared sites form two blocks weighted by $w$ and $1-w$, a
@@ -468,7 +520,8 @@ thermodynamic models.
 Completion order follows [ADR 0010](decisions/0010-github-issue-roadmap-authority.md); milestone numbering expresses
 delivery priority, not an additional scientific dependency.
 Finish and verify each prerequisite's current agreed scope before dependent
-implementation; deferred UV and global certification do not block current work.
+implementation. System-pressure reacting TV/UV remains deferred. Certified
+TPD v1 follows the global search and comes last in #472.
 Later integration defects reopen the affected earlier issue. Design readiness is
 scoped to the affected slice; the leaf issue owns its gates and execution plan.
 Infrastructure needed to execute checks is a prerequisite. Existing higher

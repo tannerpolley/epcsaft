@@ -2,7 +2,10 @@
 
 Kind: computational-architecture
 
-- Status: accepted; the dipole-dipole term is superseded by [ADR 0011](0011-optional-dipole-dipole-term.md) and the quadrupole-quadrupole term by [ADR 0014](0014-optional-quadrupole-quadrupole-term.md)
+- Status: accepted; [ADR 0011](0011-optional-dipole-dipole-term.md) and
+  [ADR 0014](0014-optional-quadrupole-quadrupole-term.md) supersede the
+  exclusion for their dipole, quadrupole and combined terms, including
+  the dipole–quadrupole cross term (2026-12-12).
 - Date: 2026-08-27
 
 ## Context
@@ -26,7 +29,7 @@ Keep `dipolar-density-perturbation`, `dipole_scaling`,
 behavior in the electrolyte relative-permittivity owner. Historical results,
 source transcriptions, accepted plans, and ADR 0003 remain provenance.
 
-This exclusion also applies to explicit parameter inputs under ADR 0003.
+The remaining exclusion also applies to explicit inputs under ADR 0003.
 
 ## Verification and validity boundary
 
