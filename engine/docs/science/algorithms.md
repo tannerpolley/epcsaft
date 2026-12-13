@@ -238,6 +238,19 @@ coefficient 1e-3. Their values use `ParameterRecord<Scalar>`
 with the other active families. Charges, masses, formulation choices and Born
 correction/solvation factors remain fixed. No cross-family factor tie is added.
 
+For a declared residual polar term, `DipoleMoment` (debye) or
+`QuadrupoleMoment` (debye Å) selects one component. Require positive
+moment and count at entry and a positive minimum mapped moment over the
+entire coordinate interval. Zero entries remain fixed and outside the polar
+sum. Keep counts and the dielectric dipole scaling fixed.
+`SigmaTermAmplitude` (Å) selects one declared exponential by its amplitude
+identity. Resolve it to the term slot independently of component order.
+Keep its exponent and component fixed. Record the selected values on the
+common Helmholtz tape and seed the same slots in the virial series.
+At fixed temperature the mechanical action for an amplitude is the action
+for its component's constant diameter times $\exp(b_qT)$. Caloric actions
+also differentiate this factor under `segment_sigma_correlation`.
+
 Resolve source values into documented native units before constructing active
 coordinates. Native units are dimensionless for segment count, `k_ij`, `l_ij`,
 and association volume; Angstrom for sigma; and Kelvin for dispersion and
