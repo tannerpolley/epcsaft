@@ -803,11 +803,12 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     Parameters
     ----------
     mapping : mapping of str to object
-        ``T`` in K, ``P`` in Pa, phase records, feed basis/values and optional
-        reactions, standard Gibbs energies (J/mol), topology, row tolerance,
-        solver options, neutral reference, total enthalpy (J) or entropy (J/K).
-        Intensives can be scalars, ``{'value': ...}`` or free/guess mappings.
-        Phase pins use dimensionless feed fractions.
+        The fields and units of ``Problem``. Nested records use the corresponding
+        constructor names and can also be supplied as typed objects. Fixed T and P
+        accept a number, a quantity or ``{"value": ...}``. A free intensive uses
+        ``{"free": True}`` with an optional ``guess``. Phase and solid amounts use
+        ``{"status": "free"}`` or ``{"status": "pinned", "value": ...}``, where the
+        pin is a dimensionless fraction of feed mol.
 
     Returns
     -------
@@ -817,17 +818,14 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     Raises
     ------
     ParameterError
-        Unknown top-level key, missing intensive, invalid phase amount, feed
-        basis, record structure, reaction target or reference basis.
-    ValueError
-        A requested numeric mapping value cannot be converted to float.
+        Unknown key, invalid record structure, missing required field or
+        unrecognized enum member.
 
     Notes
     -----
-    ``phases='discover'`` or a ``Discover`` object requests discovery. This
-    mapping reader does not accept the direct ``Problem`` fields ``critical``,
-    ``envelope``, ``azeotrope`` or ``solids``. Unknown species and physical
-    constraints are checked when the declaration is compiled with a model.
+    Use ``phases="discover"``, a mapping of ``Discover`` fields or a ``Discover``
+    object for discovery. The native compiler checks species, support, reference
+    consistency and target conflicts when given a model.
     """
     from ._mapping import problem_from_mapping as read_problem
 
