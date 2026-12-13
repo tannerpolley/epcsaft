@@ -162,7 +162,7 @@ struct FixedParameters {
     std::vector<double> ion_solvent_suppression_coefficient;  // symmetric component-pair slots
     std::vector<double> relative_permittivity;
     std::vector<int> permittivity_term_component;
-    std::vector<double> permittivity_term_coefficient;
+    std::vector<std::string> permittivity_term_coefficient_identity;
     std::vector<int> permittivity_term_power;
     std::vector<double> permittivity_reference_temperature_k;
     std::vector<double> dipole_scaling_debye2;
@@ -215,6 +215,7 @@ struct ParameterRecord final : FixedParameters {
     std::vector<Scalar> segment_count;
     std::vector<Scalar> sigma_constant;
     std::vector<Scalar> sigma_term_amplitude;
+    std::vector<Scalar> permittivity_term_coefficient;
     std::vector<Scalar> dipole_moment_debye;
     std::vector<Scalar> quadrupole_moment_debye_angstrom;
     std::vector<Scalar> dispersion_energy_over_k;

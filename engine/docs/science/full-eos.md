@@ -424,7 +424,9 @@ Angstrom and dimensionless ion-suppression coefficients. The scalar-generic
 permittivity and screening owners consume that record directly. Pressure-closed
 permittivity columns include the exact density chain, including the density
 topology, and ratios differentiate both states. Model choices, charges, masses
-and dielectric source correlations stay fixed. Parameter admission and fitting
+and dielectric correlation forms stay fixed. Declared polynomial and
+reciprocal-temperature coefficients can vary independently when the selected
+bulk rule consumes the component law. Parameter admission and fitting
 execution belong to [ALG-PARAMETERS](algorithms.md#alg-parameters) and
 [ALG-FIT](algorithms.md#alg-fit).
 

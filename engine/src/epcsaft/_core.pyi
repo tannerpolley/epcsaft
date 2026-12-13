@@ -460,6 +460,10 @@ class Parameters:
         """Amplitude identities in native diameter term order."""
         ...
     @property
+    def permittivity_term_coefficient_identities(self) -> list[str]:
+        """Polynomial and reciprocal coefficient identities in native permittivity term order."""
+        ...
+    @property
     def temperature_law_coefficient_identities(self) -> list[str]:
         """Read identities of native temperature-law coefficient slots.
 
@@ -945,6 +949,8 @@ class ParameterFamily:
     """Quadrupole moment in debye times Å, component slots."""
     SigmaTermAmplitude: ParameterFamily
     """Segment diameter amplitude in Å, exponential term slots."""
+    PermittivityTermCoefficient: ParameterFamily
+    """Component permittivity term in K^(-p) for polynomial power p or K for a reciprocal term."""
 
 class ActiveParameter:
     """One independent parameter value assigned to native storage slots."""

@@ -39,7 +39,7 @@ _FAMILIES = _enum_members(
     "born_diameter msa_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij "
     "association_energy_over_k association_volume k_ij_reciprocal_temperature_slope dielectric_volume "
     "dielectric_temperature temperature_law_coefficient cation_pair_mixing cation_triple_mixing pathway_weight "
-    "dipole_moment quadrupole_moment sigma_term_amplitude",
+    "dipole_moment quadrupole_moment sigma_term_amplitude permittivity_term_coefficient",
     aliases={"segment_diameter": "SigmaConstant", "k_ij": "Kij", "l_ij": "Lij",
              "k_ij_reciprocal_temperature_slope": "KijReciprocalTemperatureSlope"},
 )
@@ -204,11 +204,14 @@ def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
         if target is not None:
             raise ParameterError(f"{family} is global and takes no component target")
         return [0]
-    if family == "sigma_term_amplitude":
-        identities = parameters._native.sigma_term_amplitude_identities
+    if family in ("sigma_term_amplitude", "permittivity_term_coefficient"):
+        if family == "sigma_term_amplitude":
+            identities, label = parameters._native.sigma_term_amplitude_identities, "diameter amplitude"
+        else:
+            identities, label = parameters._native.permittivity_term_coefficient_identities, "permittivity coefficient"
         if isinstance(target, str) and identities.count(target) > 1:
-            raise ParameterError(f"ambiguous diameter amplitude identity {target}")
-        return [_index(identities, target, "diameter amplitude")]
+            raise ParameterError(f"ambiguous {label} identity {target}")
+        return [_index(identities, target, label)]
     if family == "temperature_law_coefficient":
         return [_index(parameters._native.temperature_law_coefficient_identities, target, "temperature-law coefficient")]
     if family == "pathway_weight":
@@ -238,7 +241,9 @@ def active_parameter(parameters: Parameters, family: str, target: object) -> _co
         temperature-law coefficient identity, or ``None`` for a global scalar.
         Use the component for ``dipole_moment`` (debye) and ``quadrupole_moment``
         (debye times Å). For ``sigma_term_amplitude`` (Å), use the amplitude
-        record's identity in the diameter correlation.
+        record's identity in the diameter correlation. For
+        ``permittivity_term_coefficient``, use the coefficient identity of a
+        polynomial term (K to the power −p) or reciprocal term (K).
         For ``pathway_weight``, use term index 0 (intercept), 1 (loading slope),
         or 2 (temperature slope).
 
