@@ -436,6 +436,7 @@ def _declared(problem: Problem, message: str) -> Sequence[Phase]:
 
 
 _OBSERVATION_UNITS = {
+    ObservationKind.SecondVirial: "m**3/mol", ObservationKind.ThirdVirial: "m**6/mol**2",
     ObservationKind.EquilibriumTemperature: "K", ObservationKind.EquilibriumPressure: "Pa",
     ObservationKind.PartialPressure: "Pa", ObservationKind.SolidAmount: "mol", ObservationKind.CellPotential: "V",
     ObservationKind.PhaseConcentration: "mol/m**3", ObservationKind.CountercurrentConcentration: "mol/m**3",
@@ -601,8 +602,9 @@ def second_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, o
     """Declare the second virial coefficient B in m³/mol at T in K.
 
     Supply normalized mole fractions x by name. Every declared species must
-    be neutral, including absent species. Use a positive scale in m³/mol for
-    signed differences. A log ratio requires positive observed and predicted B.
+    be neutral, including absent species. Supply observed, any positive
+    difference scale and output sigma in m³/mol. Compatible quantities are
+    converted for all inputs. A log ratio requires positive observed and predicted B.
     """
     return _virial(parameters, ObservationKind.SecondVirial, T, x, observed, form, scale)
 
@@ -612,14 +614,16 @@ def third_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, ob
     """Declare the third virial coefficient C in m⁶/mol² at T in K.
 
     Composition and residual forms follow :func:`second_virial`. Supply
-    the observation and any difference scale in m⁶/mol².
+    observed, any difference scale and output sigma in m⁶/mol². Compatible
+    quantities are converted for all inputs.
     """
     return _virial(parameters, ObservationKind.ThirdVirial, T, x, observed, form, scale)
 
 
 def _virial(parameters: Parameters, kind: ObservationKind, T: float, x: Mapping[str, float],
              observed: float, form: str, scale: float | None) -> Observation:
-    row = _set_fields(Observation(), kind=kind, temperature=T, composition=_composition(parameters, x, "species"))
+    row = _set_fields(Observation(), kind=kind, temperature=si(T, "K", "T"),
+                      composition=_composition(parameters, x, "species", ""))
     return _finish(row, observed, form, scale, False)
 
 
