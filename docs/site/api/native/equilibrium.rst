@@ -87,6 +87,25 @@ Native equilibrium
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.PhaseSnapshot
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.DrivingForce
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.DrivingForceStatus
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapifunction:: epcsaft._core.phase_transfer_driving_force
+
+.. autoapifunction:: epcsaft._core.reaction_affinity
+
 .. autoapiclass:: epcsaft._core.SolidSpec
    :members:
    :undoc-members:
