@@ -801,6 +801,14 @@ namespace {
 
 enum class HenryRequest { Endpoint, Full };
 
+double reference_pressure_error(const State &s, double rt) {
+    const auto &closure = *s.density_pressure_closure;
+    const double rho = s.molar_density;
+    return std::abs(closure.signed_residual_pa) +
+        properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
+        s.density_convergence->floor.value_or(0) * rho * rt;
+}
+
 // EqID: henry_constant_px. One closed liquid and one pressure lift per direction for the whole probe set.
 std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, double p,
                                          const std::vector<double> &x, std::vector<std::size_t> solutes,
@@ -851,11 +859,7 @@ std::vector<HenryConstant> insert_probes(const HelmholtzModel &model, double t, 
         if (request == HenryRequest::Endpoint) {
             // d ln H / dP = Vbar_i / RT. Use the closed state's actual pressure defect and site floor.
             const auto &s = *background.state;
-            const auto &closure = *s.density_pressure_closure;
-            const double rho = s.molar_density;
-            const double dp = std::abs(closure.signed_residual_pa) +
-                properties::pressure_roundoff(rt, rho, rho - closure.achieved_pressure_pa / rt) +
-                s.density_convergence->floor.value_or(0) * rho * rt;
+            const double dp = reference_pressure_error(s, rt);
             if (s.partial_molar_volume && s.partial_molar_volume->at(i))
                 item.log_uncertainty = std::abs(*s.partial_molar_volume->at(i)) * dp / rt +
                     policy::REFERENCE_LOG_FLOOR.value * std::max(1., std::abs(*central.action - std::log(p / rt)));
@@ -1401,7 +1405,8 @@ ApparentProperties apparent_properties(const HelmholtzModel &model, double t, do
         }
     }
 
-    // Propagate the achieved pressure residual through each consumed molar quantity.
+    constexpr double formula_epsilon = std::numeric_limits<double>::epsilon();
+    // Propagate the pressure error and local assembly roundoff separately at each endpoint.
     struct Endpoint {
         ApparentValue volume, enthalpy, capacity;
     };
@@ -1411,27 +1416,34 @@ ApparentProperties apparent_properties(const HelmholtzModel &model, double t, do
             return Endpoint{failure, failure, failure};
         }
         const auto &s = *ref.state;
-        const double dp = std::abs(s.density_pressure_closure->signed_residual_pa);
-        const auto operand = [&](double q, double slope) {
-            return measured(q, dp * std::abs(slope) + std::numeric_limits<double>::epsilon() * std::abs(q));
+        const double r = GAS_CONSTANT_J_PER_MOL_K, rt = r * t;
+        const double dp = reference_pressure_error(s, rt);
+        const auto operand = [&](double q, double slope, double rounding) {
+            return measured(q, dp * std::abs(slope) + rounding);
         };
         const double v = s.molar_volume();
-        Endpoint result{operand(v, -v * v / s.pressure_density_derivative), {}, {}};
+        // The published density and its reciprocal each contribute relative rounding.
+        Endpoint result{operand(v, -v * v / s.pressure_density_derivative, 2 * formula_epsilon * v), {}, {}};
         std::vector<Observable> rows{Observable::ResidualEnthalpy};
         if (capacity) rows.push_back(Observable::ResidualIsobaricHeatCapacity);
-        PropertyActionBatch slopes;
-        if (dp > 0)
-            slopes = model.pressure_actions(t, p, s.composition, Branch::Liquid, rows,
-                                            {{0, 1, std::vector<double>(x.size()), {}}}, s.molar_density);
+        const auto slopes = model.pressure_actions(t, p, s.composition, Branch::Liquid, rows,
+                                                   {{0, 1, std::vector<double>(x.size()), {}}}, s.molar_density);
         for (std::size_t i = 0; i < rows.size(); ++i) {
             auto &q = i ? result.capacity : result.enthalpy;
             const auto value = s.caloric(rows[i]);
             if (!value) q.cause = "endpoint residual caloric unavailable";
-            else if (dp == 0) q = operand(*value, 0);
             else if (slopes.density_status != ActionStatus::Available)
                 q = {slopes.density_status, slopes.density_message, {}, {}};
-            else if (const auto &row = slopes.results.at(i); row.action) q = operand(*value, *row.action);
-            else q = {row.status, "pressure propagation unavailable", {}, {}};
+            else if (const auto &row = slopes.results.at(i); row.action) {
+                // H = U + (Z-1)RT and Cp = Cv + (Cp-Cv+R) - R for residual properties.
+                const double base = *s.caloric(i ? Observable::ResidualIsochoricHeatCapacity
+                                                 : Observable::ResidualInternalEnergy);
+                const double scale = i ? std::abs(base) + std::abs(*value - base + r) + r
+                                       : std::max(rt, std::abs(base) + std::abs(*value - base));
+                // H uses one reciprocal, six products and one subtraction.
+                constexpr double gamma8 = 8 * formula_epsilon / (1 - 8 * formula_epsilon);
+                q = operand(*value, *row.action, (i ? policy::DENSITY_STRUCTURE_ROUNDOFF.value : gamma8) * scale);
+            } else q = {row.status, "pressure propagation unavailable", {}, {}};
         }
         return result;
     };
@@ -1439,8 +1451,12 @@ ApparentProperties apparent_properties(const HelmholtzModel &model, double t, do
         if (!a.value) return a;
         if (!b.value) return b;
         // Rearrange (N0 + count*amount)*b - N0*a to keep the added amount separate.
-        return measured(count * *b.value + total / amount * (*b.value - *a.value),
-                        total / amount * (*a.subtraction_error + *b.subtraction_error) + count * *b.subtraction_error);
+        const double ratio = total / amount, added = count * *b.value, delta = *b.value - *a.value;
+        const double value = std::fma(ratio, delta, added);
+        const double rounding = formula_epsilon *
+            (std::abs(added) + 2 * std::abs(ratio * delta) + std::abs(value));
+        return measured(value, ratio * (*a.subtraction_error + *b.subtraction_error) +
+                               count * *b.subtraction_error + rounding);
     };
     const auto difference = [](const ApparentValue &b, const ApparentValue &a) {
         if (!a.value) return a;
