@@ -241,6 +241,7 @@ struct Limit {
         try {
             auto action = limit_action(system, center, {reads, {path.direction}});
             result.status = action.status;
+            result.cause = std::move(action.cause);
             if (result.status == Status::Available) result.status = estimate(path, action.tangent, du, result, normalize);
             if (result.status != Status::Available) {
                 if (result.cause.empty()) result.cause = solved_state_status_name(result.status);
@@ -477,7 +478,7 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     e.center_radii = BoundaryControls{external[0], external[1], Series(external.begin()+2, external.begin()+2+c.n_feed.size())};
     point.insert(point.begin() + column, 0.);
     u.insert(u.begin() + column, 0.);
-    reads = validate_observables(tp, observables.empty() ? std::vector<SolvedStateObservable>{{Kind::Temperature}} : observables, 1);
+    if (!observables.empty()) reads = validate_observables(tp, observables, 1);
     validate_direction(tp, e.path.direction, 1);
     if (output.location) {
         validate_direction(tp, output.location->lambda.direction, 1);
@@ -510,8 +511,8 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     if (!after || e.side == BoundarySide::Before || observables.empty()) e.after.actions.reset();
     if (output.location) {
         auto& l = *output.location;
-        off.evaluate(l.lambda, l.denominator, {{Kind::Temperature}}, BoundarySide::Both);
-        off.evaluate(l.theta, l.numerator, {{Kind::Temperature}}, BoundarySide::Both);
+        off.evaluate(l.lambda, l.denominator, {}, BoundarySide::Both);
+        off.evaluate(l.theta, l.numerator, {}, BoundarySide::Both);
         if (l.denominator.status != Status::Available) l.cause = l.denominator.cause;
         else if (l.numerator.status != Status::Available) l.cause = l.numerator.cause;
         else if (!l.denominator.resolved()) l.cause = "grazing_location";

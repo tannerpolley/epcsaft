@@ -591,7 +591,8 @@ struct Context {
         : c(system), result(central), center(workspace), scope(span) {}
 
     void reference(const std::vector<SolvedStateObservable>&, const std::vector<SolvedStateActionDirection>&, std::size_t);
-    SolvedStateActionBatch evaluate(const std::vector<SolvedStateObservable>&, const std::vector<SolvedStateActionDirection>&);
+    SolvedStateActionBatch evaluate(const std::vector<SolvedStateObservable>&, const std::vector<SolvedStateActionDirection>&,
+                                    LimitAction* limit = nullptr);
     RowSeries follow(const Series& control, std::size_t order, bool pairs);
     void cp(SolvedStateActionBatch&, const std::vector<SolvedStateObservable>&, const SolvedStateActionDirection&);
     std::optional<double> adjoint(const Direction&, const Tangent*, const Direction&);
@@ -793,7 +794,8 @@ SolvedStateActionBatch empty_batch(const CompiledSystem& c, const std::vector<So
 }
 
 
-SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable>& os, const std::vector<SolvedStateActionDirection>& ds) {
+SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable>& os, const std::vector<SolvedStateActionDirection>& ds,
+                                         LimitAction* limit) {
     const auto order = ds.size();
     auto batch = empty_batch(c, os, order);
     scope.probe("results", static_cast<double>(batch.results.size()));
@@ -842,6 +844,11 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
             item.action = order == 1 ? controls[0].control[item.observable.kind == Kind::Pressure] : 0.0;
 
     const auto refuse = [&](Status status, std::optional<std::string> message = {}) {
+        // A boundary needs the tangent even when every requested observable is driven.
+        if (limit) {
+            limit->status = status;
+            if (message) limit->cause = *message;
+        }
         for (std::size_t i = 0; i < os.size(); ++i) {
             auto& item = batch.results[i];
             if (item.status != Status::Available || driven(item.observable.kind, c.problem)) continue;
@@ -898,7 +905,7 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
     for (const auto& d : controls) magnitude *= d.magnitude;
     const std::size_t paths = std::size_t(1) << (order - 1);
     Series actions(os.size());
-    if (magnitude != 0.0 && (use_adjoint || os.size() > 1 || os.front().kind != Kind::EquilibriumIsobaricHeatCapacity)) {
+    if (magnitude != 0.0 && (limit || use_adjoint || os.size() != 1 || os.front().kind != Kind::EquilibriumIsobaricHeatCapacity)) {
         const bool mixed_trace = order == 2 && std::any_of(c.conserved_traces.begin(), c.conserved_traces.end(),
             [&](const auto& trace) {
                 return controls[0].control[2 + trace.first] != 0.0 || controls[1].control[2 + trace.first] != 0.0;
@@ -1202,26 +1209,20 @@ action_detail::LimitAction action_detail::limit_action(const CompiledSystem& c, 
     actions.reference(request.observables, request.directions, 1);
     const auto& d = request.directions.front();
     const Direction direction(c, center.at, d);
-    if (const auto gate = actions.admission({direction}, 1); gate != Status::Available) return {{}, {}, gate};
-    // Apparent Cp alone requests a mixed thermal projection. Retain its
-    // ordinary path tangent as well, independently of caloric availability.
-    auto reads = request.observables;
-    if (reads.size() == 1 && reads.front().kind == Kind::EquilibriumIsobaricHeatCapacity)
-        reads.push_back({Kind::Temperature});
-    auto batch = actions.evaluate(reads, request.directions);
-    Series tangent(center.at.point.size());
-    if (direction.magnitude != 0) {
-        if (!actions.last) {
-            for (const auto& item : batch.results)
-                if (item.refusal) return {std::move(batch), {}, item.status};
-            return {std::move(batch), {}, Status::CentralPropertyUnavailable};
-        }
-        tangent = coefficients(vector(actions.last->state) * direction.magnitude);
+    LimitAction out;
+    out.status = actions.admission({direction}, 1);
+    if (out.status != Status::Available) return out;
+    out.batch = actions.evaluate(request.observables, request.directions, &out);
+    if (out.status != Status::Available) return out;
+    if (direction.magnitude == 0) out.tangent.resize(center.at.point.size());
+    else if (actions.last) out.tangent = coefficients(vector(actions.last->state) * direction.magnitude);
+    else {
+        out.status = Status::CentralPropertyUnavailable;
+        return out;
     }
-    batch.results.resize(request.observables.size());
-    actions.cp(batch, request.observables, d);
-    batch.diagnostics = actions.info;
-    return {std::move(batch), std::move(tangent), Status::Available};
+    actions.cp(out.batch, request.observables, d);
+    out.batch.diagnostics = actions.info;
+    return out;
 }
 
 void validate_phase_site(const Parameters& parameters, const PhaseSpec& phase, std::optional<std::size_t> site) {

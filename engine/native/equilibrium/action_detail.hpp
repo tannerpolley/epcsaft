@@ -189,6 +189,7 @@ struct LimitAction {
     SolvedStateActionBatch batch;
     Series tangent;
     Status status;
+    std::string cause;
 };
 std::vector<SolvedStateObservable> validate_observables(const CompiledSystem&, std::vector<SolvedStateObservable>, std::size_t order);
 void validate_direction(const CompiledSystem&, const SolvedStateActionDirection&, std::size_t order);
