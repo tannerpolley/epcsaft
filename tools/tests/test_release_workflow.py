@@ -26,7 +26,9 @@ case "$*" in
   "api repos/owner/repo/releases/1")
     jq -n --arg sha "$GITHUB_SHA" --argjson draft "$DRAFT" \
       '{draft:$draft, tag_name:"v0.2.2", target_commitish:$sha}' ;;
-  "api repos/owner/repo/releases/1/assets") echo '[]' ;;
+  "api --paginate repos/owner/repo/releases/1/assets")
+    jq -n '[range(0;30) | {name:("asset-"+tostring),digest:"sha256:first"}]'
+    jq -n '[{name:"last",digest:("sha256:"+env.LAST)}]' ;;
   "api -X PATCH repos/owner/repo/releases/1 -F draft=false --jq .html_url")
     echo patch >> calls
     exit "$PATCH_STATUS" ;;
@@ -36,7 +38,9 @@ esac
     gh.chmod(0o755)
     script = Path(__file__).resolve().parents[1] / "publish-release.sh"
 
-    def publish(draft: bool = True, patch_status: int = 0) -> int:
+    listing = sorted([f"first  asset-{i}\n" for i in range(30)] + ["second  last\n"])
+
+    def publish(draft: bool = True, patch_status: int = 0, last: str = "second") -> int:
         env = dict(
             os.environ,
             PATH=f"{tmp_path}:{os.environ['PATH']}",
@@ -44,12 +48,15 @@ esac
             GITHUB_REPOSITORY="owner/repo",
             VERSION="0.2.2",
             RELEASE_ID="1",
-            DIGEST=hashlib.sha256(b"").hexdigest(),
+            DIGEST=hashlib.sha256("".join(listing).encode()).hexdigest(),
+            LAST=last,
             DRAFT=str(draft).lower(),
             PATCH_STATUS=str(patch_status),
         )
         return subprocess.run(["bash", script], cwd=tmp_path, env=env, check=False).returncode
 
+    assert publish(last="changed") != 0
+    assert not git("ls-remote", "--refs", "origin", ref)
     assert publish(patch_status=22) == 22
     remote_tag = git("ls-remote", "--refs", "origin", ref)
     assert remote_tag and git("cat-file", "-t", ref) == "tag"
