@@ -863,6 +863,9 @@ public:
         const MixingReference* endpoint = nullptr) const;
 
 private:
+    friend class OsmoticPressureChart;
+    // Replay ln(P phi_i / RT) on an admitted, model-owned liquid without another density solve.
+    void liquid_fugacity_actions(const State&, const std::function<void(const PressureAction&)>&) const;
     State state_at_pressure_cached(
         double temperature, double pressure, const std::vector<double>& mole_fractions, DensityBranch branch,
         std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters, DensityScanCache* scan,
@@ -1108,7 +1111,7 @@ struct OsmoticPressure final {
     std::string cause;
     std::optional<State> solution, pure_at_solution_pressure;
     std::optional<OsmoticEndpoint> lower, upper;
-    std::optional<double> osmotic_pressure_constant_volume, trial_pressure_pa;
+    std::optional<double> osmotic_pressure_constant_volume, ln_solvent_activity, trial_pressure_pa;
     std::optional<DensityPressureClosure> trial_closure;
     double chemical_tolerance_j_per_mol;
     const OsmoticEndpoint* candidate() const {
@@ -1124,6 +1127,30 @@ enum class OsmoticRequest { Exact, ConstantVolume };
 EPC_API OsmoticPressure osmotic_pressure(const HelmholtzModel&, double temperature, double pressure,
     const std::vector<double>& composition, std::size_t solvent, OsmoticRequest request = OsmoticRequest::Exact,
     const InfiniteDilutionReference* reference = nullptr);
+
+struct OsmoticAction final {
+    std::optional<double> action;
+    PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;
+};
+// Directional increments of Pi [Pa], Pi_cv [Pa], ln(a_s) [1], in that order.
+using OsmoticRows = std::array<OsmoticAction, 3>;
+struct OsmoticDerivatives final {
+    std::vector<OsmoticRows> first;
+    std::vector<std::vector<OsmoticRows>> second;  // symmetric, indexed by the two input axes
+};
+
+// One caller-owned liquid point. ConstantVolume prepares both common-pressure rows.
+// Exact promotes that same point once, retaining the endpoint or its refusal across orders.
+class OsmoticPressureChart final {
+    std::size_t solvent_ = 0;
+    OsmoticRequest request_ = OsmoticRequest::ConstantVolume;
+    OsmoticPressure closure_{};
+public:
+    const OsmoticPressure& prepare(const HelmholtzModel&, double temperature, double pressure,
+        const std::vector<double>& composition, std::size_t solvent, OsmoticRequest);
+    OsmoticDerivatives derivatives(const HelmholtzModel&,
+        const std::vector<PressureActionDirection>& axes, bool hessian) const;
+};
 
 struct ApparentValue final {
     PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;

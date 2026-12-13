@@ -4096,8 +4096,9 @@ retained aqueous chloride packets at 298.15 K and 1 bar; neither the floor nor
 the observed trace error is a universal accuracy guarantee.
 
 For EqID: `osmotic_pressure`, close the solution and the named pure solvent
-as regular liquids at the solution pressure $P$. The constant-volume request
-stops here. For the exact request, start at $P$ and follow the sign of
+as regular liquids at the solution pressure $P$. Share these states across
+rows and derivative orders. Log activity and the constant-volume estimate
+stop here. For the exact request, start at $P$ and follow the sign of
 $-F$ toward the unique possible crossing. Limit the pressure step by the
 local pressure slope times a half-window density displacement from ALG-DENSITY.
 Use the tangent intercept initially and twice the remaining Newton correction
@@ -4139,6 +4140,29 @@ Keep the closest evaluated endpoint and any common-pressure estimate.
 The quadratic estimate in the
 equation assumes exact closure, so include closure and arithmetic error
 when checking it numerically.
+
+Reuse the accepted shifted endpoint for both derivative orders. In the
+pressure projector form $\mu_s^r/(RT)+\ln(\rho/\rho_0)$ before extracting
+actions and add $\ln x_s$ on the solution side. The common thermal term
+cancels at equal temperature. Extracting $\ln p$ and $\ln\phi_s$ separately
+would lose curvature at low pressure. Ordinary fugacity rows keep their
+original projection.
+
+Carry temperature and active parameter directions through both liquids,
+holding pure composition fixed. At common pressure differentiate $-F(P)$
+and its product with $-RT\rho^*(P)$, including both mixed cross terms.
+For the exact first action hold the displacement fixed in $G_i$. For the
+mixed numerator lift each pure pressure direction to $P_i-\Pi_i$ before
+projecting the pair. Divide both numerators by $-G_d$ at the shifted state.
+
+For ASL validate electroneutrality before normalizing the weights $w$.
+With charge vector $z$, use $Q=I-zz^\top/(z^\top z)$ ($I$ for neutral
+models), $S=\mathbf1^\top Qw$, $x=Qw/S$ and $\sigma_i=\mathbf1^\top Qe_i$.
+Apply $x_i'=(Qe_i-x\sigma_i)/S$ and
+$x_{ij}''=-(\sigma_j x_i'+\sigma_i x_j')/S$ once to every composition
+dependence, including the gradient term in the Hessian. Parameter axes
+leave $x$ fixed. The five homogeneous responses use the ordinary pressure
+projector in ALG-ACTIONS and retain their individual availability.
 
 For an explicitly referenced neutral reaction, use
 `neutral_reaction_reference_transfer`: one pure neutral solvent, charge-neutral
