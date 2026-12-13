@@ -39,7 +39,8 @@ def si(value: Any, unit: str, name: str, *, increment: bool | None = None,
             magnitude = float(magnitude)
     except (TypeError, ValueError, OverflowError) as exc:
         raise error(f"{name}: expected {target}") from exc
-    if not value.check(target):
+    # Pint 0.24 accepts the empty unit in check() but fails on the dimensionless alias.
+    if not value.check(unit):
         raise error(f"{name}: expected {target}")
     if unit in ("K", "kelvin"):
         # Pint gives absolute temperatures and differences the same dimension.

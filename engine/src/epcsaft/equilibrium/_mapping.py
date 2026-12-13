@@ -91,6 +91,8 @@ def _seed[T](seed: object, key: str, cls: type[T]) -> T:
         record["density_guess_mol_per_m3"] = _number(record["density_guess_mol_per_m3"], "mol/m**3", "density_guess_mol_per_m3")
     for field, unit in (("mode_guess", ""), ("density_nodes", "mol/m**3")):
         if field in record:
+            if isinstance(record[field], (Mapping, Set, str, bytes, bytearray)):
+                raise _core.ParameterError(f"{field} must be an ordered numeric sequence")
             record[field] = [_scalar(item, field) for item in values(record[field], unit, field)]
     return set_fields(cls(), **record)
 

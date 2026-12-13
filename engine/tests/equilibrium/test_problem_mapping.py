@@ -272,6 +272,8 @@ def test_native_conflicts(extra: dict[str, Any], reason: str) -> None:
     {"critical": {"density_nodes": [1.]}}, {"spinodal": {"typo": 0}}, {"azeotrope": "false"},
     {"critical": {"density_guess_mol_per_m3": True}}, {"critical": {"mode_guess": [1., False]}},
     {"spinodal": {"density_nodes": [True, 2.]}},
+    {"critical": {"mode_guess": {1., -1.}}}, {"critical": {"mode_guess": {0: 1., 1: -1.}}},
+    {"spinodal": {"density_nodes": b"\x01\x02"}},
     {"envelope": {}}, {"envelope": {"target": 0}}, {"envelope": {"kind": "LogPressure"}},
     {"envelope": {"kind": "LogTemperature"}}, {"envelope": {"kind": "LogK", "target": 0}},
     {"envelope": {"kind": "LogK", "target": 0, "component": False}},
