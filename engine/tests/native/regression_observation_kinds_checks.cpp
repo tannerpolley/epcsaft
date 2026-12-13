@@ -153,6 +153,61 @@ void check_response_observations() {
     temperature.state.feed_amounts_mol.resize(1);
     mixed(no_thermal, O::JouleThomson, ObservationStatus::ThermochemistryUnavailable, O::IsothermalCompressibility);
     mixed(no_thermal, O::SpeedOfSound, ObservationStatus::ThermochemistryUnavailable, O::ThermalExpansivity);
+
+    FitRequest ethane;
+    ethane.parameters = properties_support::ethane();
+    ethane.controls = budgeted_controls();
+    auto& diameter = ethane.coordinates.coordinates.emplace_back();
+    diameter.targets = {{ParameterFamily::SigmaConstant, {0}}};
+    diameter.origin = ethane.parameters.sigma_constant[0];
+    diameter.scale = 0.1;
+    auto alpha = jt;
+    alpha.branch = DensityBranch::Vapor;
+    alpha.kind = O::ThermalExpansivity;
+    alpha.observed = predict(HelmholtzModel(ethane.parameters), alpha).value.value();
+    auto missing = alpha;
+    missing.kind = O::JouleThomson;
+    ethane.observations = {alpha};
+    const auto traced = [](const FitRequest& fit_request, const std::vector<Observation>& predictions) {
+        core::CalculationWork work;
+        auto result = fit(fit_request, predictions);
+        CHECK(result.usable && work.counts().root_calls > 0);
+        return std::pair{std::move(result), work.counts().root_calls};
+    };
+    const auto baseline = traced(ethane, {}).second;
+    auto measured = ethane;
+    measured.uncertainty.emplace().output_sigma = {1.0};
+    const auto single_solves = traced(measured, {alpha}).second;
+    std::vector<Observation> pair{missing, alpha};
+    for (std::size_t bad : {0, 1}) {
+        auto checks = ethane;
+        checks.observations.insert(checks.observations.end(), pair.begin(), pair.end());
+        checks.weights = {1, 0, 0};
+        const auto [reported, check_solves] = traced(checks, {});
+        CHECK(reported.statuses[1 + bad] == ObservationStatus::ThermochemistryUnavailable);
+        CHECK(reported.statuses[2 - bad] == ObservationStatus::Available && reported.predictions[2 - bad] == alpha.observed);
+        const auto [predicted, prediction_solves] = traced(ethane, pair);
+        const auto& refused = predicted.prediction_uncertainty.at(bad);
+        const auto& valid = predicted.prediction_uncertainty.at(1 - bad);
+        CHECK(refused.observation_status == ObservationStatus::ThermochemistryUnavailable
+            && refused.message == "missing_record" && !refused.value && !refused.variance);
+        CHECK(valid.observation_status == ObservationStatus::Available && valid.value == alpha.observed);
+        const auto [propagated, column_solves] = traced(measured, pair);
+        const auto& variance = propagated.prediction_uncertainty.at(1 - bad);
+        // One parameter fitted to one measurement reproduces its declared variance.
+        const auto id = "response/report/JT-" + std::to_string(bad);
+        CHECK(variance.variance && agree(id, "expansivity variance", "1/K^2", *variance.variance, 1.0, 0, 1e-10,
+            fields({field("alpha_P", *valid.value), field("cause", refused.message)})));
+        CHECK(truth(id + "/work", check_solves == baseline + 1 && prediction_solves == baseline + 1
+            && column_solves == single_solves, fields({field("fit", baseline), field("check", check_solves),
+                field("prediction", prediction_solves), field("single", single_solves), field("columns", column_solves)})));
+        checks.observations = pair;
+        checks.weights.clear();
+        const auto rejected = fit(checks);
+        CHECK(!rejected.usable && rejected.failures.at(0).observation == bad
+            && rejected.failures.at(0).status == ObservationStatus::ThermochemistryUnavailable);
+        std::swap(pair[0], pair[1]);
+    }
 }
 
 void check_virial_observations() {
