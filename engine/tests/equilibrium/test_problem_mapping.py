@@ -108,6 +108,13 @@ def test_envelope_and_azeotrope() -> None:
                eq.problem_from_mapping(data | {"T": 200., "azeotrope": True}))
 
 
+def test_explicit_zero_envelope(qty: Any) -> None:
+    record = {"kind": eq.EnvelopeCoordinate.LogK, "component": 0, "target": qty(0, "%")}
+    condition = eq.problem_from_mapping(BASE | {"envelope": record}).envelope
+    assert condition is not None and (condition.kind, condition.component, condition.target) == (record["kind"], 0, 0.)
+    assert eq.problem_from_mapping(BASE | {"envelope": condition}).envelope is condition
+
+
 def test_discovery_trials_and_topology(qty: Any) -> None:
     model = mixture()
     trial = eq.Phase("L", kind="liquid", support=["ethane", "methane"], packing_guess=.2, composition_guess=X)
@@ -221,6 +228,26 @@ def test_pinned_solid_interval(kind: str, form_type: type[Any], size: int, qty: 
         assert (form.reference_temperature, form.reference_enthalpy, form.reference_entropy) == (298.15, -1000., 40.)
 
 
+@pytest.mark.parametrize("field, value", [
+    ("lower", True), ("upper", False), ("source_pressure", True), ("reference_temperature", True),
+    ("reference_enthalpy", False), ("reference_entropy", True), ("coefficients", [1., False]),
+    ("coefficients", {1., 2.}), ("formation_enthalpy", False),
+])
+def test_invalid_caloric_number(field: str, value: object) -> None:
+    form: dict[str, Any] = {"kind": "polynomial", "coefficients": [1., 2.], "reference_temperature": 298.,
+                            "reference_enthalpy": 0., "reference_entropy": 0.}
+    if field == "formation_enthalpy":
+        form = {"kind": "shomate", "coefficients": [0.] * 8, "formation_enthalpy": 0.}
+    correlation: dict[str, Any] = {"source_pressure": 1e5, "form": form}
+    interval: dict[str, Any] = {"lower": 250., "upper": 400., "lower_inclusive": True, "upper_inclusive": False,
+                                "correlation": correlation}
+    next(record for record in (interval, correlation, form) if field in record)[field] = value
+    solid = {"name": "A", "formula": X, "molar_volume_m3_per_mol": 1e-5, "equilibrium_constant": 1.,
+             "reference": {"source_basis": "RawMoleFractionInfiniteDilution"}, "calorics": [interval]}
+    with pytest.raises(ParameterError, match=field.removesuffix("s")):
+        eq.problem_from_mapping(BASE | {"solids": [solid]})
+
+
 @pytest.mark.parametrize("extra, reason", [
     ({"enthalpy_j": 1., "enthalpy_j_per_mol": 2.}, "both extensive and molar"),
     ({"topology_declared": False}, "phase count unknown"),
@@ -243,7 +270,13 @@ def test_native_conflicts(extra: dict[str, Any], reason: str) -> None:
     {"phases": [L | {"typo": 1}]}, {"phases": {"trials": [L | {"amount": {"status": "free", "value": 0.}}]}},
     {"phases": {"trial_buget": 1}}, {"feed": {"basis": "amounts", "values": X, "solvent": ["water"]}},
     {"critical": {"density_nodes": [1.]}}, {"spinodal": {"typo": 0}}, {"azeotrope": "false"},
-    {"envelope": {"kind": "logK"}}, {"envelope": {"units": "Pa"}},
+    {"critical": {"density_guess_mol_per_m3": True}}, {"critical": {"mode_guess": [1., False]}},
+    {"spinodal": {"density_nodes": [True, 2.]}},
+    {"envelope": {}}, {"envelope": {"target": 0}}, {"envelope": {"kind": "LogPressure"}},
+    {"envelope": {"kind": "LogTemperature"}}, {"envelope": {"kind": "LogK", "target": 0}},
+    {"envelope": {"kind": "LogK", "target": 0, "component": False}},
+    {"envelope": {"kind": "LogPressure", "target": True}},
+    {"envelope": {"kind": "logK", "target": 0, "component": 0}}, {"envelope": {"units": "Pa"}},
     {"reactions": [{"stoichiometry": X, "reference": {"source_basis": "RawMoleFractionInfiniteDilution", "typo": 1}}]},
     {"reactions": [{"stoichiometry": X, "correlation": {"typo": 1}}]},
     {"solids": [{"name": "A", "formula": X, "molar_volume_m3_per_mol": .001, "calorics": [{"typo": 1}],

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Set
 from dataclasses import fields
 from numbers import Real
 from typing import Any, cast
@@ -68,10 +68,10 @@ def problem_from_mapping(declaration: Mapping[str, object]) -> Problem:
                 data[key] = _seed(seed, key, cls)
         if (condition := data.get("envelope")) is not None and not isinstance(condition, _core.EnvelopeCondition):
             record = _record(condition, "envelope", "kind", "component", "target")
-            if "kind" in record:
-                record["kind"] = _choice(_core.EnvelopeCoordinate, record["kind"], "envelope kind")
-            if "target" in record:
-                record["target"] = si(record["target"], "", "envelope target")
+            record["kind"] = _choice(_core.EnvelopeCoordinate, record["kind"], "envelope kind")
+            record["target"] = _number(record["target"], "", "envelope target")
+            if record["kind"] == _core.EnvelopeCoordinate.LogK or "component" in record:
+                _scalar(record["component"], "envelope component")
             data["envelope"] = set_fields(_core.EnvelopeCondition(), **record)
         if data.get("reactions") is not None:
             data["reactions"] = [_reaction(item) for item in array(data["reactions"], "reactions")]
@@ -88,10 +88,10 @@ def _seed[T](seed: object, key: str, cls: type[T]) -> T:
         keys.append("density_nodes")
     record = _record(seed, key, *keys)
     if "density_guess_mol_per_m3" in record:
-        record["density_guess_mol_per_m3"] = si(record["density_guess_mol_per_m3"], "mol/m**3", key)
+        record["density_guess_mol_per_m3"] = _number(record["density_guess_mol_per_m3"], "mol/m**3", "density_guess_mol_per_m3")
     for field, unit in (("mode_guess", ""), ("density_nodes", "mol/m**3")):
         if field in record:
-            record[field] = values(record[field], unit, field)
+            record[field] = [_scalar(item, field) for item in values(record[field], unit, field)]
     return set_fields(cls(), **record)
 
 
@@ -112,6 +112,10 @@ def _scalar(value: object, name: str) -> float:
     if isinstance(value, bool) or not (isinstance(value, Real) or hasattr(value, "m_as")):
         raise _core.ParameterError(f"{name} requires a number or quantity")
     return cast(float, value)
+
+
+def _number(value: object, unit: str, name: str) -> float:
+    return cast(float, si(_scalar(value, name), unit, name))
 
 
 def _intensive(value: object, name: str) -> float | Free:
@@ -215,13 +219,13 @@ def _interval(value: object) -> _core.IdealInterval:
         return value
     interval = _record(value, "caloric interval", "lower", "upper", "lower_inclusive", "upper_inclusive", "correlation")
     for key in ("lower", "upper"):
-        interval[key] = si(interval[key], "K", key)
+        interval[key] = _number(interval[key], "K", key)
     if not isinstance(interval["correlation"], _core.IdealCorrelation):
         data = _record(interval["correlation"], "ideal correlation", "form", "source_pressure")
         form = data["form"]
         if isinstance(form, Mapping):
             form = _ideal_form(form)
-        interval["correlation"] = _core.IdealCorrelation(form, si(data["source_pressure"], "Pa", "source_pressure"))
+        interval["correlation"] = _core.IdealCorrelation(form, _number(data["source_pressure"], "Pa", "source_pressure"))
     return _core.IdealInterval(**interval)
 
 
@@ -233,20 +237,21 @@ def _ideal_form(value: Mapping[str, object]) -> _core.IdealForm:
     cp = "J/(mol*K)"
     if kind == "shomate":
         units = [cp] * 5 + ["kJ/mol", cp, "kJ/mol"]
-        data["formation_enthalpy"] = si(data["formation_enthalpy"], "J/mol", "formation_enthalpy")
+        data["formation_enthalpy"] = _number(data["formation_enthalpy"], "J/mol", "formation_enthalpy")
         constructor = _core.IdealShomate
     elif kind in ("polynomial", "dippr107"):
         units = ([f"J/(mol*K**{i + 1})" for i in range(len(coefficients))] if kind == "polynomial"
                  else [cp, cp, "K", cp, "K"])
         for field, unit in (("reference_temperature", "K"), ("reference_enthalpy", "J/mol"), ("reference_entropy", cp)):
-            data[field] = si(data[field], unit, field)
+            data[field] = _number(data[field], unit, field)
         constructor = _core.IdealPolynomial if kind == "polynomial" else _core.IdealDIPPR107
     elif kind in ("nasa7", "nasa9"):
         units = (["K**2", "K"] if kind == "nasa9" else []) + ["", "1/K", "1/K**2", "1/K**3", "1/K**4", "K", ""]
         constructor = _core.IdealNASA7 if kind == "nasa7" else _core.IdealNASA9
     else:
         raise _core.ParameterError(f"unknown caloric form {kind}")
-    if isinstance(coefficients, (Mapping, str, bytes)) or len(coefficients) != len(units):
+    if isinstance(coefficients, (Mapping, Set, str, bytes)) or len(coefficients) != len(units):
         raise _core.ParameterError(f"{kind} requires {len(units)} coefficients")
-    converted = [si(c, unit, "coefficient", increment=True) for c, unit in zip(coefficients, units, strict=True)]
+    converted = [si(_scalar(c, "coefficient"), unit, "coefficient", increment=True)
+                 for c, unit in zip(coefficients, units, strict=True)]
     return constructor(converted, **data)

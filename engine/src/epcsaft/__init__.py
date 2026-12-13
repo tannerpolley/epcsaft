@@ -151,7 +151,8 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
     import json
     import subprocess
     from importlib import metadata
-    from urllib.parse import unquote, urlparse
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
     dist = metadata.distribution("epcsaft")
     direct = json.loads(dist.read_text("direct_url.json") or "{}")
     if direct.get("dir_info", {}).get("editable"):
@@ -161,7 +162,7 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
         return commit.strip(), not changes
     url = direct.get("url", "")
     if url.startswith("file:"):
-        path = Path(unquote(urlparse(url).path)).resolve()
+        path = Path(url2pathname(urlparse(url).path)).resolve()
         if path.suffix == ".whl" and path.is_file():
             return path, hashlib.sha256(path.read_bytes()).hexdigest()
     elif url:
