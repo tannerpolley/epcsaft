@@ -2041,7 +2041,17 @@ under positive feed scaling except for the $\max(1,N_{\mathrm{feed}})$ dual-tole
 below 1 mol and Ipopt's absolute `compl_inf_tol`. C3 still refuses its vanished vapor; its
 convergence category is now `stalled` instead of `converged_to_floor`.
 
-For a reacting Gibbs declaration whose selected primary attempt is rejected by `run_driver_once` for `PhaseDisappeared` after its existing non-error stop decision or a nonfatal `ERROR_IN_STEP_COMPUTATION`, stops non-error with its iteration budget exhausted, or stalls after a nonfatal restoration failure, the shared driver may make one additional invocation with physical-mol amount coordinates, $S=I$. `check_topology` alone owns disappearance classification. An exhausted attempt qualifies without it: whether its last, unconverged iterate classifies a phase as vanished depends on last-bit arithmetic (one retained MEA case classified a vanished phase on some platform builds and not on another). Successful attempts, nonreacting declarations, feasibility cells, solids, critical candidates, fatal stops and nonfatal errors outside the listed cases, and other admission refusals do not enter this recovery. Ordinary solves rebuild the original declaration's start after their existing attempts; discovery uses its conserved declaration coordinates and spends another declaration-solve slot; explicit starts and continuation use their declared or predicted coordinates. The physical-mol invocation carries no optimizer multipliers and uses the same equations, exact derivatives, options, polish and physical admission. It never restarts from a vanished endpoint and never retries itself. All caller limits remain shared and are checked again after preparation. Retain primary, preparation and recovery work, each counted once, and both causes on failure, including exceptions: an ordinary result reports their sum, while each discovery declaration record keeps its own invocation's work and the discovery total sums the records; an unavailable public result has no usable physical-state arrays. If discovery has no new raw endpoint, retain its primary point only for a budget-permitted conserved removal and keep the failed invocation's raw-point record empty. Remaining disappearance is returned to the existing caller; recovery supplies no physical-absence or global-stability conclusion.
+For a reacting Gibbs declaration whose selected primary attempt is rejected by `run_driver_once` for `PhaseDisappeared` after its existing non-error stop decision or a nonfatal `ERROR_IN_STEP_COMPUTATION`, stops non-error with its iteration budget exhausted, or stalls after a nonfatal restoration failure, the shared driver may make one additional invocation with physical-mol amount coordinates, $S=I$.
+
+One additional exit qualifies only after the ordinary public declaration's
+starts finish. A failed cold reacting Gibbs flash at fixed T and P, with
+declared topology, two free fluid amounts, no solids and no caller start, may
+use the same single retry when a nonfatal `ERROR_IN_STEP_COMPUTATION` leaves
+a stalled stop and no topology event. Ordered and supplied-coordinate calls,
+previous results, warm fallbacks, continuation, discovery, nested solves,
+Newton and physical-mol attempts gain no retry from this exit.
+
+`check_topology` alone owns disappearance classification. An exhausted attempt qualifies without it: whether its last, unconverged iterate classifies a phase as vanished depends on last-bit arithmetic (one retained MEA case classified a vanished phase on some platform builds and not on another). Successful attempts, nonreacting declarations, feasibility cells, solids, critical candidates, fatal stops and nonfatal errors outside the listed cases, and other admission refusals do not enter this recovery. Ordinary solves rebuild the original declaration's start after their existing attempts; discovery uses its conserved declaration coordinates and spends another declaration-solve slot; explicit starts and continuation use their declared or predicted coordinates. The physical-mol invocation carries no optimizer multipliers and uses the same equations, exact derivatives, options, polish and physical admission. It never restarts from a vanished endpoint and never retries itself. All caller limits remain shared and are checked again after preparation. Retain primary, preparation and recovery work, each counted once, and both causes on failure, including exceptions: an ordinary result reports their sum, while each discovery declaration record keeps its own invocation's work and the discovery total sums the records; an unavailable public result has no usable physical-state arrays. If discovery has no new raw endpoint, retain its primary point only for a budget-permitted conserved removal and keep the failed invocation's raw-point record empty. Remaining disappearance is returned to the existing caller; recovery supplies no physical-absence or global-stability conclusion.
 
 For a public fixed-T/P flash, a failed physical-mol retry can leave the primary
 disappearance as the reported outcome when the surviving declaration closes
@@ -5770,8 +5780,9 @@ implicit global stability search is made.
 
 **Other neutral recovery.** An ordinary neutral, nonreacting, non-associating
 declared L+V solve may perform one bounded continuation recovery only after coincidence, local phase
-instability, local infeasibility or an optimizer iteration limit. A successful ordinary result returns
-unchanged. Recovery uses the existing driver, start mapper, exact predictor/corrector and anchored phase
+instability, local infeasibility, an optimizer iteration limit or an initial
+liquid/vapor packing inversion in a cold mixture bubble at fixed T, free P
+and zero-pinned vapor. A successful ordinary result needs no recovery. Recovery uses the existing driver, start mapper, exact predictor/corrector and anchored phase
 admission, with all failed initial, source and corrector work charged to the same remaining caller
 budget. It cannot restart an exhausted budget, change phase identity, select another branch after a
 terminal continuation event, or certify global stability. A failed recovery preserves both stopping
@@ -5781,8 +5792,12 @@ amounts free, on the full positive feed support; it excludes discovery, critical
 source-reference declarations. Only the public solve without a caller start and cooling onset's first
 solve recover; regression observations, the speciation seed, ordered starts and the recovery's own solves
 do not. The triggers are a non-fatal Ipopt return at `LOCAL_INFEASIBILITY` or `MAXITER_EXCEEDED`,
-coalesced phases, or a resolved negative lowest local-stability eigenvalue; a vanished phase, a
-density-branch refusal and every other stop stand. Sources are ordinary solves at
+coalesced phases, a resolved negative lowest local-stability eigenvalue, or the
+initial packing inversion identified by density-branch admission for the
+public cold mixture bubble above. The inverted point remains rejected and
+the phase labels stay fixed. A vanished phase, all other density-branch
+refusals, inversions from supplied starts or continuation, and every other
+stop stand. Sources are ordinary solves at
 $T_j=0.95^j\,T_\mathrm{seed}$ (`COOLING_RATIO`), $j=1,\dots,8$ (`EQUILIBRIUM_RECOVERY_SOURCES`), with guesses removed and an
 absent free-pressure seed; the first admitted one is continued at fixed $T$ to the target, or, for a
 free-$T$ boundary, first corrected at its own pressure in the free-$T$ chart (agreeing with the source

@@ -519,6 +519,35 @@ def test_near_critical_methane_ethane_bubble(T: float, P0: float, admitted: bool
         assert 0.0 <= result.convergence.residual <= row_tolerance
         liquid, vapor = result.molar_densities
         assert 0.0 < vapor < liquid < math.inf
+        # Independent near-critical endpoint used by the native qualification comparison.
+        assert (result.pressure, liquid, vapor) == pytest.approx(
+            (6842279.877423526, 8676.452855644334, 8665.14633440396), rel=1e-7, abs=0)
+        assert result.amounts[1] == 0.0 and result.packing_fractions[0] > result.packing_fractions[1]
+    else:
+        assert not result.amounts
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_cold_bubble_packing_order(inverted: bool) -> None:
+    model = Mixture(parameters(((16.043, 1.0, 3.7039, 150.03), ETHANE), [("k_ij", (0, 1), 0.0)]))
+    pressure = 4014465.3090632115 if inverted else 3e6
+    guess = [0.20960898228932495, 0.790391017710675] if inverted else []
+    problem = Problem(T=260.0, P=Free(pressure), feed=Amounts({"s0": 0.5, "s1": 0.5}),
+                      phases=[Phase("L", kind="liquid", composition_guess=[0.5, 0.5] if inverted else []),
+                              Phase("V", kind="vapor", amount=Pinned(0.0), composition_guess=guess)])
+    result = solve_equilibrium(model, problem)
+    assert result.success and result.requested_tolerance_met and result.amounts[1] == 0.0, result.message
+    # Regular 260 K qualification point, with the declared liquid first.
+    assert (result.pressure, *result.molar_densities) == pytest.approx(
+        (6753518.165566054, 10555.74379085114, 7345.135760520324), rel=1e-7, abs=0)
+    assert result.packing_fractions[0] > result.packing_fractions[1]
+    if inverted:
+        assert "recovered after: declared liquid" in result.message and "swapped phase labels" in result.message
+        supplied = equilibrium.solve_equilibrium_starts(
+            model, problem, [_core.EquilibriumStart(pressure=pressure)], _core.EquilibriumWorkLimits(attempts=1),
+        ).results[0]
+        assert supplied is not None and not supplied.success and not supplied.amounts
+        assert "swapped phase labels" in supplied.message and "recovery:" not in supplied.message
 
 
 def test_straight_path_continuation_preserves_step_bound() -> None:
@@ -542,6 +571,7 @@ def test_declared_liquid_less_densely_packed_than_the_vapor_is_refused() -> None
                                               phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0.0))]))
     assert not result.success
     assert result.message.startswith("declared liquid L (packing fraction 0.152977") and "declared vapor V (0.160234" in result.message
+    assert "; recovery:" in result.message and not result.amounts
 
 
 # Gross cold liquid rows and explicit packing starts retained in the #471 defect evidence.

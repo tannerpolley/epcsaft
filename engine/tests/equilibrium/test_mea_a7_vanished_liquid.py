@@ -270,6 +270,7 @@ def test_a7_vanished_liquid_trials(row: str, start: str, solve: Flash, evidence:
                               "composition": t.composition, "quantities": t.quantities, "transfers": t.split_checks}
                              for t in trials])
     assert not result.success and not result.amounts
+    assert result.topology_event == _core.TopologyEvent.PhaseDisappeared and result.topology_phase == 0
     assert report.completed and report.work["trial_invocations"] > 0
     assert report.descent == "no_witness" and report.no_descent_in_trial_set and not report.undecided
     fixed = {"positive-neutral-base", "near-pure-0", "near-pure-1", "near-pure-2"} | ({"declared-liquid"} if start == "seeded" else set())

@@ -286,6 +286,39 @@ void check_budget_retry() {
         TopologyEvent::PhaseDisappeared, core::Stop::stalled, Candidate::Refused) == Retry::None);
     CHECK(retry_after(Attempt::Cold, reacting, false, false, Ipopt::ERROR_IN_STEP_COMPUTATION,
         TopologyEvent::None, core::Stop::stalled, Candidate::Refused) == Retry::None);
+    CHECK(retry_after(Attempt::Cold, reacting, true, false, Ipopt::RESTORATION_FAILURE,
+        TopologyEvent::None, core::Stop::stalled, Candidate::Refused) == Retry::PhysicalAmounts);
+
+    auto [parameters, problem] = mea_flash_fixture::declaration(353.15, 25145.45289322468, 0.5);
+    const HelmholtzModel model(parameters);
+    auto c = compile_problem(model, problem);
+    core::Scope scope("stalled-step-retry");
+    // Inject the same nonfatal step-computation exit after the final primary start.
+    const auto retries = [&](StartOrigin origin, Attempt kind, bool fatal = false) {
+        auto failed = structural_result(c, scope);
+        failed.convergence.stop = core::Stop::stalled;
+        failed.attempt = kind;
+        failed.retry = stalled_step_retry(c, origin, kind, fatal, failed.topology_event, failed.convergence.stop);
+        DriverLimits work{static_cast<std::size_t>(policy::EQUILIBRIUM_MAX_ITERATIONS.value), std::chrono::steady_clock::time_point::max()};
+        const auto next = recover_physical_amounts(c, failed, failed.retry == Retry::PhysicalAmounts, scope, nullptr, &work);
+        CHECK(next.retry == Retry::None);
+        return work.attempts;
+    };
+    const auto ordinary = StartOrigin::PublicDeclaration;
+    CHECK(retries(ordinary, Attempt::Cold) == 1);
+    CHECK(retries(ordinary, Attempt::Cold, true) == 0);
+    for (auto origin : {StartOrigin::Ordered, StartOrigin::Coordinates, StartOrigin::PreviousResult,
+                         StartOrigin::WarmFallback, StartOrigin::Internal})
+        CHECK(retries(origin, Attempt::Cold) == 0);
+    // Continuation uses the supplied-coordinate entry with or without a retained dual start.
+    CHECK(retries(StartOrigin::Coordinates, Attempt::Warm) == 0);
+    for (auto kind : {Attempt::Warm, Attempt::Newton, Attempt::PhysicalAmounts})
+        CHECK(retries(ordinary, kind) == 0);
+    c.problem.phase_calculation = PhaseCalculation::Discovery;
+    CHECK(retries(ordinary, Attempt::Cold) == 0);
+    c.problem.phase_calculation = PhaseCalculation::Declared;
+    c.problem.solver_options.nested_solve = true;
+    CHECK(retries(ordinary, Attempt::Cold) == 0);
 }
 
 void check_physical_amount_work() {

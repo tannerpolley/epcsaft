@@ -199,6 +199,39 @@ void bubble_dispatch(const std::filesystem::path& scratch) {
     select(file_env, nullptr);
 }
 
+void check_selected_endpoint() {
+    select(solver_env, "dense");
+    select(file_env, nullptr);
+    const HelmholtzModel model(properties_support::neutral_binary());
+    auto problem = equilibrium_support::bubble_at(265.95);
+    problem.pressure = FreeValue::variable(7e6);
+    const auto c = compile_problem(model, problem);
+    // The internal target is admitted at double precision. Exhaust the refinement
+    // allowance after one evaluation and retain that same endpoint and its estimate.
+    auto original = solve_compiled(c);
+    CHECK(original.has_state());
+    const auto estimate = equilibrium_numerical_estimates(c, original);
+    CHECK(estimate.physical_radius > policy::MIXTURE_FORWARD_ERROR.value);
+    auto work = DriverLimits::recovery_allowance(std::chrono::steady_clock::time_point::max(), 10);
+    work.evaluation_cap = 1;
+    core::Scope scope("refinement-limit");
+    const auto retained = refine_selected_endpoint(c, original, scope, &work);
+    CHECK(retained.has_state() && retained.coordinates == original.coordinates && retained.numerical_estimates);
+    CHECK(retained.numerical_estimates->physical_radius == estimate.physical_radius);
+    CHECK(retained.linear_solve_diagnostics && !retained.linear_solve_diagnostics->reason.empty());
+    CHECK(work.evaluations == 1 && retained.evaluations == original.evaluations + work.evaluations);
+    CHECK(retained.iterations == original.iterations + work.consumed);
+
+    core::Capture capture(true);
+    const auto selected = solve_equilibrium(model, problem, original);
+    CHECK(selected.has_state() && selected.numerical_estimates && selected.numerical_estimates->cause.empty());
+    CHECK(selected.numerical_estimates->physical_radius <= policy::MIXTURE_FORWARD_ERROR.value);
+    CHECK(selected.numerical_estimates->precision_bits == std::numeric_limits<WiderScalar>::digits);
+    CHECK(std::count_if(capture.trace().events.begin(), capture.trace().events.end(), [](const auto& event) {
+        return std::string_view(event.name) == "mixture_precision_activate";
+    }) == 1);
+}
+
 void source_recovery() {
 #include "fixtures/mdea-411-bubble.inc"
     bubble.temperature = FreeValue::fixed(333.15);
@@ -255,7 +288,10 @@ int main(int argc, char** argv) {
             small_pivot_contract();
         }
         if (selected.empty() || selected == "dispatch") bubble_dispatch(argc > 2 ? argv[2] : "build");
-        if (selected.empty() || selected == "source-recovery") source_recovery();
+        if (selected.empty() || selected == "source-recovery") {
+            check_selected_endpoint();
+            source_recovery();
+        }
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
