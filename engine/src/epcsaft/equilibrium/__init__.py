@@ -15,9 +15,10 @@ Examples
 0.0
 """
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, NewType, cast
 
 from .. import _core
+from .._units import si
 from .problem import (
     _call,
     _index,
@@ -42,6 +43,7 @@ from .problem import (
     Phase,
     Problem,
     Reaction,
+    SolvedStateActionDirection,
     Solid,
     tp_flash,
     critical_point,
@@ -59,6 +61,12 @@ from .problem import (
 )
 from .reaction_basis import generate_reaction_basis
 
+# Native records also return base instances of both input types.
+if TYPE_CHECKING:
+    from .._core import ReactionLogPolynomial, ReactionReference
+else:
+    from .problem import ReactionLogPolynomial, ReactionReference
+
 EquilibriumStart = _core.EquilibriumStart
 EquilibriumWorkLimits = _core.EquilibriumWorkLimits
 EquilibriumStartsResult = _core.EquilibriumStartsResult
@@ -70,19 +78,18 @@ CoexistenceEnthalpyGap = _core.CoexistenceEnthalpyGap
 TopologyEvent = _core.TopologyEvent
 BranchEndCondition = _core.BranchEndCondition
 ContinuationResult = _core.ContinuationResult
+# An envelope is a continuation with one local condition per accepted point.
+EnvelopeResult = NewType("EnvelopeResult", ContinuationResult)
 ContinuationStop = _core.ContinuationStop
 SpinodalDeclaration = _core.SpinodalDeclaration
 CriticalDeclaration = _core.CriticalDeclaration
 EnvelopeCondition = _core.EnvelopeCondition
 EnvelopeCoordinate = _core.EnvelopeCoordinate
-ReactionLogPolynomial = _core.ReactionLogPolynomial
-ReactionReference = _core.ReactionReference
 ReferenceSourceBasis = _core.ReferenceSourceBasis
 SpeciesReference = _core.SpeciesReference
 NeutralReferenceStatus = _core.NeutralReferenceStatus
 SolvedStateActionBatch = _core.SolvedStateActionBatch
 SolvedStateActionDiagnostics = _core.SolvedStateActionDiagnostics
-SolvedStateActionDirection = _core.SolvedStateActionDirection
 SolvedStateActionRequest = _core.SolvedStateActionRequest
 SolvedStateActionResult = _core.SolvedStateActionResult
 SolvedStateActionStatus = _core.SolvedStateActionStatus
@@ -102,7 +109,7 @@ PreparedSuppliedTrials = _core.PreparedSuppliedTrials
 
 def prepare_supplied_trials(model: _Model, temperature: float, trials: list[_core.PhaseSpec]) -> PreparedSuppliedTrials:
     """Prepare ordered supplied points at temperature [K] for this fluid model."""
-    return _call(model, _core.prepare_supplied_trials, temperature, trials)
+    return _call(model, _core.prepare_supplied_trials, si(temperature, "K", "temperature"), trials)
 
 
 Quantity = _core.Quantity
@@ -122,7 +129,7 @@ def equilibrium_numerical_estimates(model: _Model | IdealMoleFraction, result: E
 def derivative(
     model: _Model, result: EquilibriumResult,
     of: str | tuple[str, str | int] | tuple[str, str | int, str | int] | SolvedStateObservable,
-    wrt: str | tuple[str, str | int] | SolvedStateActionDirection, *, compiled: _core.CompiledSystem | None = None,
+    wrt: str | tuple[str, str | int] | _core.SolvedStateActionDirection, *, compiled: _core.CompiledSystem | None = None,
 ) -> SolvedStateActionResult:
     """Read one exact first action using native observable and direction names.
 
@@ -151,7 +158,7 @@ def derivative(
                 raise ValueError(f"unknown phase {phase!r}") from error
         component = _index(model.component_ids, component) if isinstance(component, str) else component
         of = SolvedStateObservable(kind, cast(int, phase), component)
-    if not isinstance(wrt, SolvedStateActionDirection):
+    if not isinstance(wrt, _core.SolvedStateActionDirection):
         feed, active = [0.0] * len(model.component_ids), [0.0] * len(native.active_parameter_values)
         fields = dict(temperature_k=0.0, pressure_pa=0.0, feed_amounts_mol=feed, active_parameters=active)
         if isinstance(wrt, str):
@@ -192,6 +199,7 @@ __all__ = (
     "asl_record",
     "Continuation",
     "ContinuationResult",
+    "EnvelopeResult",
     "ContinuationStop",
     "CriticalDeclaration",
     "SpinodalDeclaration",
