@@ -197,6 +197,7 @@ void bubble() {
     const auto crossed = boundary_actions(c,event,reads,location);
     evidence(crossed);
     CHECK(crossed.event.status == BoundaryStatus::Transverse && crossed.location->action);
+    CHECK(crossed.event.center_radii->pressure_pa > 0 && crossed.event.center_radii->temperature_k == 0);
     const auto& a = crossed.event.before;
     const auto& z = crossed.event.after;
     CHECK(a.declaration && z.declaration && a.path_rate && z.path_rate);
@@ -527,6 +528,11 @@ void halite() {
     location.lambda = event.path;
     location.theta.direction = direction(0,0,{0,0,0},1);
     const std::vector<SolvedStateObservable> reads{{O::PhaseAmount},{O::SolidAmount},{O::SolidSaturationIndex}};
+    event.status = BoundaryStatus::Located;
+    const auto missing = boundary_actions(c,event,reads,location);
+    CHECK(missing.event.status == BoundaryStatus::Unavailable && missing.event.cause == "missing_solid_locator");
+    CHECK(!missing.event.before.actions && !missing.event.after.actions && !missing.location->action);
+    event.locator_radii = BoundaryControls{0,0,{0,ms.error,ms.error}};
     auto crossed = boundary_actions(c,event,reads,location);
     evidence(crossed);
     CHECK(crossed.event.status == BoundaryStatus::Transverse && crossed.location->action);
@@ -561,6 +567,34 @@ void halite() {
     CHECK(l.actions && r.actions && *l.indicator.slope < 0 && *r.indicator.slope > 0);
     CHECK(r.actions->results[1].action == 0 && *l.actions->results[1].action < 0);
     CHECK(*r.actions->results[2].action < 0);
+    const double m = ms.value, n = water + 2*m, length = std::sqrt(n*n + m*m + water*water);
+    const double located = water * (n+water) * ms.error / (length*length*length);
+    CHECK(std::abs(*l.indicator.slope + m/length) <= 1e-10 * m/length);
+    CHECK(crossed.event.center_radii->feed_amounts_mol == event.locator_radii->feed_amounts_mol);
+    CHECK(*l.indicator.error >= located);
+    // The absent-side length has both a water feed rate and a liquid amount rate.
+    const double fraction = water * *r.path_rate / n;
+    const double metric = *r.indicator.slope * 2*fraction*fraction * 2*ms.error/n;
+    CHECK(r.indicator.center >= metric && metric > 0);
+    auto exact = event;
+    exact.locator_radii = BoundaryControls{};
+    const auto fixed = boundary_actions(c,exact,reads,location);
+    CHECK(*l.indicator.error - *fixed.event.before.indicator.error >= located);
+    CHECK(*r.indicator.error > *fixed.event.after.indicator.error);
+    CHECK(*crossed.location->numerator.error > *fixed.location->numerator.error);
+    CHECK(*crossed.location->denominator.error > *fixed.location->denominator.error);
+    // A numerical root from a paired salt lever, relocated by water instead.
+    auto root = event;
+    root.locator_radii.reset();
+    root.locator = BoundaryControls{0,0,{0,1,1}};
+    const auto bordered = boundary_actions(c,root,reads,location);
+    CHECK(bordered.event.status == BoundaryStatus::Transverse && bordered.location->action == crossed.location->action);
+    const auto& radii = bordered.event.center_radii->feed_amounts_mol;
+    CHECK(radii[0] == 0 && radii[1] > 0 && radii[1] == radii[2]);
+    CHECK(bordered.event.boundary.solid_amounts[0] == 0);
+    CHECK(*bordered.event.before.indicator.error >= located * radii[1] / ms.error);
+    std::printf("halite locator floor %.17g per arc, absent metric %.17g per arc, bordered salt %.17g mol\n",
+                located, metric, radii[1]);
     auto onset = crossed.event;
     onset.kind = BoundaryKind::SolidOnset;
     onset.side = BoundarySide::After;

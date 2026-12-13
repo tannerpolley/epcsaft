@@ -1486,6 +1486,11 @@ struct BoundaryPath final {
     std::optional<double> lever, arclength;
 };
 
+struct BoundaryControls final {
+    double temperature_k = 0, pressure_pa = 0;
+    std::vector<double> feed_amounts_mol;
+};
+
 // Shared by supplied local actions and the continuation driver's located events.
 struct BoundaryEvent final {
     BoundaryKind kind;
@@ -1497,6 +1502,11 @@ struct BoundaryEvent final {
     std::optional<std::pair<double, double>> bracket;
     BoundaryStatus status = BoundaryStatus::Supplied;
     std::string cause;
+    // Import absolute control errors, or supply the signed locating column
+    // for the numerical solid root. A fluid's released intensive is in F.
+    std::optional<BoundaryControls> locator_radii, locator;
+    // Effective center errors after the pinned solve, independent of path rates.
+    std::optional<BoundaryControls> center_radii;
 };
 
 inline const char* solved_state_status_name(SolvedStateActionStatus status) noexcept {

@@ -135,11 +135,16 @@ struct Limit {
         }
         // Polarize the analytic second jets with the tangent held fixed.
         // Each second Taylor coefficient is half of the repeated derivative.
+        const auto state_scale = physical_scale(c, at);
+        // N scales every amount and feed rate, and the present indicator.
+        double inventory = wd.segment(2, c.n_feed.size()).squaredNorm();
+        for (const auto& phase : c.shape) if (phase.amount) inventory += wt[*phase.amount] * wt[*phase.amount];
+        for (const auto& solid : c.solids) if (solid.column) inventory += wt[*solid.column] * wt[*solid.column];
         for (std::size_t k = 0; k < n + m; ++k) {
             const double u = k < n ? radius[k] : controls[k - n];
             if (!u) continue;
             Series plus = tangent, minus = tangent, a = d, b = d;
-            const double delta = k < n ? 1 : k == n ? at.temperature : at.pressure;
+            const double delta = k < n ? state_scale[k] : k == n ? at.temperature : k == n+1 ? at.pressure : c.feed_total;
             (k < n ? plus[k] : a[k-n]) += delta;
             (k < n ? minus[k] : b[k-n]) -= delta;
             const auto left = center.series(c, {at.point, plus, zero}, a);
@@ -151,9 +156,11 @@ struct Limit {
             const double a2 = si ? left.solid_affinity[change.ordinal][2] : 0;
             const double b2 = si ? right.solid_affinity[change.ordinal][2] : 0;
             const double mixed = (a2 - b2) / (2 * delta * unit);
-            const double metric = k >= n ? scale * wd[k-n] * wd[k-n] * external[k-n] : 0;
-            direct_error += u * (std::abs(mixed + metric) + RowError::gamma(4) *
-                ((std::abs(a2) + std::abs(b2)) / std::abs(2 * delta * unit) + std::abs(metric)));
+            const double metric = k < n ? 0 : k < n+2 ? scale * wd[k-n] * wd[k-n] * external[k-n]
+                                                       : scale * inventory / c.feed_total;
+            const double amount = present && k >= n+2 ? raw / c.feed_total : 0;
+            direct_error += u * (std::abs(mixed + metric - amount) + RowError::gamma(5) *
+                ((std::abs(a2) + std::abs(b2)) / std::abs(2 * delta * unit) + std::abs(metric) + std::abs(amount)));
         }
         const Matrix projection = gradient.transpose();
         const auto error = core::linear_error(j, vector(series.rows[1]), projection, row_error, f.row, f.column, &f.lu);
@@ -192,9 +199,12 @@ struct Limit {
         try {
             auto action = limit_action(system, center, {reads, {path.direction}});
             result.status = action.status;
-            if (action.status != Status::Available) return;
-            result.status = estimate(path, action.tangent, result, normalize);
-            if (!normalize || result.status != Status::Available) return;
+            if (result.status == Status::Available) result.status = estimate(path, action.tangent, result, normalize);
+            if (result.status != Status::Available) {
+                if (result.cause.empty()) result.cause = solved_state_status_name(result.status);
+                return;
+            }
+            if (!normalize) return;
             for (auto& item : action.batch.results) {
                 if (center.shadow && item.observable.phase == change.ordinal && intensive_phase_read(item.observable.kind)) {
                     item.value.reset();
@@ -221,6 +231,7 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     BoundaryActions output{std::move(event), std::move(location)};
     auto& e = output.event;
     const auto& b = e.boundary;
+    e.center_radii.reset();
     for (auto* side : {&e.before, &e.after}) {
         side->indicator = {};
         side->actions.reset();
@@ -315,29 +326,88 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
         if (!(spectrum.values[0] > spectrum.band)) return refuse(Event::Unavailable, "unresolved_trial");
     }
     const auto n = b.coordinates.size();
-    const Matrix j = matrix(c.jacobian_at(at), n, n);
-    const EquilibratedFactor factor(j);
-    if (factor.status() == Status::RankDeficient) return refuse(Event::SingularJacobian, "singular_jacobian");
-    if (factor.status() != Status::Available) return refuse(Event::Unavailable, "nonfinite_jacobian");
-    const auto uncertainty = c.row_uncertainty(at);
+    const bool border = solid && !e.locator_radii;
+    if (border && !e.locator) return refuse(Event::Unavailable, "missing_solid_locator");
+    const auto size = n + border;
+    Matrix j = Matrix::Zero(size, size);
+    j.topLeftCorner(n,n) = matrix(c.jacobian_at(at), n, n);
+    Vector residual(size), scales(size), floor;
+    residual.head(n) = vector(values);
+    scales.head(n) = physical_scale(c, at);
+    auto uncertainty = c.row_uncertainty(at);
     if (!uncertainty.cause.empty()) return refuse(Event::Unavailable, uncertainty.cause);
-    Vector floor = row_floor(j, physical_scale(c, at), uncertainty);
+    Series external(c.extended_control_width());
+    if (e.locator_radii || border) {
+        const auto& controls = border ? *e.locator : *e.locator_radii;
+        const auto& feed = controls.feed_amounts_mol;
+        if (!feed.empty() && feed.size() != c.n_feed.size()) return refuse(Event::Unavailable, "locator_feed_width");
+        external[0] = controls.temperature_k;
+        external[1] = controls.pressure_pa;
+        std::copy(feed.begin(), feed.end(), external.begin()+2);
+        if (!all_numeric(external) || (!border && vector(external).minCoeff() < 0))
+            return refuse(Event::Unavailable, "invalid_locator_controls");
+        if (border) {
+            const auto& charge = c.model->parameters().charge_number;
+            if (!feed.empty() && !exact_zero_dot(Series(charge.begin(), charge.end()), feed))
+                return refuse(Event::Unavailable, "charged_solid_locator");
+            const auto support = c.feed_support_status(external);
+            if (support != PropertyActionStatus::Available)
+                return refuse(Event::Unavailable, solved_state_status_name(solved_state_status(support)));
+        }
+    }
     try {
         RowSeriesErrors center;
+        if (border) center.projected_solid = k;
         RowSeriesWorkspace workspace(at);
-        c.row_series(workspace, {at.point}, Series(c.extended_control_width()), 0, false, false, {}, true, &center);
+        const Series zero(n), fixed(external.size());
+        const auto origin = c.row_series(workspace, {at.point}, fixed, 0, false, false, {}, true, &center);
+        if (origin.energy != PropertyActionStatus::Available)
+            return refuse(Event::Unavailable, solved_state_status_name(solved_state_status(origin.energy)));
         if (!center.reference_cause.empty()) return refuse(Event::Unavailable, center.reference_cause);
-        for (std::size_t r = 0; r < n; ++r) {
+        if (border) {
+            // F(y,a) = 0, A(y,a)/RT = 0. The pinned amount is never a variable.
+            // Scale the locator in its own units by a unit relative T, P or feed change.
+            const double rate = std::max({std::abs(external[0])/at.temperature, std::abs(external[1])/at.pressure,
+                                          norm(vector(external).segment(2, c.n_feed.size()))/c.feed_total});
+            if (!(rate > 0 && std::isfinite(rate) && std::isfinite(1/rate))) return refuse(Event::Unavailable, "invalid_solid_locator");
+            scales[n] = 1/rate;
+            const auto col = c.row_series(workspace, {at.point, zero}, external, 1);
+            if (col.energy != PropertyActionStatus::Available)
+                return refuse(Event::Unavailable, solved_state_status_name(solved_state_status(col.energy)));
+            j.col(n).head(n) = vector(col.rows[1]);
+            j.row(n).segment(c.primal_size, c.rank) = vector(c.solids[k].balance).transpose();
+            j(n,n) = col.solid_affinity[k][1];
+            residual[n] = c.solid_affinity(at,k);
+            const auto& affinity = center.solid_affinity[k];
+            uncertainty.terms.push_back(affinity.magnitude);
+            uncertainty.inner.push_back(affinity.inner);
+            center.rows.push_back(affinity);
+        }
+        floor = row_floor(j, scales, uncertainty);
+        for (std::size_t r = 0; r < size; ++r) {
             if (!std::isfinite(center.rows[r].radius())) return refuse(Event::Unavailable, "nonfinite_row_error");
             floor[r] = std::max(floor[r], center.rows[r].radius());
+        }
+        if (!border) for (std::size_t i = 0; i < 2 + c.n_feed.size(); ++i) {
+            if (!external[i] || (i == 0 && p.temperature.free) || (i == 1 && p.pressure.free)) continue;
+            Series unit(external.size());
+            unit[i] = 1;
+            const auto col = c.row_series(workspace, {at.point, zero}, unit, 1);
+            if (col.energy != PropertyActionStatus::Available)
+                return refuse(Event::Unavailable, solved_state_status_name(solved_state_status(col.energy)));
+            floor += vector(col.rows[1]).cwiseAbs() * external[i];
         }
     } catch (const ReferenceUnavailable& failure) {
         return refuse(Event::Unavailable, failure.what());
     } catch (const AssociationJacobianFailure& failure) {
         return refuse(Event::Unavailable, failure.what());
     }
-    const auto error = core::linear_error(j, vector(values), Matrix::Identity(n,n), floor, factor.row, factor.column, &factor.lu);
+    const EquilibratedFactor factor(j);
+    if (factor.status() == Status::RankDeficient) return refuse(Event::SingularJacobian, "singular_jacobian");
+    if (factor.status() != Status::Available) return refuse(Event::Unavailable, "nonfinite_jacobian");
+    const auto error = core::linear_error(j, residual, Matrix::Identity(size,size), floor, factor.row, factor.column, &factor.lu);
     if (!error.cause.empty()) return refuse(Event::Unavailable, error.cause);
+    if (border) for (auto& x : external) x = std::abs(x) * error.radius[n];
     auto tp = compile_problem(*pinned.model, present);
     if (tp.B != c.B || tp.charge_row != c.charge_row || tp.n_feed != c.n_feed)
         return refuse(Event::Unavailable, "incompatible_boundary_chart");
@@ -345,13 +415,16 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     if (solid) tp.solids[k].present = true;
     const auto column = solid ? *tp.solids[k].column : *tp.shape[k].amount;
     // In this projection every chart Jacobian entry is zero or one.
-    Series point = b.coordinates, u = coefficients(error.radius), external(tp.extended_control_width());
+    Series point = b.coordinates, u = coefficients(error.radius.head(n));
     if (!solid) {
         const auto released = c.primal_size - 1;
-        external[p.pressure.free] = u[released];
+        auto& intensive = external[p.pressure.free];
+        intensive = std::max(intensive, u[released]);
         point.erase(point.begin() + released);
         u.erase(u.begin() + released);
     }
+    if (!all_numeric(external)) return refuse(Event::Unavailable, "nonfinite_locator_radius");
+    e.center_radii = BoundaryControls{external[0], external[1], Series(external.begin()+2, external.begin()+2+c.n_feed.size())};
     point.insert(point.begin() + column, 0.);
     u.insert(u.begin() + column, 0.);
     const auto reads = observables.empty() ? std::vector<SolvedStateObservable>{{Kind::Temperature}} : observables;
