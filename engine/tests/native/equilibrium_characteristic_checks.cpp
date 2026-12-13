@@ -248,8 +248,9 @@ Parameters binary_law(TemperatureLaw target, std::vector<double> coefficients) {
     auto p = properties_support::neutral_binary();
     p.temperature_law_reference_k = {300};
     p.temperature_law_slot = {{static_cast<int>(target), 1, 0}};
-    p.temperature_law_term_law = {0, 0, 0};
-    p.temperature_law_term_power = {0, 1, 2};
+    p.temperature_law_term_law.resize(coefficients.size(), 0);
+    p.temperature_law_term_power.resize(coefficients.size());
+    std::iota(p.temperature_law_term_power.begin(), p.temperature_law_term_power.end(), 0);
     p.temperature_law_coefficient = std::move(coefficients);
     return p;
 }
@@ -265,31 +266,93 @@ void record_methane(const CharacteristicTrace &trace) {
     }
 }
 
-void first_face(const HelmholtzModel &model, CharacteristicRequest request, CurvePair start, CurvePair end) {
-    const auto coarse = trace_characteristic(model, request);
-    request.options.initial_step /= 2;
-    const auto fine = trace_characteristic(model, request);
-    // Solve on the first face independently of both paths, with an outward orientation.
-    request.start = start;
-    request.end = end;
-    request.direction = start[0] == end[0] ? CurvePair{-1, 0} : CurvePair{0, 1};
-    const auto reference = trace_characteristic(model, request);
-    if (request.composition.size() == 1) {
-        record_methane(coarse);
-        record_methane(fine);
-        record_methane(reference);
-    }
+void first_face(const HelmholtzModel &model, CharacteristicRequest request, CurvePair start, CurvePair end,
+                int halvings = 1) {
+    // Solve directly on the first face, independently of the forward steps.
+    auto face = request;
+    face.start = start;
+    face.end = end;
+    const bool fixed_t = start[0] == end[0];
+    face.direction = fixed_t ? CurvePair{-1, 0} : CurvePair{0, 1};
+    const auto reference = trace_characteristic(model, face);
     verify(reference, Cause::Bound);
     CHECK(reference.points.size() == 1);
-    for (const auto *trace : {&coarse, &fine}) {
-        verify(*trace, Cause::Bound);
-        const auto &last = trace->points.back();
-        CHECK(start[0] == end[0] ? last.temperature == start[0] : last.molar_density == start[1]);
-        compare_section(request, last, reference.points.front());
-        std::printf("first face %.17g %.17g %.17g\n", trace->request.options.initial_step, last.temperature,
-                    last.molar_density);
+    const auto &target = reference.points.front();
+    const bool methane = request.composition.size() == 1;
+    if (methane) record_methane(reference);
+    std::printf("direct face %.17g %.17g M %.17g E %.17g\n", target.temperature, target.molar_density,
+                target.level.mechanical_slope, target.projected_error);
+    CharacteristicPoint previous{};
+    for (int i = 0; i <= halvings; ++i, request.options.initial_step /= 2) {
+        const auto trace = trace_characteristic(model, request);
+        if (methane) record_methane(trace);
+        verify(trace, Cause::Bound);
+        const auto &last = trace.points.back();
+        CHECK(fixed_t ? last.temperature == start[0] : last.molar_density == start[1]);
+        compare_section(request, last, target);
+        if (i) compare_section(request, last, previous);
+        previous = last;
+        for (std::size_t j = 0; j < trace.accepted_steps; ++j)
+            CHECK(trace.points[j].temperature >= target.temperature);
+        std::printf("first face %.17g %.17g %.17g E %.17g steps %zu retries %zu evaluations %zu\n",
+                    request.options.initial_step, last.temperature, last.molar_density, last.projected_error,
+                    trace.accepted_steps, trace.retries, trace.evaluations);
     }
-    compare_section(request, coarse.points.back(), fine.points.back());
+}
+
+void double_crossings() {
+    for (double sign : {1., -1.})
+        for (double offset : {0.1, 0.}) {
+            // At offset zero the branch departs inward from the very face it crosses twice.
+            const CurvePair seed{1, 1 - sign * 0.1 * offset * 0.6 * 0.8};
+            CharacteristicRequest r{Curve::Zeno, {1}, {1, 1}, {1, sign > 0 ? 0. : 1.}, {2, sign > 0 ? 1. : 2.},
+                                    seed, seed, {1, 0}, {0.95, 1.e-6, 1, 0}};
+            for (bool obscure : {false, true}) {
+                std::size_t work = 0;
+                bool corrected_inside = false;
+                const auto trace = trace_level(r, [&](double t, double rho) {
+                    ++work;
+                    CHECK(t >= 1 && t <= 2 && rho >= r.lower[1] && rho <= r.upper[1]);
+                    const double x = t - 1, product = (x - 0.6) * (x - 0.8);
+                    const double f = rho - 1 + sign * 0.1 * (x + offset) * product;
+                    if (rho != 1 && x > 0 && x < 0.6 && std::abs(f) <= tol) corrected_inside = true;
+                    const double g = sign * 0.1 * (product + (x + offset) * (2 * x - 1.4));
+                    const double error = obscure && rho == 1 && std::abs(x - 0.6) <= tol ? std::abs(g) : 0;
+                    return CharacteristicLevel{t * rho * (1 + rho * f), f, 0, {g, 1}, {error, 0},
+                                               1 + 2 * rho * f + rho * rho, 0};
+                });
+                CHECK(trace.attempts == 1 && trace.retries == 0 && trace.evaluations == work);
+                if (obscure) {
+                    CHECK(trace.cause == Cause::Transversality || trace.cause == Cause::Resolution);
+                    CHECK(trace.stop == ContinuationStop::budget_exhausted && trace.first_failure == trace.cause);
+                    CHECK(trace.points.size() == 1 && !trace.brackets.empty() && !trace.rejected.empty());
+                    CHECK(!trace.first_message.empty() && trace.accepted_steps == 0);
+                    CHECK(trace.last_finite && std::abs(trace.last_finite->temperature - 1.6) <= tol);
+                } else {
+                    verify(trace, Cause::Bound);
+                    CHECK(corrected_inside && trace.accepted_steps == 1 && trace.points.back().molar_density == 1);
+                    CHECK(std::abs(trace.points.back().temperature - 1.6) <= tol);
+                }
+                std::printf("double crossing %.1f %.1f obscured %d T %.17g work %zu cause %d\n", sign, offset,
+                            obscure, trace.points.back().temperature, work, int(trace.cause));
+            }
+        }
+    // Z = 1 + r (r-1) c(t). On r=1, M=(t-1.2)(t-1.6) is positive at both ends.
+    // The corrected midpoint must stop the trace before the later temperature face.
+    const CharacteristicRequest r{Curve::Zeno, {1}, {1, 1}, {1, 0.5}, {2, 1.5}, {1, 1}, {1, 1},
+                                  {1, 0}, {1, 1.e-6, 1, 0}};
+    const auto trace = trace_level(r, [](double t, double rho) {
+        const double c = (t - 1.2) * (t - 1.6) - 1, f = (rho - 1) * c;
+        return CharacteristicLevel{t * rho * (1 + rho * f), f, 0, {(rho - 1) * (2 * t - 2.8), c}, {},
+                                   1 + 2 * rho * f + rho * rho * c, 0};
+    });
+    verify(trace, Cause::MechanicalLimit);
+    CHECK(trace.mechanical_bracket && trace.points.back().temperature < 1.2);
+    const auto &limit = trace.mechanical_bracket->back();
+    CHECK(limit.molar_density == 1 && limit.temperature >= 1.2 && limit.temperature <= 1.5);
+    CHECK(std::abs((limit.temperature - 1.2) * (limit.temperature - 1.6)) <= tol);
+    std::printf("before face T %.17g %.17g M %.17g\n", trace.points.back().temperature,
+                limit.temperature, limit.level.mechanical_slope);
 }
 
 void exclusions_and_folds(const HelmholtzModel &methane) {
@@ -301,6 +364,14 @@ void exclusions_and_folds(const HelmholtzModel &methane) {
                {Curve::Zeno, {0.9, 0.1}, {100, 10000}, {288, 0}, {291, 15852},
                 {291, 15000}, {291, 15852}, {-1, 0}, {0.027, 1.e-6, 100, 12}},
                {290.45, 15852}, {290.55, 15852});
+
+    auto cubic = binary_law(TemperatureLaw::Kij, {-0.009, -0.0168, -0.0148, -0.004});
+    cubic.temperature_law_reference_k = {291};
+    first_face(HelmholtzModel(cubic),
+               {Curve::Zeno, {0.9, 0.1}, {20, 10000}, {288, 0}, {291, 15930},
+                {291, 15000}, {291, 15930}, {-1, 0}, {0.135, 1.e-6, 100, 12}},
+               {289.1, 15930}, {289.35, 15930}, 3);
+    double_crossings();
 
     r.composition = {0.999, 0.001};
     r.upper = {300, 33000};

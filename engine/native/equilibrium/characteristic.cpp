@@ -58,6 +58,7 @@ struct Tracer {
     const Parameters *parameters;
     CharacteristicTrace out{};
     Pair lower{}, upper{};
+    std::size_t refinements = 0;
     Pair scaled(Pair p) const { return {p[0] / request.scales[0], p[1] / request.scales[1]}; }
     Pair scaled(const Point &p) const { return scaled(Pair{p.temperature, p.molar_density}); }
     bool fail(Cause cause, std::string message) {
@@ -113,14 +114,20 @@ struct Tracer {
     bool root(const Point &p) const {
         return residual(p) <= request.tolerance && p.projected_error <= request.tolerance;
     }
+    static int sign(const Point &p) {
+        return (p.level.residual > p.level.residual_error) - (p.level.residual < -p.level.residual_error);
+    }
+    bool subdivide() {
+        if (refinements == refinement_limit) return fail(Cause::Resolution, "event subdivision budget");
+        ++refinements;
+        return true;
+    }
     // A failed enclosure calls for subdivision. Only an actual sample proves exclusion.
     bool connected(const Point &a, const Point &b) {
         if (!parameters || parameters->temperature_law_slot.empty()) return true;
-        std::size_t remaining = refinement_limit;
         const auto check = [&](auto &self, const Point &left, const Point &right) -> bool {
             if (properties::law_interval_admitted(*parameters, left.temperature, right.temperature)) return true;
-            if (!remaining) return fail(Cause::Resolution, "unresolved temperature-law interval");
-            --remaining;
+            if (!subdivide()) return false;
             Point mid{};
             const auto q = scaled(left);
             if (!sample(move_by(q, difference(scaled(right), q), 0.5), {}, mid)) return false;
@@ -129,12 +136,15 @@ struct Tracer {
         return check(check, a, b);
     }
     // ALG-CHARACTERISTIC: correct on a single connected transverse section.
-    bool correct(Section line, Point &result, bool normal = false) {
+    bool correct(Section line, Point &result, bool normal = false, const CurveBracket *samples = nullptr) {
         const auto before = out.evaluations;
         auto at = [&](double s, Point &p) { return sample(move_by(line.origin, line.axis, s), line.axis, p); };
         double a = line.lo, b = line.hi;
         Point low{}, high{};
-        if (!at(a, low)) return false;
+        if (samples) {
+            low = samples->front();
+            high = samples->back();
+        } else if (!at(a, low)) return false;
         if (a == b) {
             result = low;
             if (root(low)) return true;
@@ -142,12 +152,9 @@ struct Tracer {
                 return unresolved("seed outside projected error budget", std::max(residual(low), low.projected_error), 0, 1);
             return fail(Cause::NoBracket, "unverified seed");
         }
-        if (!at(b, high)) return false;
+        if (!samples && !at(b, high)) return false;
         out.brackets.push_back({low, high});
         if (!connected(low, high)) return false;
-        const auto sign = [](const Point &p) {
-            return (p.level.residual > p.level.residual_error) - (p.level.residual < -p.level.residual_error);
-        };
         const auto slope = [&](const Point &p) { return dot(p.level.gradient, line.axis); };
         const double orientation = normal || slope(low) > 0 ? 1 : -1;
         const auto transverse = [&](const Point &p) {
@@ -204,60 +211,163 @@ struct Tracer {
         return unresolved("section uncertainty or refinement budget", std::max(residual(last), last.projected_error), k,
                           out.evaluations - before);
     }
-    bool advance(Pair q, Pair v, Pair n, double h, Point &result, bool &face) {
-        Section line{move_by(q, v, h), n, -h, h};
-        bool clipped = false, inside = true;
-        for (int j : {0, 1}) {
-            inside = inside && line.clip(line.origin[j], n[j], lower[j], upper[j]);
-            clipped = clipped || !inside || line.lo > -h || line.hi < h;
-        }
-        const bool corrected = inside && correct(line, result, true);
-        if (corrected) {
-            bool reversal = false;
-            for (int j : {0, 1}) {
-                const double y = scaled(result)[j];
-                if ((y == lower[j] && v[j] < 0) || (y == upper[j] && v[j] > 0)) face = true;
-                if (n[j] * result.level.gradient[j] < 0) reversal = true;
+    bool section(Pair q, Pair v, Pair n, double d, double h, Point &p) {
+        Section line{move_by(q, v, d), n, -h, h};
+        for (int j : {0, 1})
+            if (!line.clip(line.origin[j], n[j], lower[j], upper[j]))
+                return fail(Cause::NoBracket, "section outside bounds");
+        return correct(line, p, true);
+    }
+    bool advance(Pair q, Pair v, Pair n, double h, Point &result, bool &face, bool &event) {
+        // Each edge is parameterized in increasing forward distance, including the
+        // part of a starting face reachable after an inward departure.
+        struct Edge {
+            Section line;
+            int fixed;
+            double start, rate;
+        };
+        std::vector<Edge> edges;
+        for (int j : {0, 1})
+            for (double bound : {lower[j], upper[j]}) {
+                const int k = 1 - j;
+                Pair origin = q, axis{};
+                origin[j] = bound;
+                axis[k] = v[k] < 0 ? -1 : 1;
+                const auto offset = difference(origin, q);
+                const double start = dot(offset, v), rate = std::abs(v[k]);
+                Section edge{origin, axis, -INFINITY, INFINITY};
+                if (edge.clip(q[k], axis[k], lower[k], upper[k]) && edge.clip(start, rate, 0, h) &&
+                    edge.clip(dot(offset, n), dot(axis, n), -h, h) && start + rate * edge.hi > 0)
+                    edges.push_back({edge, j, start, rate});
             }
-            if (!clipped && !reversal) return true;
-        } else if (!clipped || (inside && out.cause != Cause::NoBracket)) return false;
-        // Intersect each forward face with the local predictor rectangle.
-        double first = INFINITY;
-        for (int j : {0, 1}) {
-            if (!v[j]) continue;
-            const auto k = 1 - j;
-            Pair origin = q, axis{};
-            origin[j] = v[j] > 0 ? upper[j] : lower[j];
-            if (origin[j] == q[j]) continue;
-            axis[k] = 1;
-            Section edge{origin, axis, lower[k] - q[k], upper[k] - q[k]};
-            const auto offset = difference(origin, q);
-            if (!edge.clip(dot(offset, v), v[k], 0, h) || !edge.clip(dot(offset, n), n[k], -h, h)) continue;
+        std::sort(edges.begin(), edges.end(), [](const Edge &a, const Edge &b) {
+            return a.start + a.rate * a.line.lo < b.start + b.rate * b.line.lo;
+        });
+
+        Point left = out.points.back();
+        const auto distance = [&](const Point &p) { return dot(difference(scaled(p), q), v); };
+        const auto follow = [&](Point &p) {
+            if (!connected(left, p)) {
+                out.rejected.push_back(p);
+                return false;
+            }
+            if (!(distance(p) - distance(left) > left.projected_error + p.projected_error)) {
+                out.rejected.push_back(p);
+                return fail(Cause::Resolution, "no resolved forward progress");
+            }
+            if (!positive(p)) {
+                event = true;
+                return mechanical(q, v, n, h, left, p);
+            }
+            left = p;
+            return true;
+        };
+        const auto visit = [&](auto &self, double a, double b) -> bool {
+            double split = INFINITY, first = INFINITY;
             Point hit{};
-            if (!correct(edge, hit)) {
-                if (out.cause != Cause::NoBracket) {
-                    if (corrected || face) out.rejected.push_back(result);
+            bool reachable = false;
+            for (const auto &edge : edges) {
+                auto line = edge.line;
+                if (!line.clip(edge.start, edge.rate, a, std::min({b, first, split}))) continue;
+                reachable = true;
+                const double mid = line.lo + (line.hi - line.lo) / 2;
+                const auto at = [&](double s, Point &p) {
+                    return sample(move_by(line.origin, line.axis, s), line.axis, p);
+                };
+                CurveBracket ends{};
+                auto &lo = ends.front(), &hi = ends.back();
+                Point center{};
+                if (!at(line.lo, lo) || !at(mid, center) || !at(line.hi, hi)) return false;
+                const auto slope = [&](const Point &p) { return dot(p.level.gradient, line.axis); };
+                const auto direction = [&](const Point &p) {
+                    const double error = derivative_error(p.level, line.axis);
+                    return (slope(p) > error) - (slope(p) < -error);
+                };
+                const bool departure = line.origin[edge.fixed] == q[edge.fixed] && line.lo == 0;
+                const int dl = direction(lo), dm = direction(center), dh = direction(hi);
+                const bool same = sign(lo) && sign(lo) == sign(center) && sign(lo) == sign(hi);
+                const bool transverse = dl && dl == dm && dl == dh;
+                // With equal signs, an observed maximum of |F| separates the
+                // two probes from zero. A minimum can hide an exit and return.
+                if (same && ((dl == sign(lo) && dh == -sign(hi)) ||
+                             (slope(lo) == 0 && slope(center) == 0 && slope(hi) == 0 &&
+                              lo.level.residual == center.level.residual && lo.level.residual == hi.level.residual)))
+                    continue;
+                if (!transverse && edge.rate > 0) {
+                    if (same && line.hi - line.lo <= request.tolerance) continue;
+                    out.brackets.push_back(ends);
+                    const double d = edge.start + edge.rate * mid;
+                    if (!(a < d && d < b) || line.hi - line.lo <= request.tolerance)
+                        return fail(Cause::Transversality, "unresolved face derivative");
+                    split = std::min(split, d);
+                    continue;
+                }
+                if (departure || (same && !root(lo) && !root(hi))) continue;
+                Point candidate{};
+                if (!correct(line, candidate, false, &ends)) return false;
+                const double d = distance(candidate);
+                const int j = edge.fixed;
+                const double outward = line.origin[j] == upper[j] ? 1 : -1;
+                const auto &level = candidate.level;
+                // Rotate the local gradient with the same handedness as (n,v).
+                const double tangent = (v[j] * n[1 - j] - v[1 - j] * n[j]) * level.gradient[1 - j];
+                if (!(d > a && dot(level.gradient, n) > derivative_error(level, n) &&
+                      outward * tangent > derivative_error(level, line.axis))) {
+                    out.rejected.push_back(candidate);
+                    return fail(Cause::Transversality, "face root lost outward orientation");
+                }
+                if (first < INFINITY && std::abs(d - first) <= candidate.projected_error + hit.projected_error &&
+                    scaled(hit) != scaled(candidate)) {
+                    out.rejected.push_back(hit);
+                    out.rejected.push_back(candidate);
+                    return fail(Cause::Resolution, "unresolved face order");
+                }
+                if (d < first) {
+                    if (first < INFINITY) out.rejected.push_back(hit);
+                    first = d;
+                    hit = candidate;
+                }
+            }
+            const auto halves = [&](double d) {
+                if (!(a < d && d < b)) return fail(Cause::Resolution, "unresolved section order");
+                if (!subdivide()) return false;
+                if (!self(self, a, d)) return false;
+                return face || event || self(self, d, b);
+            };
+            if (split < first) {
+                if (first < INFINITY) out.rejected.push_back(hit);
+                return halves(split);
+            }
+            // Retain the proposed endpoint if a preceding section excludes it.
+            const bool bound = first < INFINITY;
+            const double mid = a + (std::min(b, first) - a) / 2;
+            if (!bound && !section(q, v, n, b, h, hit))
+                return reachable && out.cause == Cause::NoBracket && halves(mid);
+            if (reachable) {
+                Point probe{};
+                if (!section(q, v, n, mid, h, probe)) {
+                    out.rejected.push_back(hit);
+                    return out.cause == Cause::NoBracket && halves(mid);
+                }
+                if (!follow(probe)) {
+                    out.rejected.push_back(hit);
                     return false;
                 }
-                continue;
+                if (event) {
+                    out.rejected.push_back(hit);
+                    result = probe;
+                    return true;
+                }
             }
-            if (dot(hit.level.gradient, n) <= derivative_error(hit.level, n) || n[k] * hit.level.gradient[k] <= 0) {
-                if (corrected || face) out.rejected.push_back(result);
-                return fail(Cause::Transversality, "face root lost branch orientation");
-            }
-            const auto d = dot(difference(scaled(hit), q), v);
-            if (d > 0 && d < first) {
-                if ((corrected || face) && scaled(result) != scaled(hit)) out.rejected.push_back(result);
-                result = hit;
-                first = d;
-                face = true;
-            }
-        }
-        return corrected || face || fail(Cause::NoBracket, "no corrected forward section or face");
+            if (!follow(hit)) return false;
+            result = hit;
+            face = bound;
+            return true;
+        };
+        return visit(visit, 0, h);
     }
-    bool mechanical(Pair q, Pair v, Pair n, Point &right) {
-        Point left = out.points.back();
-        double a = 0, b = dot(difference(scaled(right), q), v);
+    bool mechanical(Pair q, Pair v, Pair n, double h, Point left, Point &right) {
+        double a = dot(difference(scaled(left), q), v), b = dot(difference(scaled(right), q), v);
         const auto before = out.evaluations;
         for (std::size_t k = 0;; ++k) {
             out.mechanical_bracket = CurveBracket{left, right};
@@ -270,16 +380,12 @@ struct Tracer {
                 right = left;
                 return true;
             }
-            if (k == refinement_limit || m.mechanical_slope >= -m.mechanical_error)
+            if (m.mechanical_slope >= -m.mechanical_error || !subdivide())
                 return unresolved("unresolved mechanical crossing", std::abs(m.mechanical_slope) + m.mechanical_error,
                                   k, out.evaluations - before);
             const double mid = a + (b - a) / 2;
-            Section line{move_by(q, v, mid), n, -mid, mid};
-            for (int j : {0, 1})
-                if (!line.clip(line.origin[j], n[j], lower[j], upper[j]))
-                    return fail(Cause::Resolution, "mechanical section outside bounds");
             Point trial{};
-            if (!correct(line, trial, true) || !connected(left, trial)) return false;
+            if (!section(q, v, n, mid, h, trial) || !connected(left, trial)) return false;
             if (positive(trial)) {
                 left = trial;
                 a = mid;
@@ -321,28 +427,26 @@ struct Tracer {
                 fail(Cause::Transversality, "ambiguous tangent orientation");
                 return;
             }
-            for (int j : {0, 1})
+            for (int j : {0, 1}) {
+                if (q[j] != lower[j] && q[j] != upper[j]) continue;
+                if (std::abs(level.gradient[1 - j]) <= level.gradient_error[1 - j]) {
+                    out.stop = Stop::singular_jacobian;
+                    fail(Cause::Transversality, "unresolved tangent on starting face");
+                    return;
+                }
                 if ((q[j] == lower[j] && v[j] < 0) || (q[j] == upper[j] && v[j] > 0)) {
                     out.stop = Stop::reached_target;
                     out.cause = Cause::Bound;
                     return;
                 }
+            }
             for (std::size_t retry = 0;; ++retry) {
                 ++out.attempts;
                 bool face = false, event = false;
                 Point next{};
                 const auto before = out.evaluations;
-                bool ok = advance(q, v, n, h, next, face);
-                if (ok && !connected(out.points.back(), next)) {
-                    out.rejected.push_back(next);
-                    ok = false;
-                }
-                if (ok && !(dot(difference(scaled(next), q), v) > next.projected_error))
-                    ok = fail(Cause::Resolution, "no resolved forward progress");
-                if (ok && !positive(next)) {
-                    event = true;
-                    ok = mechanical(q, v, n, next);
-                }
+                refinements = 0;
+                const bool ok = advance(q, v, n, h, next, face, event);
                 if (ok) {
                     if (scaled(next) != q) {
                         out.points.push_back(next);

@@ -111,14 +111,32 @@ unit perpendicular $v$ with the caller direction, then with the previous
 tangent. Correct $q+hv+sn$, $|s|\le h$, on the interval inside the box.
 Use the ALG-DENSITY interior Newton proposal with midpoint fallback.
 Require a consistent resolved transverse derivative, forward progress
-and either a sign bracket or a verified root. On a caller face, including
-vacuum, solve the same row along the face inside the predictor rectangle.
-When the section is clipped or a tangent component reverses, check forward
-faces even if the section has an interior root. Keep the earliest resolved
-outward crossing and halve on ambiguous ordering or transversality.
-Rotate the section through folds. Halve the step after a failed or ambiguous
-correction, subject to caller step and retry limits. Each scalar or event
-refinement has at most DENSITY_MAX_ITERATIONS iterations.
+and either a sign bracket or a verified root.
+
+Before accepting an endpoint, intersect **both** faces of each coordinate
+with the swept rectangle $q+dv+sn$, $0\le d\le h$, $|s|\le h$. Include
+vacuum and possible returns to the starting face. Ignore only the resolved
+inward departure at $d=0$. Visit overlapping intervals in order of $d$.
+Sample $F$ and its derivative along each face at both ends and the midpoint.
+Equal signs can conceal an exit and re-entry. Split around turns toward
+zero, inconsistent orientations and lost interior brackets, visiting the
+earlier part first. A sampled turn away from zero with resolved like signs
+does not require localization of the maximum of $|F|$.
+
+Solve each isolated transverse bracket along the face with the same scalar
+corrector. Orient the tangent **at the root** with $v$ and require resolved
+outward motion. Correct on clipped intermediate normals and check progress,
+law connectivity and mechanical slope between consecutive corrected sections.
+An earlier unresolved interval prevents accepting a later root. These checks
+provide local evidence on the traced branch, without a global completeness
+claim.
+
+Rotate the section through folds. Halve after failure or unresolved ordering
+under the caller's step and retry limits. Each scalar solve has at most
+DENSITY_MAX_ITERATIONS iterations. Share one such event budget per attempt
+across subdivisions, law enclosure refinement and mechanical localization.
+Count every evaluation. Internal probes do not consume accepted steps or
+caller retries.
 
 Check the temperature interval of each bracket and accepted step for gaps
 in `pair_parameter_temperature_law`. For a law $q$, $Tq(T)$ is at most
