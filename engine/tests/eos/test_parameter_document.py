@@ -19,7 +19,7 @@ from epcsaft.parameters import document_mapping, parameter_document
 from tests.equilibrium import test_cross_association_declarations as cross_association
 from tests.eos import test_pathway_weight as pathway_weight
 from tests.native_inputs import mea_mapping
-from tests.packets import PACKETS, parameters_json
+from tests.packets import PACKETS, packet_path, parameters_json
 
 
 def test_utf8_packet_readers_under_c_locale(tmp_path: Path) -> None:
@@ -64,7 +64,7 @@ def native(parameters: Parameters) -> tuple[Any, ...]:
 
 
 def test_held_correction_from_packet_edge_records() -> None:
-    path = PACKETS / "sodium-acetate-butanol-reacting-lle/1/parameters/parameters.json"
+    path = parameters_json("sodium-acetate-butanol-reacting-lle", 1)
     packet = json.loads(path.read_text(encoding="utf-8"))
     components = ("water", "1-butanol")
     frozen = Mixture(Parameters.from_mapping(packet, components=components))
@@ -304,7 +304,7 @@ def test_association_volume_scale_default_and_pressure_closure() -> None:
 
 
 def packet(name: str) -> dict[str, Any]:
-    result: dict[str, Any] = json.loads((PACKETS / name / "parameters/parameters.json").read_text())
+    result: dict[str, Any] = json.loads((packet_path(name) / "parameters/parameters.json").read_text())
     return result
 
 
@@ -514,9 +514,21 @@ def test_entries_read_before_reassignment_stay_valid() -> None:
     assert [(e.identity, e.magnitude) for e in earlier] == expected == [(e.identity, e.magnitude) for e in d.entries]
 
 
+def test_ion_mole_fraction_bound() -> None:
+    nacl = Mixture(Parameters.from_packets(PACKETS, [("figiel-yu-held-2025/4", AQUEOUS)]))
+    records = nacl.outside_domains([0.6, 0.2, 0.2])
+    assert len(records) == 1
+    assert records[0].variable == "ion_mole_fraction"
+    assert records[0].side == "above"
+    assert records[0].bound == 0.38
+    assert records[0].value == pytest.approx(0.4, rel=1e-12)
+    assert records[0].unit == "dimensionless"
+
+
 def test_packet_composition_bounds() -> None:
-    """Verify species molality, 2:1 ionic strength and all-ion fraction; no EOS validation claim."""
+    """Verify species molality and 2:1 ionic strength; no EOS validation claim."""
     def mixture(packet_id: str, names: list[str]) -> Mixture:
+        packet_path(packet_id)
         return Mixture(Parameters.from_packets(PACKETS, [(packet_id, names)]))
 
     def fields(r: _core.OutsideDomain) -> dict[str, Any]:
@@ -554,15 +566,6 @@ def test_packet_composition_bounds() -> None:
                 "variable": "ionic_strength", "side": "above",
                 "bound": 9.9, "value": pytest.approx(10.2, rel=1e-12), "unit": "mole / kilogram"}
 
-    nacl = mixture("figiel-yu-held-2025/4", ["water", "sodium-cation", "chloride-anion"])
-    records = nacl.outside_domains([0.6, 0.2, 0.2])
-    assert len(records) == 1
-    assert records[0].variable == "ion_mole_fraction"
-    assert records[0].side == "above"
-    assert records[0].bound == 0.38
-    assert records[0].value == pytest.approx(0.4, rel=1e-12)
-    assert records[0].unit == "dimensionless"
-
     held = "held-2014-strategy2/2"
     nacl = mixture(held, ["water", "sodium-cation", "chloride-anion"])
     water_moles = 1 / nacl.parameters.molar_masses[0]
@@ -595,6 +598,7 @@ def test_packet_composition_bounds() -> None:
 @pytest.fixture
 def held_document_wide_model() -> Mixture:
     ids = ["water", "sodium-cation", "chloride-anion"]
+    packet_path("held-2014-strategy2/2")
     document = parameter_document(PACKETS, [("held-2014-strategy2/2", ids)])
     document["document_id"] = "document-conditions"
     document["domains"] = [{"domain_id": "document-conditions", "kind": "reported-conditions",
@@ -750,6 +754,7 @@ def test_manifest_and_record_pressure_limits_keep_their_units(tmp_path: Path) ->
 def test_composition_limits_come_from_the_manifest() -> None:
     """The refit's record inherits Figiel's 0.38 ion mole fraction, which its manifest does not adopt."""
     ids = ["water", "sodium-cation", "chloride-anion"]
+    packet_path("figiel-2025-chloride-mixture-refit/1")
     model = Mixture(Parameters.from_packets(PACKETS, [("figiel-2025-chloride-mixture-refit/1", ids)]))
     assert {r.variable for r in model.outside_domains([0.6, 0.2, 0.2], T=298.15, P=1e5)} == {"ionic_strength"}
 
@@ -757,7 +762,7 @@ def test_composition_limits_come_from_the_manifest() -> None:
 @pytest.mark.parametrize("name", ["figiel-2025-reference-electrolytes/3", "figiel-2025-chloride-mixture-refit/3"])
 def test_reported_conditions_are_silent(name: str) -> None:
     ids = ["water", "sodium-cation", "chloride-anion"]
-    for parameters in (Parameters.from_json(PACKETS / name / "parameters/parameters.json", components=ids),
+    for parameters in (Parameters.from_json(packet_path(name) / "parameters/parameters.json", components=ids),
                        Parameters.from_packets(PACKETS, [(name, ids)])):
         assert Mixture(parameters).outside_domains([0.96, 0.02, 0.02], T=298.15, P=1e5) == []
 
@@ -1029,7 +1034,7 @@ def test_cited_temperature_pressure_domain(record: str) -> None:
 
 
 def test_document_domain_with_inherited_materialization() -> None:
-    source = PACKETS / "figiel-2025-chloride-mixture-refit/3/parameters/parameters.json"
+    source = parameters_json("figiel-2025-chloride-mixture-refit", 3)
     model = Mixture(Parameters.from_json(source))
     water = [float(name == "water") for name in model.component_ids]
     records = model.outside_domains(water, T=300, P=90000)
@@ -1189,7 +1194,7 @@ def test_cation_pair_coordinate_round_trip_preserves_the_other_record() -> None:
 
 
 def test_delivered_review_edge_cases(tmp_path: Path) -> None:
-    """First supplier wins on shared model_coefficients; unused family/wrapper value fields stay silent; manifest-absent packets filter to T/P."""
+    """First supplier wins on shared model_coefficients; unused family/wrapper value fields stay silent."""
     from epcsaft.parameters import document_mapping
     # 1. Shared model_coefficients keep the first packet's bound and compare equal across stamped document_mapping exports.
     a = deepcopy(packet("figiel-2025-reference-electrolytes/3"))
@@ -1264,7 +1269,8 @@ def test_delivered_review_edge_cases(tmp_path: Path) -> None:
     next(e for e in cr["topology"]["edges"] if e["source"]["kind"] == "combining-rule")["value"] = {"provenance": {"domain_id": "stray-edge-val"}}
     assert not [r for r in outside(Parameters.from_mapping(cr), 300.0) if r[1] == "stray-edge-val"]
 
-    # 4. Manifest-absent from_packets filters JSON domains to temperature and pressure only (no JSON-only 0.38 ion fraction ceiling).
+
+def test_packet_without_manifest_filters_json_only_composition_limit(tmp_path: Path) -> None:
     refit = deepcopy(packet("figiel-2025-chloride-mixture-refit/1"))
     path = tmp_path / "no-manifest/1/parameters/parameters.json"
     path.parent.mkdir(parents=True)

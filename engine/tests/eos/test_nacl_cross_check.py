@@ -3,9 +3,14 @@ import math
 from collections import defaultdict
 from typing import Any
 
+import pytest
+
 from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, PressureActionDirection, PropertyObservable, equilibrium as eq
 from tests.equilibrium.test_neutral_coexistence import CROSS, INPUTS, REQUESTS, SCRIPTS, package_rows
 from tests.native_inputs import same
+from tests.packets import PUBLIC_ARCHIVE
+
+pytestmark = pytest.mark.skipif(PUBLIC_ARCHIVE, reason="Held inputs are excluded from the public source archive")
 
 
 def nacl_state(case: str) -> tuple[Any, Any, tuple[float, ...], float, float, float]:
