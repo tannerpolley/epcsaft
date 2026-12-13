@@ -1325,7 +1325,7 @@ ApparentValue measured(double value, double error) {
     if (!std::isfinite(value) || !std::isfinite(error))
         return {ActionStatus::Nonfinite, "nonfinite formula increment or error", {}, {}};
     if (std::abs(value) <= error && error > 0)
-        return {ActionStatus::CentralPropertyUnavailable, "increment unresolved at subtraction and closure error",
+        return {ActionStatus::CentralPropertyUnavailable, "increment unresolved at endpoint and subtraction error",
                 value, error};
     return {ActionStatus::Available, {}, value, error};
 }
@@ -1418,7 +1418,7 @@ ApparentProperties apparent_properties(const HelmholtzModel &model, double t, do
     }
 
     constexpr double formula_epsilon = std::numeric_limits<double>::epsilon();
-    // Propagate the pressure error and local assembly roundoff separately at each endpoint.
+    // Propagate pressure error and local evaluation error separately at each endpoint.
     struct Endpoint {
         ApparentValue volume, enthalpy, capacity;
     };
@@ -1437,26 +1437,45 @@ ApparentProperties apparent_properties(const HelmholtzModel &model, double t, do
         // The published density and its reciprocal each contribute relative rounding.
         Endpoint result{operand(v, -v * v / s.pressure_density_derivative, 2 * formula_epsilon * v), {}, {}};
         std::vector<Observable> rows{Observable::ResidualEnthalpy};
-        if (capacity) rows.push_back(Observable::ResidualIsobaricHeatCapacity);
-        const auto slopes = model.pressure_actions(t, p, s.composition, Branch::Liquid, rows,
-                                                   {{0, 1, std::vector<double>(x.size()), {}}}, s.molar_density);
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            auto &q = i ? result.capacity : result.enthalpy;
-            const auto value = s.caloric(rows[i]);
-            if (!value) q.cause = "endpoint residual caloric unavailable";
-            else if (slopes.density_status != ActionStatus::Available)
-                q = {slopes.density_status, slopes.density_message, {}, {}};
-            else if (const auto &row = slopes.results.at(i); row.action) {
-                // H = U + (Z-1)RT and Cp = Cv + (Cp-Cv+R) - R for residual properties.
-                const double base = *s.caloric(i ? Observable::ResidualIsochoricHeatCapacity
-                                                 : Observable::ResidualInternalEnergy);
-                const double scale = i ? std::abs(base) + std::abs(*value - base + r) + r
-                                       : std::max(rt, std::abs(base) + std::abs(*value - base));
-                // H uses one reciprocal, six products and one subtraction.
-                constexpr double gamma8 = 8 * formula_epsilon / (1 - 8 * formula_epsilon);
-                q = operand(*value, *row.action, (i ? policy::DENSITY_STRUCTURE_ROUNDOFF.value : gamma8) * scale);
-            } else q = {row.status, "pressure propagation unavailable", {}, {}};
+        std::vector<PressureActionDirection> directions{{0, 1, std::vector<double>(x.size()), {}}};
+        if (capacity) {
+            rows.push_back(Observable::ResidualIsobaricHeatCapacity);
+            directions.push_back({1, 0, std::vector<double>(x.size()), {}});
         }
+        const auto actions = model.pressure_first_actions(t, p, s.composition, Branch::Liquid, rows,
+                                                          directions, s.molar_density);
+        const auto density_failure = [](const PropertyActionBatch &batch, const char *cause) -> ApparentValue {
+            return {batch.density_status, batch.density_message.empty() ? cause : batch.density_message, {}, {}};
+        };
+        const auto caloric = [&](std::size_t i) -> ApparentValue {
+            const auto value = s.caloric(rows[i]);
+            if (!value) return {ActionStatus::CentralPropertyUnavailable, "endpoint residual caloric unavailable", {}, {}};
+            const auto &pressure = actions.front();
+            if (pressure.density_status != ActionStatus::Available)
+                return density_failure(pressure, "density pressure action unavailable");
+            const auto &row = pressure.results.at(i);
+            if (!row.action) return {row.status, "pressure propagation unavailable", {}, {}};
+            if (rows[i] == Observable::ResidualEnthalpy) {
+                // H = U + (Z-1)RT uses one reciprocal, six products and one subtraction.
+                constexpr double gamma8 = 8 * formula_epsilon / (1 - 8 * formula_epsilon);
+                const double u = *s.caloric(Observable::ResidualInternalEnergy);
+                const double floor = gamma8 * std::max(rt, std::abs(u) + std::abs(*value - u));
+                return operand(*value, *row.action, std::max(floor, std::abs(*value - *row.value)));
+            }
+            // At fixed P and x the residual H temperature action independently evaluates Cp.
+            const auto &temperature = actions[1];
+            if (temperature.density_status != ActionStatus::Available)
+                return density_failure(temperature, "density temperature action unavailable");
+            const auto &ht = temperature.results.front();
+            if (!ht.action) return {ht.status, "residual enthalpy temperature action unavailable", {}, {}};
+            const auto [low, high] = std::minmax({*value, *row.value, *ht.action});
+            const double cv = *s.caloric(Observable::ResidualIsochoricHeatCapacity);
+            const double floor = policy::DENSITY_STRUCTURE_ROUNDOFF.value *
+                (std::abs(cv) + std::abs(*value - cv + r) + r);
+            return operand(*value, *row.action, std::max(floor, high - low));
+        };
+        result.enthalpy = caloric(0);
+        if (capacity) result.capacity = caloric(1);
         return result;
     };
     const auto quotient = [&](const ApparentValue &a, const ApparentValue &b, double amount) {

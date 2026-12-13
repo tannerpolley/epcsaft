@@ -832,3 +832,46 @@ def test_apparent_resolution_in_mixed_solvent_brine(evidence: Any) -> None:
                 # On unchanged support L approaches zero linearly with the formula increment.
                 assert abs(q.value - previous[0] / 10) <= q.subtraction_error + previous[1] / 10
             previous = q.value, q.subtraction_error
+
+
+def test_apparent_heat_capacity_resolution_in_mixed_solvent_brine(evidence: Any) -> None:
+    from epcsaft import IdealPolynomial, PropertyActionStatus
+    from tests.native_inputs import record
+
+    ids = ("water", "ethanol", "sodium-cation", "chloride-anion")
+    parameters = Parameters.from_json(parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7), components=ids)
+    form = IdealPolynomial([30., 0.], 300., 1000., 50.)
+    thermal = record(form, form)
+    thermal.component_intervals = [[], [], *thermal.component_intervals]
+    model = Mixture(parameters, thermochemistry=thermal)
+    ref = model.reference(293.15, 1e5, solvent_fractions=(0.9, 0.1, 0., 0.), ions=ids[2:], stoichiometry=(1, 1))
+    brine = (9., 1., 0.1, 0.1)
+    state = model.state(293.15, P=1e5, x=[n / sum(brine) for n in brine], phase="liquid",
+                        partial_heat_capacities=True)
+    partials = state.partial_molar_isobaric_heat_capacity
+    assert partials and partials[2] is not None and partials[3] is not None
+    limit = partials[2] + partials[3]
+    assert math.isfinite(limit) and limit > 0
+
+    previous = None
+    for xi in (1e-4, 1e-5, 1e-6, 1.13e-14):
+        result = ref.apparent_properties(background_moles=brine, increment_mol=xi)
+        assert result.background.state is not None and result.solution.state is not None
+        cp = result.isobaric_heat_capacity
+        assert cp.value is not None and cp.subtraction_error is not None
+        assert math.isfinite(cp.value) and math.isfinite(cp.subtraction_error) and cp.subtraction_error >= 0
+        evidence.observe(f"cp/{xi}", estimate=cp.value, error=cp.subtraction_error, partial_sum=limit,
+                         status=str(cp.status), cause=cp.cause)
+        deviation = cp.value - limit
+        if xi == 1.13e-14:
+            assert abs(deviation) <= cp.subtraction_error
+            if cp.value <= cp.subtraction_error:
+                assert cp.status == PropertyActionStatus.CentralPropertyUnavailable and cp.cause
+            continue
+        assert cp.status == PropertyActionStatus.Available and cp.value > cp.subtraction_error
+        # On fixed support the leading deviation is linear until endpoint noise obscures it.
+        if xi in (1e-4, 1e-5):
+            assert deviation > cp.subtraction_error
+        if previous is not None:
+            assert abs(deviation - previous[0] / 10) <= cp.subtraction_error + previous[1] / 10
+        previous = deviation, cp.subtraction_error
