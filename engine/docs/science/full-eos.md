@@ -108,7 +108,7 @@ paths and pure-version interfaces do not describe current ownership.
 ADR 0006 retires residual point-multipole behavior while preserving the
 separate dipolar-density-perturbation relative-permittivity formulation; ADR 0011
 readmits the optional dipole-dipole term of section 4.1 and ADR 0014 the optional
-quadrupole-quadrupole term of section 4.2. The dipole-quadrupole cross term stays retired.
+quadrupole-quadrupole term of section 4.2. Together they admit the combined neutral model in section 4.3.
 The common Helmholtz definition owns thermodynamic derivatives. Independent
 finite-difference formulas belong to numerical verification, not an alternate
 production equation owner.
@@ -178,7 +178,10 @@ supplies `dipole_moment` (debye) and `dipole_count` n_μ; zero marks a nonpolar
 species. With the reduced moment written
 `q_i = n_μ,i μ_i^2/(4π ε_0 k T m_i σ_i^3)`, ε_i appears only in the J2 energy
 `ε_ij = (ε_i ε_j)^0.5`, which carries no k_ij. The chain lengths in the
-J integrals are capped at 2 (source Eqs. 15-16). The term uses the PC-SAFT
+J integrals are capped at 2 after mixing (source Eqs. 15-16).
+The legacy DD policy `cap-mixed-at-two` admits longer dipoles.
+`require-at-most-two` rejects a longer segment count on any component
+with positive dipole moment and count, including during fitting. The term uses the PC-SAFT
 packing fraction and segment diameters of the same state.
 
 Defining relation: [EqID: `dipolar_helmholtz`](../equations.md#dipolar_helmholtz), [EqID: `dipolar_second_order`](../equations.md#dipolar_second_order), [EqID: `dipolar_third_order`](../equations.md#dipolar_third_order), [EqID: `dipolar_integrals`](../equations.md#dipolar_integrals).
@@ -195,7 +198,7 @@ elongation L* ≤ 1. Polar parameters are valid only with their own fitted m, σ
 ### 4.2 Optional quadrupole-quadrupole term
 
 A model that declares `polar: quadrupole-quadrupole` adds the Gross2005 third-order
-Padé quadrupole-quadrupole contribution instead. Every component supplies
+Padé quadrupole-quadrupole contribution. Every component supplies
 `quadrupole_moment` (debye angstrom) and `quadrupole_count` n_Q; zero marks a
 nonquadrupolar species. The reduced moment is
 `q_i = n_Q,i Q_i^2/(4π ε_0 k T m_i σ_i^5)`, with the same debye bridge as the dipole,
@@ -210,7 +213,33 @@ The constants are fitted to two-centre Lennard-Jones plus point-quadrupole
 simulations at elongations 0 ≤ L* ≤ 0.8 (m up to 1.8447) and 0.5 ≤ T/T_c ≤ 0.99;
 larger m, such as benzene's 2.2463, is the source's own extrapolation. The source
 finds its mixing rule unsuitable for real mixtures with more than one quadrupolar
-component. A model declares either the dipole or the quadrupole term, never both.
+component. CO₂/N₂ bubble agreement tests implementation of that rule.
+
+### 4.3 Combined neutral multipoles
+
+The neutral `polar: dipole-quadrupole` choice requires all four records on
+each component and an explicit DD policy. The `dipolar` result sums three
+independent Padé fractions. A dual carrier can occupy both ordered roles,
+including in a pure fluid. Counts multiply squared moments. This extension
+to multiple groups carries no accuracy claim. DQ uses Vrabec and Gross
+[Eqs. 13–22](https://arxiv.org/abs/0904.4637) with the
+[FeOs 0.10.1 DQ35 tables and sign](https://github.com/feos-org/feos/blob/v0.10.1/crates/feos/src/pcsaft/eos/polar.rs#L320-L419).
+Cap each DQ carrier at two before mixing only in the integrals.
+Keep physical segment counts in packing and moment reduction. The
+[convention comparison](https://github.com/tannerpolley/epcsaft/issues/466#issuecomment-7667170205)
+documents the extrapolation beyond the source range.
+
+Defining relations are [EqID: `dipole_quadrupole_second_order`](../equations.md#dipole_quadrupole_second_order),
+[EqID: `dipole_quadrupole_third_order`](../equations.md#dipole_quadrupole_third_order) and
+[EqID: `dipole_quadrupole_helmholtz`](../equations.md#dipole_quadrupole_helmholtz).
+
+[ALG-PARAMETERS](algorithms.md#alg-parameters) maps the empirical
+[EqID: `multipole_pair_modifier`](../equations.md#multipole_pair_modifier).
+[ALG-VIRIAL](algorithms.md#alg-virial) takes the vacuum limit term by term.
+[ALG-ACTIONS](algorithms.md#alg-actions) distinguishes the single-component
+[EqID: `multipole_insertion_limit`](../equations.md#multipole_insertion_limit)
+from unsupported changes of support. A zero denominator on occupied support
+requires a diagnostic. Pressure searches cannot cross a Padé pole.
 
 ## 5. Association
 
@@ -1086,8 +1115,8 @@ references. Decision D6 on pair-dependent screening (joint BiMSA or
 binding DH), Born solvation and permittivity remains deferred because
 those comparisons cannot isolate screening feedback from reference,
 contact-distance and proxy errors. ADR 0011 admits the optional Gross–Vrabec dipole–dipole term, and ADR 0014
-admits the optional Gross quadrupole–quadrupole term. A model selects either
-term, never both; the dipole–quadrupole cross term remains retired under ADR 0006.
+admits the optional Gross quadrupole–quadrupole term. Section 4.3 defines
+their combined neutral model including the dipole–quadrupole cross term.
 
 Residual EOS parameters and reference thermochemistry are separately declared
 physical records. Public density/pressure state calls supply temperature and

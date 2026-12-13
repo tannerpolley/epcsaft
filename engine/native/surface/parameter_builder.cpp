@@ -245,9 +245,19 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                    {"solvent-density-temperature-ion-specific-susceptibility-suppression",
                     V::DensityTemperatureSusceptibilitySuppression},
                    {"dipolar-perturbation", V::DipolarPerturbation}});
-    const bool dipole = d.polar_choice == "dipole-dipole", quad = d.polar_choice == "quadrupole-quadrupole";
-    if (!dipole && !quad && !d.polar_choice.empty() && d.polar_choice != "none")
-        reject("unknown polar choice " + d.polar_choice);
+    using Polar = PolarFamily;
+    p.polar_family = choice<Polar>(d.polar_choice, "polar",
+        {{"none", Polar::None}, {"dipole-dipole", Polar::DipoleDipole},
+         {"quadrupole-quadrupole", Polar::QuadrupoleQuadrupole}, {"dipole-quadrupole", Polar::DipoleQuadrupole}}, "");
+    const bool combined = p.polar_family.is(Polar::DipoleQuadrupole);
+    const bool dipole = combined || p.polar_family.is(Polar::DipoleDipole);
+    const bool quad = combined || p.polar_family.is(Polar::QuadrupoleQuadrupole);
+    if (d.dipole_chain_policy) {
+        if (!dipole) reject("unconsumed dipole_chain_policy");
+        if (*d.dipole_chain_policy == "require-at-most-two") p.dipole_chain_policy = DipoleChainPolicy::RequireAtMostTwo;
+        else if (*d.dipole_chain_policy != "cap-mixed-at-two") reject("unknown dipole_chain_policy");
+    } else if (combined) reject("dipole-quadrupole requires dipole_chain_policy");
+    if (combined && p.electrolyte_form.declared()) reject("dipole-quadrupole requires a neutral residual model");
     if (p.ideal_gas && (d.association_choice != "none" || p.electrolyte_form.declared() ||
                         p.permittivity_form.declared() || dipole || quad))
         reject("ideal-gas has unconsumed residual families or sites");
@@ -326,6 +336,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"born_c_dielectric", global, one, F::BornCDielectric, born_input},
         {"ionic_region_relative_permittivity", global, one, F::IonicRegionRelativePermittivity, born_input},
         {"k_ij", pair, one, F::Kij, optional, int(Law::Kij)},
+        {"k_ij_qq", pair, one, F::KijQQ, quad ? optional : forbidden},
+        {"k_ij_mu_q", pair, one, F::KijMuQ, combined ? optional : forbidden},
         {"l_ij", pair, one, F::Lij, optional, int(Law::Lij)},
         {"k_ij_complement", pair, nullptr, {}, optional, int(Law::KijComplement)},
         {"k_ij_reciprocal_temperature_slope", pair, K, F::KijReciprocalTemperatureSlope},
@@ -363,7 +375,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (p.ideal_gas && t.integers != &P::charge_number && t.values != &P::molar_mass_kg_per_mol) continue;
         schema[f.name] = &f;
         if (f.law >= 0) schema[f.name + suffix] = &f;
-        if (t.values && &f.layout != &weight && t.family != F::MsaDiameter && t.family != F::ContactDistance && f.law < volume_correction_target)
+        if (t.values && t.family != F::KijQQ && t.family != F::KijMuQ &&
+            &f.layout != &weight && t.family != F::MsaDiameter && t.family != F::ContactDistance && f.law < volume_correction_target)
             (p.*t.values).resize(f.layout.size);
     }
     p.charge_number.resize(n);
@@ -529,6 +542,12 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             reject("invalid " + id(e));
         if (t.values) {
             auto &values = p.*t.values;
+            if (t.family == F::KijQQ || t.family == F::KijMuQ) {
+                auto &declared = t.family == F::KijQQ ? p.k_ij_qq_declared : p.k_ij_mu_q_declared;
+                declared.resize(pair.size);
+                declared[slot] = declared[reverse] = 1;
+                values.resize(pair.size);
+            }
             values.resize(std::max({values.size(), slot + 1, shape == &weight ? weight.size : 0}));
             values[slot] = values[reverse] = v;
         }

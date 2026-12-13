@@ -161,7 +161,7 @@ void register_thermal_inputs(nb::module_& module) {
             DebyeHuckelDiameter, PackingDiameter, IonSuppressionCoefficient, SegmentCount, SigmaConstant,
             DispersionEnergyOverK, Kij, Lij, AssociationEnergyOverK, AssociationVolume, KijReciprocalTemperatureSlope,
             DielectricVolume, DielectricTemperature, TemperatureLawCoefficient, CationPairMixing, CationTripleMixing, PathwayWeight,
-            MsaDiameter, DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient, ContactDistance);
+            MsaDiameter, DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient, ContactDistance, KijQQ, KijMuQ);
     // Native slot indices of one coordinate; a reciprocal pair lists both of its slots.
     EPCSAFT_CLASS(module, ActiveParameter)
         .def(nb::init<ParameterFamily, std::vector<std::size_t>>(), "family"_a, "indices"_a)
@@ -193,10 +193,16 @@ void register_eos(nb::module_& module) {
         return rows;
     }, "parameters"_a, "bounds"_a.none(), "x"_a,
         "temperature"_a = std::nullopt, "pressure"_a = std::nullopt);
+    EPCSAFT_ENUM(module, DipoleChainPolicy, CapMixedAtTwo, RequireAtMostTwo);
+    nb::enum_<PolarFamily>(module, "PolarFamily")
+        .value("None_", PolarFamily::None)
+        .value("DipoleDipole", PolarFamily::DipoleDipole)
+        .value("QuadrupoleQuadrupole", PolarFamily::QuadrupoleQuadrupole)
+        .value("DipoleQuadrupole", PolarFamily::DipoleQuadrupole);
     EPCSAFT_RECORD(module, ParameterEntry, identity, field, index, magnitude, unit);
     EPCSAFT_RECORD(module, ParameterDocument, component_ids, site_ids, site_component, site_multiplicity, base_choice,
             association_choice, electrolyte_choice, ionic_dispersion_choice, permittivity_choice, polar_choice,
-            association_volume_scale)
+            association_volume_scale, dipole_chain_policy)
         .def(nb::init<const ParameterDocument&>(), "source"_a)
         EPCSAFT_COPIED(ParameterDocument, entries);
     module.def("build_parameters", &build_parameters, "document"_a);

@@ -28,7 +28,7 @@ independently measured moments and no extra adjustable parameter.
   two-body third-order integral is zero (Eq. 14). ε_ij = √(ε_iε_j) without k_ij;
   m_ij = √(m_im_j) and m_ijk = (m_im_jm_k)^{1/3} with **no chain-length cap**. The
   source prints none; the m ≤ 2 cap is the Gross–Vrabec (2006) dipole convention
-  and stays dipole-only. The moment bridge is the dipole's debye constant, which
+  and applies after mixing only for DD. The moment bridge is the dipole's debye constant, which
   uses the CODATA 2018 vacuum permittivity.
 
 - **Where the equation lives.** Contributions evaluates both terms in one
@@ -49,17 +49,25 @@ and count sets and admits the sum of the dipole–dipole, quadrupole–quadrupol
 and Vrabec–Gross (2008) Padé $[2/1]$ dipole–quadrupole contribution $a^{\mu Q}$.
 The dipolar clamp for $m_i>2$ follows
 [ADR 0011](0011-optional-dipole-dipole-term.md). The Gross (2005)
-quadrupole term remains uncapped. No adjustable polar binary interaction
-is admitted here.
+quadrupole term remains uncapped. The neutral `dipole-quadrupole` choice
+sums three separate Padé fractions and requires an explicit DD policy.
+
+> Adopt Vrabec–Gross DQ in the FeOs 0.10.1 DQ35 convention, with −9πr/4 for A₂, +π²r² for A₃, FeOs ADQ/BDQ/CDQ and α=1.1937350, and m̂ᵢ=min(mᵢ,2) before the geometric means in DQ integrals only, keeping physical mᵢ in packing and reduced moments, DD mixed-capped and QQ uncapped.
+
+[Addendum 1, source-fluid and long-dipole evidence tables](https://github.com/tannerpolley/epcsaft/issues/466#issuecomment-7667170205)
+compares the sign conventions on 220 density paths and the chain rules on 72
+mixture states. These checks establish the numerical convention. They do
+not establish global regularity or experimental mixture accuracy.
 
 Under [#475 D2, slice P1](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903),
 $Q$ stays fixed by default and may be active, in which case the fitted
 moment is an effective parameter of a documented refit.
 
-The earlier sources disagree on the third-order cross term. Resolve the
-source transcription and check zero-moment reductions, derivatives and
-independent mixture values before claiming agreement. Multiple quadrupolar
-components still need separate qualification.
+The optional reciprocal `k_ij_qq` and `k_ij_mu_q` are empirical project
+extensions. Each multiplies its own unlike second-order summands by
+$1-k_{ij}$, leaving triplets and dispersion untouched. They require separate
+qualification with matched parameters. The multiple-quadrupole warning below
+still applies.
 
 ## Validity and verification
 

@@ -475,7 +475,10 @@ kernels and search controllers retain their distinct mathematical roles.
 [ADR 0011](decisions/0011-optional-dipole-dipole-term.md) and
 [ADR 0014](decisions/0014-optional-quadrupole-quadrupole-term.md) admit the
 optional dipole and quadrupole residuals and their combined model with
-$a^{\mu Q}$. Dipolar relative permittivity remains a distinct input and
+$a^{\mu Q}$ in the [FeOs DQ35 convention](https://github.com/tannerpolley/epcsaft/issues/466#issuecomment-7667170205).
+Only neutral models admit this combination. The optional second-order
+QQ and DQ pair corrections are empirical. The [FeOs witness rows](../../engine/tests/cases/polar-mixtures/results/reference.csv)
+test code agreement. Dipolar relative permittivity remains a distinct input and
 equation. Under [#466](https://github.com/tannerpolley/epcsaft/issues/466),
 sPC-SAFT, Crossover PC-SAFT, SAFT-VR Mie, PCIP-SAFT and Q-PC-SAFT each
 remain deferred until a discriminating experimental dataset and matched

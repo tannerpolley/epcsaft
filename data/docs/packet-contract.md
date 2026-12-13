@@ -106,6 +106,27 @@ Origin identities are kept exactly as recorded. On 2026-10-22 the repositories c
 `github.com/tannerpolley/<name>/commit/<sha>`, for example
 `ePC-SAFT/ePC-SAFT-validation@dc1841fc` at `tannerpolley/ePC-SAFT-validation`.
 
+## Residual multipoles in parameter documents
+
+The optional `model_families` kind `polar` defaults to `none`. DD
+(`dipole-dipole`) consumes `dipole_moment` in `debye` and `dipole_count`
+in `dimensionless`. QQ (`quadrupole-quadrupole`) consumes
+`quadrupole_moment` in `debye * angstrom` and `quadrupole_count` in
+`dimensionless`. Neutral `dipole-quadrupole` consumes all four on every
+selected component. Declare each consumed record once with a finite
+nonnegative value. Zero moment or count disables that role.
+
+On DD-bearing records `dipole_chain_policy` is `cap-mixed-at-two` or
+`require-at-most-two`. It is mandatory for combined models and defaults
+to the former for legacy DD records. Omit it otherwise.
+
+An unlike pair can carry one reciprocal, finite, dimensionless constant
+per eligible family in `pairs[].coefficients[]`, each with its own identity
+and value. `k_ij_qq` needs two Q carriers. `k_ij_mu_q` needs combined mode
+and a D carrier opposite a Q carrier. These empirical corrections have no
+temperature law or slope. They neither replace nor inherit dispersion
+`k_ij`. Only explicit entries, including zero, can be fitted.
+
 ## Consumer lock
 
 The live `data/packet-locks.json` manifest records the monorepo identity, repository-relative

@@ -186,7 +186,8 @@ _FIELDS = {
          "quadrupole_moment quadrupole_count").split()
     ) | {"segment_diameter": "sigma_constant", "ion_specific_suppression_coefficient": "ion_suppression_coefficient"},
     "model": {"ionic_region_relative_permittivity": None, "ion_fraction_suppression_coefficient": "ion_suppression_coefficient"},
-    "pair": dict.fromkeys(("k_ij", "l_ij", "k_ij_reciprocal_temperature_slope", "k_ij_complement", "ion_solvent_suppression_coefficient")),
+    "pair": dict.fromkeys(("k_ij", "l_ij", "k_ij_qq", "k_ij_mu_q", "k_ij_reciprocal_temperature_slope",
+                           "k_ij_complement", "ion_solvent_suppression_coefficient")),
     "cation_mixing": dict.fromkeys(("cation_pair_mixing", "cation_triple_mixing")),
     "pathway_weight": dict.fromkeys(("intercept", "loading_slope", "temperature_slope")),
 }
@@ -213,6 +214,9 @@ def _field(record: Mapping[str, object], group: str) -> str:
     fields = _FIELDS[group]
     if not isinstance(family, str) or family not in fields:
         raise ParameterError(_FIELD_ERRORS[group].format(family=family, identity=record.get("identity")))
+    if family in ("dipole_moment", "dipole_count", "quadrupole_moment", "quadrupole_count", "k_ij_qq", "k_ij_mu_q"):
+        if "value" not in record or {"temperature_law", "slope", "reciprocal_temperature_slope", "reference_temperature"} & record.keys():
+            raise ParameterError(f"{family} requires a constant value")
     return fields[family] or family
 
 
@@ -235,6 +239,8 @@ def _family_records(document: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]
             raise ParameterError(f"unknown model family kind {kind}")
         if kind in records:
             raise ParameterError(f"duplicate model choice {kind}")
+        if "dipole_chain_policy" in record and (kind != "polar" or not isinstance(record["dipole_chain_policy"], str)):
+            raise ParameterError("dipole_chain_policy must be a polar model choice string")
         records[kind] = record
     return records
 
@@ -246,9 +252,11 @@ def _model_families(document: Mapping[str, Any], entries: _Entries, positions: M
     for kind, default in _FAMILY_DEFAULTS.items():
         record = records.get(kind, {})
         choice = record.get("choice", default)
-        if not isinstance(choice, str):
+        if not isinstance(choice, str) or (kind == "polar" and not choice):
             raise ParameterError(f"unknown {kind} model choice {choice}")
         choices[f"{kind}_choice"] = choice
+        if kind == "polar" and "dipole_chain_policy" in record:
+            choices["dipole_chain_policy"] = record["dipole_chain_policy"]
         if kind == "association" and (scale := _association_volume_scale(record, choice)) is not None:
             choices["association_volume_scale"] = scale
         entries.cite(_own(record))
@@ -475,6 +483,10 @@ def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
     else:
         fields = _FAMILY_FIELDS.get((kind, choice), ()) if isinstance(kind, str) and isinstance(choice, str) else ()
     key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in ("choice", *fields) if k in record}
+    if kind == "polar":
+        key.setdefault("choice", "none")
+        if choice == "dipole-dipole" or "dipole_chain_policy" in record:
+            key["dipole_chain_policy"] = record.get("dipole_chain_policy", "cap-mixed-at-two")
     if kind == "permittivity" and choice in _VOLUME_WEIGHTED_CHOICES:
         key.setdefault("normalization", "solvent-normalized")
     if kind == "association" and isinstance(choice, str):
@@ -665,7 +677,8 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                 pair = {"component_id_a": a, "component_id_b": b, "coefficients": []}
                 merged["pairs"].append(pair)
             # A set k_ij also replaces the pair's k_ij temperature law and reciprocal-temperature slope.
-            old = [c for c in pair["coefficients"] if c["family"].startswith(family)]
+            replaced = {"k_ij", "k_ij_reciprocal_temperature_slope"} if family == "k_ij" else {"l_ij"}
+            old = [c for c in pair["coefficients"] if c["family"] in replaced]
             pair["coefficients"] = [c for c in pair["coefficients"] if c not in old] + [{
                 "identity": next((c["identity"] for c in old if c["family"] == family), f"pair/{a}/{b}/{family}"),
                 "family": family, "value": {"magnitude": magnitude, "unit": "dimensionless"},

@@ -933,7 +933,7 @@ $$
 - Change note: Admitted as an opt-in family by ADR 0011.
 
 $$
-a^{dd}=\frac{A_2}{1-A_3/A_2},\qquad a^{dd}=0\ \text{if}\ A_2=0.
+a^{dd}=\frac{A_2^2}{A_2-A_3}\quad(A_2\ne A_3),\qquad a^{dd}=0\ \text{on absent support}.
 $$
 
 ## `dipolar_integrals`
@@ -942,7 +942,7 @@ $$
 - Status: Source equation
 - Source: [Gross2006], Eqs.~(10)--(16) and Table 1
 - Description: Pair and triplet correlation integrals with chain-length-interpolated coefficients, shared by the dipole (Table 1) and the quadrupole ([Gross2005], Eqs.~(12)--(19) and Table 2).
-- Change note: The unlike energy in J2 is the geometric mean without k_ij. Only the dipole caps its chain lengths at 2 (ADR 0011); the quadrupole uses the uncapped $m_{ij}$, $m_{ijk}$ (ADR 0014).
+- Change note: The unlike energy in J2 is the geometric mean without k_ij. DD caps after mixing, QQ is uncapped, and DQ caps before mixing (ADRs 0011 and 0014). Use the same interpolation for b and c. For DQ use FeOs 0.10.1 ADQ, BDQ and CDQ with absent powers and the third CDQ column zero.
 
 $$
 J_{2,ij}=\sum_{n=0}^{4}\left(a_{n,ij}+b_{n,ij}\frac{\epsilon_{ij}}{kT}\right)\eta^n,\quad
@@ -950,7 +950,76 @@ J_{3,ijk}=\sum_{n=0}^{4}c_{n,ijk}\eta^n,\quad
 a_{n}=a_{0n}+\frac{m-1}{m}a_{1n}+\frac{m-1}{m}\frac{m-2}{m}a_{2n},\quad
 \epsilon_{ij}=\sqrt{\epsilon_i\epsilon_j},\\
 \text{dipole: } m_{ij}=\min\!\left(\sqrt{m_im_j},2\right),\ m_{ijk}=\min\!\left((m_im_jm_k)^{1/3},2\right);\qquad
-\text{quadrupole: } m_{ij}=\sqrt{m_im_j},\ m_{ijk}=(m_im_jm_k)^{1/3}.
+\text{quadrupole: } m_{ij}=\sqrt{m_im_j},\ m_{ijk}=(m_im_jm_k)^{1/3};\\
+\text{DQ: } \hat m_i=\min(m_i,2),\ m_{ij}=\sqrt{\hat m_i\hat m_j},\ m_{ijk}=(\hat m_i\hat m_j\hat m_k)^{1/3}.
+$$
+
+## `dipole_quadrupole_second_order`
+
+- Section: Contribution intermediates / Dipole-quadrupole
+- Status: Implementation convention
+- Source: Vrabec and Gross (2008), Eqs. 13–22, [FeOs 0.10.1 DQ35](https://github.com/feos-org/feos/blob/v0.10.1/crates/feos/src/pcsaft/eos/polar.rs#L320-L419)
+- Description: Ordered D and Q roles, including repeated species, at number density $r=N_A10^{-30}\rho_m$ in Å⁻³. Use $s_i=\sigma_i(T)$ in Å, $s_{ij}=(s_i+s_j)/2$, and $K_D$ in K Å³ per squared debye.
+- Change note: Physical segment counts enter both reductions. The counts multiply squared moments in debye and debye Å. See `dipolar_integrals` and `multipole_pair_modifier`.
+
+$$
+D_i=\frac{n_{\mu i}\mu_i^2 K_D}{T m_i s_i^3},\qquad
+Q_i=\frac{n_{Qi}\mathcal Q_i^2 K_D}{T m_i s_i^5},\qquad
+A_2^{DQ}=-\frac{9\pi r}{4}\sum_{ij}x_ix_jD_iQ_j\frac{s_i^3s_j^5}{s_{ij}^5}J^{DQ}_{2,ij}.
+$$
+
+## `dipole_quadrupole_third_order`
+
+- Section: Contribution intermediates / Dipole-quadrupole
+- Status: Implementation convention
+- Source: [FeOs 0.10.1, ADQ/BDQ/CDQ and DQ35](https://github.com/feos-org/feos/blob/v0.10.1/crates/feos/src/pcsaft/eos/polar.rs#L59-L77), ADR 0014
+- Description: Ordered DDQ and DQQ triplets with the positive prefactor and the full FeOs constants.
+- Change note: CDQ uses the constant and first chain basis functions only. Its normalization requires exactly one factor of $\pi^2$. Both signs of the resulting third order are possible.
+
+$$
+A_3^{DQ}=+\pi^2 r^2\sum_{ijk}x_ix_jx_k
+\frac{(s_i s_j s_k)^4}{(s_{ij}s_{ik}s_{jk})^2}
+D_i Q_k(D_j+1.1937350 Q_j)J^{DQ}_{3,ijk}.
+$$
+
+## `dipole_quadrupole_helmholtz`
+
+- Section: Contribution intermediates / Dipole-quadrupole
+- Status: Implementation convention
+- Source: Vrabec and Gross (2008), Eq. 13, ADR 0014 and [Addendum 1](https://github.com/tannerpolley/epcsaft/issues/466#issuecomment-7667170205)
+- Description: The combined neutral model sums three independent dimensionless Padé fractions. DQ vanishes when either role is absent.
+- Change note: A zero numerator alone does not identify absent support. Diagnose a pole or unresolved simultaneous zero on occupied support. ALG-VIRIAL owns the vacuum expansion.
+
+$$
+a^{\mu Q}=\frac{(A_2^{DQ})^2}{A_2^{DQ}-A_3^{DQ}}\quad(A_2^{DQ}\ne A_3^{DQ}),\qquad
+a^{pol}=a^{dd}+a^{qq}+a^{\mu Q}.
+$$
+
+## `multipole_pair_modifier`
+
+- Section: Contribution intermediates / Multipoles
+- Status: Implementation convention
+- Source: [#466, §2 empirical extension](https://github.com/tannerpolley/epcsaft/issues/466#issuecomment-7666948929)
+- Description: For QQ or DQ multiply each eligible ordered second-order summand $B^X_{ij}$ once. For one reciprocal coordinate let $B$ sum its unmodified summands and let $a,b$ denote the resulting second and third orders.
+- Change note: Only unlike declared pairs can be active. Absence leaves the source sum unchanged. Dispersion, integrals, DD and all third orders are independent of these corrections.
+
+$$
+A_2^X=\sum_{ij}(1-k^X_{ij})B^X_{ij},\quad k^X_{ij}=k^X_{ji},\quad k^X_{ii}=0,\qquad
+\frac{\partial F_X}{\partial k^X_{ij}}=-B\frac{a(a-2b)}{(a-b)^2}.
+$$
+
+## `multipole_insertion_limit`
+
+- Section: Contribution intermediates / Multipoles
+- Status: Exact derivation
+- Source: First variation of `dipole_quadrupole_helmholtz` at fixed temperature and density, [#466, §3](https://github.com/tannerpolley/epcsaft/issues/466#issuecomment-7666948929)
+- Description: On a face missing one role, factor the entering fraction out of both DQ orders. The result is the single-species DQ chemical-potential increment divided by RT.
+- Change note: If both classes are absent the first variation is zero. Distinct insertions need not add for a joint transverse motion. Preserve the centre when an insertion is unresolved.
+
+$$
+x(t)=(1-t)x+t\mathbf e_s,\qquad p_s=\left.\partial_t A_2^{DQ}\right|_{0^+},\quad
+q_s=\left.\partial_t A_3^{DQ}\right|_{0^+},\qquad
+\left.\partial_t a^{\mu Q}\right|_{0^+}=\frac{p_s^2}{p_s-q_s}\quad(p_s\ne q_s).
 $$
 
 ## `dipolar_second_order`
@@ -2253,7 +2322,7 @@ $$
 - Change note: Admitted as an opt-in family by ADR 0014; it shares the dipole's Padé form and J integrals.
 
 $$
-a^{qq}=\frac{A_2}{1-A_3/A_2},\qquad a^{qq}=0\ \text{if}\ A_2=0.
+a^{qq}=\frac{A_2^2}{A_2-A_3}\quad(A_2\ne A_3),\qquad a^{qq}=0\ \text{on absent support}.
 $$
 
 ## `quadrupolar_second_order`
@@ -2261,7 +2330,7 @@ $$
 - Section: Contribution intermediates / Quadrupole-quadrupole
 - Status: Exact derivation
 - Source: [Gross2005], Eq.~(9) with $q_i=(\epsilon_i/kT)n_{Q,i}Q_i^{*2}$
-- Description: Second-order quadrupole-quadrupole perturbation term.
+- Description: Second-order quadrupole-quadrupole perturbation term before an optional `multipole_pair_modifier`.
 - Change note: The reduced moment $q_i=n_{Q,i}Q_i^2/(4\pi\varepsilon_0kTm_i\sigma_i^5)$ absorbs $\epsilon_i$.
 
 $$
@@ -2932,11 +3001,11 @@ $$
 - Section: Residual Helmholtz energy
 - Status: Implementation convention
 - Source: [Gross2001], PC-SAFT residual decomposition extended by admitted electrolyte terms
-- Description: Sum of every active residual Helmholtz contribution; $a^{dd}$ only when the optional polar family is declared, and $a^{mix}$ only with `ion_mixing` or legacy `cation_mixing`.
+- Description: Sum of every active residual Helmholtz contribution; $a^{pol}$ is zero, DD, QQ or the sum in `dipole_quadrupole_helmholtz`, and $a^{mix}$ only with `ion_mixing` or legacy `cation_mixing`.
 - Change note: The screening contribution is either Debye–Hückel or primitive-model MSA.
 
 $$
-a^r=a^{hc}+a^{disp}+a^{assoc}+a^{\mathrm{screening}}+a^{Born}+a^{dd}+a^{mix}.
+a^r=a^{hc}+a^{disp}+a^{assoc}+a^{\mathrm{screening}}+a^{Born}+a^{pol}+a^{mix}.
 $$
 
 ## `residual_internal_energy`

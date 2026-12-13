@@ -141,3 +141,44 @@ def test_virial_parameter_column_order_and_support() -> None:
     absent = fluid.virial_coefficients(300., [0., 1.], parameter_columns=True).parameter_columns[0]
     assert absent.status == VirialParameterStatus.Available
     assert absent.second == absent.third == 0.
+
+
+def test_dq35_pure_coefficients() -> None:
+    """#466 Addendum 1 A3 at m=1 and epsilon/k=T, including the signed triplet."""
+    import math
+    from epcsaft import Parameters
+    from tests.eos.test_multipole_mixtures import BOTH, DD, QQ, DQ, document, select
+    from tests.eos.test_quadrupolar import AVOGADRO, BOLTZMANN, DEBYE, EPS0
+
+    s = 3.5
+    d = s * (1 - .12 * math.exp(-3))
+    bridge = DEBYE**2 / (4 * math.pi * EPS0 * BOLTZMANN * 1e-30)
+    dipole, quad = bridge / (300 * s**3), 4 * bridge / (300 * s**5)
+    c = -9 * math.pi / 4 * s**3 * dipole * quad
+    u = c * (.697094963 - .484038322)
+    du = c * (-.633554144 + 1.970405465) * math.pi * d**3 / 6
+    v = math.pi**2 * .795009692 * s**6 * dipole * quad * (dipole + 1.1937350 * quad)
+    scale = AVOGADRO * 1e-30
+    both, dd, qq, none = (Pure(Parameters.from_mapping(select(document(BOTH), family))).virial_coefficients(300.)
+                          for family in (DQ, DD, QQ, "none"))
+    assert both.second - dd.second - qq.second + none.second == pytest.approx(scale*u, rel=1e-10, abs=0)
+    assert both.third - dd.third - qq.third + none.third == pytest.approx(2*scale**2*(du+v), rel=1e-10, abs=0)
+
+
+@pytest.mark.parametrize("host", [0, 1])
+def test_dq35_third_virial_insertion(host: int) -> None:
+    from epcsaft import Parameters
+    from tests.eos.test_multipole_mixtures import D, Q, DD, QQ, DQ, document, select
+
+    models = [Mixture(Parameters.from_mapping(select(document(D, Q), family))) for family in (DQ, DD, QQ, "none")]
+    x, dx = ([1., 0.], [-1., 1.]) if host == 0 else ([0., 1.], [1., -1.])
+    actions = [m.virial_coefficient_actions(330., x, composition_direction=dx).third_action for m in models]
+    exact = actions[0] - actions[1] - actions[2] + actions[3]
+    slopes = []
+    for h in (1e-4, 5e-5, 2.5e-5):
+        z = [a + h*b for a, b in zip(x, dx, strict=True)]
+        both, dd, qq, none = (m.virial_coefficients(330., z).third for m in models)
+        slopes.append((both - dd - qq + none) / h)
+    coarse, fine = 2*slopes[1] - slopes[0], 2*slopes[2] - slopes[1]
+    assert abs(fine - coarse) < 1e-7 * abs(fine)
+    assert exact == pytest.approx(fine, rel=1e-7, abs=0)
