@@ -4192,6 +4192,18 @@ source record directly (EqID: `source_log_equilibrium_constant_observation`).
 It skips equilibrium compilation, reference transfer and solving; its exact
 columns reuse the coefficient basis above, with zero EOS/other-reaction columns.
 It admits Difference residuals only and shares named-coordinate admission.
+`SecondVirial` and `ThirdVirial` share one ALG-VIRIAL evaluation per identical
+temperature and composition. Require finite positive $T$ in K and finite,
+nonnegative normalized mole fractions in model order. Every declared species
+must be neutral, including species at zero fraction. Neither row needs a
+pressure, branch, density solve or thermochemistry. The signed coefficients
+use Difference with a scale in the coefficient's units. LogRatio requires
+positive target and prediction. The coordinate map contracts the active
+parameter columns at fixed $T,x$ and reaction columns are zero. A refused
+column preserves the central coefficient, other actions and its indexed
+Properties cause in `PredictionGradient.virial_columns`. Polar cancellation
+on occupied support instead blocks the central value with the ALG-VIRIAL cause.
+
 `CellPotential` admits one fixed-T/P liquid problem and a Difference residual in
 volts (EqID: `regression_cell_potential`). It batches the selected activities
 with the other solved-state actions. The activity quotient reuses the log-linear

@@ -285,6 +285,7 @@ struct Failure {
     std::string message;
     std::vector<ResidualEnergyAction> parameter_actions{};
     std::optional<core::Convergence> convergence{};
+    std::vector<VirialParameterColumn> virial_columns{};
 };
 
 // Columns of one partition's row block.
@@ -708,7 +709,7 @@ struct ObservationEvaluator::Impl final {
                 const auto& gradient = columns.at(graph.action_index[i]);
                 retain(gradient.first_numerical_failure);
                 if (gradient.status != ObservationStatus::Available)
-                    return Failure{i, i, gradient.status, true, gradient.message, gradient.parameter_actions, gradient.refusal_convergence};
+                    return Failure{i, i, gradient.status, true, gradient.message, gradient.parameter_actions, gradient.refusal_convergence, gradient.virial_columns};
                 if (value.stability && !gradient.raw_minimum.empty()) {
                     auto& mapped = out.stability_predictions[j]->stability_raw_gradient;
                     mapped.resize(width());
@@ -848,7 +849,7 @@ struct ObservationEvaluator::Impl final {
         core::retain_failure(first, failure.message, "fit evaluation");
         core::retain_first(result.first_numerical_failure, first);
         result.failures.push_back({trials, i, point, failure.status, std::move(failure.message), failure.jacobian,
-            std::move(failure.parameter_actions), std::move(first), central, std::move(failure.convergence)});
+            std::move(failure.parameter_actions), std::move(first), central, std::move(failure.convergence), std::move(failure.virial_columns)});
         ++result.trial_failures;
         return false;
     }
