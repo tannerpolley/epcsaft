@@ -43,6 +43,7 @@ void log_fugacity_actions();
 void mixing_properties();
 void liquid_reference_branch_evidence();
 void joule_thomson_identities();
+void virial();
 void temperature_laws();
 void cation_mixing();
 void pathway_weight();
@@ -90,6 +91,7 @@ int main(int argc, char** argv) {
         {{"native.properties.issue10", "Issue10"}, neutral_property_pressure_hessian},
         {{"native.properties.log-fugacity", "LogFugacity"}, log_fugacity_actions},
         {{"native.properties.cation-mixing", "CationMixing"}, cation_mixing},
+        {{"native.properties.virial", "Virial"}, virial},
         {{"native.properties.temperature-laws", "TemperatureLaws"}, temperature_laws},
         {{"native.properties.pathway-weight", "PathwayWeight"}, pathway_weight},
         {{"native.properties.mixing", "Mixing"}, mixing_properties},

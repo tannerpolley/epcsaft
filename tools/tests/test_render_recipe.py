@@ -20,6 +20,9 @@ def test_modes(tmp_path: Path) -> None:
     assert f'path: "{archive.resolve().as_posix()}"' in local
     assert f'EPCSAFT_SOURCE_REVISION: "{revision}"' in local
     for text in (released, local):
+        assert ("  license: BSD-3-Clause AND EPL-2.0 AND MPL-2.0 AND MIT AND Apache-2.0 "
+                "AND Zlib AND LicenseRef-NIST AND LicenseRef-ASL-headers") in text.splitlines()
+        assert any("CppAD-" in line and line.endswith("/epl-2.0.txt") for line in text.splitlines())
         assert f"source_sha256: {digest}" in text and PLACEHOLDER not in text
     with pytest.raises(ValueError, match="mismatch"):
         render(recipe, local_archive=archive, expected_sha256="a" * 64)

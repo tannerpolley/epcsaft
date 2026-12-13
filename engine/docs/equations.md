@@ -514,13 +514,16 @@ $$
 - Section: Thermodynamic properties
 - Status: Exact derivation
 - Source: [Gross2001], Eq.~(A.22), expanded at fixed temperature and composition; [Chapman1990], Eqs.~(15), (21) for association
-- Description: Neutral homogeneous-fluid expansion in molar density rho_m (mol/m³). B has units m³/mol and C m⁶/mol². Charged declarations are excluded because screening is nonanalytic at vacuum.
-- Change note: Ordinary Taylor coefficients contain the factorial; C is twice the quadratic coefficient of dimensionless molar residual Helmholtz energy.
+- Description: Neutral homogeneous-fluid expansion in molar density rho_m (mol/m³). B, C and D have units m³/mol, m⁶/mol² and m⁹/mol³. Charged declarations are excluded because screening is nonanalytic at vacuum.
+- Change note: Ordinary Taylor coefficients include the factorial. Differentiate at fixed temperature, composition and record topology per native parameter unit where the two-sided derivative exists.
 
 $$
-Z=1+B\rho_m+C\rho_m^2+O(\rho_m^3),\qquad
- a^r=B\rho_m+\tfrac12 C\rho_m^2+O(\rho_m^3),\qquad
- B=a^r_{\rho_m}(0),\quad C=a^r_{\rho_m\rho_m}(0).
+\begin{aligned}
+ Z &= 1+B\rho_m+C\rho_m^2+D\rho_m^3+O(\rho_m^4),\\
+ a^r &= B\rho_m+\tfrac12 C\rho_m^2+\tfrac13 D\rho_m^3+O(\rho_m^4),\\
+ (B,C,D) &= \left([\rho_m]a^r,2[\rho_m^2]a^r,3[\rho_m^3]a^r\right),\\
+ (B_\theta,C_\theta) &= \left([\rho_m]\partial_\theta a^r,2[\rho_m^2]\partial_\theta a^r\right)_{T,x}.
+\end{aligned}
 $$
 
 ## `compressibility_factor`

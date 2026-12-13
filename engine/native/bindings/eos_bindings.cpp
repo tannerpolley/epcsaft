@@ -245,8 +245,11 @@ void register_eos(nb::module_& module) {
             k_pressure, k_density, gibbs_derivatives, status, cause);
     module.def("reaction_thermochemistry_density", &reaction_thermochemistry_density,
         "record"_a, "stoichiometry"_a, "temperature"_a);
+    EPCSAFT_ENUM(module, VirialParameterStatus, Available, DipolarChainCap, UnlikeEnergyRoot, UndefinedLoading, Nonfinite);
+    EPCSAFT_CLASS(module, VirialParameterColumn)
+        EPCSAFT_READONLY(VirialParameterColumn, status, second, third);
     EPCSAFT_DOMAIN_CLASS(module, VirialCoefficients)
-        EPCSAFT_READONLY(VirialCoefficients, second, third);
+        EPCSAFT_READONLY(VirialCoefficients, second, third, fourth, parameter_columns);
     EPCSAFT_DOMAIN_CLASS(module, LogFugacityTerms)
         EPCSAFT_READONLY(LogFugacityTerms, hard_chain, dispersion, association, debye_huckel, msa, born, dipolar,
             cation_mixing, log_compressibility_factor);
@@ -357,9 +360,10 @@ void register_eos(nb::module_& module) {
              "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none(), "domains"_a = nb::none())
         .def_prop_ro("solver_options", [](const HelmholtzModel& v) { return bindings::solver_options_view(v.solver_options(), PROPERTY_SCOPE); })
         .def_prop_ro("active_parameter_values", &HelmholtzModel::active_parameter_values)
-        .def("virial_coefficients", [](const HelmholtzModel& model, double t, const std::vector<double>& x) {
-            return domain_point(model.virial_coefficients(t, x), model, x, t);
-        }, "temperature"_a, "composition"_a)
+        .def("virial_coefficients", [](const HelmholtzModel& model, double t, const std::vector<double>& x,
+            bool fourth, bool parameter_columns) {
+            return domain_point(model.virial_coefficients(t, x, fourth, parameter_columns), model, x, t);
+        }, "temperature"_a, "composition"_a, "fourth"_a = false, "parameter_columns"_a = false)
         .def("virial_coefficient_actions", [](const HelmholtzModel& model, double t, const std::vector<double>& x,
             double dt, const std::vector<double>& dx) {
             return domain_point(model.virial_coefficient_actions(t, x, dt, dx), model, x, t);

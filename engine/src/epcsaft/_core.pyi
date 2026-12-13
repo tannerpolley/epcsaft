@@ -1353,6 +1353,28 @@ class PropertyActionBatch:
     """Density-closure failure record when a ConvergenceFailure was caught. None
     for successful pressure closure and for failures without that record."""
 
+class VirialParameterStatus:
+    """Availability of one fixed-topology virial derivative column."""
+    Available: VirialParameterStatus
+    """Both derivatives are available."""
+    DipolarChainCap: VirialParameterStatus
+    """The direction crosses the dipole chain cap at two."""
+    UnlikeEnergyRoot: VirialParameterStatus
+    """An occupied unlike energy has a singular square root."""
+    UndefinedLoading: VirialParameterStatus
+    """An active loading coefficient requires a nonzero denominator amount."""
+    Nonfinite: VirialParameterStatus
+    """A derivative is nonfinite."""
+
+class VirialParameterColumn:
+    """Derivatives at fixed temperature and composition per native parameter unit."""
+    status: VirialParameterStatus
+    """Availability or cause for this coordinate."""
+    second: float | None
+    """Derivative of B in m³/mol per parameter unit when available."""
+    third: float | None
+    """Derivative of C in m⁶/mol² per parameter unit when available."""
+
 class VirialCoefficients:
     """Neutral molar-density expansion Z=1+B rho+C rho²+O(rho³)."""
     domain_violations: list[OutsideDomain] | None
@@ -1360,6 +1382,10 @@ class VirialCoefficients:
     """B in m³/mol."""
     third: float
     """C in m⁶/mol²."""
+    fourth: float | None
+    """D in m⁹/mol³ when requested."""
+    parameter_columns: list[VirialParameterColumn]
+    """Requested B and C derivatives in active order, otherwise empty."""
 
 class LogFugacityTerms:
     """d(n a_k)/dn_i at constant T, V and n_j for each residual Helmholtz term k, per component (None for ionic insertion).
@@ -1881,7 +1907,7 @@ class HelmholtzModel:
     -----
     Parameters and optional thermochemistry remain fixed for this model. Active parameters declare exact derivative coordinates; no finite differences are used for calculation. See ALG-DENSITY and ALG-ACTIONS in engine/docs/science/algorithms.md.
     """
-    def virial_coefficients(self, temperature: float, composition: Sequence[float]) -> VirialCoefficients:
+    def virial_coefficients(self, temperature: float, composition: Sequence[float], fourth: bool = False, parameter_columns: bool = False) -> VirialCoefficients:
         """Return exact B and C for a neutral declaration at temperature in K."""
     def log_fugacity_terms(self, temperature: float, molar_density: float, mole_fractions: Sequence[float]) -> LogFugacityTerms:
         """Return each residual Helmholtz term's contribution to ln phi_i and ln Z at a T-rho state."""
