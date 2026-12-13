@@ -33,19 +33,29 @@ def values(record: dict[str, Any]) -> dict[str, float]:
     return {c["family"]: c["value"]["magnitude"] for c in record["coefficients"]}
 
 
+def require_feos_packet(table: str) -> None:
+    """Public source archives omit FeOs group packets until restore_feos.sh restores them."""
+    if not (PACKETS / table / "1/packet.toml").is_file():
+        if (ROOT / ".git").exists():
+            pytest.fail(f"missing committed packet {table}/1 in git checkout")
+        pytest.skip(f"omitted FeOs group packet {table}/1 absent; restore with bash data/tools/restore_feos.sh")
+
+
 @pytest.mark.parametrize("rule", ["sauer2014", "rehner2023"])
 def test_heterosegmented_packet_only(estimate: Any, rule: str) -> None:
     table = f"feos-{rule}-hetero"
+    with pytest.raises(ValueError, match="packet-only"):
+        estimate(table, rule, {"x": {"group_counts": {"CH3": 2}}})
+    require_feos_packet(table)
     ref = f"{table}/1"
     stager = import_module("engine.tools.stage_bundled_packets")
     fingerprint = stager.validator.packet_fingerprint(PACKETS / ref)
     stager.selected_locks(PACKETS.parent, {ref: {"packet_fingerprint": fingerprint}})
-    with pytest.raises(ValueError, match="packet-only"):
-        estimate(table, rule, {"x": {"group_counts": {"CH3": 2}}})
 
 
 @pytest.mark.parametrize(("table", "rule"), [(SAUER, "sauer2014"), (REHNER, "rehner2023")])
 def test_feos_from_segments(estimate: Any, table: str, rule: str, evidence: Any) -> None:
+    require_feos_packet(table)
     with Path(__file__).with_name("feos_gc_homo.tsv").open(encoding="utf-8") as stream:
         rows = [r for r in csv.DictReader((s for s in stream if not s.startswith("#")), delimiter="\t")
                 if r["table"] == f"{rule}_homo"]
@@ -108,6 +118,7 @@ def test_feos_from_segments(estimate: Any, table: str, rule: str, evidence: Any)
 
 
 def test_rehner_induced_association_and_binary_json(estimate: Any, tmp_path: Path) -> None:
+    require_feos_packet(REHNER)
     specs = {"acetone": {"group_counts": {"CH3": 2, ">C=O": 1}, "phi": 1},
              "ethylamine": {"group_counts": {"CH3": 1, "CH2": 1, "NH2": 1}, "phi": 1}}
     source, target = tmp_path / "inputs.json", tmp_path / "params.json"
@@ -145,6 +156,7 @@ def test_rehner_induced_association_and_binary_json(estimate: Any, tmp_path: Pat
 
 
 def test_one_group_can_carry_two_acceptor_sites(estimate: Any) -> None:
+    require_feos_packet(REHNER)
     doc = estimate(REHNER, "rehner2023", {"methyl acetate": {"group_counts": {"CH3": 2, "COO": 1}, "phi": 1}})
     site, = doc["topology"]["sites"]
     assert (site["site_role"], site["multiplicity"]) == ("acceptor", 2)
@@ -245,6 +257,8 @@ def test_packet_tampering(estimate: Any, tmp_path: Path) -> None:
     *((TIHIC, TIHIC, {"group_counts": {"CH3": n}}, "positive integer") for n in (0, -1, 1.5, True)),
 ])
 def test_domain_refusals(estimate: Any, table: str, rule: str, spec: dict[str, Any], cause: str) -> None:
+    if table.startswith("feos-") and cause != "table/rule":
+        require_feos_packet(table)
     with pytest.raises(ValueError, match=cause):
         estimate(table, rule, {"x": spec})
 
