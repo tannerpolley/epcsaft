@@ -1,0 +1,13 @@
+provenance_kind = "source-record-provenance-v1"
+schema_version = 1
+transformations = ["Enclose each unchanged FeOs JSON array in a records field for object-based packet readers. Preserve source order, decimal tokens and absent fields."]
+
+[[records]]
+retained_path = "parameters/groups.json"
+sha256 = "27975b266c2d4e50bf5f0ae726bbb2b3db85e389eaa4d9ca916ae9c1b856d24a"
+origin_repository = "feos-org/feos"
+origin_commit = "af84e3f9da2fac2d102d449cd07cbbb48237617b"
+origin_tree = "1e7fb4770d9055b96d010e0b3f3f2d0241269508"
+origin_path = "parameters/pcsaft/sauer2014_homo.json"
+origin_sha256 = "dba0f5ec097fdc66b0dbf1ed9723e97687eeb57380533e81c4aca4b87845d82c"
+recipe = "data/tools/import_feos.py"

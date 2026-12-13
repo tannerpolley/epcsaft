@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""One-time recipe (#569): four pinned FeOs PC-SAFT parameter files -> packets feos-*/1.
+"""Pinned FeOs PC-SAFT molecular and group files -> packets feos-*/1.
 
-Usage: python3 data/tools/import_feos.py <directory holding the four FeOs JSON files>
-Every source record becomes an admitted Engine record or a refusal with its cause
+Usage: python3 data/tools/import_feos.py <directory holding the four molecular files or six group files or both>
+Every molecular source record becomes an admitted Engine record or a refusal with its cause
 (sources/record-accounting.csv). Decimal source values convert before binary64 rounding. No equation
 of state is evaluated. Rerun data/tools/parameter_index.py afterwards."""
 import csv
+import hashlib
 import io
 import json
 import sys
@@ -205,9 +206,17 @@ def write(packet_id: str, admitted: dict[str, PureRecord], pairs: list[Record], 
     for relative, text in files.items():
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         (root / relative).write_text(text, encoding="utf-8")
+    payloads = [("parameters/parameters.json", "parameters", "application/json", meta["units_basis"]),
+                ("sources/record-accounting.csv", "source", "text/csv", "Non-numeric source indices, identities and dispositions.")]
+    write_manifest(packet_id, meta, {p: meta["file"] for p in files}, payloads)
+
+
+def write_manifest(packet_id: str, meta: Record, origins: dict[str, str], payloads: list[tuple[str, str, str, str]]) -> None:
+    root = ROOT / "packets" / packet_id / "1"
+    pins = meta.get("files", HASH)
     origin = "\n".join(f'\n[[records]]\nretained_path = "{p}"\nsha256 = "{sha256(root / p)}"\norigin_repository = "{REPO}"\n'
-                       f'origin_commit = "{COMMIT}"\norigin_tree = "{TREE}"\norigin_path = "parameters/pcsaft/{meta["file"]}"\n'
-                       f'origin_sha256 = "{HASH[meta["file"]]}"\nrecipe = "data/tools/import_feos.py"' for p in files)
+                       f'origin_commit = "{COMMIT}"\norigin_tree = "{TREE}"\norigin_path = "parameters/pcsaft/{name}"\n'
+                       f'origin_sha256 = "{pins[name]}"\nrecipe = "data/tools/import_feos.py"' for p, name in origins.items())
     (root / "provenance").mkdir(exist_ok=True)
     (root / "provenance/source-origin.toml").write_text(f'provenance_kind = "source-record-provenance-v1"\nschema_version = 1\n'
                                                          f'transformations = {json.dumps(meta["transformations"])}\n{origin}\n')
@@ -217,16 +226,59 @@ def write(packet_id: str, admitted: dict[str, PureRecord], pairs: list[Record], 
     toml += ["\n[[sources]]\n" + "\n".join(f"{k} = {q(v)}" for k, v in s.items()) for s in meta["sources"]]
     toml += [f"\n[[domains]]\ndomain_id = {q(packet_id)}\ndescription = {q(meta['domain'])}"]
     ids = q([s["source_id"] for s in meta["sources"]])
-    for path, role, media, units in (("parameters/parameters.json", "parameters", "application/json", meta["units_basis"]),
-                                     ("sources/record-accounting.csv", "source", "text/csv", "Non-numeric source indices, identities and dispositions."),
-                                     ("provenance/source-origin.toml", "provenance", "application/toml", "Non-numeric repository, commit, path and hash identifiers.")):
+    payloads.append(("provenance/source-origin.toml", "provenance", "application/toml", "Non-numeric repository, commit, path and hash identifiers."))
+    for path, role, media, units in payloads:
         toml.append(f"\n[[files]]\npath = {q(path)}\nrole = {q(role)}\nmedia_type = {q(media)}\nsha256 = {q(sha256(root / path))}\n"
                     f"source_refs = {ids}\ndomain_refs = [{q(packet_id)}]\nunits_basis = {q(units)}")
     (root / "packet.toml").write_text("\n".join(toml) + "\n", encoding="utf-8")
 
 
+def import_groups(directory: Path) -> None:
+    meta = META["group_tables"]
+    arrays = {name: (directory / name).read_bytes() for name in meta["files"]}
+    for name, digest in meta["files"].items():
+        if hashlib.sha256(arrays[name]).hexdigest() != digest:
+            raise SystemExit(f"{name}: SHA-256 differs from the pinned FeOs {COMMIT} file")
+    for name in arrays:
+        if name.endswith("_binary.json"):
+            continue
+        source, model = Path(name).stem.split("_")
+        packet_id = f"feos-{source}-{model}"
+        root = ROOT / "packets" / packet_id / "1"
+        (root / "parameters").mkdir(parents=True, exist_ok=True)
+        origins = {"parameters/groups.json": name}
+        sources = [meta["sauer2014"]]
+        binary = f"{source}_{model}_binary.json"
+        if binary in meta["files"]:
+            origins["parameters/binary.json"] = binary
+            sources.append(meta[source])
+        payloads = []
+        for path, filename in origins.items():
+            # Index and Engine lookup scan every parameter JSON as an object.
+            (root / path).write_bytes(b'{"records":' + arrays[filename] + b'}\n')
+            units = "Dimensionless group-pair k_ij keyed by id1 and id2." if filename == binary else meta["units_basis"]
+            payloads.append((path, "parameters", "application/json", units))
+        paths = ", ".join(f"parameters/pcsaft/{filename}" for filename in origins.values())
+        citation = f"FeOs contributors, {REPO} commit {COMMIT}, {paths}"
+        sources.append({"source_id": "feos-distribution", "citation": citation,
+                        "url": f"https://github.com/{REPO}/tree/{COMMIT}/parameters/pcsaft",
+                        "use_basis": META["feos-gross-sadowski-2001"]["sources"][-1]["use_basis"]})
+        write_manifest(packet_id, meta | {
+            "title": f"{source[:-4].title()} {source[-4:]} {model}segmented GC-PC-SAFT group parameters",
+            "description": "FeOs group records for explicit materialization " + (
+                "with induced association and group-pair interactions." if binary in meta["files"] else "without a binary table."),
+            "attribution": citation + ". Original arrays enclosed in JSON objects without numerical changes.",
+            "sources": sources,
+        }, origins, payloads)
+
+
 if __name__ == "__main__":
+    directory = Path(sys.argv[1])
+    if any((directory / name).exists() for name in META["group_tables"]["files"]):
+        import_groups(directory)
+        if not any((directory / name).exists() for name in HASH):
+            sys.exit(0)
     counts: dict[tuple[str, str], int] = {}
-    for packet_id, _file, _index, _identity, disposition, _cause in convert(Path(sys.argv[1])):
+    for packet_id, _file, _index, _identity, disposition, _cause in convert(directory):
         counts[packet_id, disposition] = counts.get((packet_id, disposition), 0) + 1
     print(json.dumps({f"{p}/{d}": n for (p, d), n in sorted(counts.items())}, indent=1))
