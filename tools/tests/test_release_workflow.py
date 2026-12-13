@@ -76,6 +76,8 @@ def test_private_qualification_inputs(tmp_path: Path) -> None:
     assert (tmp_path / retained).is_file() and not (tmp_path / private).exists()
     fixtures = tmp_path / "engine/tests/packets.py"
     assert run_path(str(fixtures))["PUBLIC_ARCHIVE"]
+    native = Path("engine/tests/native/properties_temperature_law_checks.cpp")
+    assert (tmp_path / native).read_bytes() != (root / native).read_bytes()
     cases = json.loads((tmp_path / "engine/tests/cases/competitor-cross-check/inputs/cases.json").read_bytes())
     assert set(cases["models"]) == {"C1", "C2", "C4", "C5"}
     assert len({q["id"] for q in cases["requests"]}) == 99
@@ -103,6 +105,7 @@ def test_private_qualification_inputs(tmp_path: Path) -> None:
         copy.unlink()
     subprocess.run([sys.executable, script, "restore", tmp_path], check=True)
     assert (tmp_path / private).read_bytes() == (root / private).read_bytes()
+    assert (tmp_path / native).read_bytes() == (root / native).read_bytes()
     assert not run_path(str(fixtures))["PUBLIC_ARCHIVE"]
     subprocess.run(validate, check=True, stdout=subprocess.DEVNULL)
     refusal = subprocess.run(check, check=False, capture_output=True, text=True)

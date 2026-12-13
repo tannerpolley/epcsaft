@@ -78,14 +78,20 @@ def main() -> None:
     if missing := [p for p in PRIVATE_INPUTS if not any(f == p or f.startswith(p + "/") for f in files)]:
         raise SystemExit(f"Missing private qualification inputs: {missing}")
     if args.mode == "restore":
+        # Undo export-subst for the test only. A timestamp change alone lets ccache reuse
+        # the public object, which has no dependency on the previously absent include.
+        native = "engine/tests/native/properties_temperature_law_checks.cpp"
+        source = args.root / native
+        if source.is_file():
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).strip()
+            original = subprocess.check_output(["git", "show", f"HEAD:{native}"], cwd=ROOT)
+            if source.read_bytes() != original.replace(b"$Format:%H$", revision):
+                raise SystemExit(f"Native test does not match the qualification revision: {source}")
+            contents[native] = original
         for name, payload in contents.items():
             target = args.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(payload)
-        # A public native build has no dependency on the previously absent include.
-        source = args.root / "engine/tests/native/properties_temperature_law_checks.cpp"
-        if source.is_file():
-            source.touch()
     else:
         check_transcriptions(args.root, contents)
         # Catch unchanged copies under a different name, too.
