@@ -46,7 +46,7 @@ runs:
         mkdir wheel-evidence wheel-sources
         mkdir -p dist
         [[ -z "$(ls -A dist)" ]]
-        brew install bash coreutils flock gcc@15 automake pkgconf gnu-tar zstd
+        brew install bash coreutils flock gcc@15 automake pkgconf gnu-tar
         "$(brew --prefix bash)/bin/bash" tools/build-wheel-macos.sh 2>&1 | tee wheel-evidence/build.log
     - name: Install without build tools or loader overrides
       shell: bash

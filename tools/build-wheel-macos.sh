@@ -33,13 +33,6 @@ mkdir -p "$BUILD_PREFIX/share/gnuconfig" "$PREFIX/lib/pkgconfig" "$PREFIX/includ
 cp "$(automake --print-libdir)"/config.{guess,sub} "$BUILD_PREFIX/share/gnuconfig/"
 cmake -S eigen -B "$work/eigen" -DCMAKE_INSTALL_PREFIX="$PREFIX" -DBUILD_TESTING=OFF
 cmake --install "$work/eigen" > "$root/wheel-evidence/eigen.log"
-if [[ $target_platform == osx-arm64 ]]; then
-    # Only header files from the lock's Boost archive enter the compiler search path.
-    unzip -p "$root"/wheel-sources/libboost-headers-*.conda 'pkg-*.tar.zst' |
-        zstd -dc | gtar -xf - -C "$PREFIX/include" --strip-components=2 \
-            Library/include/boost info/licenses/LICENSE_1_0.txt
-    mv "$PREFIX/include/LICENSE_1_0.txt" "$work/notices/Boost"
-fi
 export CMAKE_PREFIX_PATH="$PREFIX" PKG_CONFIG_PATH="$PREFIX/share/pkgconfig:$PREFIX/lib/pkgconfig"
 export CXXFLAGS="-I$PREFIX/include -ffp-contract=off -DEIGEN_MPL2_ONLY"
 export LDFLAGS="-Wl,-headerpad_max_install_names"

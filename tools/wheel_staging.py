@@ -9,6 +9,8 @@ wheel and replaces the original only after successful inspection.
 import argparse
 import hashlib
 import json
+import shutil
+import subprocess
 import tarfile
 from importlib import import_module
 from pathlib import Path
@@ -22,6 +24,19 @@ from wheel_native import engine_members, native_inventory
 def sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage_boost(archive: Path, include: Path, notice: Path) -> None:
+    """Both ARM builders already install CMake, which reads ZIP and tar.zst."""
+    include.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=include.parent) as tmp:
+        work = Path(tmp)
+        subprocess.run(["cmake", "-E", "tar", "xf", archive.resolve(), "--", "pkg-*.tar.zst"], cwd=work, check=True)
+        payload, = work.glob("pkg-*.tar.zst")
+        subprocess.run(["cmake", "-E", "tar", "xf", payload, "--", "Library/include/boost",
+                        "info/licenses/LICENSE_1_0.txt"], cwd=work, check=True)
+        (work / "Library/include/boost").rename(include / "boost")
+        shutil.copyfile(work / "info/licenses/LICENSE_1_0.txt", notice)
 
 
 def stage(wheel: Path, archive: Path, commit: str, toolchain: str, licenses_dir: Path, dependencies: Path) -> None:

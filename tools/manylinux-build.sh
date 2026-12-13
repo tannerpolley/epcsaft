@@ -17,17 +17,29 @@ uv pip install --python .venv/bin/python --only-binary=:all: meson==1.12.0 meson
 export PATH="$PWD/.venv/bin:$PATH" CC=gcc CXX=g++ FC=gfortran
 export CXXFLAGS=-DEIGEN_MPL2_ONLY
 jobs=$(tools/build-jobs)
-# Get Eigen from the same pin the release source set verifies.
+# Use the same header archives the release source set verifies.
 PYTHONPATH=tools python - <<'PY'
+import os
 from importlib import import_module
 from pathlib import Path
+from wheel_staging import stage_boost
 builder = import_module("build-source-set")
-name = "eigen-3.4.0.tar.gz"
-url, digest = builder.pins(Path.cwd())[name]
-builder.download(url, Path(name))
-if builder.sha(Path(name)) != digest:
-    raise ValueError("incorrect Eigen SHA-256")
+pins = builder.pins(Path.cwd())
+archives = [Path("eigen-3.4.0.tar.gz")]
+if os.environ["AUDITWHEEL_PLAT"] == "manylinux_2_28_aarch64":
+    boost, = (name for name in pins if name.startswith("libboost-headers-"))
+    archives.append(Path("/wheel-sources") / boost)
+for path in archives:
+    url, digest = pins[path.name]
+    builder.download(url, path)
+    if builder.sha(path) != digest:
+        raise ValueError(f"incorrect SHA-256 for {path.name}")
+    if path.suffix == ".conda":
+        stage_boost(path, Path("/opt/boost/include"), Path("/opt/boost/Boost"))
 PY
+if [[ $platform == manylinux_2_28_aarch64 ]]; then
+    export CXXFLAGS="-I/opt/boost/include $CXXFLAGS"
+fi
 tar -xzf eigen-3.4.0.tar.gz
 cmake -S eigen-3.4.0 -B /tmp/eigen -G Ninja -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/usr/local
 cmake --install /tmp/eigen > /wheel-evidence/eigen-install.log
@@ -47,6 +59,8 @@ cmake -S "$lapack" -B /tmp/lapack -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/netlib -D
 cmake --build /tmp/lapack -j "$jobs" > /wheel-evidence/lapack-build.log
 cmake --install /tmp/lapack
 export LDFLAGS="-L/opt/netlib/lib" LD_LIBRARY_PATH="/opt/netlib/lib:${LD_LIBRARY_PATH:-}"
+# MUMPS links its examples through the Fortran driver without LDFLAGS.
+export LIBRARY_PATH="/opt/netlib/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
 # The GCC toolset links against AlmaLinux's system Fortran runtime.
 rpm=gcc-8.5.0-31.el8_10.alma.1.src.rpm

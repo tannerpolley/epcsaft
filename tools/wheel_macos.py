@@ -10,6 +10,7 @@ from importlib import import_module
 from pathlib import Path
 
 from wheel_compliance import ROOT, STATIC
+from wheel_staging import stage_boost
 
 sources = import_module("build-source-set")
 
@@ -34,7 +35,9 @@ def prepare(src: Path, cache: Path, archive: Path, commit: str) -> None:
         sources.download(url, path)
         if sources.sha(path) != digest:
             raise ValueError(f"incorrect SHA-256 for {name}")
-        if name.endswith(".tar.gz"):
+        if name.startswith("libboost-headers-"):
+            stage_boost(path, Path(os.environ["PREFIX"]) / "include", src.parent / "notices/Boost")
+        elif name.endswith(".tar.gz"):
             destination = src / "engine/build/subprojects" / name.removesuffix(".tar.gz")
             if name.startswith("Ipopt-"):
                 destination = src / "ipopt-source"

@@ -130,7 +130,12 @@ def candidate(tmp_path, monkeypatch):
     stage(tmp_path / "epcsaft/data")
     project = tomllib.loads((ROOT / "engine/pyproject.toml").read_text())["project"]
 
-    def repair(platform="manylinux_2_28_x86_64", abi="cp313", *, stale=False):
+    def repair(platform="manylinux_2_28_x86_64", abi="cp313", *, stale=False, omit_boost=False):
+        boost = licenses / "Boost"
+        if not omit_boost and platform.split(".")[0].endswith(("_aarch64", "_arm64", "win_amd64")):
+            boost.write_text("Boost Software License - Version 1.0")
+        else:
+            boost.unlink(missing_ok=True)
         tag = f"{abi}-{abi}-{platform}"
         path = tmp_path / f"epcsaft-{VERSION}-{tag}.whl"
         provenance = {}
@@ -159,6 +164,12 @@ def candidate(tmp_path, monkeypatch):
         return path
 
     return repair
+
+
+@pytest.mark.parametrize("platform", ["manylinux_2_28_aarch64", "macosx_11_0_arm64", "win_amd64"])
+def test_missing_boost_notice(candidate, platform):
+    with pytest.raises(ValueError, match="missing License-File headers: .*third-party/Boost"):
+        candidate(platform, omit_boost=True)
 
 
 def test_matrix(candidate):

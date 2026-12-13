@@ -142,6 +142,9 @@ def verify_licenses(archive: ZipFile) -> tuple[dict, dict[str, str]]:
             raise ValueError(f"wheel {name} differs from repository copy")
     headers = metadata.get_all("License-File", [])
     required = STATIC | (SHARED.keys() if target["platform"] == HISTORICAL else set())
+    # wider_scalar.hpp uses Boost when LDBL_MANT_DIG differs from 64.
+    if target["platform"] in {"win_amd64", "macosx_arm64", "manylinux_2_28_aarch64"}:
+        required.add("Boost")
     expected = {f"third-party/{name}" for name in required} | set(project["license-files"])
     if missing := expected.difference(headers):
         raise ValueError(f"missing License-File headers: {sorted(missing)}")

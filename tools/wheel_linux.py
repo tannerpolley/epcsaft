@@ -40,6 +40,8 @@ def notices(output: Path, ceres: Path, mumps: Path, ipopt: Path, highs: Path) ->
     }
     if platform.machine() == "x86_64":
         files["libquadmath"] = Path("/usr/share/licenses/libquadmath/COPYING.LIB.libquadmath")
+    else:
+        files["Boost"] = Path("/opt/boost/Boost")
     for name, path in files.items():
         (output / name).write_bytes(path.read_bytes())
     (output / "Eigen").write_bytes(b"\n".join(p.read_bytes() for p in sorted(eigen.glob("COPYING.*"))))
