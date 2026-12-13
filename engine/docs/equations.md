@@ -3507,6 +3507,24 @@ C&=A^{-1},& C_R&=A^{-1}\left(\sum_g u_g u_g^\mathsf{T}\right)A^{-1}.
 \end{aligned}
 $$
 
+## `pareto_scalarization`
+
+- Section: Parameter regression / Local Pareto sweeps
+- Status: Implementation convention
+- Source: [#475 design §5](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903) and [objective actions §6](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7568062908).
+- Description: For disjoint positive-weight groups $G_k$, use dimensionless weighted residuals $z_i=\sqrt{w_i}r_i$ and optimizer columns $J_k=\partial z_{G_k}/\partial v$. Each $v^k$ is a local fit of group $k$ in the parameter box. The payoff table $P$ estimates the ideal $b$ and nadir $d$. Normalization requires positive ranges $s$.
+- Change note: The epsilon constraint uses one primary group $p$ and level $0<e<1$. Augmented Chebyshev uses $\lambda_k>0$ and $\rho\ge0$. The epigraph variable $t$ is free because the local ideal can improve.
+
+$$
+\begin{aligned}
+ f_k&=\tfrac12 z_{G_k}^{\mathsf T}z_{G_k}, &\nabla_v f_k&=J_k^{\mathsf T}z_{G_k},\\
+ P_{kj}&=f_j(v^k), & b_j&=P_{jj},\quad d_j=\max_k P_{kj},\\
+ s_j&=d_j-b_j, & h_j&=(f_j-b_j)/s_j,\\
+ \min_v\ & f_p/s_p & h_k&\le e\quad(k\ne p),\\
+ \min_{v,t}\ & t+\rho\sum_k\lambda_k h_k & \lambda_k h_k&\le t\quad(\text{all }k).
+\end{aligned}
+$$
+
 ## `parameter_profile_objective`
 
 - Section: Parameter regression / Profile scans

@@ -6519,6 +6519,63 @@ def global_fit(parameters: Parameters, thermochemistry: ThermochemistryRecord | 
         minimax: MinimaxRequest | None, uncertainty: MeasurementUncertainty | None, groups: Sequence[int],
         priors: Sequence[GaussianPrior], calibration_laws: Mapping[str, ReactionLogPolynomial]) -> GlobalFitResult: ...
 
+class EpsilonConstraint:
+    """Minimize the primary cost at each declared normalized limit on the others."""
+    primary: int
+    levels: list[float]
+    def __init__(self, primary: int, levels: Sequence[float]) -> None: ...
+
+class AugmentedChebyshev:
+    """Minimize the maximum weighted normalized cost plus augmentation times the sum."""
+    weights: list[list[float]]
+    augmentation: float
+    def __init__(self, weights: Sequence[Sequence[float]], augmentation: float) -> None: ...
+
+class ParetoPoint:
+    """One declared scalarization, retained even when stopped or dominated."""
+    status: str
+    message: str
+    solver_status: str
+    application_status: str
+    iterations: int
+    failures: list[TrialFailure]
+    first_numerical_failure: Convergence | None
+    start: list[float]
+    optimizer: list[float]
+    physical: list[float]
+    f: list[float]
+    normalized: list[float]
+    primal: float | None
+    stationarity: float | None
+    dual_sign: float | None
+    complementarity: float | None
+    feasible: bool
+    stationary: bool
+    usable: bool
+    dominated: bool
+    nondominated: bool
+    ideal_improved: bool
+    duplicate_of: int | None
+
+class ParetoResult:
+    """Local anchor fits, their group costs and the ordered sweep."""
+    anchors: list[FitResult]
+    payoff: list[list[float]]
+    ideal_estimate: list[float]
+    nadir_estimate: list[float]
+    scales: list[float]
+    no_tradeoff: list[int]
+    points: list[ParetoPoint]
+    stop: str
+
+def pareto(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
+        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        controls: FitControls, holds: Sequence[HydrationHold], minimax: MinimaxRequest | None,
+        uncertainty: MeasurementUncertainty | None, priors: Sequence[GaussianPrior],
+        calibration_laws: Mapping[str, ReactionLogPolynomial], objectives: Sequence[Sequence[int]],
+        method: EpsilonConstraint | AugmentedChebyshev, tolerance: float, shared_iterations: int,
+        shared_seconds: float) -> ParetoResult: ...
+
 class ProfileNoiseScale:
     Known: ProfileNoiseScale
     Estimated: ProfileNoiseScale
