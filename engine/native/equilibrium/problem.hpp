@@ -1074,6 +1074,33 @@ struct ReactionActivities final {
 };
 EPC_API std::vector<ReactionActivities> reaction_activities(const HelmholtzModel&, const EquilibriumResult&);
 EPC_API std::vector<ReactionActivities> reaction_activities(const IdealMoleFraction&, const EquilibriumResult&);
+
+// Independent T,P phase on the supplied model. Composition and stoichiometry use model order.
+struct PhaseSnapshot final {
+    double temperature, pressure;
+    PhaseKind kind;
+    std::vector<double> mole_fractions;
+    std::optional<std::vector<std::size_t>> support;
+    std::optional<double> amount_mol;
+    std::optional<std::string> standard_state_id;  // omitted uses the model standard
+};
+
+enum class DrivingForceStatus { Available, GaugeDependent, SpeciesUnavailable, StandardUnavailable, PhaseUnavailable, Nonfinite };
+
+struct DrivingForce final {
+    DrivingForceStatus status;
+    std::optional<double> affinity_j_per_mol, affinity_over_rt;
+    std::string cause;
+};
+
+// Conserved rows are supplied independently of the products-positive reaction.
+EPC_API DrivingForce reaction_affinity(const HelmholtzModel&, const PhaseSnapshot&, const ReactionSpec&,
+    const std::vector<std::vector<double>>& conserved_rows, const std::optional<NeutralReferenceDeclaration>& source_reference);
+EPC_API DrivingForce reaction_affinity(const IdealMoleFraction&, const PhaseSnapshot&, const ReactionSpec&,
+    const std::vector<std::vector<double>>& conserved_rows);
+EPC_API DrivingForce phase_transfer_driving_force(const HelmholtzModel&, const PhaseSnapshot& donor,
+    const PhaseSnapshot& receiver, const std::vector<double>& transfer);
+
 // Per declared solid: 1 when present, absent otherwise.
 EPC_API std::vector<std::optional<double>> solid_activities(const EquilibriumResult&);
 // Finite non-negative amounts and compositions, positive densities and normalized phases, or throws.
