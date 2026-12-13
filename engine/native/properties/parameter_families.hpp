@@ -27,12 +27,32 @@ enum class ParameterFamily {
     TemperatureLawCoefficient,  // a_p or s of a declared temperature law, by coefficient slot
     PathwayWeight,  // b_0, b_alpha, b_T of the declared pathway_weight
     MsaDiameter,
+    DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude,
 };
-constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::MsaDiameter) + 1;
+constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::SigmaTermAmplitude) + 1;
 
-inline void validate_active_screening_coordinate(const Parameters& parameters, ParameterFamily family) {
+inline bool moment_family(ParameterFamily family) {
+    return family == ParameterFamily::DipoleMoment || family == ParameterFamily::QuadrupoleMoment;
+}
+
+inline void validate_active_support(const Parameters& parameters, ParameterFamily family,
+                                    const std::vector<std::size_t>& indices) {
     if (family == ParameterFamily::DebyeHuckelDiameter && msa_screening(parameters.electrolyte_form))
         throw std::invalid_argument("debye_huckel_diameter cannot be an active coordinate with MSA screening");
+    if (family == ParameterFamily::SigmaTermAmplitude)
+        for (auto i : indices)
+            if (i >= parameters.sigma_term_component.size())
+                throw std::invalid_argument("sigma amplitude requires a declared diameter term");
+    if (!moment_family(family)) return;
+    const bool dipole = family == ParameterFamily::DipoleMoment;
+    const auto& moment = dipole ? parameters.dipole_moment_debye : parameters.quadrupole_moment_debye_angstrom;
+    const auto& count = dipole ? parameters.dipole_count : parameters.quadrupole_count;
+    if (moment.empty()) throw std::invalid_argument(dipole ? "undeclared dipole-dipole family" : "undeclared quadrupole-quadrupole family");
+    for (auto i : indices) {
+        if (i >= moment.size() || i >= count.size()) throw std::invalid_argument("invalid polar component index");
+        if (!(moment[i] > 0)) throw std::invalid_argument("active polar moment must be positive");
+        if (!(count[i] > 0)) throw std::invalid_argument("active polar count must be positive");
+    }
 }
 
 enum class SlotLayout { Single, Charged, NeutralDielectric, ComponentPair, SitePair };
@@ -73,6 +93,9 @@ const auto& family_storage(ParameterFamily family) {
         {&Record::temperature_law_coefficient},
         {&Record::pathway_weight},
         {&Record::msa_diameter_angstrom, nullptr, Slots::Charged},
+        {&Record::dipole_moment_debye},
+        {&Record::quadrupole_moment_debye_angstrom},
+        {&Record::sigma_term_amplitude},
     }};
     const auto index = static_cast<std::size_t>(family);
     if (index >= storage.size()) throw std::invalid_argument("invalid parameter family");
