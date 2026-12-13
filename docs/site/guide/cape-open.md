@@ -207,9 +207,10 @@ interface.
 
 Read `GetSinglePhasePropList()` for the calculable identifiers. The flash
 writes temperature, pressure, composition and phase fraction. The
-[StatePoint vocabulary](state-point.md#property-names) lists units and reasons
-for unavailable properties, including transport, formation-specific calorics,
-mass properties and unconstrained composition derivatives. Activity quantities
+[StatePoint vocabulary](state-point.md#property-names) also describes direct
+Python reads for formation and nonformation calorics and the coexistence
+enthalpy difference. These reads are outside the CAPE-OPEN single-phase list.
+Activity quantities
 are available through `StatePoint.reference()`. Ions are compounds when present
 in the model. Supply Overall mole fractions over the true species. The Engine
 checks electroneutrality where required by the native declaration.

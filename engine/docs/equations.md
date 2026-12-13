@@ -2585,6 +2585,20 @@ $$
 h^r=RT\left[-Ta_T+(Z-1)\right].
 $$
 
+## `coexistence_enthalpy_gap`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: CO-LaN Thermodynamic and Physical Properties v1.1 property tables; residual_enthalpy; one_component_two_density.
+- Description: Vapor minus liquid enthalpy at the common temperature and pressure of a qualified liquid–vapor pair. For mixtures each enthalpy is per mole of its own phase at its returned composition.
+- Change note: On a pure saturation or other same-composition pair the common ideal enthalpy cancels before evaluation. Different compositions require the applicable thermal and reference data. The mass read uses each phase's own molar mass. A pure saturation action supplies an independent Clausius–Clapeyron check.
+
+$$
+\Delta h_{\mathrm{vap}}=h^v(T,P,\mathbf x^v)-h^l(T,P,\mathbf x^l),\qquad
+\Delta h_{\mathrm{mass}}=\frac{h^v}{M^v}-\frac{h^l}{M^l},\qquad
+\Delta h_{\mathrm{vap,pure}}=T(v^v-v^l)\frac{dP_{\mathrm{sat}}}{dT}.
+$$
+
 ## `residual_entropy`
 
 - Section: Thermodynamic properties
@@ -3023,6 +3037,20 @@ $$
 $$
 c_{P,eq}=\frac{\delta_H}{N_f\,DT[w_H]},\qquad
 Dc_{P,eq}[w]=-\frac{\delta_H\,D^2T[w_H,w]}{N_f\,(DT[w_H])^2}-c_{P,eq}\frac{DN_f[w]}{N_f}\quad\text{(PH)}.
+$$
+
+## `formation_caloric_projection`
+
+- Section: Reference thermochemistry / Declared derivations
+- Status: Exact derivation
+- Source: Declared species reference shifts and the Gibbs identity in homogeneous_free_energies.
+- Description: A supplied species curve provides its declared enthalpy or entropy basis directly. A signed temperature-independent offset at its declared source anchor converts that quantity to the other basis. The Gibbs read requires both terms on the same basis.
+- Change note: The ideal-gas offsets leave the residual quantities and heat capacities unchanged. An absolute standard entropy alone leaves its formation basis and offset unspecified. The last equality applies directly to supplied curves. A referenced reacting read projects its supplied anchors first, then must resolve the consumed neutral combination through reference_species_calorics.
+
+$$
+d h_i=h_{F,i}-h_{NF,i},\qquad d s_i=s_{F,i}-s_{NF,i},\qquad
+g_b=h_b-Ts_b,\qquad
+g_F-g_{NF}=\sum_i x_i(d h_i-Td s_i).
 $$
 
 ## `reference_species_calorics`
