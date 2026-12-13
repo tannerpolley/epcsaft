@@ -9,6 +9,9 @@ import numpy as np
 import pytest
 
 from epcsaft import (
+    CaloricBasis,
+    CaloricQuantity,
+    FormationReference,
     GAS_CONSTANT_J_PER_MOL_K,
     DensityActionDirection,
     IdealCorrelation,
@@ -37,7 +40,7 @@ from tests.equilibrium.test_declared_starts import _mea_flash
 from tests.equilibrium.test_molar_targets import benzene as benzene
 from tests.equilibrium.test_neutral_coexistence import CASES, SOLVED, package_rows
 from tests.equilibrium.test_solved_state_derivative import methane_ethane, propane
-from tests.native_inputs import MEA, decode, halite_calorics, halite_in_water, halite_water_record, held, mea_cp, mea_mapping, same
+from tests.native_inputs import MEA, decode, halite_calorics, halite_in_water, halite_water_record, held, mea_cp, mea_mapping, parameters, same
 from tests.packets import PACKETS, parameters_json
 
 
@@ -919,7 +922,7 @@ def test_unoffered_properties(benzene: Pure) -> None:
             "native",
         ),
         ("Dmass Hmass Smass Umass Qmass mass_density specific_enthalpy", "Mole basis"),
-        ("enthalpyF enthalpyNF entropyF entropyNF", "formation"),
+        ("enthalpyF enthalpyNF entropyF entropyNF", "missing formation reference"),
         ("enthalpy.DmolFraction logFugacityCoefficient.Dmoles", "charge"),
         ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", r"point\.reference"),
         ("viscosity thermalConductivity diffusionCoefficient surfaceTension", "transport"),
@@ -1382,3 +1385,59 @@ def test_mutated_feed_mapping_stays_consistent_across_routes(aromatics: Mixture)
     point.update(pressure=3e6, enthalpy=target_h, phase="Liquid", temperature_guess=450.0)
     assert point.fraction == pytest.approx((0.5, 0.5), abs=1e-15)
     assert point.temperature == pytest.approx(450.0, rel=1e-10)
+
+
+@pytest.mark.parametrize(("temperature", "expected"), [(300.0, -1200.0), (400.0, -1800.0)])
+def test_declared_formation_gibbs(temperature: float, expected: float, evidence: Any) -> None:
+    model = formation_binary((1200.0, 400.0), (3.0, 7.0))
+    point = StatePoint(model, temperature=temperature, pressure=1e5, phase="Vapor", fraction=(0.25, 0.75))
+    assert point.state.pressure_density_derivative > 0
+    assert point.gibbsEnergyNF == point.gibbsEnergy
+    assert point.state.caloric_on_basis(CaloricQuantity.Gibbs, CaloricBasis.Formation) == point.gibbsEnergyF
+    same(evidence, f"formation/G/{temperature}/mole", point.gibbsEnergyF - point.gibbsEnergyNF, expected, 1e-12, 1e-10)
+    same(evidence, f"formation/G/{temperature}/mass",
+         point.read("gibbsFreeEnergyF", basis="Mass") - point.read("gibbsEnergyNF", basis="Mass"),
+         expected / point.molecularWeight, 1e-12, 1e-10)
+
+
+def formation_binary(dh: tuple[float | None, ...], ds: tuple[float | None, ...], *,
+                     tagged: bool = True) -> Mixture:
+    p = parameters([(16.04, 1.0, 3.7, 150.0), (30.07, 1.5, 3.5, 190.0)], [("k_ij", (0, 1), 0.0)])
+    intervals = [[IdealInterval(200.0, 450.0, True, True, IdealCorrelation(
+        IdealPolynomial([cp], 300.0, h, s), 1e5))] for cp, h, s in ((35.0, 100.0, 150.0), (50.0, 200.0, 180.0))]
+    nf = CaloricBasis.NonFormation
+    refs = [FormationReference(nf, nf, "manufactured species offsets", 300.0, h, s)
+            for h, s in zip(dh, ds, strict=True)] if tagged else []
+    return Mixture(p, thermochemistry=ThermochemistryRecord(1e5, intervals, refs))
+
+
+@pytest.mark.parametrize("missing", ["enthalpy", "entropy"])
+def test_formation_partial_offset_availability(missing: str, evidence: Any) -> None:
+    model = formation_binary((1200.0, None if missing == "enthalpy" else 400.0),
+                             (3.0, None if missing == "entropy" else 7.0))
+    point = StatePoint(model, temperature=300.0, pressure=1e5, phase="Vapor", fraction=(0.25, 0.75))
+    for name in (missing + "F", "gibbsEnergyF"):
+        with pytest.raises(StatePointError, match=f"s1 {missing} on Formation basis: missing formation offset") as e:
+            point.read(name)
+        evidence.observe(f"formation/missing-{missing}/{name}", cause=str(e.value))
+    other, offset = ("entropy", 6.0) if missing == "enthalpy" else ("enthalpy", 600.0)
+    same(evidence, f"formation/missing-{missing}/{other}", point[other + "F"] - point[other + "NF"], offset, 1e-12, 1e-10)
+    assert point.gibbsEnergyNF == point.gibbsEnergy
+    evidence.observe(f"formation/missing-{missing}/gibbsNF", value=point.gibbsEnergyNF)
+
+
+def test_untagged_and_outside_interval_formation_reads(evidence: Any) -> None:
+    untagged = formation_binary((None, None), (None, None), tagged=False)
+    point = StatePoint(untagged, temperature=300.0, pressure=1e5, phase="Vapor", fraction=(0.25, 0.75))
+    assert point.gibbsEnergy == point.enthalpy - point.temperature * point.entropy
+    evidence.observe("formation/untagged/ordinary", h=point.enthalpy, s=point.entropy, g=point.gibbsEnergy)
+    for name, basis in (("gibbsEnergyF", "Formation"), ("gibbsEnergyNF", "NonFormation")):
+        with pytest.raises(StatePointError, match=f"s0 enthalpy on {basis} basis: missing formation reference") as e:
+            point.read(name)
+        evidence.observe(f"formation/untagged/{name}", cause=str(e.value))
+    model = formation_binary((1200.0, 400.0), (3.0, 7.0))
+    outside = StatePoint(model, temperature=500.0, pressure=1e5, phase="Vapor", fraction=(0.25, 0.75))
+    assert outside.gibbsEnergy is None and outside.residualGibbsEnergy == outside.state.residual_gibbs
+    with pytest.raises(StatePointError, match="s0 Gibbs energy on Formation basis: temperature outside thermal interval") as e:
+        _ = outside.gibbsEnergyF
+    evidence.observe("formation/outside-interval", residualG=outside.residualGibbsEnergy, cause=str(e.value))

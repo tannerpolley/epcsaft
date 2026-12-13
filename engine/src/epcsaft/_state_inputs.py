@@ -193,7 +193,10 @@ class _StateInputs:
             or J/(mol K). Free energies and fugacities follow the native state
             chart. Explicit ``mass_*`` fields use the native mixture molar mass
             and require positive component masses on the occupied support.
-            Optional properties retain their availability diagnostics.
+            Use ``state.caloric_on_basis(quantity, basis, mass=False)`` for
+            enthalpy, entropy or Gibbs energy on a declared formation or
+            nonformation reference. Optional properties retain their
+            availability diagnostics.
 
         Raises
         ------

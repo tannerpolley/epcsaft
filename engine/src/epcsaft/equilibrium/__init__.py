@@ -71,6 +71,7 @@ inventory_bounds = _core.inventory_bounds
 InventoryBound = _core.InventoryBound
 
 EquilibriumResult = _core.EquilibriumResult
+CoexistenceEnthalpyGap = _core.CoexistenceEnthalpyGap
 TopologyEvent = _core.TopologyEvent
 BranchEndCondition = _core.BranchEndCondition
 ContinuationResult = _core.ContinuationResult
@@ -197,6 +198,7 @@ __all__ = (
     "Discover",
     "EOS_STANDARD_STATE_ID",
     "EquilibriumResult",
+    "CoexistenceEnthalpyGap",
     "EquilibriumStart",
     "EquilibriumWorkLimits",
     "EquilibriumStartsResult",

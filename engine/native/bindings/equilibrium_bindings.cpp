@@ -323,6 +323,7 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_RESULT(module, BubbleBranchEnd, condition, feed_bracket_mol, limiting_feed_mol, limiting_pressure_pa);
     EPCSAFT_RESULT_AS(module, EquilibriumResult::HeldSpecies, "HeldSpecies", phase, species, fraction, chemical_row, complementarity, response);
     EPCSAFT_ENUM(module, Attempt, Cold, Warm, Newton, PhysicalAmounts);
+    EPCSAFT_RESULT(module, CoexistenceEnthalpyGap, value, temperature, pressure, liquid_composition, vapor_composition, quantity, unit);
     nb::class_<EquilibriumResult>(module, "EquilibriumResult", "Phases in declared order; K, Pa, mol, mol/m^3; per-phase-per-component lists are phase-major in component_ids order.", nb::dynamic_attr())
         EPCSAFT_DOMAIN_VIOLATIONS
         .def_prop_ro("declaration", [](const EquilibriumResult& r) {
@@ -332,6 +333,9 @@ void register_equilibrium(nb::module_& module) {
         .def_prop_ro("phase_fractions", &EquilibriumResult::phase_fractions)
         .def("identified_phase_states", traced("identified_phase_states", &EquilibriumResult::identified_phase_states), "compiled"_a)
         .def("system_property", &EquilibriumResult::system_property, "compiled"_a, "kind"_a, nb::kw_only(), "molar"_a = false)
+        .def("phase_caloric", &EquilibriumResult::phase_caloric, "compiled"_a, "phase"_a, "quantity"_a, "basis"_a, "mass"_a = false)
+        .def("coexistence_enthalpy_gap", &EquilibriumResult::coexistence_enthalpy_gap,
+            "compiled"_a, "liquid"_a, "vapor"_a, nb::kw_only(), "mass"_a = false)
         .def_ro("feed_composition", &EquilibriumResult::feed_composition)
         .def("_belongs_to", [](const EquilibriumResult& r, const HelmholtzModel& m) { return r.belongs_to(m); })
         EPCSAFT_OPTIONAL_COPY(EquilibriumResult, critical_search, rejected_reduction, recovery_stability, vanished_phase_stability)

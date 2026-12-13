@@ -47,6 +47,9 @@ IdealCorrelation = _core.IdealCorrelation
 IdealInterval = _core.IdealInterval
 ThermochemistryRecord = _core.ThermochemistryRecord
 ThermochemistryStatus = _core.ThermochemistryStatus
+FormationReference = _core.FormationReference
+CaloricBasis = _core.CaloricBasis
+CaloricQuantity = _core.CaloricQuantity
 DensityBranch = _core.DensityBranch
 DensityDiagnostics = _core.DensityDiagnostics
 DensityDiagnosticRequest = _core.DensityDiagnosticRequest
@@ -177,6 +180,9 @@ class ThermochemistryPacket:
             in J/(mol K). ``ideal-gas-cp-polynomial-records`` uses dimensional
             molar Cp coefficients in ascending powers of T minus the reference
             temperature. Interval bounds use K and standard pressure Pa.
+            An optional per-species ``formation_reference`` records the H and S
+            curve bases, source state, anchor temperature, and signed F-minus-NF
+            offsets in J/mol and J/(mol K).
 
         Raises
         ------
@@ -210,7 +216,20 @@ class ThermochemistryPacket:
                                  IdealCorrelation(cp, p0))
 
         groups = [[item] if polynomial else sorted(item["intervals"], key=lambda row: row["lower_K"]) for item in species]
-        record = ThermochemistryRecord(p0, [[interval(item, item is group[-1]) for item in group] for group in groups])
+        bases = {"Declared": CaloricBasis.Declared, "Formation": CaloricBasis.Formation, "NonFormation": CaloricBasis.NonFormation}
+        references = []
+        for item in species:
+            metadata = item.get("formation_reference")
+            references.append(None if metadata is None else FormationReference(
+                bases[metadata.get("enthalpy_basis", "Declared")],
+                bases[metadata.get("entropy_basis", "Declared")],
+                metadata["reference_state"], metadata["reference_temperature_K"],
+                metadata.get("enthalpy_offset_J_per_mol"), metadata.get("entropy_offset_J_per_mol_K"),
+            ))
+        record = ThermochemistryRecord(
+            p0, [[interval(item, item is group[-1]) for item in group] for group in groups],
+            references if any(ref is not None for ref in references) else [],
+        )
         self._record = record if polynomial else _core.prepare_thermochemistry(record, document["gas_constant_J_per_mol_K"])
 
     def select(self, species_ids: Sequence[str]) -> ThermochemistryRecord:
@@ -234,7 +253,10 @@ class ThermochemistryPacket:
         if missing := [item for item in species_ids if item not in self.species_ids]:
             raise ParameterError(f"thermochemistry packet has no species {missing[0]}")
         prepared = self._record.component_intervals
-        return ThermochemistryRecord(self._record.standard_pressure, [prepared[self.species_ids.index(i)] for i in species_ids])
+        references = self._record.formation_references
+        indices = [self.species_ids.index(i) for i in species_ids]
+        return ThermochemistryRecord(self._record.standard_pressure, [prepared[i] for i in indices],
+                                     [references[i] for i in indices] if references else [])
 
 
 class Mixture(_StateInputs):

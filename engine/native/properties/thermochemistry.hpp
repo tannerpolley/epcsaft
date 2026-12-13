@@ -13,11 +13,25 @@
 namespace epcsaft {
 
 enum class ThermochemistryStatus { MissingRecord, Available, OutsideInterval, Nonfinite };
+enum class CaloricBasis { Declared, Formation, NonFormation };
+enum class CaloricQuantity { Enthalpy, Entropy, Gibbs };
+
+struct FormationReference final {
+    CaloricBasis enthalpy_basis, entropy_basis;
+    std::string reference_state;
+    double reference_temperature;
+    std::optional<double> enthalpy_offset, entropy_offset;
+};
 
 struct ThermochemistryRecord final {
     double standard_pressure = 0.0;
     std::vector<std::vector<IdealInterval>> component_intervals;
+    std::vector<std::optional<FormationReference>> formation_references{};
 };
+struct CaloricOffsets final { double enthalpy = 0.0, entropy = 0.0; };
+const char* caloric_basis_name(CaloricBasis);
+std::string caloric_basis_context(std::size_t species, CaloricBasis, CaloricQuantity);
+CaloricOffsets caloric_offsets(const ThermochemistryRecord&, std::size_t species, CaloricBasis, CaloricQuantity);
 using IdealIntervals = std::vector<const IdealInterval*>;
 inline IdealIntervals select_ideal_intervals(const ThermochemistryRecord& record, double temperature) {
     IdealIntervals selected;
