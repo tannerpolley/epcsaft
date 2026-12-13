@@ -9,12 +9,10 @@ epcsaft.eos
    :show-inheritance:
    :special-members: __init__, __enter__, __exit__
 
-.. autoapiclass:: epcsaft._state_inputs.ThermodynamicFactor
+.. autoapiclass:: epcsaft.eos.ThermodynamicFactor
    :members:
    :undoc-members:
    :show-inheritance:
-
-.. py:currentmodule:: epcsaft._state_inputs
 
 .. autoapiclass:: epcsaft.eos.Mixture
    :members:
@@ -22,8 +20,6 @@ epcsaft.eos
    :undoc-members:
    :show-inheritance:
    :special-members: __init__, __enter__, __exit__
-
-.. py:currentmodule:: epcsaft.eos
 
 .. autoapiclass:: epcsaft.eos.Pure
    :members:
@@ -58,7 +54,6 @@ Re-exported names
 * ``epcsaft.eos.PropertyActionStatus`` → :py:obj:`epcsaft._core.PropertyActionStatus`
 * ``epcsaft.eos.DenseDensityActions`` → :py:obj:`epcsaft._core.DenseDensityActions`
 * ``epcsaft.eos.DensePressureActions`` → :py:obj:`epcsaft._core.DensePressureActions`
-* ``epcsaft.eos.ThermodynamicFactor`` → :py:obj:`epcsaft._state_inputs.ThermodynamicFactor`
 * ``epcsaft.eos.DensityActionDirection`` → :py:obj:`epcsaft._core.DensityActionDirection`
 * ``epcsaft.eos.PressureActionDirection`` → :py:obj:`epcsaft._core.PressureActionDirection`
 * ``epcsaft.eos.ParameterActionDirection`` → :py:obj:`epcsaft._core.ParameterActionDirection`
