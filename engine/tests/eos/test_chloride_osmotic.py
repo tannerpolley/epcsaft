@@ -85,12 +85,15 @@ def test_osmotic_pressure_uses_the_named_liquid_and_solution_pressure() -> None:
         ref.osmotic_pressure(x=(0., 1.), solvent="s0")
 
 
-@pytest.mark.parametrize("temperature, pressure, x", [
-    pytest.param(300., 5e6, (0.04224, 0.95776), id="near-liquid-limit"),
-    pytest.param(298.15, 5e7, (1e-7, 0.9999999), id="within-density-allowance"),
+@pytest.mark.parametrize("temperature, pressure, x, expected_pi", [
+    pytest.param(300., 5e6, (0.04224, 0.95776), None, id="near-liquid-limit"),
+    pytest.param(298.15, 5e7, (1e-7, 0.9999999), None, id="within-density-allowance"),
+    # Independent pure-liquid closures at 7.4 and 3.916125787914 MPa (#469).
+    pytest.param(300., 5e7, (0.6898677153473081, 0.3101322846526919), 42_600_000., id="late-bracket"),
+    pytest.param(300., 5e7, (0.727021304523265, 0.2729786954767351), 46_083_874.212, id="long-traversal"),
 ])
 def test_osmotic_crossing_on_connected_liquid(
-    temperature: float, pressure: float, x: tuple[float, float],
+    temperature: float, pressure: float, x: tuple[float, float], expected_pi: float | None,
 ) -> None:
     from epcsaft import OsmoticPressureStatus, tolerances
     from tests.native_inputs import ETHANE, parameters
@@ -100,6 +103,8 @@ def test_osmotic_crossing_on_connected_liquid(
     result = ref.osmotic_pressure(x=x, solvent="s1")
     assert result.status == OsmoticPressureStatus.Available, result.cause
     assert result.value is not None and 0 < result.value < pressure
+    if expected_pi is not None:
+        assert result.value == pytest.approx(expected_pi, rel=1e-10, abs=0)
     assert result.lower and result.upper and result.candidate
     assert result.lower.residual_j_per_mol <= 0 <= result.upper.residual_j_per_mol
     assert abs(result.candidate.residual_j_per_mol) <= result.chemical_tolerance_j_per_mol

@@ -1202,7 +1202,9 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
             return out;
         }
         const auto budget = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
-        for (std::size_t step = 0;; ++step) {
+        const double half_window = policy::DENSITY_ANCHOR_LOG_WINDOW.value / 2;
+        std::size_t traversal = 0, refinement = 0, traversal_limit = budget;
+        for (;;) {
             const auto &best = *out.candidate();
             const auto &anchor = best.pure;
             const double q = anchor.requested_pressure, rho = anchor.molar_density;
@@ -1212,10 +1214,6 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
                 out.status = Outcome::Available;
                 return out;
             }
-            if (step == budget) {
-                out.cause = "osmotic equality refinement budget exhausted";
-                return out;
-            }
             const double correction = best.residual_j_per_mol * rho;
             double next;
             if (bracketed) {
@@ -1223,10 +1221,9 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
                                                     out.upper->pure.requested_pressure, q - correction);
             } else {
                 // Start with the tangent intercept. Expand within a half anchor window until signs differ.
-                const double span = rho * anchor.pressure_density_derivative *
-                                    std::expm1(policy::DENSITY_ANCHOR_LOG_WINDOW.value / 2);
+                const double span = rho * anchor.pressure_density_derivative * std::expm1(half_window);
                 // Separate the two pressure closure intervals even when the tangent is already within tolerance.
-                const double distance = std::max(step ? 2 * best.projected_error_pa : best.projected_error_pa,
+                const double distance = std::max(traversal ? 2 * best.projected_error_pa : best.projected_error_pa,
                                                  2 * best.pressure_tolerance_pa);
                 next = q - std::copysign(std::min(distance, span), correction);
                 // Lower boundary of the regular pressure interval (#469, #471), in Pa.
@@ -1244,7 +1241,24 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
                 return out;
             }
             State trial;
+            auto &attempts = bracketed ? refinement : traversal;
+            std::size_t step;
             for (;;) {
+                if (!bracketed && traversal == traversal_limit) {
+                    // Only net progress of the accepted anchor earns credit, once per half-window.
+                    const double travel = std::log(rho) - std::log(out.pure_at_solution_pressure->molar_density);
+                    const double forward = best.residual_j_per_mol > 0 ? -travel : travel;
+                    traversal_limit = budget + static_cast<std::size_t>(std::max(0., forward) / half_window);
+                }
+                if (attempts >= (bracketed ? budget : traversal_limit)) {
+                    const std::string reason = bracketed ? "osmotic equality refinement budget exhausted"
+                                                         : "osmotic equality traversal budget exhausted";
+                    out.cause = out.cause.empty() ? reason : reason + ": " + out.cause;
+                    return out;
+                }
+                step = traversal + refinement;
+                ++attempts;
+                out.cause.clear();
                 out.trial_pressure_pa = next;
                 out.trial_closure.reset();
                 try {
@@ -1266,8 +1280,6 @@ OsmoticPressure osmotic_pressure(const HelmholtzModel &model, double t, double p
                     return out;
                 }
                 out.status = Outcome::Unresolved;
-                if (++step == budget) return out;
-                out.cause.clear();
                 next = shorter;
             }
             if (trial.molar_density == rho) {
