@@ -101,3 +101,92 @@ transition, source extrapolation or experimental validation.
 
 Property actions include third-order directional actions where the requested
 observable and its inputs support them. Inspect the returned availability status.
+
+## Differentiate a vector of observables
+
+`epcsaft.ad` supplies exact actions without importing an AD framework. From
+the repository root, construct a methane–ethane model with the declared binary
+packet and select the liquid root.
+
+```python
+from epcsaft import Mixture, Parameters, PropertyObservable as O, ad, equilibrium as eq
+
+model = Mixture(Parameters.from_packets(
+    "data/packets", [("gross-2001-methane-ethane/3", ["methane", "ethane"])]
+))
+f = ad.pressure(model, 180.0, 3e6, phase="liquid", x=(0.3, 0.7),
+                observables=[O.ResidualEnthalpy, O.LogFugacityCoefficient])
+q = f.point                         # (T in K, P in Pa, methane mole fraction)
+v = (1.0, 1000.0, 0.01)
+w = (0.25, -1.0, 2.0)
+y = f.value(q)                      # h_res in J/mol, ln(phi_methane), ln(phi_ethane)
+J = f.jacobian(q)                   # output rows, input columns
+dy = f.jvp(q, v)                    # J v
+gradient = f.vjp(q, w)              # J transpose times w
+t, p, x = (1, 0, 0), (0, 1000, 0), (0, 0, 0.01)
+third = f.mixed(q, t, p, x)
+columns = f.jacobian(q, t, p)       # column j is D³f(q)[t, p, e_j]
+```
+
+Use `ad.density(model, T, rho, x=..., observables=...)` for direct molar
+density in mol/m³. For equilibrium, bind an admitted result from the same
+model. This example returns the density of the declared liquid phase.
+
+```python
+problem = eq.Problem(T=180, P=3e6, phases=[eq.Phase("L", kind="liquid")],
+                     feed=eq.MoleFractions({"methane": 0.3, "ethane": 0.7}))
+state = eq.solve_equilibrium(model, problem)
+g = ad.solved(model, state, observables=[
+    eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseMolarDensity, phase=0)
+])
+density_change = g.jvp(g.point, v)
+```
+
+### Coordinates and units
+
+The immutable map records its reference `point`, ordered `inputs` and `outputs`
+as (name, unit) pairs, and `branches` as (requested, returned) pairs in phase
+order. An independent point is a flat sequence of physical numbers. Each
+method returns a tuple, with a tuple of rows for a matrix. Read the axes before
+forming directions or weights. A Jacobian entry has the output unit divided by
+the input unit. Physical directional contractions retain the output unit.
+Choose cotangents in compatible units for the scalar being differentiated.
+
+The affine chart preserves the supplied central composition. Free fractions
+follow model order. The last neutral component balances the sum, or the last
+component does so if all are charged. The last component with a different
+charge balances charge. For water, Li⁺ and Cl⁻ in that order, changing the
+Li⁺ coordinate by δ changes the three fractions by (−2δ, δ, δ). The same
+linear map lifts every direction. The Engine admits the resulting state.
+
+Solved inputs start with fixed T and fixed P, omitting either when solved.
+A `MoleFractions` feed uses the same fraction chart on one mol. An `Amounts`
+feed uses independent molar amounts, eliminating only the last charged
+component for neutrality. Model parameters, source data and other targets
+stay fixed. A changed point uses the recorded declaration and a native solve
+started from the original result. Discovery and other feed bases are excluded.
+
+### Orders and refusals
+
+| Observable | Admitted local orders and conditions |
+|---|---|
+| Ideal, residual and total h, u, s, Cp, Cv and molar-volume partials | Values and orders 1–3 on the regular density or pressure chart. Ideal and total calorics require valid thermal records. |
+| Component ln φ | Values and orders 1–3 on the pressure chart, expanded in model order. At zero ionic strength, a charged insertion can be singular. |
+| Pressure-closed molar density | Pass `observables=[]` to `ad.pressure`. Orders 1–3 require the corresponding native density action. |
+| Declared solved-state observables | Values and orders 1–3 where the native equations and the selected observable admit them. Equilibrium Cp admits first actions only. Critical and spinodal actions stop at order 2. Solids limit T and P motion to order 2. Referenced third actions require feed-only motion at fixed T and P. |
+
+`mixed(q, *directions)` accepts up to three directions. Each extra argument to
+`jacobian(q, *directions)` fixes a direction while the final one ranges over
+the coordinate axes. Differentiate varying directions separately by the
+product rule. Full Jacobians and reverse products require every column, even
+when a particular tangent alone would be available.
+
+A single root on the wrong side is refused. An unclassified single pressure
+root retains `DensityBranch.Unspecified`. A change in returned classification
+or a solved topology event rejects the evaluation. These local checks do not
+certify global stability. On `ad.ActionUnavailable`, inspect `error.native`
+for the original batch or equilibrium result, including available companion
+rows and the native cause. Native declaration and unsupported-order errors
+propagate. No missing action is filled with zero. The historical 0.2.2 wheel
+can lack ion fugacity values at zero ionic strength and mixed density actions
+on density-only requests. Check the installed Engine for each requested order.
