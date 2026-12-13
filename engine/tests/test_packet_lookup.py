@@ -9,6 +9,7 @@ import pytest
 import epcsaft
 from epcsaft import packet_lookup
 from epcsaft.packet_lookup import PacketMatches
+from tests.packets import omitted_packet
 
 ROOT = Path(__file__).resolve().parents[2] / "data" / "packets"
 WATER_KEY = "XLYOFNOQVPJJNP-UHFFFAOYSA-N"
@@ -248,7 +249,7 @@ def test_structure_extra_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
 def _assert_matches(
     found: PacketMatches, expected: set[tuple[str, str, bool]], restored_id: str | None = None
 ) -> None:
-    expected = expected.copy()
+    expected = {row for row in expected if not omitted_packet(row[0])}
     if restored_id is not None:
         for packet in ("feos-esper-2023/1", "feos-rehner-2023/1"):
             if (ROOT / packet / "parameters" / "parameters.json").is_file():
@@ -276,8 +277,9 @@ def test_monoethanolamine(mea_matches: PacketMatches) -> None:
 
 def test_sodium_cation() -> None:
     found = epcsaft.find_packets("sodium-cation", ROOT)
-    assert len(found) == len(SODIUM)
-    assert {(row.packet, row.loadable, row.document.name) for row in found} == SODIUM
+    expected = {row for row in SODIUM if not omitted_packet(row[0])}
+    assert len(found) == len(expected)
+    assert {(row.packet, row.loadable, row.document.name) for row in found} == expected
     assert {(row.component_id, row.formula, row.cas, row.inchikey, row.charge, row.packet_charge) for row in found} == {
         ("sodium-cation", "Na", "17341-25-2", SODIUM_KEY, 1, 1)
     }
