@@ -1,7 +1,8 @@
-version: 17
+version: 18
 # Project structure declaration: components, Engine layers, path ownership and
 # code budgets. Plans are GitHub issues (ADR 0010). Package dependencies live
-# in pyproject.toml.
+# in pyproject.toml. Responsibilities include admitted scope. See the leaf
+# issues for implementation and numerical qualification.
 
 # The rule this file exists to state: C++ is organised by dependency layer,
 # because include direction is the only structural fact a checker can enforce.
@@ -31,14 +32,14 @@ project_map: {
   "components": {
     "engine": {"name": "Engine", "purpose": "One runtime distribution: native implementation, Python interface, Engine specifications and numerical verification."},
     "engine.core": {"name": "Core", "parent": "engine", "purpose": "Constants, coordinates, numerical policy and diagnostics."},
-    "engine.contributions": {"name": "Contributions", "parent": "engine", "purpose": "Ideal and individual residual Helmholtz formulations."},
-    "engine.properties": {"name": "Properties", "parent": "engine", "purpose": "State evaluation, Ideal/Residual/Total quantities, density closure and derivative chains."},
-    "engine.equilibrium": {"name": "Equilibrium", "parent": "engine", "purpose": "Shared declared-phase equilibrium, branch continuation and solved-state actions, PH/PS, including charged and source-referenced reacting declarations through record-anchored calorics, declared neutral TV and fixed-T/P phase discovery."},
+    "engine.contributions": {"name": "Contributions", "parent": "engine", "purpose": "Ideal and residual Helmholtz formulations, including the shared segment kernel, multipoles and association."},
+    "engine.properties": {"name": "Properties", "parent": "engine", "purpose": "State evaluation, Ideal/Residual/Total quantities, density closure, derivative chains, EOS-coupled transport and planar density gradient theory."},
+    "engine.equilibrium": {"name": "Equilibrium", "parent": "engine", "purpose": "One driver for fluid, pure-solid and cage-hydrate declarations, caloric and volume specifications, open and membrane systems, solved-state actions, phase discovery, continuation, phase-boundary loci and diagram builders."},
     "engine.regression": {"name": "Regression", "parent": "engine", "purpose": "Observation composition, fitting and fit diagnostics."},
     "engine.surface": {"name": "Surface", "parent": "engine", "purpose": "Physical input construction, resolution and admission."},
     "engine.bindings": {"name": "Bindings/Python", "parent": "engine", "purpose": "Native-language translation and the public Python input/output interfaces."},
     "data": {"name": "Data", "purpose": "Reusable inputs, provenance, materialization and packet validation."},
-    "applications": {"name": "Applications", "purpose": "Three independent repositories that consume the Engine wheel; local migration drafts only.", "external": ["Lithium_Extraction", "MEA-Absorption-Column", "Amine-Thermodynamics", "epcsaft-pse"]},
+    "applications": {"name": "Applications", "purpose": "Applications and optional companions depend on the Engine. The Engine has no dependency on them.", "external": ["Lithium_Extraction", "MEA-Absorption-Column", "Amine-Thermodynamics", "epcsaft-pse", "epcsaft-dft", "epcsaft-predict", "epcsaft-cobia"]},
     "tooling": {"name": "Tooling", "purpose": "Shared build, checks, wheel preparation and project-map tooling."},
     "documentation": {"name": "Documentation", "purpose": "Project records, doctrine and reviews."},
     "workspace": {"name": "Workspace configuration", "purpose": "Root and hidden agent, IDE and environment configuration."},
@@ -116,11 +117,11 @@ native:
   layers: ["core", "contributions", "properties", "equilibrium", "regression", "surface", "bindings"]
   layer_content:
     core: policy, the declared-choice and convergence contracts, the trace, shared numerical error calculations
-    contributions: ideal-gas and individual residual Helmholtz formulations; no equilibrium solver; CppAD named only by the parameter-liveness predicate
-    properties: Ideal, Residual and Total outputs derived from Contributions, reusable state evaluation and exact derivatives; no phase-equilibrium solver
-    equilibrium: one equilibrium driver, shared rows and branch continuation; explicit native tangent-plane testing and phase discovery
+    contributions: ideal-gas and residual Helmholtz formulations including segment and ion-pair terms; no equilibrium solver; CppAD named only by the parameter-liveness predicate
+    properties: Ideal, Residual and Total outputs derived from Contributions, reusable state evaluation, exact derivatives, EOS-coupled transport and planar interfacial tension; no phase-equilibrium solver
+    equilibrium: one driver with shared fluid, solid and cage-hydrate rows, branch continuation, phase-boundary loci, diagram builders, explicit stability testing and discovery
     regression: parameter fitting against declared problems
-    surface: the parameter builder, which model is asked for
+    surface: explicit model, segment, site, solid and cage-hydrate inputs and their admission
     bindings: the only nanobind includes
   # regression/ may call solve_equilibrium and solve_phase_boundary on a problem
   # with declared phases, and stability_measure on the solved state for a Stability
@@ -128,7 +129,7 @@ native:
   # residuals and a discovered phase count is not one.
   regression_boundary:
     permitted: [equilibrium/problem.hpp, solve_equilibrium, solve_phase_boundary, stability_measure, properties/helmholtz_model.hpp]
-    forbidden: [phase_stability.hpp, find_phases, problems with omitted topology]
+    forbidden: [phase_stability.hpp, phase_diagram.hpp, critical_loci.hpp, find_phases, problems with omitted topology]
 
 naming:
   # No proper nouns in identifiers. Source names are citations, not symbols.

@@ -3,12 +3,13 @@ status: accepted
 date: 2026-10-16
 ---
 
-# Pure stoichiometric solids in the one equilibrium driver
+# Pure stoichiometric solids and cage hydrates in the one equilibrium driver
 
 Kind: computational architecture.
 
-The owner [adopted option (a), this record and the build](https://github.com/tannerpolley/ePC-SAFT/issues/573)
-on 2026-10-16 after an independent readiness review of the #573 design.
+The owner adopted option (a) and its
+[implementation](https://github.com/tannerpolley/epcsaft/commit/6eda528fe3d87ef58ceae2d09348faa7ad9e85fe) on
+2026-10-16 after independent readiness review (former #573).
 
 ## Setting
 
@@ -35,8 +36,9 @@ on 2026-10-16 after an independent readiness review of the #573 design.
   complementarity n_s ≥ 0, SI_s ≤ 0, n_s SI_s = 0.
 - One classification at the Ipopt endpoint makes the declaration square for polish
   and actions: a present solid gets the row g_s/RT = λ·Bν_s; an absent solid gets
-  n_s = 0. Violations after the polish flip once; a remaining violation is a typed
-  failure.
+  n_s = 0. The bounded active set below supersedes the original single
+  correction after polish.
+
 - Lead decision, 2026-10-16 (delivered review r1): a solid is present when
   n_s/N_feed exceeds its bound multiplier z_s = −A_s/RT, the complementarity
   indicator. The first rule, the scaled affinity against the row criterion,
@@ -59,16 +61,91 @@ meaning.
   Clarke–Glew 1985's 6.1476 (+2.46 %, tolerance 3.0 %); saturation index within
   0.032 of PHREEQC `pitzer.dat` at 5–6 mol/kg.
 
-## Validity boundary
+## Pure-solid scope adopted 2026-12-12
 
-- Pure solids at fixed T and P.
-- One pure neutral solvent with a charge-neutral dilution path.
-- The Newton attempts are excluded.
-- Discovery, stability trials, continuation, caloric fit observations, PH/PS,
-  critical, envelope and azeotrope conditions are refused with solids.
-- The v9 ASL equilibrium record admits declared-present pure solids beside one liquid.
-  Native TP system enthalpy uses `solid_standard_calorics` when each present solid
-  carries a record. See [#355](https://github.com/tannerpolley/epcsaft/issues/355).
-- Solid solutions and kinetics stay outside the Engine.
-- Each mineral and parameter set needs its own qualification, which belongs to
-  the issue that adopts it.
+The following amendments extend the fixed-T,P case. Numerical evidence above
+applies only to its stated system. Each mineral and parameter set needs its
+own qualification.
+
+- **S6.** Keep the endpoint classification for pure stoichiometric solids.
+  After polish, remove nonpositive present amounts and consider supersaturated
+  absent free solids. Use the frozen-state linear program shared with
+  [ADR 0012](0012-native-tangent-plane-phase-discovery.md) to select
+  independent columns. Require improvement beyond the existing addition
+  margin. For $N_s$ declared solids allow at most $N_s+1$ rounds.
+  Report unresolved violations with the candidate.
+
+- **Ties.** On an optimal face maximize amounts lexicographically, in order
+  of present fluids, solids and entering candidates, each in declaration
+  order. For duplicate solids with proportional conserved columns and
+  matching proportional Gibbs energies the first declaration represents
+  the total. Later copies report zero amount, zero saturation index and
+  `tied_with`. The split is nonunique. Allow two-sided actions only when
+  the tie persists in both directions. An individual change in $\ln K$ or
+  a polymorph crossing with distinct entropy or volume can break the tie
+  and requires `PhaseBoundaryNotDifferentiable`.
+
+- **S7.** Admit pure solids in fixed-T,P `stability_test` and `Discover`.
+  A positive saturation index beyond projected uncertainty for an absent
+  free solid with a conserving split is a witness. For `Pinned(0)` report
+  prevented precipitation and preserve the constrained verdict.
+
+- **S8.** Admit PH/PS with solid caloric records. Check entry and exit at
+  each candidate's own temperature and pressure. At fixed PH accept higher
+  entropy, at fixed PS lower enthalpy. Comparing Gibbs energies across
+  temperatures would select the wrong extremum.
+
+- **P5 and D4.** Declare presence per path segment. At onset or exhaustion,
+  pin the amount to zero and impose zero saturation index with a released
+  intensive or feed coordinate. Admit solubility, melting, sublimation and
+  triple-point loci under [ADR 0017](0017-equilibrium-specifications-and-paths.md).
+  Evaluate solid enthalpy at system pressure for the slope comparisons.
+
+See [#472 S6–S8](https://github.com/tannerpolley/epcsaft/issues/472#issuecomment-7566769484),
+[selection and ordering](https://github.com/tannerpolley/epcsaft/issues/472#issuecomment-7567275850),
+[tie-preserving actions](https://github.com/tannerpolley/epcsaft/issues/472#issuecomment-7567390611)
+and [#473 P5/D4](https://github.com/tannerpolley/epcsaft/issues/473#issuecomment-7567742169).
+
+## Cage hydrates adopted 2026-12-12
+
+[#468 O2](https://github.com/tannerpolley/epcsaft/issues/468#issuecomment-7567668525)
+admits a van der Waals–Platteeuw cage block on a solid in the same driver.
+Use a rigid water lattice and two-parameter occupancy constants within
+their stated ranges. Specify cage multiplicities per mole of lattice
+water explicitly for sI, sII or sH. Neutral guests occupy cages
+according to fluid fugacities. Water activity uses the same model's pure
+liquid reference. Count lattice water and trapped guests in the balances.
+Excluded guests have zero occupancy in that cage.
+
+At fixed T,P, a zero-pinned hydrate reports its saturation index and
+occupancies on the solved fluid state. For onset, pin hydrate amount to
+zero and solve one saturation row with either T or P free. Solve each competing structure separately. Report a
+structure only if every other candidate is unsaturated or at saturation
+within the row criterion at that state. Report coincident onsets together.
+
+For a free amount, the occupancy gradient vanishes at zero hydrate amount.
+Use [sequential classification](https://github.com/tannerpolley/epcsaft/issues/468#issuecomment-7568138053)
+instead of the pure-solid endpoint rule. Solve absent first. If $A_H>0$,
+introduce the hydrate with the incipient occupancies and solve with normalized
+cage fractions. Allow one return to absent if its amount vanishes. Report
+a remaining classification violation. [ADR 0016](0016-segment-indexed-chain-kernel.md)
+distinguishes numerical agreement from experimental comparison.
+
+## Limits
+
+The cage decision excludes guest–guest interactions, lattice distortion,
+Kihara integration, hydrate calorics, discovery, continuation and caloric
+flashes. Onset excludes reactions, two free intensives and solved-state
+actions. The pure-solid extensions above do not apply to cage hydrates.
+
+Pure-solid qualification retains one neutral solvent and charge-neutral
+dilution. Physical qualification for mixed-solvent precipitation awaits a
+traceable joint parameter packet. Solid solutions remain deferred pending
+a named system, data and a decision on incipient composition. Kinetics
+and the Newton attempts remain excluded for solids. This amendment leaves
+the exclusions for caloric fit observations, critical, envelope and
+azeotrope conditions in place.
+
+The v9 ASL equilibrium record admits declared-present pure solids beside
+one liquid. Native TP system enthalpy uses `solid_standard_calorics` when
+each present solid carries a record. See [#355](https://github.com/tannerpolley/epcsaft/issues/355).

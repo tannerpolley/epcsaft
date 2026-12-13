@@ -24,7 +24,23 @@ retain provenance separately; they do not select runtime physics. Native
 behavior follows physical topology and declared formulations, never application,
 source, component-name or fingerprint allowlists.
 
-The project map and GitHub issue roadmap own current scope and availability.
-Residual polar terms remain excluded by ADR 0006. Historical loader names,
+## Distribution scope adopted 2026-12-12
+
+Under [#474](https://github.com/tannerpolley/epcsaft/issues/474), the Engine
+may also bundle cleared versions of the USGS public-domain `phreeqc-*`
+solid packets with their rights notice and modification history, and
+`iapws-2009-ice-ih/1` with IAPWS attribution. The same explicit selection
+and fingerprint rules apply. A packet name alone grants no clearance.
+Exclude CC BY-NC Held, Esper and Rehner material and restricted derivatives
+from redistribution. The BSD-3-Clause choice for `epcsaft` and `epcsaft-pse`
+under [#476](https://github.com/tannerpolley/epcsaft/issues/476) leaves
+third-party terms intact.
+
+Defer lithium solids (C3) until a joint liquid model and redistribution
+clearance are available. Aspen Plus parameter exchange (D2) awaits an
+authorized vendor fixture for a named release.
+
+[ADR 0006](0006-retire-residual-polar.md) retains the exclusions outside
+the multipole admissions in ADRs 0011 and 0014. Historical loader names,
 catalog migration records and previous package arrangements are recoverable
 from this decision's Git history; they are not current callable requirements.
