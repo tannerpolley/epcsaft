@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <deque>
 #include <functional>
@@ -1284,6 +1285,22 @@ bool regular_density(double density, double slope, const std::optional<core::Con
 // ALG-DENSITY search domain in mol/m3: DENSITY_LOWER_FRACTION of P/RT to DENSITY_UPPER_FRACTION of the
 // admitted density cap; log_nodes spaces `intervals` cells geometrically.
 std::array<double, 2> density_search_domain(double temperature, double pressure, double cap);
+// Bisect a declared feasible/infeasible interval to adjacent representable endpoints.
+template<class Predicate>
+void finite_boundary(double& inside, double& outside, Predicate admitted) {
+    while (std::nextafter(inside, outside) != outside) {
+        const double mid = inside + (outside - inside) / 2;
+        (admitted(mid) ? inside : outside) = mid;
+    }
+}
+
+struct IonPairDensityDomain {
+    std::vector<std::array<double, 2>> intervals;
+    double minimum_b = std::numeric_limits<double>::infinity();
+};
+double maximum_ion_pair_coupling(double bjerrum_length, const Parameters& parameters);
+IonPairDensityDomain ion_pair_density_domain(double temperature, const std::vector<double>& composition,
+    const Parameters& parameters, double lower, double upper, double amount = 1.);
 std::vector<double> log_nodes(double log_lower, double log_upper, std::size_t intervals);
 inline std::optional<std::string> liquid_reference_refusal(const State& state) {
     return state.density_loop.density_reference_refusal(state.density_branch, state.molar_density, DensityBranch::Liquid);

@@ -28,6 +28,24 @@
 
 namespace properties_checks {
 
+// Central differences of `f` over the step ladder; the best normalized error must be <= 1e-6 and the second
+// rung must improve on the first as second-order differencing does, unless the first is already at that floor.
+inline void ladder(const std::string& id, const char* unit, double exact, const std::vector<double>& steps,
+            const std::function<double(double)>& f, const std::string& inputs) {
+    std::vector<double> differences, errors;
+    for (const double step : steps) {
+        differences.push_back((f(step) - f(-step)) / (2.0 * step));
+        errors.push_back(std::abs(differences.back() - exact) / std::max(1.0, std::abs(exact)));
+    }
+    const auto best = static_cast<std::size_t>(std::min_element(errors.begin(), errors.end()) - errors.begin());
+    const bool second_order = errors[0] <= 1.0e-6 || errors[1] <= 0.35 * errors[0];
+    CHECK(second_order);
+    recording_support::compare(id, "derivative", unit, differences[best], exact, recording_support::Rule::Absolute,
+        1.0e-6 * std::max(1.0, std::abs(exact)), 0.0, "central-difference-ladder",
+        recording_support::fields({inputs, recording_support::field("steps", steps),
+            recording_support::field("differences", differences), recording_support::field("normalized_errors", errors)}));
+}
+
 void check_low_pressure_branch(const char* name, const epcsaft::HelmholtzModel&, double t,
     const std::vector<double>& x, double center, double pressure, bool association);
 

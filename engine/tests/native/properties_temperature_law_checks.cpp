@@ -159,23 +159,6 @@ Actions actions(const epcsaft::HelmholtzModel& model, double T) {
     return out;
 }
 
-// Central differences of `f` over the step ladder; the best normalized error must be <= 1e-6 and the second
-// rung must improve on the first as second-order differencing does, unless the first is already at that floor.
-void ladder(const std::string& id, const char* unit, double exact, const std::vector<double>& steps,
-            const std::function<double(double)>& f, const std::string& inputs) {
-    std::vector<double> differences, errors;
-    for (const double step : steps) {
-        differences.push_back((f(step) - f(-step)) / (2.0 * step));
-        errors.push_back(std::abs(differences.back() - exact) / std::max(1.0, std::abs(exact)));
-    }
-    const auto best = static_cast<std::size_t>(std::min_element(errors.begin(), errors.end()) - errors.begin());
-    const bool second_order = errors[0] <= 1.0e-6 || errors[1] <= 0.35 * errors[0];
-    CHECK(second_order);
-    normalized(id, "derivative", unit, differences[best], exact, 1.0, 1.0e-6,
-        recording_support::fields({inputs, recording_support::field("steps", steps),
-            recording_support::field("differences", differences), recording_support::field("normalized_errors", errors)}));
-}
-
 epcsaft::Parameters shifted(epcsaft::Parameters parameters, std::size_t slot, double u) {
     parameters.temperature_law_coefficient[slot] += law_scale(slot) * u;
     return parameters;

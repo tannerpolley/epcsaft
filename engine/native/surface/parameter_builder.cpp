@@ -184,7 +184,7 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
             if (active && !p.site_pathway.empty() && p.site_pathway[a] != p.site_pathway[b])
                 reject("association edge crosses pathway blocks: sites " + std::to_string(a) + "/" + std::to_string(b));
             auto i = std::size_t(p.site_component[a]), j = std::size_t(p.site_component[b]);
-            if (active && active_edges[a * s + b] != ASSOCIATION_GEOMETRIC_MEAN_EDGE
+            if (association_uses_size_mixing(active_edges[a * s + b])
                 && p.association_volume_scale == AssociationVolumeScale::DiameterCubed && nonzero_lij(i, j))
                 reject("association_volume_scale diameter-cubed requires identically zero l_ij on active site pairs");
             if (i < j) cross[{i, j}] |= active;
@@ -332,6 +332,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"k_ij_reference_temperature", pair, K, &P::k_ij_reference_temperature_k},
         {"no_cross_association", pair, one},
         {"association_energy_over_k", edge, K, F::AssociationEnergyOverK, optional, int(Law::AssociationEnergyOverK)},
+        {"contact_distance", edge, length, F::ContactDistance, {0, all, Positive}},
         {"association_volume", edge, one, F::AssociationVolume, optional, int(Law::AssociationVolume)},
         {"association_volume_correction", edge, one, F::TemperatureLawCoefficient, optional, volume_correction_target},
         {"association_energy_correction", edge, one, F::TemperatureLawCoefficient, optional, energy_correction_target},
@@ -362,7 +363,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (p.ideal_gas && t.integers != &P::charge_number && t.values != &P::molar_mass_kg_per_mol) continue;
         schema[f.name] = &f;
         if (f.law >= 0) schema[f.name + suffix] = &f;
-        if (t.values && &f.layout != &weight && t.family != F::MsaDiameter && f.law < volume_correction_target)
+        if (t.values && &f.layout != &weight && t.family != F::MsaDiameter && t.family != F::ContactDistance && f.law < volume_correction_target)
             (p.*t.values).resize(f.layout.size);
     }
     p.charge_number.resize(n);
@@ -424,8 +425,13 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             return;
         }
         if (!rows[f.name].emplace(ix, &e).second) reject("duplicate " + id(e));
-        if (shape == &edge && !correction)
-            p.association_active[slot] = p.association_active[reverse] = 1;
+        if (shape == &edge && !correction) {
+            const int kind = t.family == F::ContactDistance ? ASSOCIATION_ION_PAIR_EDGE : 1;
+            if (p.association_active[slot] && p.association_active[slot] != kind)
+                reject("conflicting ion-pair and ordinary association edges: " + id(e));
+            if (kind == ASSOCIATION_ION_PAIR_EDGE) p.contact_distance_angstrom.resize(edge.size);
+            p.association_active[slot] = p.association_active[reverse] = kind;
+        }
         if (shape == &cation) {
             slot = reverse = cations.at(std::minmax(names[ix[1]], names[ix[2]]));
             auto &record = p.cation_mixing[slot];

@@ -27,9 +27,9 @@ enum class ParameterFamily {
     TemperatureLawCoefficient,  // a_p or s of a declared temperature law, by coefficient slot
     PathwayWeight,  // b_0, b_alpha, b_T of the declared pathway_weight
     MsaDiameter,
-    DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient,
+    DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient, ContactDistance,
 };
-constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::PermittivityTermCoefficient) + 1;
+constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::ContactDistance) + 1;
 
 inline bool moment_family(ParameterFamily family) {
     return family == ParameterFamily::DipoleMoment || family == ParameterFamily::QuadrupoleMoment;
@@ -56,6 +56,12 @@ inline void validate_active_support(const Parameters& parameters, ParameterFamil
                 throw std::invalid_argument("permittivity term is not consumed by the declared permittivity form");
         }
     }
+    if (family == ParameterFamily::ContactDistance || family == ParameterFamily::AssociationEnergyOverK
+        || family == ParameterFamily::AssociationVolume)
+        for (auto i : indices)
+            if (i < parameters.association_active.size() &&
+                (parameters.association_active[i] == ASSOCIATION_ION_PAIR_EDGE) != (family == ParameterFamily::ContactDistance))
+                throw std::invalid_argument("contact_distance is the sole coordinate of an ion-pair edge");
     if (!moment_family(family)) return;
     const bool dipole = family == ParameterFamily::DipoleMoment;
     const auto& moment = dipole ? parameters.dipole_moment_debye : parameters.quadrupole_moment_debye_angstrom;
@@ -110,6 +116,7 @@ const auto& family_storage(ParameterFamily family) {
         {&Record::quadrupole_moment_debye_angstrom},
         {&Record::sigma_term_amplitude},
         {&Record::permittivity_term_coefficient},
+        {&Record::contact_distance_angstrom, nullptr, Slots::SitePair},
     }};
     const auto index = static_cast<std::size_t>(family);
     if (index >= storage.size()) throw std::invalid_argument("invalid parameter family");

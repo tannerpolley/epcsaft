@@ -301,6 +301,32 @@ def _zuber_coefficient(identity: str, family: str, magnitude: float, unit: str =
     return {"identity": identity, "family": family, "value": {"magnitude": magnitude, "unit": unit}}
 
 
+def test_ion_pair_liquid_below_nonpositive_permittivity_endpoint() -> None:
+    from tests.eos.test_parameter_document import ion_pair_document
+
+    doc = ion_pair_document(3.35, _document("density-temperature"))
+    form = next(f for f in doc["model_families"] if f["kind"] == "permittivity")
+    form["choice"] = "solvent-density-temperature-ion-specific-suppression"
+    for component in doc["components"]:
+        name = component["component_id"]
+        rows = component["coefficients"]
+        if name == "water":
+            next(r for r in rows if r["family"] == "dielectric_temperature")["value"]["magnitude"] = 287.5
+        else:
+            rows.append(_zuber_coefficient(f"{name}/alpha", "ion_specific_suppression_coefficient", -24.5))
+    model = Mixture(Parameters.from_mapping(doc, components=COMPONENTS))
+    assert model.state(T, rho=56033, x=X).pressure < 1e5 < model.state(T, rho=56034, x=X).pressure
+    liquid = model.state(T, P=1e5, x=X, phase="liquid")
+    assert 56033 < liquid.molar_density < 56034
+    assert model.state(T, rho=liquid.molar_density, x=X).pressure == pytest.approx(1e5, rel=1e-10)
+    with pytest.raises(ValueError, match="Ebeling b"):
+        model.state(T, rho=70000, x=X)
+    with pytest.raises(ValueError, match="invalid bulk relative permittivity"):
+        model.state(T, rho=80000, x=X)
+    with pytest.raises(ValueError, match="invalid permittivity suppression denominator"):
+        model.state(T, P=1e5, x=(0.94, 0.03, 0.03), phase="liquid")
+
+
 def _zuber_document(choice: str, mixed: bool = False) -> dict[str, Any]:
     document = _document("ion-fraction-suppression")
     permittivity = next(f for f in document["model_families"] if f["kind"] == "permittivity")

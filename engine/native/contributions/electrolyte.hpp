@@ -66,6 +66,7 @@ template <typename Scalar>
 struct ElectrolyteResult final {
     Scalar bulk_relative_permittivity;
     Scalar screening;
+    Scalar bjerrum_length{}, inverse_length{}, msa_coupling{};  // Å, Å⁻¹, c P_n in Å⁻²
 };
 
 struct EPC_EXCEPTION BulkPermittivityDomainError final : std::domain_error {
@@ -95,7 +96,40 @@ Scalar ion_suppression_denominator(const std::vector<Scalar>& mole_fractions, co
     return Scalar(1.0) + sum;
 }
 
-template <typename Scalar, class ParameterSet, typename Fixed>
+template <class Fixed, class ParameterSet>
+std::pair<Fixed, Fixed> weighted_permittivity_terms(const std::vector<Fixed>& relative_permittivity,
+    const std::vector<Fixed>& mole_fractions, const ParameterSet& parameters) {
+    const auto form = parameters.permittivity_form;
+    // EqID: solvent_mole_weighted_bulk_permittivity
+    // EqID: full_species_mole_weighted_bulk_permittivity
+    const bool full = form.is(PermittivityForm::FullSpeciesMoleWeighting);
+    // EqID: solvent_volume_weighted_bulk_permittivity
+    const bool volume_weighted = volume_weighted_permittivity(form);
+    const bool suppressed = form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
+    const auto count = mole_fractions.size();
+    Fixed numerator{}, denominator{}, suppression{};
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!full && !parameters.permittivity_solvent[i]) continue;
+        const Fixed weight = volume_weighted
+            ? mole_fractions[i] * parameters.solvent_molar_volume_m3_per_mol[i] : mole_fractions[i];
+        numerator += weight * relative_permittivity[i];
+        if (!full) denominator += weight;
+        if (suppressed) {
+            for (std::size_t j = 0; j < count; ++j)
+                if (parameters.charge_number[j] != 0)
+                    suppression += weight * mole_fractions[j] * parameters.ion_solvent_suppression_coefficient[i * count + j];
+        }
+    }
+    if (!uses_solvent_ratio(parameters)) return {numerator, Fixed(1.0)};
+    if (!(permittivity_primal(scalar_lead(denominator)) > 0.0))
+        throw core::FluidDomainError("permittivity has no solvent denominator");
+    // EqID: mixed_solvent_ion_suppressed_bulk_permittivity
+    return {numerator / denominator, suppressed ? Fixed(1.0) + suppression / denominator : Fixed(1.0)};
+}
+
+enum class PermittivityUse { State, DensityBoundary };
+
+template <PermittivityUse Use = PermittivityUse::State, typename Scalar, class ParameterSet, typename Fixed>
 Scalar bulk_relative_permittivity(
     const Fixed& temperature,
     const Scalar& molar_density,
@@ -144,40 +178,13 @@ Scalar bulk_relative_permittivity(
             );
     }
     const auto relative_permittivity = component_relative_permittivities(temperature, parameters);
-    // EqID: solvent_mole_weighted_bulk_permittivity
-    // EqID: full_species_mole_weighted_bulk_permittivity
-    const bool full = form.is(PermittivityForm::FullSpeciesMoleWeighting);
-    if (solvent_weighted_permittivity(form) || full) {
-        // EqID: solvent_volume_weighted_bulk_permittivity
-        const bool volume_weighted = volume_weighted_permittivity(form);
-        const bool suppressed = form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
-        const auto count = mole_fractions.size();
-        Fixed numerator{}, denominator{}, suppression{};
-        for (std::size_t i = 0; i < count; ++i) {
-            if (!full && !parameters.permittivity_solvent[i]) continue;
-            const Fixed weight = volume_weighted
-                ? mole_fractions[i] * parameters.solvent_molar_volume_m3_per_mol[i] : mole_fractions[i];
-            numerator += weight * relative_permittivity[i];
-            if (!full) denominator += weight;
-            if (suppressed) {
-                for (std::size_t j = 0; j < count; ++j)
-                    if (parameters.charge_number[j] != 0)
-                        suppression += weight * mole_fractions[j] * parameters.ion_solvent_suppression_coefficient[i * count + j];
-            }
-        }
-        if (uses_solvent_ratio(parameters)) {
-            if (!(permittivity_primal(scalar_lead(denominator)) > 0.0))
-                throw core::FluidDomainError("permittivity has no solvent denominator");
-            const Fixed solvent_bulk = numerator / denominator;
-            if (!suppressed) return solvent_bulk;
-            // EqID: mixed_solvent_ion_suppressed_bulk_permittivity
-            const Fixed factor = Fixed(1.0) + suppression / denominator;
-            require_positive_permittivity_operand(factor, "invalid permittivity suppression denominator");
-            const Fixed bulk = solvent_bulk / factor;
-            require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
-            return bulk;
-        }
-        return numerator;
+    if (solvent_weighted_permittivity(form) || form.is(PermittivityForm::FullSpeciesMoleWeighting)) {
+        const auto [numerator, factor] = weighted_permittivity_terms(relative_permittivity, mole_fractions, parameters);
+        if (!form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)) return numerator;
+        require_positive_permittivity_operand(factor, "invalid permittivity suppression denominator");
+        const Fixed bulk = numerator / factor;
+        require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
+        return bulk;
     }
     Fixed solvent_mass{}, dielectric_mass{}, solvent_fraction{}, ion_dielectric{};
     Fixed dielectric_volume{}, dielectric_temperature{};
@@ -217,7 +224,9 @@ Scalar bulk_relative_permittivity(
         const bool quotient = parameters.permittivity_form.is(PermittivityForm::DensityTemperatureIonSuppression);
         const Scalar bulk = quotient ? (Scalar(1.0) + susceptibility) / denominator
                                      : Scalar(1.0) + susceptibility / denominator;
-        require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
+        // The interval search needs the sign at a trial endpoint to locate the admissible side.
+        if constexpr (Use == PermittivityUse::State)
+            require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
         return bulk;
     }
 
@@ -265,6 +274,13 @@ Fixed msa_contact_diameter(const std::vector<Fixed>& sigma, const ParameterSet& 
     return declared.empty() ? sigma[i] : Fixed(declared[i]);
 }
 
+template <typename Scalar, typename Fixed>
+Scalar bjerrum_length_angstrom(const Fixed& temperature, const Scalar& bulk_permittivity) {
+    return Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
+        / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
+        / (bulk_permittivity * temperature);
+}
+
 template <typename Scalar, class ParameterSet, typename Fixed>
 ElectrolyteResult<Scalar> electrolyte_contribution(
     const Fixed& temperature,
@@ -288,12 +304,18 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         }
         return std::pair{mass, charge_square};
     };
-    const auto [reference_mass, reference_charge] = composition_sums(reference_mole_fractions);
+    const auto reference_sums = composition_sums(reference_mole_fractions);
+    const auto& [reference_mass, reference_charge] = reference_sums;
     if (reference_charge == 0.0 && reference_mass == 0.0) return {};
     const Scalar bulk_permittivity = bulk_relative_permittivity(temperature, molar_density, mole_fractions, parameters);
     Fixed charge_square_sum{};
     if (reference_charge != 0.0) {
-        const auto [mass, charge] = composition_sums(mole_fractions);
+        const auto [mass, charge] = [&] {
+            if constexpr (std::is_same_v<Fixed, double>) {
+                if (&mole_fractions == &reference_mole_fractions) return reference_sums;
+            }
+            return composition_sums(mole_fractions);
+        }();
         charge_square_sum = charge;
         if constexpr (std::is_same_v<Scalar, double>)
             if (!ion_only_permittivity(parameters.permittivity_form) && (!(mass > 0.0) || !std::isfinite(mass)))
@@ -302,21 +324,22 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     if constexpr (std::is_same_v<Scalar, double>) {
         if (!(bulk_permittivity > 0.0) || !std::isfinite(bulk_permittivity))
             throw core::FluidDomainError("bulk relative permittivity is nonpositive");
-        if (charge_square_sum == 0.0 && !ion_free_regular_part) return {bulk_permittivity, Scalar(0.0)};
     }
-    if (reference_charge == 0.0 && !ion_free_regular_part) return {bulk_permittivity, Scalar(0.0)};
+    const bool pairing = !parameters.contact_distance_angstrom.empty();
+    const auto bjerrum = [&] { return bjerrum_length_angstrom(temperature, bulk_permittivity); };
+    if (!ion_free_regular_part && (reference_charge == 0.0 ||
+        (std::is_same_v<Scalar, double> && permittivity_primal(scalar_lead(charge_square_sum)) == 0.0)))
+        return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0)};
 
     const bool msa = msa_screening(parameters.electrolyte_form);
     if (msa || reference_charge == 0.0) {
         const Scalar number_density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
         if (permittivity_primal(scalar_lead(number_density)) == 0.0)
-            return {bulk_permittivity, Scalar(0.0)};
+            return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0)};
         const auto evaluated = msa && parameters.msa_diameter_angstrom.empty() && !segment_sizes
             ? segment_sigma(temperature, parameters) : std::vector<Fixed>{};
         const auto& sigma = segment_sizes ? *segment_sizes : evaluated;
-        const Scalar bjerrum_length = Scalar(ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
-            / (4.0 * PI * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * ANGSTROM_M))
-            / (bulk_permittivity * temperature);
+        const Scalar bjerrum_length = bjerrum();
         if (reference_charge == 0.0) {
             // Quadratic terms after the universal Debye limiting term. In DH, chi(r)=1-3r/4+O(r²).
             // In MSA the O(I) correction to gamma cancels in the energy at the leading screening root.
@@ -331,7 +354,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
                 if (msa) charge_size += charge * size;
             }
             return {bulk_permittivity, (PI * number_density * bjerrum_length)
-                * (bjerrum_length * charge_square * size_moment - 0.5 * charge_size * charge_size)};
+                * (bjerrum_length * charge_square * size_moment - 0.5 * charge_size * charge_size), bjerrum_length};
         }
         std::vector<Scalar> inputs{bjerrum_length};
         for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
@@ -341,7 +364,9 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
             inputs.emplace_back(static_cast<double>(parameters.charge_number[i]));
         }
         const Scalar gamma = msa_gamma(inputs);
-        return {bulk_permittivity, msa_helmholtz_density(gamma, inputs) / number_density};
+        Scalar coupling{};
+        const Scalar energy = msa_helmholtz_density(gamma, inputs, &coupling) / number_density;
+        return {bulk_permittivity, energy, bjerrum_length, gamma, coupling};
     }
 
     // EqID: debye_screening_parameter
@@ -368,7 +393,48 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         * ELEMENTARY_CHARGE_C * weighted_chi
         / (12.0 * Scalar(PI) * VACUUM_PERMITTIVITY_F_PER_M
            * bulk_permittivity * BOLTZMANN_J_PER_K * temperature);
-    return {bulk_permittivity, debye_huckel};
+    if (!pairing) return {bulk_permittivity, debye_huckel};
+    return {bulk_permittivity, debye_huckel, bjerrum(), kappa * ANGSTROM_M};
+}
+
+template<class Base>
+void require_ebeling_domain(const Base& b) {
+    if (!(b >= 0.0 && b <= policy::EBELING_MAX_B.value))
+        throw core::FluidDomainError("ion-pair Ebeling b outside [0,30]: " + std::to_string(double(b)));
+}
+
+// EqID: ion_pair_association_strength
+// Silva et al. (2026), Eq. 24, per particle. Factor b^4/4! out of the positive series.
+template <class Scalar>
+Scalar ebeling_volume(const Scalar& b, const Scalar& a) {
+    require_ebeling_domain(permittivity_primal(scalar_lead(b)));
+    const Scalar square = b * b;
+    Scalar sum{};
+    for (int m = int(policy::EBELING_LAST_M.value); m >= 2; --m)
+        sum = Scalar(1.0) / Scalar(2 * m - 3) + sum * square / Scalar((2 * m + 1) * (2 * m + 2));
+    return Scalar(PI / 3.0) * a * a * a * square * square * sum;
+}
+
+template <class Scalar, class Fixed, class ParameterSet>
+Scalar ion_pair_strength(const ElectrolyteResult<Scalar>& electro, const Scalar& contact,
+                         const std::vector<Fixed>& sigma, const ParameterSet& p, std::size_t slot) {
+    const auto i = p.site_component[slot / p.site_count()], j = p.site_component[slot % p.site_count()];
+    const Scalar a(p.contact_distance_angstrom[slot]);
+    const Scalar zz = Scalar(p.charge_number[i]) * Scalar(p.charge_number[j]);
+    const Scalar b = -zz * electro.bjerrum_length / a;
+    const Scalar volume = ebeling_volume(b, a);
+    const auto& inverse = electro.inverse_length;
+    if (!msa_screening(p.electrolyte_form)) {
+        const Scalar reduced = inverse * a;
+        return volume * contact * scalar_exp(-b * reduced / (Scalar(1.0) + reduced));
+    }
+    // The MSA contact is independent of the fitted Ebeling distance.
+    const Scalar di(msa_contact_diameter(sigma, p, i)), dj(msa_contact_diameter(sigma, p, j));
+    const auto q = [&](int component, const Scalar& d) {
+        return (Scalar(p.charge_number[component]) - electro.msa_coupling * d * d) / (Scalar(1.0) + inverse * d);
+    };
+    return volume * contact * scalar_exp(-electro.bjerrum_length * (q(i, di) * q(j, dj) - zz)
+                                       / ((di + dj) * Scalar(0.5)));
 }
 
 }  // namespace epcsaft

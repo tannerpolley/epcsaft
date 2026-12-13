@@ -237,14 +237,12 @@ For each explicit site `A` on component `i`, define the site fraction
 
 Defining relation: [EqID: `association_mass_action`](../equations.md#association_mass_action).
 
-The association strength is
-
-Defining relation: [EqID: `association_strength`](../equations.md#association_strength).
+Edges with an energy and bonding volume use [EqID: `association_strength`](../equations.md#association_strength).
 
 The mass-action equation follows Chapman1990 Eqs. (15) and (22), with explicit
 site multiplicities and the Gross2001 hard-sphere contact function. The
 `general-site` model family accepts a single `association_volume_scale` for
-all edges. `sigma-cubed` (the default when absent) uses the PC-SAFT size
+all such edges. `sigma-cubed` (the default when absent) uses the PC-SAFT size
 convention of Nasrifar and Tafazzol 2010 (DOI `10.1021/ie901181n`, Eq. 34).
 `diameter-cubed` uses the Chapman1990 Eq. (18) kernel with the arithmetic
 mean of the two state-evaluated effective hard-sphere diameters. It requires
@@ -254,7 +252,7 @@ The ratio of the volume factors depends on temperature, so a constant
 rescaling matches at its reference temperature. See
 [association source conversions](#association-source-conversions) for examples.
 Every admitted site pair is an explicit topology edge whose source is a direct
-coefficient record or a named rule. For unlike components `i` and `j`,
+coefficient record, a named rule or an [ion-pair edge](#51-ion-pair-edges). For unlike components `i` and `j`,
 `arithmetic-energy-geometric-volume` and `wolbach-sandler` resolve
 
 ```text
@@ -416,6 +414,33 @@ These are implicit-function identities, not a claim that every displayed
 derivative is implemented. An equivalent stationary elimination must reproduce
 them on its regular domain. The EOS rejects `X` outside `(0,1]`, a nonfinite
 residual, failed convergence, or an ill-conditioned association Jacobian.
+
+### 5.1 Ion-pair edges
+
+[ADR 0015](../../../docs/scientific/decisions/0015-wertheim-ion-pair-edges.md)
+admits an explicit `ion-pair` edge between two declared sites in one pathway
+block. Require opposite nonzero charges, a positive `contact_distance` $a$
+in Å (an active fit coordinate), a declared positive bulk permittivity and
+DH or primitive MSA screening. Use the
+[ion-pair strength](../equations.md#ion_pair_association_strength) directly
+in the same mass action and stationary association energy. The Ebeling
+volume already carries the length scale. It varies smoothly through $b=2$.
+
+The dimensionless cavity factor divides the screened Boltzmann contact by
+the bare one and tends to one at zero screening. DH uses $a$ as the common
+exclusion length in this ratio. MSA uses $D_{ij}$ from §6.6 for both contact
+energies. Record both $a$ and $D_{ij}$ when they differ. Keep the $cP_nD_i^2$
+correction in each screened charge. For equal diameters $D$ and electroneutrality,
+$P_n=0$ and at $a=D$ the exponent reduces to $-b[1-(1+\Gamma D)^{-2}]$
+([Jiang et al. (2002)](https://doi.org/10.1063/1.1468638), Eqs. 13–16).
+
+In State, Reference and equilibrium the bond changes site populations.
+Species balances, electroneutrality, permittivity, screening and any Born
+term retain the dissociated amounts. For an isolated edge of unit multiplicity,
+inserting ion $i$ at zero density into a background with free partner sites
+gives $\beta\Delta\mu_i=\ln X_i=-\ln(1+\hat\rho_j\Delta_{ij}^{\rm IP})$,
+where $\beta=1/(k_BT)$ on a particle basis. This vanishes in a partner-free
+reference. The linear term alone describes only the dilute tangent.
 
 ## 6. Bulk dielectric and Debye-Huckel
 
@@ -1051,8 +1076,11 @@ EOS supplies residual thermodynamics. Equilibrium, reaction standard states,
 reference thermochemistry and fitting have separate responsibilities inside
 the same Engine. Their absence in the current implementation is a transfer
 gap, not a permanent ban on the accepted target. Solids, critical-point
-conditions as an augmented equation system, kinetics and Bjerrum pairing
-require separately justified scientific extensions. ADR 0011 admits the optional Gross–Vrabec dipole–dipole term, and ADR 0014
+conditions as an augmented equation system and kinetics require separately
+justified scientific extensions. The [dissociated reference](#51-ion-pair-edges)
+has no predictive qualification from its dilute limits. Decision D6 on
+pair-dependent screening (joint BiMSA or binding DH), Born solvation and
+permittivity awaits the IP2 comparisons. ADR 0011 admits the optional Gross–Vrabec dipole–dipole term, and ADR 0014
 admits the optional Gross quadrupole–quadrupole term. A model selects either
 term, never both; the dipole–quadrupole cross term remains retired under ADR 0006.
 
