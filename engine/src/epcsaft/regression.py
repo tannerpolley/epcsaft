@@ -39,7 +39,7 @@ _FAMILIES = _enum_members(
     "born_diameter msa_diameter ion_suppression_coefficient segment_diameter dispersion_energy_over_k k_ij l_ij "
     "association_energy_over_k association_volume k_ij_reciprocal_temperature_slope dielectric_volume "
     "dielectric_temperature temperature_law_coefficient cation_pair_mixing cation_triple_mixing pathway_weight "
-    "dipole_moment quadrupole_moment sigma_term_amplitude",
+    "dipole_moment quadrupole_moment sigma_term_amplitude permittivity_term_coefficient",
     aliases={"segment_diameter": "SigmaConstant", "k_ij": "Kij", "l_ij": "Lij",
              "k_ij_reciprocal_temperature_slope": "KijReciprocalTemperatureSlope"},
 )
@@ -74,7 +74,9 @@ _KINDS = {
 }
 __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitLoss", "FitResult", "GaussianPrior", "LossKind", "PredictionUncertainty", "Observation", "ObservationKind",
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
-           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity", "second_virial", "third_virial",
+           "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity",
+           "speed_of_sound", "isothermal_compressibility", "thermal_expansivity", "joule_thomson", "second_virial", "third_virial",
+           "excess_enthalpy", "excess_volume", "infinite_dilution_activity_coefficient", "henry_constant",
            "differentiate", "fit", "fitted_parameters", "observation",
            "predict", "log_linear", "cell_potential", "ReactionLogPolynomial", "countercurrent_concentration", "reaction_coordinate", "reaction_log_shift", "reaction_enthalpy_shift", "reaction_log10_reciprocal", "HydrationHold", "HoldResult", "EvaluatedCoordinates", "CheckMetric",
            "CheckGroup", "CheckResult", "electrolyte", "mixture_osmotic_coefficient", "hydration_hold", "evaluate_coordinates", "evaluate_checks",
@@ -202,11 +204,14 @@ def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
         if target is not None:
             raise ParameterError(f"{family} is global and takes no component target")
         return [0]
-    if family == "sigma_term_amplitude":
-        identities = parameters._native.sigma_term_amplitude_identities
+    if family in ("sigma_term_amplitude", "permittivity_term_coefficient"):
+        if family == "sigma_term_amplitude":
+            identities, label = parameters._native.sigma_term_amplitude_identities, "diameter amplitude"
+        else:
+            identities, label = parameters._native.permittivity_term_coefficient_identities, "permittivity coefficient"
         if isinstance(target, str) and identities.count(target) > 1:
-            raise ParameterError(f"ambiguous diameter amplitude identity {target}")
-        return [_index(identities, target, "diameter amplitude")]
+            raise ParameterError(f"ambiguous {label} identity {target}")
+        return [_index(identities, target, label)]
     if family == "temperature_law_coefficient":
         return [_index(parameters._native.temperature_law_coefficient_identities, target, "temperature-law coefficient")]
     if family == "pathway_weight":
@@ -236,7 +241,9 @@ def active_parameter(parameters: Parameters, family: str, target: object) -> _co
         temperature-law coefficient identity, or ``None`` for a global scalar.
         Use the component for ``dipole_moment`` (debye) and ``quadrupole_moment``
         (debye times Å). For ``sigma_term_amplitude`` (Å), use the amplitude
-        record's identity in the diameter correlation.
+        record's identity in the diameter correlation. For
+        ``permittivity_term_coefficient``, use the coefficient identity of a
+        polynomial term (K to the power −p) or reciprocal term (K).
         For ``pathway_weight``, use term index 0 (intercept), 1 (loading slope),
         or 2 (temperature slope).
 
@@ -546,6 +553,109 @@ def isochoric_heat_capacity(parameters: Parameters, T: float, P: float, x: Mappi
     The residual form and scale follow :func:`isobaric_heat_capacity`.
     """
     return _pressure_closed(parameters, ObservationKind.IsochoricHeatCapacity, T, P, x, phase, observed, form, scale, False)
+
+
+def speed_of_sound(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                   observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare speed of sound in m/s at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Supply molar masses and thermochemistry covering T.
+    """
+    return _pressure_closed(parameters, ObservationKind.SpeedOfSound, T, P, x, phase, observed, form, scale, False)
+
+
+def isothermal_compressibility(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                               observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare isothermal compressibility in 1/Pa at fixed T, P and composition.
+
+    Select the liquid or vapor branch. No thermochemistry record is required.
+    """
+    return _pressure_closed(parameters, ObservationKind.IsothermalCompressibility, T, P, x, phase, observed, form, scale, False)
+
+
+def thermal_expansivity(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                        observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare isobaric thermal expansivity in 1/K at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Use a scaled difference for signed data. No caloric record is required.
+    """
+    return _pressure_closed(parameters, ObservationKind.ThermalExpansivity, T, P, x, phase, observed, form, scale, False)
+
+
+def joule_thomson(parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+                  observed: float, form: str, scale: float | None = None) -> Observation:
+    """Declare the Joule–Thomson coefficient in K/Pa at fixed T, P and composition.
+
+    Select the liquid or vapor branch. Supply thermochemistry covering T. Use a scaled difference for signed data.
+    """
+    return _pressure_closed(parameters, ObservationKind.JouleThomson, T, P, x, phase, observed, form, scale, False)
+
+
+def _pure_branches(parameters: Parameters, pure_phases: Mapping[str, str]) -> list[_core.DensityBranch]:
+    branches = [_branch(None)] * len(parameters.component_ids)
+    for component, side in pure_phases.items():
+        branches[_index(parameters.component_ids, component, "pure component")] = _branch(side)
+    return branches
+
+
+def excess_enthalpy(
+    parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+    pure_phases: Mapping[str, str], observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare molar excess enthalpy in J/mol.
+
+    Supply the mixture phase and a pure phase by name for every occupied component
+    at the same T and P. Both liquid and vapor branches are explicit. No ideal
+    thermal records are needed. Use a scaled difference for signed data.
+    """
+    row = _pressure_closed(parameters, ObservationKind.ExcessEnthalpy, T, P, x, phase, observed, form, scale, False)
+    row.pure_branches = _pure_branches(parameters, pure_phases)
+    return row
+
+
+def excess_volume(
+    parameters: Parameters, T: float, P: float, x: Mapping[str, float], *, phase: str,
+    pure_phases: Mapping[str, str], observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare molar excess volume in m³/mol.
+
+    Supply the mixture phase and a pure phase by name for every occupied component
+    at the same T and P. Both liquid and vapor branches are explicit. No ideal
+    thermal records are needed. Use a scaled difference for signed data.
+    """
+    row = _pressure_closed(parameters, ObservationKind.ExcessVolume, T, P, x, phase, observed, form, scale, False)
+    row.pure_branches = _pure_branches(parameters, pure_phases)
+    return row
+
+
+def infinite_dilution_activity_coefficient(
+    parameters: Parameters, T: float, P: float, background: Mapping[str, float], *, phase: str,
+    solute: str, observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare the natural logarithm of the dimensionless infinite-dilution activity coefficient.
+
+    Supply a liquid phase, normalized electroneutral background mole fractions
+    and one absent neutral solute by name. The denominator requires a qualified
+    pure liquid at the same T and P.
+    """
+    row = _pressure_closed(parameters, ObservationKind.InfiniteDilutionActivityCoefficient, T, P, background, phase, observed, form, scale, False)
+    row.species = _species(parameters, [solute])
+    return row
+
+
+def henry_constant(
+    parameters: Parameters, T: float, P: float, background: Mapping[str, float], *, phase: str,
+    solute: str, observed: float, form: str, scale: float | None = None,
+) -> Observation:
+    """Declare the mole-fraction Henry constant in Pa.
+
+    Supply a liquid phase, normalized electroneutral background mole fractions
+    and one absent neutral solute by name. The pure liquid need not exist.
+    Supply H itself even for a log-ratio residual.
+    """
+    row = _pressure_closed(parameters, ObservationKind.HenryConstant, T, P, background, phase, observed, form, scale, False)
+    row.species = _species(parameters, [solute])
+    return row
 
 
 def second_virial(parameters: Parameters, T: float, x: Mapping[str, float], *, observed: float,

@@ -460,6 +460,10 @@ class Parameters:
         """Amplitude identities in native diameter term order."""
         ...
     @property
+    def permittivity_term_coefficient_identities(self) -> list[str]:
+        """Polynomial and reciprocal coefficient identities in native permittivity term order."""
+        ...
+    @property
     def temperature_law_coefficient_identities(self) -> list[str]:
         """Read identities of native temperature-law coefficient slots.
 
@@ -945,6 +949,8 @@ class ParameterFamily:
     """Quadrupole moment in debye times Å, component slots."""
     SigmaTermAmplitude: ParameterFamily
     """Segment diameter amplitude in Å, exponential term slots."""
+    PermittivityTermCoefficient: ParameterFamily
+    """Component permittivity term in K^(-p) for polynomial power p or K for a reciprocal term."""
 
 class ActiveParameter:
     """One independent parameter value assigned to native storage slots."""
@@ -5172,6 +5178,18 @@ class ObservationKind:
     """Second molar virial coefficient in m³/mol for a neutral model at fixed T and x."""
     ThirdVirial: ObservationKind
     """Third molar virial coefficient in m⁶/mol² for a neutral model at fixed T and x."""
+    SpeedOfSound: ObservationKind
+    IsothermalCompressibility: ObservationKind
+    ThermalExpansivity: ObservationKind
+    JouleThomson: ObservationKind
+    ExcessEnthalpy: ObservationKind
+    """Molar excess enthalpy in J/mol."""
+    ExcessVolume: ObservationKind
+    """Molar excess volume in m³/mol."""
+    InfiniteDilutionActivityCoefficient: ObservationKind
+    """Natural logarithm of the symmetric activity coefficient at infinite dilution."""
+    HenryConstant: ObservationKind
+    """Mole-fraction Henry constant in Pa."""
     CellPotential: ObservationKind
     """Reference-fugacity cell potential in volts for a fixed-T/P liquid."""
     IsobaricHeatCapacity: ObservationKind
@@ -5312,6 +5330,8 @@ class Observation:
     """
     electron_count: float
     """Positive electron number for CellPotential."""
+    pure_branches: list[DensityBranch]
+    """Pure reference branches in component order for excess observations."""
     reaction: str
     """Named reaction source for LogEquilibriumConstant or calibration law for CellPotential."""
     kind: ObservationKind
@@ -5383,6 +5403,8 @@ class Prediction:
     """One native observation prediction with physical units and failure evidence."""
     solved: Optional[EquilibriumResult]
     final_solved: Optional[EquilibriumResult]
+    mixing: MixingProperties | None
+    insertion: HenryConstant | None
     countercurrent_stages: list[EquilibriumResult | None]
     component_ids: list[str]
     refusal_convergence: Optional[Convergence]

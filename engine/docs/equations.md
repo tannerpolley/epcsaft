@@ -48,7 +48,7 @@ $$
 - Status: Exact derivation
 - Source: Fugacity definition with the raw density-standard reference of `neutral_reaction_reference_transfer`
 - Description: Insert an absent neutral molecule into a normalized electroneutral liquid background b at fixed T and P along x = (1−ε)b + εe_i. The symmetric mole-fraction activity coefficient additionally requires a qualified pure liquid at T and P.
-- Change note: A salt formula amount ξ in mol on a fixed solvent blend defines the endpoint secant in kg/mol of formula units. H^px is in Pa and H^pm in Pa kg/mol. Positive k denotes salting out. Parameter derivatives hold T, P and b fixed.
+- Change note: A salt formula amount ξ in mol on a fixed solvent blend defines the endpoint secant in kg/mol of formula units. H^px is in Pa and H^pm in Pa kg/mol. Positive k denotes salting out. Parameter derivatives hold T, P and b fixed. HenryConstant observes H^px in Pa. InfiniteDilutionActivityCoefficient observes the natural logarithm of the symmetric activity coefficient.
 
 $$
 \begin{aligned}
@@ -129,7 +129,7 @@ $$
 - Status: Implementation convention
 - Source: Native active-coordinate convention for explicit storage slots
 - Description: Define one linear active coordinate and its derivative identity over the slots it owns.
-- Change note: A symmetric unlike pair owns both reciprocal off-diagonal slots. A polar moment owns one component slot with fixed positive count and positive moment. An exponential diameter amplitude owns one term slot. Fixed slots have zero coordinate derivative.
+- Change note: A symmetric unlike pair owns both reciprocal off-diagonal slots. A polar moment owns one component slot with fixed positive count and positive moment. An exponential diameter amplitude or a consumed polynomial or reciprocal permittivity coefficient owns one term slot. Fixed slots have zero coordinate derivative.
 
 $$
 p_s(\theta_a)=\theta_a\;(s\in S_a),\qquad
@@ -498,10 +498,11 @@ $$
 - Status: Bounded empirical relation
 - Source: Zuo and Fürst (1997), DOI 10.1016/S0378-3812(97)00145-3, as reproduced by Novak et al. (2023), DOI 10.1021/acs.iecr.3c00717, Table 3, and Zhou et al., DOI 10.1016/j.fluid.2026.114878, Eq. (6) and fit interval
 - Description: A declared reciprocal-temperature term augments a component's existing temperature polynomial.
-- Change note: For Zuo and Fürst's liquid-water fit, $T_0=0$ K and the coefficients are $c_0=-19.2905$, $b=29814.5$ K, $c_1=-0.019678$ K⁻¹, $c_2=1.3189\times10^{-4}$ K⁻² and $c_3=-3.1144\times10^{-7}$ K⁻³. The fit interval is 288.15–403.15 K. A mixture requires a separate bulk rule.
+- Change note: For Zuo and Fürst's liquid-water fit, $T_0=0$ K and the coefficients are $c_0=-19.2905$, $b=29814.5$ K, $c_1=-0.019678$ K⁻¹, $c_2=1.3189\times10^{-4}$ K⁻² and $c_3=-3.1144\times10^{-7}$ K⁻³. The fit interval is 288.15–403.15 K. A mixture requires a separate bulk rule. The reciprocal coefficient has unit K and uses absolute temperature irrespective of the polynomial reference.
 
 $$
-e_j(T)=c_{0j}+\sum_{p\ge1}c_{pj}(T-T_{0j})^p+\frac{b_j}{T}.
+e_j(T)=c_{0j}+\sum_{p\ge1}c_{pj}(T-T_{0j})^p+\frac{b_j}{T},
+\qquad \frac{\partial e_j}{\partial b_j}=\frac{1}{T}.
 $$
 
 ## `component_permittivity_temperature_polynomial`
@@ -509,12 +510,12 @@ $$
 - Section: Electrolyte dielectric and Debye--Huckel relations
 - Status: Implementation convention
 - Source: Typed constitutive correlation
-- Description: Reference-temperature polynomial for one dielectric solvent's relative static permittivity.
-- Change note: Each continuous coefficient is independently selectable while the polynomial powers and reference temperature remain fixed.
+- Description: Reference-temperature polynomial for one component's relative static permittivity.
+- Change note: Each declared term $q$ has fixed integer power $p_q\ge0$ and coefficient $c_q$ in $\mathrm{K}^{-p_q}$. A power-zero term is distinct from the fixed constant $a_s$. The term list $Q_s$ and reference temperature remain fixed.
 
 $$
-\epsilon_{r,s}(T)=c_{0,s}+\sum_{n=1}^{N_s}c_{n,s}
-(T-T_{\mathrm{ref},s})^n.
+\epsilon_{r,s}(T)=a_s+\sum_{q\in Q_s}c_q(T-T_{\mathrm{ref},s})^{p_q},
+\qquad \frac{\partial\epsilon_{r,s}}{\partial c_q}=(T-T_{\mathrm{ref},s})^{p_q}.
 $$
 
 ## `neutral_virial_coefficients`
@@ -1400,7 +1401,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Isobaric expansivity at fixed composition.
-- Change note: Computed only on a derived_properties request; unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
+- Change note: Available to State and pressure-closed regression. Unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
 
 $$
 \alpha_P=\frac{1}{v}\left(\frac{\partial v}{\partial T}\right)_{P,\boldsymbol{x}}=\frac{P_T}{\rho_m P_\rho},\qquad P_T=\frac{P}{T}-RT\Phi_{VT}.
@@ -1412,7 +1413,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Isothermal compressibility at fixed composition.
-- Change note: Computed only on a derived_properties request; unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
+- Change note: Available to State and pressure-closed regression. Unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
 
 $$
 \kappa_T=-\frac{1}{v}\left(\frac{\partial v}{\partial P}\right)_{T,\boldsymbol{x}}=\frac{1}{\rho_m P_\rho},\qquad P_\rho=\left(\frac{\partial P}{\partial\rho_m}\right)_{T,\boldsymbol{x}}.
@@ -1424,7 +1425,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Joule-Thomson coefficient (dT/dP at constant molar enthalpy) in K/Pa; negative values are physical.
-- Change note: Computed only on request; unavailable unless total c_p is available and positive. Numerator and denominator are both molar.
+- Change note: Available to State and pressure-closed regression. Unavailable unless total c_p is available and positive. Numerator and denominator are both molar.
 
 $$
 \mu_{JT}=\left(\frac{\partial T}{\partial P}\right)_{h,\boldsymbol{x}}=\frac{Tv_T-v}{c_p},\qquad v_T=\left(\frac{\partial v}{\partial T}\right)_{P,\boldsymbol{x}}=-\frac{P_T}{P_v}.
@@ -1475,7 +1476,7 @@ $$
 - Status: Exact derivation
 - Source: Euler homogeneity in `homogeneous_free_energies`, `residual_enthalpy` and the ideal entropy of mixing
 - Description: SI molar differences from explicitly selected pure states at common T and P, with frozen composition and the same model.
-- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches.
+- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches. ExcessEnthalpy and ExcessVolume use the same qualified states for their pressure-closed parameter derivatives.
 
 $$
 \begin{aligned}
@@ -2369,7 +2370,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Thermodynamic speed of sound in m/s: the composition-frozen acoustic limit without transport, chemical relaxation or phase redistribution.
-- Change note: Computed only on request; availability of `isentropic_compressibility`, plus a positive molar mass for every occupied species. M is in kg/mol; zero-fraction species do not contribute.
+- Change note: State and pressure-closed regression require `isentropic_compressibility`, plus a positive molar mass for every occupied species. M is in kg/mol; zero-fraction species do not contribute.
 
 $$
 w=\frac{1}{\sqrt{\rho_m M\kappa_S}}=\sqrt{\frac{c_p}{c_v}\frac{P_\rho}{M}},\qquad M=\sum_i x_iM_i.
@@ -2398,7 +2399,7 @@ $$
 - Status: Exact derivation
 - Source: Implicit differentiation of the pressure closure in an active EOS coordinate at fixed temperature, reference pressure and ion-free solvent composition of the neutral reaction reference
 - Description: First and mixed second derivatives in active EOS parameters theta_a, theta_b, at fixed temperature and reference pressure, of the returned reference limit. psi=Ares/(RT) is evaluated at N=1 mol and V=1/rho. ln K_src and the molality scale A are parameter independent, so the target slopes are -dC/dtheta_a and -d2C/dtheta_a dtheta_b. They map to species through the same minimum-norm owner as the value and enter each chemical row as the first- and second-order Taylor terms in theta at the solved state.
-- Change note: One or two active coordinates at ion-free solvent fractions; a pair column carries T/P order through two for caloric second-order actions and order zero otherwise. The parameter scale used in polarization is max(abs(theta),1) in native units, with max(abs(d_V),1e-3 m3/mol) for dielectric volume; a pair column scales by the product of its two coordinate scales. Scaling is restored after extraction; it introduces no approximation or column admission tolerance. The second derivatives are evaluated only for a second-order action with two or more parameter-bearing directions, and only on the coordinates those directions move; with one such direction the second-order term cancels between the polarised paths. Referenced enthalpy additionally consumes `standard_state_transfer_temperature_parameter_derivative`; heat capacity consumes `reference_mixed_temperature_pressure_derivatives`.
+- Change note: One or two active coordinates at ion-free solvent fractions; a pair column carries T/P order through two as required by the consuming rows or outputs. The parameter scale used in polarization is max(abs(theta),1) in native units, with max(abs(d_V),1e-3 m3/mol) for dielectric volume; a pair column scales by the product of its two coordinate scales. Scaling is restored after extraction; it introduces no approximation or column admission tolerance. Request second parameter derivatives for a second or third action with two parameter-bearing directions, only on the coordinates they move. With one such direction the second-parameter term cancels between the polarised paths. Referenced enthalpy additionally consumes `standard_state_transfer_temperature_parameter_derivative`; heat capacity consumes `reference_mixed_temperature_pressure_derivatives`.
 
 $$
 p_\theta=-RT\psi_{V\theta},\quad V_\theta=-p_\theta/p_V,\qquad

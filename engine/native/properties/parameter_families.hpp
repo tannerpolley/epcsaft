@@ -27,9 +27,9 @@ enum class ParameterFamily {
     TemperatureLawCoefficient,  // a_p or s of a declared temperature law, by coefficient slot
     PathwayWeight,  // b_0, b_alpha, b_T of the declared pathway_weight
     MsaDiameter,
-    DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude,
+    DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient,
 };
-constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::SigmaTermAmplitude) + 1;
+constexpr std::size_t PARAMETER_FAMILY_COUNT = static_cast<std::size_t>(ParameterFamily::PermittivityTermCoefficient) + 1;
 
 inline bool moment_family(ParameterFamily family) {
     return family == ParameterFamily::DipoleMoment || family == ParameterFamily::QuadrupoleMoment;
@@ -43,6 +43,19 @@ inline void validate_active_support(const Parameters& parameters, ParameterFamil
         for (auto i : indices)
             if (i >= parameters.sigma_term_component.size())
                 throw std::invalid_argument("sigma amplitude requires a declared diameter term");
+    if (family == ParameterFamily::PermittivityTermCoefficient) {
+        const auto form = parameters.permittivity_form;
+        for (auto i : indices) {
+            if (i >= parameters.permittivity_term_component.size() || i >= parameters.permittivity_term_power.size()
+                || parameters.permittivity_term_power[i] < -1)
+                throw std::invalid_argument("permittivity coefficient requires a declared permittivity term");
+            const auto component = static_cast<std::size_t>(parameters.permittivity_term_component[i]);
+            if (!(ion_only_permittivity(form)
+                  || (form.is(PermittivityForm::IonSuppression) && parameters.charge_number.at(component) == 0)
+                  || (solvent_weighted_permittivity(form) && parameters.permittivity_solvent.at(component))))
+                throw std::invalid_argument("permittivity term is not consumed by the declared permittivity form");
+        }
+    }
     if (!moment_family(family)) return;
     const bool dipole = family == ParameterFamily::DipoleMoment;
     const auto& moment = dipole ? parameters.dipole_moment_debye : parameters.quadrupole_moment_debye_angstrom;
@@ -96,6 +109,7 @@ const auto& family_storage(ParameterFamily family) {
         {&Record::dipole_moment_debye},
         {&Record::quadrupole_moment_debye_angstrom},
         {&Record::sigma_term_amplitude},
+        {&Record::permittivity_term_coefficient},
     }};
     const auto index = static_cast<std::size_t>(family);
     if (index >= storage.size()) throw std::invalid_argument("invalid parameter family");
