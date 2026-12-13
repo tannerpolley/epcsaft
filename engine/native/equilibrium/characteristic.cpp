@@ -114,8 +114,35 @@ struct Tracer {
     bool root(const Point &p) const {
         return residual(p) <= request.tolerance && p.projected_error <= request.tolerance;
     }
+    static int resolved(double value, double error) {
+        return (value > error) - (value < -error);
+    }
     static int sign(const Point &p) {
-        return (p.level.residual > p.level.residual_error) - (p.level.residual < -p.level.residual_error);
+        return resolved(p.level.residual, p.level.residual_error);
+    }
+    enum class Interval { Clear, Bracket, Split };
+    Interval classify(const Point &a, const Point &b, Pair axis, bool departure) const {
+        const auto &x = a.level, &y = b.level;
+        const double rounding = std::numeric_limits<double>::epsilon() * (std::abs(x.residual) + std::abs(y.residual));
+        const int change = resolved(y.residual - x.residual, x.residual_error + y.residual_error + rounding);
+        const double dx = dot(x.gradient, axis), dy = dot(y.gradient, axis);
+        const double ex = derivative_error(x, axis), ey = derivative_error(y, axis);
+        const int left = resolved(dx, ex), right = resolved(dy, ey);
+        const bool same = sign(a) && sign(a) == sign(b);
+        if (same) {
+            // A maximum of |F| separates the samples from zero. Localize a minimum first.
+            if (left == sign(a) && right == -left) return Interval::Clear;
+            if (left == -sign(a) && right == -left &&
+                norm(difference(scaled(a), scaled(b))) <= request.tolerance) return Interval::Clear;
+            const bool flat_left = dx == 0 && ex == 0, flat_right = dy == 0 && ey == 0;
+            if (flat_left && flat_right && x.residual == y.residual) return Interval::Clear;
+            if (change && ((flat_left && right == change) || (flat_right && left == change))) return Interval::Clear;
+        }
+        // Even matching slopes can conceal a reversal between the samples.
+        const bool point = a.temperature == b.temperature && a.molar_density == b.molar_density;
+        if (!left || left != right || (!point && change != left)) return Interval::Split;
+        if (departure || (same && !root(a) && !root(b))) return Interval::Clear;
+        return Interval::Bracket;
     }
     bool subdivide() {
         if (refinements == refinement_limit) return fail(Cause::Resolution, "event subdivision budget");
@@ -278,31 +305,26 @@ struct Tracer {
                 auto &lo = ends.front(), &hi = ends.back();
                 Point center{};
                 if (!at(line.lo, lo) || !at(mid, center) || !at(line.hi, hi)) return false;
-                const auto slope = [&](const Point &p) { return dot(p.level.gradient, line.axis); };
-                const auto direction = [&](const Point &p) {
-                    const double error = derivative_error(p.level, line.axis);
-                    return (slope(p) > error) - (slope(p) < -error);
-                };
                 const bool departure = line.origin[edge.fixed] == q[edge.fixed] && line.lo == 0;
-                const int dl = direction(lo), dm = direction(center), dh = direction(hi);
-                const bool same = sign(lo) && sign(lo) == sign(center) && sign(lo) == sign(hi);
-                const bool transverse = dl && dl == dm && dl == dh;
-                // With equal signs, an observed maximum of |F| separates the
-                // two probes from zero. A minimum can hide an exit and return.
-                if (same && ((dl == sign(lo) && dh == -sign(hi)) ||
-                             (slope(lo) == 0 && slope(center) == 0 && slope(hi) == 0 &&
-                              lo.level.residual == center.level.residual && lo.level.residual == hi.level.residual)))
-                    continue;
-                if (!transverse && edge.rate > 0) {
-                    if (same && line.hi - line.lo <= request.tolerance) continue;
-                    out.brackets.push_back(ends);
+                const auto early = classify(lo, center, line.axis, departure);
+                const auto late = classify(center, hi, line.axis, false);
+                if (early == Interval::Clear && late == Interval::Clear) continue;
+                if (early == Interval::Split || late == Interval::Split) {
+                    if (early == Interval::Split) out.brackets.push_back({lo, center});
+                    if (late == Interval::Split) out.brackets.push_back({center, hi});
                     const double d = edge.start + edge.rate * mid;
                     if (!(a < d && d < b) || line.hi - line.lo <= request.tolerance)
-                        return fail(Cause::Transversality, "unresolved face derivative");
+                        return fail(Cause::Transversality, "unresolved face order or derivative");
                     split = std::min(split, d);
                     continue;
                 }
-                if (departure || (same && !root(lo) && !root(hi))) continue;
+                if (early == Interval::Bracket) {
+                    line.hi = mid;
+                    hi = center;
+                } else {
+                    line.lo = mid;
+                    lo = center;
+                }
                 Point candidate{};
                 if (!correct(line, candidate, false, &ends)) return false;
                 const double d = distance(candidate);
@@ -334,7 +356,8 @@ struct Tracer {
                 if (!self(self, a, d)) return false;
                 return face || event || self(self, d, b);
             };
-            if (split < first) {
+            // The unresolved half may overlap a hit before the proposed split.
+            if (split < INFINITY) {
                 if (first < INFINITY) out.rejected.push_back(hit);
                 return halves(split);
             }

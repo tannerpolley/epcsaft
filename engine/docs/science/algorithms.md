@@ -117,11 +117,21 @@ Before accepting an endpoint, intersect **both** faces of each coordinate
 with the swept rectangle $q+dv+sn$, $0\le d\le h$, $|s|\le h$. Include
 vacuum and possible returns to the starting face. Ignore only the resolved
 inward departure at $d=0$. Visit overlapping intervals in order of $d$.
-Sample $F$ and its derivative along each face at both ends and the midpoint.
-Equal signs can conceal an exit and re-entry. Split around turns toward
-zero, inconsistent orientations and lost interior brackets, visiting the
-earlier part first. A sampled turn away from zero with resolved like signs
-does not require localization of the maximum of $|F|$.
+Sample $F$ and its forward derivative along each face at both ends and the
+midpoint. Classify **each adjacent pair** before discarding a departure or
+a same-sign interval. Resolve $F_b-F_a$ against
+$e_{F_a}+e_{F_b}+\epsilon(|F_a|+|F_b|)$ and each oriented slope against
+its derivative error. Matching nonzero slopes require a change of the
+same sign between distinct samples. An opposite change proves a hidden
+reversal, even when both residuals have the same sign.
+
+For resolved like signs, a turn away from zero needs no localization of
+the maximum of $|F|$. A stationary endpoint can support the trend of the
+other slope, and equal values with two stationary endpoints support a
+constant face segment. Localize a turn toward zero to the scaled section
+tolerance or isolate the crossings. Split inconsistent or unresolved
+pairs and lost interior brackets, visiting the earlier part first.
+Retain unresolved pairs and retry if subdivision cannot establish order.
 
 Solve each isolated transverse bracket along the face with the same scalar
 corrector. Orient the tangent **at the root** with $v$ and require resolved

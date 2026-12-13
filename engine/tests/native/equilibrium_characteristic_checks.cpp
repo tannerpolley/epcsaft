@@ -337,6 +337,33 @@ void double_crossings() {
                             obscure, trace.points.back().temperature, work, int(trace.cause));
             }
         }
+    // Depart from r=2 with positive face slopes at x=0, 1/2 and 1, but F(1) < F(1/2).
+    // The second pair hides the first return at 0.8 and a re-entry at 0.99.
+    const CharacteristicRequest departure{Curve::Zeno, {1}, {1, 1}, {1, 0}, {2, 2}, {1, 2}, {1, 2},
+                                          {1, 0}, {1, 1.e-6, 1, 0}};
+    for (bool uncertain : {false, true}) {
+        std::size_t work = 0;
+        const auto trace = trace_level(departure, [&](double t, double rho) {
+            ++work;
+            const double x = t - 1, u = x + 0.05, product = (x - 0.8) * (x - 0.99);
+            const double f = rho - 2 + 0.1 * x * u * u * product;
+            const double g = 0.1 * u * ((u + 2 * x) * product + x * u * (2 * x - 1.79));
+            // Keep both signs resolved while the neighboring residual intervals overlap.
+            const double error = uncertain && rho == 2 ? std::abs(f) / 2 : 0;
+            return CharacteristicLevel{t * rho * (1 + rho * f), f, error, {g, 1}, {}, 1 + 2 * rho * f + rho * rho, 0};
+        });
+        CHECK(trace.attempts == 1 && trace.retries == 0 && trace.evaluations == work);
+        if (uncertain) {
+            CHECK(trace.stop == ContinuationStop::budget_exhausted && trace.first_failure == trace.cause);
+            CHECK(trace.cause == Cause::Transversality || trace.cause == Cause::Resolution);
+            CHECK(trace.points.size() == 1 && !trace.brackets.empty() && !trace.rejected.empty());
+            CHECK(trace.last_finite && trace.last_finite->temperature < 1.8);
+        } else {
+            verify(trace, Cause::Bound);
+            CHECK(trace.accepted_steps == 1 && trace.points.back().molar_density == 2);
+            CHECK(std::abs(trace.points.back().temperature - 1.8) <= tol);
+        }
+    }
     // Z = 1 + r (r-1) c(t). On r=1, M=(t-1.2)(t-1.6) is positive at both ends.
     // The corrected midpoint must stop the trace before the later temperature face.
     const CharacteristicRequest r{Curve::Zeno, {1}, {1, 1}, {1, 0.5}, {2, 1.5}, {1, 1}, {1, 1},
@@ -367,10 +394,11 @@ void exclusions_and_folds(const HelmholtzModel &methane) {
 
     auto cubic = binary_law(TemperatureLaw::Kij, {-0.009, -0.0168, -0.0148, -0.004});
     cubic.temperature_law_reference_k = {291};
-    first_face(HelmholtzModel(cubic),
-               {Curve::Zeno, {0.9, 0.1}, {20, 10000}, {288, 0}, {291, 15930},
-                {291, 15000}, {291, 15930}, {-1, 0}, {0.135, 1.e-6, 100, 12}},
-               {289.1, 15930}, {289.35, 15930}, 3);
+    for (auto [lower, step] : {CurvePair{288, 0.135}, CurvePair{285.5, 0.27}})
+        first_face(HelmholtzModel(cubic),
+                   {Curve::Zeno, {0.9, 0.1}, {20, 10000}, {lower, 0}, {291, 15930},
+                    {291, 15000}, {291, 15930}, {-1, 0}, {step, 1.e-6, 100, 12}},
+                   {289.1, 15930}, {289.35, 15930}, 3);
     double_crossings();
 
     r.composition = {0.999, 0.001};
