@@ -32,7 +32,7 @@ struct FitControls final {
     policy::SolverOptions solver_options;
     int maximum_iterations = 0;
     double maximum_elapsed_time_seconds = 0.0;
-    int workers = 0;  // processes evaluating state groups, this one included; 0: one per hardware thread
+    int workers = 0;  // native threads evaluating state groups or candidates, this one included; 0: one per hardware thread
     FitLoss loss{};
 };
 
@@ -351,10 +351,21 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
     const std::vector<Observation>* reconciled = nullptr);
 EPC_API std::vector<Observation> observations_at(const FitRequest& request, const std::vector<double>& optimizer,
     const std::vector<double>& errors);  // signed native differences or decades, for manufactured recovery
+std::chrono::steady_clock::time_point fit_deadline_after(double seconds);
+
+// Private to native candidate drivers. Returns the admitted prefix after all helpers join.
+enum class FitBatch { Screen, Evolution, Polish, Profile, Anchor };
+std::size_t run_fit_candidates(FitBatch batch, std::size_t count, int requested,
+    std::chrono::steady_clock::time_point deadline, const std::function<void(std::size_t)>& body);
+// Native overlap checks observe the actual inner evaluator, before any row partitioning.
+using CandidateProbe = void (*)(FitBatch, std::size_t, int);
+extern thread_local CandidateProbe candidate_probe;
+
 // The calling host may install a cancellation poll on its own thread.
 using FitInterruptPoll = bool (*)();
 EPC_API FitInterruptPoll set_fit_interrupt_poll(FitInterruptPoll poll);
 struct EPC_EXCEPTION FitInterrupted final {};
+void check_fit_interrupt();
 EPC_API FitResult fit(const FitRequest& request, const std::vector<Observation>& prediction_rows = {});
 EPC_API FitResult fit_from_start(FitRequest request, const std::vector<double>& start);
 // A null start uses the request's declared start without rebasing its physical values.

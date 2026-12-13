@@ -2,6 +2,7 @@
 #include "one_component_two_density_inputs.hpp"
 #include "core/bitwise_equal.hpp"
 #include "core/physical_constants.hpp"
+#include "core/trace.hpp"
 
 namespace regression_checks {
 namespace {
@@ -115,6 +116,231 @@ std::pair<FitResult, FitResult> recover(const std::string& id, FitRequest reques
     }
     return {std::move(result), std::move(parallel)};
 }
+}
+
+void check_reference_observations() {
+    constexpr auto liquid = DensityBranch::Liquid;
+    const auto gamma = O::InfiniteDilutionActivityCoefficient;
+    const auto energy = ParameterFamily::DispersionEnergyOverK;
+    for (const std::string name : {"binary", "associating", "brine"}) {
+        const bool brine = name == "brine", binary = name == "binary";
+        FitRequest request;
+        request.controls = budgeted_controls();
+        request.parameters = binary ? properties_support::neutral_binary() :
+            brine ? properties_support::nine_species() : properties_support::associating_binary();
+        for (std::size_t i : {0u, 1u}) {
+            const auto e = request.parameters.dispersion_energy_over_k[i];
+            request.coordinates.coordinates.push_back({{{energy, {i}}}, e, 10., e - 20., e + 20.});
+        }
+        const double t = binary ? 140. : brine ? 298.15 : 313.15, p = brine ? 1e5 : 2e6;
+        const HelmholtzModel model(request.parameters, request.coordinates.active_parameters());
+        const auto state = [&](const std::vector<double>& x) { return model.state_at_pressure(t, p, x, liquid, {}, true); };
+        Observation row;
+        row.temperature = t;
+        row.pressure = p;
+        row.branch = liquid;
+        if (!brine) {
+            row.pure_branches = {liquid, liquid};
+            const auto mix = state({.5, .5}), a = state({1., 0.}), b = state({0., 1.});
+            for (auto kind : {O::ExcessEnthalpy, O::ExcessVolume}) {
+                row.kind = kind;
+                row.composition = {.5, .5};
+                row.scale = kind == O::ExcessEnthalpy ? 100. : 1e-6;
+                request.observations.push_back(row);
+                const auto read = [&](const State& s) {
+                    return kind == O::ExcessEnthalpy ? s.caloric(PropertyObservable::ResidualEnthalpy).value() : s.molar_volume();
+                };
+                const auto prediction = predict(model, row);
+                CHECK(agree(name + "/" + prediction.unit, "excess", prediction.unit.c_str(), prediction.value.value(),
+                    read(mix) - .5 * (read(a) + read(b)), 0., 1e-10, fields({field("T", t), field("P", p)})));
+                row.composition = {1., 0.};
+                row.pure_branches[1] = DensityBranch::Unspecified;
+                const auto endpoint = predict(model, row);
+                CHECK(endpoint.value == 0. && differentiate(model, row, endpoint).value == std::vector<double>(2, 0.));
+                row.pure_branches[1] = liquid;
+            }
+            row.pure_branches.clear();
+        }
+        row.composition = brine ? std::vector<double>{.96, 0., 0., .02, .02, 0., 0., 0., 0.} : std::vector<double>{1., 0.};
+        row.species = {1};
+        row.kind = O::HenryConstant;
+        row.scale = p;
+        request.observations.push_back(row);
+        const auto phi = [](const State& s) { return s.log_fugacity_coefficient.value().at(1).value(); };
+        const auto h = predict(model, row);
+        CHECK(agree(name + "/H", "H", "Pa", h.value.value(), p * std::exp(phi(state(row.composition))), 0., 1e-10,
+            fields({field("T", t), field("P", p)})));
+        row.kind = gamma;
+        row.scale = 1.;
+        request.observations.push_back(row);
+        const auto limit = predict(model, row).value.value();
+        auto pure = std::vector<double>(row.composition.size());
+        pure[1] = 1.;
+        const auto denominator = phi(state(pure));
+        const auto defect = [&](double x) {
+            auto diluted = row.composition;
+            for (auto& fraction : diluted) fraction *= 1. - x;
+            diluted[1] = x;
+            return phi(state(diluted)) - denominator - limit;
+        };
+        // First-order convergence halves the defect. The quadratic correction shrinks by four.
+        const double coarse = defect(1e-3), fine = defect(5e-4), last = defect(2.5e-4);
+        CHECK(truth(name + "/dilution", 2 * std::abs(2 * last - fine) < std::abs(2 * fine - coarse)
+            && std::abs(2 * fine - coarse) < std::abs(fine) && std::abs(last) < std::abs(fine),
+            fields({field("coarse", coarse), field("fine", fine), field("last", last), field("limit", limit)})));
+        verify_columns("reference/" + name, request, evaluated_columns(request, {0., 0.}));
+        if (binary) {
+            auto tied = request;
+            auto& coordinates = tied.coordinates.coordinates;
+            const auto ratio = coordinates[1].origin / coordinates[0].origin;
+            coordinates.resize(1);
+            coordinates[0].targets.push_back({energy, {1}, ratio});
+            verify_columns("reference/tied", tied, evaluated_columns(tied, {0.}));
+            for (const auto& target : request.observations) {
+                auto individual = request;
+                individual.coordinates.coordinates.resize(1);
+                individual.observations = {target, target};
+                individual.observations.back().temperature += 2.;
+                CHECK(!same_state(individual.observations.front(), individual.observations.back()));
+                recover("reference/" + predict(model, target).unit, individual, {.25});
+            }
+        }
+        if (brine) {
+            row.kind = O::ExcessEnthalpy;
+            row.pure_branches.assign(row.composition.size(), liquid);
+            CHECK(predict(model, row).message.find("occupied ion") != std::string::npos);
+            row.kind = O::HenryConstant;
+            row.composition = pure;
+            row.species = {3};
+            CHECK(predict(model, row).message.find("neutral solute") != std::string::npos);
+        }
+    }
+    auto ternary = properties_support::neutral_ternary();
+    ternary.dispersion_energy_over_k[1] = 0.;
+    const HelmholtzModel singular(ternary, {{energy, {1}}, {ParameterFamily::SigmaConstant, {2}}});
+    Observation probe;
+    probe.temperature = 140.;
+    probe.pressure = 1e6;
+    probe.composition = {0., 0., 1.};
+    probe.branch = liquid;
+    probe.species = {1};
+    probe.kind = O::HenryConstant;
+    const auto center = predict(singular, probe);
+    const auto gradient = differentiate(singular, probe, center);
+    CHECK(center.value && gradient.central_value == center.value && gradient.status == ObservationStatus::ActionUnavailable);
+    CHECK(gradient.parameter_actions.at(0).status == PropertyActionStatus::UnlikeEnergyRoot &&
+        !gradient.parameter_actions[0].action && std::isfinite(gradient.value.at(1)));
+    const HelmholtzModel neutral(properties_support::neutral_ternary(), {{energy, {2}}});
+    probe.species = {0};
+    probe.pressure = 1e5;
+    auto refused = probe;
+    refused.kind = gamma;
+    const auto unavailable = predict(neutral, refused);
+    CHECK(unavailable.status == ObservationStatus::ReferenceUnavailable && unavailable.message.find("pure liquid") != std::string::npos);
+    const auto single = differentiate(neutral, probe, unavailable);
+    const auto actions = differentiate_group(neutral, {&refused, &probe}, unavailable);
+    CHECK(actions[0].status == unavailable.status && actions[1].status == ObservationStatus::Available);
+    CHECK(single.status == ObservationStatus::Available && single.central_value == predict(neutral, probe).value &&
+        single.value == actions[1].value);
+    CHECK(differentiate(singular, probe, unavailable).status == ObservationStatus::CentralSolveUnavailable);
+    auto missing = probe;
+    missing.species = {1};
+    CHECK(differentiate(neutral, missing, unavailable).status == ObservationStatus::CentralSolveUnavailable);
+    missing = probe;
+    missing.pressure *= 2.;
+    CHECK(differentiate(neutral, missing, unavailable).status == ObservationStatus::CentralSolveUnavailable);
+    probe.kind = O::ExcessVolume;
+    probe.composition = {.5, 0., .5};
+    probe.pure_branches = {liquid, DensityBranch::Unspecified, liquid};
+    const auto bad = predict(neutral, probe);
+    CHECK(bad.status == ObservationStatus::ReferenceUnavailable && bad.message.find("pure component 0") != std::string::npos);
+}
+
+void check_insertion_batch() {
+    FitRequest request;
+    request.parameters = properties_support::neutral_ternary();
+    const auto energy = request.parameters.dispersion_energy_over_k[2];
+    request.coordinates.coordinates = {{{{ParameterFamily::DispersionEnergyOverK, {2}}}, energy, 10., energy - 20., energy + 20.}};
+    auto h = density(140., 1e5, {0., 0., 1.}, DensityBranch::Liquid);
+    h.kind = O::HenryConstant;
+    h.form = ResidualForm::Difference;
+    h.scale = 1e5;
+    h.species = {0};
+    auto gamma = h;
+    gamma.species = {1};
+    gamma.kind = O::InfiniteDilutionActivityCoefficient;
+    gamma.scale = 1.;
+    auto other = h;
+    other.species = {1};
+    request.observations = {gamma, h, other, h};
+    const HelmholtzModel model(request.parameters, request.coordinates.active_parameters());
+    const auto probes = henry_constants(model, h.temperature, h.pressure, h.composition, {0, 1});
+    // Adding a Henry-only probe needs neither another background nor a pure liquid.
+    core::CalculationWork activity;
+    CHECK(predict(model, gamma).value);
+    const auto activity_calls = activity.counts().root_calls;
+    core::Capture trace;
+    core::CalculationWork work;
+    const auto at = evaluated_columns(request, {0.});
+    const auto insertion_batches = [](const core::Capture& capture) {
+        const auto& spans = capture.trace().spans;
+        return std::count_if(spans.begin(), spans.end(),
+            [](const auto& span) { return std::string_view(span.name) == "henry_constants"; });
+    };
+    const auto batches = insertion_batches(trace);
+    CHECK(truth("insertion/shared-background", batches == 1 && work.counts().root_calls == activity_calls,
+        fields({field("batches", batches), field("density_calls", work.counts().root_calls), field("gamma_only", activity_calls)})));
+    for (std::size_t i = 0; i < request.observations.size(); ++i) {
+        const auto& row = request.observations[i];
+        const auto& probe = probes.at(row.species.front());
+        const auto& column = probe.parameter_columns.at(0);
+        CHECK(at.predictions[i] == (row.kind == O::HenryConstant ? probe.henry_constant_px : probe.log_gamma_infinity));
+        CHECK(at.gradient[i] == (row.kind == O::HenryConstant ? column.henry_constant_px : column.log_gamma_infinity));
+    }
+    auto refused = gamma;
+    refused.species = {0};
+    gamma.observed = at.predictions[0];
+    h.observed = at.predictions[1];
+    request.controls = budgeted_controls();
+    request.observations = {gamma, h, refused, other, h};
+    request.weights = {1., 1., 0., 0., 0.};
+    const auto report = fit(request);
+    CHECK(report.usable && report.statuses.at(2) == ObservationStatus::ReferenceUnavailable);
+    CHECK(report.predictions.at(3) == at.predictions[2] && report.predictions.at(4) == at.predictions[1]);
+    request.weights[2] = 1.;
+    const auto rejected = fit(request);
+    CHECK(!rejected.usable && !rejected.failures.empty() && rejected.failures.front().observation == 2 &&
+        rejected.failures.front().status == ObservationStatus::ReferenceUnavailable);
+
+    // A missing pure-liquid reference must not split the post-fit prediction batch.
+    request.observations = {h};
+    request.weights.clear();
+    const auto traced = [&](const std::vector<Observation>& rows) {
+        core::Capture capture;
+        auto result = fit(request, rows);
+        CHECK(result.usable);
+        return std::pair{std::move(result.prediction_uncertainty), insertion_batches(capture)};
+    };
+    std::vector<Observation> pair{refused, h};
+    for (const bool columns : {false, true}) {
+        if (columns) request.uncertainty.emplace().output_sigma = {1.};
+        const auto baseline = traced({}).second;
+        const auto [single, control] = traced({h});
+        CHECK(control == baseline + 1 && single.at(0).value == h.observed);
+        if (columns) CHECK(single[0].variance && *single[0].variance > 0.);
+        for (std::size_t bad : {0, 1}) {
+            const auto [rows, calls] = traced(pair);
+            const auto& missing = rows.at(bad);
+            const auto& valid = rows.at(1 - bad);
+            CHECK(missing.observation_status == ObservationStatus::ReferenceUnavailable && !missing.value
+                && !missing.variance && missing.message.find("pure liquid") != std::string::npos);
+            CHECK(valid.observation_status == ObservationStatus::Available && valid.value == single[0].value
+                && valid.variance == single[0].variance);
+            const auto id = std::string(columns ? "insertion/variance/" : "insertion/prediction/") + std::to_string(bad);
+            CHECK(truth(id, calls == control, fields({field("fit", baseline), field("single", control), field("pair", calls)})));
+            std::swap(pair[0], pair[1]);
+        }
+    }
 }
 
 void check_permittivity_coordinates() {
@@ -231,6 +457,136 @@ void check_permittivity_coordinates() {
         const auto state = HelmholtzModel(p, selected).state(t, density_value, x);
         CHECK(agree(form == PermittivityForm::ComponentMixing ? "permittivity/component" : "permittivity/full",
             "de/db_ion", "1/K", state.permittivity_parameter_derivative[1].value(), x[1] / t, 0, 1e-10, ""));
+    }
+}
+
+void check_response_observations() {
+    auto request = propane_request();
+    auto thermal = caloric_specification_checks::records(true);
+    thermal.component_intervals[0][0].lower = 290.0;
+    request.thermochemistry = thermal;
+    auto row = density(290.0, 1e6, {1.0}, DensityBranch::Liquid);
+    row.form = ResidualForm::Difference;
+    row.scale = 1.0;
+    for (auto kind : {O::JouleThomson, O::ThermalExpansivity, O::IsothermalCompressibility, O::SpeedOfSound,
+                      O::IsobaricHeatCapacity, O::Density, O::ThermalExpansivity}) {
+        row.kind = kind;
+        request.observations.push_back(row);
+    }
+    const auto at = evaluated_columns(request, {0.0, 0.0});
+    const auto& y = at.predictions;
+    CHECK(agree("response/JT", "mu_JT", "K/Pa", y[0], (row.temperature * y[1] - 1.0) / (y[5] * y[4]), 0.0, 1e-10,
+        fields({field("alpha_P", y[1]), field("rho", y[5]), field("cp", y[4])})));
+    CHECK(y[1] == y[6] && at.gradient[2] == at.gradient[12] && at.gradient[3] == at.gradient[13]);
+    const auto& jt = request.observations[0];
+    CHECK(same_state(jt, row));
+    row.branch = DensityBranch::Vapor;
+    CHECK(!same_state(jt, row));
+
+    const HelmholtzModel model(request.parameters, {}, thermal);
+    auto center = predict(model, jt);
+    ObservationInputDirection temperature;
+    temperature.state.temperature_k = 1.0;
+    temperature.state.feed_amounts_mol = {0.0};
+    const auto actions = differentiate_group(model, {&jt, &request.observations[1]}, center, {}, {temperature});
+    CHECK(actions[0].status == ObservationStatus::ActionUnavailable && actions[0].message.find("thermal_boundary") != std::string::npos);
+    CHECK(actions[1].status == ObservationStatus::Available && std::isfinite(actions[1].value.at(0)));
+    // A pressure solve normally filters unstable roots. Exercise the projection guard at the singular limit.
+    center.state->pressure_density_derivative = 0.0;
+    project_prediction(model, jt, center);
+    CHECK(center.status == ObservationStatus::DensityUnavailable && !center.value && center.message.find("slope") != std::string::npos);
+
+    auto ions = properties_support::aqueous_electrolyte();
+    ions.molar_mass_kg_per_mol[1] = 0.0;
+    thermal.component_intervals.resize(3, thermal.component_intervals.front());
+    const HelmholtzModel brine(ions, {{ParameterFamily::DispersionEnergyOverK, {1}}}, thermal);
+    row = jt;
+    row.temperature = 298.15;
+    row.pressure = 1e5;
+    row.composition = {0.96, 0.02, 0.02};
+    temperature.state.feed_amounts_mol.resize(3);
+    const auto mixed = [&](const HelmholtzModel& fluid, O refused, ObservationStatus cause, O available) {
+        auto bad = row, good = row;
+        bad.kind = refused;
+        good.kind = available;
+        const auto failure = predict(fluid, bad);
+        const auto witness = predict(fluid, good);
+        CHECK(failure.status == cause && !failure.value && witness.status == ObservationStatus::Available);
+        const auto expected = differentiate_group(fluid, {&good}, witness, {}, {temperature}).front();
+        CHECK(expected.status == ObservationStatus::Available && expected.value.size() == 2);
+        std::vector<const Observation*> rows{&bad, &good};
+        for (std::size_t rejected : {0, 1}) {
+            auto shared = rejected == 0 ? failure : witness;
+            const auto group = differentiate_group(fluid, rows, shared, {}, {temperature});
+            const auto& valid = group[1 - rejected];
+            const auto& invalid = group[rejected];
+            CHECK(valid.status == ObservationStatus::Available && valid.value == expected.value);
+            CHECK(invalid.status == cause && invalid.message == failure.message && invalid.value.empty());
+            project_prediction(fluid, good, shared);
+            CHECK(shared.status == ObservationStatus::Available && shared.value == witness.value);
+            std::swap(rows[0], rows[1]);
+        }
+    };
+    mixed(brine, O::SpeedOfSound, ObservationStatus::MissingMolarMass, O::JouleThomson);
+    const HelmholtzModel no_thermal(request.parameters, {{ParameterFamily::DispersionEnergyOverK, {0}}});
+    row = jt;
+    temperature.state.feed_amounts_mol.resize(1);
+    mixed(no_thermal, O::JouleThomson, ObservationStatus::ThermochemistryUnavailable, O::IsothermalCompressibility);
+    mixed(no_thermal, O::SpeedOfSound, ObservationStatus::ThermochemistryUnavailable, O::ThermalExpansivity);
+
+    FitRequest ethane;
+    ethane.parameters = properties_support::ethane();
+    ethane.controls = budgeted_controls();
+    auto& diameter = ethane.coordinates.coordinates.emplace_back();
+    diameter.targets = {{ParameterFamily::SigmaConstant, {0}}};
+    diameter.origin = ethane.parameters.sigma_constant[0];
+    diameter.scale = 0.1;
+    auto alpha = jt;
+    alpha.branch = DensityBranch::Vapor;
+    alpha.kind = O::ThermalExpansivity;
+    alpha.observed = predict(HelmholtzModel(ethane.parameters), alpha).value.value();
+    auto missing = alpha;
+    missing.kind = O::JouleThomson;
+    ethane.observations = {alpha};
+    const auto traced = [](const FitRequest& fit_request, const std::vector<Observation>& predictions) {
+        core::CalculationWork work;
+        auto result = fit(fit_request, predictions);
+        CHECK(result.usable && work.counts().root_calls > 0);
+        return std::pair{std::move(result), work.counts().root_calls};
+    };
+    const auto baseline = traced(ethane, {}).second;
+    auto measured = ethane;
+    measured.uncertainty.emplace().output_sigma = {1.0};
+    const auto single_solves = traced(measured, {alpha}).second;
+    std::vector<Observation> pair{missing, alpha};
+    for (std::size_t bad : {0, 1}) {
+        auto checks = ethane;
+        checks.observations.insert(checks.observations.end(), pair.begin(), pair.end());
+        checks.weights = {1, 0, 0};
+        const auto [reported, check_solves] = traced(checks, {});
+        CHECK(reported.statuses[1 + bad] == ObservationStatus::ThermochemistryUnavailable);
+        CHECK(reported.statuses[2 - bad] == ObservationStatus::Available && reported.predictions[2 - bad] == alpha.observed);
+        const auto [predicted, prediction_solves] = traced(ethane, pair);
+        const auto& refused = predicted.prediction_uncertainty.at(bad);
+        const auto& valid = predicted.prediction_uncertainty.at(1 - bad);
+        CHECK(refused.observation_status == ObservationStatus::ThermochemistryUnavailable
+            && refused.message == "missing_record" && !refused.value && !refused.variance);
+        CHECK(valid.observation_status == ObservationStatus::Available && valid.value == alpha.observed);
+        const auto [propagated, column_solves] = traced(measured, pair);
+        const auto& variance = propagated.prediction_uncertainty.at(1 - bad);
+        // One parameter fitted to one measurement reproduces its declared variance.
+        const auto id = "response/report/JT-" + std::to_string(bad);
+        CHECK(variance.variance && agree(id, "expansivity variance", "1/K^2", *variance.variance, 1.0, 0, 1e-10,
+            fields({field("alpha_P", *valid.value), field("cause", refused.message)})));
+        CHECK(truth(id + "/work", check_solves == baseline + 1 && prediction_solves == baseline + 1
+            && column_solves == single_solves, fields({field("fit", baseline), field("check", check_solves),
+                field("prediction", prediction_solves), field("single", single_solves), field("columns", column_solves)})));
+        checks.observations = pair;
+        checks.weights.clear();
+        const auto rejected = fit(checks);
+        CHECK(!rejected.usable && rejected.failures.at(0).observation == bad
+            && rejected.failures.at(0).status == ObservationStatus::ThermochemistryUnavailable);
+        std::swap(pair[0], pair[1]);
     }
 }
 
@@ -578,6 +934,9 @@ void check_cell_potential() {
 int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
+        {{"native.regression.reference-observations", "reference"}, check_reference_observations},
+        {{"native.regression.insertion-batch", "insertion-batch"}, check_insertion_batch},
+        {{"native.regression.response-observations", "response"}, check_response_observations},
         {{"native.regression.virial-observations", "virial"}, check_virial_observations},
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},
         {{"native.regression.caloric-observation-kinds", "caloric"}, check_caloric_observation_kinds},

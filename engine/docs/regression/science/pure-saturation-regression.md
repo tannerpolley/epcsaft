@@ -61,9 +61,17 @@ declared problem; a mass basis multiplies by the fixed molar masses.
 | LogEquilibriumConstant | fixed positive `problem.temperature.value`, named `reaction`, declared source record | `evaluate_reaction_properties` for a/b/c/d, or ln(scalar K); no equilibrium solve | 1 |
 | SecondVirial | positive $T$ (K), normalized mole fractions, neutral model | Properties $B$ at zero density (EqID: `neutral_virial_coefficients`) | m³/mol |
 | ThirdVirial | same as SecondVirial | Properties $C$ at zero density (EqID: `neutral_virial_coefficients`) | m⁶/mol² |
+| ExcessEnthalpy | $T,P,x$, mixture branch and occupied pure branches | $h^E$ from residual enthalpies (EqID: `excess_and_mixing_properties`) | J/mol |
+| ExcessVolume | same as ExcessEnthalpy | $v^E$ from molar volumes (EqID: `excess_and_mixing_properties`) | m³/mol |
+| InfiniteDilutionActivityCoefficient | $T,P$, liquid background and absent neutral probe $i$ | $\ln\gamma_i^\infty$ relative to pure liquid (EqID: `henry_constant_px`) | 1 |
+| HenryConstant | same as InfiniteDilutionActivityCoefficient | $H_i^{px}$ independent of pure liquid availability (EqID: `henry_constant_px`) | Pa |
 | CellPotential | One fixed-T/P liquid, positive electron count, charge-neutral activity terms and named calibration law | Nernst potential using the solved liquid activities and a separate four-coefficient calibration law | V |
 | IsobaricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, fixed thermochemistry record | pressure closure `state_at_pressure`; total molar $c_p$ | J mol$^{-1}$ K$^{-1}$ |
 | IsochoricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, thermochemistry covering $T$ | pressure closure and Properties first actions for total molar $c_v$ (EqID: `total_heat_capacity_cv`) | J mol$^{-1}$ K$^{-1}$ |
+| IsothermalCompressibility | fixed $T$, $P$, normalized $\mathbf{x}$ and declared branch | State and Properties pressure actions (EqID: `isothermal_compressibility`) | Pa$^{-1}$ |
+| ThermalExpansivity | same as IsothermalCompressibility | isobaric expansivity (EqID: `isobaric_expansivity`) | K$^{-1}$ |
+| JouleThomson | same state with thermochemistry covering $T$ | Joule–Thomson coefficient (EqID: `joule_thomson_coefficient`) | K/Pa |
+| SpeedOfSound | same as JouleThomson with molar masses for all occupied species | frozen-composition sound speed (EqID: `speed_of_sound`) | m/s |
 | EquilibriumIsobaricHeatCapacity | driven $T/P$ or PH (free $T$, fixed $P$, enthalpy target), declared equilibrium/feed, fixed record thermochemistry and source references | Equilibrium's extensive H thermal A1 divided by the feed sum and thermal increment (driven $T/P$), or the enthalpy increment over the feed sum and the temperature A1 along the enthalpy target (PH) (EqID: `equilibrium_isobaric_heat_capacity`) | J mol-feed$^{-1}$ K$^{-1}$ |
 | AdditionEnthalpy | declared initial and final `Problem`s, positive `feed_amount` $n_{add}$, and feed `temperature`, `pressure`, `composition` $\mathbf y$, and `branch` | Parameter regression; total-system enthalpy increment less feed enthalpy (EqID: `finite_addition_enthalpy`) | J mol$^{-1}$ of total added feed |
 | PhaseDensity | a declared specification, phase $p$ | the driver's phase molar density | mol m$^{-3}$ or kg m$^{-3}$ |

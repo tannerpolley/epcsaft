@@ -1008,7 +1008,8 @@ struct HenryConstant final {
     std::vector<HenryParameterColumn> parameter_columns;
 };
 EPC_API std::vector<HenryConstant> henry_constants(const HelmholtzModel& model, double temperature, double pressure,
-    const std::vector<double>& background, const std::vector<std::size_t>& solute_indices);
+    const std::vector<double>& background, const std::vector<std::size_t>& solute_indices,
+    const std::vector<std::size_t>* activity_solutes = nullptr);  // Default: qualify pure liquids for all probes.
 
 struct SechenovEndpoint final {
     double molality;  // mol of formula units / kg of solvent
@@ -1232,7 +1233,8 @@ inline std::optional<std::string> liquid_reference_refusal(const State& state) {
 }
 // Anchored closure, regularity-checked; a failed anchor is retried once cold on the same branch.
 State close_density(const HelmholtzModel& model, double temperature, double pressure,
-                    const std::vector<double>& composition, DensityBranch branch, std::optional<double> prior_density, bool fixed_parameters = false);
+                    const std::vector<double>& composition, DensityBranch branch, std::optional<double> prior_density, bool fixed_parameters = false,
+                    bool derived_properties = false);
 }  // namespace properties
 
 }  // namespace epcsaft
