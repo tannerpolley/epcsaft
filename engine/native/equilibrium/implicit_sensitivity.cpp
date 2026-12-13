@@ -1187,7 +1187,9 @@ std::vector<SolvedStateActionBatch> run_actions(const CompiledSystem& c, const E
 }  // namespace
 
 bool action_detail::intensive_phase_read(Kind k) {
-    return field(k).domain == Domain::Phase && k != Kind::PhaseAmount && k != Kind::PhaseComponentAmount && k != Kind::PhaseVolume;
+    // The absent phase contributes zero moles to both its amount and its share of the fluid.
+    return field(k).domain == Domain::Phase && k != Kind::PhaseAmount && k != Kind::PhaseFraction &&
+           k != Kind::PhaseComponentAmount && k != Kind::PhaseVolume;
 }
 
 action_detail::LimitAction action_detail::limit_action(const CompiledSystem& c, Center& center, const SolvedStateActionRequest& request) {
