@@ -134,7 +134,7 @@ void register_regression(nb::module_& module) {
             return p.reference_center ? p.reference_center->mixing : std::nullopt;
         })
         .def_prop_ro("insertion", [](const Prediction& p) {
-            return p.reference_center ? p.reference_center->insertion : std::nullopt;
+            return p.insertion ? std::optional{*p.insertion} : std::nullopt;
         })
         .def_prop_ro("countercurrent_stages", [](const Prediction& p) {
             return p.countercurrent ? p.countercurrent->solved : std::vector<std::optional<equilibrium::EquilibriumResult>>{};

@@ -32,6 +32,7 @@ EPC_API bool addition(ObservationKind kind);
 EPC_API bool pressure_closed(ObservationKind kind);
 EPC_API bool electrolyte_observation(ObservationKind kind);
 bool direct_observation(ObservationKind kind);
+bool insertion_observation(ObservationKind kind);
 bool batchable(ObservationKind kind);
 enum class ResidualForm { Difference, LogRatio };
 enum class ObservationStatus {
@@ -143,9 +144,10 @@ struct Prediction final {
         std::shared_ptr<const char> model;
         Observation declaration;
         std::optional<MixingProperties> mixing;
-        std::optional<HenryConstant> insertion;
+        std::vector<HenryConstant> insertions;
     };
     std::shared_ptr<const ReferenceCenter> reference_center;
+    std::shared_ptr<const HenryConstant> insertion;  // Selected probe in the shared reference center.
     class VirialCenter;
     std::shared_ptr<const VirialCenter> virial_center;
     class ElectrolyteCenter;

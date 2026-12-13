@@ -4244,11 +4244,13 @@ anchor the pressure actions. Subtract the mole-weighted pure actions from
 the mixture action, using residual enthalpy and $dv=-d\rho/\rho^2$.
 The ideal thermal terms cancel at common temperature.
 
-`HenryConstant` and `InfiniteDilutionActivityCoefficient` share the neutral
-insertion in `Prediction.insertion` for the same absent probe and normalized
-electroneutral liquid background at fixed $T,P$ (EqID: `henry_constant_px`).
+`HenryConstant` and `InfiniteDilutionActivityCoefficient` batch the distinct
+requested probes on each identical normalized electroneutral liquid background
+at fixed $T,P$ (EqID: `henry_constant_px`). Each row selects its component
+in `Prediction.insertion`, including when another row was refused.
 Read $H^{px}$ in Pa and $\ln\gamma^\infty$ directly with their respective
-parameter columns. Only the latter needs a qualified pure liquid. All four
+parameter columns. A fit requests a pure liquid only for probes with an
+activity row. A standalone prediction retains both outputs. All four
 rows retain individual parameter action failures and use the ordinary
 coordinate map with zero reaction derivatives. They take fixed inputs.
 Use Difference for signed data. LogRatio requires positive target and prediction.

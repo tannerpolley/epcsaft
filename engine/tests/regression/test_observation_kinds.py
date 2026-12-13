@@ -515,7 +515,7 @@ def test_virial_admission_and_individual_refusals() -> None:
 
 def test_reference_rows_by_name() -> None:
     parameters = synthetic_parameters([(16.04, 1., 3.7039, 150.03), ETHANE], [("k_ij", (0, 1), 0.)])
-    model = Mixture(parameters)
+    model = Mixture(parameters, solver_options={"EQUILIBRIUM_ROW_RESIDUAL": 1e-7})
     x = {"s1": 0.5, "s0": 0.5}
     phases = dict.fromkeys(x, "liquid")
     rows = [
@@ -526,6 +526,8 @@ def test_reference_rows_by_name() -> None:
                 for declare in (reg.infinite_dilution_activity_coefficient, reg.henry_constant))
     predictions = [reg.predict(model, item) for item in rows]
     assert [p.unit for p in predictions] == ["J/mol", "m^3/mol", "1", "Pa"]
+    assert [entry["value"] for p in predictions for entry in p.solver_options
+            if entry["name"] == "EQUILIBRIUM_ROW_RESIDUAL"] == [1e-7] * len(rows)
     assert all(p.status == STATUS.Available for p in predictions)
     mixing, insertion = predictions[0].mixing, predictions[-1].insertion
     assert mixing is not None and insertion is not None

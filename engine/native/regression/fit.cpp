@@ -609,7 +609,8 @@ struct ObservationEvaluator::Impl final {
             || (pressure_closed(row.kind) ? core::bitwise_equal(std::array{row.temperature, row.pressure}, std::array{prior.temperature, prior.pressure})
                 && core::bitwise_equal(row.composition, prior.composition) && row.branch == prior.branch : same_state(row, prior));
         if (!unchanged) seed = nullptr;
-        const auto admission = compiled_admission ? graph.select(g, rows) : std::vector<const Observation*>{};
+        const auto admission = insertion_observation(row.kind) ? graph.select(g, rows, &weights)
+            : compiled_admission ? graph.select(g, rows) : std::vector<const Observation*>{};
         static const std::optional<equilibrium::EquilibriumResult> cold;
         const auto& start = previous ? previous->solved : cold;
         set_previous_initial(cache.references, previous);
@@ -1522,11 +1523,17 @@ std::vector<CheckResult> evaluate_checks(const FitRequest& request, const Parame
             if (request.expired()) break;
             const auto g = graph.anchor[i];
             auto& center = centers[g];
-            validate(observations[i], owner, center.compiled ? &*center.compiled : nullptr, request.calibration_laws);
+            std::vector<const Observation*> probes;
+            if (insertion_observation(observations[i].kind)) {
+                if (i == g) {
+                    probes = graph.select(g, observations);
+                    for (const auto* probe : probes) validate(*probe, owner, nullptr, request.calibration_laws);
+                }
+            } else validate(observations[i], owner, center.compiled ? &*center.compiled : nullptr, request.calibration_laws);
             if (request.expired()) break;
-            if (center.status != ObservationStatus::Available)
+            if (center.status != ObservationStatus::Available && !center.reference_center)
                 center = predict(owner, observations[i], {}, {}, &references, nullptr, nullptr, false,
-                    request.evaluation_deadline.value_or(std::chrono::steady_clock::time_point::max()), {}, false,
+                    request.evaluation_deadline.value_or(std::chrono::steady_clock::time_point::max()), probes, false,
                     nullptr, nullptr, request.calibration_laws);
             else project_prediction(owner, observations[i], center, request.calibration_laws);
             if (candidate && !request.required_predictions.empty() && request.required_predictions.at(i) && refreshed(i)) {

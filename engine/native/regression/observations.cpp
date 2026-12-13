@@ -154,6 +154,7 @@ static bool same_pressure_point(const Observation& a, const Observation& b) {
 bool addition(O k) { return spec(k).owner == Owner::Addition; }
 bool pressure_closed(O k) { return spec(k).owner == Owner::Pressure || spec(k).owner == Owner::Response; }
 bool electrolyte_observation(O k) { return spec(k).owner == Owner::Electrolyte; }
+bool insertion_observation(O k) { return spec(k).owner == Owner::Insertion; }
 static bool reference_property(Owner owner) { return owner == Owner::Excess || owner == Owner::Insertion; }
 bool direct_observation(O k) {
     return reference_property(spec(k).owner) || pressure_closed(k) || electrolyte_observation(k) || spec(k).owner == Owner::Virial;
@@ -239,8 +240,7 @@ bool same_state(const Observation& left, const Observation& right) {
     const auto owner = spec(left.kind).owner;
     if (left.countercurrent || right.countercurrent || !batchable(left.kind) || owner != spec(right.kind).owner) return false;
     if (owner == Owner::Excess) return same_pressure_point(left, right) && left.pure_branches == right.pure_branches;
-    if (owner == Owner::Insertion) return same_pressure_point(left, right) && left.species == right.species;
-    if (owner == Owner::Response) return same_pressure_point(left, right);
+    if (owner == Owner::Insertion || owner == Owner::Response) return same_pressure_point(left, right);
     if (owner == Owner::Virial)
         return core::bitwise_equal(left.temperature, right.temperature) && core::bitwise_equal(left.composition, right.composition);
     if (owner == Owner::Electrolyte)
@@ -1228,11 +1228,19 @@ void project_prediction(const HelmholtzModel& model, const Observation& row, Pre
         result.value.reset();
         result.residual.reset();
         result.message.clear();
+        result.insertion.reset();
         const auto& center = result.reference_center;
         if (!center || center->model != model.identity() || !same_state(center->declaration, row))
             return refuse(result, Status::CentralSolveUnavailable, "reference prediction model or state mismatch");
         if (owner == Owner::Insertion) {
-            const auto& probe = *center->insertion;
+            const auto& probes = center->insertions;
+            const auto found = std::find_if(probes.begin(), probes.end(), [&](const auto& item) {
+                return row.species.size() == 1 && item.component_index == row.species.front();
+            });
+            if (found == probes.end())
+                return refuse(result, Status::CentralSolveUnavailable, "insertion probe missing from reference prediction");
+            result.insertion = {center, &*found};
+            const auto& probe = *found;
             const bool gamma = row.kind == O::InfiniteDilutionActivityCoefficient;
             if (auto value = gamma ? probe.log_gamma_infinity : probe.henry_constant_px) return finish(result, row, *value);
             if (gamma && !probe.pure_liquid.cause.empty())
@@ -1846,14 +1854,24 @@ Prediction predict(const HelmholtzModel& model, const Observation& row, const st
     case Owner::Excess:
     case Owner::Insertion: {
         Prediction result;
+        result.solver_options = model.solver_options();
         auto center = std::make_shared<Prediction::ReferenceCenter>();
         center->model = model.identity();
         center->declaration = row;
         if (spec(row.kind).owner == Owner::Excess)
             center->mixing = model.mixing_properties(row.temperature, row.pressure, row.composition, row.branch,
                 row.pure_branches, {MixingQuantity::ExcessEnthalpy, MixingQuantity::ExcessVolume});
-        else
-            center->insertion = henry_constants(model, row.temperature, row.pressure, row.composition, row.species).front();
+        else {
+            auto probes = row.species;
+            std::vector<std::size_t> activities;
+            for (const auto* item : admission) {
+                const auto i = item->species.at(0);
+                if (std::find(probes.begin(), probes.end(), i) == probes.end()) probes.push_back(i);
+                if (item->kind == O::InfiniteDilutionActivityCoefficient) activities.push_back(i);
+            }
+            center->insertions = henry_constants(model, row.temperature, row.pressure, row.composition, probes,
+                admission.empty() ? nullptr : &activities);
+        }
         result.reference_center = std::move(center);
         project_prediction(model, row, result);
         return result;
@@ -2384,7 +2402,7 @@ static std::vector<PredictionGradient> reference_gradients(const HelmholtzModel&
             for (auto& action : result.parameter_actions) action.status = A::Available;
         } else {
             const bool gamma = row.kind == O::InfiniteDilutionActivityCoefficient;
-            const auto& columns = center.reference_center->insertion->parameter_columns;
+            const auto& columns = projected.insertion->parameter_columns;
             for (std::size_t k = 0; k < active; ++k) {
                 const auto& c = columns[k];
                 const auto& value = gamma ? c.log_gamma_infinity : c.henry_constant_px;
@@ -2531,7 +2549,8 @@ std::vector<PredictionGradient> differentiate_group(const HelmholtzModel& model,
 }
 
 PredictionGradient differentiate(const HelmholtzModel& model, const Observation& row, const Prediction& center, const CalibrationLaws& calibration_laws) {
-    if (!electrolyte_observation(row.kind) && center.status != Status::Available) return unavailable_gradient(center);
+    if (center.status != Status::Available && !electrolyte_observation(row.kind)
+        && !(center.reference_center && reference_property(spec(row.kind).owner))) return unavailable_gradient(center);
     return differentiate_group(model, {&row}, center, {}, {}, {}, nullptr, calibration_laws).front();
 }
 

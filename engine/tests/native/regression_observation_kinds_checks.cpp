@@ -2,6 +2,7 @@
 #include "one_component_two_density_inputs.hpp"
 #include "core/bitwise_equal.hpp"
 #include "core/physical_constants.hpp"
+#include "core/trace.hpp"
 
 namespace regression_checks {
 namespace {
@@ -210,17 +211,77 @@ void check_reference_observations() {
     refused.kind = gamma;
     const auto unavailable = predict(neutral, refused);
     CHECK(unavailable.status == ObservationStatus::ReferenceUnavailable && unavailable.message.find("pure liquid") != std::string::npos);
-    auto projected = unavailable;
-    project_prediction(neutral, probe, projected);
-    CHECK(projected.status == ObservationStatus::Available && projected.value);
+    const auto single = differentiate(neutral, probe, unavailable);
     const auto actions = differentiate_group(neutral, {&refused, &probe}, unavailable);
-    CHECK(actions[0].status == unavailable.status && actions[1].status == ObservationStatus::Available &&
-        actions[1].value == differentiate(neutral, probe, projected).value);
+    CHECK(actions[0].status == unavailable.status && actions[1].status == ObservationStatus::Available);
+    CHECK(single.status == ObservationStatus::Available && single.central_value == predict(neutral, probe).value &&
+        single.value == actions[1].value);
+    CHECK(differentiate(singular, probe, unavailable).status == ObservationStatus::CentralSolveUnavailable);
+    auto missing = probe;
+    missing.species = {1};
+    CHECK(differentiate(neutral, missing, unavailable).status == ObservationStatus::CentralSolveUnavailable);
+    missing = probe;
+    missing.pressure *= 2.;
+    CHECK(differentiate(neutral, missing, unavailable).status == ObservationStatus::CentralSolveUnavailable);
     probe.kind = O::ExcessVolume;
     probe.composition = {.5, 0., .5};
     probe.pure_branches = {liquid, DensityBranch::Unspecified, liquid};
     const auto bad = predict(neutral, probe);
     CHECK(bad.status == ObservationStatus::ReferenceUnavailable && bad.message.find("pure component 0") != std::string::npos);
+}
+
+void check_insertion_batch() {
+    FitRequest request;
+    request.parameters = properties_support::neutral_ternary();
+    const auto energy = request.parameters.dispersion_energy_over_k[2];
+    request.coordinates.coordinates = {{{{ParameterFamily::DispersionEnergyOverK, {2}}}, energy, 10., energy - 20., energy + 20.}};
+    auto h = density(140., 1e5, {0., 0., 1.}, DensityBranch::Liquid);
+    h.kind = O::HenryConstant;
+    h.form = ResidualForm::Difference;
+    h.scale = 1e5;
+    h.species = {0};
+    auto gamma = h;
+    gamma.species = {1};
+    gamma.kind = O::InfiniteDilutionActivityCoefficient;
+    gamma.scale = 1.;
+    auto other = h;
+    other.species = {1};
+    request.observations = {gamma, h, other, h};
+    const HelmholtzModel model(request.parameters, request.coordinates.active_parameters());
+    const auto probes = henry_constants(model, h.temperature, h.pressure, h.composition, {0, 1});
+    // Adding a Henry-only probe needs neither another background nor a pure liquid.
+    core::CalculationWork activity;
+    CHECK(predict(model, gamma).value);
+    const auto activity_calls = activity.counts().root_calls;
+    core::Capture trace;
+    core::CalculationWork work;
+    const auto at = evaluated_columns(request, {0.});
+    const auto& spans = trace.trace().spans;
+    const auto batches = std::count_if(spans.begin(), spans.end(),
+        [](const auto& span) { return std::string_view(span.name) == "henry_constants"; });
+    CHECK(truth("insertion/shared-background", batches == 1 && work.counts().root_calls == activity_calls,
+        fields({field("batches", batches), field("density_calls", work.counts().root_calls), field("gamma_only", activity_calls)})));
+    for (std::size_t i = 0; i < request.observations.size(); ++i) {
+        const auto& row = request.observations[i];
+        const auto& probe = probes.at(row.species.front());
+        const auto& column = probe.parameter_columns.at(0);
+        CHECK(at.predictions[i] == (row.kind == O::HenryConstant ? probe.henry_constant_px : probe.log_gamma_infinity));
+        CHECK(at.gradient[i] == (row.kind == O::HenryConstant ? column.henry_constant_px : column.log_gamma_infinity));
+    }
+    auto refused = gamma;
+    refused.species = {0};
+    gamma.observed = at.predictions[0];
+    h.observed = at.predictions[1];
+    request.controls = budgeted_controls();
+    request.observations = {gamma, h, refused, other, h};
+    request.weights = {1., 1., 0., 0., 0.};
+    const auto report = fit(request);
+    CHECK(report.usable && report.statuses.at(2) == ObservationStatus::ReferenceUnavailable);
+    CHECK(report.predictions.at(3) == at.predictions[2] && report.predictions.at(4) == at.predictions[1]);
+    request.weights[2] = 1.;
+    const auto rejected = fit(request);
+    CHECK(!rejected.usable && !rejected.failures.empty() && rejected.failures.front().observation == 2 &&
+        rejected.failures.front().status == ObservationStatus::ReferenceUnavailable);
 }
 
 void check_response_observations() {
@@ -643,6 +704,7 @@ int main(int argc, char** argv) {
     using namespace regression_checks;
     return recording_support::run(argc, argv, {
         {{"native.regression.reference-observations", "reference"}, check_reference_observations},
+        {{"native.regression.insertion-batch", "insertion-batch"}, check_insertion_batch},
         {{"native.regression.response-observations", "response"}, check_response_observations},
         {{"native.regression.virial-observations", "virial"}, check_virial_observations},
         {{"native.regression.critical-observations", "critical"}, check_critical_observations},
