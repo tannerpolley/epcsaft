@@ -36,7 +36,8 @@ struct ReferenceCenter {
             references.push_back(*laws[row].reference);
         }
         auto result = reaction_references(model, T, P, *declaration, nu, references, jets.pressure_order,
-            anchor, jets.temperature_order, jets.parameters, jets.reference_order, nullptr, jets.pairs, thermal_parameters);
+            anchor, jets.temperature_order, jets.parameters, jets.reference_order, nullptr, jets.pairs, thermal_parameters,
+            jets.errors);
         for (std::size_t i = 0; i < rows.size(); ++i) result[i].reaction_index = rows[i];
         return result;
     }
@@ -70,14 +71,14 @@ void check_reference_consistency(const ThermochemistryRecord& record, double T, 
 
 StandardTerm standard_term(const CompiledSystem& c, double T, double P, std::size_t order, bool pressure, bool thermal,
     const std::vector<std::size_t>& parameters = {}, const std::vector<std::size_t>& pairs = {},
-    const std::vector<std::size_t>& parameter_union = {}) {
+    const std::vector<std::size_t>& parameter_union = {}, std::vector<std::vector<double>>* inverse = nullptr) {
     const auto& problem = c.problem;
     const auto& model = *c.model;
     const auto& thermo = model.thermochemistry();
     const auto m = c.component_count();
     const auto thermal_order = thermal ? order : 0;
     ReferenceJets jets{thermal_order, pressure ? order : 0, parameter_union.empty() ? parameters : parameter_union,
-        (thermal || pressure) && (order > 2 || (order > 1 && !parameters.empty())) ? order : 0u, pairs};
+        (thermal || pressure) && (order > 2 || (order > 1 && !parameters.empty())) ? order : 0u, pairs, inverse != nullptr};
     StandardTerm result;
     result.derivative.assign(order + 1, std::vector<double>(m));
     result.pressure_derivative.resize(m);
@@ -90,7 +91,7 @@ StandardTerm standard_term(const CompiledSystem& c, double T, double P, std::siz
     }
     if (c.reference_diagnostics.empty()) {
         auto gibbs = standard_state_series(T, m, problem.reactions, problem.standard_gibbs_j_per_mol, order,
-            thermo ? &*thermo : nullptr);
+            thermo ? &*thermo : nullptr, inverse);
         // Leibniz recurrence for g = RT s.
         for (std::size_t k = 0; k <= order; ++k)
             for (std::size_t i = 0; i < m; ++i)
@@ -100,9 +101,9 @@ StandardTerm standard_term(const CompiledSystem& c, double T, double P, std::siz
         result.reference_diagnostics = c.reference_diagnostics;
         auto laws = problem.reactions;
         auto gibbs = c.standard_gibbs;
-        if (problem.pressure.free || pressure || thermal || !parameters.empty()) {
+        if (inverse || problem.pressure.free || pressure || thermal || !parameters.empty()) {
             laws = central_reference_reactions(model, problem, T, P, result.reference_diagnostics, jets, &c.reference_diagnostics);
-            gibbs = standard_state_series(T, m, laws, {}, 0).front();
+            gibbs = standard_state_series(T, m, laws, {}, 0, nullptr, inverse).front();
         }
         for (std::size_t i = 0; i < m; ++i) result.derivative[0][i] = gibbs[i] / (gas_constant * T);
         std::optional<SpeciesSlopeMap> map;
@@ -143,7 +144,7 @@ StandardTerm standard_term(const CompiledSystem& c, double T, double P, std::siz
                     for (const auto p : pairs) for (const auto q : pairs) if (p <= q) add(a, b, p, q);
             }
     }
-    if (!c.solids.empty() && (!parameters.empty() || thermal_order > 1)) {
+    if (!inverse && !c.solids.empty() && (!parameters.empty() || thermal_order > 1)) {
         jets.temperature_order = thermal_order > 1 ? 2 : 0;
         result.solid = solid_log_k(model, T, P, problem.source_reference, problem.solids, jets);
         for (std::size_t s = 0; s < result.solid.size(); ++s) {
@@ -174,7 +175,7 @@ std::vector<ReactionSpec> central_reference_reactions(const HelmholtzModel& mode
     const ReferenceCenter center{model, problem.source_reference, T, P};
     const auto anchor = fixed ? solvent_anchor(*fixed) : std::nullopt;
     std::vector<NeutralReferenceReactionDiagnostic> resolved;
-    if (fixed && !jets.temperature_order && jets.parameters.empty() && jets.pressure_order <= 2)
+    if (fixed && !jets.errors && !jets.temperature_order && jets.parameters.empty() && jets.pressure_order <= 2)
         for (const auto& ref : *fixed)
             if (consumed || laws[ref.reaction_index].reference->reference_pressure_pa) resolved.push_back(ref);
     diagnostics.clear();
@@ -649,31 +650,35 @@ CppAD::ADFun<double> ideal_rows(const CompiledSystem& c, const PhasePoint& p) {
 }
 
 // Dimensionless species and solid potentials, on the same density basis.
-template<class S>
-S solution_plane(const CompiledSystem& c, const std::vector<S>& y, const std::vector<double>& coefficients) {
-    S result = 0.0;
+template<class S, class Coefficient>
+S solution_plane(const CompiledSystem& c, const std::vector<S>& y, const std::vector<Coefficient>& coefficients) {
+    S result(0.0);
     for (std::size_t k = 0; k < c.rank && c.primal_size + k < y.size(); ++k) result += y[c.primal_size + k] * coefficients[k];
     return result;
 }
 template<class S>
 S species_plane(const CompiledSystem& c, const std::vector<S>& y, std::size_t i) {
-    S result = 0.0;
+    S result(0.0);
     for (std::size_t k = 0; k < c.rank && c.primal_size + k < y.size(); ++k) result += y[c.primal_size + k] * c.B[k][i];
     return result;
 }
 template<class S>
 S chemical(const CompiledSystem& c, const std::vector<S>& y, std::size_t p, std::size_t i, const S& activity) {
-    S electric = 0.0;
+    S electric(0.0);
     if (const auto charge = c.charge_row[p]; charge && c.primal_size + c.rank + *charge < y.size())
         electric = c.model->parameters().charge_number[i] * y[c.primal_size + c.rank + *charge];
     return activity - species_plane(c, y, i) - electric;
 }
 template<class S, class Standard>
-S solid_standard(const SolidSpec& spec, const S& log_k, const S& T, const S& P, Standard standard) {
-    S result = log_k + spec.molar_volume_m3_per_mol * (P - *spec.reference->reference_pressure_pa) / (gas_constant * T);
+S add_species_standards(const SolidSpec& spec, S result, Standard standard) {
     for (std::size_t i = 0; i < spec.stoichiometry.size(); ++i)
         if (spec.stoichiometry[i]) result += spec.stoichiometry[i] * standard(i);
     return result;
+}
+template<class S, class Standard>
+S solid_standard(const SolidSpec& spec, const S& log_k, const S& T, const S& P, Standard standard) {
+    const S result = log_k + spec.molar_volume_m3_per_mol * (P - *spec.reference->reference_pressure_pa) / (gas_constant * T);
+    return add_species_standards(spec, result, standard);
 }
 
 double composition_weight(const CompiledSystem& c, const Row& row, std::size_t i) {
@@ -696,12 +701,12 @@ S equation(const CompiledSystem& c, const Row& row, const std::vector<S>& y, con
         case RowKind::PrescribedComposition: return y[c.shape[p].x[i]] - std::log((*problem.prescribed_liquid_composition)[problem.phases[p].support[i]]);
         case RowKind::SolidAffinity: return c.solids[i].present ? S(-solid(i)) : y[*c.solids[i].column];
         case RowKind::Volume: {
-            S value = -1.0;
+            S value(-1.0);
             for (std::size_t j = 0; j < N.size(); ++j) value += N[j] * v[j] / volume_target;
             return value;
         }
         case RowKind::Moiety: {
-            S value = 0.0;
+            S value(0.0);
             for (std::size_t j = 0; j < N.size(); ++j)
                 for (std::size_t k = 0; k < x[j].size(); ++k) value += N[j] * c.B[i][k] * x[j][k];
             for (const auto& s : c.solids) if (s.column) value += s.balance[i] * y[*s.column];
@@ -709,7 +714,7 @@ S equation(const CompiledSystem& c, const Row& row, const std::vector<S>& y, con
         }
         case RowKind::Electro:
         case RowKind::Normalization: {
-            S value = 0.0;
+            S value(0.0);
             for (const auto k : problem.phases[p].support) value += composition_weight(c, row, k) * x[p][k];
             for (const auto& [species, phase] : c.conserved_traces)
                 if (phase == p) value += composition_weight(c, row, species) * x[p][species];
@@ -792,6 +797,21 @@ AD solid_series(const CompiledSolid& solid, const StandardTerm& standard, std::s
         for (std::size_t b = 0; b <= a; ++b) value += (b < a ? 1.0 : 0.5) * column(0, b, a) * theta[b] * theta[a];
     }
     return value;
+}
+
+// Recorded rows and their optional error jets must see the same terms.
+template<class S, class Condition>
+S geometry_row(const CompiledSystem& c, const Row& row, const std::vector<S>& y,
+    const std::vector<std::vector<S>>& x, const std::vector<S>& amount, const std::vector<S>& volume,
+    const std::vector<S>& feed, const S& total, const std::vector<S>& g, const std::vector<S>& affinity,
+    const S& pressure, const S& rt, const S& volume_target, Condition condition) {
+    S inventory(0.0);
+    if (row.kind == RowKind::Moiety)
+        inventory = std::inner_product(c.B[row.index].begin(), c.B[row.index].end(), feed.begin(), S(0.0));
+    return equation(c, row, y, x, amount, volume, total, inventory, volume_target,
+        [&](auto p, auto i) { return chemical(c, y, p, i, S(scalar_log(x[p][i]) - scalar_log(volume[p]) + g[i])); },
+        [&](auto p) -> S { return (c.model->parameters().ideal_gas ? sum(x[p]) : S(1.0)) - pressure * volume[p] / rt; },
+        [&](auto i) { return affinity[i]; }, condition);
 }
 
 // Outputs: phase geometry and residual-energy weights, analytic rows, solids, then optional projections.
@@ -913,13 +933,8 @@ CppAD::ADFun<double> record_geometry(const CompiledSystem& c, const PhasePoint& 
             const auto target = row.kind == RowKind::InternalEnergy ? y.size() - 1 : n + width + s;
             conditions[r] -= y[target] / (total * (s ? AD(gas_constant) : rt));
         }
-        AD inventory = 0.0;
-        if (row.kind == RowKind::Moiety)
-            inventory = std::inner_product(c.B[row.index].begin(), c.B[row.index].end(), feed.begin(), AD(0.0));
-        output.push_back(equation(c, row, y, x, N, v, problem.loading ? total : AD(c.feed_total), inventory, volume_target,
-            [&](auto p, auto i) { return chemical(c, y, p, i, AD(logarithm(x[p][i]) - logarithm(v[p]) + g[i])); },
-            [&](auto p) -> AD { return (parameters.ideal_gas ? sum(x[p]) : AD(1.0)) - P * v[p] / rt; },
-            [&](auto i) { return affinity[i]; },
+        output.push_back(geometry_row(c, row, y, x, N, v, feed, problem.loading ? total : AD(c.feed_total),
+            g, affinity, P, rt, volume_target,
             [&] { return row.kind == RowKind::AzeotropeCondition ? log_ratio(row.index) : conditions[r]; }));
     }
     output.insert(output.end(), solid_output.begin(), solid_output.end());
@@ -1864,24 +1879,235 @@ void add_series(Coefficients& rows, std::size_t row, const Series& value) {
     for (std::size_t k = 0; k < rows.size(); ++k) rows[k][row] += value.c[k];
 }
 
-void add_source_directions(const CompiledSystem& c, RowSeries& result, const std::vector<double>& control, bool plane) {
+// Accumulate absolute products on the same equations as the recorded rows. A
+// completed inner contraction pays its own gamma before entering the next one.
+struct Operand : RowError {
+    double value;
+    Operand(double v = 0, double error = 0) : RowError{std::abs(v), error}, value(v) {}
+    Operand operator-() const { auto r = *this; r.value = -value; return r; }
+    Operand& operator+=(const Operand& b) {
+        value += b.value;
+        magnitude += b.magnitude;
+        inner += b.inner;
+        operations += b.operations + 1;
+        return *this;
+    }
+    Operand& operator-=(const Operand& b) { return *this += -b; }
+    friend Operand operator+(Operand a, const Operand& b) { return a += b; }
+    friend Operand operator-(Operand a, const Operand& b) { return a -= b; }
+    friend Operand operator*(const Operand& a, const Operand& b) {
+        Operand r(a.value * b.value, std::abs(a.value) * b.inner + std::abs(b.value) * a.inner);
+        r.magnitude = a.magnitude * b.magnitude;
+        r.operations = a.operations + b.operations + 1;
+        return r;
+    }
+    friend Operand operator/(const Operand& a, const Operand& b) {
+        Operand r(a.value / b.value, (a.inner + std::abs(a.value / b.value) * b.radius()) / std::abs(b.value));
+        r.magnitude = a.magnitude / std::abs(b.value);
+        r.operations = a.operations + 1;
+        return r;
+    }
+    friend Operand log(const Operand& a) {
+        Operand r(std::log(a.value), a.radius() / std::abs(a.value));
+        r.operations = 1;
+        return r;
+    }
+    Operand& operator*=(const Operand& b) { return *this = *this * b; }
+    Operand& operator/=(const Operand& b) { return *this = *this / b; }
+};
+
+using ErrorJet = Taylor<1, Operand>;
+
+// The same minimum-norm gauge applies to source values, slopes and declared
+// coefficient motions. Propagate the achieved defect as well as the input radii.
+std::vector<Operand> species_errors(const CompiledSystem& c, const Coefficients& inverse,
+    const std::vector<Operand>& rhs, const std::vector<double>& species) {
+    if (inverse.size() != species.size()) throw ReferenceUnavailable("missing species solution map");
+    std::vector<Operand> result(species.size());
+    for (std::size_t r = 0; r < rhs.size(); ++r) {
+        const auto& nu = c.problem.reactions[r].stoichiometry;
+        const auto defect = core::compensated_defect(
+            Eigen::Map<const Eigen::RowVectorXd>(nu.data(), nu.size()),
+            Eigen::Map<const Eigen::VectorXd>(species.data(), species.size()),
+            Eigen::VectorXd::Constant(1, rhs[r].value));
+        const Operand source(rhs[r].value, rhs[r].radius() + std::abs(defect[0]));
+        for (std::size_t i = 0; i < species.size(); ++i) result[i] += inverse[i][r] * source;
+    }
+    for (std::size_t i = 0; i < species.size(); ++i) result[i] = Operand(species[i], result[i].radius());
+    return result;
+}
+
+Operand reference_operand(const NeutralReferenceReactionDiagnostic& ref, std::size_t a, std::size_t b,
+    std::optional<std::size_t> parameter = {}) {
+    const auto column = ref.column(a, b, parameter);
+    if (!column.error) throw ReferenceUnavailable(column.error_cause ? *column.error_cause :
+        column.cause && !column.cause->empty() ? *column.cause : "missing reference coefficient error");
+    return {column.value, *column.error};
+}
+
+Operand source_law(const ReactionSpec& law, double T, std::size_t order) {
+    if (law.correlation) return reaction_log_value(*law.correlation, Operand(T), order);
+    if (order) return {};
+    return log(Operand(*law.equilibrium_constant));
+}
+
+// Consumption is limited to coefficient zero or one. Polarized mixed jets in
+// |H_x|u are center partials, not additional independently uncertain controls.
+void geometry_errors(const CompiledSystem& c, const PhasePoint& at, const RowSeries& path,
+    const Coefficients& state, const std::vector<double>& control, const std::vector<std::size_t>& parameters,
+    CppAD::ADFun<double>& tape, Coefficients& inverse, std::vector<double>& volume_error, RowSeriesErrors& errors) {
+    const auto k = state.size() - 1, m = c.component_count();
+    const auto& problem = c.problem;
+    const auto jet = [k](double value, double slope) {
+        ErrorJet out(value);
+        if (k) out.c[1] = slope;
+        return out;
+    };
+    const auto T = jet(at.temperature, path.temperature[k]), P = jet(at.pressure, path.pressure[k]);
+    const double dt = T.c[1].value, dp = P.c[1].value;
+    std::vector<ErrorJet> y, xfeed, g(m), amount, volume, affinity(c.solids.size());
+    std::vector<std::vector<ErrorJet>> x(c.shape.size());
+    for (std::size_t i = 0; i < at.point.size(); ++i) y.push_back(jet(at.point[i], state[k][i]));
+    for (std::size_t i = 0; i < m; ++i) xfeed.push_back(jet(c.n_feed[i], control[2+i]));
+    for (std::size_t p = 0; p < c.shape.size(); ++p) {
+        const auto& q = path.phase[p];
+        amount.push_back(jet(at.amount[p], q.amount[k]));
+        volume.push_back(jet(at.volume[p], q.point[k][1]));
+        for (std::size_t i = 0; i < m; ++i) x[p].push_back(jet(at.composition[p][i], q.point[k][2+i]));
+        if (!k) continue;
+        // v' contains cancelling packing, composition, temperature and parameter products.
+        std::vector<double> seed(tape.Range());
+        seed[p * phase_stride(c) + 1] = 1;
+        const auto partial = tape.Reverse(1, seed);
+        Operand v;
+        for (std::size_t i = 0; i < partial.size(); ++i) if (partial[i])
+            v += Operand(partial[i]) * (i < y.size() ? state[1][i] : control[i-y.size()]);
+        volume.back().c[1].inner = volume_error[p] = v.radius();
+    }
+    const auto& reactions = problem.reactions;
+    const auto t = at.temperature;
+    const ReferenceCenter center{*c.model, problem.source_reference, t, at.pressure};
+    if (!reactions.empty() || !problem.standard_gibbs_j_per_mol.empty()) {
+        const auto standard = standard_term(c, t, at.pressure, k, dp != 0, dt != 0, parameters, {}, {}, &inverse);
+        const auto& refs = standard.reference_diagnostics;
+        const auto& thermo = c.model->thermochemistry();
+        Coefficients targets;
+        if (std::any_of(reactions.begin(), reactions.end(), [](const auto& law) { return law.uses_species_thermochemistry(); }))
+            targets = reaction_target_series(t, reactions, k, thermo ? &*thermo : nullptr);
+        const auto add = [&](std::size_t a, std::size_t b, std::optional<std::size_t> param,
+                             const std::vector<double>& values, double weight) {
+            if (!weight) return;
+            const auto rt = gas_constant * Operand(t);
+            if (!problem.standard_gibbs_j_per_mol.empty()) {
+                if (!b && !param) for (std::size_t i = 0; i < m; ++i) {
+                    const auto value = problem.standard_gibbs_j_per_mol[i] / rt;
+                    g[i].c[k] = weight * (a ? -value / t : value);
+                }
+                return;
+            }
+            std::vector<Operand> rhs(reactions.size());
+            if (!b && !param) for (std::size_t r = 0; r < reactions.size(); ++r) {
+                const auto& law = reactions[r];
+                if (law.reference) continue;
+                if (law.uses_species_thermochemistry())
+                    rhs[r] = targets[a][r] / rt - (a ? targets[0][r] / rt / t : Operand{});
+                else if (law.affinity_j_per_mol) {
+                    const auto value = *law.affinity_j_per_mol / rt;
+                    rhs[r] = a ? -value / t : value;
+                } else {
+                    const auto log_k = source_law(law, t, 0);
+                    // Ordinary laws differentiate -RT ln K before normalization by RT.
+                    rhs[r] = a ? -gas_constant * (log_k + t * source_law(law, t, 1)) / rt + log_k / t
+                               : -rt * log_k / rt;
+                }
+            }
+            for (const auto& ref : refs) {
+                const auto r = ref.reaction_index;
+                rhs[r] = -reference_operand(ref, a, b, param);
+                if (!b && !param) {
+                    rhs[r] -= source_law(reactions[r], t, a);
+                    if (!a) rhs[r] = rt * (rhs[r] - center.log_scale(reactions[r])) / rt;
+                }
+            }
+            const auto mapped = species_errors(c, inverse, rhs, values);
+            for (std::size_t i = 0; i < m; ++i) g[i].c[k] += weight * mapped[i];
+        };
+        add(k, 0, {}, standard.derivative[k], k ? dt : 1);
+        add(0, 1, {}, standard.pressure_derivative, dp);
+        for (const auto& col : standard.mixed) if (col.parameter)
+            add(0, 0, col.parameter, col.column, control[2+m+*col.parameter]);
+    }
+    errors.solid_affinity.assign(c.solids.size(), {});
+    std::vector<double> balance_error(c.rank);
+    for (std::size_t s = 0; s < c.solids.size(); ++s) {
+        const auto& solid = c.solids[s];
+        const auto& spec = problem.solids[s];
+        // B nu is itself a contraction. Each coefficient enters both the
+        // solution plane and, for a free solid, the associated material balance.
+        std::vector<Operand> balance(c.rank);
+        for (std::size_t j = 0; j < c.rank; ++j) {
+            for (std::size_t i = 0; i < m; ++i) balance[j] += Operand(c.B[j][i]) * spec.stoichiometry[i];
+            if (solid.column) balance_error[j] += std::abs(state[k][*solid.column]) * balance[j].radius() / c.feed_total;
+        }
+        if (!solid.present && errors.projected_solid != s) continue;
+        ErrorJet log_k;
+        if (!k || dt || !parameters.empty()) {
+            ReferenceJets jets;
+            jets.errors = true;
+            jets.temperature_order = dt != 0;
+            jets.parameters = parameters;
+            const auto law = solid_log_k(*c.model, t, at.pressure, problem.source_reference, {spec}, jets).front();
+            if (!k) log_k.c[0] = source_law(solid_law(spec), t, 0) + law.scale + reference_operand(law.reference, 0, 0);
+            if (dt) log_k.c[1] = dt * (source_law(solid_law(spec), t, 1) + reference_operand(law.reference, 1, 0));
+            for (auto a : parameters) log_k.c[1] += control[2+m+a] * reference_operand(law.reference, 0, 0, a);
+        }
+        affinity[s] = solution_plane(c, y, balance)
+            - solid_standard(spec, log_k, T, P, [&](auto i) { return g[i]; });
+        errors.solid_affinity[s] = affinity[s].c[k];
+    }
+    errors.rows.resize(c.rows.size());
+    for (std::size_t r = 0; r < c.rows.size(); ++r) {
+        const auto& row = c.rows[r];
+        const auto value = geometry_row(c, row, y, x, amount, volume, xfeed, ErrorJet(c.feed_total),
+            g, affinity, P, gas_constant * T, ErrorJet(1),
+            []() -> ErrorJet { throw std::invalid_argument("unsupported boundary error row"); });
+        errors.rows[r] = value.c[k];
+        if (row.kind == RowKind::Moiety) errors.rows[r].inner += balance_error[row.index];
+    }
+}
+
+void add_source_directions(const CompiledSystem& c, RowSeries& result, const std::vector<double>& control, bool plane,
+    const Coefficients& inverse, RowSeriesErrors* errors) {
     const auto width = c.control_width(), order = result.rows.size() - 1;
     if (!order || control.size() == width) return;
     const auto& reactions = c.problem.reactions;
     const auto m = c.component_count();
 
     const auto reaction_end = width + 4 * reactions.size();
+    const auto add_solid_shift = [&](std::size_t s, std::size_t k, double shift, const Operand& cost = {}) {
+        if (errors && k && (c.solids[s].present || errors->projected_solid == s)) {
+            auto& u = errors->solid_affinity[s];
+            u.magnitude += cost.magnitude;
+            u.inner += cost.inner;
+            u.operations += cost.operations + 1;
+        }
+        result.solid_affinity[s][k] -= shift;
+        for (std::size_t r = 0; c.solids[s].present && r < c.rows.size(); ++r)
+            if (c.rows[r].kind == RowKind::SolidAffinity && c.rows[r].index == s) result.rows[k][r] += shift;
+    };
     if (std::any_of(control.begin() + width, control.begin() + reaction_end, [](double v) { return v != 0.0; })) {
         for (auto& family : result.reaction_shift) family.resize(reactions.size());
         Series T, shift;
         std::copy(result.temperature.begin(), result.temperature.end(), T.c.begin());
         shift.c[1] = 1.0;
+        std::vector<Operand> source(errors ? reactions.size() : 0);
         Coefficients targets(order + 1, std::vector<double>(reactions.size()));
         for (std::size_t r = 0; r < reactions.size(); ++r) {
             const auto base = control.begin() + width + 4 * r;
             const auto& correlation = reactions[r].correlation;
             if (!correlation && (base[1] || base[2] || base[3])) throw std::invalid_argument("b/c/d action needs a reaction law");
             const ReactionLogPolynomial law{base[0], base[1], base[2], base[3], correlation ? correlation->reference_temperature : 1.0, 0, 0, {}};
+            if (errors) source[r] = -reaction_log_value(law, Operand(T.c[0]));
             Series previous;
             for (std::size_t j = 0; j < 3; ++j) {
                 const auto delta = shift * reaction_log_value(law, T, j);
@@ -1896,18 +2122,77 @@ void add_source_directions(const CompiledSystem& c, RowSeries& result, const std
             if (plane) for (std::size_t i = 0; i < m; ++i) result.standard_minus_plane[i][k] += species[i];
             for (std::size_t r = 0; r < c.rows.size(); ++r)
                 if (c.rows[r].kind == RowKind::Chemical && !c.rows[r].held_column) result.rows[k][r] += species[c.rows[r].index];
+            std::vector<Operand> mapped;
+            if (errors && k) {
+                mapped = species_errors(c, inverse, source, species);
+                for (std::size_t r = 0; r < c.rows.size(); ++r) {
+                    const auto& row = c.rows[r];
+                    if (row.kind != RowKind::Chemical || row.held_column) continue;
+                    auto& u = errors->rows[r];
+                    u.inner += mapped[row.index].inner;
+                    u.magnitude += mapped[row.index].magnitude;
+                    ++u.operations;
+                }
+            }
+            for (std::size_t s = 0; s < c.solids.size(); ++s) {
+                const auto& spec = c.problem.solids[s];
+                add_solid_shift(s, k, add_species_standards(spec, 0.0, [&](auto i) { return species[i]; }),
+                    mapped.empty() ? Operand{} : add_species_standards(spec, Operand{}, [&](auto i) { return mapped[i]; }));
+            }
         }
     }
-    for (std::size_t s = 0; s < c.solids.size(); ++s) {
-        const auto shift = control[reaction_end + s];
-        result.solid_affinity[s][1] -= shift;
-        for (std::size_t r = 0; c.solids[s].present && r < c.rows.size(); ++r)
-            if (c.rows[r].kind == RowKind::SolidAffinity && c.rows[r].index == s) result.rows[1][r] += shift;
+    for (std::size_t s = 0; s < c.solids.size(); ++s)
+        add_solid_shift(s, 1, control[reaction_end + s], control[reaction_end + s]);
+    if (errors) for (std::size_t r = 0; r < c.rows.size(); ++r) {
+        const auto& row = c.rows[r];
+        if (row.kind == RowKind::SolidAffinity && c.solids[row.index].present)
+            errors->rows[r] = errors->solid_affinity[row.index];
     }
 }
 
+// [t²]F(q' + h e_i) - [t²]F(q' - h e_i) = 2h (Hq')_i.
+// Use the phase's own implicit sites and a dimensionless path before polarization.
+std::string residual_error(const HelmholtzModel& model, const HelmholtzDerivatives& d,
+    const Coefficients& q, std::size_t i, double volume_error, RowError& row) {
+    const double v = q[0][1], h = i == 1 ? v : 1;
+    const auto& sites = d.site_fractions;
+    const auto width = q[0].size();
+    const bool first = q.size() == 2;
+    std::vector<double> direction(width);
+    direction[i] = h;
+    PropertyActionDiagnostics adjoints;
+    double gradient_error = 0;
+    if (!sites.empty() && (!first || (i == 1 && q[1][1])))
+        gradient_error = model.residual_coefficient_errors({q[0], direction}, sites, &adjoints)[1] / h;
+    Operand residual(d.gradient[i], gradient_error);
+    if (first) {
+        Operand action;
+        double norm = 0;
+        for (std::size_t j = 0; j < width; ++j) {
+            const double scale = j < 2 ? q[0][j] : std::max(1., std::abs(q[0][j]));
+            norm = std::max(norm, std::abs(q[1][j]) / scale);
+            action += d.hessian[i * width + j] * Operand(q[1][j], j == 1 ? volume_error : 0.);
+        }
+        if (!sites.empty() && norm) {
+            Coefficients path{q[0], q[1], std::vector<double>(width)};
+            for (auto& a : path[1]) a /= norm;
+            const double center = path[1][i];
+            path[1][i] = center + h;
+            const double plus = model.residual_coefficient_errors(path, sites, &adjoints)[2];
+            path[1][i] = center - h;
+            action.inner += norm * (plus + model.residual_coefficient_errors(path, sites, &adjoints)[2]) / (2 * h);
+        }
+        const Operand hv(action.value, action.radius());
+        residual = i == 1 ? Operand(q[1][1], volume_error) * residual + v * hv : hv;
+    } else if (i == 1) residual *= v;
+    row.inner += residual.inner;
+    row.magnitude += residual.magnitude;
+    row.operations += residual.operations + 1;
+    return adjoints.site_adjoint_error("EOS");
+}
+
 void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSeries& result,
-    const Coefficients& tape, std::size_t phase) {
+    const Coefficients& tape, std::size_t phase, RowSeriesErrors* errors, double volume_error) {
     const auto order = result.rows.size() - 1, width = c.control_width(), m = c.component_count();
     const auto extra = phase * phase_stride(c) + width + 2;
     auto& series = result.phase[phase];
@@ -2024,6 +2309,20 @@ void add_residual_series(const CompiledSystem& c, const PhasePoint& at, RowSerie
     for (std::size_t r = 0; r < c.rows.size(); ++r) {
         const auto& row = c.rows[r];
         if (row.phase != phase || row.held_column) continue;
+        if (errors && errors->reference_cause.empty() && (row.kind == RowKind::Chemical || row.kind == RowKind::Pressure)) {
+            try {
+                errors->reference_cause = residual_error(model, d, p, row.kind == RowKind::Pressure ? 1 : 2 + row.index,
+                    volume_error, errors->rows[r]);
+            } catch (const std::exception& failure) {
+                errors->reference_cause = detail::reference_failure(failure);
+            }
+            if (!errors->reference_cause.empty()) {
+                errors->reference_cause = std::string(row_kind_name(row.kind)) + " row " + std::to_string(r)
+                    + " " + errors->reference_cause;
+                errors->rows.clear();
+                errors->solid_affinity.clear();
+            }
+        }
         if (row.kind == RowKind::Chemical) add_series(result.rows, r, coefficients(series.gradient, 2 + row.index));
         if (row.kind == RowKind::Pressure) add_series(result.rows, r, -coefficients(p, 1) * coefficients(series.gradient, 1));
     }
@@ -2068,7 +2367,7 @@ RowSeries CompiledSystem::row_series(
 
 RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::vector<std::vector<double>>& state,
     const std::vector<double>& control, std::size_t order, bool plane, bool parameter_pairs,
-    const std::vector<std::size_t>& parameter_union, bool declared_targets) const {
+    const std::vector<std::size_t>& parameter_union, bool declared_targets, RowSeriesErrors* errors) const {
     const auto& prepared = workspace.center;
     core::CalculationWork::equilibrium_entry();
     if (ideal) throw std::invalid_argument("ideal solved-state actions unavailable");
@@ -2220,8 +2519,25 @@ RowSeries CompiledSystem::row_series(RowSeriesWorkspace& workspace, const std::v
             series.packing.push_back(begin[static_cast<std::ptrdiff_t>(width + 1)]);
         }
     }
-    add_source_directions(*this, result, control, plane);
-    for (std::size_t p = 0; p < shape.size(); ++p) add_residual_series(*this, prepared, result, output, p);
+    Coefficients inverse;
+    std::vector<double> volume_error;
+    if (errors) {
+        errors->reference_cause.clear();
+        try {
+            if (order > 1) throw ReferenceUnavailable("row coefficient error unavailable above first order");
+            volume_error.resize(shape.size());
+            geometry_errors(*this, prepared, result, state, control, parameters, geometry, inverse, volume_error, *errors);
+        } catch (const ReferenceUnavailable& failure) {
+            // Missing error-only columns do not invalidate the nominal series.
+            errors->reference_cause = failure.what();
+            errors->rows.clear();
+            errors->solid_affinity.clear();
+            errors = nullptr;
+        }
+    }
+    add_source_directions(*this, result, control, plane, inverse, errors);
+    for (std::size_t p = 0; p < shape.size(); ++p)
+        add_residual_series(*this, prepared, result, output, p, errors, errors ? volume_error[p] : 0.);
     return result;
 }
 
