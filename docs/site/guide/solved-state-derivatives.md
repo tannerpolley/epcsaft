@@ -174,7 +174,7 @@ started from the original result. Discovery and other feed bases are excluded.
 | Component ln φ | Values and orders 1–3 in model order. The density chart uses EOS pressure and the pressure chart uses prescribed pressure. At zero ionic strength, a charged insertion can be singular. |
 | Pressure, compressibility factor, isothermal compressibility, isobaric expansivity, sound speed and Joule–Thomson coefficient | Values and orders 1–3 on either regular chart. Sound speed requires molar mass. Sound speed and the Joule–Thomson coefficient require thermal records. |
 | Pressure-closed molar density | Pass `observables=[]` to `ad.pressure`. Orders 1–3 require the corresponding native density action. |
-| Declared solved-state observables | Values and orders 1–3 where the native equations and the selected observable admit them. Equilibrium Cp admits first actions only. Critical and spinodal actions stop at order 2. Solids limit T and P motion to order 2. Referenced third actions require feed-only motion at fixed T and P. |
+| Declared solved-state observables | Values and orders 1–3 where the native equations and the selected observable admit them. Equilibrium Cp admits first actions only. Critical and spinodal actions stop at order 2. Solids limit T and P motion to order 2. For referenced H, S and U, see [caloric derivative limits](../limits.md#equilibrium-specifications-and-calorics). |
 
 `mixed(q, *directions)` accepts up to three directions. Each extra argument to
 `jacobian(q, *directions)` fixes a direction while the final one ranges over
