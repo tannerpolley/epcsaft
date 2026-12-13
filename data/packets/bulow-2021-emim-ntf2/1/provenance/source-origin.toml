@@ -1,0 +1,23 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+transformations = [
+  "Transcribe the joint vapor-pressure and density fit as one neutral species. Use 391.31 g/mol = 0.39131 kg/mol.",
+  "Represent 2B by one donor and one acceptor. Use κAB with σ³ without a diameter correction.",
+]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "09e128f15c3637e1cf803b4fec77da7baa82cf973dfa32de4360141b2f548d20"
+
+[[records]]
+retained_path = "sources/NOTICE.txt"
+sha256 = "21ff51969e9965b2b9b05b82e87f386810f4bea34fcac526d8c0ff28ac9e3410"
+
+[[sources]]
+source_id = "bulow-2021-emim-ntf2"
+packet_id = "bulow-2021-emim-ntf2"
+packet_version = "1"
+packet_member = "sources/NOTICE.txt"
+role = "Source row with attribution"
+sha256 = "21ff51969e9965b2b9b05b82e87f386810f4bea34fcac526d8c0ff28ac9e3410"
+origin_sha256 = "db4c3758efb8f5882711bf442de5338ef629462f1568d152a78de51f62691a8a"

@@ -1,0 +1,23 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+transformations = [
+  "Use three separate monodisperse numerical proxies, each above the 10⁴ kg/kmol scale discussed on p. 544. Increase M by decades to check convergence, without assuming a specimen mass or distribution.",
+  "Read m/M as mol/g from the ratio and the finite-mass rows despite the inverted unit header. Multiply by M in g/mol to obtain m = 820, 8200 and 82000. No association.",
+]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "f40006c2a62a845d7f43690d19a3c58b6a0a36f1d3234ceeab755325faa171a3"
+
+[[records]]
+retained_path = "sources/NOTICE.txt"
+sha256 = "ccf25c5b5cd7cef01dd5797bd5aad81f8ce8629b7e96f43cc494ceb3d42f7c65"
+
+[[sources]]
+source_id = "doghieri-2024-polycarbonate"
+packet_id = "doghieri-2024-polycarbonate"
+packet_version = "1"
+packet_member = "sources/NOTICE.txt"
+role = "Source row with attribution"
+sha256 = "ccf25c5b5cd7cef01dd5797bd5aad81f8ce8629b7e96f43cc494ceb3d42f7c65"
+origin_sha256 = "800961c420e2515d5f001e6f36b331228b1c9ebb2c9f7dcddd18cc844ae4c6c5"

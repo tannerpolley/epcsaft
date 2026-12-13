@@ -1,0 +1,15 @@
+SPDX-License-Identifier: CC-BY-4.0
+© 2024 Ferruccio Doghieri
+pVT Data Analysis for the Prediction of Vapor Sorption in Glassy Polymers through the
+Nonequilibrium PC-SAFT Model. J. Chem. Eng. Data 69, 538–559 (2024).
+https://doi.org/10.1021/acs.jced.3c00441
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Table 1, PC. M → ∞, m/M = 0.04100 mol/g, σ = 3.0630 Å, ε/k = 275.00 K.
+
+Changes by the ePC-SAFT maintainers. Use three separate monodisperse numerical proxies,
+each above the 10⁴ kg/kmol scale discussed on p. 544. Increase M by decades to check
+convergence, without assuming a specimen mass or distribution. Read m/M as mol/g from
+the ratio and the finite-mass rows despite the inverted unit header. Multiply by M in
+g/mol to obtain m = 820, 8200 and 82000. No association.
