@@ -178,12 +178,12 @@ std::vector<Scalar> association_residuals(
 
 // EqExclude: numerical iteration mechanics
 // At vacuum X=1 and the mass-action Jacobian is exactly the identity.
-template <typename Scalar, typename Fixed>
+template <typename Scalar, typename Fixed, typename ParameterSet>
 std::vector<Scalar> association_density_coefficients(const Scalar& density,
-    const std::vector<Fixed>& composition, const Parameters& parameters,
+    const std::vector<Fixed>& composition, const ParameterSet& parameters,
     const std::vector<Scalar>& delta) {
     std::vector<Scalar> sites(parameters.site_count(), Scalar(1.0));
-    for (std::size_t k = 1; k <= 2; ++k) {
+    for (std::size_t k = 1; k < density.c.size(); ++k) {
         const auto rows = association_residuals(density, composition, parameters, sites, delta);
         for (std::size_t a = 0; a < sites.size(); ++a) sites[a].c[k] = -rows[a].c[k];
     }

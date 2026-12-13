@@ -30,6 +30,8 @@ StateStatus = _core.StateStatus
 DensityPressureClosure = _core.DensityPressureClosure
 DensityPressureWitness = _core.DensityPressureWitness
 VirialCoefficients = _core.VirialCoefficients
+VirialParameterColumn = _core.VirialParameterColumn
+VirialParameterStatus = _core.VirialParameterStatus
 LogFugacityTerms = _core.LogFugacityTerms
 VirialCoefficientActions = _core.VirialCoefficientActions
 IdealPolynomial = _core.IdealPolynomial
@@ -388,13 +390,20 @@ class Mixture:
         composition = cast(Sequence[Sequence[float]], x) if matrix else (self._composition(cast(Any, x)),)
         return self._model.states(T, values, composition, P is not None, branch, bool(derived_properties), workers)
 
-    def virial_coefficients(self, T: float, x: Mapping[str, float] | Sequence[float] | None = None) -> VirialCoefficients:
+    def virial_coefficients(
+        self, T: float, x: Mapping[str, float] | Sequence[float] | None = None, *,
+        fourth: bool | None = None, parameter_columns: bool | None = None,
+    ) -> VirialCoefficients:
         """Return exact neutral-model B (m³/mol) and C (m⁶/mol²) at T in K.
+
+        Set fourth to include D (m⁹/mol³). Set parameter_columns to obtain
+        derivatives of B and C at fixed T, x and topology in active parameter
+        order, per native family unit. Each column reports its own status.
 
         Composition follows component order or component identifiers. Charged
         declarations refuse even on an ion-free composition face.
         """
-        return self._model.virial_coefficients(T, self._composition(x))
+        return self._model.virial_coefficients(T, self._composition(x), bool(fourth), bool(parameter_columns))
 
     def log_fugacity_terms(self, T: float, rho: float, x: Mapping[str, float] | Sequence[float] | None = None) -> LogFugacityTerms:
         """Return each residual Helmholtz term's share of ln phi_i at T (K), rho (mol/m³) and x.
