@@ -1078,9 +1078,14 @@ the same Engine. Their absence in the current implementation is a transfer
 gap, not a permanent ban on the accepted target. Solids, critical-point
 conditions as an augmented equation system and kinetics require separately
 justified scientific extensions. The [dissociated reference](#51-ion-pair-edges)
-has no predictive qualification from its dilute limits. Decision D6 on
-pair-dependent screening (joint BiMSA or binding DH), Born solvation and
-permittivity awaits the IP2 comparisons. ADR 0011 admits the optional Gross–Vrabec dipole–dipole term, and ADR 0014
+has no general predictive qualification from its dilute limits or the
+[IP2 comparison](https://github.com/tannerpolley/epcsaft/issues/467#issuecomment-7676856273),
+where pairing worsened held-out aqueous MgSO₄ osmotic predictions beyond
+experimental scatter while changing sign between primitive MSA and DH
+references. Decision D6 on pair-dependent screening (joint BiMSA or
+binding DH), Born solvation and permittivity remains deferred because
+those comparisons cannot isolate screening feedback from reference,
+contact-distance and proxy errors. ADR 0011 admits the optional Gross–Vrabec dipole–dipole term, and ADR 0014
 admits the optional Gross quadrupole–quadrupole term. A model selects either
 term, never both; the dipole–quadrupole cross term remains retired under ADR 0006.
 
