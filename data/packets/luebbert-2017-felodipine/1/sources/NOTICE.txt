@@ -1,0 +1,15 @@
+SPDX-License-Identifier: CC-BY-4.0
+© 2017 Christian Luebbert, Fabian Huxoll and Gabriele Sadowski
+Amorphous-Amorphous Phase Separation in API/Polymer Formulations. Molecules 22, 296
+(2017).
+https://doi.org/10.3390/molecules22020296
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Table 9, FEL. m/M = 0.0300 mol/g, M = 384.26 g/mol, σ = 3.205 Å, u/k = 234.534 K, εAB/k
+= 1581.144 K, κAB = 0.02, sites = 2/2.
+
+Changes by the ePC-SAFT maintainers. Convert 384.26 g/mol to 0.38426 kg/mol. Multiply
+0.0300 mol/g by 384.26 g/mol to obtain m = 11.5278. Map 2/2 to two donors and two
+acceptors with a single unlike-site interaction. Use κAB with σ³ without a diameter
+correction.

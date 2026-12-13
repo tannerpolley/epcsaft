@@ -494,12 +494,16 @@ def test_all_anchors_constrain_combined_source_and_eos_actions(spec: str, eviden
 
 
 def test_anchored_law_endpoint() -> None:
-    _, compiled, state = _dimer(DIMER_LAW.temperature_min)
+    case = _dimer(DIMER_LAW.temperature_min)
+    _, compiled, state = case
     thermal, pressure = solved_state_first_actions(compiled, state, [_HSYS], [_TEMP, _PRESS])
     result = thermal.results[0]
     assert result.value is not None and result.status == Status.ThermalBoundary and result.action is None
     assert "reaction law" in (result.diagnostic_message or "")
     assert pressure.results[0].status == Status.Available
+    # Apparent Cp itself needs the unavailable two-sided H_T.
+    cp = _action(case, [SolvedStateObservable(Kind.EquilibriumIsobaricHeatCapacity)], _TEMP).results[0]
+    assert cp.status == Status.ThermalBoundary and cp.value is None and cp.action is None
 
 
 def test_anchored_law_increment(evidence: Any) -> None:
