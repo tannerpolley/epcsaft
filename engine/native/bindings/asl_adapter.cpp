@@ -571,6 +571,7 @@ struct PropertyContext final {
     std::list<State> states;
     std::vector<eq::SolidSpec> solids;
     std::optional<epcsaft::NeutralReferenceDeclaration> reference;
+    std::optional<std::size_t> solvent_index;
 };
 
 std::unique_ptr<PropertyContext> prepare_property(std::string_view record) {
@@ -578,9 +579,11 @@ std::unique_ptr<PropertyContext> prepare_property(std::string_view record) {
     eq::AslModelRecord model;
     epcsaft::policy::SolverOptions solver_options;
     auto context = std::make_unique<PropertyContext>();
-    eq::visit(reader, model, context->require_phase_identity, solver_options, context->solids, context->reference);
+    std::optional<std::string> solvent;
+    eq::visit(reader, model, context->require_phase_identity, solver_options, context->solids, context->reference, solvent);
     reader.finish();
     context->model = model.make_model(solver_options);
+    context->solvent_index = eq::asl_solvent_index(model.document, context->model->parameters(), solvent);
     eq::admit_solid_declarations(*context->model, context->reference, context->solids);
     return context;
 }

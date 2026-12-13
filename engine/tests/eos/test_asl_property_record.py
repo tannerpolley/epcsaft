@@ -910,6 +910,60 @@ def halite() -> tuple[Mixture, str, Any, Any]:
     return model, property_asl_record(model, solids=[solid._native(model)], neutral_reference=reference._native(model)), solid, reference
 
 
+def test_property_solvent_preserves_solid_and_active_columns() -> None:
+    model, legacy, solid, reference = halite()
+    package = aqueous_package(model, solids=(solid,), neutral_reference=reference, solvent="water")
+    options = package.fs.props.get_phase("liquid").config.equation_of_state_options
+    text, rows = options["record"], options["rows"]
+    assert text == legacy.replace("6:solids,", "7:solvent,5:water,6:solids,")
+    assert rows == {
+        "density": 0, "molar_enthalpy": 1, "first_ln_fugacity_coefficient": 2, "first_solid": 5,
+        "osmotic_pressure": 6, "osmotic_pressure_constant_volume": 7, "ln_solvent_activity": 8,
+        "compressibility_factor": 9, "speed_of_sound": 10, "isothermal_compressibility": 11,
+        "isobaric_expansivity": 12, "joule_thomson_coefficient": 13,
+    }
+    q = [298.15, 101325.0, 0.9, 0.05, 0.05, *model.active_parameter_values]
+    for row in (rows["first_ln_fugacity_coefficient"], rows["first_solid"]):
+        for got, expected in zip(property_fgh(text, q, row, 2), property_fgh(legacy, q, row, 2), strict=True):
+            np.testing.assert_array_equal(got, expected)
+
+
+def test_property_solvent_in_both_phase_records() -> None:
+    from epcsaft.idaes import property_configuration
+
+    model = methane_ethane()
+    def configured(solvent: str | None) -> Any:
+        config = property_configuration(model, phases=("liquid", "vapor"), temperature_ref=200., pressure_ref=1e5,
+                                        state_bounds={}, solvent=solvent)
+        return config["phases"]["liquid"]["equation_of_state_options"]
+
+    options, original = configured("ethane"), configured(None)
+    assert options["rows"] == original["rows"]
+    assert options["rows"]["osmotic_pressure"] == 4
+    q = [*STATES["liquid"], 0.31, 0.69, *model.active_parameter_values]
+    for key in ("record", "equilibrium_record"):
+        text, legacy = options[key], original[key]
+        assert legacy == property_asl_record(model, key == "equilibrium_record")
+        assert text == legacy.replace("6:solids,", "7:solvent,6:ethane,6:solids,")
+        assert property_fgh(text, q, 0, 0)[0] == property_fgh(legacy, q, 0, 0)[0]
+    with pytest.raises(ValueError, match="liquid phase"):
+        property_configuration(model, phases=("vapor",), temperature_ref=200., pressure_ref=1e5, state_bounds={}, solvent="ethane")
+
+
+def test_property_solvent_writer_and_reader_refuse_invalid_declarations() -> None:
+    model = charged("NaCl")
+    text = property_asl_record(model, solvent="water")
+    q = [298.15, 1e5, *CHARGED["NaCl"][2]]
+    for solvent, cause in (("", "component ID"), ("H2O", "component ID"), ("sodium-cation", "neutral")):
+        with pytest.raises(ValueError, match=cause):
+            property_asl_record(model, solvent=solvent)
+        tampered = text.replace("7:solvent,5:water,", f"7:solvent,{len(solvent)}:{solvent},")
+        with pytest.raises(RuntimeError, match="invalid_input:ASL solvent.*" + cause):
+            property_fgh(tampered, q, 0, 0)
+    with pytest.raises(RuntimeError, match="invalid_input:malformed netstring"):
+        property_fgh(text.replace("7:solvent,5:water,", "7:solvent,4:water,"), q, 0, 0)
+
+
 def test_halite_solid_row_values() -> None:
     """F1: the solid row l_s at three (T, P) and the saturation residual sum nu (ln x + ln phi) - l_s at each native
     saturated liquid (10 mol/kg feed)."""

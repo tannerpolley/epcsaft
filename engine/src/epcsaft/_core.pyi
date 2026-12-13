@@ -4672,8 +4672,12 @@ def equilibrium_asl_record(document: ParameterDocument, model: HelmholtzModel, p
     """Serialize ``document`` with the model's native declarations and the feed map; ``epcsaft.equilibrium.asl_record`` owns the arguments."""
     ...
 def property_asl_record(document: ParameterDocument, model: HelmholtzModel, require_phase_identity: bool,
-                        solids: Sequence[SolidSpec], neutral_reference: NeutralReferenceDeclaration | None) -> str:
+                        solids: Sequence[SolidSpec], neutral_reference: NeutralReferenceDeclaration | None,
+                        solvent: str | None = None) -> str:
     """Serialize ``document`` with the model's native declarations; ``epcsaft.eos.property_asl_record`` owns the arguments."""
+    ...
+def property_asl_rows(model: HelmholtzModel, solid_count: int) -> dict[str, int]:
+    """Return the native property selectors, including reserved rows."""
     ...
 def ionic_reference_asl_record(document: ParameterDocument, model: HelmholtzModel, solvent_fractions: Sequence[float],
                                ions: tuple[int, int], stoichiometry: tuple[int, int]) -> str:

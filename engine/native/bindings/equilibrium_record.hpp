@@ -348,13 +348,40 @@ template <class A> void visit(A& a, AslModelRecord& model, EquilibriumProblem& p
     field(a, "phase_identity", map.identity_component, map.minimum_gap);
 }
 
-// Property callbacks: the parameter document, the active parameters in model order (their values are the document's),
-// a thermochemistry record and the declared solids (each one row of l_s), no state.
+// Output selectors only. The first active input is always q[2 + C], independent of the declared rows.
+struct AslPropertyRows {
+    AslPropertyRows(std::size_t components, std::size_t solids)
+        : first_solid(first_ln_fugacity_coefficient + components), osmotic_pressure(first_solid + solids) {}
+    static constexpr std::size_t density = 0, molar_enthalpy = 1, first_ln_fugacity_coefficient = 2;
+    const std::size_t first_solid, osmotic_pressure;
+    const std::size_t osmotic_pressure_constant_volume = osmotic_pressure + 1;
+    const std::size_t ln_solvent_activity = osmotic_pressure + 2;
+    const std::size_t compressibility_factor = osmotic_pressure + 3;
+    const std::size_t speed_of_sound = osmotic_pressure + 4;
+    const std::size_t isothermal_compressibility = osmotic_pressure + 5;
+    const std::size_t isobaric_expansivity = osmotic_pressure + 6;
+    const std::size_t joule_thomson_coefficient = osmotic_pressure + 7;
+};
+
+inline std::optional<std::size_t> asl_solvent_index(const ParameterDocument& document, const Parameters& parameters,
+                                                   const std::optional<std::string>& solvent) {
+    if (!solvent) return std::nullopt;
+    const auto& ids = document.component_ids;
+    const auto it = std::find(ids.begin(), ids.end(), *solvent);
+    if (solvent->empty() || it == ids.end() || std::find(it + 1, ids.end(), *solvent) != ids.end())
+        throw std::invalid_argument("ASL solvent must name exactly one component ID");
+    const std::size_t index = it - ids.begin();
+    if (parameters.charge_number.at(index) != 0) throw std::invalid_argument("ASL solvent must be neutral");
+    return index;
+}
+
+// The property solvent is independent of the source-basis reference carried by solid rows.
 template <class A> void visit(A& a, AslModelRecord& model, bool& require_phase_identity, policy::SolverOptions& options,
-    std::vector<SolidSpec>& solids, std::optional<NeutralReferenceDeclaration>& reference) {
+    std::vector<SolidSpec>& solids, std::optional<NeutralReferenceDeclaration>& reference, std::optional<std::string>& solvent) {
     field(a, "epcsaft.asl.property.v5", require_phase_identity);
     document(a, model.document);
     model.visit_tail(a, options);
+    if (a.present("solvent", solvent.has_value())) a.text(solvent ? *solvent : solvent.emplace());
     a.tag("solids");
     solid_rows(a, solids, &reference);
 }
@@ -368,12 +395,13 @@ inline std::string asl_record(ParameterDocument d, std::vector<ActiveParameter> 
     return w.finish();
 }
 
-inline std::string asl_property_record(ParameterDocument d, std::vector<ActiveParameter> active, std::optional<ThermochemistryRecord> t,
-    policy::SolverOptions solver_options, bool require_phase_identity, std::vector<SolidSpec> solids = {},
-    std::optional<NeutralReferenceDeclaration> reference = std::nullopt) {
+inline std::string asl_property_record(ParameterDocument d, const HelmholtzModel& source, bool require_phase_identity,
+    std::vector<SolidSpec> solids, std::optional<NeutralReferenceDeclaration> reference, std::optional<std::string> solvent) {
+    asl_solvent_index(d, source.parameters(), solvent);
     AslRecordWriter w;
-    AslModelRecord model{std::move(d), std::move(active), std::move(t)};
-    visit(w, model, require_phase_identity, solver_options, solids, reference);
+    AslModelRecord model{std::move(d), source.active_parameters(), source.thermochemistry()};
+    auto solver_options = source.solver_options();
+    visit(w, model, require_phase_identity, solver_options, solids, reference, solvent);
     return w.finish();
 }
 
