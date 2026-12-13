@@ -489,7 +489,9 @@ electrolyte energy and EqID: `ion_pair_association_strength` in central
 strengths, the CppAD tape and the density Taylor expansion. Carry bulk
 permittivity, Bjerrum length and either $\kappa$ converted with `ANGSTROM_M`
 or $\Gamma$ and the MSA charge auxiliaries. Their volume coefficients enter
-pressure. Retain the existing evaluation order for models without these edges.
+pressure. The density Taylor expansion evaluates dissociated electrostatics
+before association for every model. Only ion-pair edges consume that result
+in their strengths.
 
 Refuse $b>30$ with the offending value. Independently apply the existing
 mass-action Jacobian check, since conditioning depends on partner densities,
@@ -650,13 +652,27 @@ composition and parameter dependencies.
 For ion-pair edges, intersect the search interval with
 $\max_{ij}(\ell_B |z_i z_j|/a_{ij})\leq 30$ at the declared temperature and
 composition. Use the model's bulk permittivity, including at zero salt.
-The density-temperature correlations are affine in density. For the dipolar
-correlation, when both ends are excluded, look for an admitted interior
-point on the existing logarithmic mesh. Bisect each bracketed domain
-boundary to adjacent representable densities and keep its admitted end.
-Use this interval for the structured search, scan, anchor window and pressure
-polish. The edge evaluation still checks the actual state, and the existing
-slope and branch tests apply within the admitted interval.
+The density-temperature correlations are affine in density. Partition the
+dipolar law into monotone pieces using the first three Taylor coefficients
+of the same bulk permittivity. At zero density $\epsilon'=3y'$, where $y$
+is the effective dipolar density, linear in molar density. A zero slope
+gives constant permittivity. For $y>0$ the derivative in $y$ has the sign of
+$$
+\frac{16/y^2+32/y+3}{3+(y-3)e^{-y}}-17\bar a_2.
+$$
+The ratio decreases from infinity to one. Its denominator increases through
+$y=4$. Above four the numerator's relative decrease dominates, since
+$12y^3e^{-y}<96$. Thus there is at most one maximum. For $y<0$ the fourth
+derivative has constant sign because it is proportional to
+$\bar a_2 e^{-y}(y^3-12y^2+36y-24)$. Isolate zeros of derivatives three,
+two and one successively on the resulting monotone pieces.
+
+Bisect each sign change to adjacent representable densities. Check both
+sides of extrema and each domain crossing against every edge at the density
+and its molar-volume round trip. Merge touching admitted intervals. Search
+each connected interval separately, keeping its loop witnesses, anchor
+window and pressure polish local. Choose the outer stable roots over the
+ordered union. The edge and mass-action checks still apply at evaluation.
 
 Detailed capture emits `density_scan_input` (T/K, P/Pa, lower/upper density in
 mol/m3, interval count), `density_scan_point` (density, reduced residual,
@@ -2051,16 +2067,34 @@ by the convergence record so copies into results, traces and exceptions keep
 it alive. The result reports `requested_tolerance_met` exactly as recomputed
 residual ≤ requested tolerance whenever a finite residual exists; an available
 floor-limited state may miss the request and keeps its state with a warning.
-At a generic rank point with neutral species present and suppression denominator
-$D$ below `RANK_PROBE_PERMITTIVITY_DENOMINATOR`, compilation scales the charged
-weights by a common factor to bring $D$ to that margin. For ion-pair edges
-use the admissible density interval from ALG-DENSITY. If the generic
-composition has no such interval but its neutral limit does, bisect the
-common charged-weight factor between zero and one to the domain boundary.
-Use half the admitted boundary factor to keep all supported species present
-and the probe in the interior. If the probe packing lies outside the resulting
-interval, transfer its fraction of the close-packing range into that interval.
-The declared feed, solve initialization rules and final state checks are unchanged.
+For a generic rank point with neutral species present, bring the affine
+ion-suppression denominator up to `RANK_PROBE_PERMITTIVITY_DENOMINATOR`
+when necessary by scaling the charged weights together. This margin applies
+to the single ion-specific and density-temperature suppression forms.
+
+For ion-pair edges, intersect the offered density range with ALG-DENSITY.
+Keep the phase-specific packing if admitted, otherwise transfer its fraction
+of the close-packing range into an admitted interval. Check composition,
+packing and all edges after mapping back from the log coordinates. If the
+generic composition fails, use an admitted phase declaration or normalized
+feed restricted to the effective support. Move halfway toward the original
+phase-specific generic weights, contracting this fraction until admitted.
+All supported components remain positive, with zeros elsewhere. A limiting
+anchor may omit components. For other than mixed-solvent suppression, also
+consider the neutral limit of the generic weights.
+
+For mixed-solvent ion-specific suppression, use the actual positive
+denominator $D$ and solvent numerator $N$ of EqID:
+`mixed_solvent_ion_suppressed_bulk_permittivity`. With nonnegative
+suppression, the highest supported solvent permittivity at the seed
+temperature gives the no-ion limit. For signed suppression, let $L$ be
+the minimum permittivity required by all edges. At fixed solvent volume
+shares, $N-LD$ is affine in ion fractions. Test the no-ion and supported
+ion vertices on $N\ge0$, including cuts of solvent edges at $N=0$.
+Move from a feasible cut into $N>0$ and dilute ions toward zero to reach
+$0<D<N/L$. Check equality by direct admission. Restore full support by
+the same interior step. Failure to construct a probe describes the rank
+calculation only. Feed, solve starts and final state checks are unchanged.
 A declaration's generic-point Jacobian is tested with Eigen full-pivot LU after
 dividing each nonzero column by its infinity norm; zero columns remain zero.
 The default relative pivot threshold is unchanged. This removes dependence on

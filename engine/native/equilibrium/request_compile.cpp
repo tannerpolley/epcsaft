@@ -4,7 +4,7 @@
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
 #include "contributions/electrolyte.hpp"
-#include "contributions/helmholtz.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1072,6 +1072,140 @@ CompiledSystem compile_stability_trial(const HelmholtzModel& model, double T, do
     return compiled;
 }
 
+namespace {
+
+// ALG-DENSITY and generic rank. This changes only the synthetic Jacobian coordinates.
+void ion_pair_rank_point(const CompiledSystem& system, std::size_t phase, double initial_eta,
+                         std::vector<double>& point) {
+    const auto& model = *system.model;
+    const auto& p = model.parameters();
+    const auto& declaration = system.problem.phases[phase];
+    const auto& support = declaration.support;
+    const auto& layout = system.shape[phase];
+    const double t = system.seed_temperature();
+    const bool zuber = p.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
+    const auto epsilon = zuber ? component_relative_permittivities(t, p) : std::vector<double>{};
+    std::vector<double> generic(p.component_count());
+    for (std::size_t i = 0; i < support.size(); ++i) generic[support[i]] = std::exp(point[layout.x[i]]);
+
+    // Use exactly the log-coordinate amounts and volume consumed by prepare_values.
+    const auto probe = [&](std::vector<double> x) {
+        for (std::size_t i = 0; i < support.size(); ++i) {
+            auto& value = x[support[i]];
+            if (value == 0) continue;  // a limiting anchor can lack support
+            point[layout.x[i]] = std::log(value);
+            value = std::exp(point[layout.x[i]]);
+        }
+        const double total = sum(x);
+        const double packing = detail::packing_terms(p, t, x).coefficient;
+        for (auto& value : x) value /= total;
+        if (ion_suppression_denominator(x, p) < policy::RANK_PROBE_PERMITTIVITY_DENOMINATOR.value) return false;
+        if (zuber) {
+            if (std::none_of(support.begin(), support.end(), [&](auto j) { return p.permittivity_solvent[j] && x[j] > 0; }))
+                return false;
+            const auto [n, d] = weighted_permittivity_terms(epsilon, x, p);
+            if (!(n > 0 && d > 0)) return false;
+        }
+        const auto [lo, hi] = properties::density_search_domain(t, system.seed_pressure(), model.molar_density_upper_bound(t, x));
+        const auto domain = properties::ion_pair_density_domain(t, x, p, lo, hi);
+        const double coefficient = packing / total;
+        for (const auto& [lower, upper] : domain.intervals) {
+            double eta = initial_eta;
+            if (eta <= coefficient * lower || eta >= coefficient * upper)
+                eta = coefficient * (lower + (upper - lower) * eta / policy::CLOSE_PACKING_FRACTION.value);
+            point[layout.volume] = std::log(eta);
+            const double rho = total / (packing / std::exp(point[layout.volume]));
+            if (rho >= lower && rho <= upper &&
+                !properties::ion_pair_density_domain(t, x, p, rho, rho).intervals.empty()) return true;
+        }
+        return false;
+    };
+    if (probe(generic)) return;
+    const auto from_anchor = [&](std::vector<double> anchor) {
+        const double weight = sum(anchor);
+        if (!(weight > 0)) return false;
+        for (auto& value : anchor) value /= weight;
+        if (!probe(anchor)) return false;
+        auto interior = anchor;
+        for (double fraction = .5; fraction > 0; fraction *= .5) {
+            for (auto j : support) {
+                interior[j] = (1 - fraction) * anchor[j] + fraction * generic[j];
+                if (!(interior[j] > 0)) return false;
+            }
+            if (probe(interior)) return true;
+        }
+        return false;
+    };
+    std::vector<double> anchor(generic.size());
+    if (declaration.composition_guess.size() == support.size()) {
+        for (std::size_t i = 0; i < support.size(); ++i) anchor[support[i]] = declaration.composition_guess[i];
+        if (from_anchor(anchor)) return;
+    }
+    for (auto j : support) anchor[j] = system.feed_composition[j];
+    if (from_anchor(anchor)) return;
+
+    if (!zuber) {
+        for (auto j : support) anchor[j] = p.charge_number[j] ? 0. : generic[j];
+        if (from_anchor(anchor)) return;
+    } else {
+        std::vector<std::size_t> solvents, ions;
+        for (auto j : support) {
+            if (p.permittivity_solvent[j]) solvents.push_back(j);
+            if (p.charge_number[j]) ions.push_back(j);
+        }
+        if (solvents.empty()) throw core::FluidDomainError("permittivity has no solvent denominator");
+        const auto best = *std::max_element(solvents.begin(), solvents.end(),
+            [&](auto i, auto j) { return epsilon[i] < epsilon[j]; });
+        anchor.assign(generic.size(), 0.);
+        anchor[best] = 1.;
+        if (from_anchor(anchor)) return;
+
+        // At fixed solvent volume shares, N-LD is affine in the ion fractions.
+        // Check each ion vertex on N >= 0, including cuts of solvent edges by N = 0.
+        const double limit = properties::maximum_ion_pair_coupling(bjerrum_length_angstrom(t, 1.), p)
+            / policy::EBELING_MAX_B.value;
+        for (auto ion : ions) {
+            const auto factor = [&](std::size_t solvent) {
+                std::vector<double> vertex(generic.size());
+                vertex[solvent] = vertex[ion] = 1.;  // independent solvent shares and ion fractions
+                return weighted_permittivity_terms(epsilon, vertex, p).second;
+            };
+            for (auto i : solvents) {
+                if (!(epsilon[i] > 0)) continue;
+                const double d = factor(i);
+                for (auto j : solvents) {
+                    double share = 0;
+                    if (j != i) {
+                        if (epsilon[j] > 0) continue;
+                        const double cut = epsilon[i] / (epsilon[i] - epsilon[j]);
+                        const double edge = factor(j);
+                        if (!((1 - cut) * d + cut * edge < 0)) continue;
+                        // Move off N=0, retaining D<0 before dilution.
+                        share = (cut + (d > 0 ? d / (d - edge) : 0.)) / 2;
+                    }
+                    anchor.assign(generic.size(), 0.);
+                    anchor[i] = (1 - share) / p.solvent_molar_volume_m3_per_mol[i];
+                    anchor[j] += share / p.solvent_molar_volume_m3_per_mol[j];
+                    anchor[ion] = 1.;
+                    const auto [n, denominator] = weighted_permittivity_terms(epsilon, anchor, p);
+                    const double ceiling = std::min(1., n / limit);
+                    if (!(denominator < ceiling)) continue;
+                    const double target = (std::max(0., denominator) + ceiling) / 2;
+                    const double fraction = (1 - target) / (1 - denominator);
+                    anchor[ion] = 0.;
+                    const double solvent = sum(anchor);
+                    for (auto k : solvents) anchor[k] *= (1 - fraction) / solvent;
+                    anchor[ion] = fraction;
+                    if (from_anchor(anchor)) return;
+                }
+            }
+        }
+    }
+    throw core::FluidDomainError("no admitted ion-pair Ebeling b probe for generic rank in phase " + declaration.name);
+}
+
+}  // namespace
+
 std::vector<double> CompiledSystem::generic_point() const {
     core::Scope scope("equilibrium_generic_point");
     if (ideal) {
@@ -1109,36 +1243,10 @@ std::vector<double> CompiledSystem::generic_point() const {
         for (const std::size_t coordinate : shape[phase].x)
             point[coordinate] = std::log(point[coordinate] / total);
         if (shape[phase].amount.has_value()) point[*shape[phase].amount] = 1.0;
-        double eta = 0.25 + 0.05 * static_cast<double>(phase);
+        const double eta = 0.25 + 0.05 * static_cast<double>(phase);
         if (!parameters.contact_distance_angstrom.empty()) {
-            // Intersect the synthetic packing interval with the same edge domains as a pressure solve.
-            const double t = seed_temperature(), initial_eta = eta;
-            const auto probe = [&](double scale) -> std::optional<double> {
-                double weight = 0;
-                for (std::size_t i = 0; i < support.size(); ++i) {
-                    const auto j = support[i];
-                    fractions[j] = std::exp(point[shape[phase].x[i]]) * (parameters.charge_number[j] ? scale : 1.);
-                    weight += fractions[j];
-                }
-                for (auto& x : fractions) x /= weight;
-                const double coefficient = model->packing_fraction_coefficient(t, fractions);
-                auto [lower, upper] = properties::density_search_domain(t, seed_pressure(),
-                    model->molar_density_upper_bound(t, fractions));
-                if (auto b = properties::restrict_ion_pair_density(t, fractions, parameters, lower, upper)) return b;
-                eta = initial_eta;
-                if (eta <= coefficient * lower || eta >= coefficient * upper)
-                    eta = coefficient * (lower + (upper - lower) * eta / policy::CLOSE_PACKING_FRACTION.value);
-                return {};
-            };
-            if (auto b = probe(1.)) {
-                // Preserve relative ion and solvent weights, and keep every supported species positive.
-                if (solute == 0 || total == solute || probe(0.)) require_ebeling_domain(*b);
-                double inside = 0., outside = 1.;
-                properties::finite_boundary(inside, outside, [&](double scale) { return !probe(scale); });
-                if (auto error = probe(inside / 2)) require_ebeling_domain(*error);
-                for (std::size_t i = 0; i < support.size(); ++i)
-                    point[shape[phase].x[i]] = std::log(fractions[support[i]]);
-            }
+            ion_pair_rank_point(*this, phase, eta, point);
+            continue;
         }
         point[shape[phase].volume] = parameters.ideal_gas
             ? std::log(seed_pressure() / (GAS_CONSTANT_J_PER_MOL_K * seed_temperature()))

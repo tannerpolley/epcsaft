@@ -1208,9 +1208,13 @@ void finite_boundary(double& inside, double& outside, Predicate admitted) {
     }
 }
 
-// Intersect an offered density interval with all ion-pair domains. Return the offending b if empty.
-std::optional<double> restrict_ion_pair_density(double temperature, const std::vector<double>& composition,
-    const Parameters& parameters, double& lower, double& upper);
+struct IonPairDensityDomain {
+    std::vector<std::array<double, 2>> intervals;
+    double minimum_b = std::numeric_limits<double>::infinity();
+};
+double maximum_ion_pair_coupling(double bjerrum_length, const Parameters& parameters);
+IonPairDensityDomain ion_pair_density_domain(double temperature, const std::vector<double>& composition,
+    const Parameters& parameters, double lower, double upper);
 std::vector<double> log_nodes(double log_lower, double log_upper, std::size_t intervals);
 inline std::optional<std::string> liquid_reference_refusal(const State& state) {
     return state.density_loop.density_reference_refusal(state.density_branch, state.molar_density, DensityBranch::Liquid);

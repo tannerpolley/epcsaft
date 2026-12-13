@@ -96,6 +96,37 @@ Scalar ion_suppression_denominator(const std::vector<Scalar>& mole_fractions, co
     return Scalar(1.0) + sum;
 }
 
+template <class Fixed, class ParameterSet>
+std::pair<Fixed, Fixed> weighted_permittivity_terms(const std::vector<Fixed>& relative_permittivity,
+    const std::vector<Fixed>& mole_fractions, const ParameterSet& parameters) {
+    const auto form = parameters.permittivity_form;
+    // EqID: solvent_mole_weighted_bulk_permittivity
+    // EqID: full_species_mole_weighted_bulk_permittivity
+    const bool full = form.is(PermittivityForm::FullSpeciesMoleWeighting);
+    // EqID: solvent_volume_weighted_bulk_permittivity
+    const bool volume_weighted = volume_weighted_permittivity(form);
+    const bool suppressed = form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
+    const auto count = mole_fractions.size();
+    Fixed numerator{}, denominator{}, suppression{};
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!full && !parameters.permittivity_solvent[i]) continue;
+        const Fixed weight = volume_weighted
+            ? mole_fractions[i] * parameters.solvent_molar_volume_m3_per_mol[i] : mole_fractions[i];
+        numerator += weight * relative_permittivity[i];
+        if (!full) denominator += weight;
+        if (suppressed) {
+            for (std::size_t j = 0; j < count; ++j)
+                if (parameters.charge_number[j] != 0)
+                    suppression += weight * mole_fractions[j] * parameters.ion_solvent_suppression_coefficient[i * count + j];
+        }
+    }
+    if (!uses_solvent_ratio(parameters)) return {numerator, Fixed(1.0)};
+    if (!(permittivity_primal(scalar_lead(denominator)) > 0.0))
+        throw core::FluidDomainError("permittivity has no solvent denominator");
+    // EqID: mixed_solvent_ion_suppressed_bulk_permittivity
+    return {numerator / denominator, suppressed ? Fixed(1.0) + suppression / denominator : Fixed(1.0)};
+}
+
 template <typename Scalar, class ParameterSet, typename Fixed>
 Scalar bulk_relative_permittivity(
     const Fixed& temperature,
@@ -145,40 +176,13 @@ Scalar bulk_relative_permittivity(
             );
     }
     const auto relative_permittivity = component_relative_permittivities(temperature, parameters);
-    // EqID: solvent_mole_weighted_bulk_permittivity
-    // EqID: full_species_mole_weighted_bulk_permittivity
-    const bool full = form.is(PermittivityForm::FullSpeciesMoleWeighting);
-    if (solvent_weighted_permittivity(form) || full) {
-        // EqID: solvent_volume_weighted_bulk_permittivity
-        const bool volume_weighted = volume_weighted_permittivity(form);
-        const bool suppressed = form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
-        const auto count = mole_fractions.size();
-        Fixed numerator{}, denominator{}, suppression{};
-        for (std::size_t i = 0; i < count; ++i) {
-            if (!full && !parameters.permittivity_solvent[i]) continue;
-            const Fixed weight = volume_weighted
-                ? mole_fractions[i] * parameters.solvent_molar_volume_m3_per_mol[i] : mole_fractions[i];
-            numerator += weight * relative_permittivity[i];
-            if (!full) denominator += weight;
-            if (suppressed) {
-                for (std::size_t j = 0; j < count; ++j)
-                    if (parameters.charge_number[j] != 0)
-                        suppression += weight * mole_fractions[j] * parameters.ion_solvent_suppression_coefficient[i * count + j];
-            }
-        }
-        if (uses_solvent_ratio(parameters)) {
-            if (!(permittivity_primal(scalar_lead(denominator)) > 0.0))
-                throw core::FluidDomainError("permittivity has no solvent denominator");
-            const Fixed solvent_bulk = numerator / denominator;
-            if (!suppressed) return solvent_bulk;
-            // EqID: mixed_solvent_ion_suppressed_bulk_permittivity
-            const Fixed factor = Fixed(1.0) + suppression / denominator;
-            require_positive_permittivity_operand(factor, "invalid permittivity suppression denominator");
-            const Fixed bulk = solvent_bulk / factor;
-            require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
-            return bulk;
-        }
-        return numerator;
+    if (solvent_weighted_permittivity(form) || form.is(PermittivityForm::FullSpeciesMoleWeighting)) {
+        const auto [numerator, factor] = weighted_permittivity_terms(relative_permittivity, mole_fractions, parameters);
+        if (!form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)) return numerator;
+        require_positive_permittivity_operand(factor, "invalid permittivity suppression denominator");
+        const Fixed bulk = numerator / factor;
+        require_positive_permittivity_operand(bulk, "invalid bulk relative permittivity");
+        return bulk;
     }
     Fixed solvent_mass{}, dielectric_mass{}, solvent_fraction{}, ion_dielectric{};
     Fixed dielectric_volume{}, dielectric_temperature{};

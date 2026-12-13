@@ -8,10 +8,11 @@ from epcsaft import (
     Mixture, ParameterActionDirection, ParameterError, ParameterFamily, Parameters, PressureActionDirection, Pure, _core,
     WorkLimit, regression,
 )
-from epcsaft.equilibrium import Amounts, Continuation, Discover, EquilibriumWorkLimits, Phase, Problem, asl_record, solve_equilibrium
+from epcsaft.equilibrium import Amounts, Continuation, Discover, EquilibriumWorkLimits, Phase, Problem, asl_record, compile_problem, solve_equilibrium
 from epcsaft.parameters import document_mapping
 
 from tests.eos.test_parameter_document import AQUEOUS, ion_pair_document, msa_document
+from tests.eos.test_permittivity_forms import _MIXED_SUPPRESSION, _PAIR_SUPPRESSION, _zuber_document
 from tests.eos.test_pathway_weight import L_STATE, document as pathway_document
 from tests.native_inputs import ETHANE, ROWS, bubble, budget, aqueous_electrolyte, associating_binary, p3_forms, parameters, record, same, surface_model
 
@@ -188,6 +189,75 @@ def test_divalent_ion_pair_liquid_prediction(evidence: Any) -> None:
     rich = dict(zip(AQUEOUS, (0.2, 0.4, 0.4), strict=True))
     with pytest.raises(ParameterError, match="Ebeling b"):
         solve_equilibrium(model, Problem(T=298.15, P=100000, feed=Amounts(rich), phases=[Phase("L", kind="liquid")]))
+
+
+def mixed_ion_pair_document() -> dict[str, Any]:
+    doc = _zuber_document(_MIXED_SUPPRESSION, mixed=True)
+    doc["topology"] = ion_pair_document(1.85)["topology"]
+    for component in doc["components"]:
+        if component["component_id"] in AQUEOUS[1:]:
+            component["fixed"]["charge_number"]["value"]["magnitude"] *= 2
+    return doc
+
+
+def test_mixed_ion_pair_prediction_in_either_order(evidence: Any) -> None:
+    names = [*AQUEOUS, "methanol"]
+    x = dict(zip(names, (0.968, 0.001, 0.001, 0.030), strict=True))
+    problem = Problem(T=298.15, P=100000, feed=Amounts(x), phases=[Phase("L", kind="liquid")])
+    site = ("sodium-cation", "pair")
+    values = []
+    for order in (names, names[::-1]):
+        params = Parameters.from_mapping(mixed_ion_pair_document(), components=order)
+        model = Mixture(params)
+        state = model.state(298.15, P=100000, x=x, phase="liquid")
+        result = solve_equilibrium(model, problem)
+        assert result.success and result.molar_densities[0] == pytest.approx(state.molar_density, rel=1e-10)
+        row = regression.observation(params, "association_site_fraction", problem, phase="L", site=site,
+                                     observed=1.0, form="log_ratio")
+        prediction = regression.predict(model, row)
+        assert prediction.value == pytest.approx(state.site_fractions[params.site_ids.index(site)], rel=1e-10, abs=1e-12)
+        evidence.observe(f"contact-distance/mixed-{order[0]}", density=result.molar_densities[0],
+                         permittivity=state.bulk_relative_permittivity, site_fraction=prediction.value)
+        values.append((result.molar_densities[0], prediction.value))
+    assert values[0] == pytest.approx(values[1], rel=1e-10, abs=1e-12)
+
+
+def test_mixed_ion_pair_rank_without_admitted_feed() -> None:
+    names = [*AQUEOUS, "methanol"]
+    rich = dict(zip(names, (0.1, 0.4, 0.4, 0.1), strict=True))
+    problem = Problem(T=298.15, P=100000, feed=Amounts(rich), phases=[Phase("L", kind="liquid")])
+    model = Mixture(Parameters.from_mapping(mixed_ion_pair_document(), components=names))
+    compiled = compile_problem(model, problem)
+    assert compiled.generic_nullity == 0 and compiled.feed_composition == list(rich.values())
+    with pytest.raises(ParameterError, match="Ebeling b"):
+        solve_equilibrium(model, problem)
+
+
+def test_ion_pair_rank_requires_signed_solvent_edge() -> None:
+    # At 298.15 K the two pure laws give +10 and -10. The required epsilon is
+    # above 40, so only a mixed solvent with 0 < D < 1/4 can admit the probe.
+    doc = mixed_ion_pair_document()
+    for law in doc["correlations"]:
+        if law["family"] != "relative_permittivity" or law["component_id"] not in ("water", "methanol"):
+            continue
+        law["constant"]["value"]["magnitude"] = 10.0
+        if law["component_id"] == "methanol":
+            law.update(form="constant-plus-polynomial-in-temperature", independent_variables=["temperature"],
+                       reference_temperature={"magnitude": 278.15, "unit": "kelvin"}, terms=[{
+                           "power": 1, "coefficient": {"identity": "methanol/epsilon/slope",
+                                                        "value": {"magnitude": -1.0, "unit": "1 / kelvin"}},
+                       }])
+    for pair in doc["pairs"]:
+        for coefficient in pair["coefficients"]:
+            if coefficient["family"] == _PAIR_SUPPRESSION:
+                methanol = "methanol" in (pair["component_id_a"], pair["component_id_b"])
+                coefficient["value"]["magnitude"] = -4.0 if methanol else 0.0
+    names = [*AQUEOUS, "methanol"]
+    model = Mixture(Parameters.from_mapping(doc, components=names))
+    feed = Amounts(dict(zip(names, (0.1, 0.4, 0.4, 0.1), strict=True)))
+    compiled = compile_problem(model, Problem(T=298.15, P=100000, feed=feed, phases=[Phase("L", kind="liquid")]))
+    assert compiled.generic_nullity == 0
+    assert all(math.isfinite(value) for value in compiled.evaluate(compiled.generic_point()).values)
 
 
 def test_fitted_ion_pair_document_round_trip(evidence: Any) -> None:

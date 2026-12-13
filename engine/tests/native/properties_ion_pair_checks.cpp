@@ -342,6 +342,74 @@ void pressure_domain() {
     }
 }
 
+void dipolar_domain() {
+    const Vector solvent{1,0,0};
+    auto p = salt(true);
+    p.permittivity_form = PermittivityForm::DipolarPerturbation;
+    p.dipole_scaling_debye2[0] = 3.3;
+    p.correlation_integral_parameter[0] = .25;
+    p.contact_distance_angstrom[11] = p.contact_distance_angstrom[14] = 3.35;
+    const HelmholtzModel model(p);
+    const double rho = HelmholtzModel(salt(false)).state_at_pressure(T,P,solvent,DensityBranch::Liquid).molar_density;
+    const auto direct = model.state(T,rho,solvent);
+    CHECK(model.state(T,50000,solvent).pressure < P && model.state(T,60000,solvent).pressure > P);
+    CHECK(direct.pressure_density_derivative > 0 && std::abs(direct.pressure-P) <= 1e-10*P);
+    const auto state = model.state_at_pressure(T,P,solvent,DensityBranch::Liquid);
+    const auto ref = infinite_dilution_reference(model,T,P,solvent,{1,2},{1,1});
+    std::printf("dipolar rho=%.15g ref=%.15g P=%.15g slope=%.12g b=%.12g\n",state.molar_density,
+        ref.solvent_state.value().molar_density,direct.pressure,direct.pressure_density_derivative,
+        4*vacuum/(T*3.35*direct.bulk_relative_permittivity));
+    relative(state.molar_density,rho);
+    relative(ref.solvent_state.value().molar_density,rho);
+
+    // A monotone law clips only the low end. The inward endpoints must pass
+    // both the direct and volume lanes, the adjacent outward densities must fail.
+    const auto intervals = [&] { return properties::ion_pair_density_domain(T,solvent,p,1,90000).intervals; };
+    const auto admitted = [&](double r) {
+        for (double value : {r,1/(1/r)}) {
+            const double eps = bulk_relative_permittivity(T,value,solvent,p);
+            if (!(eps > 0 && 4*bjerrum_length_angstrom(T,eps)/p.contact_distance_angstrom[11] <= 30)) return false;
+        }
+        return true;
+    };
+    const auto check = [&](double in, double out) {
+        CHECK(admitted(in) && !admitted(std::nextafter(in,out)));
+    };
+    auto domain = intervals();
+    CHECK(domain.size() == 1 && domain[0][0] < rho && domain[0][1] > rho);
+    check(domain[0][0],0.);
+    check(domain[0][1],INFINITY);
+    p.correlation_integral_parameter[0] = 0.;
+    domain = intervals();
+    CHECK(domain.size() == 1 && domain[0][1] == 90000);
+    check(domain[0][0],0.);
+
+    // At y=0 epsilon=1. With y=-rho/20000 and a2=0, epsilon(-1/2)<1/2
+    // while epsilon(-1)>1/2, separating vapor and liquid by an excluded band.
+    p.dipole_scaling_debye2[0] = 0.;
+    p.contact_distance_angstrom[11] = p.contact_distance_angstrom[14] = 4*vacuum/(T*30*.5);
+    domain = intervals();
+    CHECK(domain.size() == 1 && domain[0][0] == 1 && domain[0][1] == 90000);
+    p.polarizability_scaling_angstrom3[0] = -3/(4*PI*NUMBER_DENSITY_PER_ANGSTROM3*20000);
+    domain = intervals();
+    CHECK(domain.size() == 2 && domain[0][1] < 10000 && domain[1][0] > 10000);
+    check(domain[0][1],INFINITY);
+    check(domain[1][0],0.);
+    const HelmholtzModel split(p);
+    DensityRoot vapor;
+    const auto liquid = solve_density(split,T,3000,solvent,DensityBranch::Liquid,{},&vapor,nullptr,true);
+    std::printf("signed gap=(%.15g,%.15g) vapor=%.15g liquid=%.15g\n",domain[0][1],domain[1][0],
+                vapor.molar_density,liquid.molar_density);
+    CHECK(vapor.molar_density < domain[0][1] && liquid.molar_density > domain[1][0]);
+    for (const auto& root : {liquid,vapor}) {
+        const auto anchored = split.state_at_pressure(T,3000,solvent,root.branch,root.molar_density);
+        relative(anchored.molar_density,root.molar_density);
+    }
+    CHECK(recording_support::refusal([&] {
+        (void)split.state_at_pressure(T,3000,solvent,DensityBranch::Liquid,10000);
+    }).find("outside the admitted density domain") != std::string::npos);
+}
+
 void dilute() {
     const auto p = salt(true);
     const HelmholtzModel paired(p), plain(salt(false));
@@ -418,5 +486,6 @@ void ion_pair() {
     dilute();
     bubble();
     pressure_domain();
+    dipolar_domain();
 }
 }  // namespace properties_checks
