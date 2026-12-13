@@ -552,12 +552,13 @@ regression_association_site_checks = executable(
 )
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
 
+# Inject deterministic deadlines during real observations and sample generation.
+regression_clock_args = linux ? ['-Wl,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv'] : []
 regression_pareto_checks = executable(
   'regression_pareto_checks',
   'tests/native/regression_pareto_checks.cpp',
   dependencies: private_check_deps,
-  # Inject a deterministic deadline during a real observation in the private archive.
-  link_args: linux ? ['-Wl,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv'] : [],
+  link_args: regression_clock_args,
   kwargs: private_check_kwargs,
 )
 test('regression/Automatic_fast/pareto', regression_pareto_checks)
@@ -565,8 +566,9 @@ test('regression/Automatic_fast/pareto', regression_pareto_checks)
 regression_profile_checks = executable(
   'regression_profile_checks',
   'tests/native/regression_profile_checks.cpp',
-  dependencies: [eigen_dep, cppad_headers_dep] + quadmath_dep,
-  kwargs: check_kwargs,
+  dependencies: private_check_deps,
+  link_args: regression_clock_args,
+  kwargs: private_check_kwargs,
 )
 test('regression/Automatic_fast/profile', regression_profile_checks)
 
@@ -590,6 +592,7 @@ regression_global_checks = executable(
   'regression_global_checks',
   'tests/native/regression_global_checks.cpp',
   dependencies: private_check_deps,
+  link_args: regression_clock_args,
   kwargs: private_check_kwargs,
 )
 test('regression/Automatic_fast/global-fit', regression_global_checks)
