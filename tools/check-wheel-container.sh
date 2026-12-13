@@ -50,8 +50,18 @@ case "${wheel##*/}" in
     *-cp314-cp314-*) image=python:3.14-slim-trixie ;;
     *) echo "Unsupported wheel ABI: $wheel" >&2; exit 1 ;;
 esac
+# Use the qualification action's verified tools (or the local IDAES install).
+# Mount only the two consumers' files, outside all discovery paths until pytest.
+mounts=()
+if [[ ${wheel##*/} != *-cp312-cp312-* ]]; then
+    bin="${IDAES_DATA:-$HOME/.idaes}/bin"
+    for tool in ipopt libpynumero_ASL.so; do
+        [[ -f "$bin/$tool" ]] || { echo "Missing external IDAES tool: $bin/$tool" >&2; exit 1; }
+        mounts+=(--mount "type=bind,src=$bin/$tool,dst=/opt/idaes/bin/$tool,readonly")
+    done
+fi
 git archive HEAD | docker run --rm -i -v "$wheel:/wheel/${wheel##*/}:ro" -v "$requirements:/requirements.txt:ro" \
-    -v "$(command -v uv):/usr/local/bin/uv:ro" \
+    -v "$(command -v uv):/usr/local/bin/uv:ro" "${mounts[@]}" \
     "$image" bash -euo pipefail -c '
 mkdir /src && tar -x -C /src && cd /src/engine
 if [[ $(python -c "import sys; print(sys.version_info.minor)") == 12 ]]; then
@@ -61,4 +71,9 @@ if [[ $(python -c "import sys; print(sys.version_info.minor)") == 12 ]]; then
 fi
 uv pip install -q --system -r /requirements.txt /wheel/*.whl
 python ../tools/verify-installed-wheel.py --wheel /wheel/*.whl
+# Install external Ipopt runtime libraries only after clean wheel verification.
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends libblas3 liblapack3 libgfortran5 libgomp1
+export IDAES_DATA=/opt/idaes PYOMO_CONFIG_DIR=/opt/idaes PATH="/opt/idaes/bin:$PATH"
+export EPCSAFT_IPOPT_LINEAR_SOLVER=mumps OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 python -m pytest -q -p no:cacheprovider'
