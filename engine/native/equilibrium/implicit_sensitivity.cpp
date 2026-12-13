@@ -1160,7 +1160,12 @@ action_detail::LimitAction action_detail::limit_action(const CompiledSystem& c, 
     const auto& d = request.directions.front();
     const Direction direction(c, center.at, d);
     if (const auto gate = actions.admission({direction}, 1); gate != Status::Available) return {{}, {}, gate};
-    auto batch = actions.evaluate(request.observables, request.directions);
+    // Apparent Cp alone requests a mixed thermal projection. Retain its
+    // ordinary path tangent as well, independently of caloric availability.
+    auto reads = request.observables;
+    if (reads.size() == 1 && reads.front().kind == Kind::EquilibriumIsobaricHeatCapacity)
+        reads.push_back({Kind::Temperature});
+    auto batch = actions.evaluate(reads, request.directions);
     Series tangent(center.at.point.size());
     if (direction.magnitude != 0) {
         if (!actions.last) {
@@ -1170,6 +1175,7 @@ action_detail::LimitAction action_detail::limit_action(const CompiledSystem& c, 
         }
         tangent = coefficients(vector(actions.last->state) * direction.magnitude);
     }
+    batch.results.resize(request.observables.size());
     actions.cp(batch, request.observables, d);
     batch.diagnostics = actions.info;
     return {std::move(batch), std::move(tangent), Status::Available};
