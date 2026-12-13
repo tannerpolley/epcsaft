@@ -100,6 +100,24 @@ void pressure_basis(const HelmholtzModel& model, const EquilibriumResult& result
     }
 }
 
+void apply_ideal_basis(SpeciesActivities& density, const std::vector<double>& x, const IdealMoleFraction* ideal,
+    double amount) {
+    if (ideal && ideal->activity_basis == "molarity") {
+        density.solvent_index = ideal->solvent_index;
+        const double log_amount = std::log(amount);
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            const double value = ideal->molarity_log_activity(log_amount + std::log(x[i]), i);
+            const double activity = std::exp(value);
+            density.log_activities[i] = value;
+            if (std::isfinite(activity) && (activity > 0.0 || !std::isfinite(value))) density.activities[i] = activity;
+            else {
+                density.activities[i].reset();
+                density.causes[i] = "activity exponentiation overflow or underflow";
+            }
+        }
+    }
+}
+
 std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* model,
     const IdealMoleFraction* ideal, const EquilibriumResult& result) {
     core::Scope scope("reaction_activities");
@@ -142,20 +160,7 @@ std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* m
         if (model) state = model->state(*result.temperature, result.molar_densities[p], x);
         PressureColumns columns;
         auto density = species_activities(x, state ? &*state : nullptr);
-        if (ideal && ideal->activity_basis == "molarity") {
-            density.solvent_index = ideal->solvent_index;
-            const double log_amount = std::log(result.amounts[p]);
-            for (std::size_t i = 0; i < n; ++i) {
-                const double value = ideal->molarity_log_activity(log_amount + std::log(x[i]), i);
-                const double activity = std::exp(value);
-                density.log_activities[i] = value;
-                if (std::isfinite(activity) && (activity > 0.0 || !std::isfinite(value))) density.activities[i] = activity;
-                else {
-                    density.activities[i].reset();
-                    density.causes[i] = "activity exponentiation overflow or underflow";
-                }
-            }
-        }
+        apply_ideal_basis(density, x, ideal, result.amounts[p]);
         for (std::size_t r = 0; r < problem.reactions.size(); ++r) {
             ReactionActivities row; row.phase_index = p; row.reaction_index = r;
             row.basis = model ? EOS_STANDARD_STATE_ID : ideal->standard_state_id();
@@ -176,7 +181,123 @@ std::vector<ReactionActivities> read_reaction_activities(const HelmholtzModel* m
     }
     return output;
 }
+using Status = DrivingForceStatus;
+
+DrivingForce unavailable(Status status, const std::string& cause) {
+    return {status, {}, {}, cause};
+}
+
+DrivingForce force(double reduced, double temperature) {
+    const double dimensional = GAS_CONSTANT_J_PER_MOL_K * temperature * reduced;
+    if (!std::isfinite(reduced)) return unavailable(Status::Nonfinite, "nonfinite reduced driving force");
+    if (!std::isfinite(dimensional)) return {Status::Nonfinite, {}, reduced, "nonfinite dimensional driving force"};
+    return {Status::Available, dimensional, reduced, {}};
+}
+
+bool admit_driving_direction(const std::vector<double>& nu, const std::vector<int>& z) {
+    if (nu.size() != z.size() || !all_numeric(nu) || std::all_of(nu.begin(), nu.end(), [](double v) { return v == 0; }))
+        throw std::invalid_argument("expected nonzero finite stoichiometry in component order");
+    return conserves_charge(z, nu);
+}
+
+std::variant<SpeciesActivities, DrivingForce> snapshot_activities(const HelmholtzModel* model, const IdealMoleFraction* ideal,
+    const PhaseSnapshot& phase, const std::vector<double>& nu) {
+    const auto& x = phase.mole_fractions;
+    admit_snapshot(phase, model ? model->parameters().charge_number : ideal->charge_number,
+        model ? &model->parameters() : nullptr);
+    if (phase.standard_state_id && *phase.standard_state_id != (model ? EOS_STANDARD_STATE_ID : ideal->standard_state_id()))
+        return unavailable(Status::StandardUnavailable, "snapshot standard state mismatch");
+    if (ideal && (phase.kind != PhaseKind::Liquid || (ideal->activity_basis == "molarity" && !phase.amount_mol)))
+        throw std::invalid_argument("ideal activities require a liquid and absolute mol for molarity");
+    for (std::size_t i = 0; i < x.size(); ++i)
+        if (x[i] == 0 && (nu[i] != 0 || (ideal && ideal->solvent_index == i)))
+            return unavailable(Status::SpeciesUnavailable, "absent snapshot species " + std::to_string(i));
+    std::optional<State> state;
+    if (model) try {
+        const auto branch = branch_of(phase.kind);
+        state = model->state_at_pressure(phase.temperature, phase.pressure, x, branch);
+        if (const auto refusal = state->density_loop.snapshot_refusal(state->density_branch, state->molar_density,
+                branch, model->parameters(), x))
+            return unavailable(Status::PhaseUnavailable, *refusal);
+    } catch (const std::bad_alloc&) { throw; }
+      catch (const std::exception& error) { return unavailable(Status::PhaseUnavailable, error.what()); }
+    auto species = species_activities(x, state ? &*state : nullptr);
+    apply_ideal_basis(species, x, ideal, phase.amount_mol.value_or(1));
+    return species;
+}
+
+// EqID reaction_driving_force. Convert the law to the same standard as the snapshot, once.
+DrivingForce affinity(const HelmholtzModel* model, const IdealMoleFraction* ideal, const PhaseSnapshot& phase,
+    const ReactionSpec& reaction, const std::vector<std::vector<double>>& conserved,
+    const std::optional<NeutralReferenceDeclaration>& reference) {
+    const auto& nu = reaction.stoichiometry;
+    const auto& z = model ? model->parameters().charge_number : ideal->charge_number;
+    validate_reaction_set(z.size(), {reaction});
+    if (!admit_driving_direction(nu, z)) return unavailable(Status::GaugeDependent, "reaction violates charge conservation");
+    if (conserved.empty()) throw std::invalid_argument("reaction requires declared conserved rows");
+    for (const auto& row : conserved)
+        if (row.size() != z.size() || std::all_of(row.begin(), row.end(), [](double v) { return v == 0; })
+            || !exact_zero_dot(row, nu)) throw std::invalid_argument("reaction violates declared balance");
+    const auto snapshot = snapshot_activities(model, ideal, phase, nu);
+    if (const auto* failure = std::get_if<DrivingForce>(&snapshot)) return *failure;
+    std::string cause;
+    const auto q = log_quotient(nu, std::get<SpeciesActivities>(snapshot), cause);
+    if (!q) return unavailable(Status::SpeciesUnavailable, cause);
+    const auto T = phase.temperature;
+    try {
+        std::vector<ReactionSpec> laws{reaction};
+        if (ideal && (reaction.reference || reaction.affinity_j_per_mol))
+            return unavailable(Status::StandardUnavailable, "ideal mole-fraction model refuses reaction references and affinities");
+        if (reaction.reference) {
+            EquilibriumProblem declaration;
+            declaration.reactions = laws;
+            declaration.source_reference = reference;
+            std::vector<NeutralReferenceReactionDiagnostic> diagnostics;
+            laws = central_reference_reactions(*model, declaration, T, phase.pressure, diagnostics, {});
+        }
+        const auto target = reaction_target_series(T, laws, 0,
+            model && model->thermochemistry() ? &*model->thermochemistry() : nullptr,
+            model ? EOS_STANDARD_STATE_ID : ideal->standard_state_id());
+        return force(-target[0][0] / (GAS_CONSTANT_J_PER_MOL_K * T) - *q, T);
+    } catch (const std::bad_alloc&) { throw; }
+      catch (const std::exception& error) { return unavailable(Status::StandardUnavailable, error.what()); }
+}
 } // namespace
+
+DrivingForce reaction_affinity(const HelmholtzModel& model, const PhaseSnapshot& phase, const ReactionSpec& reaction,
+    const std::vector<std::vector<double>>& conserved, const std::optional<NeutralReferenceDeclaration>& reference) {
+    core::Scope scope("reaction_affinity");
+    return affinity(&model, nullptr, phase, reaction, conserved, reference);
+}
+
+DrivingForce reaction_affinity(const IdealMoleFraction& model, const PhaseSnapshot& phase, const ReactionSpec& reaction,
+    const std::vector<std::vector<double>>& conserved) {
+    core::Scope scope("reaction_affinity");
+    return affinity(nullptr, &model, phase, reaction, conserved, {});
+}
+
+// EqID phase_transfer_driving_force. Common density standards cancel species by species.
+DrivingForce phase_transfer_driving_force(const HelmholtzModel& model, const PhaseSnapshot& donor,
+    const PhaseSnapshot& receiver, const std::vector<double>& transfer) {
+    core::Scope scope("phase_transfer_driving_force");
+    if (donor.temperature != receiver.temperature) throw std::invalid_argument("transfer requires common temperature");
+    if (!admit_driving_direction(transfer, model.parameters().charge_number))
+        return unavailable(Status::GaugeDependent, "net charge transfer requires electrochemical potential");
+    auto from = snapshot_activities(&model, nullptr, donor, transfer);
+    if (const auto* failure = std::get_if<DrivingForce>(&from)) return *failure;
+    const auto to = snapshot_activities(&model, nullptr, receiver, transfer);
+    if (const auto* failure = std::get_if<DrivingForce>(&to)) return *failure;
+    auto& difference = std::get<SpeciesActivities>(from);
+    const auto& received = std::get<SpeciesActivities>(to);
+    for (std::size_t i = 0; i < transfer.size(); ++i) if (transfer[i] != 0) {
+        if (!received.log_activities[i]) return unavailable(Status::SpeciesUnavailable, received.causes[i]);
+        if (difference.log_activities[i]) *difference.log_activities[i] -= *received.log_activities[i];
+    }
+    std::string cause;
+    const auto reduced = log_quotient(transfer, difference, cause);
+    return reduced ? force(*reduced, donor.temperature) : unavailable(Status::SpeciesUnavailable, cause);
+}
+
 std::vector<ReactionActivities> reaction_activities(const HelmholtzModel& model, const EquilibriumResult& result) {
     return read_reaction_activities(&model, nullptr, result);
 }
