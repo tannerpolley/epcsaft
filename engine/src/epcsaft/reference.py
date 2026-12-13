@@ -15,6 +15,9 @@ from . import _core
 from ._units import si, values
 
 Activity = _core.ElectrolyteActivity
+MixingQuantity = _core.MixingQuantity
+MixingStatus = _core.MixingStatus
+MixingProperties = _core.MixingProperties
 SolventActivity = _core.SolventActivity
 
 
