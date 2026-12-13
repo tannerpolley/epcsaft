@@ -838,7 +838,7 @@ BranchCheck density_branches_at(const CompiledSystem& c, const PhasePoint& at,
         const auto [l, v] = *swapped;
         return {false, false, "declared liquid " + c.problem.phases[l].name + " (packing fraction " + core::optional_number(at.eta[l])
             + ") is not more densely packed than declared vapor " + c.problem.phases[v].name + " ("
-            + core::optional_number(at.eta[v]) + "): swapped phase labels"};
+            + core::optional_number(at.eta[v]) + "): swapped phase labels", BranchFailure::PackingInversion};
     }
     for (std::size_t index = 0; index < c.shape.size(); ++index) {
         const auto p = witness && c.problem.phases[0].kind == PhaseKind::Vapor ? 1 - index : index;

@@ -157,10 +157,12 @@ struct TopologyCheck final {
 EPC_API TopologyCheck check_topology(const CompiledSystem& compiled, const std::vector<double>& coordinates);
 
 // One density-branch admission owner for public solves and anchored continuation.
+enum class BranchFailure { Other, PackingInversion };
 struct BranchCheck final {
     bool accepted = false;
     bool terminal = false;
     std::string message;
+    BranchFailure failure = BranchFailure::Other;
 };
 
 BranchCheck admit_null_mode(const CompiledSystem&, EquilibriumResult&, SpinodalWorkspace* = nullptr);
@@ -272,12 +274,15 @@ std::vector<double> add_multipliers(const CompiledSystem& compiled, const std::v
 EPC_API EquilibriumResult structural_result(const CompiledSystem& compiled, core::Scope& scope);
 // The lower composition bound of each species in the optimizer's log chart (ALG-EQUILIBRIUM).
 std::vector<double> composition_box(const CompiledSystem& compiled);
+// Cold also describes ordered, coordinate and fallback attempts. Only the public declaration opts in.
+enum class StartOrigin { Internal, PublicDeclaration, Ordered, Coordinates, PreviousResult, WarmFallback };
+Retry stalled_step_retry(const CompiledSystem&, StartOrigin, Attempt, bool fatal, TopologyEvent, core::Stop);
 EquilibriumResult run_driver(
     const CompiledSystem& compiled,
     std::vector<double> initial, EquilibriumResult result, core::Scope& scope,
     std::vector<double>* attempt = nullptr, const DriverLimits* limits = nullptr, Attempt kind = Attempt::Cold,
     std::shared_ptr<const OptimizerState> warm = {}, bool predicted = false, bool refine_trial = false, Retry runs = Retry::PhysicalAmounts,
-    EquilibriumAttemptReporting reporting = {}, SpinodalWorkspace* spinodal = nullptr
+    EquilibriumAttemptReporting reporting = {}, SpinodalWorkspace* spinodal = nullptr, StartOrigin origin = StartOrigin::Internal
 );
 // One physical-mol attempt; null restart rebuilds the original declaration, otherwise coordinates are immutable.
 EquilibriumResult recover_physical_amounts(
