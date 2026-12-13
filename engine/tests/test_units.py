@@ -5,8 +5,8 @@ from typing import Any
 import pytest
 
 from epcsaft import (
-    DensityActionDirection, ParameterActionDirection, ParameterError, ParameterFamily, PressureActionDirection,
-    PropertyActionStatus, Pure, equilibrium as eq, regression as reg,
+    ActiveParameter, DensityActionDirection, Mixture, ParameterActionDirection, ParameterError, ParameterFamily,
+    Parameters, PressureActionDirection, PropertyActionStatus, Pure, equilibrium as eq, regression as reg,
 )
 from tests.equilibrium.test_molar_targets import benzene as benzene
 from tests.equilibrium.test_solved_state_derivative import methane_ethane, propane
@@ -63,6 +63,41 @@ def test_solved_action_converts_only_labelled_parameter_increments() -> None:
     assert direction.volume_m3 == 0.
     with pytest.raises(ParameterError, match="angstrom"):
         eq.SolvedStateActionDirection(0., 0., [0.], [0., Q(0., "K")], parameter_families=families)
+
+
+def test_solved_density_action_uses_temperature_law_slots() -> None:
+    from tests.regression.test_temperature_laws import X, _document
+
+    params = Parameters.from_mapping(_document())
+    active = [reg.active_parameter(params, "temperature_law_coefficient", f"manufactured/k01/a{i}") for i in (0, 1)]
+    model = Mixture(params, active_parameters=active)
+    pressure = model.state(320., rho=100., x=X).pressure
+    result = eq.solve_equilibrium(model, eq.Problem(T=320., P=pressure, feed=eq.Amounts(X), phases=[eq.Phase("V", kind="vapor")]))
+    assert result.success, result.message
+    direction = eq.SolvedStateActionDirection
+    plain = eq.derivative(model, result, "PhaseMolarDensity", direction(0., 0., [0., 0.], [0., .001]))
+    labelled = direction(0., 0., [0., 0.], [0., Q(1., "1/kK")], parameter_descriptors=active, parameters=params)
+    converted = eq.derivative(model, result, "PhaseMolarDensity", labelled)
+    assert converted.status == plain.status == eq.SolvedStateActionStatus.Available
+    assert plain.action is not None and plain.action != 0.
+    assert converted.action == plain.action
+
+    with pytest.raises(ParameterError, match="kelvin"):
+        direction(0., 0., [0., 0.], [0., Q(.001, "K")], parameter_descriptors=active, parameters=params)
+    with pytest.raises(ParameterError, match="parameter_descriptors"):
+        direction(0., 0., [0., 0.], [Q(.001, "1/K")], parameters=params)
+    with pytest.raises(ParameterError, match="one declared unit"):
+        direction(0., 0., [0., 0.], [0., Q(.001, "1/K")], parameter_descriptors=active)
+    with pytest.raises(ParameterError, match="one declared unit"):
+        direction(0., 0., [0., 0.], [Q(.001, "1/K")], parameters=params, parameter_families=[active[1].family])
+    tied = ActiveParameter(active[0].family, active[0].indices + active[1].indices)
+    with pytest.raises(ParameterError, match="one declared unit"):
+        direction(0., 0., [0., 0.], [Q(.001, "1/K")], parameters=params, parameter_descriptors=[tied])
+    with pytest.raises(ParameterError, match="either"):
+        direction(0., 0., [0., 0.], [Q(.001, "1/K")], parameters=params,
+                  parameter_descriptors=[active[1]], parameter_families=[ParameterFamily.SigmaConstant])
+    with pytest.raises(ParameterError, match="one descriptor"):
+        direction(0., 0., [0., 0.], [Q(.001, "1/K")], parameters=params, parameter_descriptors=active)
 
 
 def test_reference_and_mass_conversion() -> None:
@@ -123,7 +158,6 @@ def test_fit_observations_and_uncertainty() -> None:
 
 
 def test_parameter_unit_depends_on_temperature_law_power() -> None:
-    from epcsaft import Parameters
     from tests.regression.test_temperature_laws import _document
 
     params = Parameters.from_mapping(_document())

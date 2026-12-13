@@ -204,6 +204,14 @@ use mol/kg of solvent and solvent entries give relative mol amounts.
 Parameter increments follow their native family units. Supply
 `parameters=model.parameters` to `ParameterActionDirection` for a
 temperature-law coefficient whose unit depends on its polynomial power.
+For `SolvedStateActionDirection`, pass the same ordered list of
+`ActiveParameter` objects used to construct the model as
+`parameter_descriptors`, along with `parameters=model.parameters`.
+This distinguishes, for example, a dimensionless intercept from a slope
+in 1/K. When the family alone determines each unit, you can supply
+`parameter_families` instead. Plain increments keep their native units
+even when mixed with quantities.
+
 Use `regression.measurement_uncertainty` to convert output standard
 deviations and covariance entries in observation order.
 
