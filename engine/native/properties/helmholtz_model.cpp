@@ -2167,6 +2167,9 @@ static std::optional<properties::PressurePoint> direct_pressure_replay(const Hel
 }
 
 struct HelmholtzModel::PressureActionCenter {
+    enum class Fugacity { Coefficient, Reduced };
+    explicit PressureActionCenter(Fugacity basis = Fugacity::Coefficient) : fugacity(basis) {}
+    Fugacity fugacity;
     std::optional<double> replayed_pressure;
     double density = 0.0;
     PreparedPoint point;
@@ -2242,7 +2245,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     const bool stationary = parameters_.site_pathway.empty() && parameters_.site_correction.empty();
     double gradient_floor = 0.0;
     if (fresh) {
-        center = {};
+        center = PressureActionCenter(center.fugacity);
         center.density = rho;
         try {
             center.point = prepare(*this, t, rho, x, workspace.evaluation, need_residual || close_density);
@@ -2508,11 +2511,16 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         });
         if (mixed) out.density_mixed_action = densities.back() * std::accumulate(scale.begin(), scale.end(), 1.0, std::multiplies<>());
         if (root && fugacity) {
-            auto [temperature, unused] = series.coordinates(ids);
-            auto p = temperature.constant(pressure);
-            for (std::size_t i = 0; i < count; ++i) p.c[Mask{1} << i] = dp[i] / scale[i];
-            const auto log_z = (p / (GAS_CONSTANT_J_PER_MOL_K * temperature * densities)).log();
-            for (std::size_t i = 0; i < rows.size(); ++i) if (rows[i].component && projected[i]) *projected[i] = *projected[i] - log_z;
+            const auto correction = [&] {
+                // ln(P phi / RT) = mu_res/RT + ln(rho). Cancel ln(P) before its curvature rounds.
+                if (center.fugacity == PressureActionCenter::Fugacity::Reduced) return densities.log();
+                auto [temperature, unused] = series.coordinates(ids);
+                auto p = temperature.constant(pressure);
+                for (std::size_t i = 0; i < count; ++i) p.c[Mask{1} << i] = dp[i] / scale[i];
+                return -1.0 * (p / (GAS_CONSTANT_J_PER_MOL_K * temperature * densities)).log();
+            }();
+            for (std::size_t i = 0; i < rows.size(); ++i)
+                if (rows[i].component && projected[i]) *projected[i] = *projected[i] + correction;
         }
     }
     const bool thermal_motion = std::any_of(directions.begin(), directions.end(), [](const auto& d) { return d.temperature != 0; });
@@ -2864,6 +2872,21 @@ std::vector<PropertyActionBatch> HelmholtzModel::pressure_first_actions(
         }
     });
     return batches;
+}
+
+void HelmholtzModel::liquid_fugacity_actions(const State& state,
+    const std::function<void(const PressureAction&)>& apply) const {
+    const detail::HelmholtzWorkspaceLease lease(*this);
+    PressureActionCenter center(PressureActionCenter::Fugacity::Reduced);
+    const auto& closure = state.density_pressure_closure.value();
+    std::optional root = DensityRoot{state.molar_density, closure.signed_residual_pa, state.pressure_density_derivative,
+        state.stable_root_count, state.density_branch, state.density_convergence.value(), state.density_loop,
+        state.first_numerical_failure, state.rank_records, closure};
+    const std::vector observables{PropertyObservable::LogFugacityCoefficient};
+    apply([&](const auto& directions) {
+        return pressure_action(lease.get(), state.temperature, state.requested_pressure, state.composition,
+            state.requested_density_branch, observables, directions, state.molar_density, &root, &center);
+    });
 }
 
 void HelmholtzModel::pressure_actions(double T, double P, const std::vector<double>& x, DensityBranch branch,

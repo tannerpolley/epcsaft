@@ -18,6 +18,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <map>
 #include <optional>
 #include <utility>
 
@@ -154,12 +155,18 @@ void register_equilibrium(nb::module_& module) {
         &equilibrium_numerical_estimates), "model"_a, "result"_a);
     module.def("equilibrium_numerical_estimates", nb::overload_cast<const IdealMoleFraction&, const EquilibriumResult&>(
         &equilibrium_numerical_estimates), "model"_a, "result"_a);
-    module.def("property_asl_record", [](const ParameterDocument& document, const HelmholtzModel& model, bool require_phase_identity,
-            const std::vector<SolidSpec>& solids, const std::optional<NeutralReferenceDeclaration>& neutral_reference) {
-        return asl_property_record(document, model.active_parameters(), model.thermochemistry(), model.solver_options(),
-            require_phase_identity, solids, neutral_reference);
-    }, "document"_a, "model"_a, "require_phase_identity"_a, "solids"_a,
-       "neutral_reference"_a.none());
+    module.def("property_asl_record", &asl_property_record, "document"_a, "model"_a, "require_phase_identity"_a,
+        "solids"_a, "neutral_reference"_a.none(), "solvent"_a.none() = nb::none());
+    module.def("property_asl_rows", [](const HelmholtzModel& model, std::size_t solid_count) {
+        const AslPropertyRows rows(model.parameters().component_count(), solid_count);
+        return std::map<std::string, std::size_t>{
+            {"density", rows.density}, {"molar_enthalpy", rows.molar_enthalpy},
+            {"first_ln_fugacity_coefficient", rows.first_ln_fugacity_coefficient}, {"first_solid", rows.first_solid},
+            {"osmotic_pressure", rows.osmotic_pressure}, {"osmotic_pressure_constant_volume", rows.osmotic_pressure_constant_volume},
+            {"ln_solvent_activity", rows.ln_solvent_activity}, {"compressibility_factor", rows.compressibility_factor},
+            {"speed_of_sound", rows.speed_of_sound}, {"isothermal_compressibility", rows.isothermal_compressibility},
+            {"isobaric_expansivity", rows.isobaric_expansivity}, {"joule_thomson_coefficient", rows.joule_thomson_coefficient}};
+    }, "model"_a, "solid_count"_a);
     module.def("ionic_reference_asl_record", [](const ParameterDocument& document, const HelmholtzModel& model,
             const std::vector<double>& solvent, const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry) {
         validate_ionic_reference(model.parameters(), solvent, ions, stoichiometry);
