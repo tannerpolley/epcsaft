@@ -384,6 +384,9 @@ void require_law_domain(double T, const Parameters& parameters, std::vector<doub
     std::vector<double> local;
     auto& laws = scratch ? *scratch : local;
     laws = temperature_law_values(T, parameters, std::move(laws));
+    for (const auto& record : parameters.cation_mixing)
+        if (record.slope_law >= 0 && !(std::isfinite(laws[record.slope_law]) && laws[record.slope_law] > 0))
+            throw core::FluidDomainError("invalid evaluated ion_mixing A_phi");
     const std::size_t sites = parameters.site_component.size(), components = parameters.segment_count.size();
     for (const auto& [kind, slot, law] : parameters.temperature_law_slot)  // kinds 3, 4 own site-pair slots
         temperature_law_value(T, parameters, laws, TemperatureLaw(kind), slot, kind > 2 ? sites : components);
@@ -825,10 +828,12 @@ CompositionMotion composition_motion(
 }
 
 bool cation_mixing_insertion(const Parameters& p, const std::vector<double>& x, std::size_t component, bool ion_free = false) {
-    for (const auto& [s, i, j, k] : p.cation_mixing)
-        if (x[s] == 0.0 && x[component] == 0.0
+    for (const auto& record : p.cation_mixing) {
+        const auto [s, i, j, k] = record.participants;
+        if (record.dry(x) && x[component] == 0.0
             && ((component == static_cast<std::size_t>(i) && (ion_free || x[j] > 0.0))
                 || (component == static_cast<std::size_t>(j) && (ion_free || x[i] > 0.0)))) return true;
+    }
     return false;
 }
 
@@ -840,13 +845,41 @@ void validate_cation_mixing(const Parameters& p) {
     const auto size = p.cation_mixing.size();
     require(p.cation_pair_mixing.size() == size && p.cation_triple_mixing.size() == size, "cation mixing record");
     std::set<std::pair<int,int>> pairs;
-    for (const auto& [s, i, j, k] : p.cation_mixing) {
+    require(all_finite(p.cation_pair_mixing) && all_finite(p.cation_triple_mixing), "cation mixing values");
+    const auto valid = [&](int index) { return index >= 0 && static_cast<std::size_t>(index) < p.component_count(); };
+    for (const auto& record : p.cation_mixing) {
+        const auto [s, i, j, k] = record.participants;
         require(pairs.emplace(i,j).second, "duplicate cation mixing pair");
-        for (const int index : {s, i, j, k}) require(index >= 0 && static_cast<std::size_t>(index) < p.component_count(), "cation mixing index");
-        require(i < j && p.charge_number[s] == 0 && p.charge_number[i] > 0 && p.charge_number[j] > 0
-            && p.charge_number[k] < 0 && p.electrolyte_form.declared(), "cation mixing participants");
-        require(std::isfinite(p.molar_mass_kg_per_mol[s]) && p.molar_mass_kg_per_mol[s] > 0.0
-            && all_finite(p.cation_pair_mixing) && all_finite(p.cation_triple_mixing), "cation mixing values");
+        for (int index : record.participants) require(valid(index), "cation mixing index");
+        const long long zi = p.charge_number[i];
+        require(i < j && zi * p.charge_number[j] > 0 && zi * p.charge_number[k] < 0 && p.electrolyte_form.declared(),
+                "cation mixing participants");
+        if (record.form == ElectrostaticMixing::LegacyCations)
+            require(zi > 0 && record.additional_solvents.empty(), "cation mixing participants");
+        std::set<int> solvents{s};
+        for (int index : record.additional_solvents)
+            require(valid(index) && solvents.insert(index).second, "ion_mixing solvent subset");
+        for (int index : solvents)
+            require(p.charge_number[index] == 0 && std::isfinite(p.molar_mass_kg_per_mol[index])
+                    && p.molar_mass_kg_per_mol[index] > 0.0, "ion_mixing requires neutral solvents with positive mass");
+        if (record.form == ElectrostaticMixing::Unsymmetrical) {
+            const int law = record.slope_law;
+            require(solvents.count(record.reference_solvent) && law >= 0
+                    && static_cast<std::size_t>(law) < p.temperature_law_reference_k.size(),
+                    "ion_mixing requires A_phi and its reference solvent");
+            bool intercept = false;
+            for (std::size_t n = 0; n < p.temperature_law_term_law.size(); ++n) {
+                if (p.temperature_law_term_law[n] != law) continue;
+                const int power = p.temperature_law_term_power[n];
+                require(power >= 0 && power <= 3 && std::isfinite(p.temperature_law_coefficient[n]),
+                        "ion_mixing A_phi polynomial");
+                if (!power) {
+                    require(!intercept && p.temperature_law_coefficient[n] > 0, "ion_mixing A_phi intercept");
+                    intercept = true;
+                }
+            }
+            require(intercept, "ion_mixing A_phi missing intercept");
+        } else require(record.reference_solvent == -1 && record.slope_law == -1, "unconsumed ion_mixing A_phi");
     }
 }
 }  // namespace
@@ -1970,14 +2003,18 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     const auto smooth_support = support.absent_neutral && multipole ? Status::SupportChange : Status::Available;
     const bool undefined_mixing = std::any_of(parameters_.cation_mixing.begin(), parameters_.cation_mixing.end(),
         [&](const auto& term) {
-            return x[term[0]] == 0.0 && std::any_of(motion.begin(), motion.end(), [&](const auto& d) {
-                return (x[term[1]] == 0.0 && d.composition[term[1]] != 0.0)
-                    || (x[term[2]] == 0.0 && d.composition[term[2]] != 0.0);
+            const auto& term_indices = term.participants;
+            return term.dry(x) && std::any_of(motion.begin(), motion.end(), [&](const auto& d) {
+                return (x[term_indices[1]] == 0.0 && d.composition[term_indices[1]] != 0.0)
+                    || (x[term_indices[2]] == 0.0 && d.composition[term_indices[2]] != 0.0);
             });
         });
     // At the ion-free face the screening energy starts at I^(3/2) and its ion amount partial at sqrt(I).
     // Two ionic labels hit the singular curvature of the pressure and residual energy.
-    const bool singular_density = (ion_free && support.ion_directions > 1)
+    const bool transverse_mixing = ion_free && count >= 2 && support.ion_directions &&
+        std::any_of(parameters_.cation_mixing.begin(), parameters_.cation_mixing.end(),
+            [&](const auto& term) { return term.unsymmetrical(parameters_.charge_number); });
+    const bool singular_density = transverse_mixing || (ion_free && support.ion_directions > 1)
         || (undefined_insertion && support.ion_directions) || undefined_mixing;
     const auto empty = [&] { return ActionDirection{0.0, 0.0, std::vector<double>(x.size()), std::vector<double>(active_.size())}; };
     std::vector<std::size_t> ids(count);

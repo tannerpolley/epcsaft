@@ -950,55 +950,52 @@ establishes global equilibrium.
 
 ## 12. Domain and rejection rules
 
-The optional `cation_mixing` declaration is one record or an array of records.
-Each record adds the empirical solvent-mass pair/triple term in EqID
-`cation_pair_triple_mixing_helmholtz` and names one neutral solvent, two distinct
-cations and one declared anion, with both constant coefficients explicit.
-Records add independently; an ion in several records receives their sum.
-No three-cation cross term is included. Repeated unordered cation pairs are
-refused. An identical record shared across merged packets is accepted once.
-Admission orders records lexicographically by the two sorted cation component
-ids, independently of component or input-record order. The term is evaluated in every phase on the
-molality basis of that declared neutral solvent, with positive solvent mass and
-the declared anion retained. Additional anions are admitted: $\theta_{ij}$ is
-independent of the anion, while only the declared $\psi_{ijk}$ is nonzero;
-every other anion triple coefficient is zero as a model assumption
-(Pitzer and Kim, 1974, Eqs. 8, 9 and 11,
-[doi:10.1021/ja00825a004](https://doi.org/10.1021/ja00825a004);
-Peiper and Pitzer (1982), J. Chem. Thermodyn. 14, 613–638, Eqs. (7)–(8), Zotero X8GEDSJ2).
-The unequal-charge electrostatic $E\theta$ terms are excluded.
-Transferring chloride-fitted coefficients to sulfate is unvalidated.
-Other neutral components enter this contribution only through
-mole fractions and total-mole normalization; their masses are not added to the
-declared solvent mass. There is no phase selector or automatic deactivation in
-an organic phase. Omitting either cation from
-a component selection omits the term; a zero amount in a retained component set
-keeps its insertion derivatives when the declared solvent amount is positive.
-With no declaration, arithmetic is unchanged.
-The [cation-mixing qualification](#cation-mixing-qualification) records
-the retained domain and extrapolation limits.
+The optional `ion_mixing` declaration is one record or an array of records.
+Each record names a nonempty list of neutral `solvents`, two distinct same-sign
+`ions`, one `counter_ion` of opposite sign, two constant `coefficients` and
+`electrostatic_mixing` set to `none` or `unsymmetrical`. Both signs use the
+existing `cation_pair_mixing` and `cation_triple_mixing` coefficient families
+and the `cation_mixing` output. A legacy `cation_mixing` record with `solvent`,
+`cations` and `anion` retains its positive-pair restriction and arithmetic.
+It corresponds to one solvent and `none`. The two declarations may coexist for
+different pairs. Each unordered pair occurs once across both declarations.
+Records add in lexicographic order of the sorted ion ids. Omitting either ion
+from a selection drops its record. Retaining both requires every named solvent
+and the counter-ion. An identical record shared across packets contributes once.
 
-At exact $x_s=0$, if $x_i=0$ or $x_j=0$, define the contribution
-as zero on that fixed support. Every derivative within that support, including
-thermal, volume and active-coefficient derivatives, is exactly zero. Dense
-arrays store zero transverse mixing entries; these are defined storage, not
-physical insertion derivatives or limits of the aqueous Hessian. In general
-$F_{ij}=2\theta/W+\psi n_k/W^2$ diverges as $W\to0$, so this definition is
-not a continuous full-composition extension. Dry states with both cations
-present remain refused even with zero coefficients or an underflowing cation
-product. The individual exact-zero comparisons introduce no water threshold;
-positive-solvent arithmetic and its positive-mass refusal are unchanged.
+EqID `cation_pair_triple_mixing_helmholtz` applies in every phase. Only the
+declared counter-ion has a triple term for a given pair. All ions enter the
+ionic strength for EqID `unsymmetrical_electrostatic_mixing`. The latter
+requires an explicit `a_phi` record with an `identity`, a `reference_solvent`
+from the declared subset and either a `value` in `kilogram ** 0.5 / mole ** 0.5`
+or a `temperature_law` with the same units divided by kelvin to the term power.
+The law uses the polynomial part of `polynomial-plus-reciprocal-temperature`,
+powers 0 through 3, with a positive intercept and positive evaluated slope.
+The named pure solvent supplies the reference for the coefficients. With
+multiple solvents this approximates the electrostatic slope by that reference
+value. It gives no composition dependence of the slope itself. The mass
+$\bar W=\sum_{s\in S}M_sx_s$ separately fixes the molality basis. A positive
+mass of another declared solvent keeps this basis finite at zero water.
+The [aqueous qualification](#cation-mixing-qualification) does not extend to
+organic-rich phases or to transfer of chloride coefficients to sulfate.
 
-Existing `IonicInsertion` refusals for absent-ion actions and for ionic values
-in an uncharged phase remain. In a dry phase containing one participating
-cation, the absent partner's scalar chemical potential and fugacity, including
-fugacity actions, are also unavailable with `IonicInsertion`. Separate scalar
-insertions when both cations are absent do not authorize mixed insertion
-actions. Component support signatures distinguish dry and wet tapes; these
-stored zeros cannot authorize continuation across the dry boundary. This
-admits neutral pure-organic reference evaluations without qualifying organic
-ions or predicting Lithium extraction. Other neutral components retain their
-existing effects on the other EOS contributions.
+For unequal charges under `unsymmetrical`, every $I>0$ admits derivatives
+through order three. Scaling all ions by $t$ gives a correction of order
+$t^2\ln t$, subleading to Debye–Hückel screening. At $I=0$ its energy and
+first actions vanish. Second and third actions with an ionic direction return
+`IonicInsertion` because transverse curvature diverges logarithmically and the
+third derivative grows as $1/t$. Actions inside the neutral support are zero
+for this term. Equal charges cancel identically. The short-range terms retain
+their finite wet-face derivatives.
+
+At exactly zero declared solvent mass, either partner absent gives zero on that
+fixed support, including thermal, volume and coefficient derivatives. Dense
+transverse zeros are storage only. With one partner present the absent partner's
+chemical potential, fugacity and fugacity actions return `IonicInsertion`.
+Separate scalar insertions do not authorize mixed derivatives. Both partners
+present require positive solvent mass even for zero coefficients or an
+underflowing ion product. Component support signatures distinguish dry and
+wet tapes. Existing ion-free screening and insertion restrictions still apply.
 
 Finite temperature bounds attached to the selected source records are
 intersected by the resolver and enforced for every topology. A record whose
