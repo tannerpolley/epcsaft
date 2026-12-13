@@ -118,7 +118,7 @@ def test_loader_graph(tmp_path, platform):
 
 @pytest.fixture
 def candidate(tmp_path, monkeypatch):
-    monkeypatch.setenv("SOURCE_DATE_EPOCH", "123456")
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1704067200")
     archive = tmp_path / f"epcsaft-{VERSION}.tar.gz"
     tarball(archive, {f"epcsaft-{VERSION}/engine/VERSION.txt": VERSION.encode()})
     cache = tmp_path / "cache"
