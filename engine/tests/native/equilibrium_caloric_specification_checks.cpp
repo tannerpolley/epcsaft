@@ -98,6 +98,7 @@ void roundtrips() {
     }
     projection::split(bt, nasa);
     projection::pinned_inventory();
+    projection::property_selectors(compile_problem(m, p), base, diagnostic);
     const HelmholtzModel aromatics(bt,{},nasa);
     auto flash=binary();flash.temperature=FreeValue::fixed(370);flash.pressure=FreeValue::fixed(1e5);
     const auto at370=solve_equilibrium(aromatics,flash);CHECK(at370.has_state());

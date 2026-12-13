@@ -115,6 +115,19 @@ def test_phase_identification_and_system_properties() -> None:
     assert state.identified_phase_states(compiled) == [branch.Liquid, branch.Vapor]
     assert state.fluid_amount_mol == pytest.approx(2.0, rel=1e-10, abs=0.0)
     phases = [model.state(450.0, rho=rho, x=state.phase_mole_fractions(i)) for i, rho in enumerate(state.molar_densities)]
+    prop = _core.PropertyObservable
+    default = Observable(Kind.PhaseProperty)
+    assert default.property == prop.IdealEnthalpy
+    implicit = eq.derivative(model, state, default, "temperature_k", compiled=compiled)
+    for selector, reference, unit in ((prop.IdealEnthalpy, phases[0].ideal_enthalpy, "J/mol"),
+                                      (prop.TotalEntropy, phases[0].total_entropy, "J/(mol K)")):
+        of = Observable(Kind.PhaseProperty, property=selector)
+        row = eq.derivative(model, state, of, "temperature_k", compiled=compiled)
+        assert row.observable.property == selector and row.unit == unit
+        assert reference is not None and row.value == pytest.approx(reference, rel=1e-10, abs=0.0)
+        assert row.action is not None
+        if selector == prop.IdealEnthalpy:
+            assert (implicit.value, implicit.action, implicit.unit) == (row.value, row.action, row.unit)
     properties = [Kind.SystemEnthalpy, Kind.SystemEntropy, Kind.SystemInternalEnergy, Kind.SystemVolume]
     phase_values: list[list[float | None]] = [
         [p.total_enthalpy for p in phases], [p.total_entropy for p in phases],
@@ -221,6 +234,9 @@ def test_central_refusal_precedes_compiled_origin() -> None:
     for invalid in ("PhaseFraction", ("PhaseLogFugacityCoefficient", 0), ("PhaseFraction", 0, 0)):
         with pytest.raises(ValueError, match="observable"):
             eq.derivative(model, refused, invalid, "temperature_k")
+    for valid in (("PhaseFraction", 0), ("PhaseLogFugacityCoefficient", 0, 0)):
+        row = eq.derivative(model, refused, valid, "temperature_k")
+        assert row.status == Status.CentralSolveUnavailable and row.observable.property is None
     foreign = eq.compile_problem(wrong_model, wrong_model.saturation(300.0))
     for system in (None, foreign):
         result = eq.derivative(model, refused, ("PhaseAmount", "V"), "temperature_k", compiled=system)
@@ -280,12 +296,15 @@ def test_solved_phase_selectors_and_missing_calorics() -> None:
     assert Observable(Kind.PhaseMoleFraction).component == 0
     assert Observable(Kind.PhaseLogFugacityCoefficient, component=0).phase is None
     assert selected[0].phase == 0 and selected[0].component is None
-    with pytest.raises(ValueError, match="selector"):
-        Observable(Kind.PhaseFraction, phase=0, property=_core.PropertyObservable.IdealEnthalpy)
+    for observable in selected:
+        assert observable.property is None
+        with pytest.raises(ValueError, match="selector"):
+            Observable(observable.kind, observable.phase, observable.component, property=_core.PropertyObservable.IdealEnthalpy)
     warm = Direction(1, 0, [0, 0], [])
     batch = eq.solved_state_first_actions(compiled, state, selected, [warm])[0]
     assert [r.unit for r in batch.results] == ["1", "1/Pa", "1/K", "m/s", "K/Pa", "1", "1", "1"]
     for r in batch.results:
+        assert r.observable.property is None
         if r.observable.kind in (Kind.PhaseSpeedOfSound, Kind.PhaseJouleThomsonCoefficient):
             assert r.status == Status.MissingThermochemistry and r.value is None and r.action is None
         else:

@@ -8,6 +8,32 @@ using D = SolvedStateActionDirection;
 using O = SolvedStateObservable;
 using Values = std::vector<double>;
 
+inline void property_selectors(const CompiledSystem& c, const EquilibriumResult& state, const EquilibriumResult& failed) {
+    auto t = direction(c);
+    t.temperature_k = 1;
+    O share, caloric;
+    share.kind = K::PhaseFraction;
+    share.phase = 0;
+    caloric.kind = K::PhaseProperty;
+    const O phi{K::PhaseLogFugacityCoefficient, 0, 0};
+    CHECK(!failed.has_state());
+    for (const auto* center : {&state, &failed}) {
+        const auto read = [&](O o) { return solved_state_first_actions(c, *center, {o}, {t}).at(0).results.at(0); };
+        for (auto o : {share, phi}) {
+            const auto row = read(o);
+            CHECK(row.status == (center == &state ? SolvedStateActionStatus::Available : SolvedStateActionStatus::CentralSolveUnavailable));
+            o.property = PropertyObservable::IdealEnthalpy;
+            CHECK(recording_support::refusal([&] { read(o); }) == "unexpected solved-state observable selector");
+        }
+        const auto implicit = read(caloric);
+        const auto explicit_h = read({K::PhaseProperty, 0, 0, PropertyObservable::IdealEnthalpy});
+        CHECK(solved_state_observable_id(caloric) == "phase[0].property/IdealEnthalpy");
+        CHECK(implicit.unit == "J/mol" && explicit_h.unit == implicit.unit);
+        CHECK(implicit.value == explicit_h.value && implicit.action == explicit_h.action);
+        CHECK(implicit.value.has_value() == center->has_state() && implicit.action.has_value() == center->has_state());
+    }
+}
+
 struct Sample {
     Values values;
     double error;

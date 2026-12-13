@@ -1360,9 +1360,14 @@ struct SolvedStateObservable final {
     }
     std::size_t phase = omitted;
     std::size_t component = omitted;
-    PropertyObservable property = PropertyObservable::IdealEnthalpy;
+    std::optional<PropertyObservable> property{};
     std::optional<std::size_t> site{};
     bool plane_uncertainty = false;
+
+    constexpr std::optional<PropertyObservable> resolved_property() const {
+        if (kind == SolvedStateObservableKind::PhaseProperty && !property) return PropertyObservable::IdealEnthalpy;
+        return property;
+    }
 };
 
 // Physical-unit external controls: a free T or P component must be zero.

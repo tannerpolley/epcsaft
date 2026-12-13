@@ -133,7 +133,7 @@ std::optional<double> mapped(const SolvedStateObservable& item, const epcsaft::H
             + state(item.phase).residual_chemical_potential_over_rt[item.component].value();
     case Kind::PhaseProperty: {
         const auto s = state(item.phase);
-        switch (item.property) {
+        switch (item.property.value()) {
         case PropertyObservable::IdealEnthalpy: return s.caloric(epcsaft::PropertyObservable::IdealEnthalpy);
         case PropertyObservable::IdealInternalEnergy: return s.caloric(epcsaft::PropertyObservable::IdealInternalEnergy);
         case PropertyObservable::IdealEntropy: return s.caloric(epcsaft::PropertyObservable::IdealEntropy);

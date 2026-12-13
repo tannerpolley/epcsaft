@@ -4454,8 +4454,8 @@ class SolvedStateObservable:
     """Fluid phase ordinal, or solid ordinal for SolidAmount/SolidSaturationIndex."""
     component: int | None
     """Model index for component observables. Legacy selectors default to zero."""
-    property: PropertyObservable
-    """Molar property selection when kind is PhaseProperty; ignored for other kinds."""
+    property: PropertyObservable | None
+    """PhaseProperty defaults to IdealEnthalpy. The seven phase responses and shares return None."""
     def __init__(self, kind: SolvedStateObservableKind, phase: int | None = None, component: int | None = None,
                  property: PropertyObservable | None = None) -> None:
         """Initialize SolvedStateObservable from the declared inputs.
@@ -4469,7 +4469,7 @@ class SolvedStateObservable:
         component : int, optional
             Also required for PhaseLogFugacityCoefficient and rejected for the other six.
         property : PropertyObservable, optional
-            Select the caloric property for PhaseProperty.
+            Select the caloric property for PhaseProperty. The seven phase responses and shares reject this selector.
 
         Returns
         -------

@@ -528,12 +528,12 @@ void register_equilibrium(nb::module_& module) {
             if (phase == SolvedStateObservable::omitted || component == SolvedStateObservable::omitted ||
                 (property && index == SolvedStateObservable::omitted))
                 throw std::invalid_argument("unexpected solved-state observable selector");
-            new (self) SolvedStateObservable{kind, phase.value_or(index), component.value_or(index),
-                                            property.value_or(PropertyObservable::IdealEnthalpy)};
+            new (self) SolvedStateObservable{kind, phase.value_or(index), component.value_or(index), property};
         }, "kind"_a, "phase"_a = nb::none(), "component"_a = nb::none(), "property"_a = nb::none())
         .def_prop_ro("phase", selector(&SolvedStateObservable::phase))
         .def_prop_ro("component", selector(&SolvedStateObservable::component))
-        EPCSAFT_READONLY(SolvedStateObservable, kind, property)
+        .def_prop_ro("property", &SolvedStateObservable::resolved_property)
+        EPCSAFT_READONLY(SolvedStateObservable, kind)
         EPCSAFT_REPR(SolvedStateObservable, "kind", "phase", "component", "property");
     EPCSAFT_CLASS(module, SolvedStateActionDirection)
         .def("__init__", [](SolvedStateActionDirection* self, double t, double p, std::vector<double> feed,

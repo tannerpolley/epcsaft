@@ -246,11 +246,11 @@ bool caloric_property(PropertyObservable o) {
 bool system_caloric(Kind k) { return k == Kind::SystemEnthalpy || k == Kind::SystemEntropy || k == Kind::SystemInternalEnergy; }
 bool caloric_observable(const SolvedStateObservable& o) {
     return system_caloric(o.kind) || o.kind == Kind::PhaseGibbsMolarVolume ||
-           (o.kind == Kind::PhaseProperty && caloric_property(o.property));
+           (o.kind == Kind::PhaseProperty && caloric_property(*o.property));
 }
 
 bool phase_entropy(const SolvedStateObservable& o) {
-    return o.kind == Kind::PhaseProperty && caloric_property(o.property) && property_kind(o.property) == 2;
+    return o.kind == Kind::PhaseProperty && caloric_property(*o.property) && property_kind(*o.property) == 2;
 }
 
 struct Projection {
@@ -493,7 +493,7 @@ const auto& observables() {
         {"packing_fraction", "1", P, false, phase_scalar<&PhaseMap::packing>},
         {"pressure", "Pa", P, false, phase_scalar<&PhaseMap::pressure>},
         {"residual_chemical_potential_over_rt", "1", P, true, phase_species<&PhaseMap::mu>},
-        {"property", nullptr, P, false, [](Projection& p, auto& r) { return p.property(r.observable.phase, r.observable.property, r); }},
+        {"property", nullptr, P, false, [](Projection& p, auto& r) { return p.property(r.observable.phase, *r.observable.property, r); }},
         {"log_activity", "1", P, true, [](Projection& p, auto& r) {
             return scalar_log(phase_species<&PhaseMap::x>(p, r) * phase_scalar<&PhaseMap::density>(p, r)) +
                    phase_species<&PhaseMap::mu>(p, r);
@@ -567,6 +567,7 @@ void validate_center(const CompiledSystem& c, const EquilibriumResult& result) {
 }
 
 SolvedStateObservable resolved(SolvedStateObservable o) {
+    o.property = o.resolved_property();
     if (o.phase == SolvedStateObservable::omitted) o.phase = SolvedStateObservable::default_index(o.kind);
     if (o.component == SolvedStateObservable::omitted) o.component = SolvedStateObservable::default_index(o.kind);
     return o;
@@ -587,10 +588,9 @@ std::vector<SolvedStateObservable> validate(const CompiledSystem& c, const Equil
         if (f.domain == Domain::Solid && o.phase >= p.solids.size()) throw std::invalid_argument("solved-state observable solid ordinal");
         if (f.component && o.component >= c.component_count()) throw std::invalid_argument("solved-state observable component ordinal");
         if (o.kind >= Kind::PhaseCompressibilityFactor &&
-            ((!f.component && o.component != SolvedStateObservable::omitted) || o.site || o.plane_uncertainty ||
-             o.property != PropertyObservable::IdealEnthalpy))
+            ((!f.component && o.component != SolvedStateObservable::omitted) || o.site || o.plane_uncertainty || o.property))
             throw std::invalid_argument("unexpected solved-state observable selector");
-        if (o.kind == Kind::PhaseProperty && static_cast<std::size_t>(o.property) >= CALORIC_PROPERTY_COUNT)
+        if (o.kind == Kind::PhaseProperty && static_cast<std::size_t>(*o.property) >= CALORIC_PROPERTY_COUNT)
             throw std::invalid_argument("solved-state property observable");
         if (o.kind == Kind::EquilibriumIsobaricHeatCapacity && (!c.admits_apparent_cp() || order != 1))
             throw std::invalid_argument("apparent Cp requires driven T/P or free T with a fixed-P enthalpy target, and first actions only");
@@ -747,7 +747,7 @@ void Context::reference(const std::vector<SolvedStateObservable>& os, const std:
     std::size_t extra = 1;
     bool moving = apparent || p.temperature.free || p.pressure.free, pressure = p.pressure.free;
     for (const auto& o : os) {
-        const auto kind = o.kind == Kind::PhaseProperty && caloric_property(o.property) ? property_kind(o.property) : 0;
+        const auto kind = o.kind == Kind::PhaseProperty && caloric_property(*o.property) ? property_kind(*o.property) : 0;
         if (kind >= 3) extra = 2;
         pressure |= o.kind == Kind::PhaseGibbsMolarVolume || o.kind == Kind::SystemInternalEnergy || kind == 1 || kind == 4;
     }
@@ -924,7 +924,7 @@ SolvedStateActionBatch empty_batch(const CompiledSystem& c, const std::vector<So
         SolvedStateActionResult item;
         item.observable = o;
         item.order = order;
-        item.unit = field(o.kind).unit ? field(o.kind).unit : property_kind(o.property) < 2 ? "J/mol" : "J/(mol K)";
+        item.unit = field(o.kind).unit ? field(o.kind).unit : property_kind(*o.property) < 2 ? "J/mol" : "J/(mol K)";
         out.results.push_back(std::move(item));
     }
     return out;
@@ -1096,8 +1096,8 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                             throw Unavailable(Status::SupportChange, "the trace species' supporting potential contains its ideal log fraction");
                         if (system_caloric(os[i].kind) && std::any_of(ds.begin(), ds.end(), [](const auto& d) { return moves(d.solid_log_k); }))
                             throw Unavailable(Status::ReferenceUnavailable, "solid ln K direction carries no temperature slope; system calorics need d(delta ln K_s)/dT");
-                        if (fifth && os[i].kind == Kind::PhaseProperty && caloric_property(os[i].property)
-                            && property_kind(os[i].property) >= 3)
+                        if (fifth && os[i].kind == Kind::PhaseProperty && caloric_property(*os[i].property)
+                            && property_kind(*os[i].property) >= 3)
                             throw Unavailable(Status::EnergyOrderUnavailable, "frozen heat capacity needs a fifth-order Gibbs reference");
                         projection.regular_entropy = regular_entropy[i];
                         actions[i] += weight * projection.get(item).c[order];
@@ -1363,8 +1363,8 @@ std::string solved_state_observable_id(const SolvedStateObservable& observable) 
         static const char* const family[] = {"Ideal", "Residual", "Total"};
         static const char* const kind[] = {"Enthalpy", "InternalEnergy", "Entropy", "IsobaricHeatCapacity", "IsochoricHeatCapacity"};
         id += "/";
-        id += static_cast<std::size_t>(o.property) < CALORIC_PROPERTY_COUNT ?
-            std::string(family[property_family(o.property)]) + kind[property_kind(o.property)] : "unknown";
+        id += static_cast<std::size_t>(*o.property) < CALORIC_PROPERTY_COUNT ?
+            std::string(family[property_family(*o.property)]) + kind[property_kind(*o.property)] : "unknown";
     }
     return id;
 }

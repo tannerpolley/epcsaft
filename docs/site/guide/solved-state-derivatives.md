@@ -62,6 +62,9 @@ Always supply the fluid phase for `PhaseCompressibilityFactor`,
 `PhaseJouleThomsonCoefficient` and `PhaseFraction`. For
 `PhaseLogFugacityCoefficient` also supply a supported component. For example,
 `("PhaseLogFugacityCoefficient", "V", "methane")` selects one coefficient.
+These seven observables reject a `property` selector, including an explicit
+`IdealEnthalpy`. Their Python `property` attribute is `None`. For
+`PhaseProperty`, omitting the selector chooses `IdealEnthalpy` in J/mol.
 The response at each point is a property of that homogeneous phase. Its
 solved derivative follows the moving composition, density and temperature.
 `("PhaseFraction", "V")` measures vapor moles divided by total fluid moles.
