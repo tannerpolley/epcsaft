@@ -1,14 +1,19 @@
+import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
-import shutil,subprocess,json,sys
-from platform_names import EXE,VENV_PYTHON
+
+from platform_names import EXE, VENV_PYTHON
+
 r=Path('qualification-runtime');r.mkdir(exist_ok=True)
 if sys.argv[1] == '--compile':
  b, jobs = Path(sys.argv[2]), sys.argv[3]
  targets=json.loads(subprocess.check_output(['meson','introspect','--targets',str(b)]))
  selected=[x for x in targets if x['name'].startswith('qualification-') or x['name'] in ['equilibrium_private_checks','surface_example','properties_checks']]
  with (r/'compile.log').open('w') as log:
-  result=subprocess.run(['ninja','-C',str(b),'-j',jobs,'-k','0',*[Path(x['filename'][0]).name for x in selected]],stdout=log,stderr=subprocess.STDOUT)
- (r/'build-status.json').write_text(json.dumps(dict(returncode=result.returncode,targets=[x['name'] for x in selected]),indent=2))
+  result=subprocess.run(['ninja','-C',str(b),'-j',jobs,'-k','0',*[Path(x['filename'][0]).name for x in selected]],stdout=log,stderr=subprocess.STDOUT,check=False)
+ (r/'build-status.json').write_text(json.dumps({'returncode': result.returncode,'targets': [x['name'] for x in selected]},indent=2))
  print((r/'compile.log').read_text(),flush=True)
  for x in selected:
   p=Path(x['filename'][0])
@@ -43,18 +48,20 @@ for name in ['association-binary128.csv','association-compare.py']:
 
 # Keep test declarations and development numbers outside the installed package.
 import os
+
 source = r/'comparison-source'
 source.mkdir()
 for directory in ['tools','data','engine']:
  shutil.copytree(directory,source/directory,ignore=shutil.ignore_patterns('results','__pycache__','build','build-bindings','conda-native','qualification-939','*.png','*.pdf','*.svg','*.ipynb'))
 
 import runpy
+
 for name in runpy.run_path('tools/check-equilibrium-corpora')['RETAINED_INPUTS']:
  target=source/name
  target.parent.mkdir(parents=True,exist_ok=True)
  shutil.copy2(name,target)
 shutil.copy2('uv.lock',source/'uv.lock')
-identity=dict(revision=os.environ['EPCSAFT_SOURCE_REVISION'],sha256=os.environ['EPCSAFT_SOURCE_SHA256'])
+identity={'revision': os.environ['EPCSAFT_SOURCE_REVISION'],'sha256': os.environ['EPCSAFT_SOURCE_SHA256']}
 Path('source-identity.json').write_text(json.dumps(identity))
 (source/'source-identity.json').write_text(json.dumps(identity))
 subprocess.run([sys.executable,'-m','venv','--system-site-packages','development'],check=True)
@@ -75,13 +82,15 @@ for command in commands:
  args=['--fit'] if command=='time-key-solves' else []
  for suffix in ['', '-repeat'] if command == 'check-equilibrium-corpora' else ['']:
   collected=Path('build/qualification')/('development-'+command+suffix)
-  code=subprocess.run([str(dev),'tools/'+command,'--collect-only','--out',str(collected),*args]).returncode
-  collections.append(dict(command=command,suffix=suffix,returncode=code))
+  code=subprocess.run([str(dev),'tools/'+command,'--collect-only','--out',str(collected),*args],check=False).returncode
+  collections.append({'command': command,'suffix': suffix,'returncode': code})
   if collected.exists():shutil.copytree(collected,source/'build'/collected.name)
 subprocess.run(['ninja','-C','engine/build-development','-j',jobs, *['qualification-939-'+driver+EXE for driver in ['r2-qualify','r2-frozen','timing-qualify','timing-frozen','timing-pure-reference']]],check=True)
 try:
- code=subprocess.run([str(dev),'packaging/conda-forge/qualification/collect-additional.py',str(Path('engine/build-development').resolve()),str(Path('build/qualification/development-additional').resolve())]).returncode
- collections.append(dict(command='development-additional',suffix='',returncode=code))
+ code=subprocess.run([str(dev),'packaging/conda-forge/qualification/collect-additional.py',str(Path('engine/build-development').resolve()),str(Path('build/qualification/development-additional').resolve())],check=False).returncode
+ collections.append({'command': 'development-additional','suffix': '','returncode': code})
+ code=subprocess.run([str(dev),r/'source-reference-compare.py','build/qualification/development-additional'],check=False).returncode
+ collections.append({'command':'development-source-reference','suffix':'','returncode':code})
  (r/'development-collections.json').write_text(json.dumps(collections,indent=2))
 finally:
  evidence = os.environ.get('IPOPT_PROBE_EVIDENCE')

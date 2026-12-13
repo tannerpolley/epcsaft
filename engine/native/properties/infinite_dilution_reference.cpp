@@ -652,7 +652,7 @@ std::vector<Diagnostic> reaction_references(const HelmholtzModel &model, double 
     auto stored = model.stored_references(inputs, 4, species_values ? 4 : 8 + active);
     if (stored && !species_values) return std::move(*stored);
     if (!stored) scope.probe("reference_cache_miss", 1.0);
-    ReferenceTaylorBatch preparation(model.identity());
+    ReferenceTaylorBatch preparation(model.identity(), ReferenceTaylorBatch::Errors::ReactionColumns);
     const auto fill_species = [&](const std::vector<Diagnostic> &references) {
         if (!species_values) return;
         species_values->assign(references.size(), {});

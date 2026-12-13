@@ -36,8 +36,9 @@ SegmentGeometry<Fixed> admitted_segment_geometry(const Fixed& temperature, const
     SegmentGeometry<Fixed> result = {}) {
     const auto require_positive = [](const std::vector<Fixed>& values, const char* message) {
         if (!std::all_of(values.begin(), values.end(), [](const Fixed& value) {
+                using wide_math::isfinite;
                 const auto lead = scalar_lead(value);
-                return wide_math::isfinite(lead) && lead > 0.0; }))
+                return isfinite(lead) && lead > 0.0; }))
             throw core::FluidDomainError(message);
     };
     result.sigma = segment_sigma(temperature, parameters, std::move(result.sigma));
