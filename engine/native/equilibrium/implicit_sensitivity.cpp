@@ -566,14 +566,22 @@ void validate_center(const CompiledSystem& c, const EquilibriumResult& result) {
         throw std::invalid_argument("central result does not match the compiled system");
 }
 
-void validate(const CompiledSystem& c, const EquilibriumResult& result, const SolvedStateActionRequest& request) {
+SolvedStateObservable resolved(SolvedStateObservable o) {
+    if (o.phase == SolvedStateObservable::omitted) o.phase = SolvedStateObservable::default_index(o.kind);
+    if (o.component == SolvedStateObservable::omitted) o.component = SolvedStateObservable::default_index(o.kind);
+    return o;
+}
+
+std::vector<SolvedStateObservable> validate(const CompiledSystem& c, const EquilibriumResult& result,
+    std::vector<SolvedStateObservable> os, const std::vector<SolvedStateActionDirection>& ds, bool batch = false) {
     validate_center(c, result);
     const auto& p = c.problem;
-    const auto order = request.directions.size();
-    if (order < 1 || order > 3) throw std::invalid_argument("solved-state action order");
-    if (request.observables.empty()) throw std::invalid_argument("no solved-state observables");
+    const auto order = batch ? 1 : ds.size();
+    if (ds.empty() || order > 3) throw std::invalid_argument("solved-state action order");
+    if (os.empty()) throw std::invalid_argument("no solved-state observables");
     std::vector<std::string> ids;
-    for (const auto& o : request.observables) {
+    for (auto& o : os) {
+        o = resolved(o);
         const auto& f = field(o.kind);
         if (f.domain == Domain::Phase && o.phase >= p.phases.size()) throw std::invalid_argument("solved-state observable phase ordinal");
         if (f.domain == Domain::Solid && o.phase >= p.solids.size()) throw std::invalid_argument("solved-state observable solid ordinal");
@@ -604,7 +612,7 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
         if (std::find(ids.begin(), ids.end(), id) != ids.end()) throw std::invalid_argument("duplicate solved-state observable");
         ids.push_back(id);
     }
-    for (const auto& d : request.directions) {
+    for (const auto& d : ds) {
         if (p.temperature.free && d.temperature_k != 0.0) throw std::invalid_argument("free temperature is a solved output, not an external control");
         if (p.pressure.free && d.pressure_pa != 0.0) throw std::invalid_argument("free pressure is a solved output, not an external control");
         if (!std::isfinite(d.temperature_k) || !std::isfinite(d.pressure_pa) ||
@@ -634,6 +642,7 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
             return a.kind == b.kind && a.phase == b.phase && a.index == b.index;
         }) || (result.has_state() && result.coordinates.size() != c.unknown_count()))
         throw std::invalid_argument("central result does not match the compiled layout");
+    return os;
 }
 
 struct Direction {
@@ -1339,7 +1348,8 @@ HelmholtzDerivatives phase_site_values(const HelmholtzModel& model, const Equili
                           std::vector<double>(start, start + count), DerivativeOrder::Value);
 }
 
-std::string solved_state_observable_id(const SolvedStateObservable& o) {
+std::string solved_state_observable_id(const SolvedStateObservable& observable) {
+    const auto o = resolved(observable);
     const auto& f = field(o.kind);
     std::string id;
     if (f.domain != Domain::System)
@@ -1359,9 +1369,9 @@ std::string solved_state_observable_id(const SolvedStateObservable& o) {
 
 SolvedStateActionBatch solved_state_actions(const CompiledSystem& c, const EquilibriumResult& central, const SolvedStateActionRequest& r) {
     core::Scope scope("solved_state_actions");
-    validate(c, central, r);
+    const auto os = validate(c, central, r.observables, r.directions);
     std::shared_ptr<Center> center;
-    return run_actions(c, central, r.observables, r.directions, false, scope, center).front();
+    return run_actions(c, central, os, r.directions, false, scope, center).front();
 }
 
 struct SolvedStateActionWorkspace {
@@ -1380,11 +1390,11 @@ SolvedStateActionBatch solved_state_actions_prepared(const CompiledSystem& c, co
         }) && std::all_of(r.observables.begin(), r.observables.end(), [](const auto& o) { return o.kind == Kind::PhaseComponentAmount; });
     if (!reusable) return solved_state_actions(c, central, r);
     core::Scope scope("solved_state_actions");
-    validate(c, central, r);
+    const auto os = validate(c, central, r.observables, r.directions);
     if (!workspace || workspace->model != central.model_identity || workspace->declaration != central.declaration ||
         (workspace->center && !core::bitwise_equal(workspace->center->at.point, central.coordinates)))
         workspace = std::make_shared<SolvedStateActionWorkspace>(SolvedStateActionWorkspace{central.model_identity, central.declaration, {}});
-    return run_actions(c, central, r.observables, r.directions, false, scope, workspace->center, true).front();
+    return run_actions(c, central, os, r.directions, false, scope, workspace->center, true).front();
 }
 
 struct SolvedStateCaloricCenter {
@@ -1395,15 +1405,14 @@ struct SolvedStateCaloricCenter {
 };
 
 std::vector<SolvedStateActionBatch> solved_state_first_actions(const CompiledSystem& c, const EquilibriumResult& central,
-    const std::vector<SolvedStateObservable>& os, const std::vector<SolvedStateActionDirection>& ds,
+    const std::vector<SolvedStateObservable>& observables, const std::vector<SolvedStateActionDirection>& ds,
     std::shared_ptr<const SolvedStateCaloricCenter>* cache) {
     core::Scope scope("solved_state_first_actions");
-    if (ds.empty()) throw std::invalid_argument("solved-state action order");
+    const auto os = validate(c, central, observables, ds, true);
     if (!central.has_state()) {
         if (cache) cache->reset();
         return std::vector(ds.size(), empty_batch(c, os, 1));
     }
-    for (const auto& d : ds) validate(c, central, {os, {d}});
     const bool retain = cache && central.declaration && central.model_identity == c.model->identity() && os.size() == 1 &&
         (os.front().kind == Kind::SystemEnthalpy || os.front().kind == Kind::EquilibriumIsobaricHeatCapacity);
     auto center = retain && *cache && (*cache)->model->identity() == central.model_identity &&
@@ -1426,7 +1435,7 @@ SolvedStateActionResult EquilibriumResult::system_property(const CompiledSystem&
         for (const auto activity : solid_activities(*this))
             if (activity) throw std::invalid_argument("the Mole basis counts fluid phases");
     std::shared_ptr<Center> center;
-    auto out = run_actions(c, *this, {{kind}}, {}, false, scope, center).front().results.front();
+    auto out = run_actions(c, *this, {resolved({kind})}, {}, false, scope, center).front().results.front();
     if (molar) {
         out.unit = kind == Kind::SystemEntropy ? "J/(mol K)" : out.unit + "/mol";
         if (out.value) *out.value /= fluid_amount_mol().value();

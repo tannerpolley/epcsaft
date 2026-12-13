@@ -81,6 +81,27 @@ inline void pinned_inventory() {
     auto db = direction(c);
     db.feed_amounts_mol[1] = 1;
     double derivative = -q * a * (1 + xb) / std::pow(a + 2 * b, 2);
+    O phi, share, legacy;
+    phi.kind = K::PhaseLogFugacityCoefficient;
+    share.kind = K::PhaseFraction;
+    legacy.kind = K::PhaseMoleFraction;
+    const auto read = [&](O o) { return solved_state_actions(c, state, {{o}, {db}}).results.at(0); };
+    for (const auto& o : {phi, O{K::PhaseLogFugacityCoefficient}, share, O{K::PhaseFraction}})
+        CHECK(recording_support::refusal([&] { read(o); }) == "solved-state observable phase ordinal");
+    phi.phase = share.phase = 0;
+    CHECK(recording_support::refusal([&] { read(phi); }) == "solved-state observable component ordinal");
+    const auto fraction = read(share);
+    CHECK(fraction.value && fraction.value == read({K::PhaseFraction, 0}).value);
+    phi.component = 0;
+    const auto fugacity = read(phi);
+    CHECK(fugacity.value && fugacity.value == read({K::PhaseLogFugacityCoefficient, 0, 0}).value);
+    share.component = 0;
+    CHECK(recording_support::refusal([&] { read(share); }) == "unexpected solved-state observable selector");
+    const auto x = read({K::PhaseMoleFraction, 0, 0});
+    for (const auto& o : {legacy, O{K::PhaseMoleFraction}}) {
+        CHECK(solved_state_observable_id(o) == "phase[0].mole_fraction[0]");
+        CHECK(x.value && read(o).value == x.value);
+    }
     const std::vector<O> shares{{K::PhaseFraction, 0}, {K::PhaseFraction, 1}};
     for (unsigned order = 1; order <= 3; ++order) {
         const auto batch = solved_state_actions(c, state, {shares, std::vector<D>(order, db)});

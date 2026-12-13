@@ -1355,8 +1355,8 @@ struct SolvedStateObservable final {
         return k >= SolvedStateObservableKind::PhaseCompressibilityFactor && k <= SolvedStateObservableKind::PhaseFraction
             ? omitted : 0;
     }
-    std::size_t phase = default_index(kind);
-    std::size_t component = default_index(kind);
+    std::size_t phase = omitted;
+    std::size_t component = omitted;
     PropertyObservable property = PropertyObservable::IdealEnthalpy;
     std::optional<std::size_t> site{};
     bool plane_uncertainty = false;
