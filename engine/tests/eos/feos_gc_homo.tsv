@@ -1,0 +1,21 @@
+# #468 A8, relative tolerance 1e-13. Molecular comparison values only, Rehner phi = 1.
+# Sauer, Stavrou & Gross (2014), doi:10.1021/ie502203w. Rehner, Bardow & Gross (2023), doi:10.1007/s10765-023-03290-3.
+# FeOs contributors, https://github.com/feos-org/feos/tree/af84e3f9da2fac2d102d449cd07cbbb48237617b/parameters/pcsaft
+# Rust feos 0.10.3 (pcsaft feature). In that directory, for each table in row order call
+# PcSaftParameters::from_json_segments(&names, "gc_substances.json", "<table>.json", binary, IdentifierOption::Name).
+# binary = None for Sauer or Some("rehner2023_homo_binary.json") for Rehner. This calls from_segments.
+# Read pure[i].model_record and binary for (partner,name). Blank partner means no pair sampled on that row.
+# For mass and association_sites use PureRecord::from_segments with the same SegmentRecords and f64::into_groups counts.
+# Sites are molecular records before cross association. Omitted site counts are zero. epsilon_k_ab in K.
+# m, counts, k_ij and kappa_ab are dimensionless. A denotes angstrom, D denotes debye.
+table	name	counts	molar_mass_g_mol	m	sigma_A	epsilon_k_K	mu_D	q_D_A	partner	k_ij	association_sites
+sauer2014_homo	propane	{"CH3":2,"CH2":1}	44.09558	1.6800199999999998	3.7678178545045613	232.37301020225954	0.0	0.0			[]
+sauer2014_homo	isobutane	{">CH":1,"CH3":3}	58.12204	1.97898	3.8272558880097103	238.41020707637264	0.0	0.0	propane	0.0	[]
+sauer2014_homo	acetone	{"CH3":2,">C=O":1}	58.0787	2.44696	3.328368311224642	239.46624546375915	3.2432	0.0	propane	0.0	[]
+sauer2014_homo	1-propanol	{"CH3":1,"CH2":2,"OH":1}	60.095	1.9261	3.7238589851336346	288.22040558641817	0.0	0.0	propane	0.0	[{"kappa_ab":0.006825,"epsilon_k_ab":2517.0,"na":1.0,"nb":1.0}]
+sauer2014_homo	toluene	{"CH_arom":5,"C_arom":1,"CH3":1}	92.13789999999999	2.88244	3.738871566790176	278.4403080376348	0.0	0.0	propane	0.0	[]
+rehner2023_homo	hexane	{"CH3":2,"CH2":4}	86.17532	3.0482	3.8236260326527796	235.3520131224985	0.0	0.0			[]
+rehner2023_homo	1-butanol	{"CH3":1,"CH2":3,"OH":1}	74.12158	2.3821600000000003	3.7568140627964164	278.79916705846796	0.0	0.0	hexane	0.0	[{"kappa_ab":0.006825,"epsilon_k_ab":2517.0,"na":1.0,"nb":1.0}]
+rehner2023_homo	butanone	{"CH3":2,">C=O":1,"CH2":1}	72.10528	2.9030199999999997	3.4292376424885207	239.39456999951776	3.2432	0.0	hexane	0.014137578210534366	[{"kappa_ab":0.006825,"epsilon_k_ab":2109.2307097378066,"nb":1.0}]
+rehner2023_homo	isopentane	{"CH3":3,">CH":1,"CH2":1}	72.14862	2.43504	3.8391638843225615	238.52254262763648	0.0	0.0	hexane	0.0	[]
+rehner2023_homo	propanal	{"CH3":1,"CH2":1,"CH=O":1}	58.07862	2.64544	3.277193267160976	239.27570785956212	2.4556	0.0	hexane	0.03866465370076782	[{"kappa_ab":0.006825,"epsilon_k_ab":2508.568605957324,"nb":1.0}]
