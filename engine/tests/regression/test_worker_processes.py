@@ -47,6 +47,7 @@ def test_worker_numerical_agreement(failure: bool) -> None:
     a = record(fit(1, failure=failure))
     for workers in (2, 4, 8):
         b = record(fit(workers, failure=failure))
+        print("serial", json.dumps(a), "parallel", json.dumps(b), flush=True)
         assert a["status"] == b["status"], b["failures"]
         assert a == b
         for name in ("optimizer", "physical", "residuals", "optimizer_jacobian", "predictions"):
