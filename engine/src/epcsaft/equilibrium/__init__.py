@@ -15,7 +15,7 @@ Examples
 0.0
 """
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NewType, cast
 
 from .. import _core
 from .._units import si
@@ -74,6 +74,8 @@ EquilibriumResult = _core.EquilibriumResult
 TopologyEvent = _core.TopologyEvent
 BranchEndCondition = _core.BranchEndCondition
 ContinuationResult = _core.ContinuationResult
+# An envelope is a continuation with one local condition per accepted point.
+EnvelopeResult = NewType("EnvelopeResult", ContinuationResult)
 ContinuationStop = _core.ContinuationStop
 SpinodalDeclaration = _core.SpinodalDeclaration
 CriticalDeclaration = _core.CriticalDeclaration
@@ -186,6 +188,7 @@ __all__ = (
     "asl_record",
     "Continuation",
     "ContinuationResult",
+    "EnvelopeResult",
     "ContinuationStop",
     "CriticalDeclaration",
     "SpinodalDeclaration",

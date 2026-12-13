@@ -218,7 +218,6 @@ class _StateInputs:
             return self._model.state(T, si(value, "mol/m**3", "rho"), composition, derived)
         return self._model.state_at_pressure(T, si(value, "Pa", "P"), composition, branch, _anchor_density(anchor), derived)
 
-
     def mixing_properties(
         self, T: float, P: float, *, phase: str, pure_phases: Sequence[str | None],
         quantities: Sequence[_core.MixingQuantity],
