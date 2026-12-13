@@ -514,7 +514,7 @@ $$
 - Section: Thermodynamic properties
 - Status: Exact derivation
 - Source: [Gross2001], Eq.~(A.22), expanded at fixed temperature and composition; [Chapman1990], Eqs.~(15), (21) for association
-- Description: Neutral homogeneous-fluid expansion in molar density rho_m (mol/m³). B, C and D have units m³/mol, m⁶/mol² and m⁹/mol³. Charged declarations are excluded because screening is nonanalytic at vacuum.
+- Description: Neutral homogeneous-fluid expansion in molar density rho_m (mol/m³). B, C and D have units m³/mol, m⁶/mol² and m⁹/mol³. SecondVirial and ThirdVirial observe B and C at fixed T and mole fractions. Charged declarations are excluded because screening is nonanalytic at vacuum.
 - Change note: Ordinary Taylor coefficients include the factorial. Differentiate at fixed temperature, composition and record topology per native parameter unit where the two-sided derivative exists.
 
 $$
