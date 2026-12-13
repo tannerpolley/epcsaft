@@ -1,0 +1,27 @@
+schema_version = 2
+packet_id = "nguyen-thi2005"
+packet_version = "1"
+title = "Nguyen Thi 2005 PC-SAFT n-alkane groups"
+description = "CH3 and CH2 group parameters for homosegmented PC-SAFT estimates of normal alkanes."
+license_or_use_basis = "Independently transcribed numerical facts for cited scientific reproduction only. No publisher material or blanket redistribution licence. Exclude from Engine distributions pending clearance."
+tolerance_rationale = "Retain the printed PC-SAFT digits. Group uncertainties are unavailable. Printed precision checks transcription only and gives no property accuracy threshold."
+
+[[sources]]
+source_id = "nguyen-thi2005"
+citation = "T. X. Nguyen Thi, S. Tamouza, P. Tobaly, J.-P. Passarello and J.-C. de Hemptinne, Fluid Phase Equilibria 238 (2005) 254–261."
+doi = "10.1016/j.fluid.2005.10.009"
+url = "https://www.academia.edu/6391638/Application_of_group_contribution_SAFT_equation_of_state_GC_SAFT_to_model_phase_behaviour_of_light_and_heavy_esters"
+use_basis = "Table 2, p. 257, PC-SAFT row only. Eqs. 6, 7 and 9, p. 256, give the count-weighted geometric mean of epsilon_k, arithmetic mean of sigma and sum of count times R for m. Both means use the total group count."
+
+[[domains]]
+domain_id = "normal-alkanes"
+description = "Fitted to C2–C10 n-alkane vapor–liquid equilibrium, p. 257. Two terminal CH3 groups and zero to eight internal CH2 groups in that range. No ester, dipole, SAFT-0 or SAFT-VR parameters."
+
+[[files]]
+path = "parameters/groups.csv"
+role = "parameters"
+media_type = "text/csv"
+sha256 = "9e51e6ae1201d5f74c5e2ced0e8702c20b969ab119ee9ac1bf363379f14b4358"
+source_refs = ["nguyen-thi2005"]
+domain_refs = ["normal-alkanes"]
+units_basis = "Per chemical group, R is a dimensionless segment increment, sigma is a diameter in Å and epsilon_k is ε/k_B in K."
