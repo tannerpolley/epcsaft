@@ -622,6 +622,45 @@ $$
 \begin{aligned} c&=|C|/T,\qquad e=|E|/T,\\ C^{\circ}_p&=A+B\left[\frac{c}{\sinh c}\right]^2+D\left[\frac{e}{\cosh e}\right]^2,\\ \Delta h&=A\Delta T+B|C|\left[\coth c\right]_{T_{\mathrm{ref}}}^{T}-D|E|\left[\tanh e\right]_{T_{\mathrm{ref}}}^{T},\\ \Delta s&=A\ln\frac{T}{T_{\mathrm{ref}}}+B\left[c\coth c-\ln\sinh c\right]_{T_{\mathrm{ref}}}^{T}-D\left[e\tanh e-\ln\cosh e\right]_{T_{\mathrm{ref}}}^{T},\end{aligned}\qquad \Delta T=T-T_{\mathrm{ref}},
 $$
 
+## `cp_ideal_planck_einstein`
+
+- Section: Reference thermochemistry / Ideal-gas heat-capacity kinds
+- Status: Bounded empirical relation
+- Source: Neumann et al. (2022), Int. J. Thermophys. 43, 10, Eqs. (3)–(6) and Table 8, https://doi.org/10.1007/s10765-021-02933-7
+- Description: Planck–Einstein ideal-gas oscillator sum. The source scale $R_s>0$ has units J/(mol K), $n_0,m_l$ are dimensionless and each $\Theta_l>0$ is in K.
+- Change note: Use at least one oscillator and an explicit anchor in the selected interval. Only the pressure transfer uses the Engine gas constant $R$.
+
+$$
+\begin{aligned}
+u_l&=\Theta_l/T,\qquad q_l=\exp(-u_l),\qquad b_l=1-q_l,\\
+C_p^\circ&=R_s\left(n_0+\sum_l m_l u_l^2 q_l/b_l^2\right),\\
+H(T)&=R_s\left(n_0T+\sum_l m_l\Theta_l q_l/b_l\right),\\
+S(T)&=R_s\left(n_0\ln(T/T_r)+\sum_l m_l(u_lq_l/b_l-\ln b_l)\right),\\
+h^\circ(T)&=h_r+H(T)-H(T_r),\qquad
+s^\circ(T,p_0)=s_r+S(T)-S(T_r)-R\ln(p_0/p_s).
+\end{aligned}
+$$
+
+## `cp_ideal_wilhoit_rmg`
+
+- Section: Reference thermochemistry / Ideal-gas heat-capacity kinds
+- Status: Bounded empirical relation
+- Source: RMG-Py 3.2.0, wilhoit.pyx, get_heat_capacity, get_enthalpy and get_entropy, https://github.com/ReactionMechanismGenerator/RMG-Py/blob/3.2.0/rmgpy/thermo/wilhoit.pyx#L140-L184
+- Description: Wilhoit ideal-gas scaled-temperature polynomial with limits $C_0,C_\infty$ in J/(mol K), $B>0$ in K and four dimensionless shape coefficients.
+- Change note: Integrate in $y$ using $dT=B\,dy/(1-y)^2$. Reference values are explicit molar enthalpy and entropy at $T_r,p_s$. RMG primitive offsets cancel in the differences. The eight-parameter NIST TDE convention is incompatible.
+
+$$
+\begin{aligned}
+y&=T/(T+B),\qquad D=C_\infty-C_0,\\
+C_p^\circ&=C_0+Dy^2\left[1+(y-1)\sum_{k=0}^3a_k y^k\right]=C_0+\sum_{j=2}^6b_j y^j,\\
+(b_2,b_3,b_4,b_5,b_6)&=D(1-a_0,a_0-a_1,a_1-a_2,a_2-a_3,a_3),\\
+L_j&=-\ln(1-y)-\sum_{k=1}^{j-1}y^k/k,\qquad F_j=y^j/(1-y)-jL_j,\\
+H(T)&=C_0T+B\sum_{j=2}^6b_jF_j,\qquad S(T)=C_0\ln(T/T_r)+\sum_{j=2}^6b_jL_j,\\
+h^\circ(T)&=h_r+H(T)-H(T_r),\qquad
+s^\circ(T,p_0)=s_r+S(T)-S(T_r)-R\ln(p_0/p_s).
+\end{aligned}
+$$
+
 ## `cp_ideal_nasa7`
 
 - Section: Reference thermochemistry / Ideal-gas heat-capacity kinds

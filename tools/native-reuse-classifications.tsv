@@ -311,7 +311,7 @@ member	epcsaft::HelmholtzModel	references_: std::deque<std::pair<std::vector<dou
 member	epcsaft::HelmholtzModel	solver_options_: const epcsaft::policy::SolverOptions	1	confined	The producer owns its parameter set, tape selection and model-local evaluation storage.
 member	epcsaft::HelmholtzModel	std::enable_shared_from_this<HelmholtzModel>: std::enable_shared_from_this<epcsaft::HelmholtzModel>	1	confined	The producer owns its parameter set, tape selection and model-local evaluation storage.
 member	epcsaft::HelmholtzModel	thermal_record_: std::shared_ptr<const std::optional<epcsaft::ThermochemistryRecord>>	1	confined	The immutable thermal record is shared only with states produced by this model for later basis reads.
-member	epcsaft::IdealCorrelation	form: std::variant<epcsaft::IdealPolynomial, epcsaft::IdealShomate, epcsaft::IdealNASA7, epcsaft::IdealNASA9, epcsaft::IdealDIPPR107>	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealCorrelation	form: std::variant<epcsaft::IdealPolynomial, epcsaft::IdealShomate, epcsaft::IdealNASA7, epcsaft::IdealNASA9, epcsaft::IdealDIPPR107, epcsaft::IdealOscillatorSum, epcsaft::IdealScaledPolynomial>	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealCorrelation	source_pressure: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealDIPPR107	coefficients: std::array<double, 5>	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealDIPPR107	reference_enthalpy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
@@ -324,10 +324,18 @@ member	epcsaft::IdealInterval	upper: double	1	false positive	Model or correlatio
 member	epcsaft::IdealInterval	upper_inclusive: bool	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealNASA7	coefficients: std::array<double, 7>	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealNASA9	coefficients: std::array<double, 9>	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealOscillatorSum	coefficients: std::vector<double>	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealOscillatorSum	reference_enthalpy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealOscillatorSum	reference_entropy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealOscillatorSum	reference_temperature: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealPolynomial	coefficients: std::vector<double>	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealPolynomial	reference_enthalpy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealPolynomial	reference_entropy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealPolynomial	reference_temperature: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealScaledPolynomial	coefficients: std::array<double, 7>	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealScaledPolynomial	reference_enthalpy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealScaledPolynomial	reference_entropy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
+member	epcsaft::IdealScaledPolynomial	reference_temperature: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealShomate	coefficients: std::array<double, 8>	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IdealShomate	formation_enthalpy: double	1	false positive	Model or correlation inputs define the producer and its range of validity.
 member	epcsaft::IonicReferencePoint	batch_: epcsaft::ReferenceTaylorBatch	1	contract	Retains Taylor path preparations for the same model, solvent point, and requested directions across both ion insertions.
@@ -1383,7 +1391,6 @@ static	epcsaft::core::AssociationObservations::current [epcsaft::core::Associati
 static	epcsaft::core::CalculationWork::current [epcsaft::core::CalculationWork *&() noexcept]	active: epcsaft::core::CalculationWork *	1	false positive	RAII selects the current work allowance and counters.
 static	epcsaft::detail::family_storage [const auto &(epcsaft::detail::ParameterFamily)]	storage: const array<FamilyStorage<typename remove_const<type-parameter-0-0>::type>, 26>	1	false positive	The static table contains only immutable pointers to members and parameter-family metadata.
 static	epcsaft::equilibrium	equilibrium_targets: const std::array<epcsaft::equilibrium::EquilibriumTarget, 4>	1	false positive	Immutable declaration schema supplies tags or field selectors for each current record.
-static	epcsaft::equilibrium	ideal_tags: const std::array<std::basic_string<char>, 5>	1	false positive	Immutable declaration schema supplies tags or field selectors for each current record.
 static	epcsaft::equilibrium::(equilibrium/gibbs_minimizer.cpp)::probe_ipopt_library [std::basic_string<char> (const std::basic_string<char> &, std::initializer_list<const char *>, bool)]	libraries: std::map<std::basic_string<char>, std::unique_ptr<Ipopt::LibraryLoader>> &	1	contract	Keeps validated solver libraries loaded while their OpenMP workers can remain active.
 static	epcsaft::equilibrium::(equilibrium/gibbs_minimizer.cpp)::probe_ipopt_library [std::basic_string<char> (const std::basic_string<char> &, std::initializer_list<const char *>, bool)]	mutex: std::mutex	1	false positive	Serializes library registration and symbol probes.
 static	epcsaft::equilibrium::(equilibrium/implicit_sensitivity.cpp)::observables [const epcsaft::equilibrium::(anonymous namespace)::Observable (&())[31]]	entries: const epcsaft::equilibrium::(anonymous namespace)::Observable[31]	1	false positive	The static table holds immutable observable metadata and stateless projection functions.

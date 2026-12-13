@@ -226,11 +226,15 @@ template <class A> void source_reference(A& a, std::optional<NeutralReferenceDec
 }
 
 // Thermochemistry interval forms, in IdealCorrelation variant order; each holds its coefficients, then its anchors.
-inline const std::array<std::string, 5> ideal_tags = {"polynomial", "shomate", "nasa7", "nasa9", "dippr107"};
-inline const std::array<decltype(IdealCorrelation::form), 5> ideal_forms = {IdealPolynomial{}, IdealShomate{}, IdealNASA7{}, IdealNASA9{}, IdealDIPPR107{}};
+inline const std::array ideal_tags = {"polynomial", "shomate", "nasa7", "nasa9", "dippr107",
+                                      "planck-einstein", "wilhoit-rmg"};
+using IdealForm = decltype(IdealCorrelation::form);
+static_assert(ideal_tags.size() == std::variant_size_v<IdealForm>);
+inline const std::array<IdealForm, ideal_tags.size()> ideal_forms = {
+    IdealPolynomial{}, IdealShomate{}, IdealNASA7{}, IdealNASA9{}, IdealDIPPR107{}, IdealOscillatorSum{}, IdealScaledPolynomial{}};
 template <class C> std::vector<double*> ideal_anchors(C& c) {
     if constexpr (std::is_same_v<C, IdealShomate>) return {&c.formation_enthalpy};
-    if constexpr (std::is_same_v<C, IdealPolynomial> || std::is_same_v<C, IdealDIPPR107>) return {&c.reference_temperature, &c.reference_enthalpy, &c.reference_entropy};
+    if constexpr (ideal_has_anchor<C>) return {&c.reference_temperature, &c.reference_enthalpy, &c.reference_entropy};
     return {};
 }
 template <class A> void ideal_intervals(A& a, std::vector<IdealInterval>& intervals) {
@@ -239,9 +243,9 @@ template <class A> void ideal_intervals(A& a, std::vector<IdealInterval>& interv
         // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): the reader overwrites tag.
         std::string tag = ideal_tags[item.correlation.form.index()];
         a.text(tag);
-        const auto form = std::find(ideal_tags.begin(), ideal_tags.end(), tag) - ideal_tags.begin();
-        if (form == 5) throw std::invalid_argument("unknown ASL thermochemistry form " + tag);
-        if constexpr (!std::is_same_v<A, AslRecordWriter>) item.correlation.form = ideal_forms[form];
+        const auto form = std::find(ideal_tags.begin(), ideal_tags.end(), tag);
+        if (form == ideal_tags.end()) throw std::invalid_argument("unknown ASL thermochemistry form " + tag);
+        if constexpr (!std::is_same_v<A, AslRecordWriter>) item.correlation.form = ideal_forms[form - ideal_tags.begin()];
         std::visit([&a](auto& c) {
             list(a, c.coefficients, numbers(a));
             const auto anchors = ideal_anchors(c);
