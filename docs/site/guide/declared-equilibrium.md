@@ -54,6 +54,56 @@ basis. Do not treat a phase fraction as an absolute amount.
 0.0
 ```
 
+## Declare a problem from a mapping
+
+`problem_from_mapping` accepts every field of [`Problem`](../api/equilibrium.rst).
+Use a list of phase records for a declared topology. A free intensive can
+include a starting guess. A phase pin gives the fraction of the feed in mol.
+
+```{doctest}
+>>> from epcsaft.equilibrium import problem_from_mapping
+>>> bubble = problem_from_mapping({
+...     "T": 180.0, "P": {"free": True, "guess": 1e5},
+...     "feed": {"basis": "mole_fractions", "values": {"methane": 0.5, "ethane": 0.5}},
+...     "phases": [
+...         {"name": "L", "kind": "liquid", "composition_guess": {"ethane": 0.5, "methane": 0.5}},
+...         {"name": "V", "kind": "vapor", "amount": {"status": "pinned", "value": 0.0}},
+...     ],
+... })
+>>> bubble.P.guess
+100000.0
+```
+
+Use `"discover"` for default discovery or supply the fields of `Discover` as
+the `phases` mapping, for example `{"mode": "fast", "trials": [{"name": "V", "kind": "vapor"}]}`.
+Each trial uses the same support, composition and packing guesses as a declared
+phase. Feed bases are `amounts`, `mole_fractions`, `mass_fractions` and
+`molalities`. The last also takes `solvent` and `solvent_mass_kg`.
+
+Use the typed field names for nested records. Both `critical` and `spinodal`
+accept `density_guess_mol_per_m3` and `mode_guess`. Spinodal `density_nodes`
+are also in mol/m³. An `envelope` takes a `kind` of `LogTemperature`,
+`LogPressure` or `LogK`, a dimensionless `target` and, for `LogK`, a zero-based
+`component` index. Set `azeotrope` to a Boolean.
+
+Reaction and solid records accept a `ReactionLogPolynomial` field mapping
+under `correlation` and a `ReactionReference` mapping under `reference`.
+Write enum members by name, such as `CommonMolalityInfiniteDilution` for
+`source_basis` or `PureLiquid` in `neutral_reference.species_reference`.
+A solid can specify `pressure_min_pa`, `pressure_max_pa` and a list of
+`calorics` intervals. Each interval takes `lower`, `upper`, `lower_inclusive`,
+`upper_inclusive` and a `correlation` with `source_pressure` and `form`.
+The form takes `kind` (`shomate`, `polynomial`, `dippr107`, `nasa7` or `nasa9`)
+and the corresponding ideal correlation constructor fields. Typed records
+can be used directly at any of these positions.
+
+Plain numbers use the units of the typed declaration. With Pint, pass the
+quantity itself, for example `{"P": Q(1, "bar")}` where
+`Q` is the registry's quantity constructor. Separate unit keys and unknown
+fields are rejected. Choose either a total or a molar target for each
+property. The same native compiler checks both input styles for conflicting
+targets and physical admissibility.
+
 ## Boundary and flash specifications
 
 A fixed-T/P flash declares both intensives numerically and lets the phase

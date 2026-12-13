@@ -6,6 +6,11 @@ from typing import Any
 from . import _core
 
 
+def supplied(**fields: Any) -> dict[str, Any]:
+    """Omit absent arguments so the native constructor owns its defaults."""
+    return {name: value for name, value in fields.items() if value is not None}
+
+
 def set_fields[T](record: T, **fields: object) -> T:
     for name, value in fields.items():
         setattr(record, name, value)
