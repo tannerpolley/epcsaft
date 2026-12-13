@@ -2568,6 +2568,23 @@ std::vector<PropertyActionBatch> HelmholtzModel::pressure_first_actions(
     return batches;
 }
 
+void HelmholtzModel::liquid_fugacity_actions(const State& state,
+    const std::function<void(const PressureAction&)>& apply) const {
+    PressureRootSlot slot;
+    slot.model = state.model;
+    slot.temperature = state.temperature;
+    slot.pressure = state.requested_pressure;
+    slot.composition = state.composition;
+    slot.branch = state.requested_density_branch;
+    slot.anchor = state.molar_density;
+    const auto& closure = state.density_pressure_closure.value();
+    slot.root = DensityRoot{state.molar_density, closure.signed_residual_pa, state.pressure_density_derivative,
+        state.stable_root_count, state.density_branch, state.density_convergence.value(), state.density_loop,
+        state.first_numerical_failure, state.rank_records, closure};
+    pressure_actions(slot.temperature, slot.pressure, state.composition, slot.branch,
+        {PropertyObservable::LogFugacityCoefficient}, slot.anchor, &slot, apply);
+}
+
 void HelmholtzModel::pressure_actions(double T, double P, const std::vector<double>& x, DensityBranch branch,
     const std::vector<PropertyObservable>& observables, std::optional<double> anchor, PressureRootSlot* slot,
     const std::function<void(const PressureAction&)>& apply) const {
