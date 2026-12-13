@@ -1214,7 +1214,7 @@ struct IonPairDensityDomain {
 };
 double maximum_ion_pair_coupling(double bjerrum_length, const Parameters& parameters);
 IonPairDensityDomain ion_pair_density_domain(double temperature, const std::vector<double>& composition,
-    const Parameters& parameters, double lower, double upper);
+    const Parameters& parameters, double lower, double upper, double amount = 1.);
 std::vector<double> log_nodes(double log_lower, double log_upper, std::size_t intervals);
 inline std::optional<std::string> liquid_reference_refusal(const State& state) {
     return state.density_loop.density_reference_refusal(state.density_branch, state.molar_density, DensityBranch::Liquid);

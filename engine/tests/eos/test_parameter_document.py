@@ -913,8 +913,9 @@ def test_msa_diameter_admission(diameters: tuple[float, ...], choice: str, messa
         Parameters.from_mapping(msa_document(diameters, choice), components=AQUEOUS)
 
 
-def ion_pair_document(distance: float) -> dict[str, Any]:
-    doc = msa_document((3.25, 5.75))
+def ion_pair_document(distance: float, doc: dict[str, Any] | None = None) -> dict[str, Any]:
+    if doc is None:
+        doc = msa_document((3.25, 5.75))
     topology = doc["topology"]
     ends = [{"component_id": component, "site_id": "pair"} for component in AQUEOUS[1:]]
     topology["sites"].extend({**end, "multiplicity": 1} for end in ends)

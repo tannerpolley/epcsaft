@@ -192,8 +192,7 @@ def test_divalent_ion_pair_liquid_prediction(evidence: Any) -> None:
 
 
 def mixed_ion_pair_document() -> dict[str, Any]:
-    doc = _zuber_document(_MIXED_SUPPRESSION, mixed=True)
-    doc["topology"] = ion_pair_document(1.85)["topology"]
+    doc = ion_pair_document(1.85, _zuber_document(_MIXED_SUPPRESSION, mixed=True))
     for component in doc["components"]:
         if component["component_id"] in AQUEOUS[1:]:
             component["fixed"]["charge_number"]["value"]["magnitude"] *= 2

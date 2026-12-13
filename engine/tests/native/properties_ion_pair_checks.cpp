@@ -361,6 +361,8 @@ void dipolar_domain() {
         4*vacuum/(T*3.35*direct.bulk_relative_permittivity));
     relative(state.molar_density,rho);
     relative(ref.solvent_state.value().molar_density,rho);
+    for (double amount : {std::nextafter(1.,0.), std::nextafter(1.,2.)})
+        relative(model.state_at_pressure(T,P,{amount,0,0},DensityBranch::Liquid).molar_density,rho);
 
     // A monotone law clips only the low end. The inward endpoints must pass
     // both the direct and volume lanes, the adjacent outward densities must fail.
@@ -396,6 +398,14 @@ void dipolar_domain() {
     check(domain[0][1],INFINITY);
     check(domain[1][0],0.);
     const HelmholtzModel split(p);
+    // With a positive integral parameter the upper tail turns down again.
+    // Equal derivative signs at the two ends now hide both stationary points.
+    p.correlation_integral_parameter[0] = .01;
+    const auto bounded = intervals();
+    CHECK(bounded.size() == 2 && bounded[1][0] < 40000 && bounded[1][1] > 40000);
+    check(bounded[0][1],INFINITY);
+    check(bounded[1][0],0.);
+    check(bounded[1][1],INFINITY);
     DensityRoot vapor;
     const auto liquid = solve_density(split,T,3000,solvent,DensityBranch::Liquid,{},&vapor,nullptr,true);
     std::printf("signed gap=(%.15g,%.15g) vapor=%.15g liquid=%.15g\n",domain[0][1],domain[1][0],

@@ -1546,7 +1546,7 @@ double properties::maximum_ion_pair_coupling(double ell, const Parameters& p) {
 }
 
 properties::IonPairDensityDomain properties::ion_pair_density_domain(double t, const std::vector<double>& x,
-    const Parameters& p, double lower, double upper) {
+    const Parameters& p, double lower, double upper, double amount) {
     IonPairDensityDomain domain;
     const auto coupling = [&](double rho) {
         const double epsilon = bulk_relative_permittivity(t, rho, x, p);
@@ -1587,7 +1587,8 @@ properties::IonPairDensityDomain properties::ion_pair_density_domain(double t, c
         }
     }
     const auto admitted = [&](double rho) {
-        const double round_trip = 1 / (1 / rho), value = coupling(rho);
+        // Match Isotherm::at even when the admitted mole fractions sum to one only within roundoff.
+        const double round_trip = amount / (1 / rho), value = coupling(rho);
         const double b = round_trip == rho ? value : std::max(value, coupling(round_trip));
         domain.minimum_b = std::min(domain.minimum_b, b);
         return b <= policy::EBELING_MAX_B.value;
@@ -1775,10 +1776,11 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
         return root;
     }
     if (!positive(iso.domain[0]) || !(iso.domain[0] < iso.domain[1])) throw std::runtime_error("density domain is empty");
+    const auto offered = iso.domain;
     std::vector<std::array<double, 2>> intervals;
     const auto& parameters = model.parameters();
     if (!parameters.contact_distance_angstrom.empty()) {
-        auto domain = properties::ion_pair_density_domain(t, series.x, parameters, iso.domain[0], iso.domain[1]);
+        auto domain = properties::ion_pair_density_domain(t, series.x, parameters, iso.domain[0], iso.domain[1], series.total);
         if (domain.intervals.empty()) require_ebeling_domain(domain.minimum_b);
         intervals = std::move(domain.intervals);
         iso.domain = intervals.front();
@@ -1790,7 +1792,7 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
     if (!TrialStart && start) {
         if (branch == DensityBranch::Unspecified) throw std::invalid_argument("density anchor requires explicit branch");
         const auto [lower, upper] = iso.domain;
-        if (!(*start > lower && *start < upper)) {
+        if (*start <= offered[0] || *start >= offered[1] || *start < lower || *start > upper) {
             core::Convergence record;
             record.cause = "density anchor outside the admitted density domain; anchor=" + core::optional_number(*start)
                 + "; lower=" + core::optional_number(lower) + "; upper=" + core::optional_number(upper);

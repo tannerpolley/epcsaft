@@ -1088,6 +1088,7 @@ void ion_pair_rank_point(const CompiledSystem& system, std::size_t phase, double
     std::vector<double> generic(p.component_count());
     for (std::size_t i = 0; i < support.size(); ++i) generic[support[i]] = std::exp(point[layout.x[i]]);
 
+    double minimum_b = std::numeric_limits<double>::infinity();
     // Use exactly the log-coordinate amounts and volume consumed by prepare_values.
     const auto probe = [&](std::vector<double> x) {
         for (std::size_t i = 0; i < support.size(); ++i) {
@@ -1108,17 +1109,19 @@ void ion_pair_rank_point(const CompiledSystem& system, std::size_t phase, double
         }
         const auto [lo, hi] = properties::density_search_domain(t, system.seed_pressure(), model.molar_density_upper_bound(t, x));
         const auto domain = properties::ion_pair_density_domain(t, x, p, lo, hi);
+        minimum_b = std::min(minimum_b, domain.minimum_b);
+        if (domain.intervals.empty()) return false;
         const double coefficient = packing / total;
-        for (const auto& [lower, upper] : domain.intervals) {
-            double eta = initial_eta;
-            if (eta <= coefficient * lower || eta >= coefficient * upper)
-                eta = coefficient * (lower + (upper - lower) * eta / policy::CLOSE_PACKING_FRACTION.value);
-            point[layout.volume] = std::log(eta);
-            const double rho = total / (packing / std::exp(point[layout.volume]));
-            if (rho >= lower && rho <= upper &&
-                !properties::ion_pair_density_domain(t, x, p, rho, rho).intervals.empty()) return true;
+        double eta = initial_eta;
+        if (std::none_of(domain.intervals.begin(), domain.intervals.end(), [&](auto interval) {
+                return eta > coefficient * interval[0] && eta < coefficient * interval[1];
+            })) {
+            const auto [lower, upper] = domain.intervals.front();
+            eta = coefficient * (lower + (upper - lower) * eta / policy::CLOSE_PACKING_FRACTION.value);
         }
-        return false;
+        point[layout.volume] = std::log(eta);
+        const double rho = total / (packing / std::exp(point[layout.volume]));
+        return rho >= lo && rho <= hi && !properties::ion_pair_density_domain(t, x, p, rho, rho).intervals.empty();
     };
     if (probe(generic)) return;
     const auto from_anchor = [&](std::vector<double> anchor) {
@@ -1201,7 +1204,8 @@ void ion_pair_rank_point(const CompiledSystem& system, std::size_t phase, double
             }
         }
     }
-    throw core::FluidDomainError("no admitted ion-pair Ebeling b probe for generic rank in phase " + declaration.name);
+    throw core::FluidDomainError("no admitted ion-pair Ebeling b probe for generic rank in phase " + declaration.name
+        + (std::isfinite(minimum_b) ? "; smallest sampled b=" + core::optional_number(minimum_b) : ""));
 }
 
 }  // namespace

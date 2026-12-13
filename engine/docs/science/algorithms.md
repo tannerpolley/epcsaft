@@ -653,8 +653,8 @@ For ion-pair edges, intersect the search interval with
 $\max_{ij}(\ell_B |z_i z_j|/a_{ij})\leq 30$ at the declared temperature and
 composition. Use the model's bulk permittivity, including at zero salt.
 The density-temperature correlations are affine in density. Partition the
-dipolar law into monotone pieces using the first three Taylor coefficients
-of the same bulk permittivity. At zero density $\epsilon'=3y'$, where $y$
+dipolar law into monotone pieces using the density Taylor coefficients of
+orders one to three of the same bulk permittivity. At zero density $\epsilon'=3y'$, where $y$
 is the effective dipolar density, linear in molar density. A zero slope
 gives constant permittivity. For $y>0$ the derivative in $y$ has the sign of
 $$
@@ -669,7 +669,9 @@ two and one successively on the resulting monotone pieces.
 
 Bisect each sign change to adjacent representable densities. Check both
 sides of extrema and each domain crossing against every edge at the density
-and its molar-volume round trip. Merge touching admitted intervals. Search
+and after the pressure series converts its volume back to density as
+$\sum_i x_i/(1/\rho)$, retaining the input sum through roundoff.
+Merge touching admitted intervals. Search
 each connected interval separately, keeping its loop witnesses, anchor
 window and pressure polish local. Choose the outer stable roots over the
 ordered union. The edge and mass-action checks still apply at evaluation.
@@ -2080,8 +2082,8 @@ generic composition fails, use an admitted phase declaration or normalized
 feed restricted to the effective support. Move halfway toward the original
 phase-specific generic weights, contracting this fraction until admitted.
 All supported components remain positive, with zeros elsewhere. A limiting
-anchor may omit components. For other than mixed-solvent suppression, also
-consider the neutral limit of the generic weights.
+anchor may omit components. For forms without mixed-solvent suppression,
+also consider the neutral limit of the generic weights.
 
 For mixed-solvent ion-specific suppression, use the actual positive
 denominator $D$ and solvent numerator $N$ of EqID:
