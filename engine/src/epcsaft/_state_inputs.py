@@ -7,11 +7,12 @@ from typing import Any, cast
 
 from . import _core
 from ._core import (
-    DensityActionDirection, DensityBranch, DensityDiagnostics, DerivativeOrder,
-    LogFugacityTerms, ParameterError, PressureActionDirection, PropertyActionBatch,
+    DensityBranch, DensityDiagnostics, DerivativeOrder,
+    LogFugacityTerms, ParameterError, PropertyActionBatch,
     PropertyObservable, State, StateBatch, VirialCoefficientActions, VirialCoefficients,
 )
 from ._declarations import set_fields as _set_fields
+from ._units import parameter_unit, si, values as _values
 from .equilibrium.problem import _vector
 from .parameters import Parameters
 from .reference import Reference
@@ -47,7 +48,8 @@ class _StateInputs:
     def outside_domains(self, x: Sequence[float], *, T: float | None = None,
                         P: float | None = None) -> list[_core.OutsideDomain]:
         """Report exceeded bounds at mole fractions x, temperature T in K and pressure P in Pa."""
-        return _core.outside_domains(self.parameters._native, self.parameters._bounds, x, T, P)
+        return _core.outside_domains(self.parameters._native, self.parameters._bounds, _values(x, "", "x"),
+                                     si(T, "K", "T"), si(P, "Pa", "P"))
 
     def states(
         self, T: Sequence[float], *, rho: float | Sequence[float] | None = None,
@@ -101,6 +103,10 @@ class _StateInputs:
         if workers < 0:
             raise ParameterError("workers must be nonnegative")
         value, branch = _state_coordinate(rho, P), _branch(phase)
+        T = _values(T, "K", "T")
+        value = _values(value, "mol/m**3", "rho") if P is None else _values(value, "Pa", "P")
+        if not isinstance(x, Mapping):
+            x = _values(x, "", "x")
         values = cast(Sequence[float], value) if hasattr(value, "__iter__") else (cast(float, value),)
         matrix = x is not None and not isinstance(x, Mapping) and len(x) > 0 and hasattr(x[0], "__iter__")
         composition = cast(Sequence[Sequence[float]], x) if matrix else (self._composition(cast(Any, x)),)
@@ -119,7 +125,7 @@ class _StateInputs:
         Composition follows component order or component identifiers. Charged
         declarations refuse even on an ion-free composition face.
         """
-        return self._model.virial_coefficients(T, self._composition(x), bool(fourth), bool(parameter_columns))
+        return self._model.virial_coefficients(si(T, "K", "T"), self._composition(x), bool(fourth), bool(parameter_columns))
 
     def log_fugacity_terms(self, T: float, rho: float, x: Mapping[str, float] | Sequence[float] | None = None) -> LogFugacityTerms:
         """Return each residual Helmholtz term's share of ln phi_i at T (K), rho (mol/m³) and x.
@@ -128,7 +134,7 @@ class _StateInputs:
         minus ``log_compressibility_factor`` (ln Z, reported once). Charged components
         on an ion-free support are None, as in ``State.log_fugacity_coefficient``.
         """
-        return self._model.log_fugacity_terms(T, rho, self._composition(x))
+        return self._model.log_fugacity_terms(si(T, "K", "T"), si(rho, "mol/m**3", "rho"), self._composition(x))
 
     def virial_coefficient_actions(
         self, T: float, x: Mapping[str, float] | Sequence[float] | None = None, *, temperature_direction: float | None = None,
@@ -141,7 +147,8 @@ class _StateInputs:
         zero (fixed total) and `[1, -1]` gives d/dx of the first component of a binary.
         """
         direction = [] if composition_direction is None else self._composition(composition_direction)
-        return self._model.virial_coefficient_actions(T, self._composition(x), temperature_direction or 0.0, direction)
+        dt = si(temperature_direction, "K", "temperature_direction", increment=True)
+        return self._model.virial_coefficient_actions(si(T, "K", "T"), self._composition(x), dt or 0.0, direction)
 
     def state(
         self,
@@ -201,10 +208,11 @@ class _StateInputs:
         not establish global phase stability.
         """
         value, branch = _state_coordinate(rho, P), _branch(phase)
+        T = si(T, "K", "T")
         composition, derived = self._composition(x), bool(derived_properties)
         if P is None:
-            return self._model.state(T, value, composition, derived)
-        return self._model.state_at_pressure(T, value, composition, branch, _anchor_density(anchor), derived)
+            return self._model.state(T, si(value, "mol/m**3", "rho"), composition, derived)
+        return self._model.state_at_pressure(T, si(value, "Pa", "P"), composition, branch, _anchor_density(anchor), derived)
 
 
     def reference(
@@ -257,7 +265,8 @@ class _StateInputs:
         """
         if (ions is None) != (stoichiometry is None):
             raise ParameterError("reference requires both ions and stoichiometry or neither")
-        fractions = tuple(solvent_fractions)
+        T, P = si(T, "K", "T"), si(P, "Pa", "P")
+        fractions = tuple(_values(solvent_fractions, "", "solvent_fractions"))
         indices = formula = None
         if ions is None:
             native = _core.solvent_reference(self._model, T, P, fractions)
@@ -278,7 +287,7 @@ class _StateInputs:
         *,
         x: Sequence[float] | None = None,
         observables: Sequence[PropertyObservable],
-        directions: Sequence[DensityActionDirection],
+        directions: Sequence[_core.DensityActionDirection],
     ) -> PropertyActionBatch:
         """Evaluate exact first through third directional property actions.
 
@@ -322,10 +331,11 @@ class _StateInputs:
         (ALG-ACTIONS).
         """
         return self._model.density_actions(
-            T, rho, self._composition(x), observables, self._directions(directions, "molar_density", DensityActionDirection)
+            si(T, "K", "T"), si(rho, "mol/m**3", "rho"), self._composition(x), observables,
+            self._directions(directions, "molar_density", _core.DensityActionDirection)
         )
 
-    def _directions[D: (DensityActionDirection, PressureActionDirection)](
+    def _directions[D: (_core.DensityActionDirection, _core.PressureActionDirection)](
         self, directions: Sequence[D], coordinate: str, constructor: type[D],
     ) -> Sequence[D]:
         if len(self.component_ids) != 1:
@@ -337,10 +347,10 @@ class _StateInputs:
     def _pressure_action[R](
         self, function: Callable[..., R],
         T: float, P: float, x: Sequence[float] | None, phase: str, observables: Sequence[PropertyObservable],
-        directions: Sequence[PressureActionDirection], anchor: State | None, **options: int,
+        directions: Sequence[_core.PressureActionDirection], anchor: State | None, **options: int,
     ) -> R:
-        return function(T, P, self._composition(x), _branch(phase), observables,
-                        self._directions(directions, "pressure", PressureActionDirection), _anchor_density(anchor), **options)
+        return function(si(T, "K", "T"), si(P, "Pa", "P"), self._composition(x), _branch(phase), observables,
+                        self._directions(directions, "pressure", _core.PressureActionDirection), _anchor_density(anchor), **options)
 
 
     def pressure_actions(
@@ -351,7 +361,7 @@ class _StateInputs:
         x: Sequence[float] | None = None,
         phase: str,
         observables: Sequence[PropertyObservable],
-        directions: Sequence[PressureActionDirection],
+        directions: Sequence[_core.PressureActionDirection],
         anchor: State | None = None,
     ) -> PropertyActionBatch:
         """Evaluate exact first through third directional property actions.
@@ -404,7 +414,7 @@ class _StateInputs:
 
     def pressure_first_actions(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
-        observables: Sequence[PropertyObservable], directions: Sequence[PressureActionDirection],
+        observables: Sequence[PropertyObservable], directions: Sequence[_core.PressureActionDirection],
         anchor: State | None = None, workers: int | None = None,
     ) -> list[PropertyActionBatch]:
         """Evaluate independent first actions at one pressure-closed state.
@@ -424,7 +434,7 @@ class _StateInputs:
 
     def pressure_action_difference(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
-        observables: Sequence[PropertyObservable], direction: PressureActionDirection,
+        observables: Sequence[PropertyObservable], direction: _core.PressureActionDirection,
         step: float, tau: float, kappa: float,
     ) -> list[_core.DifferenceCheck]:
         """Compare first-order ``pressure_actions`` with native central differences.
@@ -457,7 +467,7 @@ class _StateInputs:
         central root through its density anchor.
         """
         return self._model.pressure_action_difference(
-            T, P, self._composition(x), _branch(phase), observables, direction, step, tau, kappa)
+            si(T, "K", "T"), si(P, "Pa", "P"), self._composition(x), _branch(phase), observables, direction, step, tau, kappa)
 
     def density_diagnostics(
         self, T: float, P: float, *, x: Sequence[float] | None = None, nodes: Sequence[float] | None = None,
@@ -526,12 +536,14 @@ class _StateInputs:
         that no additional root exists (ALG-DENSITY).
         """
         fields = dict(
-            nodes=nodes, density_tolerance=density_tolerance, log_tolerance=log_tolerance,
-            max_evaluations=max_evaluations, max_seconds=max_seconds, adaptive=adaptive, finite_anchor=finite_anchor,
-            finite_upper=finite_upper, evaluation_order=evaluation_order,
+            nodes=_values(nodes, "mol/m**3", "nodes"), density_tolerance=si(density_tolerance, "mol/m**3", "density_tolerance"),
+            log_tolerance=si(log_tolerance, "", "log_tolerance"),
+            max_evaluations=max_evaluations, max_seconds=si(max_seconds, "s", "max_seconds"), adaptive=adaptive,
+            finite_anchor=si(finite_anchor, "mol/m**3", "finite_anchor"),
+            finite_upper=si(finite_upper, "mol/m**3", "finite_upper"), evaluation_order=evaluation_order,
         )
         request = _set_fields(_core.DensityDiagnosticRequest(), **{name: value for name, value in fields.items() if value is not None})
-        return self._model.density_diagnostics(T, P, self._composition(x), request)
+        return self._model.density_diagnostics(si(T, "K", "T"), si(P, "Pa", "P"), self._composition(x), request)
 
 
     def molar_density_upper_bound(self, T: float, *, x: Sequence[float] | None = None) -> float:
@@ -554,11 +566,38 @@ class _StateInputs:
         ParameterError
             Composition or temperature is inadmissible.
         """
-        return self._model.molar_density_upper_bound(T, self._composition(x))
+        return self._model.molar_density_upper_bound(si(T, "K", "T"), self._composition(x))
 
     def _composition(self, x: Sequence[float] | Mapping[str, float] | None) -> Sequence[float]:
         if x is not None:  # names absent from a mapping are zero, as in feeds
-            return _vector(x, self.component_ids) if isinstance(x, Mapping) else x
+            return _vector(x, self.component_ids) if isinstance(x, Mapping) else cast(Sequence[float], _values(x, "", "x"))
         if len(self.component_ids) != 1:
             raise ParameterError("a mixture requires its composition x")
         return (1.0,)
+
+
+class ParameterActionDirection(_core.ParameterActionDirection):
+    """Physical increment in the parameter family's native unit."""
+
+    def __init__(self, family: _core.ParameterFamily, indices: Sequence[int], value: float) -> None:
+        if hasattr(value, "m_as"):
+            value = si(value, parameter_unit(family), "parameter", increment=True)
+        super().__init__(family, indices, value)
+
+
+class DensityActionDirection(_core.DensityActionDirection):
+    """Density-chart increments in K, mol/m³ and dimensionless composition."""
+
+    def __init__(self, temperature: float = 0.0, molar_density: float = 0.0, composition: Sequence[float] = (),
+                 parameter: Sequence[_core.ParameterActionDirection] = ()) -> None:
+        super().__init__(si(temperature, "K", "temperature", increment=True), si(molar_density, "mol/m**3", "molar_density"),
+                         _values(composition, "", "composition"), parameter)
+
+
+class PressureActionDirection(_core.PressureActionDirection):
+    """Pressure-chart increments in K, Pa and dimensionless composition."""
+
+    def __init__(self, temperature: float = 0.0, pressure: float = 0.0, composition: Sequence[float] = (),
+                 parameter: Sequence[_core.ParameterActionDirection] = ()) -> None:
+        super().__init__(si(temperature, "K", "temperature", increment=True), si(pressure, "Pa", "pressure"),
+                         _values(composition, "", "composition"), parameter)

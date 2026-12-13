@@ -35,6 +35,11 @@ Issues = "https://github.com/tannerpolley/epcsaft/issues"
 [project.optional-dependencies]
 idaes = ["idaes-pse>=2.12.0,<3", "pyomo>=6.10.1,<7"]
 structure = ["rdkit==2025.9.6"]
+units = ["pint"]
+tables = ["numpy", "pandas", "xarray"]
+torch = ["torch"]
+jax = ["jax"]
+casadi = ["casadi"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

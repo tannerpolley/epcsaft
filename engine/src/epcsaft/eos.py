@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import _core
-from ._state_inputs import _StateInputs, _branch as _branch
+from ._state_inputs import (
+    _StateInputs, _branch as _branch, DensityActionDirection as DensityActionDirection,
+    ParameterActionDirection as ParameterActionDirection, PressureActionDirection as PressureActionDirection,
+)
+from ._units import si, values
 from .parameters import Parameters, _record_document
 from .reference import Reference as Reference
 
@@ -52,9 +56,6 @@ ActiveParameter = _core.ActiveParameter
 GAS_CONSTANT_J_PER_MOL_K = _core.GAS_CONSTANT_J_PER_MOL_K
 PropertyObservable = _core.PropertyObservable
 PropertyActionStatus = _core.PropertyActionStatus
-DensityActionDirection = _core.DensityActionDirection
-PressureActionDirection = _core.PressureActionDirection
-ParameterActionDirection = _core.ParameterActionDirection
 PropertyActionDiagnostics = _core.PropertyActionDiagnostics
 PropertyActionResult = _core.PropertyActionResult
 PropertyActionBatch = _core.PropertyActionBatch
@@ -126,19 +127,20 @@ def ionic_reference_asl_record(
     if isinstance(document, str):
         raise ValueError(document)
     return _core.ionic_reference_asl_record(
-        document, model._model, solvent_fractions, indices, stoichiometry,
+        document, model._model, values(solvent_fractions, "", "solvent_fractions"), indices, stoichiometry,
     )
 
 
 def solid_calorics(intervals: Sequence[Mapping[str, Any]], source_pressure: float) -> list[_core.IdealInterval]:
     """Map a source Shomate solid record to the native caloric intervals."""
     result = []
+    source_pressure = si(source_pressure, "Pa", "source_pressure")
     for i, item in enumerate(intervals):
         if item["form"] != "shomate":
             raise ValueError("expected Shomate solid calorics")
         coefficients = item["coefficients"]
         form = _core.IdealShomate(coefficients, coefficients[-1] * 1000.0)
-        result.append(_core.IdealInterval(item["lower_K"], item["upper_K"], True, i == len(intervals) - 1,
+        result.append(_core.IdealInterval(si(item["lower_K"], "K", "lower_K"), si(item["upper_K"], "K", "upper_K"), True, i == len(intervals) - 1,
                                           _core.IdealCorrelation(form, source_pressure)))
     return result
 
@@ -372,7 +374,7 @@ class Pure(Mixture):
         limits apply across the native critical attempts. The report retains
         partial scans and refused candidates.
         """
-        return _core.density_pathology_report(self._model, temperature_nodes, P,
+        return _core.density_pathology_report(self._model, values(temperature_nodes, "K", "temperature_nodes"), si(P, "Pa", "P"),
             density_request if density_request is not None else DensityDiagnosticRequest(),
             critical_limits if critical_limits is not None else _core.EquilibriumWorkLimits())
 
@@ -413,4 +415,4 @@ class Pure(Mixture):
         beyond the certified domain return None, with a cause available from
         at_temperature and temperature_at_pressure.
         """
-        return _core.build_superancillary(self._model, T_min, T_max, tolerance)
+        return _core.build_superancillary(self._model, si(T_min, "K", "T_min"), si(T_max, "K", "T_max"), tolerance)

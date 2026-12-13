@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from collections.abc import Sequence
 
 from . import _core
+from ._units import si, values
 
 Activity = _core.ElectrolyteActivity
 SolventActivity = _core.SolventActivity
@@ -152,8 +153,8 @@ class Reference:
         only neutral combinations are convention-invariant (ALG-REFERENCE).
         """
         return _core.electrolyte_activity(
-            self._model, self.T, self.P, self.solvent_fractions, self.ion_indices, self.stoichiometry, molality, self._native,
-            solute_molalities,
+            self._model, self.T, self.P, self.solvent_fractions, self.ion_indices, self.stoichiometry,
+            si(molality, "mol/kg", "molality"), self._native, values(solute_molalities, "mol/kg", "solute_molalities"),
         )
 
     def solvent_activity(self, *, x: Sequence[float]) -> SolventActivity:
@@ -185,7 +186,7 @@ class Reference:
         The native definition is ``a_w = f_w / f_w_pure`` at the same K and Pa;
         its logarithm is natural. It does not replace ionic mean activities.
         """
-        return _core.solvent_activity(self._model, self.T, self.P, x, self._native)
+        return _core.solvent_activity(self._model, self.T, self.P, values(x, "", "x"), self._native)
 
     def henry_constants(self, *, solutes: Sequence[str]) -> list[_core.HenryConstant]:
         """Evaluate neutral-solute fugacity-based Henry constants in a pure solvent.

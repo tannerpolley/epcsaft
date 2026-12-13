@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from .. import _core
 from .._declarations import set_fields as _set_fields
 from .._log import logged
+from .._units import TARGET_UNITS, parameter_unit, si, values as _values
 from ..parameters import _record_document
 
 if TYPE_CHECKING:
@@ -62,7 +63,7 @@ class IdealMoleFraction:
             charge_number,
             solver_options,
             activity_basis,
-            solution_volume_m3,
+            si(solution_volume_m3, "m**3", "solution_volume_m3"),
             unit_activity_solvent,
         )
         self.activity_basis = self._model.activity_basis
@@ -266,10 +267,24 @@ class Feed:
 
     def _native(self, model: _Species) -> _core.FeedSpec:
         ids = model.component_ids
-        native = _set_fields(_core.FeedSpec(), kind=self.basis, values=_vector(self.values, ids),
+        amounts = self.basis == _core.FeedKind.Amounts
+        molal = self.basis == _core.FeedKind.Molalities
+        converted = {}
+        for name, value in self.values.items():
+            unit = "mol" if amounts or (molal and name in self.solvent) else "mol/kg" if molal else ""
+            if unit == "mol" and hasattr(value, "check") and value.check("kg"):
+                parameters = getattr(model, "parameters", model)
+                masses = getattr(parameters, "molar_masses", ())
+                index = _index(ids, name)
+                if index >= len(masses) or not masses[index] > 0:
+                    raise _core.ParameterError(f"{name}: mass input requires a declared positive molar mass in kg/mol")
+                converted[name] = si(value, "kg", name) / masses[index]
+            else:
+                converted[name] = si(value, unit, name)
+        native = _set_fields(_core.FeedSpec(), kind=self.basis, values=_vector(converted, ids),
                              solvent=[_index(ids, name) for name in self.solvent])
         if self.solvent_mass_kg is not None:
-            native.solvent_mass_kg = self.solvent_mass_kg
+            native.solvent_mass_kg = si(self.solvent_mass_kg, "kg", "solvent_mass_kg")
         return native
 
 
@@ -305,7 +320,8 @@ class Amounts(Feed):
     Parameters
     ----------
     values : mapping of str to float
-        Nonnegative total species amounts in mol; missing species are zero.
+        Nonnegative total species amounts in mol. Pint masses require declared
+        component molar masses in kg/mol. Missing species are zero.
 
     Notes
     -----
@@ -393,7 +409,7 @@ class Molalities(Feed):
         The native molality feed conversion sets the extensive amounts from the solvent mass.
         """
         indexed = {
-            name: ({_index(model.component_ids, ion): count for ion, count in formula.items()}, m)
+            name: ({_index(model.component_ids, ion): count for ion, count in formula.items()}, si(m, "mol/kg", name))
             for name, (formula, m) in salts.items()
         }
         values = _core.salt_solute_molalities(model._model, _index(model.component_ids, solvent), indexed)
@@ -457,7 +473,7 @@ class NeutralReference:
         solvent = _index(ids, self.solvent)
         item = _set_fields(_core.NeutralReferenceDeclaration(), solvent_index=solvent,
                            solute_molality_ratios=_vector(self.solute_molality_ratios, ids),
-                           standard_molality_mol_per_kg=self.standard_molality_mol_per_kg)
+                           standard_molality_mol_per_kg=si(self.standard_molality_mol_per_kg, "mol/kg", "standard_molality"))
         if self.species_reference:
             choices = [_core.SpeciesReference.InfiniteDilution] * len(ids)
             choices[solvent] = _core.SpeciesReference.PureLiquid
@@ -603,19 +619,21 @@ def _index(component_ids: tuple[str, ...], name: str) -> int:
 def _vector(values: Mapping[str, float], component_ids: tuple[str, ...]) -> list[float]:
     if unknown := [name for name in values if name not in component_ids]:
         raise _core.ParameterError(f"unknown species {unknown[0]}; expected one of {', '.join(component_ids)}")
-    return [values.get(component_id, 0.0) for component_id in component_ids]
+    return [si(values.get(component_id, 0.0), "", component_id) for component_id in component_ids]
 
 
-_TARGETS = (
-    "enthalpy_j", "entropy_j_per_k", "internal_energy_j", "volume_m3",
-    "enthalpy_j_per_mol", "entropy_j_per_mol_k", "internal_energy_j_per_mol", "volume_m3_per_mol",
-)
+_TARGETS = tuple(TARGET_UNITS)
+_FIELD_UNITS = TARGET_UNITS | {
+    "affinity_j_per_mol": "J/mol", "equilibrium_constant": "", "molar_volume_m3_per_mol": "m**3/mol",
+    "pressure_min_pa": "Pa", "pressure_max_pa": "Pa",
+}
 _NATIVE_FIELDS = (*_TARGETS, "critical", "spinodal", "envelope", "azeotrope")
 _REACTION_FIELDS = ("equilibrium_constant", "affinity_j_per_mol", "correlation")
 
 
 def _fields(source: object, names: Sequence[str]) -> dict[str, Any]:
-    return {name: getattr(source, name) for name in names}
+    return {name: si(getattr(source, name), _FIELD_UNITS[name], name) if name in _FIELD_UNITS else getattr(source, name)
+            for name in names}
 
 
 def _native_phase(phase: Phase, ids: tuple[str, ...]) -> _core.PhaseSpec:
@@ -626,8 +644,8 @@ def _native_phase(phase: Phase, ids: tuple[str, ...]) -> _core.PhaseSpec:
     guess = phase.composition_guess
     return _set_fields(
         _core.PhaseSpec(), name=phase.name, kind=kind, support_declared=phase.support is not None,
-        support=support, amount=amount, packing_guess=phase.packing_guess,
-        composition_guess=_vector(guess, order) if isinstance(guess, Mapping) else list(guess),
+        support=support, amount=amount, packing_guess=si(phase.packing_guess, "", "packing_guess"),
+        composition_guess=_vector(guess, order) if isinstance(guess, Mapping) else _values(guess, "", "composition_guess"),
     )
 
 
@@ -752,12 +770,12 @@ class Problem:
         if self.prescribed_liquid_composition is not None:
             native.prescribed_liquid_composition = _vector(self.prescribed_liquid_composition, ids)
         _set_fields(
-            native, standard_gibbs_j_per_mol=list(self.standard_gibbs_j_per_mol), **_fields(self, _NATIVE_FIELDS),
-            temperature=_free_value(self.T), pressure=_free_value(self.P),
+            native, standard_gibbs_j_per_mol=_values(self.standard_gibbs_j_per_mol, "J/mol", "standard_gibbs"), **_fields(self, _NATIVE_FIELDS),
+            temperature=_free_value(self.T, "K", "T"), pressure=_free_value(self.P, "Pa", "P"),
             neutral_reference=None if self.neutral_reference is None else self.neutral_reference._native(model),
         )
         if self.row_tolerance is not None:
-            native.row_tolerance = self.row_tolerance
+            native.row_tolerance = si(self.row_tolerance, "", "row_tolerance")
         if isinstance(phases, Discover):
             trials = None if phases.trials is None else [_native_phase(phase, ids) for phase in phases.trials]
             if phases.mode not in ("full", "fast", "fast-tested"):
@@ -816,16 +834,16 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
     return read_problem(mapping)
 
 
-def _free_value(value: float | Free) -> _core.FreeValue:
+def _free_value(value: float | Free, unit: str, name: str) -> _core.FreeValue:
     if not isinstance(value, Free):
-        return _core.FreeValue.fixed(value)
-    return _core.FreeValue.variable() if value.guess is None else _core.FreeValue.variable(value.guess)
+        return _core.FreeValue.fixed(si(value, unit, name))
+    return _core.FreeValue.variable() if value.guess is None else _core.FreeValue.variable(si(value.guess, unit, name))
 
 
 def _amount_spec(value: Free | Pinned, name: str) -> _core.AmountSpec:
     if isinstance(value, Free) and value.guess is not None:
         raise _core.ParameterError(f"phase {name}: phase-amount guesses are not supported; use Free()")
-    return _core.AmountSpec.free() if isinstance(value, Free) else _core.AmountSpec.pinned(value.value)
+    return _core.AmountSpec.free() if isinstance(value, Free) else _core.AmountSpec.pinned(si(value.value, "", name))
 
 
 def _phase_kind(phase: Phase) -> _core.PhaseKind:
@@ -993,6 +1011,51 @@ def asl_record(model: Mixture, problem: Problem, continuation: _core.Continuatio
     document = _record_document(model.parameters)
     return _core.equilibrium_asl_record(document, model._model, problem._native(model), continuation, feed_offset, feed_matrix,
                                         anchor_controls, identity_component, minimum_gap, warm_start=bool(warm_start))
+
+
+class ReactionReference(_core.ReactionReference):
+    """Source standard-state convention and optional reference pressure in Pa."""
+
+    def __init__(self, source_basis: _core.ReferenceSourceBasis, reference_pressure_pa: float | None = None) -> None:
+        super().__init__(source_basis, si(reference_pressure_pa, "Pa", "reference_pressure_pa"))
+
+
+class ReactionLogPolynomial(_core.ReactionLogPolynomial):
+    """Source ln K law with absolute reference and validity temperatures in K."""
+
+    def __init__(self, a: float, b: float, c: float, d: float, reference_temperature: float,
+                 temperature_min: float, temperature_max: float, standard_state_id: str,
+                 e: float = 0.0, f: float = 0.0) -> None:
+        super().__init__(si(a, "", "a"), si(b, "K", "b", increment=True), si(c, "", "c"), si(d, "1/K", "d"),
+                         si(reference_temperature, "K", "reference_temperature"),
+                         si(temperature_min, "K", "temperature_min"), si(temperature_max, "K", "temperature_max"),
+                         standard_state_id, si(e, "K**2", "e"), si(f, "1/K**2", "f"))
+
+
+class SolvedStateActionDirection(_core.SolvedStateActionDirection):
+    """External increments in the same units as the corresponding Problem fields.
+
+    For quantity-valued active parameters supply their families in model order.
+    """
+
+    def __init__(self, temperature_k: float, pressure_pa: float, feed_amounts_mol: Sequence[float],
+                 active_parameters: Sequence[float], reaction_coefficients: Sequence[Sequence[float]] = (),
+                 enthalpy_j: float = 0.0, entropy_j_per_k: float = 0.0, volume_m3: float = 0.0,
+                 internal_energy_j: float = 0.0, *, enthalpy_j_per_mol: float = 0.0,
+                 entropy_j_per_mol_k: float = 0.0, volume_m3_per_mol: float = 0.0,
+                 internal_energy_j_per_mol: float = 0.0,
+                 parameter_families: Sequence[_core.ParameterFamily] | None = None) -> None:
+        if parameter_families is not None:
+            active_parameters = [si(value, parameter_unit(family), "active_parameters", increment=True)
+                                 for value, family in zip(active_parameters, parameter_families, strict=True)]
+        elif any(hasattr(value, "m_as") for value in active_parameters):
+            raise _core.ParameterError("quantity-valued active_parameters require parameter_families in model order")
+        coefficients = [[si(value, unit, "reaction_coefficients", increment=True)
+                         for value, unit in zip(row, ("", "K", "", "1/K"), strict=True)] for row in reaction_coefficients]
+        targets = locals()
+        super().__init__(si(temperature_k, "K", "temperature_k", increment=True), si(pressure_pa, "Pa", "pressure_pa"),
+                         _values(feed_amounts_mol, "mol", "feed_amounts_mol"), active_parameters, coefficients,
+                         **{key: si(targets[key], unit, key) for key, unit in TARGET_UNITS.items()})
 
 
 solved_state_actions = _core.solved_state_actions
@@ -1201,7 +1264,7 @@ def critical_point(model: _Model, *, T_guess: float, P_guess: float, rho_guess: 
     if not isinstance(model, Pure):
         raise _core.ParameterError("critical_point requires a Pure model with exactly one component")
     declaration = _core.CriticalDeclaration()
-    declaration.density_guess_mol_per_m3 = rho_guess
+    declaration.density_guess_mol_per_m3 = si(rho_guess, "mol/m**3", "rho_guess")
     problem = Problem(T=Free(T_guess), P=Free(P_guess),
                       feed=Amounts({model.component_ids[0]: 1.0}),
                       phases=[Phase("F", kind="liquid")], critical=declaration)
