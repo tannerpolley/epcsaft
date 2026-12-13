@@ -5,14 +5,13 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
-from decimal import Decimal
 from enum import Enum, auto
-from importlib import import_module
 from math import isfinite
 from numbers import Real
 from typing import Any
 
 from . import _core, equilibrium as eq
+from ._units import StatePointError as StatePointError, quantity, si, values
 from .eos import CaloricBasis, CaloricQuantity, DensityBranch, Mixture, State
 from .reference import Reference
 
@@ -179,29 +178,6 @@ _REASONS = {
 }
 
 
-class StatePointError(ValueError):
-    """A state-point specification or property read has no admitted route."""
-
-
-def _si_value(name: str, value: Any) -> Any:
-    if not hasattr(value, "m_as"):
-        if isinstance(value, bool) or not isinstance(value, (Real, Decimal)):
-            raise StatePointError(f"{name}: expected a real number")
-        return value
-    unit = _UNITS[name.removesuffix("_guess")]
-    target = unit or "dimensionless"
-    raw = getattr(value, "magnitude", None)
-    if isinstance(raw, bool) or not isinstance(raw, (Real, Decimal)):
-        raise StatePointError(f"{name}: expected a finite scalar in {target}")
-    try:
-        magnitude = float(value.m_as(unit))
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise StatePointError(f"{name}: expected {target}") from exc
-    if (hasattr(value, "check") and not value.check(unit)) or not isfinite(magnitude):
-        raise StatePointError(f"{name}: expected a finite scalar in {target}")
-    return magnitude
-
-
 def _property_refusal(key: str) -> str:
     if "mass" in key or key.startswith("specific"):
         return "only the Mole basis is supported"
@@ -354,19 +330,13 @@ class _Reads:
         base, _, derivative = name.lower().partition(".d")
         if (unit := _QUANTITY_UNITS.get(base)) is None:
             raise StatePointError(f"{name}: no state-point quantity unit")
-        try:
-            qty = import_module("pint").get_application_registry().Quantity
-        except ImportError as exc:
-            raise StatePointError("Pint is required for quantity(); install pint to use this method") from exc
         value = self.read(name, basis=basis)
         if basis is not None and basis.lower() == "mass" and _NAMES.get(base) in (*_MASS_FIELDS, *_BASIS_CALORICS, "delta_h_vap"):
             unit = unit.replace("mol", "kg")
         unit = f"({unit or '1'})/{_UNITS[derivative]}" if derivative in ("temperature", "pressure") else unit
         if base == "logfugacitycoefficient" and derivative == "moles":
             unit = "1/mol"
-        if isinstance(value, Sequence) and any(item is None for item in value):
-            return tuple(None if item is None else qty(item, unit) for item in value)
-        return None if value is None else qty(value, unit)
+        return quantity(value, unit)
 
 
 class _Phase(_Reads):
@@ -482,7 +452,7 @@ class _Phase(_Reads):
             case str() if wrt.lower() in coordinates:
                 fields[coordinates[wrt.lower()]] = 1.0
             case ("composition", composition):
-                fields["composition"] = composition
+                fields["composition"] = values(composition, "", "composition")
             case ("active_parameters", _core.ActiveParameter() as parameter):
                 fields["parameter"] = [_core.ParameterActionDirection(parameter.family, parameter.indices, 1.0)]
             case _:
@@ -581,9 +551,9 @@ class StatePoint(_Reads):
         """
         for key, value in pair.items():
             if type(value) not in (float, int) and key in _UNITS:
-                pair[key] = _si_value(key, value)
+                pair[key] = si(value, _UNITS[key], key, error=StatePointError)
         guesses = {
-            key: guess if guess is None or type(guess) in (float, int) else _si_value(f"{key}_guess", guess)
+            key: guess if guess is None or type(guess) in (float, int) else si(guess, _UNITS[key], f"{key}_guess", error=StatePointError)
             for key, guess in (("temperature", temperature_guess), ("pressure", pressure_guess))
         }
         route, target, declared = admit_state_input_pair(

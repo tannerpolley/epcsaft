@@ -75,54 +75,6 @@
         }
       ],
       "source": "GrossVrabec2006 Table 2"
-    },
-    "C3": {
-      "packet": "data/packets/held-2014-strategy2/1/parameters/parameters.json",
-      "components": [
-        {
-          "id": "water",
-          "m": 1.2047,
-          "sigma": 2.7927,
-          "epsilon": 353.95,
-          "epsilon_ab": 2425.7,
-          "kappa_ab": 0.0451,
-          "molar_mass": 0.01801528
-        },
-        {
-          "id": "sodium-cation",
-          "m": 1,
-          "sigma": 2.8232,
-          "epsilon": 230,
-          "z": 1,
-          "molar_mass": 0.02298977
-        },
-        {
-          "id": "chloride-anion",
-          "m": 1,
-          "sigma": 2.756,
-          "epsilon": 170,
-          "z": -1,
-          "molar_mass": 0.03545
-        }
-      ],
-      "pairs": [
-        [
-          0,
-          1,
-          0.00045485000000011766
-        ],
-        [
-          0,
-          2,
-          -0.25
-        ],
-        [
-          1,
-          2,
-          0.317
-        ]
-      ],
-      "source": "Held2014 Table1 footnote and Table2 strategy2; Figiel2025 Table1 epsilon78.09"
     }
   },
   "requests": [
@@ -299,7 +251,6 @@
       "m": 0.01,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -311,7 +262,6 @@
       "m": 0.1,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -323,7 +273,6 @@
       "m": 0.5,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -335,7 +284,6 @@
       "m": 1,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "T2"
     },
     {
@@ -347,7 +295,6 @@
       "m": 2,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -359,7 +306,6 @@
       "m": 4,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -370,8 +316,7 @@
       "P": 100000,
       "m": 0,
       "diameter": "sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-sigma-0.0001",
@@ -381,8 +326,7 @@
       "P": 100000,
       "m": 0.0001,
       "diameter": "sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-sigma-1e-06",
@@ -392,8 +336,7 @@
       "P": 100000,
       "m": 1e-06,
       "diameter": "sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-sigma-1e-08",
@@ -403,8 +346,7 @@
       "P": 100000,
       "m": 1e-08,
       "diameter": "sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-sigma-1e-10",
@@ -414,8 +356,7 @@
       "P": 100000,
       "m": 1e-10,
       "diameter": "sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-sigma-1e-12",
@@ -425,8 +366,7 @@
       "P": 100000,
       "m": 1e-12,
       "diameter": "sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-sigma-1e-20",
@@ -436,8 +376,7 @@
       "P": 100000,
       "m": 1e-20,
       "diameter": "sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-0.88sigma-0.01",
@@ -448,7 +387,6 @@
       "m": 0.01,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -460,7 +398,6 @@
       "m": 0.1,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -472,7 +409,6 @@
       "m": 0.5,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -484,7 +420,6 @@
       "m": 1,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "T2"
     },
     {
@@ -496,7 +431,6 @@
       "m": 2,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -508,7 +442,6 @@
       "m": 4,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": ""
     },
     {
@@ -519,8 +452,7 @@
       "P": 100000,
       "m": 0,
       "diameter": "0.88sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-0.88sigma-0.0001",
@@ -530,8 +462,7 @@
       "P": 100000,
       "m": 0.0001,
       "diameter": "0.88sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-0.88sigma-1e-06",
@@ -541,8 +472,7 @@
       "P": 100000,
       "m": 1e-06,
       "diameter": "0.88sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-0.88sigma-1e-08",
@@ -552,8 +482,7 @@
       "P": 100000,
       "m": 1e-08,
       "diameter": "0.88sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-0.88sigma-1e-10",
@@ -563,8 +492,7 @@
       "P": 100000,
       "m": 1e-10,
       "diameter": "0.88sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-0.88sigma-1e-12",
@@ -574,8 +502,7 @@
       "P": 100000,
       "m": 1e-12,
       "diameter": "0.88sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-ref-0.88sigma-1e-20",
@@ -585,8 +512,7 @@
       "P": 100000,
       "m": 1e-20,
       "diameter": "0.88sigma",
-      "electrostatic": "matched",
-      "kcl": -0.25
+      "electrostatic": "matched"
     },
     {
       "id": "C3-diagnosis-original",
@@ -597,8 +523,7 @@
       "m": 1,
       "diameter": "sigma",
       "electrostatic": "literal",
-      "engine_epsilon_factor": 1,
-      "kcl": -0.25
+      "engine_epsilon_factor": 1
     },
     {
       "id": "C3-diagnosis-diameter",
@@ -609,8 +534,7 @@
       "m": 1,
       "diameter": "0.88sigma",
       "electrostatic": "literal",
-      "engine_epsilon_factor": 1,
-      "kcl": -0.25
+      "engine_epsilon_factor": 1
     },
     {
       "id": "C3-diagnosis-constants",
@@ -621,8 +545,7 @@
       "m": 1,
       "diameter": "0.88sigma",
       "electrostatic": "literal",
-      "engine_epsilon_factor": 0.999996858797149,
-      "kcl": -0.25
+      "engine_epsilon_factor": 0.999996858797149
     },
     {
       "id": "C3-diagnosis-interaction",
@@ -644,8 +567,7 @@
       "P": 100000,
       "m": 1,
       "diameter": "sigma",
-      "electrostatic": "literal",
-      "kcl": -0.25
+      "electrostatic": "literal"
     },
     {
       "id": "C3-literal-0.88sigma",
@@ -655,8 +577,7 @@
       "P": 100000,
       "m": 1,
       "diameter": "0.88sigma",
-      "electrostatic": "literal",
-      "kcl": -0.25
+      "electrostatic": "literal"
     },
     {
       "id": "C1-gradient",
@@ -944,7 +865,6 @@
       "m": 0.01,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 55347.43781477581,
       "x": [
@@ -963,7 +883,6 @@
       "m": 0.1,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 55410.84597804613,
       "x": [
@@ -982,7 +901,6 @@
       "m": 0.5,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 55689.584626121235,
       "x": [
@@ -1001,7 +919,6 @@
       "m": 1,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "T1",
       "rho": 56028.936178136835,
       "x": [
@@ -1020,7 +937,6 @@
       "m": 2,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 56677.01655732602,
       "x": [
@@ -1039,7 +955,6 @@
       "m": 4,
       "diameter": "sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 57858.186092513955,
       "x": [
@@ -1058,7 +973,6 @@
       "m": 0.01,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 55347.43813658357,
       "x": [
@@ -1077,7 +991,6 @@
       "m": 0.1,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 55410.86785241499,
       "x": [
@@ -1096,7 +1009,6 @@
       "m": 0.5,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 55689.89004731051,
       "x": [
@@ -1115,7 +1027,6 @@
       "m": 1,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "T1",
       "rho": 56029.782582682645,
       "x": [
@@ -1134,7 +1045,6 @@
       "m": 2,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 56679.18271952349,
       "x": [
@@ -1153,7 +1063,6 @@
       "m": 4,
       "diameter": "0.88sigma",
       "electrostatic": "matched",
-      "kcl": -0.25,
       "timing": "",
       "rho": 57863.30928346442,
       "x": [
@@ -1173,7 +1082,6 @@
       "diameter": "sigma",
       "electrostatic": "literal",
       "engine_epsilon_factor": 1,
-      "kcl": -0.25,
       "rho": 56028.936178136835,
       "x": [
         0.9652224930507842,
@@ -1193,7 +1101,6 @@
       "diameter": "0.88sigma",
       "electrostatic": "literal",
       "engine_epsilon_factor": 1,
-      "kcl": -0.25,
       "rho": 56029.782582682645,
       "x": [
         0.9652224930507842,
@@ -1213,7 +1120,6 @@
       "diameter": "0.88sigma",
       "electrostatic": "literal",
       "engine_epsilon_factor": 0.999996858797149,
-      "kcl": -0.25,
       "rho": 56029.7826168471,
       "x": [
         0.9652224930507842,
@@ -1252,7 +1158,6 @@
       "m": 1,
       "diameter": "sigma",
       "electrostatic": "literal",
-      "kcl": -0.25,
       "rho": 56028.936178136835,
       "x": [
         0.9652224930507842,
@@ -1271,7 +1176,6 @@
       "m": 1,
       "diameter": "0.88sigma",
       "electrostatic": "literal",
-      "kcl": -0.25,
       "rho": 56029.782582682645,
       "x": [
         0.9652224930507842,
@@ -1281,7 +1185,7 @@
       "phase": "liquid",
       "timing": ""
     }
-    ,{"id":"C3-diameter-at-original-density","case":"C3","operation":"fixed","T":298.15,"P":100000,"m":1,"diameter":"0.88sigma","electrostatic":"matched","kcl":-0.25,"rho":56028.936178136835,"x":[0.9652224930507842,0.017388753474607933,0.017388753474607933],"phase":"liquid"}
+    ,{"id":"C3-diameter-at-original-density","case":"C3","operation":"fixed","T":298.15,"P":100000,"m":1,"diameter":"0.88sigma","electrostatic":"matched","rho":56028.936178136835,"x":[0.9652224930507842,0.017388753474607933,0.017388753474607933],"phase":"liquid"}
     ,{"id":"C3-diagnosis-finite","case":"C3","operation":"activity","T":298.15,"P":100000,"m":1,"diameter":"0.88sigma","electrostatic":"literal","engine_epsilon_factor":0.999996858797149,"kcl":0,"reference_m":1e-12}
     ,{"id":"C5-300-matched","case":"C5","operation":"saturation","T":300,"dipole_convention":"matched"}
     ,{"id":"C5-fixed-300-13300-matched","case":"C5","operation":"fixed","T":300,"rho":13300,"x":[1],"dipole_convention":"matched"}
