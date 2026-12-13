@@ -649,6 +649,17 @@ scales. A candidate contributes its residual-chart derivative at fixed
 inputs. The resulting D, E and G scores compare prospective measurements
 around that point under the declared uncertainty model.
 
+## Local trade-offs between data groups
+
+The [Pareto sweep](../../science/algorithms.md#local-pareto-sweeps) compares
+grouped least-squares objectives in the same bounded optimizer chart.
+The anchor payoff table estimates the range of each objective over the
+sampled local solutions. A zero range means that the anchors revealed no
+trade-off for that group. The epsilon levels refer to fractions of these
+ranges. Chebyshev weights multiply the normalized costs. Nondominance
+concerns the returned usable points only. Neither method certifies the
+complete front or gives sampling uncertainty for a trade-off.
+
 ## Native constrained estimation
 
 An explicit `MinimaxRequest` declares target rows, objective scale $q$, one

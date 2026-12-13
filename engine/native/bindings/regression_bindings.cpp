@@ -2,6 +2,7 @@
 #include "regression/bootstrap.hpp"
 #include "regression/profile.hpp"
 #include "regression/design.hpp"
+#include "regression/pareto.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 
 #include "core/trace.hpp"
@@ -18,6 +19,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
+#include <nanobind/stl/variant.h>
 #include <numeric>
 
 namespace nb = nanobind;
@@ -302,6 +304,34 @@ void register_regression(nb::module_& module) {
         "holds"_a, "checks"_a, "baseline"_a.none(), "minimax"_a.none(), "uncertainty"_a.none(), "groups"_a,
         "priors"_a, "calibration_laws"_a);
     EPCSAFT_ENUM(module, DesignStatus, Available, OutsideBounds, EvaluationFailed, CandidateNotIndependent, SingularBaseInformation);
+    EPCSAFT_RESULT(module, EpsilonConstraint, primary, levels)
+        .def(nb::init<std::size_t, std::vector<double>>(), "primary"_a, "levels"_a);
+    EPCSAFT_RESULT(module, AugmentedChebyshev, weights, augmentation)
+        .def(nb::init<std::vector<std::vector<double>>, double>(), "weights"_a, "augmentation"_a);
+    EPCSAFT_RESULT(module, ParetoPoint, message, solver_status, application_status, iterations, failures,
+        first_numerical_failure, start, optimizer, physical, f, normalized, primal, stationarity, dual_sign, complementarity, feasible,
+        stationary, usable, dominated, ideal_improved, duplicate_of)
+        .def_prop_ro("nondominated", &ParetoPoint::nondominated)
+        .def_prop_ro("status", [](const ParetoPoint& p) {
+            return std::array{"not_run", "solved", "stopped", "unavailable"}[std::size_t(p.status)];
+        });
+    EPCSAFT_RESULT(module, ParetoResult, anchors, payoff, ideal_estimate, nadir_estimate, scales, no_tradeoff, points)
+        .def_prop_ro("stop", [](const ParetoResult& r) {
+            return std::array{"none", "time", "iterations", "anchor_failure", "no_tradeoff"}[std::size_t(r.stop)];
+        });
+    module.def("pareto", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
+        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        const FitControls& controls, std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
+        std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws,
+        const ObjectiveGroups& objectives, const ParetoMethod& method, double tolerance, int shared_iterations, double shared_seconds) {
+        auto request = objective_request(parameters, std::move(thermochemistry), std::move(coordinates), std::move(observations),
+            std::move(weights), controls, std::move(holds), std::move(minimax), std::move(uncertainty), std::move(priors),
+            std::move(calibration_laws));
+        return fit_entry([&] { return pareto(std::move(request), objectives, method, tolerance, shared_iterations, shared_seconds); });
+    }, "parameters"_a, "thermochemistry"_a.none(), "coordinates"_a, "observations"_a, "weights"_a, "controls"_a,
+        "holds"_a, "minimax"_a.none(), "uncertainty"_a.none(), "priors"_a, "calibration_laws"_a,
+        "objectives"_a, "method"_a, "tolerance"_a, "shared_iterations"_a, "shared_seconds"_a);
+
     EPCSAFT_ENUM(module, TargetColumnRole, Coordinate, MeasuredInput);
     const auto status = [](const auto& result) { return design_status_name(result.outcome, result.failure); };
     EPCSAFT_RESULT(module, LogTargetResult, outcome, failure, target_kind, data_term, prior_term, log_target,

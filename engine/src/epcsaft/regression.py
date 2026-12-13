@@ -23,6 +23,7 @@ from ._core import (
     Observation, PredictionUncertainty, ObservationKind, ReactionLogPolynomial,
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
     MeasuredInputKind, MeasuredInput, MeasurementGroup, MeasurementUncertainty, InputReconciliation,
+    ParetoPoint, ParetoResult, EpsilonConstraint, AugmentedChebyshev,
     ProfileResult, ProfilePoint, ProfileInterval, ProfileLimit,
     LogTargetEvaluator, LogTargetResult, TargetColumnRole, DesignCandidate, DesignResult, DesignScore, DesignStatus, DesignStep,
     BootstrapRecord, BootstrapResult, RefitRange, RefitStart, RefitStatistics, bootstrap_multiplicities, summarize_bootstrap,
@@ -77,6 +78,7 @@ __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "Observ
            "MeasuredInputKind", "MeasuredInput", "MeasurementGroup", "MeasurementUncertainty", "InputReconciliation",
            "measured_input", "measurement_group", "saturation_pressure_observation", "BootstrapRecord", "BootstrapResult",
            "RefitRange", "RefitStart", "RefitStatistics", "bootstrap_multiplicities", "summarize_bootstrap",
+           "pareto", "ParetoPoint", "ParetoResult", "EpsilonConstraint", "AugmentedChebyshev",
            "profile_likelihood", "ProfileResult", "ProfilePoint", "ProfileInterval", "ProfileLimit",
            "log_target_evaluator", "LogTargetEvaluator", "LogTargetResult", "TargetColumnRole",
            "score_design", "DesignCandidate", "DesignResult", "DesignScore", "DesignStatus", "DesignStep")
@@ -1091,6 +1093,42 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         None if starts is None else [list(start) for start in starts], shared_iterations, shared_seconds, minimax, uncertainty,
         () if prediction_rows is None else prediction_rows, () if groups is None else groups, bootstrap,
         () if priors is None else priors, dict(calibration_laws or {}))
+
+
+def pareto(
+        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        objectives: Sequence[Sequence[int]], method: EpsilonConstraint | AugmentedChebyshev,
+        controls: FitControls, tolerance: float, shared_iterations: int, shared_seconds: float,
+        weights: Sequence[float] | None = None, thermochemistry: ThermochemistryRecord | None = None,
+        holds: Sequence[HydrationHold] | None = None, minimax: MinimaxRequest | None = None,
+        uncertainty: MeasurementUncertainty | None = None, priors: Sequence[GaussianPrior] | None = None,
+        calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None,
+) -> ParetoResult:
+    """Estimate a local trade-off between disjoint groups of positive-weight rows.
+
+    Supply at least two nonempty groups of zero-based observation indices.
+    Each group cost is half the sum of squared weighted residuals. Other
+    rows have no objective weight. Robust loss, priors, measurement
+    uncertainty, stability rows and minimax are refused.
+
+    Use EpsilonConstraint(primary, levels) with a zero-based primary group
+    and levels strictly between zero and one, or AugmentedChebyshev(weights,
+    augmentation) with positive weight vectors and nonnegative augmentation.
+    Each anchor and sweep solve uses the fit controls. The sweep shares an
+    iteration budget and the whole run shares the wall time in seconds.
+
+    Inspect stop, the anchor fits and the payoff table before using the local
+    ideal and nadir estimates. Each point retains its status, costs and scaled
+    optimality diagnostics. The positive tolerance applies to these diagnostics,
+    normalized duplicates and improvement on the estimated ideal. Dominance
+    uses strict comparisons among usable points. The sweep cannot establish
+    global optimality or completeness of the front.
+    """
+    return logged(
+        _core.pareto, parameters._native, thermochemistry, coordinates, observations,
+        () if weights is None else weights, controls, () if holds is None else holds, minimax, uncertainty,
+        () if priors is None else priors, dict(calibration_laws or {}), objectives, method, tolerance,
+        shared_iterations, shared_seconds)
 
 
 def profile_likelihood(

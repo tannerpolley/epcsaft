@@ -37,6 +37,16 @@ epcsaft.regression
 
 .. autoapifunction:: epcsaft.regression.fit
 
+.. autoapifunction:: epcsaft.regression.pareto
+
+.. autoapiclass:: epcsaft.regression.EpsilonConstraint
+
+.. autoapiclass:: epcsaft.regression.AugmentedChebyshev
+
+.. autoapiclass:: epcsaft.regression.ParetoResult
+
+.. autoapiclass:: epcsaft.regression.ParetoPoint
+
 .. autoapifunction:: epcsaft.regression.profile_likelihood
 
 .. autoapiclass:: epcsaft.regression.ProfileResult
