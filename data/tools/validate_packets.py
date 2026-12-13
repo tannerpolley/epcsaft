@@ -312,8 +312,8 @@ def _validate_derived_record_provenance(
         target = (
             repository_root / Path(*retained.parts)
             if repository_source
-            else ROOT
-            / "packets"
+            # Resolve sibling inputs in the packet tree being validated, including an unpacked sdist.
+            else packet_root.parent.parent
             / str(packet_id)
             / str(packet_version)
             / Path(*packet_member.parts)

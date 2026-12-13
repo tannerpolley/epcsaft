@@ -95,7 +95,7 @@ Bundled source and coefficient distributions
   1.2-or-later. Source and full notice remain in the file header.
   https://www.latex-project.org/lppl/
 
-Bundled parameter and caloric packets
+Bundled parameter, caloric and solid packets
 
 Wheels, the Python source distribution and Conda use the selection in
 engine/data/bundled-packets.json. Each packet retains its pinned upstream
@@ -114,6 +114,22 @@ identity, license and provenance. Installed copies are in epcsaft/data/packets.
   Each packet retains the upstream terms and attribution in
   sources/LICENSE.txt and sources/NOTICE.txt. The technical publication
   NASA/TP-2002-211556 is cited separately.
+* LicenseRef-USGS-PHREEQC covers the five phreeqc-* version 1 packets.
+  These are modified extracts of the U.S. Geological Survey PHREEQC
+  Version 3 public-domain pitzer.dat database (Parkhurst and Appelo).
+  On 2026-12-09 the epcsaft maintainers selected seven PHASES rows,
+  converted log10 K to ln K and converted molar volumes from cm³/mol to
+  m³/mol. Each packet includes the User Rights Notice in sources/NOTICE.txt
+  and identifies the original in packet.toml. Obtain the full distribution
+  at https://www.usgs.gov/software/phreeqc-version-3.
+* LicenseRef-IAPWS-2009 applies to the normal melting point and specific
+  volume in iapws-2009-ice-ih/1 from Table 6 of IAPWS R10-06(2009),
+  © 2009 International Association for the Properties of Water and Steam.
+  The release permits publication in whole or in part with attribution
+  to the Association. See https://iapws.org/public/documents/S1atB/Ice-Rev2009.pdf.
+  The heat of fusion is a numerical datum from A. H. Harvey (2019).
+  The water molar mass comes from the NASA CEA distribution above.
+  The packet.toml file identifies each contribution separately.
 
 Retained data
 

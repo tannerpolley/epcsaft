@@ -14,6 +14,9 @@ from collections.abc import Sequence
 from . import _core
 
 Activity = _core.ElectrolyteActivity
+MixingQuantity = _core.MixingQuantity
+MixingStatus = _core.MixingStatus
+MixingProperties = _core.MixingProperties
 SolventActivity = _core.SolventActivity
 
 

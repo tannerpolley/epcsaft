@@ -33,9 +33,11 @@ notices. Published release `0.2.2` includes the FeOs Gross–Sadowski 2001 and
 2002 packets in Conda packages only (wheels do not carry the packet tree).
 Builds from this source tree include the FeOs Gross–Sadowski 2001 and 2002
 pure-component packets, the 2002 binary interaction packet, both NASA Glenn
-ideal-gas packet versions, and the NASA CEA condensed thermochemistry packet.
+ideal-gas packet versions, the NASA CEA condensed thermochemistry packet,
+five USGS PHREEQC packets for seven minerals, and the IAPWS-based Ice Ih
+packet. The solid records require an explicit choice of liquid model.
 The same selection ships in wheels, Conda packages, and the Python source
-distribution. For other packets, download the matching source archive
+distribution. For other available EOS packets, download the matching source archive
 and pass its `data/packets` directory to
 `Parameters.from_packets`; see [packet selection](guide/parameters-and-models.md#installed-and-downloaded-packets).
 Each packet states its own use terms.

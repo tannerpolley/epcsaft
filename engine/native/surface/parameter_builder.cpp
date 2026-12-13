@@ -24,6 +24,8 @@ using Law = TemperatureLaw;
 // Rule corrections own law coefficients without overriding an explicit energy or volume slot.
 constexpr int volume_correction_target = static_cast<int>(Law::AssociationVolume) + 1;
 constexpr int energy_correction_target = volume_correction_target + 1;
+constexpr int mixing_slope_target = energy_correction_target + 1;
+constexpr auto mixing_slope_unit = "kilogram ** 0.5 / mole ** 0.5";
 using Entries = std::map<std::string, std::map<Index, const Entry *>>;
 using Owners = std::array<std::map<std::size_t, int>, energy_correction_target + 1>;
 using D = std::vector<double> P::*;
@@ -339,6 +341,9 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"site_correction", site, one, &P::site_correction},
         {"pathway_loading", loading, one},
         {"pathway_weight", weight, one, F::PathwayWeight},
+        {"ion_mixing", cation, one},
+        {"ion_mixing_solvent", cation, one},
+        {"mixing_a_phi", cation, mixing_slope_unit, F::TemperatureLawCoefficient, optional, mixing_slope_target},
         {"cation_pair_mixing", cation, "kilogram / mole", F::CationPairMixing},
         {"cation_triple_mixing", cation, "kilogram ** 2 / mole ** 2", F::CationTripleMixing},
         {"sigma_term_amplitude", sigma, length, &P::sigma_term_amplitude},
@@ -407,12 +412,13 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (declaring) {
             if (shape == &cation) {
                 cations[std::minmax(names[ix[1]], names[ix[2]])];
-                return;
+                if (!declaration) return;
             }
             const auto info = std::pair{f.law, law ? e.magnitude * factor(e, K) : 0.};
             if (law && !(std::isfinite(info.second) && info.second > 0))
                 reject("invalid reference temperature for " + id(e));
             if (laws.emplace(e.index[0], info).first->second != info) reject("conflicting temperature law " + id(e));
+            if (shape == &cation) return;
             owners[f.law][slot] = e.index[0];
             if (!correction) p.temperature_law_slot.push_back({f.law, int(slot), int(e.index[0])});
             return;
@@ -420,6 +426,35 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (!rows[f.name].emplace(ix, &e).second) reject("duplicate " + id(e));
         if (shape == &edge && !correction)
             p.association_active[slot] = p.association_active[reverse] = 1;
+        if (shape == &cation) {
+            slot = reverse = cations.at(std::minmax(names[ix[1]], names[ix[2]]));
+            auto &record = p.cation_mixing[slot];
+            auto &dest = record.participants;
+            if (dest[3] >= 0 && dest[3] != int(ix[3])) reject("conflicting cation mixing topology: " + id(e));
+            dest[3] = int(ix[3]);
+            if (f.law == mixing_slope_target) {
+                if (record.slope_law >= 0) reject("duplicate ion_mixing A_phi");
+                record.reference_solvent = int(ix[0]);
+                record.slope_law = int(e.index[0]);
+            } else if (e.field == "ion_mixing_solvent") {
+                factor(e, one);
+                if (e.magnitude != 1) reject("invalid ion_mixing solvent");
+                record.additional_solvents.push_back(int(ix[0]));
+                return;
+            } else {
+                const std::array<int, 4> topology{int(ix[0]), int(ix[1]), int(ix[2]), int(ix[3])};
+                if (dest[0] >= 0 && dest != topology) reject("conflicting cation mixing topology: " + id(e));
+                dest = topology;
+                if (e.field == "ion_mixing") {
+                    factor(e, one);
+                    if (e.magnitude != 0 && e.magnitude != 1) reject("invalid electrostatic_mixing");
+                    record.form = e.magnitude == 1 ? ElectrostaticMixing::Unsymmetrical : ElectrostaticMixing::None;
+                    return;
+                }
+                if (e.identity.empty() || !mixing_ids.insert(e.identity).second)
+                    reject("conflicting cation mixing identity: " + id(e));
+            }
+        }
         if (law) return;
         if (shared) {
             factor(e, one);
@@ -431,6 +466,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         }
         const bool coefficient = t.family == F::TemperatureLawCoefficient;
         int power = shape == &polynomial ? int(ix[2]) : -1, exponent = -power;
+        std::string coefficient_unit;
         if (coefficient) {
             const auto number = e.index[0];
             if (!laws.count(number)) reject("temperature law term without its law: " + id(e));
@@ -439,12 +475,17 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             if ((ref == 0) != constant) reject("invalid temperature law term " + id(e));
             power = constant ? 0 : shape == &slope ? -1 : int(ix[1]);
             exponent = (target == int(Law::AssociationEnergyOverK)) - power;
+            if (target == mixing_slope_target) {
+                if (power < 0) reject("ion_mixing A_phi must be a polynomial");
+                coefficient_unit = mixing_slope_unit;
+                if (power) coefficient_unit += " / kelvin" + (power == 1 ? std::string() : " ** " + std::to_string(power));
+            } else coefficient_unit = kelvin(exponent);
             slot = reverse = p.temperature_law_coefficient.size();
             if (constant && intercepts.count(number)) {
                 slot = intercepts.at(number);
                 if (e.identity != p.temperature_law_coefficient_identity[slot] ||
-                    e.magnitude * factor(e, one) != p.temperature_law_coefficient[slot])
-                    reject("conflicting association correction " + id(e));
+                    e.magnitude * factor(e, coefficient_unit) != p.temperature_law_coefficient[slot])
+                    reject("conflicting constant temperature law " + id(e));
                 transfer(t.family, slot, e, 1, p.temperature_law_coefficient[slot]);
                 return;
             }
@@ -453,13 +494,6 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             p.temperature_law_term_law.push_back(number);
             p.temperature_law_term_power.push_back(power);
             p.temperature_law_coefficient_identity.push_back(e.identity);
-        } else if (shape == &cation) {
-            slot = reverse = cations.at(std::minmax(names[ix[1]], names[ix[2]]));
-            const std::array<int, 4> topology{int(ix[0]), int(ix[1]), int(ix[2]), int(ix[3])};
-            auto &dest = p.cation_mixing[slot];
-            if ((dest[0] >= 0 && dest != topology) || e.identity.empty() || !mixing_ids.insert(e.identity).second)
-                reject("conflicting cation mixing identity or topology: " + id(e));
-            dest = topology;
         } else if (shape == &sigma || shape == &polynomial || shape == &reciprocal) {
             auto &components = shape == &sigma ? p.sigma_term_component : p.permittivity_term_component;
             components.resize(std::max(components.size(), slot + 1), -1);
@@ -473,7 +507,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         }
         if (!f.unit && !coefficient && shape != &polynomial)
             reject("unknown parameter field " + e.field + " for " + id(e));
-        const double scale = factor(e, coefficient || !f.unit ? kelvin(exponent) : f.unit), v = e.magnitude * scale;
+        const double scale = factor(e, coefficient ? coefficient_unit : !f.unit ? kelvin(exponent) : f.unit), v = e.magnitude * scale;
         const auto range = f.use.range;
         if (e.field == "association_site_role" && v != -1.0 && v != 0.0 && v != 1.0)
             reject("invalid " + id(e));
