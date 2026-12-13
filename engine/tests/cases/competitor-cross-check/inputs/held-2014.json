@@ -1,0 +1,48 @@
+{
+  "packet": "data/packets/held-2014-strategy2/1/parameters/parameters.json",
+  "components": [
+    {
+      "id": "water",
+      "m": 1.2047,
+      "sigma": 2.7927,
+      "epsilon": 353.95,
+      "epsilon_ab": 2425.7,
+      "kappa_ab": 0.0451,
+      "molar_mass": 0.01801528
+    },
+    {
+      "id": "sodium-cation",
+      "m": 1,
+      "sigma": 2.8232,
+      "epsilon": 230,
+      "z": 1,
+      "molar_mass": 0.02298977
+    },
+    {
+      "id": "chloride-anion",
+      "m": 1,
+      "sigma": 2.756,
+      "epsilon": 170,
+      "z": -1,
+      "molar_mass": 0.03545
+    }
+  ],
+  "pairs": [
+    [
+      0,
+      1,
+      0.00045485000000011766
+    ],
+    [
+      0,
+      2,
+      -0.25
+    ],
+    [
+      1,
+      2,
+      0.317
+    ]
+  ],
+  "source": "Held2014 Table1 footnote and Table2 strategy2; Figiel2025 Table1 epsilon78.09"
+}
